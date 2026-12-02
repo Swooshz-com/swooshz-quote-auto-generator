@@ -521,6 +521,7 @@ try {
     { route: "edited size, Enter", id: "socket", size: "7", ends: "price" },
     { route: "edited size, Escape then click away", id: "chair", cancelled: "9", size: "5", ends: "price" },
   ];
+  await run.restartServer();
   ({ page, sessionId } = await build());
   await confirmToOutput(page);
   const generated = page.waitForEvent("download", { timeout: 90000 });
