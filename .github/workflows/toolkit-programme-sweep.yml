@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=39ef623afe79ac6d6ea58693746803e409c924a7 sha256=016476dddbed layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=ad138d18a806f72b3e7d483835b7579401198232 sha256=016476dddbed layout=1
 # A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep: the programme refresh, run on GitHub instead of a computer.
 #
