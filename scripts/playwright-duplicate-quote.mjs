@@ -1,8 +1,10 @@
 // Duplicate Quote lands the copy where its source ended (#445). A finished quote's copy opens at Output with the
 // same customer, company, Quote Basis decisions and prices, priced afresh by the server for the copy, with no Excel
 // or PDF of its own until staff press Generate; the source keeps its own files. A quote that stopped at Quote Basis
-// gives a copy at Quote Basis, and Modify still opens a finished quote at Output. Synthetic data, no paid AI.
+// gives a copy at Quote Basis, and Modify still opens a finished quote at Output. Each copy's saved state is compared
+// field by field with its source's (copiedQuoteStateDifferences says what a copy may differ in). Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import path from "node:path";
 
 const run = new SyntheticQuoteRun("duplicate-quote");
@@ -90,8 +92,11 @@ try {
   const sourceFiles = await savedFiles(sourceId);
   assert(sourceFiles.xlsx, "the source has no saved Excel", sourceFiles);
 
-  // Duplicate, then open the copy: Output, same quote, priced, no files of its own.
+  // Duplicate: the copy's saved state is its source's. Then open the copy: Output, same quote, priced, no files of its own.
   const copyId = await duplicate(page, sourceId);
+  // The source is read once the Dashboard has saved it; the copy never changes it.
+  const copyDiffers = copiedQuoteStateDifferences(await run.record(sourceId), await run.record(copyId));
+  assert(!copyDiffers.length, "the copy's saved state differs from its source's", copyDiffers);
   await run.openDashboardQuote(page, copyId);
   const copy = await quoteOnScreen(page);
   const same = (key) => JSON.stringify(copy[key]) === JSON.stringify(source[key]);
@@ -147,6 +152,9 @@ try {
   const basisSource = await quoteOnScreen(page);
   const basisSourceId = await page.evaluate(() => state.quoteSessionId);
   const basisCopyId = await duplicate(page, basisSourceId);
+  // The source is read once the Dashboard has saved it; the copy never changes it.
+  const basisDiffers = copiedQuoteStateDifferences(await run.record(basisSourceId), await run.record(basisCopyId));
+  assert(!basisDiffers.length, "the saved state of the copy of a quote at Quote Basis differs from its source's", basisDiffers);
   await run.openDashboardQuote(page, basisCopyId);
   const basisCopy = await quoteOnScreen(page);
   assert(basisCopy.step === "basis" && JSON.stringify(basisCopy.tags) === JSON.stringify(basisSource.tags),
