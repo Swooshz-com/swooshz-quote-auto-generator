@@ -78,6 +78,10 @@ class Field:
     # a reply from before the field existed may omit it, while strict mode still
     # makes the model send every key.
     optional: bool = False
+    # Callers outside staff who may see this field in a Quotation API view (#306). Empty
+    # means staff only, so a new field stays out of every caller view until it is marked.
+    # webapp/api_projection.py refuses a marker on a name that must stay internal.
+    audiences: frozenset[str] = frozenset()
 
     def schema(self, *, strict=False):
         """JSON Schema of this shape. Strict structured output requires every key,
@@ -239,6 +243,10 @@ class ResponseContract:
             raise ContractViolation("schema_json") from None
 
 
+# The Quotation API's design-tool caller (#306). Marked fields are the ones the v1 customer
+# basis and estimate lines carry; everything else on these contracts stays staff only.
+CUSTOMER = frozenset({"service"})
+
 DRAFT_SYNTHESIS = ResponseContract("draft_synthesis_v1", obj(
     # An area-only reply (#385) is allowed; a project with no size at all is not.
     project=obj(
@@ -259,10 +267,11 @@ DRAFT_SYNTHESIS = ResponseContract("draft_synthesis_v1", obj(
         id=Field("string", nonblank=True), title=Field("string", nonblank=True),
         lines=Field("array", missing_reason="basis_rows_shape", item=obj(
             id=Field("string", nonblank=True), tag=Field("string", enum=tuple(sorted(BASIS_TAGS))),
-            text=Field("string", missing_reason="basis_row_text", nonblank=True),
+            text=Field("string", missing_reason="basis_row_text", nonblank=True, audiences=CUSTOMER),
             confidence_pct=Field("integer", instruction="integer from 0 to 100",
                                  missing_reason="confidence_missing", minimum=0, maximum=100),
-            quantity=Field("number", nullable=True, positive=True), unit=Field("string", nullable=True, nonblank=True),
+            quantity=Field("number", nullable=True, positive=True, audiences=CUSTOMER),
+            unit=Field("string", nullable=True, nonblank=True, audiences=CUSTOMER),
             # Owner (18 Nov 2026): the Quote Basis shows "Est." on a quantity the AI predicted rather than read.
             quantity_estimated=Field("boolean", nullable=True,
                                      instruction="true when quantity was predicted rather than stated or counted"),
@@ -278,8 +287,9 @@ DRAFT_SYNTHESIS = ResponseContract("draft_synthesis_v1", obj(
         )),
     )),
     line_items=Field("array", item=obj(
-        section=Field("string", nonblank=True), quantity=Field("number", positive=True), unit=Field("string", nonblank=True),
-        description=Field("string", missing_reason="item_row_shape", nonblank=True),
+        section=Field("string", nonblank=True), quantity=Field("number", positive=True, audiences=CUSTOMER),
+        unit=Field("string", nonblank=True, audiences=CUSTOMER),
+        description=Field("string", missing_reason="item_row_shape", nonblank=True, audiences=CUSTOMER),
         pricing_keyword=Field("string"), source_basis_line_id=Field("string", nonblank=True),
         # Both fields have active prompt/normaliser consumers. No amounts/authority.
         price_mode=Field("string", nullable=True, enum=("Priced", "Included")),

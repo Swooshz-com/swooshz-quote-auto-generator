@@ -19,6 +19,7 @@ import math
 import re
 import stat
 import struct
+from types import MappingProxyType
 import zipfile
 
 
@@ -62,6 +63,12 @@ _MESSAGES = {
     "package_ambiguous": "The design package holds more than one design.",
     "package_duplicate_pictures": "The design package has two pictures with the same file name.",
 }
+# The design files this intake reads, by the kind sniffed from their first bytes: the media
+# type a Quotation API caller declares, and the LIMITS key capping the file's size. The API's
+# create input is generated from this table (#306), so a kind added here reaches the API as
+# an additive change.
+DESIGN_FORMATS = MappingProxyType({"zip": ("application/zip", "package_bytes"),
+                                   "glb": ("model/gltf-binary", "glb_bytes")})
 _EXTENSION_KINDS = {".glb": "glb", ".zip": "zip", ".blend": "blend", ".fbx": "fbx", ".3ds": "3ds", ".gltf": "gltf"}
 _IMAGE_EXTENSIONS = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
 _IMAGE_MIME = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
@@ -171,10 +178,9 @@ def read_design(data: bytes, *, name: str | None = None) -> DesignEvidence:
         declared = _EXTENSION_KINDS.get("." + name.rsplit(".", 1)[1].lower())
         if declared is not None and declared != kind:
             raise IntakeRefused("model_mismatch")
-    if kind == "glb":
-        return _evidence_from_glb(data)
-    if kind == "zip":
-        return _read_package(data)
+    reader = {"glb": _evidence_from_glb, "zip": _read_package}.get(kind) if kind in DESIGN_FORMATS else None
+    if reader is not None:
+        return reader(data)
     if kind in ("blend", "fbx", "3ds"):
         raise IntakeRefused("model_needs_converter")
     raise IntakeRefused("model_unsupported")

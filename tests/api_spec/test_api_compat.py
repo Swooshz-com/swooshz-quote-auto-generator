@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from dataclasses import replace
 
+from webapp import api_catalogue
+from webapp.api_catalogue import CATALOGUE, ApiCatalogue
 from webapp.api_compat import compatibility_breaks
 from webapp.api_spec import SPEC_PATH, build_spec
 from scripts import check_api_compat
@@ -24,6 +27,11 @@ def changed(mutate):
     spec = copy.deepcopy(BASELINE)
     mutate(spec)
     return compatibility_breaks(BASELINE, spec)
+
+
+def one_of(spec):
+    """The create body's rule: design_files, design_model or both."""
+    return schemas(spec)["CreateQuoteRequest"]["anyOf"]
 
 
 def jobs_get(spec):
@@ -106,6 +114,16 @@ BLOCKED = {
                                         ["202"]["headers"].pop("Location"), "response 202 header Location removed"),
     "forbidden name removed": (lambda s: s["x-forbidden-fields"].remove("markup"),
                                "x-forbidden-fields: markup no longer forbidden"),
+    # The one-of rule: a body valid before must stay valid, whatever order the branches take.
+    "one-of branch needs another key": (lambda s: one_of(s)[0]["required"].append("notes"),
+                                        "one-of rule tightened: a body with only {design_files} is refused"),
+    "one-of branch swapped for another field": (lambda s: one_of(s)[1].update(required=["client_reference"]),
+                                                "one-of rule tightened: a body with only {design_model}"),
+    "one-of branch removed": (lambda s: one_of(s).pop(0), "a body with only {design_files} is refused"),
+    "one-of rule added to an open request": (lambda s: schemas(s)["QueueDraftRequest"].update(
+        anyOf=[{"required": ["notes"]}]), "drafts body: one-of rule tightened: a body with only {} is refused"),
+    "one-of rule as oneOf": (lambda s: schemas(s)["CreateQuoteRequest"].update(oneOf=one_of(s)),
+                             "oneOf of bare required branches is not supported"),
 }
 
 ALLOWED = {
@@ -126,6 +144,11 @@ ALLOWED = {
     "new response header": lambda s: jobs_get(s)["responses"]["200"]["headers"].update(
         {"X-Trace": {"schema": {"type": "string"}}}),
     "new forbidden name": lambda s: s["x-forbidden-fields"].append("cost_basis"),
+    "new one-of branch": lambda s: one_of(s).append({"required": ["notes"]}),
+    "one-of branches reordered": lambda s: one_of(s).reverse(),
+    "one-of branch needs fewer keys": lambda s: (one_of(s).append({"required": ["notes", "client_reference"]}),
+                                                 one_of(s)[-1]["required"].remove("notes")),
+    "one-of rule removed": lambda s: schemas(s)["CreateQuoteRequest"].pop("anyOf"),
 }
 
 
@@ -154,6 +177,29 @@ class CompatibilityTest(unittest.TestCase):
         schemas(baseline)["QueueDraftRequest"]["additionalProperties"] = True
         self.assertTrue(any("additionalProperties closed" in line
                             for line in compatibility_breaks(baseline, current)))
+        self.assertEqual(compatibility_breaks(current, baseline), [])
+
+    def test_a_one_of_change_from_the_feature_definition_is_checked(self):
+        """The rule comes from the create Field's require_any; editing it there reaches the check."""
+        def spec_with(groups):
+            create = replace(api_catalogue.create_request(), require_any=groups)
+            return build_spec(catalogue=ApiCatalogue(replace(op, request=create) if op.name == "create" else op
+                                                     for op in CATALOGUE.operations))
+        for groups in ((("design_files", "notes"), ("design_model",)), (("design_files",), ("client_reference",))):
+            with self.subTest(groups=groups):
+                self.assertTrue(any("one-of rule tightened" in line
+                                    for line in compatibility_breaks(BASELINE, spec_with(groups))))
+        self.assertEqual(compatibility_breaks(BASELINE, spec_with(
+            (("design_files",), ("design_model",), ("notes",)))), [])
+
+    def test_a_response_one_of_rule_cannot_be_loosened(self):
+        baseline, current = copy.deepcopy(BASELINE), copy.deepcopy(BASELINE)
+        for spec in (baseline, current):
+            schemas(spec)["JobView"]["properties"]["progress"] = {"type": "integer"}
+        schemas(baseline)["JobView"]["anyOf"] = [{"required": ["progress"]}]
+        breaks = compatibility_breaks(baseline, current)
+        self.assertTrue(any(line.startswith("GET /api/v1/jobs/{job_id} 200") and "one-of rule loosened" in line
+                            for line in breaks), breaks)
         self.assertEqual(compatibility_breaks(current, baseline), [])
 
     def test_a_preview_operation_is_outside_the_promise(self):

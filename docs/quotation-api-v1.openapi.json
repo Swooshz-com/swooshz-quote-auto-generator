@@ -1089,6 +1089,35 @@
           "data_url"
         ]
       },
+      "DesignModel": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "One design package or 3D model, read by the app's model intake. The media types grow as the intake learns new kinds; the file's first bytes must match the declared type, and each kind keeps the intake's own size cap (x-limits design_model_bytes is the largest).",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "application/zip",
+              "model/gltf-binary"
+            ]
+          },
+          "data_base64": {
+            "type": "string",
+            "maxLength": 89478488,
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$(?![\\s\\S])"
+          }
+        },
+        "required": [
+          "name",
+          "media_type",
+          "data_base64"
+        ]
+      },
       "CreateQuoteRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -1109,10 +1138,23 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "design_model": {
+            "$ref": "#/components/schemas/DesignModel"
           }
         },
-        "required": [
-          "design_files"
+        "required": [],
+        "anyOf": [
+          {
+            "required": [
+              "design_files"
+            ]
+          },
+          {
+            "required": [
+              "design_model"
+            ]
+          }
         ],
         "examples": [
           {
@@ -1273,6 +1315,7 @@
             "anyOf": [
               {
                 "type": "string",
+                "minLength": 1,
                 "maxLength": 32,
                 "pattern": "^(?!m2$).+$(?![\\s\\S])"
               },
@@ -1470,11 +1513,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "description": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2048
-          },
           "quantity": {
             "anyOf": [
               {
@@ -1490,6 +1528,7 @@
             "anyOf": [
               {
                 "type": "string",
+                "minLength": 1,
                 "maxLength": 32,
                 "pattern": "^(?!m2$).+$(?![\\s\\S])"
               },
@@ -1497,6 +1536,11 @@
                 "type": "null"
               }
             ]
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
           },
           "needs_confirmation": {
             "type": "array",
@@ -1519,9 +1563,9 @@
           }
         },
         "required": [
-          "description",
           "quantity",
           "unit",
+          "description",
           "needs_confirmation",
           "price"
         ]
@@ -2793,6 +2837,7 @@
     "pdf_pages_total": 96,
     "decoded_bytes_total": 134217728,
     "notes_utf8_bytes": 16384,
+    "design_model_bytes": 67108864,
     "basis_lines": 500,
     "creates_per_minute_per_tenant": 15,
     "active_jobs_per_tenant": 2,

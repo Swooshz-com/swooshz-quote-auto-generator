@@ -66,10 +66,13 @@ def check(schema, value, *, root):
         raise SchemaViolation("Wrong constant")
     if "enum" in schema and not any(type(value) is type(v) and value == v for v in schema["enum"]):
         raise SchemaViolation("Unknown enum value")
+    # A bare "required" (an anyOf branch naming which key a body must carry) applies to objects.
+    if "required" in schema and type(value) is dict and set(schema["required"]) - value.keys():
+        raise SchemaViolation("Missing field")
     if kind == "object":
         props = schema["properties"]
-        if set(schema["required"]) - value.keys():
-            raise SchemaViolation("Missing field")
+        if "required" not in schema:
+            raise SchemaViolation("Object schema without required")
         if schema.get("additionalProperties") is not False or value.keys() - props.keys():
             raise SchemaViolation("Unknown field or open schema")
         for key, child in value.items():

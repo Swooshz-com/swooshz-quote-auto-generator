@@ -220,10 +220,11 @@ def _resolve(node):
 
 
 def _structure(node):
-    """Type, keys, required keys, closure, items and enum; patterns and bounds are left to the spec."""
+    """Type, keys, required keys, closure, items and enum; patterns and bounds are left to the spec.
+    An object's anyOf of bare "required" branches is its require_any, compared separately."""
     node = _resolve(node)
     nullable = False
-    if "anyOf" in node:
+    if {"type": "null"} in node.get("anyOf", []):
         branches = [b for b in node["anyOf"] if b != {"type": "null"}]
         nullable, node = len(branches) == 1, _resolve(branches[0])
     kind = node["type"]
@@ -274,6 +275,8 @@ class SpecAgreementTest(unittest.TestCase):
                 schema = schema.get("oneOf", [schema])[0]
                 with self.subTest(operation=op.name, body=label):
                     self.assertEqual(_structure(field.schema()), _structure(schema))
+                    self.assertEqual([list(group) for group in field.require_any],
+                                     [branch["required"] for branch in _resolve(schema).get("anyOf", [])])
                     self.assertEqual(field_shape_support.omission_mismatches(field), [])
                 checked += 1
         self.assertEqual(checked, 8)
