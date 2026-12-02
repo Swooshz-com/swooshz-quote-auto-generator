@@ -16,6 +16,8 @@ from webapp.quote_context import QuoteContext
 
 ROOT = Path(__file__).resolve().parents[1]
 SQLITE_SOURCE = ROOT / "migrations/012_quote_api_admission.sql"
+# Caller grants (named scopes, caller policy) come with the quote service fixture.
+SERVICE_SOURCE = ROOT / "migrations/014_quote_service.sql"
 POLICY = json.dumps({"version": 1, "pricing_reference_ids": ["book_test"],
     "profile_ids": ["profile_test"], "active_pricing_reference_id": "book_test",
     "active_profile_id": "profile_test", "tax_rate": "0.09"})
@@ -84,7 +86,8 @@ def operator_change(connection, *, kind, expected=1, now=120, verifier=b"v" * 32
 def context(record):
     return QuoteContext("service", record.owner_subject, record.tenant_id, record.workspace_id,
         record.caller_id, record.revision, record.operations, "CustomerEstimateView",
-        record.authority_revision, (("registry_revision", record.authority_revision),), "test-reference")
+        record.authority_revision, (("registry_revision", record.authority_revision),), "test-reference",
+        record.caller_policy)
 
 
 class Audit:
@@ -101,6 +104,7 @@ class RegistryFixture(unittest.TestCase):
         self.now = 120
         with contextlib.closing(sqlite3.connect(self.path)) as c:
             c.executescript(SQLITE_SOURCE.read_text(encoding="utf-8"))
+            c.executescript(SERVICE_SOURCE.read_text(encoding="utf-8"))
             assert_fixture_schema(self,c)
             c.execute("create table fixture_audit (operation text,state text)")
             seed(c)
@@ -130,6 +134,30 @@ class RegistryFixture(unittest.TestCase):
 
     def ctx(self):
         return context(self.adapter.lookup(CID))
+
+    def test_named_scopes_and_caller_policy_come_from_the_grant_and_a_changed_grant_is_refused(self):
+        # Migration 014: a grant row replaces the 012 mask (which must then be 0); the fence rechecks
+        # both the operations and the caller policy the context was admitted with.
+        with self.transaction() as c:
+            c.execute("update sqag_quote_api_callers set operations_mask=0")
+            c.execute("insert into sqag_quote_api_caller_grants (tenant_id,caller_id,scopes,caller_policy) "
+                      "values ('tenant.test','caller.test','quote.read quote.write','straight_through')")
+        record = self.adapter.lookup(CID)
+        self.assertEqual((record.operations, record.caller_policy),
+                         (registry.CATALOGUE.names(), "straight_through"))
+        ctx = context(record)
+        with self.transaction() as c:
+            self.adapter.reserve(c, ctx, "create")
+        for change in ("update sqag_quote_api_caller_grants set caller_policy='confirm_first'",
+                       "update sqag_quote_api_caller_grants set scopes='quote.read'"):
+            with self.transaction() as c:
+                c.execute(change)
+            with self.subTest(change=change), self.transaction() as c, self.assertRaises(registry.RegistryError):
+                self.adapter.reserve(c, ctx, "create")
+        with self.transaction() as c:
+            c.execute("update sqag_quote_api_callers set operations_mask=255")
+        with self.assertRaises(registry.RegistryError):  # Grant and mask together: ambiguous, fails closed.
+            self.adapter.lookup(CID)
 
     def test_lookup_does_not_cache_rotated_or_revoked_verifiers_or_reset_counters(self):
         before = self.adapter.lookup(CID)
@@ -402,12 +430,13 @@ class RegistrySourceControls(unittest.TestCase):
             def __init__(self,rows): self.rows=rows
             def fetchone(self): return self.rows[0]
             def fetchall(self): return self.rows
-        rows=[]; isolation='read committed'; calls=[]
+        rows=[]; grants=[]; isolation='read committed'; calls=[]
         class Connection:
             def execute(self,sql,params=()):
                 calls.append(sql)
                 if 'session_user' in sql: return Cursor([dict(session_role='sqag_runtime',active_role='sqag_runtime')])
                 if 'transaction_isolation' in sql: return Cursor([dict(transaction_isolation=isolation)])
+                if 'sqag_quote_api_caller_grants' in sql: return Cursor(grants)
                 return Cursor(rows)
         @contextlib.contextmanager
         def factory(): yield Connection()
@@ -423,6 +452,20 @@ class RegistrySourceControls(unittest.TestCase):
             with self.assertRaisesRegex(registry.RegistryError,'^Quote registry unavailable$'): adapter.lookup(CID)
         rows[:]=[good,good]
         with self.assertRaises(registry.RegistryError): adapter.lookup(CID)
+        # Named scopes and caller policy from a grant row (migration 014); a grant beside a stored
+        # mask, an unknown scope or policy, or two grant rows fail closed.
+        rows[:]=[{**good,'operations_mask':0}]; grants[:]=[dict(scopes='quote.read',caller_policy='straight_through')]
+        record=adapter.lookup(CID)
+        self.assertEqual((record.operations,record.caller_policy),
+                         (registry.CATALOGUE.names(scope='quote.read'),'straight_through'))
+        for bad_rows,bad_grants in (([good],[dict(scopes='quote.read',caller_policy='straight_through')]),
+                                    ([{**good,'operations_mask':0}],[dict(scopes='quote.admin',caller_policy='confirm_first')]),
+                                    ([{**good,'operations_mask':0}],[dict(scopes='quote.write quote.read',caller_policy='confirm_first')]),
+                                    ([{**good,'operations_mask':0}],[dict(scopes='quote.read',caller_policy='skip_checks')]),
+                                    ([{**good,'operations_mask':0}],[dict(scopes='quote.read',caller_policy='confirm_first')]*2)):
+            rows[:]=bad_rows; grants[:]=bad_grants
+            with self.subTest(grants=bad_grants), self.assertRaises(registry.RegistryError): adapter.lookup(CID)
+        grants[:]=[]
         rows[:]=[good]; isolation='repeatable read'; calls.clear()
         with self.assertRaises(registry.RegistryError): adapter.lookup(CID)
         self.assertEqual(len(calls),2)

@@ -397,7 +397,8 @@ the owner-approved CI lane.
   change and the projected caller object leaves it out), that a field marked for
   the service caller appears as an optional field and passes the compatibility
   check, that AI confidence, pricing keywords, forbidden names and names with an
-  internal word in them (in any case, separator or plural form) cannot be marked or
+  internal word in them (in any case, separator or plural form, run together or
+  with a capital inside the word) cannot be marked or
   published by rename, that projected
   outputs of a synthetic draft hold only published keys, no internal values and
   match the spec, that estimate wording and `price to be discussed` stay exact, and

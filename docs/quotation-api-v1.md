@@ -410,8 +410,10 @@ field definitions: a field reaches them only once it is marked for the service c
 so a new feature field stays staff only until reviewed. A marker is refused on a name
 holding a name from the explicit forbidden-field list below, or one of the guard's own
 words (cost, internal, margin, AI confidence, pricing keywords, match terms, object
-families), in any case, separator or plural form, and on any name that is not a plain
-identifier; synonyms outside the list are not caught, so review of each
+families), in any case, separator or plural form, also run together or with a capital
+inside the word (`markUp`, `unitcost`), and on any name that is not a plain identifier.
+It matches on the name's letters, so a safe word that contains an internal one (`preview`
+holds `view`) is refused too; synonyms outside the list are not caught, so review of each
 marker stays the main control. Allow only estimate identity/status/notice, currency and
 precision, safe descriptions, quantities, units, confirmation needs, approved sale
 prices, totals, authorised tax summary, expiry and authenticated links.

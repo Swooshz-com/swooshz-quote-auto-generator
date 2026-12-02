@@ -28,7 +28,12 @@
       "sqag_telemetry_source_state",
       "sqag_schema_migrations",
       "sqag_quote_api_tenants",
-      "sqag_quote_api_callers"
+      "sqag_quote_api_callers",
+      "sqag_quote_workspaces",
+      "sqag_quote_api_caller_grants",
+      "sqag_quote_requests",
+      "sqag_quote_jobs",
+      "sqag_quote_receipts"
     ],
     "indexes": [
       "sqag_audit_events_actor_idx",
@@ -63,7 +68,10 @@
       "sqag_telemetry_source_state_workspace_idx",
       "sqag_quote_api_tenants_workspace_idx",
       "sqag_quote_api_callers_credential_uidx",
-      "sqag_quote_api_callers_subject_uidx"
+      "sqag_quote_api_callers_subject_uidx",
+      "sqag_quote_jobs_active_uidx",
+      "sqag_quote_jobs_claim_idx",
+      "sqag_quote_requests_expiry_idx"
     ],
     "routines": [
       {
@@ -360,6 +368,18 @@
       "tables": [
         "sqag_quote_templates"
       ]
+    },
+    {
+      "path": "migrations/014_quote_service_postgres.sql",
+      "sequence_no": 13,
+      "sha256": "e4e2e05cae948e2078e5ab80343f272610a90226ac5eb53a8ebd7437f9d8fb92",
+      "tables": [
+        "sqag_quote_api_caller_grants",
+        "sqag_quote_jobs",
+        "sqag_quote_receipts",
+        "sqag_quote_requests",
+        "sqag_quote_workspaces"
+      ]
     }
   ],
   "database_privileges": {
@@ -395,7 +415,12 @@
     },
     "sqag_quote_api_callers": {
       "privileges": []
-    }
+    },
+    "sqag_quote_workspaces": {"privileges": ["SELECT"]},
+    "sqag_quote_api_caller_grants": {"privileges": ["SELECT"]},
+    "sqag_quote_requests": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
+    "sqag_quote_jobs": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
+    "sqag_quote_receipts": {"privileges": ["SELECT", "INSERT", "UPDATE"]}
   },
   "maintenance_tables": {
     "sqag_quote_sessions": {"privileges": ["SELECT", "DELETE"]},
@@ -455,7 +480,12 @@
       "sqag_telemetry_events",
       "sqag_telemetry_source_state",
       "sqag_quote_api_tenants",
-      "sqag_quote_api_callers"
+      "sqag_quote_api_callers",
+      "sqag_quote_workspaces",
+      "sqag_quote_api_caller_grants",
+      "sqag_quote_requests",
+      "sqag_quote_jobs",
+      "sqag_quote_receipts"
     ],
     "unsupported_sql_relations": ["sqag_file_artifacts", "sqag_quote_artifacts"],
     "dynamic_sql_variables": {"webapp/server.py": ["table"], "webapp/forensics.py": ["table"], "scripts/enforce_forensic_retention.py": []},

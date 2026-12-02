@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEDICATED = "sqag_quote_api_reject_binding_change"
 MIGRATION_012 = "012_quote_api_admission_postgres.sql"
 MIGRATION_013 = "013_quote_templates_postgres.sql"
+MIGRATION_014 = "014_quote_service_postgres.sql"
 LEGACY_ROUTINES = {"sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"}
 # Frozen pre-012 dependencies, independent of the current manifest.
 LEGACY_LINKS = {
@@ -166,7 +167,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         self.assertTrue(report["safeToApply"], report)
         self.assertEqual(report["blockers"], [])
         self.assertEqual(report["appliedMigrationIds"], [m.migration_id for m in catalog.manifest[:10]])
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_012, MIGRATION_013])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_012, MIGRATION_013, MIGRATION_014])
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
             assert_runtime_surfaces(self, "postgresql://sqag_runtime@localhost/synthetic")
         self.assertFalse(any("sqag_schema_migrations" in sql for sql in catalog.calls[1:]))
@@ -253,7 +254,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(11)
         report = catalog.inspect()
         self.assertTrue(report["safeToApply"], report)
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_013])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_013, MIGRATION_014])
         self.assertNotIn("sqag_quote_templates", catalog.tables)
         # Quote templates are optional until 013 is applied: admission must not require the table.
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
@@ -263,7 +264,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(12)
         report = catalog.inspect()
         self.assertEqual(report["blockers"], [])
-        self.assertEqual(report["pendingMigrationIds"], [])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014])
         self.assertEqual(report["appliedMigrationIds"][-1], MIGRATION_013)
         spec = next(item for item in migrations.MIGRATION_OBJECTS if item.migration_id == MIGRATION_013)
         for kind in ("table", "index"):
@@ -273,6 +274,35 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
             else:
                 del catalog.indexes[spec.indexes[0].name]
             with self.subTest(kind=kind):
+                self.assertFalse(catalog.inspect()["safeToApply"])
+
+    def test_code_ahead_of_database_013_runs_without_quote_service_tables_until_014_is_applied(self):
+        catalog = Catalog(12)
+        report = catalog.inspect()
+        self.assertTrue(report["safeToApply"], report)
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014])
+        self.assertNotIn("sqag_quote_requests", catalog.tables)
+        # Nothing composes the quote service into startup: runtime surfaces must not require 014.
+        with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
+            assert_runtime_surfaces(self, "postgresql://sqag_runtime@localhost/synthetic")
+
+    def test_applied_014_objects_are_checked_and_each_missing_object_fails(self):
+        catalog = Catalog(13)
+        report = catalog.inspect()
+        self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], []))
+        self.assertEqual(report["appliedMigrationIds"][-1], MIGRATION_014)
+        spec = next(item for item in migrations.MIGRATION_OBJECTS if item.migration_id == MIGRATION_014)
+        self.assertEqual(len(spec.tables), 5)
+        self.assertEqual(len(spec.indexes), 3)
+        for table in spec.tables:
+            catalog = Catalog(13)
+            catalog.relations = [r for r in catalog.relations if r["name"] != table.name]
+            with self.subTest(table=table.name):
+                self.assertFalse(catalog.inspect()["safeToApply"])
+        for index in spec.indexes:
+            catalog = Catalog(13)
+            del catalog.indexes[index.name]
+            with self.subTest(index=index.name):
                 self.assertFalse(catalog.inspect()["safeToApply"])
 
 

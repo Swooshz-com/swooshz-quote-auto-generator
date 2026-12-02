@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from webapp.api_catalogue import CATALOGUE
+from webapp.api_catalogue import CALLER_POLICIES, CATALOGUE
 
 
 QUOTE_OPERATIONS = CATALOGUE.names()
@@ -22,6 +22,8 @@ class QuoteContext:
     authority_revision: str
     authority_snapshot: tuple[tuple[str, str], ...]
     request_reference: str
+    # The caller key's fixed policy (sqag_quote_api_caller_grants); staff always confirm first.
+    caller_policy: str = "confirm_first"
 
     def __post_init__(self):
         if self.auth_mode not in {"staff", "service"}:
@@ -37,6 +39,9 @@ class QuoteContext:
             len(pair) != 2 or any(type(v) is not str or not v or len(v) > 512 for v in pair)
             for pair in snapshot
         ):
+            raise ValueError("Invalid quote authority")
+        if self.caller_policy not in CALLER_POLICIES or (
+                self.auth_mode == "staff" and self.caller_policy != "confirm_first"):
             raise ValueError("Invalid quote authority")
         expected = "CustomerEstimateView" if self.auth_mode == "service" else "staff_internal"
         if self.projection != expected:
