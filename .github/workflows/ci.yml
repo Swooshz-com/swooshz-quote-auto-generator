@@ -121,6 +121,58 @@ jobs:
       - name: Run API spec tests
         run: python -m unittest tests.api_spec.test_api_spec_generation tests.api_spec.test_api_compat
 
+  blender-helper:
+    name: Blender helper
+    runs-on: ubuntu-24.04
+    needs:
+      - retrospective_exact_starting_head_red
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+
+      - name: Restore pinned Blender files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/blender-dist
+          key: blender-helper-dist-${{ hashFiles('blender_helper/dist.lock') }}
+
+      - name: Fetch and check pinned Blender files
+        run: python scripts/fetch_blender_helper_dist.py .tmp/blender-dist
+
+      - name: Build helper image
+        run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:ci blender_helper
+
+      - name: Run helper service tests in the image's own Python
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint /usr/local/bin/sqag-python
+          sqag-blender-helper:ci -m unittest tests.test_blender_helper_service
+
+      - name: Run Blender helper container tests
+        env:
+          SQAG_BLENDER_HELPER_IMAGE: sqag-blender-helper:ci
+          SQAG_BLENDER_HELPER_REQUIRED: "1"
+        run: python -m unittest -v tests.test_blender_helper_container
+
+      - name: Publish render time and memory per format
+        if: always()
+        run: |
+          if [ -f _logs/blender-helper/measurements.json ]; then
+            {
+              echo "### Blender helper measurements (2 CPU, 4 GiB)"
+              echo '```json'
+              cat _logs/blender-helper/measurements.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   uat-checklist-controls:
     name: Release UAT checklist controls
     runs-on: ubuntu-latest
