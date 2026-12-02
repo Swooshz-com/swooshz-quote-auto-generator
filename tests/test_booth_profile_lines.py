@@ -5,6 +5,7 @@ sizing, normalisation and finalisation; no network and no paid calls.
 """
 import copy
 import json
+import re
 import unittest
 from unittest import mock
 
@@ -311,9 +312,16 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
                         continue
                     matched.add(before["item"])
                     expected = dict(before)
-                    # Unwrapped, "[ 36 sqm ... ]" is read as 36 sqm whatever its row says, so that row stays as drafted.
-                    if line["quantity"] == 36 and line["text"] != "[ 36 sqm booth floor kit ]":
+                    reference = line["text"].partition("]")[0] if line["text"].startswith("[") else ""
+                    # Unwrapped, "[ 36 sqm ... ]" is read as 36 sqm whatever its row says, and a "[ ... 6m x 6m ... ]"
+                    # reference is never rewritten so it would still state the old size (#385 K1): those rows stay as drafted.
+                    if line["quantity"] == 36 and line["text"] != "[ 36 sqm booth floor kit ]" and "6m x 6m" not in reference:
                         expected.update(line=(size["area"], "sqm"), row=(size["area"], "sqm"))
+                        if not line["pricing_keyword"]:
+                            # #385 K1: the row's own 6m x 6m follows the applied size too, and a size that now leads
+                            # the text is read as the line's quantity.
+                            expected["text"] = re.sub(r"(?<![\d.])6m? x 6m?\b", size["project"]["booth_size"],
+                                                      expected["text"]).removeprefix(f"{size['area']:g} sqm ")
                     if line["quantity"] == 36:
                         # Words of a resized row follow its size, as before; its catalogue reference stays.
                         for value in (after, expected):

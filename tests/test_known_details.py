@@ -440,6 +440,68 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertIsNone(webapp.staff_footprint_rescale(parsed, staff, default)[1])
         self.assertIsNone(webapp.staff_footprint_rescale(parsed, staff, staff)[1])
 
+    def test_rescale_rewrites_a_stated_floor_size_in_row_text(self):
+        # #385 K1: after Apply the full-floor lines no longer state the AI's 8m x 9m (72 sqm) booth.
+        parsed = {"project": {"booth_width": 8, "booth_depth": 9},
+                  "line_items": [{"quantity": 72, "unit": "sqm", "description": "Carpet throughout the 8m x 9m floor"},
+                                 {"quantity": 72, "unit": "sqm", "description": "Platform 8 m x 9 m x 100mm H, 2m x 3m store"},
+                                 {"quantity": 12, "unit": "sqm", "description": "Wall graphic 3m x 4m on the 8m x 9m booth"},
+                                 {"quantity": 72, "unit": "sqm", "description": "[ Floor 8m x 9m ] - full floor"}],
+                  "quote_basis_sections": [{"id": "floor", "lines": [
+                      {"quantity": 72, "unit": "sqm", "text": "Carpet throughout the 8m x 9m floor"}]}]}
+        ai = webapp.booth_dimensions_from_payload({"project": parsed["project"]})
+        area_only = webapp.booth_dimensions_result(None, None, 96, "staff")
+        result, rescale = webapp.staff_footprint_rescale(parsed, area_only, ai)
+        self.assertEqual([(row["quantity"], row["description"]) for row in result["line_items"]], [
+            (96, "Carpet throughout the 96 sqm floor"),
+            (96, "Platform 96 sqm, 100mm H, 2m x 3m store"),
+            # Not a full-floor row, so its text and size stay as drafted.
+            (12, "Wall graphic 3m x 4m on the 8m x 9m booth"),
+            # The size sits in a catalogue reference that is never rewritten, so the row stays as drafted.
+            (72, "[ Floor 8m x 9m ] - full floor"),
+        ])
+        self.assertEqual(result["quote_basis_sections"][0]["lines"][0],
+                         {"quantity": 96, "unit": "sqm", "text": "Carpet throughout the 96 sqm floor"})
+        # The note counts only the lines Apply changed.
+        self.assertEqual(rescale["resized_line_count"], 2)
+        self.assertIn("so 2 full-floor lines were resized", webapp.staff_booth_rescale_note(rescale))
+        # A width and depth from Known details are written as such, and a height stays after them.
+        result, rescale = webapp.staff_footprint_rescale(parsed, webapp.booth_dimensions_result(8, 12, None, "staff"), ai)
+        self.assertEqual([row["description"] for row in result["line_items"][:2]],
+                         ["Carpet throughout the 8m x 12m floor", "Platform 8m x 12m x 100mm H, 2m x 3m store"])
+        self.assertEqual(rescale["resized_line_count"], 2)
+        self.assertEqual(parsed["line_items"][0]["description"], "Carpet throughout the 8m x 9m floor")
+
+    def test_applied_size_rewrites_the_old_floor_size_in_quote_basis(self):
+        # #385 K1 end to end: the AI drafts an 8m x 9m booth; Known details says 96 sqm; staff press Apply.
+        reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)},
+                             carpet_quantity=72)
+        floor_text = "sqm synthetic carpet tile throughout the 8m x 9m floor"
+        reply["quote_basis_sections"][0]["lines"][0]["text"] = floor_text
+        reply["line_items"][0]["description"] = floor_text
+        result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
+        applied = result["known_details_size_proposal"]["applied"]
+        # The synthetic catalogue does not match the longer wording; the resize runs before matching either way.
+        floor_line = next(line for line in self.basis_lines(applied) if "floor" in line.get("text", ""))
+        self.assertEqual((webapp.parse_float_or_none(floor_line["quantity"]), floor_line["text"]),
+                         (96, "sqm synthetic carpet tile throughout the 96 sqm floor"))
+        floor_row = next(row for row in applied["line_items"] if row["source_basis_line_id"] == "carpet")
+        self.assertEqual((floor_row["quantity"], floor_row["description"]),
+                         (96, "sqm synthetic carpet tile throughout the 96 sqm floor"))
+        self.assertNotIn("8m x 9m", json.dumps(applied["quote_basis_sections"]))
+        self.assertNotIn("8m x 9m", json.dumps(applied["line_items"]))
+        # Other lines are unchanged, and the note counts the one line Apply changed.
+        shown, kept = (next(line for line in self.basis_lines(draft) if line.get("pricing_keyword") == GRAPHIC)
+                       for draft in (result, applied))
+        self.assertEqual((webapp.parse_float_or_none(kept["quantity"]), kept["text"]), (12, shown["text"]))
+        self.assertEqual(self.row(applied, GRAPHIC), self.row(result, GRAPHIC))
+        self.assertEqual(self.known_details_notes(applied), [
+            "Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, so 1 full-floor line was "
+            "resized to match. Check the other area-based quantities before generating.",
+        ])
+        # Before Apply the draft keeps the AI's own wording.
+        self.assertIn("throughout the 8m x 9m floor", json.dumps(result["quote_basis_sections"]))
+
     def test_resized_predicted_line_keeps_its_est_mark(self):
         # G2 round 1 F3: the AI predicted 36 sqm (Est.); after the resize to 93 sqm the line still shows Est.
         project = {"booth_width": 6, "booth_depth": 6, "staff_booth_size": staff_reply(area=93)}
