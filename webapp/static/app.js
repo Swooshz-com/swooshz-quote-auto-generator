@@ -11374,8 +11374,11 @@ function outputRowsValid(rows = state.outputRows) {
       errors.push(`${label}: Quantity must be greater than 0.`);
     }
     if (row.price_mode !== "Included" && !outputPricingIsDeferred(row)) {
-      const unitPrice = ownedCommercial ? effectiveOutputUnitPrice(row) : numberOrNull(row.unit_price_override);
-      const catalogUnitPrice = ownedCommercial ? null : numberOrNull(row.catalog_unit_price);
+      // A row the server priced holds its price in its authority, which is what Output shows; its cached
+      // catalogue price is display only, so a row showing "???" always needs a price here too.
+      const authorityPriced = ownedCommercial || Object.hasOwn(row, "pricing_authority");
+      const unitPrice = authorityPriced ? effectiveOutputUnitPrice(row) : numberOrNull(row.unit_price_override);
+      const catalogUnitPrice = authorityPriced ? null : numberOrNull(row.catalog_unit_price);
       const unitPriceKind = unitPriceEditKind(row.unit_price_override);
       if (unitPriceKind === "invalid") {
         errors.push(`${label}: Unit price must be a number or Included.`);
@@ -11763,26 +11766,39 @@ function applyOutputIncludedAction(button) {
   return "committed";
 }
 
+// "Use reference price" never does nothing: a row it cannot price says why, and the price can still be typed.
+function refuseOutputReferencePricing(index, reason) {
+  const label = Number.isInteger(index) && index >= 0 ? `Row ${index + 1}: ` : "";
+  renderOutputValidationMessages([label + reason]);
+  return "unchanged";
+}
+
 async function applyOutputReferencePricing(button) {
-  if (appIsBusy() || !button?.isConnected || !elements.pricingMatchesBody.contains(button)) return "unchanged";
+  // A click while another step runs, or on a control already redrawn, has no row left to answer for; a
+  // disabled control already says why on its own ("Catalogue price unavailable").
+  if (appIsBusy() || !button?.isConnected || button.disabled || !elements.pricingMatchesBody.contains(button)) return "unchanged";
   const pending = activeOutputEditor;
   const index = state.outputRows.indexOf(pending?.row);
   if (!pending || index < 0 || pending.revision !== state.outputRevision
-    || !button.closest(".output-edit-cell")?.contains(pending.editor)) return "unchanged";
+    || !button.closest(".output-edit-cell")?.contains(pending.editor)) {
+    return refuseOutputReferencePricing(Number(button.dataset?.outputRow), "This row changed before its reference price was used. Choose Use reference price again.");
+  }
   const row = state.outputRows[index];
   const price = outputCatalogueBaseline(row);
   const reference = currentPricingReference();
   const item = outputReferenceCatalogItem(row, reference);
-  if (price === null || !item) return "unchanged";
+  if (price === null || !item) return refuseOutputReferencePricing(index, "No catalogue price in the current pricing reference matches this row. Enter its price instead.");
   const rowId = String(row.source_basis_line_id || "");
-  if (!rowId || state.outputRows.filter((entry) => entry.source_basis_line_id === rowId).length !== 1) return "unchanged";
+  if (!rowId || state.outputRows.filter((entry) => entry.source_basis_line_id === rowId).length !== 1) {
+    return refuseOutputReferencePricing(index, "This row is not linked to exactly one Quote Basis line, so its reference price cannot be confirmed. Enter its price instead.");
+  }
   const next = { ...row, pricing_keyword: item.id, price_mode: "Priced" };
   delete next.deferred_pricing;
   delete next.display_price;
   const authority = normalizeOutputPricingAuthority(
     buildPricingAuthority("catalog", next, { price, reference, catalogItem: item }), next, { reference, catalogItem: item },
   );
-  if (!authority) return "unchanged";
+  if (!authority) return refuseOutputReferencePricing(index, "The catalogue item no longer matches this row's section, description or unit. Enter its price instead.");
   revokeOutputEditor();
   next.pricing_authority = authority;
   const scope = currentBrowserRecoveryScope();

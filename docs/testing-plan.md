@@ -609,9 +609,23 @@ the owner-approved CI lane.
   responses, including context changes inside the production HTTP helper's CSRF
   refresh and valid advancing selected-row ledger acknowledgements. Keep the
   edited Output subset, manual FX prices and Reset snapshot;
-  never rebuild all basis rows as a side effect of selecting one price. Run
+  never rebuild all basis rows as a side effect of selecting one price. Use
+  reference price never does nothing: on an enabled control, a row it cannot
+  price (editor gone or the row changed, no matching catalogue price, a row not
+  linked to exactly one Quote Basis line, a catalogue item that no longer fits)
+  gets a "Row N:" message saying why; a disabled control says why in its title.
+  Output checks a row's price the way the table shows it: a row the server left
+  without a price ("???") needs one, and a refused selection gives its reason,
+  whatever the quote's commercial state (`outputRowsValid`). Run
   `python -m unittest tests.test_output_reference_selection` for the closure
-  matrix and a rendered duplicate, target grant, reopen and protected XLSX check.
+  matrix (each refusal and the price rule) and a rendered duplicate, target
+  grant, reopen and protected XLSX check. Section 7 of
+  `scripts/playwright-reinclusion-decisions.mjs` replays the release copy's
+  edited-size sequence from release UAT: a generated quote reopened with sizes changed
+  on Quote Basis (Enter; Escape then click away), a price cancelled in the older
+  Output, Download back to Quote Basis, Confirm: each line keeps its catalogue
+  price at its new size, and a row whose price was taken away asks for one and
+  is priced again by Use reference price.
   Before each reference-outage baseline, the driver finishes the old document's
   pending draft-save owner. Queued debounce work is synchronised through the
   existing save operation; in-flight acknowledgements are awaited before either
