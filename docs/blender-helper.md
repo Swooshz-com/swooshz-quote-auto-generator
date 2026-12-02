@@ -1,0 +1,161 @@
+# Blender helper
+
+A small, locked-down service that turns one 3D file into four pictures, a list of measurements and a `.glb`.
+SQAG's own `.glb` reader (`webapp/model_intake.py`, `read_design`) then reads that `.glb`, so every 3D
+format ends in the same design evidence as a design package or a bare `.glb`.
+
+Status: built and tested in CI only. Nothing in the app calls it yet (the staff Upload change and the API's
+`create` will, as a background job, never in the request thread), and it is not deployed anywhere. Running it
+on rehearsal or live is a separate step with its own owner OK.
+
+## What it takes and gives back
+
+| Format | Read by | Units |
+| --- | --- | --- |
+| `.blend` (Blender 4.5 and newer files, plain or compressed) | `open_mainfile`, scripts off | Known from the scene's unit system and scale; `NONE` counts as unknown |
+| `.fbx` (binary) | Blender's C++ FBX importer | Known: the importer applies the file's own unit scale |
+| `.3ds` | `io_scene_3ds` add-on (pinned, reviewed below) | Unknown: the format states none |
+| `.obj` | Blender's OBJ importer | Unknown: the format states none |
+| `.glb` | Blender's glTF importer | Metres by definition |
+
+The type is checked from the file's first bytes against the type the caller declared; a mismatch is refused.
+Text `.fbx`, `.gltf` with outside files, `.dae`, `.max`, `.skp`, `.usd` and `.stl` are not taken.
+
+For every file the helper loads it into an empty Blender, moves its objects into a new scene of its own,
+scales the scene to metres where the unit is known, measures every drawn object (world-space size, Blender
+axes: x width, y depth, z up), exports a `.glb` (glTF's +Y up, modifiers applied, no cameras, lights,
+animation or extras), then renders four views (front, left and right three-quarter, top) framed to the
+model's bounds: Cycles on the CPU, 8 samples with the fast denoiser, 1600 x 1067 JPEG at quality 85.
+
+## Calling it
+
+`blender_helper/client.py` is the reference client (standard library only).
+
+`POST /v1/convert` with the file as the body and:
+
+| Header | Value |
+| --- | --- |
+| `X-Helper-Kind` | `blend`, `fbx`, `3ds`, `obj` or `glb` |
+| `X-Helper-Time` | Unix seconds; refused when more than 120 s from the helper's clock |
+| `X-Helper-Signature` | Hex HMAC-SHA256 with the shared key over `sqag-helper-v1`, time, kind and the body's SHA-256 hex, joined by newlines |
+| `Content-Length` | Required; chunked bodies are refused |
+
+A signature is accepted once. The answer is JSON:
+
+- `kind`, `blender` (the pinned version).
+- `facts`: `units` (`known`, `scale_to_metres`), `size` (overall, metres), `counts` (objects, triangles),
+  `objects` (up to 500: name, type, size, up to 16 plain custom properties), `notes` (codes such as
+  `units_unknown`, `linked_file_missing`, `image_file_missing`, `text_file_missing`, `objects_truncated`).
+  Rebuilt by the service from what Blender wrote: names are cut to 120 characters, control characters removed,
+  numbers bounded. Still untrusted input for the app.
+- `views`: four `{name, mime: image/jpeg, data: base64}`, each at most 1 MiB.
+- `glb`: base64, at most 64 MiB.
+- `stats`: `seconds`, `cpu_seconds`, `peak_memory_bytes` for the Blender process.
+
+Refusals are `{"error": code, "message": plain text}` and never echo file content:
+
+| Code | Status | When |
+| --- | --- | --- |
+| `bad_request` | 400 | Missing or malformed headers, chunked body, short body |
+| `unauthorised` | 401 | Bad, expired or reused signature |
+| `not_found` | 404 | Any other path |
+| `too_large` | 413 | Body over the input cap (checked before the body is read) |
+| `wrong_kind` | 415 | First bytes do not match the declared kind |
+| `unreadable` | 422 | Blender could not open the file, or its outputs failed the checks |
+| `nothing_to_show` | 422 | Nothing measurable in the file |
+| `too_slow` | 422 | Time limit reached; the whole process group is killed |
+| `out_of_memory` | 422 | Blender was killed by the memory cap |
+| `output_too_large` | 422 | A picture, the `.glb` or a written file passed its cap |
+| `busy` | 503 | One conversion running and the waiting slots full |
+| `failed` | 500 | Anything unexpected (fixed message) |
+
+`GET /healthz` answers `{"ok": true, "blender": "5.2.5"}`.
+
+Settings (environment): `HELPER_SIGNING_KEY` (required, at least 32 characters), `HELPER_MAX_INPUT_BYTES`
+(default 128 MiB), `HELPER_TIME_LIMIT` (600 s), `HELPER_THREADS` (2), `HELPER_MAX_WAITING` (2),
+`HELPER_PORT` (8080).
+
+## Controls for untrusted files
+
+| Threat | Control | Test |
+| --- | --- | --- |
+| Scripts in a `.blend` (registered text blocks, Python drivers) | `blender -b -Y --factory-startup --offline-mode`, `open_mainfile(use_scripts=False)` | Container: `hostile.blend` leaves no canary file; the positive control with `-y` writes them |
+| Scripts that run with auto-run off (Freestyle style modules) and render-time writes (compositor File Output nodes) | The file's scenes are never rendered: objects move to a new scene, every other scene is removed, Freestyle, compositing, the sequencer and OSL are off in every scene | Same test: Freestyle and compositor canaries appear only in the control |
+| Links to outside files (`.blend` libraries, pictures, external texts, `.mtl`) | The container holds only Blender, the helper and the one file; no host folders are mounted; missing links are noted by code, paths never echoed | Container: `linked.blend` loads the 50 m host object, picture and text in the control, nothing in the helper |
+| Network | Internal-only network shared with the app alone (in tests: a Docker `--internal` network) | Container: connect and DNS fail from the helper, succeed from the default network (control) |
+| Secrets | Only the signing key; Blender runs with a minimal environment (no key); the service is marked non-dumpable so same-user processes cannot read its environment or memory | Unit: Blender's environment; container: `/proc/1/environ` and `/proc/1/mem` unreadable as the helper user |
+| Resource use | 2 CPU, 4 GiB, 256 processes (container); one conversion at a time, 2 waiting; 600 s limit with a process-group kill; per-process file-size (256 MiB), open-file (256) and core-dump (0) limits; Blender is the first choice of the out-of-memory killer | Unit: each limit with a fake Blender; container: 1 MiB input cap, 5 s time limit, and a small `.blend` that needs about three times the 4 GiB cap once opened (the container's own out-of-memory count must rise) |
+| Leftover processes or files between conversions | Each conversion gets new folders that are deleted afterwards, and every other process of the helper user is killed after each conversion | Unit: the stray-process sweep; container: no Blender process after a kill |
+| Crashing importers | A fresh Blender per file, non-root user, read-only system disk; a crash is a refusal, never a retry | Container: an unreadable `.blend` is refused |
+| Outputs from a possibly compromised Blender | Facts rebuilt and bounded; pictures must be JPEG within 1 MiB, the model a `.glb` within 64 MiB, no symbolic links; the app's own `.glb` reader checks the model again | Unit: each output check |
+| Third-party code | Blender 5.2.5 LTS and the add-on pinned by SHA-256 in `blender_helper/dist.lock`, checked at fetch and again in the image build; base image pinned by digest | CI builds from the lock |
+
+Logs are one content-free line per request (`helper status=... result=... bytes=... seconds=...`): no file
+names, object names or content. Blender's own output stays in the job folder and is deleted with it.
+
+## Runtime flags
+
+The container tests start the helper the way it should run in service (`HELPER_RUN_FLAGS` in
+`tests/test_blender_helper_container.py` is the source):
+`--read-only`, a 1 GiB in-memory `/scratch` owned by user 10001, `--cap-drop ALL`,
+`--security-opt no-new-privileges`, `--pids-limit 256`, `--cpus 2`, `--memory 4g --memory-swap 4g`,
+on an `--internal` network with the app. The image itself runs as user 10001.
+
+Not checked yet: whether Coolify can give the helper an internal-only network with no outbound access and
+these flags. That is checked on rehearsal before any live OK.
+
+## Pinned outside files
+
+`blender_helper/dist.lock` lists each file's SHA-256, name and address:
+
+- Blender 5.2.5 LTS for Linux x64 from download.blender.org; the hash matches blender.org's published
+  `blender-5.2.5.sha256`. 5.2 opens the design tool's Blender 5.2 files.
+- `io_scene_3ds` 3.0.2 ("Autodesk 3D Studio (.3ds)", maintainer Sebastian Sille, GPL-3.0-or-later) from
+  extensions.blender.org, hash as listed by the extensions site. Reviewed on 2 Dec 2026 before use: four files
+  (`__init__.py`, `import_3ds.py`, `export_3ds.py`, `blender_manifest.toml`); no network, subprocess, `eval`
+  or `exec` (`importlib` only reloads its own two modules); the importer opens only the given file and pictures by name next to it (the helper
+  turns picture search off); its manifest asks only for file access. Known limit: its exporter skips objects
+  with more than 65,535 array items.
+- Base image `debian:trixie-slim` by multi-arch digest (in the Dockerfile).
+
+`scripts/fetch_blender_helper_dist.py` downloads into a folder and checks every hash; CI caches that folder.
+A plain `docker build blender_helper` downloads and checks them itself.
+
+Licence: Blender is GPL. Running it as a separate internal service is internal use; `convert.py` calls
+Blender's Python API and is not distributed.
+
+## Measurements
+
+Render time and memory per format are measured by the container tests on every run (helper capped at 2 CPU
+and 4 GiB) and published in the `Blender helper` CI job summary; `_logs/blender-helper/measurements.json` holds
+the numbers of a local run. Test booth: 9 parts, 36,576 triangles, one small packed picture, 4 views.
+
+First recorded run, 2 Dec 2026, local Docker Desktop (Windows host, Linux engine), helper capped at 2 CPU:
+
+| File | Wall time | CPU time | Peak memory (Blender) |
+| --- | --- | --- | --- |
+| `booth.blend` | 67 s | 128 s | 1,610 MiB |
+| `booth_cm.blend` (centimetres, compressed) | 73 s | 140 s | 1,612 MiB |
+| `booth.fbx` | 74 s | 139 s | 1,616 MiB |
+| `booth.obj` | 84 s | 158 s | 1,609 MiB |
+| `booth.3ds` (8 parts; see the add-on limit) | 63 s | 118 s | 1,594 MiB |
+| `booth.glb` | 76 s | 144 s | 1,630 MiB |
+
+About 15 s per view; loading, measuring and the `.glb` export take a few seconds. Peak memory is mostly
+Blender and Cycles themselves, so the 4 GiB cap leaves room for larger booths. The peak counts Blender's own
+program files, which the kernel can drop and reload under pressure, so the test booth sits near a 1 GiB cap:
+refused there locally and in one CI run, not in another. The memory-cap test therefore uses a file that needs
+about three times the 4 GiB cap (20 subdivided objects of about 600 MiB each, killed in about 30 s).
+For comparison, 16 samples with the default denoiser took about 43 s per view on the same machine.
+Real design files with large textures or millions of triangles will take longer; the 600 s limit refuses
+anything slower. These are test-machine numbers, not the server's: the server's own numbers come from the
+rehearsal run.
+
+## Files
+
+- `blender_helper/Dockerfile`, `dist.lock`: the image.
+- `blender_helper/service.py`: HTTP service, admission, limits, output checks.
+- `blender_helper/convert.py`: the script Blender runs for one file.
+- `blender_helper/client.py`: signing client.
+- Tests: `tests/test_blender_helper_service.py` (no Blender), `tests/test_blender_helper_container.py`
+  (real image), fixture scripts in `tests/blender_helper/`.
