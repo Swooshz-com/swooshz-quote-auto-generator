@@ -3,10 +3,11 @@
 Run by tests/test_blender_helper_container.py as
     blender -b -Y --factory-startup --offline-mode --python make_fixtures.py -- OUT HOSTDATA CANARY
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
-booth.3ds, booth.glb, empty.blend, hostile.blend and linked.blend. HOSTDATA receives the files
+booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend and hungry.blend. HOSTDATA receives the files
 linked.blend points at by absolute path. hostile.blend carries three scripts that would write
 into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
-plus a compositor File Output node aimed there.
+plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
+several times the helper's 4 GiB memory cap once Blender evaluates them.
 
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
 """
@@ -29,6 +30,7 @@ PARTS = (
     ("comp__7__shelf", (0.8, 0.3, 0.03), (-2.5, 0.5, 1.6)),
     ("comp__8__plinth", (0.5, 0.5, 0.9), (-1.5, -0.5, 0.5)),
 )
+HUNGRY_OBJECTS = 20  # about 600 MiB each once evaluated (measured): about 12 GiB, three times the 4 GiB cap
 COLOURS = ((0.7, 0.7, 0.72), (0.1, 0.3, 0.6), (0.9, 0.9, 0.9), (0.8, 0.4, 0.1))
 
 
@@ -223,7 +225,20 @@ def linked():
     save("linked.blend")
 
 
+def hungry():
+    """About 0.5 MB on disk; once evaluated, each object is a mesh of about 6.3 million faces (about 600 MiB),
+    and Blender builds them one by one, so memory grows past the cap instead of failing one huge allocation."""
+    scene = fresh()
+    for index in range(HUNGRY_OBJECTS):
+        obj = box(f"hungry_{index}", (0.5, 0.5, 0.5), (index * 0.6, 0.0, 0.25), 1.0)
+        subdivide = obj.modifiers.new("subdivide", "SUBSURF")
+        subdivide.levels = subdivide.render_levels = 10
+        scene.collection.objects.link(obj)
+    save("hungry.blend")
+
+
 exports()
 hostile()
 linked()
+hungry()
 print("SQAG_FIXTURES_DONE")

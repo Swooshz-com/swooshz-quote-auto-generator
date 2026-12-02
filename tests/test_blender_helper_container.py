@@ -74,6 +74,11 @@ def jpeg_size(data):
     raise AssertionError("no JPEG frame header")
 
 
+def brief(answer):
+    """An answer without its pictures and model, for assertion messages."""
+    return {key: value for key, value in answer.items() if key not in ("views", "glb")}
+
+
 def writable_dir(parent, name):
     path = Path(parent) / name
     path.mkdir()
@@ -187,6 +192,11 @@ class BlenderHelperContainerTests(unittest.TestCase):
         for got, want in zip(size, BOOTH):
             self.assertAlmostEqual(got, want, delta=tolerance or 10 ** -places)
 
+    def oom_kills(self, name):
+        """Processes the kernel's out-of-memory killer has killed in this container (its cgroup's own count)."""
+        events = docker("exec", name, "cat", "/sys/fs/cgroup/memory.events").stdout.decode().split()
+        return int(events[events.index("oom_kill") + 1])
+
     def helper_processes(self, name):
         rows = docker("top", name, "-eo", "pid,comm").stdout.decode().splitlines()[1:]
         return [row.split(None, 1)[1].strip() for row in rows if row.strip()]
@@ -274,18 +284,22 @@ class BlenderHelperContainerTests(unittest.TestCase):
     def test_caps_stop_large_slow_and_memory_hungry_files(self):
         small = self.start_helper("caps", env=("HELPER_MAX_INPUT_BYTES=1048576", "HELPER_TIME_LIMIT=5"))
         status, answer = self.convert(small, "obj", self.fixture("booth.obj"))  # 2 MB against a 1 MiB cap
-        self.assertEqual((status, answer["error"]), (413, "too_large"))
+        self.assertEqual((status, answer.get("error")), (413, "too_large"), brief(answer))
         started = time.monotonic()
         status, answer = self.convert(small, "3ds", self.fixture("booth.3ds"))
-        self.assertEqual((status, answer["error"]), (422, "too_slow"))
+        self.assertEqual((status, answer.get("error")), (422, "too_slow"), brief(answer))
         self.assertLess(time.monotonic() - started, 30)
         self.assertNotIn("blender", " ".join(self.helper_processes(small)))
-        hungry = self.start_helper("memory", extra=("--memory", "1g", "--memory-swap", "1g"))
-        status, answer = self.convert(hungry, "blend", self.fixture("booth.blend"))
-        self.assertEqual((status, answer["error"]), (422, "out_of_memory"))
+        # The service's own 4 GiB cap against a file that needs about three times that once opened. The
+        # container's own out-of-memory count proves the kernel's cap stopped Blender, not something else.
+        hungry = self.start_helper("memory")
+        kills = self.oom_kills(hungry)
+        status, answer = self.convert(hungry, "blend", self.fixture("hungry.blend"))
+        self.assertEqual((status, answer.get("error")), (422, "out_of_memory"), brief(answer))
+        self.assertGreater(self.oom_kills(hungry), kills)
         self.assertNotIn("blender", " ".join(self.helper_processes(hungry)))
         status, answer = self.convert(hungry, "glb", b"not a model")
-        self.assertEqual((status, answer["error"]), (415, "wrong_kind"))  # the service itself survived
+        self.assertEqual((status, answer.get("error")), (415, "wrong_kind"))  # the service itself survived
 
     def test_unreadable_empty_and_mislabelled_files_are_refused(self):
         status, answer = self.convert(self.helper, "blend", self.fixture("empty.blend"))

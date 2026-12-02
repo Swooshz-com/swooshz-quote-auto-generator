@@ -84,7 +84,7 @@ Settings (environment): `HELPER_SIGNING_KEY` (required, at least 32 characters),
 | Links to outside files (`.blend` libraries, pictures, external texts, `.mtl`) | The container holds only Blender, the helper and the one file; no host folders are mounted; missing links are noted by code, paths never echoed | Container: `linked.blend` loads the 50 m host object, picture and text in the control, nothing in the helper |
 | Network | Internal-only network shared with the app alone (in tests: a Docker `--internal` network) | Container: connect and DNS fail from the helper, succeed from the default network (control) |
 | Secrets | Only the signing key; Blender runs with a minimal environment (no key); the service is marked non-dumpable so same-user processes cannot read its environment or memory | Unit: Blender's environment; container: `/proc/1/environ` and `/proc/1/mem` unreadable as the helper user |
-| Resource use | 2 CPU, 4 GiB, 256 processes (container); one conversion at a time, 2 waiting; 600 s limit with a process-group kill; per-process file-size (256 MiB), open-file (256) and core-dump (0) limits; Blender is the first choice of the out-of-memory killer | Unit: each limit with a fake Blender; container: 1 MiB input cap, 5 s time limit, 1 GiB memory cap |
+| Resource use | 2 CPU, 4 GiB, 256 processes (container); one conversion at a time, 2 waiting; 600 s limit with a process-group kill; per-process file-size (256 MiB), open-file (256) and core-dump (0) limits; Blender is the first choice of the out-of-memory killer | Unit: each limit with a fake Blender; container: 1 MiB input cap, 5 s time limit, and a small `.blend` that needs about three times the 4 GiB cap once opened (the container's own out-of-memory count must rise) |
 | Leftover processes or files between conversions | Each conversion gets new folders that are deleted afterwards, and every other process of the helper user is killed after each conversion | Unit: the stray-process sweep; container: no Blender process after a kill |
 | Crashing importers | A fresh Blender per file, non-root user, read-only system disk; a crash is a refusal, never a retry | Container: an unreadable `.blend` is refused |
 | Outputs from a possibly compromised Blender | Facts rebuilt and bounded; pictures must be JPEG within 1 MiB, the model a `.glb` within 64 MiB, no symbolic links; the app's own `.glb` reader checks the model again | Unit: each output check |
@@ -142,7 +142,10 @@ First recorded run, 2 Dec 2026, local Docker Desktop (Windows host, Linux engine
 | `booth.glb` | 76 s | 144 s | 1,630 MiB |
 
 About 15 s per view; loading, measuring and the `.glb` export take a few seconds. Peak memory is mostly
-Blender and Cycles themselves, so the 4 GiB cap leaves room for larger booths; a 1 GiB cap fails (tested).
+Blender and Cycles themselves, so the 4 GiB cap leaves room for larger booths. The peak counts Blender's own
+program files, which the kernel can drop and reload under pressure, so the test booth sits near a 1 GiB cap:
+refused there locally and in one CI run, not in another. The memory-cap test therefore uses a file that needs
+about three times the 4 GiB cap (20 subdivided objects of about 600 MiB each, killed in about 30 s).
 For comparison, 16 samples with the default denoiser took about 43 s per view on the same machine.
 Real design files with large textures or millions of triangles will take longer; the 600 s limit refuses
 anything slower. These are test-machine numbers, not the server's: the server's own numbers come from the
