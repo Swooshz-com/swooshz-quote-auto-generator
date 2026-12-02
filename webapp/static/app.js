@@ -12843,7 +12843,16 @@ function normalizeKnownDetailsSizeProposal(value) {
   if (!boothSize || !Array.isArray(applied.quote_basis_sections) || !Array.isArray(applied.line_items)
     || !isPlainObject(applied.project)) return null;
   const size = (key) => (Number.isFinite(Number(value[key])) && Number(value[key]) > 0 ? Number(value[key]) : null);
-  return { booth_width: size("booth_width"), booth_depth: size("booth_depth"), booth_area_sqm: size("booth_area_sqm"), booth_size: boothSize, applied };
+  // The full-floor lines the applied draft resized, and its resize note for each number of them staff had changed.
+  const resized = value.resized_lines;
+  const resizedLines = isPlainObject(resized) && Array.isArray(resized.line_ids) && Array.isArray(resized.notes)
+    && resized.notes.length === resized.line_ids.length + 1
+    ? { line_ids: resized.line_ids.map(String), notes: resized.notes.map(String) }
+    : null;
+  return {
+    booth_width: size("booth_width"), booth_depth: size("booth_depth"), booth_area_sqm: size("booth_area_sqm"), booth_size: boothSize, applied,
+    ...(resizedLines ? { resized_lines: resizedLines } : {}),
+  };
 }
 
 function normalizeKnownDetailsSize(value) {
@@ -12984,6 +12993,24 @@ function knownDetailsMergedRows(currentRows = [], baseRows = [], appliedRows = [
   return rows;
 }
 
+// Apply keeps a quantity staff changed, so the resize note counts only the lines Apply changed (#385).
+function knownDetailsCountedResizeNote(sections, currentSections = [], resized = null) {
+  if (!resized) return sections;
+  const quantities = (list) => new Map(list.flatMap((section) => section.lines || [])
+    .filter((line) => String(line?.id || "").trim())
+    .map((line) => [String(line.id).trim(), JSON.stringify(line.quantity)]));
+  const before = quantities(currentSections);
+  const after = quantities(sections);
+  const changed = resized.line_ids.filter((id) => after.has(id) && after.get(id) !== before.get(id)).length;
+  const note = resized.notes[resized.line_ids.length - changed];
+  return sections.map((section) => ({
+    ...section,
+    lines: (section.lines || []).map((line) => (
+      !String(line?.id || "").trim() && line?.text === resized.notes[0] ? { ...line, text: note } : line
+    )),
+  }));
+}
+
 function applyKnownDetailsSize(proposal) {
   const snapshot = isPlainObject(state.originalAnalysisSnapshot) ? state.originalAnalysisSnapshot : null;
   const applied = proposal.applied;
@@ -12996,7 +13023,8 @@ function applyKnownDetailsSize(proposal) {
   // Without an analysis snapshot there is nothing staff changed to keep.
   const baseSections = snapshot ? confirmOnlyQuoteBasisSections(snapshot.quote_basis_sections || []) : state.quoteBasisSections;
   const baseRows = snapshot && Array.isArray(snapshot.line_items) ? snapshot.line_items : state.lineItems;
-  const sections = canonicalQuoteBasisSections(knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections));
+  const sections = canonicalQuoteBasisSections(knownDetailsCountedResizeNote(
+    knownDetailsMergedSections(state.quoteBasisSections, baseSections, appliedSections), state.quoteBasisSections, proposal.resized_lines));
   state.quoteBasisSections = sections;
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
   state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows);
