@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import re
 from types import MappingProxyType
 
+from webapp import model_intake
 from webapp.ai_response_contracts import Field, obj
 from webapp.quote_states import REQUEST_STATES
 
@@ -218,6 +219,24 @@ _ACCEPTED_JOB = obj(
     links=Field("object", fields=tuple(
         (key, Field("string", nonblank=True, optional=True)) for key in ("request", "job", "result", *ARTIFACT_KINDS))),
 )
+
+
+def create_request() -> Field:
+    """The create body: renders, one design package or 3D model in a kind the model intake reads, or both."""
+    return obj(
+        (("design_files",), ("design_model",)),
+        design_files=Field("array", optional=True,
+                           item=obj(name=Field("string", nonblank=True), data_url=Field("string"))),
+        notes=Field("string", optional=True),
+        client_reference=Field("string", nonblank=True, optional=True),
+        design_model=Field("object", optional=True, fields=(
+            ("name", Field("string", nonblank=True)),
+            ("media_type", Field("string", enum=tuple(media for media, _ in model_intake.DESIGN_FORMATS.values()))),
+            ("data_base64", Field("string")),
+        )),
+    )
+
+
 # Every operation is answered today by the disabled admission boundary (503 or 404).
 _ADMISSION = "webapp.server:QuoteRunnerHandler.dispatch_quote_admission"
 # Design-tool keys run create, draft and the reads; price and export stay staff-only (owner, revision 3).
@@ -228,11 +247,7 @@ CATALOGUE = ApiCatalogue((
     Operation(
         "create", "quote.write", "POST", "/api/v1/quote-requests", _ADMISSION, "job",
         "Create request and queue analysis", "stable", mask_bit=0,
-        request=obj(
-            design_files=Field("array", item=obj(name=Field("string", nonblank=True), data_url=Field("string"))),
-            notes=Field("string", optional=True),
-            client_reference=Field("string", nonblank=True, optional=True),
-        ),
+        request=create_request(),
         response=_ACCEPTED_JOB, request_schema="CreateQuoteRequest", response_schema="AcceptedJob",
         audiences=_SERVICE_AND_STAFF, caller_policies=_BOTH_POLICIES),
     Operation(

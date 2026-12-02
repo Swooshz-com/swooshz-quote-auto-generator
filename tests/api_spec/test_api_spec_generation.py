@@ -107,7 +107,8 @@ class GeneratedSpecTest(unittest.TestCase):
     def test_checker_refuses_what_it_does_not_implement(self):
         spec = api_spec.build_spec()
         for schema, value in (({"type": "string", "patternProperties": {}}, "x"), ({"$ref": "http://x"}, "x"),
-                              ({"$ref": "#/components/schemas/Missing"}, "x")):
+                              ({"$ref": "#/components/schemas/Missing"}, "x"),
+                              ({"type": "object", "properties": {}, "additionalProperties": False}, {})):
             with self.subTest(schema=schema), self.assertRaises(api_schema.SchemaViolation):
                 api_schema.check(schema, value, root=spec)
 

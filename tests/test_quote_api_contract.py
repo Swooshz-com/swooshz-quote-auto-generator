@@ -1,8 +1,8 @@
 """Offline contract examples and reference-model tests, never runtime qualification.
 
 Only standard-library dependencies and the contract's code owners (the feature catalogue,
-states, schema checker and the app's upload limits); no sockets, credentials or files
-other than the generated spec and the contract document are used.
+states, schema checker, the app's upload limits and the model intake's size caps); no
+sockets, credentials or files other than the generated spec and the contract document are used.
 """
 
 import base64
@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import unittest
 
-from webapp import api_schema, server
+from webapp import api_schema, model_intake, server
 from webapp.api_catalogue import CATALOGUE, FORBIDDEN_FIELDS
 from webapp.quote_states import JOB_TRANSITIONS, REQUEST_TRANSITIONS
 
@@ -286,7 +286,7 @@ class QuoteApiContractTest(unittest.TestCase):
 
     def test_service_request_properties_and_required_fields_are_exact(self):
         contracts = {
-            "CreateQuoteRequest": ({"design_files", "notes", "client_reference"}, ["design_files"]),
+            "CreateQuoteRequest": ({"design_files", "notes", "client_reference", "design_model"}, []),
             "QueueDraftRequest": ({"notes"}, []),
             "PriceRequest": ({"quote_request_id", "basis_revision", "confirmed_basis_revision"},
                              ["quote_request_id", "basis_revision", "confirmed_basis_revision"]),
@@ -303,6 +303,20 @@ class QuoteApiContractTest(unittest.TestCase):
                     del payload[field]
                     with self.subTest(missing=field), self.assertRaises(ContractViolation):
                         check(SCHEMAS[name], payload)
+        # Create needs renders, a design model, or both; never neither.
+        self.assertEqual(SCHEMAS["CreateQuoteRequest"]["anyOf"], [{"required": ["design_files"]},
+                                                                 {"required": ["design_model"]}])
+        model = {"name": "booth.test.glb", "media_type": "model/gltf-binary", "data_base64": "Z2xURg=="}
+        only_model = {"design_model": model, "notes": "Synthetic design package."}
+        check(SCHEMAS["CreateQuoteRequest"], only_model)
+        check(SCHEMAS["CreateQuoteRequest"], example("CreateQuoteRequest") | {"design_model": model})
+        for body in ({"notes": "No design."}, {}, {"design_files": []},
+                     {"design_model": model | {"media_type": "application/x-blender"}},
+                     {"design_model": model | {"data_base64": "not base64!"}},
+                     {"design_model": {key: model[key] for key in ("name", "media_type")}},
+                     {"design_model": model | {"url": "https://example.com/booth.glb"}}):
+            with self.subTest(body=body), self.assertRaises(ContractViolation):
+                check(SCHEMAS["CreateQuoteRequest"], body)
         for name in ("PriceRequest", "ExportRequest"):
             for field in ("basis_revision", "confirmed_basis_revision"):
                 for value in (0, -1, True, "1", None):
@@ -763,6 +777,7 @@ class QuoteApiContractTest(unittest.TestCase):
         self.assertEqual(limits, {"files": server.MAX_REFERENCE_IMAGES, "image_bytes": 12 * 1024**2,
             "pdf_bytes": server.MAX_PDF_BYTES, "pdf_pages_total": server.MAX_DRAFT_PDF_PAGES,
             "decoded_bytes_total": server.MAX_DRAFT_SOURCE_BYTES, "notes_utf8_bytes": 16384,
+            "design_model_bytes": max(model_intake.LIMITS[key] for _, key in model_intake.DESIGN_FORMATS.values()),
             "basis_lines": 500, "creates_per_minute_per_tenant": 15, "active_jobs_per_tenant": 2,
             "accepted_requests_per_utc_day_per_tenant": 100, "polls_per_minute_per_caller": 120})
         files = limits["files"]

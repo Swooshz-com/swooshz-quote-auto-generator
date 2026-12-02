@@ -3,8 +3,10 @@
 Derived: paths and operations (catalogue), error responses and codes (quote_api_auth
 ERROR_STATUS), request and job states (quote_states), limits (server constants,
 registry quotas, catalogue API_LIMITS), artifact media types (server), the forbidden
-field list and scopes (catalogue). Fixed on purpose, written here: component schemas
-not yet sourced from features (slice C sources them), security schemes, money,
+field list and scopes (catalogue), the basis and estimate lines (the features' marked
+fields, api_projection) and the design model media types (model intake, through the
+catalogue's create entry). Fixed on
+purpose, written here: the other component schemas, security schemes, money,
 confirmation, idempotency, retention and projection policies.
 """
 from __future__ import annotations
@@ -12,8 +14,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from webapp import quote_api_registry as registry
+from webapp import model_intake, quote_api_registry as registry
 from webapp.api_catalogue import API_LIMITS, ARTIFACT_KINDS, CATALOGUE, FORBIDDEN_FIELDS, PATH_ID, SCOPES
+from webapp.api_projection import UNIT_HINTS, VIEWS
 from webapp.quote_api_auth import ERROR_STATUS, RETRY_AFTER_STATUSES, SERVICE_HEADER
 from webapp.quote_states import JOB_STATES, JOB_TRANSITIONS, REQUEST_STATES, REQUEST_TRANSITIONS
 
@@ -42,6 +45,8 @@ def current_limits():
         "pdf_pages_total": server.MAX_DRAFT_PDF_PAGES,
         "decoded_bytes_total": server.MAX_DRAFT_SOURCE_BYTES,
         "notes_utf8_bytes": API_LIMITS["notes_utf8_bytes"],
+        # The largest file the model intake reads, over every kind it takes.
+        "design_model_bytes": max(model_intake.LIMITS[key] for _, key in model_intake.DESIGN_FORMATS.values()),
         "basis_lines": API_LIMITS["basis_lines"],
         "creates_per_minute_per_tenant": registry.CREATES_PER_MINUTE_PER_TENANT,
         "active_jobs_per_tenant": registry.ACTIVE_JOBS_PER_TENANT,
@@ -101,25 +106,23 @@ def _error_responses():
     } for status, codes in error_status_codes().items()}
 
 
-def _string_list(item_max=256, count=32):
-    return {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": item_max}, "maxItems": count}
-
-
 def _quantity():
     return {"anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}]}
 
 
 def _unit():
-    # Customer output says sqm, never m2.
-    return {"anyOf": [{"type": "string", "maxLength": 32, "pattern": "^(?!m2$).+" + _END}, {"type": "null"}]}
+    return {"anyOf": [{"type": "string", **UNIT_HINTS}, {"type": "null"}]}
 
 
 def _nullable(name):
     return {"anyOf": [_ref(name), {"type": "null"}]}
 
 
-def component_schemas(limits):
+def component_schemas(limits, views=VIEWS, catalogue=CATALOGUE):
     kinds = list(ARTIFACT_KINDS)
+    create = catalogue.get("create").request
+    one_of_designs = [{"required": list(group)} for group in create.require_any]
+    media_types = list(dict(dict(create.fields)["design_model"].fields)["media_type"].enum)
     links = {key: _ref("Link") for key in ("request", "job", "result", *kinds)}
     return {
         "Id": {"type": "string", "pattern": "^" + PATH_ID + _END, "maxLength": 128},
@@ -139,11 +142,21 @@ def component_schemas(limits):
             "data_url": {"type": "string",
                          "pattern": "^data:(image/(png|jpeg|webp)|application/pdf);base64,[A-Za-z0-9+/]+={0,2}" + _END},
         }, "required": ["name", "data_url"]},
+        "DesignModel": {"type": "object", "additionalProperties": False, "description": (
+            "One design package or 3D model, read by the app's model intake. The media types grow as the "
+            "intake learns new kinds; the file's first bytes must match the declared type, and each kind keeps "
+            "the intake's own size cap (x-limits design_model_bytes is the largest)."), "properties": {
+            "name": {"type": "string", "minLength": 1, "maxLength": 128},
+            "media_type": {"type": "string", "enum": media_types},
+            "data_base64": {"type": "string", "maxLength": 4 * -(-limits["design_model_bytes"] // 3),
+                            "pattern": "^[A-Za-z0-9+/]+={0,2}" + _END},
+        }, "required": ["name", "media_type", "data_base64"]},
         "CreateQuoteRequest": {"type": "object", "additionalProperties": False, "properties": {
             "design_files": {"type": "array", "items": _ref("DesignFile"), "minItems": 1, "maxItems": limits["files"]},
             "notes": {"type": "string", "maxLength": limits["notes_utf8_bytes"]},
             "client_reference": {"type": "string", "minLength": 1, "maxLength": 128},
-        }, "required": ["design_files"], "examples": [{
+            "design_model": _ref("DesignModel"),
+        }, "required": [], "anyOf": one_of_designs, "examples": [{
             "design_files": [{"name": "render.test.png", "data_url": (
                 "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")}],
             "notes": "Synthetic booth render; confirm the measured scope.", "client_reference": "design.test-001"}]},
@@ -170,12 +183,7 @@ def component_schemas(limits):
         }, "required": ["quote_request_id", "job_id", "status", "links"], "examples": [{
             "quote_request_id": "qr-example", "job_id": "job-example", "status": "queued",
             "links": {"job": "/api/v1/jobs/job-example", "request": "/api/v1/quote-requests/qr-example"}}]},
-        "BasisLine": {"type": "object", "additionalProperties": False, "properties": {
-            "description": {"type": "string", "minLength": 1, "maxLength": 2048},
-            "quantity": _quantity(), "unit": _unit(), "measurements": _string_list(),
-            "materials": _string_list(), "inclusions": _string_list(), "needs_confirmation": _string_list(),
-        }, "required": ["description", "quantity", "unit", "measurements", "materials", "inclusions",
-                        "needs_confirmation"]},
+        "BasisLine": views["BasisLine"].schema(),
         "BasisView": {"type": "object", "additionalProperties": False, "properties": {
             "quote_request_id": _ref("Id"), "state": _ref("RequestState"), "basis_revision": _nullable("Revision"),
             "basis": {"type": "array", "items": _ref("BasisLine"), "maxItems": limits["basis_lines"]},
@@ -198,11 +206,7 @@ def component_schemas(limits):
             "status": {"type": "string", "enum": ["unresolved"]}, "unit_price": {"type": "null"},
             "amount": {"type": "null"}, "display": {"const": "price to be discussed", "type": "string"},
         }, "required": ["status", "unit_price", "amount", "display"]},
-        "EstimateLine": {"type": "object", "additionalProperties": False, "properties": {
-            "description": {"type": "string", "minLength": 1, "maxLength": 2048},
-            "quantity": _quantity(), "unit": _unit(), "needs_confirmation": _string_list(),
-            "price": {"oneOf": [_ref("PricedPrice"), _ref("UnresolvedPrice")]},
-        }, "required": ["description", "quantity", "unit", "needs_confirmation", "price"]},
+        "EstimateLine": views["EstimateLine"].schema(),
         "TaxView": {"type": "object", "additionalProperties": False, "properties": {
             "label": {"type": "string", "minLength": 1, "maxLength": 64},
             "rate": {"type": "string", "pattern": "^(0(\\.[0-9]+)?|1(\\.0+)?)" + _END},
@@ -312,10 +316,10 @@ def _operation(op, schemas, media_types):
     return result
 
 
-def build_spec(*, catalogue=CATALOGUE, limits=None):
+def build_spec(*, catalogue=CATALOGUE, limits=None, views=VIEWS):
     """The spec as a dict, in the order it is written."""
     limits = current_limits() if limits is None else limits
-    schemas = component_schemas(limits)
+    schemas = component_schemas(limits, views, catalogue)
     media_types = artifact_media_types()
     paths = {}
     for op in catalogue.operations:

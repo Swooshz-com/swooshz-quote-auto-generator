@@ -387,6 +387,21 @@ the owner-approved CI lane.
   compatibility check while each allowed kind passes. After changing the catalogue
   or an owning constant, run `python scripts/build_api_spec.py` and commit the spec.
 
+- Quotation API caller shapes (default-deny): Run
+  `python -m unittest tests.test_api_projection`. The basis and estimate lines in
+  the spec are built from the features' own field definitions (`DRAFT_SYNTHESIS`
+  basis lines and line items) by `webapp/api_projection.py`. It checks that a new
+  unmarked feature field reaches the staff view only (the generated spec does not
+  change and the projected caller object leaves it out), that a field marked for
+  the service caller appears as an optional field and passes the compatibility
+  check, that AI confidence, pricing keywords, forbidden names and names with an
+  internal word in them cannot be marked or published by rename, that projected
+  outputs of a synthetic draft hold only published keys, no internal values and
+  match the spec, that estimate wording and `price to be discussed` stay exact, and
+  that the create input takes exactly the design kinds the model intake reads, a
+  kind added to the intake reaching the spec as an additive change. Existing
+  discovery includes this module. Browser and owner UAT are not required.
+
 - Pricing-reference startup and first Customer entry: Run
   `python -m unittest tests.test_webapp.WebappServerTest.test_static_next_to_customer_initializes_untouched_commercial_defaults tests.test_webapp.WebappServerTest.test_static_authority_profile_race_discards_late_request_completely`
   and `node scripts/playwright-smoke.mjs --pricing-startup`. The bounded browser

@@ -151,6 +151,10 @@ When missing, return DESIGN_REQUIRED with this exact message:
 
 Please upload the booth render images first so I can analyze the design and prepare the quote.
 
+Create also takes one design package or 3D model as `design_model`, instead of or
+beside the renders. Its media types are the kinds the app's model intake reads; a kind
+the intake learns later is added to the list without breaking callers.
+
 Analysis runs automatically after create. Return a safe basis with a revision,
 measurements, materials, inclusions and explicit unknowns. Swooshz Design must
 confirm that basis before pricing, by sending equal current `basis_revision` and
@@ -401,7 +405,10 @@ requires an `Idempotency-Key`, for example `request-example-001`.
 ## CustomerEstimateView and artifact policy
 
 Build fresh objects from the recursive schema allowlist. Never copy a staff payload
-and remove a few fields. Allow only estimate identity/status/notice, currency and
+and remove a few fields. Basis and estimate lines are built from the features' own
+field definitions: a field reaches them only once it is marked for the service caller,
+so a new feature field stays staff only until reviewed, and names that carry cost,
+pricing authority, confidence or audit detail cannot be marked. Allow only estimate identity/status/notice, currency and
 precision, safe descriptions, quantities, units, confirmation needs, approved sale
 prices, totals, authorised tax summary, expiry and authenticated links.
 Basis, job, error and nested objects use their own closed schemas too.
@@ -520,7 +527,8 @@ and under 9,000,000 pixels. Images sent to the AI are at most 1600 px on the lon
 1 MiB (EXIF rotation applied); the uploaded original is stored unchanged. MiB means 1,048,576 bytes.
 Check encoded-body caps before decode and MIME/signature, base64, dimensions,
 decompression and page limits before analysis. Remote URLs are rejected.
-Notes are at most 16 KiB UTF-8 (the schema character limit is only a preliminary
+A design model keeps the model intake's own size cap for its kind; `design_model_bytes`
+is the largest. Notes are at most 16 KiB UTF-8 (the schema character limit is only a preliminary
 bound), client references 128 characters and basis/results 500 rows.
 
 Owner-approved provisional sandbox limits are 15 creates/minute/tenant, 2 active
