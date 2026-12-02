@@ -7,7 +7,9 @@ field; a new required parameter or request field, or one becoming required (or a
 field optional); a changed type, format, constant or pattern; an enum added to a free
 request value, a removed enum value or schema variant (a new variant in a response); a
 tighter request bound, a request object closed to extra fields, or a lower limit; a
-changed or removed error code status; a changed money rule; a scope losing operations; a
+tightened one-of rule (an `anyOf` of bare `required` branches, compared as sets of
+alternatives: a request body valid before must stay valid, a response must still meet
+every promise it made); a changed or removed error code status; a changed money rule; a scope losing operations; a
 name no longer forbidden.
 Operations marked preview in the baseline are outside the promise. Works for any spec
 pair (the v1 API now, the Platform contract later). Standard library only.
@@ -18,6 +20,18 @@ from webapp.api_schema import resolve
 
 _LOWER_BOUNDS = ("minLength", "minItems", "minimum", "exclusiveMinimum")
 _UPPER_BOUNDS = ("maxLength", "maxItems", "maximum")
+
+
+def _bare_rule(variants) -> bool:
+    return isinstance(variants, dict) and set(variants) == {"required"}
+
+
+def _alternatives(node) -> list[frozenset[str]]:
+    """The key sets that satisfy an object's required list and its one-of rule (bare `required`
+    branches of `anyOf`): a body is valid when it holds every key of one alternative."""
+    base = frozenset(node.get("required", []))
+    branches = [frozenset(variant["required"]) for variant in node.get("anyOf", []) if _bare_rule(variant)]
+    return [base | branch for branch in branches] or [base]
 
 
 class _Walk:
@@ -57,8 +71,13 @@ class _Walk:
                     self.add(where, f"{bound} tightened")
             if new.get("uniqueItems") and not old.get("uniqueItems"):
                 self.add(where, "uniqueItems added")
+        if any(map(_bare_rule, [*old.get("anyOf", []), *new.get("anyOf", [])])):
+            self._one_of_rule(old, new, side, where)
+        if any(map(_bare_rule, [*old.get("oneOf", []), *new.get("oneOf", [])])):
+            self.add(where, "oneOf of bare required branches is not supported; use anyOf")
         for keyword in ("anyOf", "oneOf"):
-            old_variants, new_variants = old.get(keyword, []), new.get(keyword, [])
+            old_variants = [variant for variant in old.get(keyword, []) if not _bare_rule(variant)]
+            new_variants = [variant for variant in new.get(keyword, []) if not _bare_rule(variant)]
             if len(new_variants) < len(old_variants):
                 self.add(where, f"{keyword} variant removed")
             elif side == "response" and len(new_variants) > len(old_variants):
@@ -84,6 +103,20 @@ class _Walk:
                 self.add(where, "items removed")
             else:
                 self.schema(old["items"], new["items"], side, f"{where}[]")
+
+    def _one_of_rule(self, old, new, side, where):
+        """Request: every old alternative must still satisfy some new one (no valid body refused).
+        Response: every new alternative must still hold some old one (no promised key dropped)."""
+        old_sets, new_sets = _alternatives(old), _alternatives(new)
+        if side == "request":
+            lost = [alt for alt in old_sets if not any(alt >= n for n in new_sets)]
+            if lost:
+                self.add(where, "one-of rule tightened: a body with only "
+                         + " or ".join("{" + ", ".join(sorted(alt)) + "}" for alt in lost) + " is refused")
+        else:
+            lost = [alt for alt in new_sets if not any(alt >= o for o in old_sets)]
+            if lost:
+                self.add(where, "one-of rule loosened in a response")
 
     def _resolve(self, node, root):
         while isinstance(node, dict) and "$ref" in node:
