@@ -2,6 +2,7 @@
 // nothing is written: no save, no copy, no AI or generate action. Database storage, as live: quotes have
 // owners. Staff see no more than before, and own quotes are unchanged. Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import path from "node:path";
 
 const run = new SyntheticQuoteRun("view-only-quotes");
@@ -257,8 +258,9 @@ try {
   if (await operator.evaluate(() => state.activeAppView !== "dashboard")) await toDashboard(operator);
   await run.openDashboardQuote(operator, draftId);
   assert(await operator.evaluate(() => state.quoteViewOnly === false) && (await view(operator)).open.length > 0, "an operator's own quote opened view only");
-  // Duplicate of another staff member's finished quote: the copy is the admin's own, editable quote; it stops at
-  // Customer until Next (the Customer step was acknowledged by its owner), and the source keeps its file.
+  // Duplicate of another staff member's finished quote: the copy is the admin's own, editable quote and an exact copy
+  // of the source's saved state (INT-SQAG-202611270013): it opens at Output with the same Customer, Quote Basis and
+  // Output, priced for the copy, without asking for Next in Customer again. The source keeps its file.
   if (await admin.evaluate(() => state.activeAppView !== "dashboard")) await toDashboard(admin);
   const sourceCard = admin.locator(`#dashboardSessionsList [data-quote-session-id="${generatedId}"]`);
   await sourceCard.click();
@@ -269,22 +271,18 @@ try {
   const copied = await detail(admin, copyId);
   assert(copied.status === 200 && !("view_only" in copied.session) && (await detail(operator, copyId)).status === 404,
     "the copy of another user's quote is not the admin's own", copied.status);
-  // The copy keeps the source's Output and Reset rows (the row deleted there stays deleted) and does not name the source.
-  const ids = (rows) => (rows || []).map((row) => row.source_basis_line_id);
-  const sourceDraft = (await detail(operator, generatedId)).session.draft_state;
-  const copyDraft = copied.session.draft_state;
-  const keptOutput = { output: ids(copyDraft.outputRows), reset: ids(copyDraft.originalOutputRows), confirmed: copyDraft.basisConfirmed,
-    checkpoint: copyDraft.customerStepCheckpoint?.sessionId || null };
-  assert(keptOutput.output.length && JSON.stringify(keptOutput.output) === JSON.stringify(ids(sourceDraft.outputRows)) && !keptOutput.output.includes("vo-graphic")
-    && JSON.stringify(keptOutput.reset) === JSON.stringify(ids(sourceDraft.originalOutputRows)) && keptOutput.confirmed === true
-    && keptOutput.checkpoint !== generatedId, "the copy of another user's quote lost its Output, brought back a deleted row or names the source", keptOutput);
+  const copyDiffers = copiedQuoteStateDifferences((await detail(operator, generatedId)).session, copied.session);
+  assert(!copyDiffers.length, "the saved state of the copy of another user's quote differs from its source's", copyDiffers);
   await run.openDashboardQuote(admin, copyId);
   seen = await view(admin);
-  assert(await admin.evaluate(() => state.quoteViewOnly === false) && seen.panel === "customer" && seen.rail.output.startsWith("Click Next in Customer"),
-    "the copy of another user's quote does not open as the admin's own quote at Customer", seen);
+  const copyOutput = await admin.evaluate(() => ({ errors: state.outputErrors.length,
+    prices: state.outputRows.map((row) => [row.source_basis_line_id, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row)]) }));
+  assert(await admin.evaluate(() => state.quoteViewOnly === false) && seen.panel === "output" && seen.rail.output === "open"
+    && !copyOutput.errors && copyOutput.prices.some(([, variant, price]) => variant === "catalog" && price > 0),
+    "the copy of another user's quote does not open as the admin's own quote at Output, priced", { seen, copyOutput });
   assert((await detail(operator, generatedId)).session.exports.xlsx.sha256 === before.generated.session.exports.xlsx.sha256,
     "duplicating changed the source quote's file");
-  result.duplicateOfOtherUser = { copy: copyId, panel: seen.panel, ...keptOutput };
+  result.duplicateOfOtherUser = { copy: copyId, panel: seen.panel, output: copyOutput.prices.map(([id]) => id) };
   await operator.context().close();
   await admin.context().close();
 

@@ -17231,15 +17231,16 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   }
 }
 
-// The copied Customer checkpoint still names its source quote, which sends every later step of the copy back to
-// Customer. It names the copy when the same staff member, on the same service (the recovery scope), acknowledged
-// exactly the copied Customer details. Otherwise the copy stops at Customer until Next, as the source itself would
-// for that person (a quote of another staff member, a copy service, changed details or pricing reference).
+// The copied Customer checkpoint still names its source quote and its owner's service (the recovery scope), which
+// sends every later step of the copy back to Customer. A Duplicate is an exact copy for whoever makes it, an admin
+// copying another staff member's quote included (#445, INT-SQAG-202611270013), so it names the copy and its maker
+// when the copy shows exactly the Customer details and pricing reference its source acknowledged. Otherwise (the
+// details or the pricing reference no longer match) the copy stops at Customer until Next.
 function restampCopiedCustomerStepCheckpoint() {
   const copied = customerStepCheckpointWithAddedFieldDefaults(state.customerStepCheckpoint);
   if (!isPlainObject(copied)) return false;
   const current = customerStepCheckpointForCurrent();
-  const acknowledged = { ...copied, sessionId: current?.sessionId };
+  const acknowledged = { ...copied, sessionId: current?.sessionId, recoveryScope: current?.recoveryScope };
   // A checkpoint the copy cannot take is dropped, so the copy never names its source quote; the gate treats a missing
   // checkpoint as one to make at Customer.
   state.customerStepCheckpoint = current && quoteCommercialStrictDataEqual(acknowledged, current) ? current : null;
@@ -17250,8 +17251,9 @@ function restampCopiedCustomerStepCheckpoint() {
 // catalogue line still in the copy's Output its price for the copy (source prices are never carried over). The copy
 // keeps its saved Output (its source's: rows deleted there stay deleted, typed prices and wording stay), each row
 // replaced by its priced version in place, and is saved at Output, ready for Generate. A row the server does not price
-// stays without a price for Output to ask for. If the copy cannot be confirmed or priced, it stays as saved: at Output
-// with its source's rows, the catalogue ones asking for a price; nothing is rebuilt from the basis.
+// stays without a price for Output to ask for. If the copy cannot be confirmed or priced (its Customer details or
+// pricing reference no longer match, a refused or failed request), it stays as saved with its source's rows, the
+// catalogue ones asking for a price; nothing is rebuilt from the basis.
 async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSessionId) {
   const isCurrent = () => operationIsCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId;
   if (!customerStepCheckpointIsCurrent() || basisConfirmBlockReason() || missingDetailFields().length) return savedSession;

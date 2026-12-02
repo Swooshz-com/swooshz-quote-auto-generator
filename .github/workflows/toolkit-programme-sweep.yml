@@ -1,4 +1,4 @@
-# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=7af1cad817daad5d56cea2bd1f666ad1bef8e684 sha256=016476dddbed layout=1
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=ad138d18a806f72b3e7d483835b7579401198232 sha256=016476dddbed layout=1
 # A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep: the programme refresh, run on GitHub instead of a computer.
 #
@@ -106,7 +106,7 @@ jobs:
         id: governed
         if: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID != '' && steps.binding.outputs.store != '' }}
         continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID }}
           private-key: ${{ secrets.TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY }}
@@ -120,7 +120,7 @@ jobs:
         id: store
         if: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID != '' && steps.binding.outputs.store != '' }}
         continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID }}
           private-key: ${{ secrets.TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY }}
