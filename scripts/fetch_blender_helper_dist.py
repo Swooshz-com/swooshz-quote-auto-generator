@@ -20,6 +20,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "blender_helper" / "dist.lock"
+# A plain client name: extensions.blender.org refuses Python's default one.
+USER_AGENT = "sqag-blender-helper-fetch/1"
 _LINE = re.compile(r"([0-9a-f]{64}) ([A-Za-z0-9._-]+) (https://\S+)", re.ASCII)
 
 
@@ -52,7 +54,8 @@ def fetch(folder: Path, lock_text: str, opener=urllib.request.urlopen):
             continue
         handle, partial = tempfile.mkstemp(dir=folder, prefix=".partial-")
         try:
-            with os.fdopen(handle, "wb") as out, opener(url, timeout=120) as response:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with os.fdopen(handle, "wb") as out, opener(request, timeout=120) as response:
                 shutil.copyfileobj(response, out, 1024 * 1024)
             if sha256(partial) != expected:
                 raise SystemExit(f"{name}: downloaded file does not match its pinned SHA-256")

@@ -34,6 +34,8 @@ import time
 
 SIGNATURE_VERSION = "sqag-helper-v1"
 KINDS = ("blend", "fbx", "3ds", "obj", "glb")
+# The saved upload's file name per kind: fixed names, never built from request text.
+INPUT_NAMES = {kind: f"input.{kind}" for kind in KINDS}
 VIEW_NAMES = ("front", "left", "right", "top")
 FACTS_SCHEMA = "sqag.helper-facts/1"
 EXIT_UNREADABLE = 3
@@ -465,7 +467,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             timestamp = self.headers.get("X-Helper-Time")
             signed = self.headers.get("X-Helper-Signature")
             with self.service.admitted(), self.service.job() as job:
-                input_path = os.path.join(job, f"input.{kind}")
+                input_path = os.path.join(job, INPUT_NAMES[kind])
                 digest = self._receive(input_path, length)
                 self.service.verify(kind, timestamp, signed, digest)
                 with open(input_path, "rb") as handle:
