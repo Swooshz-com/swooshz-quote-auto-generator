@@ -246,7 +246,8 @@ def quote_shapes():
 class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
     """Apply never changes the quantity, unit, match or price the server reads from a quote line, or blocks the draft.
 
-    The one change is the rule of Known details: a sqm row as large as the AI's booth takes the applied area.
+    The one change is the rule of Known details: a sqm row as large as the AI's booth takes the applied area, and a
+    width x depth of that area in its own words becomes the applied size (#385 K1); a catalogue name stays as named.
     Every line is compared with the same draft without Apply, through the real draft path with a fake reply.
     """
 
@@ -290,7 +291,8 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
         return [first + second for first, second in zip(
             self.each(lines[:half], size, applied=applied), self.each(lines[half:], size, applied=applied), strict=True)]
 
-    def test_every_shape_keeps_its_quantity_unit_match_and_price(self):
+    @staticmethod
+    def add_items_to_the_catalogue():
         catalogue = webapp.pricing_references_root() / "synthetic-exhibition-fixture-pricing" / "pricing-catalog.json"
         data = json.loads(catalogue.read_text(encoding="utf-8"))
         carpet = next(item for item in data["items"] if item["id"] == known.CARPET)
@@ -298,6 +300,9 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
                               "object_families": [], "remarks": [], "visual_references": [], "item_order": 50 + order}
                              for order, (item, (name, unit)) in enumerate(ITEMS.items()) if item)
         catalogue.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_every_shape_keeps_its_quantity_unit_match_and_price(self):
+        self.add_items_to_the_catalogue()
         lines = list(quote_shapes())
         wrong = []
         matched = set()
@@ -312,10 +317,8 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
                         continue
                     matched.add(before["item"])
                     expected = dict(before)
-                    reference = line["text"].partition("]")[0] if line["text"].startswith("[") else ""
-                    # Unwrapped, "[ 36 sqm ... ]" is read as 36 sqm whatever its row says, and a "[ ... 6m x 6m ... ]"
-                    # reference is never rewritten so it would still state the old size (#385 K1): those rows stay as drafted.
-                    if line["quantity"] == 36 and line["text"] != "[ 36 sqm booth floor kit ]" and "6m x 6m" not in reference:
+                    # Unwrapped, "[ 36 sqm ... ]" is read as 36 sqm whatever its row says, so that row stays as drafted.
+                    if line["quantity"] == 36 and line["text"] != "[ 36 sqm booth floor kit ]":
                         expected.update(line=(size["area"], "sqm"), row=(size["area"], "sqm"))
                         if not line["pricing_keyword"]:
                             # #385 K1: the row's own 6m x 6m follows the applied size too, and a size that now leads
@@ -338,9 +341,21 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
         resized, rescale = webapp.staff_footprint_rescale(
             self.reply(line, project={"booth_width": 6, "booth_depth": 6}), staff, {"dimension_source": "ai", "booth_area_sqm": 36})
         self.assertEqual((resized["line_items"][-1]["quantity"], resized["line_items"][-1]["description"]), (36, line["text"]))
-        self.assertEqual(rescale["resized_line_count"], 1)  # The carpet only.
+        self.assertEqual(rescale["resized_line_ids"], ["carpet"])  # The carpet only.
         [plain, offered] = self.draft([line], self.SIZES[0], applied=False)
         self.assertEqual((offered, self.draft([line], self.SIZES[0], applied=True)), (plain, [plain]))
+
+    def test_a_catalogue_name_stating_the_old_size_keeps_its_words(self):
+        # #385 G2 L2: the AI echoes a catalogue name that states the booth's 6m x 6m; Apply resizes the line and keeps
+        # the name, so the shown line has no garbled detail. Its other words still follow the size.
+        self.add_items_to_the_catalogue()
+        name = ITEMS["pair-sqm"][0]
+        texts = {name: f"[ {name} ]", f"- 36 sqm {name}": f"[ {name} ]",
+                 f"{name} for the booth footprint 6m x 6m": f"[ {name} ] - For the booth footprint 93 sqm"}
+        lines = [{"text": text, "quantity": 36, "unit": "sqm", "pricing_keyword": "pair-sqm"} for text in texts]
+        [shown] = self.draft(lines, self.SIZES[0], applied=True)
+        self.assertEqual([(line["text"], line["line"], line["item"]) for line in shown],
+                         [(text, (93.0, "sqm"), "pair-sqm") for text in texts.values()])
 
 
 if __name__ == "__main__":
