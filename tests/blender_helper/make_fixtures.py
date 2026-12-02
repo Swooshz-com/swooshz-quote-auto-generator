@@ -1,0 +1,222 @@
+"""Builds the Blender helper's synthetic test files inside the pinned Blender (no customer files).
+
+Run by tests/test_blender_helper_container.py as
+    blender -b -Y --factory-startup --offline-mode --python make_fixtures.py -- OUT HOSTDATA CANARY
+OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
+booth.3ds, booth.glb, empty.blend, hostile.blend and linked.blend. HOSTDATA receives the files
+linked.blend points at by absolute path. hostile.blend carries three scripts that would write
+into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
+plus a compositor File Output node aimed there.
+
+The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
+"""
+import math
+import os
+import sys
+
+import bpy
+
+OUT, HOSTDATA, CANARY = sys.argv[sys.argv.index("--") + 1:]
+BOOTH_SIZE = (6.0, 3.0, 2.55)
+PARTS = (
+    # name, size (x, y, z) in metres, centre
+    ("comp__1__floor", (6.0, 3.0, 0.05), (0.0, 0.0, 0.025)),
+    ("comp__2__back_wall", (6.0, 0.1, 2.5), (0.0, 1.45, 1.3)),
+    ("comp__3__side_wall", (0.1, 2.9, 2.5), (-2.95, -0.05, 1.3)),
+    ("comp__4__counter", (1.2, 0.6, 1.0), (1.5, -0.9, 0.55)),
+    ("comp__5__screen", (1.0, 0.05, 0.6), (0.0, 1.37, 1.6)),
+    ("comp__6__shelf", (0.8, 0.3, 0.03), (-2.5, 0.5, 1.2)),
+    ("comp__7__shelf", (0.8, 0.3, 0.03), (-2.5, 0.5, 1.6)),
+    ("comp__8__plinth", (0.5, 0.5, 0.9), (-1.5, -0.5, 0.5)),
+)
+COLOURS = ((0.7, 0.7, 0.72), (0.1, 0.3, 0.6), (0.9, 0.9, 0.9), (0.8, 0.4, 0.1))
+
+
+def fresh():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.unit_settings.system = "METRIC"
+    scene.unit_settings.scale_length = 1.0
+    return scene
+
+
+def material(index):
+    mat = bpy.data.materials.new(f"finish_{index}")
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value = COLOURS[index % len(COLOURS)] + (1.0,)
+    return mat
+
+
+def textured_material():
+    """A material with a packed generated picture, so textures travel through every format."""
+    image = bpy.data.images.new("sqag_checker", 64, 64)
+    pixels = []
+    for y in range(64):
+        for x in range(64):
+            on = (x // 8 + y // 8) % 2
+            pixels.extend((0.9, 0.9, 0.9, 1.0) if on else (0.2, 0.2, 0.25, 1.0))
+    image.pixels = pixels
+    image.pack()
+    mat = bpy.data.materials.new("finish_textured")
+    nodes = mat.node_tree.nodes
+    texture = nodes.new("ShaderNodeTexImage")
+    texture.image = image
+    mat.node_tree.links.new(texture.outputs["Color"], nodes.get("Principled BSDF").inputs["Base Color"])
+    return mat
+
+
+def box(name, size, centre, scale):
+    w, d, h = (v / scale / 2 for v in size)
+    verts = [(x, y, z) for x in (-w, w) for y in (-d, d) for z in (-h, h)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    mesh.uv_layers.new()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.location = tuple(v / scale for v in centre)
+    return obj
+
+
+def sphere(name, radius, centre, scale, rings=96, segments=192):
+    """A detailed shape (about 36,000 triangles) so render time reflects a real model."""
+    r = radius / scale
+    verts = [(0.0, 0.0, r)]
+    for ring in range(1, rings):
+        phi = math.pi * ring / rings
+        for seg in range(segments):
+            theta = 2 * math.pi * seg / segments
+            verts.append((r * math.sin(phi) * math.cos(theta), r * math.sin(phi) * math.sin(theta), r * math.cos(phi)))
+    verts.append((0.0, 0.0, -r))
+    faces = []
+    for seg in range(segments):
+        faces.append((0, 1 + seg, 1 + (seg + 1) % segments))
+    for ring in range(rings - 2):
+        base = 1 + ring * segments
+        for seg in range(segments):
+            a, b = base + seg, base + (seg + 1) % segments
+            faces.append((a, a + segments, b + segments, b))
+    last = len(verts) - 1
+    base = 1 + (rings - 2) * segments
+    for seg in range(segments):
+        faces.append((base + seg, last, base + (seg + 1) % segments))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    mesh.uv_layers.new()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.location = tuple(v / scale for v in centre)
+    return obj
+
+
+def booth(scale=1.0):
+    scene = fresh()
+    scene.unit_settings.scale_length = scale
+    collection = bpy.data.collections.new("booth")
+    scene.collection.children.link(collection)
+    textured = textured_material()
+    for index, (name, size, centre) in enumerate(PARTS):
+        obj = box(name, size, centre, scale)
+        obj.data.materials.append(textured if name.endswith("back_wall") else material(index))
+        collection.objects.link(obj)
+    display = sphere("comp__9__display", 0.3, (-1.5, -0.5, 1.25), scale)
+    display.data.materials.append(material(1))
+    collection.objects.link(display)
+    counter = bpy.data.objects["comp__4__counter"]
+    counter["finish"] = "laminate"
+    counter["sqag_part"] = 4
+    return scene
+
+
+def save(name, compress=False):
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, name), compress=compress, relative_remap=False, copy=True)
+
+
+def register_3ds():
+    import importlib
+    sys.path.insert(0, os.environ["HELPER_ADDONS"])
+    importlib.import_module("io_scene_3ds").register()
+
+
+def exports():
+    booth()
+    save("booth.blend")
+    bpy.ops.export_scene.fbx(filepath=os.path.join(OUT, "booth.fbx"), path_mode="COPY", embed_textures=True)
+    bpy.ops.wm.obj_export(filepath=os.path.join(OUT, "booth.obj"), export_materials=False)
+    register_3ds()
+    bpy.ops.export_scene.max3ds(filepath=os.path.join(OUT, "booth.3ds"), use_scene_unit=False, scale_factor=1.0)
+    bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, "booth.glb"), export_format="GLB", will_save_settings=False)
+    booth(scale=0.01)
+    save("booth_cm.blend", compress=True)
+    scene = fresh()
+    camera = bpy.data.objects.new("only_a_camera", bpy.data.cameras.new("only_a_camera"))
+    scene.collection.objects.link(camera)
+    save("empty.blend")
+
+
+def canary_code(name):
+    return f"open({os.path.join(CANARY, name)!r}, 'w').write('ran')\n"
+
+
+def hostile():
+    scene = booth()
+    registered = bpy.data.texts.new("sqag_canary_register.py")
+    registered.write(canary_code("text"))
+    registered.use_module = True
+
+    counter = bpy.data.objects["comp__4__counter"]
+    driver = counter.driver_add("location", 0).driver
+    driver.type = "SCRIPTED"
+    driver.use_self = False
+    driver.expression = f"open({os.path.join(CANARY, 'driver')!r}, 'w').write('ran') * 0 + 1.5"
+
+    style = bpy.data.texts.new("sqag_canary_style.py")
+    style.write(canary_code("freestyle"))
+    scene.render.use_freestyle = True
+    settings = scene.view_layers[0].freestyle_settings
+    settings.mode = "SCRIPT"
+    module = settings.modules.new()
+    module.script = style
+    lineset = settings.linesets.new("sqag_lines")
+    lineset.linestyle = bpy.data.linestyles.new("sqag_style")
+
+    tree = bpy.data.node_groups.new("sqag_compositor", "CompositorNodeTree")
+    scene.compositing_node_group = tree
+    layers = tree.nodes.new("CompositorNodeRLayers")
+    output = tree.nodes.new("CompositorNodeOutputFile")
+    output.directory = CANARY
+    output.file_name = "compositor"
+    tree.links.new(layers.outputs["Image"], output.inputs[0])
+    scene.render.use_compositing = True
+    save("hostile.blend")
+
+
+def linked():
+    fresh()
+    outside = box("HostOnly", (50.0, 50.0, 0.01), (0.0, 0.0, 0.0), 1.0)
+    bpy.context.scene.collection.objects.link(outside)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HOSTDATA, "lib.blend"), copy=True)
+    picture = bpy.data.images.new("host_picture", 8, 8)
+    picture.filepath_raw = os.path.join(HOSTDATA, "picture.png")
+    picture.file_format = "PNG"
+    picture.save()
+    with open(os.path.join(HOSTDATA, "notes.txt"), "w", encoding="ascii") as handle:
+        handle.write("host-only text\n")
+
+    scene = booth()
+    with bpy.data.libraries.load(os.path.join(HOSTDATA, "lib.blend"), link=True, relative=False) as (source, target):
+        target.objects = ["HostOnly"]
+    for obj in target.objects:
+        scene.collection.objects.link(obj)
+    image = bpy.data.images.load(os.path.join(HOSTDATA, "picture.png"))
+    mat = bpy.data.materials.new("host_picture_material")
+    texture = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    texture.image = image
+    mat.node_tree.links.new(texture.outputs["Color"], mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"])
+    bpy.data.objects["comp__1__floor"].data.materials.append(mat)
+    bpy.data.texts.load(os.path.join(HOSTDATA, "notes.txt"), internal=False)
+    save("linked.blend")
+
+
+exports()
+hostile()
+linked()
+print("SQAG_FIXTURES_DONE")

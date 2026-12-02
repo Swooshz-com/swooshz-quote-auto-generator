@@ -1,0 +1,4 @@
+# Pinned outside files for the Blender helper image: SHA-256, file name, download address.
+# Read by blender_helper/Dockerfile and scripts/fetch_blender_helper_dist.py; checked before use.
+6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204 blender-5.2.5-linux-x64.tar.xz https://download.blender.org/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz
+b16aca18ac142f8826e9a3cfec4df2553a434df50ada1a5596f81a6ebcae3bc3 add-on-autodesk-3ds-format-v3.0.2.zip https://extensions.blender.org/download/sha256:b16aca18ac142f8826e9a3cfec4df2553a434df50ada1a5596f81a6ebcae3bc3/add-on-autodesk-3ds-format-v3.0.2.zip

@@ -1,0 +1,299 @@
+"""Runs inside Blender (never in the web app): one 3D file to pictures, measurements and a .glb.
+
+Started only by service.py as
+    blender -b -Y --factory-startup --offline-mode --python-exit-code 3 --python convert.py -- KIND INPUT OUT THREADS
+Every input is untrusted. Scripts in the file never run: -Y and use_scripts=False keep text blocks and
+Python drivers off, and the file's own scenes are never rendered or exported. The file's objects are
+moved into a new scene built here, so its render settings (Freestyle, compositor File Output nodes,
+sequencer, OSL shaders, output paths) are left behind, and every scene's Freestyle is switched off
+as well. Outside files the model names (linked .blend libraries, images, texts) are not followed
+here; the container holds nothing else to find (docs/blender-helper.md).
+
+Writes into OUT: facts.json, model.glb and view-<name>.jpg for each view in VIEWS.
+Exit codes: 0 done; 3 the file could not be read (any uncaught error); 4 nothing measurable to show.
+"""
+import json
+import math
+import os
+import re
+import sys
+
+import bpy
+from mathutils import Matrix, Vector
+
+FACTS_SCHEMA = "sqag.helper-facts/1"
+VIEWS = (
+    # name, camera direction from the model's centre (Blender: +Z up, front looks along +Y)
+    ("front", (0.0, -1.0, 0.2)),
+    ("left", (-1.0, -1.0, 0.7)),
+    ("right", (1.0, -1.0, 0.7)),
+    ("top", (0.0, 0.0, 1.0)),
+)
+LONG_EDGE = 1600
+SHORT_EDGE = 1067
+# Low samples with denoising: 8 samples and the fast denoiser looked clean on the test booth and took
+# about a third of the time of 16 samples with the default denoiser (docs/blender-helper.md, measurements).
+SAMPLES = 8
+FRAME_MARGIN = 1.08
+JPEG_QUALITY = 85
+MAX_OBJECTS = 500
+MAX_PROPERTIES = 16
+TEXT_LIMIT = 120
+GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME"}
+UNIT_SYSTEMS = {"METRIC", "IMPERIAL"}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+EXIT_EMPTY = 4
+
+
+def plain(value):
+    return _CONTROL.sub(" ", str(value))[:TEXT_LIMIT]
+
+
+def finite(value):
+    number = float(value)
+    return round(number, 6) if math.isfinite(number) else None
+
+
+def switch_off_scripted_rendering():
+    """Freestyle runs its style modules even with auto-run off (Blender manual, Scripting & Security)."""
+    for scene in bpy.data.scenes:
+        scene.render.use_freestyle = False
+        scene.render.use_compositing = False
+        scene.render.use_sequencer = False
+        if hasattr(scene, "cycles"):
+            scene.cycles.shading_system = False
+
+
+def load(kind, path):
+    """Load or import the file. Returns (source scene, unit scale to metres or None when unknown, notes)."""
+    notes = set()
+    if kind == "blend":
+        bpy.ops.wm.open_mainfile(filepath=path, load_ui=False, use_scripts=False)
+        switch_off_scripted_rendering()
+        scene = bpy.context.scene
+        units = scene.unit_settings
+        scale = float(units.scale_length)
+        known = units.system in UNIT_SYSTEMS and math.isfinite(scale) and 1e-4 <= scale <= 1e4
+        missing_outside_files(notes)
+        return scene, (scale if known else None), notes
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if kind == "fbx":
+        # Blender's C++ FBX importer applies the file's own unit scale, so sizes arrive in metres.
+        bpy.ops.wm.fbx_import(filepath=path, global_scale=1.0, use_custom_props=True, use_anim=False)
+        scale = 1.0
+    elif kind == "obj":
+        bpy.ops.wm.obj_import(filepath=path, global_scale=1.0, clamp_size=0.0)
+        scale = None  # .obj states no unit
+    elif kind == "3ds":
+        import importlib
+        sys.path.insert(0, os.environ["HELPER_ADDONS"])
+        addon = importlib.import_module("io_scene_3ds")
+        addon.register()
+        bpy.ops.import_scene.max3ds(
+            filepath=path, constrain_size=0.0, use_scene_unit=False, use_image_search=False,
+            use_apply_transform=True, use_keyframes=False, use_cursor=False)
+        scale = None  # .3ds states no unit
+    elif kind == "glb":
+        bpy.ops.import_scene.gltf(filepath=path, import_pack_images=True)
+        scale = 1.0  # glTF is in metres by definition
+    else:
+        raise ValueError("unknown kind")
+    switch_off_scripted_rendering()
+    missing_outside_files(notes)
+    return bpy.context.scene, scale, notes
+
+
+def missing_outside_files(notes):
+    """Note outside files the model names but that are not here; paths are never echoed."""
+    for library in bpy.data.libraries:
+        if getattr(library, "is_missing", False) or not os.path.isfile(bpy.path.abspath(library.filepath)):
+            notes.add("linked_file_missing")
+    for image in bpy.data.images:
+        if image.source in {"FILE", "SEQUENCE", "MOVIE"} and image.packed_file is None:
+            if not os.path.isfile(bpy.path.abspath(image.filepath)):
+                notes.add("image_file_missing")
+    for text in bpy.data.texts:
+        if not text.is_in_memory and text.filepath and not os.path.isfile(bpy.path.abspath(text.filepath)):
+            notes.add("text_file_missing")
+
+
+def clean_scene(source):
+    """A new scene holding the source scene's collections and objects; every other scene is removed."""
+    scene = bpy.data.scenes.new("sqag_helper")
+    for child in source.collection.children:
+        scene.collection.children.link(child)
+    for obj in source.collection.objects:
+        scene.collection.objects.link(obj)
+    bpy.context.window.scene = scene
+    for other in list(bpy.data.scenes):
+        if other != scene:
+            bpy.data.scenes.remove(other)
+    switch_off_scripted_rendering()
+    return scene
+
+
+def to_metres(scene, scale):
+    if scale is None or scale == 1.0:
+        return
+    grow = Matrix.Scale(scale, 4)
+    for obj in scene.objects:
+        if obj.parent is None:
+            obj.matrix_world = grow @ obj.matrix_world
+    bpy.context.view_layer.update()
+
+
+def measure(scene):
+    """World bounds of everything drawn, per-object sizes, counts. Blender axes: x width, y depth, z up."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    total = None
+    per_object = {}
+    triangles = 0
+    for instance in depsgraph.object_instances:
+        obj = instance.object
+        if obj.type not in GEOMETRY:
+            continue
+        corners = [instance.matrix_world @ Vector(corner) for corner in obj.bound_box]
+        box = (tuple(min(c[i] for c in corners) for i in range(3)), tuple(max(c[i] for c in corners) for i in range(3)))
+        if not all(math.isfinite(v) for v in box[0] + box[1]):
+            continue
+        total = union(total, box)
+        owner = (instance.parent if instance.is_instance and instance.parent else obj).original
+        per_object[owner.name] = union(per_object.get(owner.name), box)
+        if obj.type == "MESH":
+            triangles += len(obj.data.loop_triangles)
+    objects = []
+    for obj in sorted(scene.objects, key=lambda item: item.name):
+        if obj.name not in per_object:
+            continue
+        low, high = per_object[obj.name]
+        objects.append({
+            "name": plain(obj.name),
+            "type": obj.type,
+            "size": [finite(high[i] - low[i]) for i in range(3)],
+            "properties": properties(obj),
+        })
+    return total, objects, triangles
+
+
+def union(box, other):
+    if box is None:
+        return other
+    return (tuple(min(box[0][i], other[0][i]) for i in range(3)), tuple(max(box[1][i], other[1][i]) for i in range(3)))
+
+
+def properties(obj):
+    found = {}
+    for key in sorted(obj.keys()):
+        if len(found) >= MAX_PROPERTIES:
+            break
+        if not isinstance(key, str) or key.startswith("_"):
+            continue
+        value = obj[key]
+        if isinstance(value, bool) or isinstance(value, int):
+            found[plain(key)] = value if abs(int(value)) < 2 ** 53 else None
+        elif isinstance(value, float):
+            found[plain(key)] = finite(value)
+        elif isinstance(value, str):
+            found[plain(key)] = plain(value)
+    return found
+
+
+def export_glb(out):
+    bpy.ops.export_scene.gltf(
+        filepath=os.path.join(out, "model.glb"), export_format="GLB", use_active_scene=True,
+        use_renderable=True, export_cameras=False, export_lights=False, export_extras=False,
+        export_yup=True, export_apply=True, export_animations=False, will_save_settings=False)
+
+
+def render_views(scene, box, out, threads):
+    centre = Vector(tuple((box[0][i] + box[1][i]) / 2 for i in range(3)))
+    radius = max((Vector(box[1]) - Vector(box[0])).length / 2, 0.01)
+    corners = [Vector((x, y, z)) - centre for x in (box[0][0], box[1][0]) for y in (box[0][1], box[1][1])
+               for z in (box[0][2], box[1][2])]
+    rig = bpy.data.collections.new("sqag_helper_rig")
+    scene.collection.children.link(rig)
+
+    world = bpy.data.worlds.new("sqag_helper_world")
+    background = world.node_tree.nodes.get("Background")
+    background.inputs[0].default_value = (0.8, 0.8, 0.8, 1.0)
+    background.inputs[1].default_value = 1.0
+    scene.world = world
+
+    sun = bpy.data.objects.new("sqag_helper_sun", bpy.data.lights.new("sqag_helper_sun", "SUN"))
+    sun.data.energy = 3.0
+    sun.rotation_euler = (math.radians(50), 0.0, math.radians(30))
+    rig.objects.link(sun)
+
+    camera = bpy.data.objects.new("sqag_helper_camera", bpy.data.cameras.new("sqag_helper_camera"))
+    rig.objects.link(camera)
+    scene.camera = camera
+    across = math.tan(camera.data.angle / 2)
+    upward = across * SHORT_EDGE / LONG_EDGE
+
+    render = scene.render
+    render.engine = "CYCLES"
+    render.resolution_x, render.resolution_y, render.resolution_percentage = LONG_EDGE, SHORT_EDGE, 100
+    render.threads_mode, render.threads = "FIXED", threads
+    render.use_persistent_data = True
+    render.film_transparent = False
+    render.image_settings.file_format = "JPEG"
+    render.image_settings.color_mode = "RGB"
+    render.image_settings.quality = JPEG_QUALITY
+    cycles = scene.cycles
+    cycles.device = "CPU"
+    cycles.samples = SAMPLES
+    cycles.use_adaptive_sampling = True
+    cycles.use_denoising = True
+    cycles.denoiser = "OPENIMAGEDENOISE"
+    cycles.denoising_prefilter = "FAST"
+    cycles.denoising_quality = "BALANCED"
+    cycles.max_bounces = 4
+    cycles.diffuse_bounces = 2
+    cycles.glossy_bounces = 2
+    cycles.texture_limit_render = "2048"
+
+    for name, direction in VIEWS:
+        towards = Vector(direction).normalized()
+        turn = (-towards).to_track_quat("-Z", "Y")
+        right, up = turn @ Vector((1, 0, 0)), turn @ Vector((0, 1, 0))
+        # Closest distance that keeps every corner of the bounds inside the picture.
+        distance = max(c.dot(towards) + max(abs(c.dot(right)) / across, abs(c.dot(up)) / upward) for c in corners)
+        distance = max(distance * FRAME_MARGIN, radius * 0.5)
+        camera.location = centre + towards * distance
+        camera.rotation_euler = turn.to_euler()
+        camera.data.clip_start = max(distance - radius * 1.5, distance / 1000)
+        camera.data.clip_end = distance + radius * 1.5
+        render.filepath = os.path.join(out, f"view-{name}.jpg")
+        bpy.ops.render.render(write_still=True)
+
+
+def main():
+    kind, path, out, threads = sys.argv[sys.argv.index("--") + 1:]
+    source, scale, notes = load(kind, path)
+    scene = clean_scene(source)
+    to_metres(scene, scale)
+    box, objects, triangles = measure(scene)
+    if box is None:
+        sys.exit(EXIT_EMPTY)
+    if scale is None:
+        notes.add("units_unknown")
+    if len(objects) > MAX_OBJECTS:
+        notes.add("objects_truncated")
+    facts = {
+        "schema": FACTS_SCHEMA,
+        "blender": bpy.app.version_string,
+        "kind": kind,
+        "units": {"known": scale is not None, "scale_to_metres": scale},
+        "size": [finite(box[1][i] - box[0][i]) for i in range(3)],
+        "counts": {"objects": len(objects), "triangles": triangles},
+        "objects": objects[:MAX_OBJECTS],
+        "views": [name for name, _ in VIEWS],
+        "notes": sorted(notes),
+    }
+    export_glb(out)
+    render_views(scene, box, out, int(threads))
+    with open(os.path.join(out, "facts.json"), "w", encoding="utf-8") as handle:
+        json.dump(facts, handle, ensure_ascii=True, allow_nan=False)
+
+
+main()
