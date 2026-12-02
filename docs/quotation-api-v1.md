@@ -407,8 +407,12 @@ requires an `Idempotency-Key`, for example `request-example-001`.
 Build fresh objects from the recursive schema allowlist. Never copy a staff payload
 and remove a few fields. Basis and estimate lines are built from the features' own
 field definitions: a field reaches them only once it is marked for the service caller,
-so a new feature field stays staff only until reviewed, and names that carry cost,
-pricing authority, confidence or audit detail cannot be marked. Allow only estimate identity/status/notice, currency and
+so a new feature field stays staff only until reviewed. A marker is refused on a name
+holding a name from the explicit forbidden-field list below, or one of the guard's own
+words (cost, internal, margin, AI confidence, pricing keywords, match terms, object
+families), in any case, separator or plural form, and on any name that is not a plain
+identifier; synonyms outside the list are not caught, so review of each
+marker stays the main control. Allow only estimate identity/status/notice, currency and
 precision, safe descriptions, quantities, units, confirmation needs, approved sale
 prices, totals, authorised tax summary, expiry and authenticated links.
 Basis, job, error and nested objects use their own closed schemas too.

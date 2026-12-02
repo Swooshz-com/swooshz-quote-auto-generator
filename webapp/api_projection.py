@@ -3,15 +3,16 @@
 A feature field reaches a caller view only when its definition is marked for that
 audience (`Field.audiences`). An unmarked field stays staff only, so a new AI output or
 generator field changes the staff view at once and a caller view only after someone marks
-it. A marker on a name that carries cost, pricing authority, AI confidence or audit detail
-is refused. Each view also lists its API-owned fields (confirmation notes, the money
-object), fixed on purpose. The spec builder writes each view's schema, and `View.project`
+it. A marker on a name holding a listed internal word or name (cost, pricing keywords, AI
+confidence, audit...) in any case, separator or plural form is refused. Each view also
+lists its API-owned fields (confirmation notes, the money object), fixed on purpose. The spec builder writes each view's schema, and `View.project`
 builds a fresh caller object from a feature value, never a feature value with fields removed.
 Standard library only.
 """
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -20,11 +21,15 @@ from webapp.api_catalogue import AUDIENCES, FORBIDDEN_FIELDS
 
 # Staff see the whole feature shape; markers name the other audiences.
 CALLER_AUDIENCES = AUDIENCES - {"staff"}
-# Never in a caller view, whatever a marker says: AI confidence and pricing keywords (G0 plan)
-# and every forbidden name, also inside a longer name (supplier_notes_v2, ai_confidence).
-NEVER_CALLER = frozenset({"confidence_pct", "pricing_keyword", *FORBIDDEN_FIELDS})
-# Single words that mark a name internal anywhere in it (unit_cost_internal, gst_amount).
-_NEVER_WORDS = frozenset({"cost", "internal", *(name for name in FORBIDDEN_FIELDS if "_" not in name)})
+# Never in a caller view, whatever a marker says: AI confidence and pricing keywords (G0 plan),
+# the pricing reference's own matching data (AGENTS.md: match_terms, object_families) and every
+# forbidden name, also inside a longer name (supplier_notes_v2, ai_confidence).
+NEVER_CALLER = frozenset({"confidence_pct", "pricing_keyword", "match_terms", "object_families",
+                          *FORBIDDEN_FIELDS})
+# Single words that mark a name internal anywhere in it (unit_cost_internal, gst_amount, margin_pct).
+_NEVER_WORDS = frozenset({"cost", "internal", "margin", *(name for name in FORBIDDEN_FIELDS if "_" not in name)})
+_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _END = "$(?![\\s\\S])"
 # Customer output says sqm, never m2 (AGENTS.md).
 UNIT_HINTS = MappingProxyType({"maxLength": 32, "pattern": "^(?!m2$).+" + _END})
@@ -33,11 +38,37 @@ _NOTES = MappingProxyType({"type": "array", "items": {"type": "string", "minLeng
                            "maxItems": 32})
 
 
+def _singular(word: str) -> str:
+    """One plain English singular form, applied alike to names and to the never lists."""
+    if word.endswith("ies") and len(word) > 3:
+        return word[:-3] + "y"
+    if word.endswith(("ses", "xes", "zes", "ches", "shes")):
+        return word[:-2]
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 1:
+        return word[:-1]
+    return word
+
+
+def _words(name: str) -> tuple[str, ...]:
+    """The name's words: split on every separator and camelCase boundary, lower case, singular."""
+    return tuple(_singular(word.lower()) for word in _WORD.findall(name))
+
+
+_NEVER_WORD_FORMS = frozenset(_singular(word) for word in _NEVER_WORDS)
+_NEVER_RUNS = tuple(_words(name) for name in NEVER_CALLER)
+
+
 def caller_safe(name) -> bool:
-    """False for a name that must never reach a caller view."""
-    words = name.lower().split("_")
-    joined = "_" + "_".join(words) + "_"
-    return not set(words) & _NEVER_WORDS and not any(f"_{never}_" in joined for never in NEVER_CALLER)
+    """False for a name that must never reach a caller view: any name that is not a plain
+    identifier, or holds an internal word or name in any case, separator or plural form
+    (unitCost, pricing_keywords, suppliers). Review of each marker stays the main control."""
+    if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+        return False
+    words = _words(name)
+    if set(words) & _NEVER_WORD_FORMS:
+        return False
+    return not any(words[start:start + len(run)] == run
+                   for run in _NEVER_RUNS for start in range(len(words) - len(run) + 1))
 
 
 def _marked(field: Field, audience: str) -> Field:

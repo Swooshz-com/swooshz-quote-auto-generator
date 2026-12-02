@@ -178,8 +178,9 @@ def read_design(data: bytes, *, name: str | None = None) -> DesignEvidence:
         declared = _EXTENSION_KINDS.get("." + name.rsplit(".", 1)[1].lower())
         if declared is not None and declared != kind:
             raise IntakeRefused("model_mismatch")
-    if kind in DESIGN_FORMATS:
-        return {"glb": _evidence_from_glb, "zip": _read_package}[kind](data)
+    reader = {"glb": _evidence_from_glb, "zip": _read_package}.get(kind) if kind in DESIGN_FORMATS else None
+    if reader is not None:
+        return reader(data)
     if kind in ("blend", "fbx", "3ds"):
         raise IntakeRefused("model_needs_converter")
     raise IntakeRefused("model_unsupported")

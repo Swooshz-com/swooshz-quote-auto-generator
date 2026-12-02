@@ -144,7 +144,15 @@ class DefaultDenyTest(unittest.TestCase):
                 with self.subTest(key=key, path=path), self.assertRaisesRegex(ValueError, "must stay internal"):
                     views(with_marker(DRAFT_SYNTHESIS, path, key, CUSTOMER))
         names = {*FORBIDDEN_FIELDS, "Supplier_Notes", "gst_amount", "markup_pct", "unit_cost_internal",
-                 "ai_confidence", "review_choices_v2"}
+                 "ai_confidence", "review_choices_v2",
+                 # Plural, camelCase and other-separator forms of internal words and names (G2 F2).
+                 "pricing_keywords", "unit_costs", "costs", "markups", "suppliers", "confidences", "unitCost",
+                 "gstAmount", "GSTAmount", "supplierNotes", "internal-note", "match_score", "ai_suggestion",
+                 "pricingKeyword",
+                 # The pricing reference's own matching data and margin (G2 L5).
+                 "match_terms", "object_families", "objectFamily", "margin", "margin_pct",
+                 # Not a plain identifier: refused rather than guessed at.
+                 "unit label", "unit.cost", "", "_"}
         for name in sorted(names):
             for path in (BASIS_PATH, ITEM_PATH):
                 with self.subTest(name=name, path=path), self.assertRaisesRegex(ValueError, "must stay internal"):
@@ -156,6 +164,10 @@ class DefaultDenyTest(unittest.TestCase):
                            fields=(("supplier", Field("string", audiences=CUSTOMER)),))
             with self.subTest(outer=outer), self.assertRaisesRegex(ValueError, "must stay internal"):
                 views(with_line_field(DRAFT_SYNTHESIS, BASIS_PATH, "detail", nested))
+        # A safe name in any form stays markable: the guard is not a blanket refusal.
+        for name in ("unit_label", "areaSqm", "line_id", "address", "status", "glass_panels"):
+            with self.subTest(name=name):
+                self.assertTrue(api_projection.caller_safe(name))
         with self.assertRaisesRegex(ValueError, "Unknown audience"):
             views(with_line_field(DRAFT_SYNTHESIS, BASIS_PATH, "detail",
                                   Field("string", optional=True, audiences=frozenset({"public"}))))
@@ -283,6 +295,14 @@ class IntakeFormatTest(unittest.TestCase):
         self.assertEqual(compatibility_breaks(spec, COMMITTED),
                          ["POST /api/v1/quote-requests body.design_model.media_type: "
                           "enum values removed: application/x-blender"])
+
+    def test_a_kind_listed_without_a_reader_is_refused_plainly(self):
+        widened = {**model_intake.DESIGN_FORMATS, "blend": ("application/x-blender", "glb_bytes"),
+                   "fbx": ("application/octet-stream", "glb_bytes")}
+        with mock.patch.object(model_intake, "DESIGN_FORMATS", widened):
+            for data in (b"BLENDER-v300" + bytes(64), b"Kaydara FBX Binary  \0" + bytes(64)):
+                with self.subTest(data=data[:8]), self.assertRaises(model_intake.IntakeRefused):
+                    model_intake.read_design(data)
 
 
 if __name__ == "__main__":

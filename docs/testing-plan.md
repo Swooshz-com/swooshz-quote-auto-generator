@@ -384,7 +384,9 @@ the owner-approved CI lane.
   check, a server limit change reaches `x-limits` and its schema bounds with no
   other edit, error codes, states and new entries come from their owners, every
   example matches its schema, and one fixture per blocked change kind fails the
-  compatibility check while each allowed kind passes. After changing the catalogue
+  compatibility check while each allowed kind passes (the create body's one-of
+  rule is compared as sets of alternatives: a tightened rule fails, an added or
+  reordered branch passes, and a response rule cannot loosen). After changing the catalogue
   or an owning constant, run `python scripts/build_api_spec.py` and commit the spec.
 
 - Quotation API caller shapes (default-deny): Run
@@ -395,11 +397,13 @@ the owner-approved CI lane.
   change and the projected caller object leaves it out), that a field marked for
   the service caller appears as an optional field and passes the compatibility
   check, that AI confidence, pricing keywords, forbidden names and names with an
-  internal word in them cannot be marked or published by rename, that projected
+  internal word in them (in any case, separator or plural form) cannot be marked or
+  published by rename, that projected
   outputs of a synthetic draft hold only published keys, no internal values and
   match the spec, that estimate wording and `price to be discussed` stay exact, and
   that the create input takes exactly the design kinds the model intake reads, a
-  kind added to the intake reaching the spec as an additive change. Existing
+  kind added to the intake reaching the spec as an additive change and a kind
+  listed without a reader being refused plainly. Existing
   discovery includes this module. Browser and owner UAT are not required.
 
 - Pricing-reference startup and first Customer entry: Run
