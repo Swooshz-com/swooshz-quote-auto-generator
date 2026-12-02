@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-11-27
+Last updated: 2026-12-02
 
 Sources of truth: `.github/workflows/ci.yml`, `.github/workflows/plain-text.yml`,
 and the two Toolkit Programme Sweep workflows
@@ -164,6 +164,21 @@ or deployment behaviour changes accompany this test.
   (no `__init__.py`); `tests.test_api_catalogue`, which it does run, fails if this
   job stops running any of them. Not a required check; it is checked green on the
   exact head before every merge like the other jobs.
+- `Blender helper` (added 2 Dec 2026 for the 3D-file helper, `docs/blender-helper.md`): on
+  `ubuntu-24.04` after the retrospective fixture job, 45-minute timeout, no secrets.
+  Restores `.tmp/blender-dist` from the Actions cache (key: the hash of
+  `blender_helper/dist.lock`), then `python scripts/fetch_blender_helper_dist.py`
+  downloads anything missing and checks every pinned file by SHA-256 (a stale or
+  altered cache fails or is replaced). Builds `blender_helper/Dockerfile` with that
+  folder as its `dist` build context; the build checks the hashes again. Runs
+  `tests.test_blender_helper_service` in the image's own Python (the Python the
+  service runs on; `Validate app` runs the same tests on 3.12), then
+  `tests.test_blender_helper_container` with `SQAG_BLENDER_HELPER_REQUIRED=1`, so a
+  missing image fails instead of skipping. The container tests start Docker
+  containers and an internal network on the runner only, and need outbound internet
+  for one positive-control network probe. Render time and memory per format are
+  written to the job summary. Not a required check; checked green on the exact head
+  before every merge like the other jobs.
 - `Nixpacks Python-only contract`: runs `python scripts/validate_nixpacks_python_contract.py`
   and `python -m unittest tests.test_nixpacks_python_contract`. It requires
   the locked Python-only provider/archive/start contract and exact

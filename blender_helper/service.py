@@ -438,15 +438,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._refuse(Refused("not_found"))
         self._send(200, {"ok": True, "blender": self.service.settings.blender_version})
 
+    def _checked_headers(self):
+        if self.command != "POST" or self.path != "/v1/convert":
+            raise Refused("not_found")
+        if "Transfer-Encoding" in self.headers:
+            raise Refused("bad_request")
+        return self.service.check_headers(
+            self.headers.get("X-Helper-Kind"), self.headers.get("X-Helper-Time"),
+            self.headers.get("X-Helper-Signature"), self.headers.get("Content-Length"))
+
+    def handle_expect_100(self):
+        """A client that sends "Expect: 100-continue" hears a header refusal before it sends the body."""
+        try:
+            self._checked_headers()
+        except Refused as refusal:
+            self._note(refusal.status, refusal.code, None, time.monotonic())
+            self._refuse(refusal)
+            return False
+        return super().handle_expect_100()
+
     def do_POST(self):
         started = time.monotonic()
         try:
-            if self.path != "/v1/convert" or "Transfer-Encoding" in self.headers:
-                raise Refused("not_found" if self.path != "/v1/convert" else "bad_request")
+            length = self._checked_headers()
             kind = self.headers.get("X-Helper-Kind")
             timestamp = self.headers.get("X-Helper-Time")
             signed = self.headers.get("X-Helper-Signature")
-            length = self.service.check_headers(kind, timestamp, signed, self.headers.get("Content-Length"))
             with self.service.admitted(), self.service.job() as job:
                 input_path = os.path.join(job, f"input.{kind}")
                 digest = self._receive(input_path, length)
@@ -455,14 +472,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if not kind_matches(kind, handle.read(65536)):
                         raise Refused("wrong_kind")
                 result = self.service.convert(kind, input_path, job)
-            self._send(200, result)
             self._note(200, kind, length, started)
+            self._send(200, result)
         except Refused as refusal:
-            self._refuse(refusal)
             self._note(refusal.status, refusal.code, None, started)
+            self._refuse(refusal)
         except Exception:  # noqa: BLE001 - a fixed, content-free answer; details stay out of logs and replies
-            self._refuse(Refused("failed"))
             self._note(500, "failed", None, started)
+            self._refuse(Refused("failed"))
 
     def _receive(self, path, length):
         digest = hashlib.sha256()

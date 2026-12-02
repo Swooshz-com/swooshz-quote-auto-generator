@@ -283,7 +283,7 @@ def main():
         "schema": FACTS_SCHEMA,
         "blender": bpy.app.version_string,
         "kind": kind,
-        "units": {"known": scale is not None, "scale_to_metres": scale},
+        "units": {"known": scale is not None, "scale_to_metres": None if scale is None else finite(scale)},
         "size": [finite(box[1][i] - box[0][i]) for i in range(3)],
         "counts": {"objects": len(objects), "triangles": triangles},
         "objects": objects[:MAX_OBJECTS],

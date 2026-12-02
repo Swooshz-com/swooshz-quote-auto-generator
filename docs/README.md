@@ -17,6 +17,8 @@ See [the repo map](repo-map.md) for parts, entry points, sources of truth and ow
 - `docs/ui-design-standard.md`: how new or changed screens look and are
   checked, taken from the existing UI (type, colour, spacing, buttons, forms,
   containers, status, review checklist).
+- `docs/blender-helper.md`: the locked-down Blender helper service that turns 3D files into
+  pictures, measurements and a `.glb` (contract, controls, pinned files, measurements).
 - `docs/testing-plan.md`: validation expectations for product, frontend,
   import/export, security, CI, and smoke-test changes.
 - `docs/internal-uat.md`: release UAT checklist that every agent UAT runs on

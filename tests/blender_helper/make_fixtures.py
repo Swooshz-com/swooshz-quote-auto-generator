@@ -123,6 +123,12 @@ def booth(scale=1.0):
     counter = bpy.data.objects["comp__4__counter"]
     counter["finish"] = "laminate"
     counter["sqag_part"] = 4
+    # A design file's own camera; the helper renders from its own cameras instead.
+    camera = bpy.data.objects.new("design_camera", bpy.data.cameras.new("design_camera"))
+    camera.location = (0.0, -12.0 / scale, 3.0 / scale)
+    camera.rotation_euler = (math.radians(80), 0.0, 0.0)
+    scene.collection.objects.link(camera)
+    scene.camera = camera
     return scene
 
 
@@ -184,7 +190,8 @@ def hostile():
     output = tree.nodes.new("CompositorNodeOutputFile")
     output.directory = CANARY
     output.file_name = "compositor"
-    tree.links.new(layers.outputs["Image"], output.inputs[0])
+    output.file_output_items.new("RGBA", "Image")
+    tree.links.new(layers.outputs["Image"], output.inputs["Image"])
     scene.render.use_compositing = True
     save("hostile.blend")
 
