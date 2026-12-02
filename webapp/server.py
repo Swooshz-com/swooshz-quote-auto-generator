@@ -26690,7 +26690,8 @@ def staff_footprint_rescale(
     Generic rule: a sqm row whose quantity equals the AI's own booth area (within 1%)
     covers the whole floor, so it takes the staff area, and a width x depth of that area
     in its own words becomes the staff size (a catalogue name stays as it is). Other rows
-    are left alone. A row follows its basis line, as the draft aligns it to that line.
+    are left alone. A row follows its basis line, as the draft aligns it to that line; a
+    basis line with no quantity, which the draft fills from its row, follows the row.
     """
     if clean_text(payload_dimensions.get("dimension_source")) != "staff":
         return parsed, None
@@ -26708,17 +26709,20 @@ def staff_footprint_rescale(
     staff_size = booth_size_label(payload_dimensions.get("booth_width"), payload_dimensions.get("booth_depth"), staff_area)
     height_separator = booth_size_height_separator(payload_dimensions)
 
+    def resized_texts(row: dict[str, Any]) -> dict[str, Any]:
+        item = (catalog_lookup or {}).get(clean_text(row.get("pricing_keyword")))
+        names = tuple(catalog_reference_values(item)) if item else ()
+        return {
+            key: rescaled_footprint_text(row[key], ai_area, staff_area, staff_size, height_separator, names)
+            for key in ("text", "description") if key in row
+        }
+
     def resize(row: Any) -> bool:
         if not isinstance(row, dict) or canonical_pricing_authority_unit(row.get("unit")) != "sqm":
             return False
         if not footprint_quantity_matches(row.get("quantity"), ai_area):
             return False
-        item = (catalog_lookup or {}).get(clean_text(row.get("pricing_keyword")))
-        names = tuple(catalog_reference_values(item)) if item else ()
-        texts = {
-            key: rescaled_footprint_text(row[key], ai_area, staff_area, staff_size, height_separator, names)
-            for key in ("text", "description") if key in row
-        }
+        texts = resized_texts(row)
         # The server reads a row's leading count from its text: where that would still be the old size, the row stays as drafted.
         if any(read and footprint_quantity_matches(read["quantity"], ai_area) for read in map(row_text_measurement, texts.values())):
             return False
@@ -26731,17 +26735,27 @@ def staff_footprint_rescale(
 
     resized_line_ids: list[str] = []
     line_resized: dict[str, bool] = {}
+    unsized_lines: dict[str, dict[str, Any]] = {}
     for section in result.get("quote_basis_sections") or []:
         for line in (section.get("lines") or []) if isinstance(section, dict) else []:
             line_id = safe_resource_id(line.get("id"), "") if isinstance(line, dict) else ""
             changed = resize(line)
-            if line_id:
+            if not line_id:
+                continue
+            if changed:
+                resized_line_ids.append(line_id)
+            if not changed and parse_float_or_none(line.get("quantity")) is None:
+                unsized_lines[line_id] = line  # The draft fills it from its row, so it follows the row.
+            else:
                 line_resized[line_id] = changed
-                resized_line_ids.extend([line_id] if changed else [])
     for row in result.get("line_items") or []:
-        if isinstance(row, dict) and not line_resized.get(safe_resource_id(row.get("source_basis_line_id"), ""), True):
+        line_id = safe_resource_id(row.get("source_basis_line_id"), "") if isinstance(row, dict) else ""
+        if not line_resized.get(line_id, True):
             continue  # Its basis line keeps the AI's size, so the row does too.
-        resize(row)
+        if resize(row) and line_id in unsized_lines:
+            line = unsized_lines.pop(line_id)
+            line.update(resized_texts(line))
+            resized_line_ids.append(line_id)
     return result, {
         "ai_area_sqm": round(ai_area, 2),
         "staff_area_sqm": staff_area,

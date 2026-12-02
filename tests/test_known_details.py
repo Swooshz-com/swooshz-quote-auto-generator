@@ -570,6 +570,31 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual(self.known_details_notes(applied), [note])
                 self.assertEqual(proposal.get("resized_lines", {}).get("line_ids", []), ["carpet"] if quantity == 96 else [])
 
+    def test_a_basis_line_without_a_quantity_takes_the_size_from_its_resized_row(self):
+        # #385 G2 round 2 M-r2: the AI may leave a basis line's quantity empty and the server fills it from its row.
+        # The row is the full-floor line then: Apply resizes it, the line follows, and the note counts that line.
+        resized = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, so 1 full-floor line was "
+                   "resized to match. Check the other area-based quantities before generating.")
+        cases = {
+            "matched": ("sqm synthetic carpet tile", "sqm synthetic carpet tile"),
+            "unmatched": ("Raised floor throughout the 8m x 9m booth", "Raised floor throughout the 96 sqm booth"),
+        }
+        for name, (text, applied_text) in cases.items():
+            with self.subTest(name):
+                reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)},
+                                     carpet_quantity=72)
+                reply["quote_basis_sections"][0]["lines"][0].update(text=text, quantity=None, unit=None)
+                reply["line_items"][0]["description"] = text
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
+                proposal = result["known_details_size_proposal"]
+                applied = proposal["applied"]
+                line = next(line for line in self.basis_lines(applied) if line.get("id") == "carpet")
+                row = next(row for row in applied["line_items"] if row["source_basis_line_id"] == "carpet")
+                self.assertEqual((webapp.parse_float_or_none(line["quantity"]), row["quantity"]), (96, 96))
+                self.assertIn(applied_text, line["text"])
+                self.assertEqual(self.known_details_notes(applied), [resized])
+                self.assertEqual(proposal["resized_lines"]["line_ids"], ["carpet"])
+
     def test_apply_after_a_staff_edit_counts_only_lines_apply_changed(self):
         # #385 L1 (comment 7009812666): staff change the floor line before Apply; Apply keeps their number, and the
         # note must not say the line was resized. Runs the page's own Apply on a real draft and proposal.
