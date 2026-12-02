@@ -6,9 +6,10 @@
 //   checkpoint names the service of whoever made the copy.
 // - Files (owner answer B3, INT-SQAG-202611270008): the copy has no Excel or PDF until Generate.
 // - Prices are granted by the server for the copy itself (PR 454): its ledger is its own, and only rows in its
-//   Output are priced. Its Reset rows, the rows Output was first built from and the kept rows of lines X'd in
-//   Quote Basis keep their rows and wording without the source's prices. A copy of a quote that never reached Output
-//   has no prices until its own Confirm.
+//   Output are priced. Its Reset rows and the rows Output was first built from keep their rows and wording without
+//   the source's prices. The source keeps a line item for each line X'd in Quote Basis; the copy keeps none, so
+//   un-X'ing that line on the copy asks for a price (INT-SQAG-202612020003). A copy of a quote that never reached
+//   Output has no prices until its own Confirm.
 // A number saved as text on one side and as a number on the other (a quantity of "36" and 36) is the same value.
 
 const SKIPPED = new Set([
