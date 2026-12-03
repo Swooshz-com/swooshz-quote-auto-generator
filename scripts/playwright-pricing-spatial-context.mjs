@@ -247,15 +247,15 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
     && !(await saveQuoteSessionDraftState())
     && (await refreshLineItemsFromServer()).data.status === "conflict"),
     "reload resumed a refused save or lost the recovery draft");
-  if (!(await sculpture.isVisible())) await basisTab.click();
-  await floodCross.click();
-  assert(await page.evaluate(async () => !state.lineItems.some((row) => row.reincluded_catalog_selection)
-    && !(await saveQuoteSessionDraftState())), "cancelling the selection released the stale draft for autosave");
-  // The X cannot reach the quote this stale page holds: staff are told once, with Save as a new quote and Reopen (#209).
+  // The reloaded page holds work it cannot save: it says so at once, with Save as a new quote and Reopen (#209).
   await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
     && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
     && !elements.saveAsNewQuoteButton.hidden && !elements.reopenQuoteButton.hidden, null, { timeout: 10000 });
   await page.locator("#excelGeneratingCloseButton").click();
+  if (!(await sculpture.isVisible())) await basisTab.click();
+  await floodCross.click();
+  assert(await page.evaluate(async () => !state.lineItems.some((row) => row.reincluded_catalog_selection)
+    && !(await saveQuoteSessionDraftState())), "cancelling the selection released the stale draft for autosave");
   // Leaving asks again while the page holds work it cannot save (#209); Reopen opens the saved quote.
   await page.locator("#topbarBrandButton").click();
   await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
@@ -499,13 +499,13 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
         && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
         && !elements.saveAsNewQuoteButton.hidden && !elements.reopenQuoteButton.hidden), "the refused legacy save was not said at once");
       await page.locator("#excelGeneratingCloseButton").click();
-      // Leaving asks again while the page holds work it cannot save (#209); Reopen opens the saved quote.
+      // Leaving asks again while the page holds work it cannot save (#209); staff close it and stay on the stale page,
+      // from which the authoritative reopen below runs (as Modify and Reopen do).
       await page.locator("#topbarBrandButton").click();
       await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
         && !elements.reopenQuoteButton.hidden && state.activeAppView === "quote", null, { timeout: 10000 });
-      await page.locator("#reopenQuoteButton").click();
-      await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy()
-        && typeof state.pricingDraftVersion === "string" && state.pricingDraftVersion.length === 64, null, { timeout: 30000 });
+      await page.locator("#excelGeneratingCloseButton").click();
+      assert(await page.evaluate(() => state.pricingDraftVersion === false), "the stale page was reopened before the check");
       await page.evaluate(() => {
         state.images.push({ ...state.images[0], name: "Synthetic unsaved image", session_file_key: "synthetic-unsaved-image" });
       });
