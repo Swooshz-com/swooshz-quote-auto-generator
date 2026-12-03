@@ -26691,7 +26691,8 @@ def staff_footprint_rescale(
     covers the whole floor, so it takes the staff area, and a width x depth of that area
     in its own words becomes the staff size (a catalogue name stays as it is). Other rows
     are left alone. A row follows its basis line, as the draft aligns it to that line; a
-    basis line with no quantity, which the draft fills from its row, follows the row.
+    basis line with no quantity, which the draft fills from its row, follows the row unless
+    its own text states another count, when both stay as drafted.
     """
     if clean_text(payload_dimensions.get("dimension_source")) != "staff":
         return parsed, None
@@ -26752,9 +26753,16 @@ def staff_footprint_rescale(
         line_id = safe_resource_id(row.get("source_basis_line_id"), "") if isinstance(row, dict) else ""
         if not line_resized.get(line_id, True):
             continue  # Its basis line keeps the AI's size, so the row does too.
-        if resize(row) and line_id in unsized_lines:
-            line = unsized_lines.pop(line_id)
-            line.update(resized_texts(line))
+        line = unsized_lines.get(line_id)
+        line_texts = resized_texts(line) if line else {}
+        # A count the line's own text states wins over the one the draft fills from its row: unless it is the
+        # staff area, the line keeps that count, so it and its row stay as drafted.
+        if any(read and not footprint_quantity_matches(read["quantity"], staff_area)
+               for read in map(row_text_measurement, line_texts.values())):
+            continue
+        if resize(row) and line:
+            del unsized_lines[line_id]
+            line.update(line_texts)
             resized_line_ids.append(line_id)
     return result, {
         "ai_area_sqm": round(ai_area, 2),
@@ -26796,7 +26804,7 @@ def staff_booth_rescale_note(rescale: Any, staff_kept: int = 0) -> str:
     else:
         resized = (
             f"so {count} full-floor line{' was' if count == 1 else 's were'} resized to match"
-            if count else "and no full-floor line matched its size"
+            if count else "and no full-floor line was resized to match"
         )
     return (
         f"Booth size from Known details is {staff_label}, but the AI analysis used {format_dimension(ai_area)} sqm, "
