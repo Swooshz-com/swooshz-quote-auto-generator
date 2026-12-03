@@ -9136,13 +9136,15 @@ body.privacy-page {
 }
 
 .company-preset-profile-card .company-preset-action-panel,
-.excel-generating-actions:has([data-export-action="pdf"]) {
+.excel-generating-actions:has([data-export-action="pdf"]),
+.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) {
   gap: 8px;
 }
 
 .company-preset-profile-card .company-preset-action-panel > button,
 .company-preset-profile-card .company-preset-more > .company-preset-more-button,
-.excel-generating-actions:has([data-export-action="pdf"]) > button {
+.excel-generating-actions:has([data-export-action="pdf"]) > button,
+.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button {
   box-sizing: border-box;
   height: 40px;
   min-height: 40px;
@@ -9170,7 +9172,8 @@ body.privacy-page {
   flex-shrink: 0;
 }
 
-.excel-generating-actions:has([data-export-action="pdf"]) {
+.excel-generating-actions:has([data-export-action="pdf"]),
+.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -9181,7 +9184,8 @@ body.privacy-page {
 .basis-line-actions > button:focus-visible,
 .company-preset-profile-card .company-preset-action-panel > button:focus-visible,
 .company-preset-profile-card .company-preset-more > .company-preset-more-button:focus-visible,
-.excel-generating-actions:has([data-export-action="pdf"]) > button:focus-visible {
+.excel-generating-actions:has([data-export-action="pdf"]) > button:focus-visible,
+.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
 }
@@ -9190,7 +9194,8 @@ body.privacy-page {
   .basis-line-actions > button,
   .company-preset-profile-card .company-preset-action-panel > button,
   .company-preset-profile-card .company-preset-more > .company-preset-more-button,
-  .excel-generating-actions:has([data-export-action="pdf"]) > button {
+  .excel-generating-actions:has([data-export-action="pdf"]) > button,
+  .excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button {
     height: 44px;
     min-height: 44px;
   }
@@ -9232,7 +9237,8 @@ body.privacy-page {
   min-height: 32px;
 }
 
-.excel-generating-copy:has(> .excel-generating-actions:not([hidden]) > [data-export-action="pdf"]) {
+.excel-generating-copy:has(> .excel-generating-actions:not([hidden]) > [data-export-action="pdf"]),
+.excel-generating-copy:has(> .excel-generating-actions:not([hidden]) > #saveAsNewQuoteButton:not([hidden])) {
   flex: 1 1 auto;
 }
 

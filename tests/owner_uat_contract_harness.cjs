@@ -26,6 +26,8 @@ const document = { getElementById(id) {
   return nodes.get(id);
 } };
 function noop() {}
+// The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
+const quoteSaveConflict={held(){return false;},report(){return false;},offerChoices(){return false;}};
 const markOutputRowsDirty=noop,renderOutputValidationMessages=noop,renderPricingMatches=noop,renderMatchSummary=noop,syncControlStates=noop,queueQuoteSessionDraftStateSave=noop,updateQuoteBasisCard=noop,setDownloadFiles=noop;
 const resetOutputSortModeToPricingReference=noop,updateDashboardSummary=noop,ensureDashboardCustomDateDefaults=noop,syncDashboardCustomDateRangeControls=noop,renderDashboardPageControls=noop,pruneDashboardSelection=noop;
 const renderDashboardSelectedPanel=noop,renderDashboardSelectionControls=noop,renderDashboardLoadingModal=noop;
@@ -111,7 +113,7 @@ if (input.mode==='reopen') {
         pricingDraftVersion: 'a'.repeat(64), lineItems: [{ price: null }], value: 1, outputRows: [] },
       quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
       browserRecoveryEpoch: 0,
-      blockedOutputDraftSaveOptions: null, blocked: false,
+      blockedOutputDraftSaveOptions: null, blocked: false, quoteSaveConflict,
       waitForUiPaint: () => new Promise(resolve => { releasePaint = resolve; }),
       commitActiveOutputEditor: () => c.blocked ? 'blocked' : 'unchanged', quoteSessionDraftStateCanSave: () => true,
       saveSessionState: () => {}, currentQuoteSessionDraftState: () => ({ value: c.state.value }),

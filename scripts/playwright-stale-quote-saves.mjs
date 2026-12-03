@@ -1,0 +1,247 @@
+// Two browsers on one quote (#209): a save the server refuses because the other browser saved first is never silent and
+// never throws work away. On every path (an Output price, a step tab, the Dashboard, an analysis that finishes after the
+// other browser saved) the second browser shows "Quote not saved" at once, keeps its work on the page and offers "Save as
+// a new quote" and "Reopen". Saving as a new quote keeps the work under a new quote and shows its reference; the first
+// quote stays exactly as the other browser saved it. Synthetic data and the mock AI only, no paid AI.
+import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import path from "node:path";
+
+const run = new SyntheticQuoteRun("stale-quote-saves");
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+const lines = [
+  { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm" },
+  { id: "spotlight", section: "Synthetic Lighting And AV", text: "nos. synthetic spotlight 6 inch", quantity: 8, unit: "nos" },
+].map((line) => ({ ...line, keyword: slug(line.section) + "-" + slug(line.text.replace(/^(?:sqm|nos\.) /, "")) }));
+const scenario = { raw: {
+  analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
+  quote_basis_sections: [...new Set(lines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
+    lines: lines.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
+      { id, tag: "Include", text, quantity, unit, confidence_pct: 95, pricing_keyword: keyword })) })),
+  line_items: lines.map(({ id, section, text, quantity, unit, keyword }) => (
+    { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
+} };
+const result = {};
+const CONFLICT = /changed in another tab or session\. Reopen it to see the latest version, or save your work as a new quote/;
+
+const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
+// The one dialog staff see: its title, words and which buttons it shows.
+const dialog = (page) => page.evaluate(() => {
+  const modal = document.querySelector("#excelGeneratingModal");
+  if (!modal || modal.hidden || !modal.classList.contains("is-open")) return null;
+  const shown = (id) => { const button = document.getElementById(id); return Boolean(button && !button.hidden && button.getClientRects().length); };
+  return {
+    title: document.querySelector("#excelGeneratingTitle").innerText.trim(),
+    message: document.querySelector("#excelGeneratingMessage").innerText.trim(),
+    saveAsNew: shown("saveAsNewQuoteButton"), reopen: shown("reopenQuoteButton"), close: shown("excelGeneratingCloseButton"),
+    order: [...document.querySelectorAll("#excelGeneratingActions > button")].filter((button) => !button.hidden).map((button) => button.id),
+  };
+});
+const conflictShown = async (page, where) => {
+  await page.waitForFunction(() => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Quote not saved"
+    && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 15000 })
+    .catch(() => {});
+  const shown = await dialog(page);
+  assert(shown?.title === "Quote not saved" && CONFLICT.test(shown.message) && shown.saveAsNew && shown.reopen && shown.close,
+    `${where}: the second browser was not told at once, with Save as a new quote and Reopen`, shown);
+  assert(JSON.stringify(shown.order) === JSON.stringify(["excelGeneratingCloseButton", "reopenQuoteButton", "saveAsNewQuoteButton"]),
+    `${where}: the dialog's buttons are not Close, Reopen, then Save as a new quote`, shown.order);
+  return shown;
+};
+const price = (page, lineId) => page.evaluate((id) => effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === id)), lineId);
+const savedPrice = async (sessionId, lineId) => {
+  const row = (await run.record(sessionId)).draft_state.outputRows.find((entry) => entry.source_basis_line_id === lineId);
+  return Number(row?.unit_price_override ?? row?.effective_unit_price ?? NaN);
+};
+const editPrice = async (page, lineId, value) => {
+  const index = await page.evaluate((id) => state.outputRows.findIndex((row) => row.source_basis_line_id === id), lineId);
+  assert(index >= 0, "no Output row to price", lineId);
+  await page.locator(`tr[data-output-row="${index}"] [data-output-edit-field="unit_price_override"]`).click();
+  const editor = page.locator("[data-output-editor-field]").first();
+  await editor.fill(String(value));
+  await editor.press("Enter");
+};
+// The other browser opens the quote from its Dashboard, as staff do.
+const openOnOtherBrowser = async (page, sessionId) => {
+  if (await page.evaluate(() => state.activeAppView) !== "dashboard") {
+    await idle(page);
+    await page.locator("#backToDashboardButton").click();
+  }
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  await page.evaluate(() => loadQuoteDashboard());
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  await run.openDashboardQuote(page, sessionId);
+};
+// Holds this browser's quote saves until the returned release() is called, so a step action happens while its change
+// is still on its way to the server.
+const holdSaves = async (page) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const pending = [];
+  const handler = (route) => {
+    const handled = (async () => {
+      if (route.request().method() === "POST") await gate;
+      await route.continue();
+    })();
+    pending.push(handled);
+    return handled;
+  };
+  await page.route("**/api/quote-sessions", handler);
+  return async () => {
+    release();
+    await Promise.all(pending);
+    await page.unroute("**/api/quote-sessions", handler);
+  };
+};
+const saveAsNew = async (page, sourceId) => {
+  await page.locator("#saveAsNewQuoteButton").click();
+  await page.waitForFunction((id) => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote"
+    && state.quoteSessionId && state.quoteSessionId !== id && !appIsBusy(), sourceId, { timeout: 90000 });
+  await idle(page);
+  const view = await page.evaluate(() => ({ session: state.quoteSessionId, version: state.pricingDraftVersion, view: state.activeAppView,
+    panel: state.activeSidePanel }));
+  const shown = await dialog(page);
+  const reference = view.session.slice(0, 8).toUpperCase();
+  assert(shown && shown.message.includes(`Ref ${reference}`) && /other quote was not changed/.test(shown.message) && !shown.saveAsNew && !shown.reopen,
+    "the new quote's reference was not shown", { shown, view });
+  assert(view.view === "quote" && typeof view.version === "string" && view.version.length === 64, "the new quote did not open saved", view);
+  await page.locator("#excelGeneratingCloseButton").click();
+  return view;
+};
+
+try {
+  await run.start(scenario);
+  const first = await run.signedInPage();
+  const second = await run.signedInPage();
+
+  // 1. Output price. The first browser finishes a quote; both open it at Output. The first browser prices the
+  // carpet at 20 and saves; the second, still on the version it opened, prices it at 30.
+  await run.buildToBasis(second);
+  await run.tickOpenLines(second);
+  await run.confirm(second);
+  await second.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await idle(second);
+  const quoteId = await second.evaluate(() => state.quoteSessionId);
+  await openOnOtherBrowser(first, quoteId);
+  await editPrice(first, "carpet", 20);
+  await idle(first);
+  assert(await savedPrice(quoteId, "carpet") === 20, "the first browser's price was not saved");
+  const firstSave = JSON.stringify(await run.record(quoteId));
+  const refused = [];
+  second.on("response", (response) => {
+    if (new URL(response.url()).pathname === "/api/quote-sessions" && response.request().method() === "POST" && response.status() === 409) refused.push(response.url());
+  });
+  await editPrice(second, "carpet", 30);
+  const outputConflict = await conflictShown(second, "Output price");
+  assert(refused.length >= 1, "the server did not refuse the stale save");
+  assert(JSON.stringify(await run.record(quoteId)) === firstSave, "the refused save changed the first browser's quote");
+  assert(await price(second, "carpet") === 30, "the second browser lost its price");
+  for (const [width, height] of [[1440, 900], [375, 812]]) {
+    await second.setViewportSize({ width, height });
+    await second.screenshot({ path: path.join(run.runRoot, `quote-not-saved-${width}.png`) });
+  }
+  await second.setViewportSize({ width: 1280, height: 900 });
+  const outputCopy = await saveAsNew(second, quoteId);
+  assert(await savedPrice(outputCopy.session, "carpet") === 30 && await price(second, "carpet") === 30,
+    "the new quote does not hold the second browser's price", { saved: await savedPrice(outputCopy.session, "carpet") });
+  assert(JSON.stringify(await run.record(quoteId)) === firstSave, "saving as a new quote changed the first browser's quote");
+  result.outputPrice = { quote: quoteId, copy: outputCopy.session, panel: outputCopy.panel, dialog: outputConflict.title, refused: refused.length };
+
+  // 2. Step tab. Both browsers on the same version again; the first saves a new price, then the second changes a
+  // Quote Company field and moves to another step at once. Reopen then shows the first browser's quote.
+  await openOnOtherBrowser(second, quoteId);
+  await run.openPanel(second, "quote_company");
+  await editPrice(first, "carpet", 21);
+  await idle(first);
+  const tabSave = JSON.stringify(await run.record(quoteId));
+  let releaseSaves = await holdSaves(second);
+  await second.locator("#companyTitleEditor").fill("Synthetic Second Browser Title");
+  await second.locator('button[data-side-panel="basis"]').first().click();
+  await second.waitForFunction(() => state.activeSidePanel === "basis", null, { timeout: 10000 });
+  await releaseSaves();
+  await conflictShown(second, "step tab");
+  assert(JSON.stringify(await run.record(quoteId)) === tabSave, "the step tab's save changed the first browser's quote");
+  await second.locator("#reopenQuoteButton").click();
+  await second.waitForFunction(() => !appIsBusy() && !state.quoteSessionRestoreBusy && typeof state.pricingDraftVersion === "string"
+    && state.pricingDraftVersion.length === 64, null, { timeout: 30000 });
+  const reopened = await second.evaluate(() => ({ session: state.quoteSessionId, title: elements.companyTitle.value,
+    dialog: document.querySelector("#excelGeneratingModal")?.classList.contains("is-open") === true }));
+  assert(reopened.session === quoteId && !reopened.dialog && reopened.title !== "Synthetic Second Browser Title" && await price(second, "carpet") === 21,
+    "Reopen did not show the first browser's quote", reopened);
+  assert(JSON.stringify(await run.record(quoteId)) === tabSave, "Reopen changed the quote");
+  result.stepTab = { quote: quoteId, reopened: reopened.session };
+
+  // 3. Dashboard. The first browser saves again; the second changes a field and goes back to the Dashboard. It stays
+  // on the quote with the dialog, and its work is saved as a new quote.
+  await run.openPanel(second, "quote_company");
+  await editPrice(first, "carpet", 22);
+  await idle(first);
+  const dashboardSave = JSON.stringify(await run.record(quoteId));
+  releaseSaves = await holdSaves(second);
+  await second.locator("#companyTitleEditor").fill("Synthetic Dashboard Title");
+  await second.locator("#backToDashboardButton").click();
+  await second.waitForFunction(() => state.quoteSessionDashboardBusy, null, { timeout: 10000 });
+  await releaseSaves();
+  await conflictShown(second, "Dashboard");
+  assert(await second.evaluate(() => state.activeAppView) === "quote", "the second browser left its work for the Dashboard");
+  assert(JSON.stringify(await run.record(quoteId)) === dashboardSave, "the Dashboard's save changed the first browser's quote");
+  const dashboardCopy = await saveAsNew(second, quoteId);
+  const copiedTitle = (await run.record(dashboardCopy.session)).draft_state.quoteDetails?.signature?.company_title;
+  assert(copiedTitle === "Synthetic Dashboard Title", "the new quote does not hold the second browser's change", { copiedTitle });
+  assert(JSON.stringify(await run.record(quoteId)) === dashboardSave, "saving as a new quote changed the first browser's quote");
+  result.dashboard = { quote: quoteId, copy: dashboardCopy.session };
+
+  // 4. Analysis. The second browser starts an analysis on a new quote; while it runs, the first browser opens that
+  // quote and saves a change. The finished analysis is kept: refused, shown, and saved as a new quote, which Confirm
+  // then prices. The first browser's quote never gets the analysis.
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const holdPoll = async (route) => {
+    if (route.request().method() === "GET") await gate;
+    await route.continue();
+  };
+  await second.locator("#backToDashboardButton").click();
+  await second.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  await run.buildToBasis(second, { startAnalysis: false });
+  await second.route("**/api/jobs/*", holdPoll);
+  await second.locator("#analysisConfirmStartButton").click();
+  await second.waitForFunction(() => state.isAnalysisRunning && state.activeJob?.phase === "running", null, { timeout: 30000 });
+  const analysedId = await second.evaluate(() => state.quoteSessionId);
+  await openOnOtherBrowser(first, analysedId);
+  await run.openPanel(first, "quote_company");
+  await first.locator("#companyTitleEditor").fill("Synthetic First Browser Title");
+  await run.openPanel(first, "customer");
+  await idle(first);
+  const analysisSave = JSON.stringify(await run.record(analysedId));
+  assert(JSON.parse(analysisSave).draft_state.quoteDetails?.signature?.company_title === "Synthetic First Browser Title", "the first browser's change was not saved");
+  release();
+  await second.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 90000 });
+  await conflictShown(second, "analysis");
+  await second.unroute("**/api/jobs/*", holdPoll);
+  const lineIds = lines.map((line) => line.id).sort();
+  const analysedLines = (sections) => (sections || []).flatMap((section) => section.lines || []).map((line) => line.id).filter((id) => lineIds.includes(id)).sort();
+  const analysed = analysedLines(await second.evaluate(() => state.quoteBasisSections));
+  assert(JSON.stringify(analysed) === JSON.stringify(lineIds), "the finished analysis was dropped from the page", analysed);
+  const untouched = JSON.parse(await JSON.stringify(await run.record(analysedId)));
+  assert(JSON.stringify(untouched) === analysisSave && !(untouched.draft_state.quoteBasisSections || []).length,
+    "the finished analysis was written over the first browser's quote");
+  const analysisCopy = await saveAsNew(second, analysedId);
+  const copied = (await run.record(analysisCopy.session)).draft_state;
+  const copiedLines = analysedLines(copied.quoteBasisSections);
+  assert(JSON.stringify(copiedLines) === JSON.stringify(analysed) && analysisCopy.panel === "basis",
+    "the new quote does not hold the finished analysis at Quote Basis", { copiedLines, panel: analysisCopy.panel });
+  // Nothing is lost: Confirm prices the copy's catalogue lines for itself.
+  await run.tickOpenLines(second);
+  await run.confirm(second);
+  await second.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await idle(second);
+  const priced = await second.evaluate((ids) => state.outputRows.filter((row) => ids.includes(row.source_basis_line_id))
+    .map((row) => [row.source_basis_line_id, row.pricing_authority?.variant, effectiveOutputUnitPrice(row)]), lines.map((line) => line.id));
+  assert(priced.length === lines.length && priced.every(([, variant, unit]) => variant === "catalog" && unit > 0), "Confirm did not price the copy", priced);
+  assert(JSON.stringify(await run.record(analysedId)) === analysisSave, "the first browser's quote changed");
+  result.analysis = { quote: analysedId, copy: analysisCopy.session, lines: copiedLines, priced: priced.length };
+  run.finish(result);
+} catch (error) {
+  run.fail(error);
+} finally {
+  await run.close();
+}

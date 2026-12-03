@@ -251,6 +251,11 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
   await floodCross.click();
   assert(await page.evaluate(async () => !state.lineItems.some((row) => row.reincluded_catalog_selection)
     && !(await saveQuoteSessionDraftState())), "cancelling the selection released the stale draft for autosave");
+  // The X cannot reach the quote this stale page holds: staff are told once, with Save as a new quote and Reopen (#209).
+  await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
+    && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
+    && !elements.saveAsNewQuoteButton.hidden && !elements.reopenQuoteButton.hidden, null, { timeout: 10000 });
+  await page.locator("#excelGeneratingCloseButton").click();
   await page.locator("#topbarBrandButton").click();
   await page.locator('.dashboard-session-card[data-quote-session-id="' + excludedSession + '"]').click();
   await page.locator('[data-dashboard-panel-action="modify-session"][data-quote-session-id="' + excludedSession + '"]').click();
@@ -485,6 +490,11 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
           && JSON.stringify(readback.exports) === JSON.stringify(saved.exports),
           "legacy recovery did not use create-only or changed the newer saved quote");
       }
+      // The refused create-only save is said at once, with Save as a new quote and Reopen (#209); staff close it first.
+      assert(await page.evaluate(() => elements.excelGeneratingModal.classList.contains("is-open")
+        && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
+        && !elements.saveAsNewQuoteButton.hidden && !elements.reopenQuoteButton.hidden), "the refused legacy save was not said at once");
+      await page.locator("#excelGeneratingCloseButton").click();
       await page.locator("#topbarBrandButton").click();
       await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy());
       await page.evaluate(() => {
