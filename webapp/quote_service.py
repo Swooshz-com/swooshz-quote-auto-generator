@@ -1,0 +1,852 @@
+"""Quote application service: requests, revisions, durable jobs and idempotency receipts.
+
+One owner for the quotation API's persisted state (#306 slice D, migration 014). Commands
+(create, draft, price, export) and reads (poll, basis, result, artifact) take an admitted
+QuoteContext; the job runner claims durable jobs under a lease and runs the injected steps.
+Nothing here is wired into application startup: the v1 adapter (slice E) and the staff routes
+(slice D2) compose it later. Records returned are internal; slice E projects the caller views.
+
+Admission order for a command: catalogue scope, audience and caller policy (SCOPE_DENIED,
+before any lookup) -> workspace open (AUTH_REQUIRED) -> authority fence (AUTH_REQUIRED) ->
+receipt replay (same body: the original receipt, no work; other body: IDEMPOTENCY_CONFLICT;
+expired receipt: RESULT_EXPIRED) -> owner lookup (NOT_FOUND) -> expiry (RESULT_EXPIRED) ->
+state rule (STATE_CONFLICT, BASIS_STALE) -> compare-and-swap on state_revision, with the
+receipt written in the same transaction.
+
+Paid step rule: the runner records the paid draft step and commits before calling the
+drafter. A job reclaimed while that mark is set, or a drafter that raised, ends
+RECOVERY_REQUIRED and never makes a second paid call. Unpaid steps rerun, three claims at most.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import re
+import secrets
+import time
+from typing import Any, Callable, Protocol
+
+from webapp.api_catalogue import CATALOGUE, PATH_ID, API_LIMITS
+from webapp.quote_api_auth import ERROR_STATUS
+from webapp.quote_api_registry import RegistryDenied, RegistryError, validate_policy
+from webapp.quote_context import QuoteContext
+from webapp.quote_states import JOB_TRANSITIONS, POLICY_TRANSITIONS
+
+
+UPLOAD_SECONDS = 7 * 86400
+RESULT_SECONDS = 30 * 86400
+RECEIPT_SECONDS = 86400
+LEASE_SECONDS = 900
+MAX_ATTEMPTS = 3
+MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_INPUTS_BYTES = 65536
+ACTIVE_STATES = ("drafting", "pricing", "generating")
+FORMATS = ("xlsx", "pdf")
+_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
+_ID = re.compile(PATH_ID, re.ASCII)
+_ERROR_CODE = re.compile(r"[A-Z][A-Z_]{0,39}", re.ASCII)
+# Codes a step may report (each a published v1 code). The runner alone sets RECOVERY_REQUIRED,
+# RESULT_EXPIRED, CAPACITY_UNAVAILABLE (claims used up) and STATE_CONFLICT (inconsistent row).
+STEP_ERROR_CODES = frozenset({"NEEDS_INPUT", "PRICING_REFERENCE_UNAVAILABLE", "DESIGN_REQUIRED", "ANALYSIS_FAILED"})
+
+REQUEST_COLUMNS = (
+    "workspace_id", "request_id", "auth_mode", "tenant_id", "owner_subject", "caller_id", "caller_policy",
+    "state", "state_revision", "basis_revision", "confirmed_basis_revision", "priced_basis_revision",
+    "active_job_id", "authority_revision", "pricing_reference_id", "profile_id", "tax_rate", "inputs_json",
+    "notes", "client_reference", "basis_json", "priced_json", "result_json", "created_at",
+    "uploads_expire_at", "expires_at", "updated_at",
+)
+JOB_COLUMNS = (
+    "workspace_id", "job_id", "request_id", "kind", "basis_revision", "state", "active", "formats",
+    "attempts", "lease_token", "lease_expires_at", "paid_step", "error_code", "created_at", "updated_at",
+)
+RECEIPT_COLUMNS = ("body_digest", "operation", "request_id", "job_id", "expires_at")
+
+
+class ServiceError(Exception):
+    """A published v1 error code; the adapter maps it to its HTTP status."""
+
+    def __init__(self, code: str):
+        if code not in ERROR_STATUS:
+            raise ValueError("Unknown error code")
+        self.code = code
+        self.status = ERROR_STATUS[code]
+        super().__init__(code)
+
+
+class _Conflict(Exception):
+    """A compare-and-swap lost a race; the transaction rolls back."""
+
+
+@dataclass(frozen=True)
+class CapturedAuthority:
+    pricing_reference_id: str
+    profile_id: str
+    tax_rate: str | None  # None: blank tax, so the quote has no tax line.
+    authority_revision: str
+
+
+@dataclass(frozen=True)
+class Accepted:
+    """A command's receipt: the request and job it queued. replayed: an idempotent repeat."""
+    request_id: str
+    job_id: str
+    operation: str
+    replayed: bool = False
+
+
+@dataclass(frozen=True)
+class RequestRecord:
+    workspace_id: str
+    request_id: str
+    auth_mode: str
+    tenant_id: str
+    owner_subject: str
+    caller_id: str
+    caller_policy: str
+    state: str
+    state_revision: int
+    basis_revision: int
+    confirmed_basis_revision: int | None
+    priced_basis_revision: int | None
+    active_job_id: str | None
+    authority_revision: str
+    pricing_reference_id: str
+    profile_id: str
+    tax_rate: str | None
+    inputs_json: str
+    notes: str | None
+    client_reference: str | None
+    basis_json: str | None
+    priced_json: str | None
+    result_json: str | None
+    created_at: int
+    uploads_expire_at: int
+    expires_at: int
+    updated_at: int
+
+    def expired(self, now: int) -> bool:
+        return self.state == "expired" or now >= self.expires_at
+
+    def json(self, name: str) -> Any:
+        text = getattr(self, name)
+        return None if text is None else json.loads(text)
+
+
+@dataclass(frozen=True)
+class JobRecord:
+    workspace_id: str
+    job_id: str
+    request_id: str
+    kind: str
+    basis_revision: int
+    state: str
+    active: int
+    formats: str | None
+    attempts: int
+    lease_token: str | None
+    lease_expires_at: int | None
+    paid_step: str | None
+    error_code: str | None
+    created_at: int
+    updated_at: int
+
+
+@dataclass(frozen=True)
+class JobClaim:
+    workspace_id: str
+    job_id: str
+    request_id: str
+    kind: str
+    lease_token: str
+
+
+@dataclass(frozen=True)
+class StepOutcome:
+    """ok: data is the step's JSON result. needs_input or failed: error_code says why."""
+    status: str
+    data: Any = None
+    error_code: str | None = None
+
+    def __post_init__(self):
+        if self.status not in ("ok", "needs_input", "failed"):
+            raise ValueError("Invalid step outcome")
+        if self.status == "ok" and self.error_code is not None:
+            raise ValueError("Invalid step outcome")
+        if self.status != "ok" and self.error_code not in STEP_ERROR_CODES:
+            raise ValueError("Invalid step outcome")
+
+
+class QuoteSteps(Protocol):
+    """The feature code the jobs run. draft is the paid AI step; price and export are not paid."""
+
+    def draft(self, request: RequestRecord) -> StepOutcome: ...
+
+    def price(self, request: RequestRecord) -> StepOutcome: ...
+
+    def export(self, request: RequestRecord, formats: tuple[str, ...], tax_rate: str | None) -> StepOutcome: ...
+
+
+class Authority(Protocol):
+    def fence(self, connection, context: QuoteContext, operation: str) -> None: ...
+
+    def capture(self, connection, context: QuoteContext) -> CapturedAuthority: ...
+
+
+class PostgresDialect:
+    """PostgreSQL through an adapter that takes `?` placeholders; sessions run as sqag_runtime."""
+
+    def sql(self, text: str) -> str:
+        return text
+
+    def begin(self, connection) -> None:
+        row = _row(connection.execute(
+            "select session_user as session_role, current_user as active_role").fetchone(),
+            ("session_role", "active_role"))
+        isolation = _row(connection.execute("show transaction_isolation").fetchone(), ("transaction_isolation",))
+        if (row != {"session_role": "sqag_runtime", "active_role": "sqag_runtime"}
+                or isolation["transaction_isolation"] != "read committed"):
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def unique_violation(self, exc: BaseException) -> bool:
+        return getattr(exc, "sqlstate", None) == "23505"
+
+
+class SQLiteDialect(PostgresDialect):
+    """Synthetic fixtures only: tables in main, transactions opened with `begin immediate`."""
+
+    def sql(self, text: str) -> str:
+        return text.replace("public.", "").replace(" for update skip locked", "").replace(" for update", "")
+
+    def begin(self, connection) -> None:
+        if not connection.in_transaction:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def unique_violation(self, exc: BaseException) -> bool:
+        import sqlite3
+        return isinstance(exc, sqlite3.IntegrityError) and "UNIQUE" in str(exc)
+
+
+def _row(row, columns) -> dict[str, Any]:
+    if row is None:
+        raise ServiceError("CAPACITY_UNAVAILABLE")
+    if hasattr(row, "keys"):
+        return {key: row[key] for key in columns}
+    return dict(zip(columns, row))
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def body_digest(body: dict[str, Any]) -> str:
+    """Digest of the canonical command (sorted keys; files appear as their SHA-256 digests)."""
+    return hashlib.sha256(_dump(body).encode("utf-8")).hexdigest()
+
+
+class _Store:
+    """SQL shared by the service and the runner; every write is a compare-and-swap."""
+
+    def __init__(self, dialect):
+        self.d = dialect
+
+    def x(self, connection, text, params=()):
+        return connection.execute(self.d.sql(text), tuple(params))
+
+    def workspace_open(self, connection, context: QuoteContext) -> None:
+        rows = self.x(connection, "select state, sandbox from public.sqag_quote_workspaces where workspace_id=?",
+                      (context.workspace_id,)).fetchall()
+        if not rows:
+            # A staff workspace without a row is open; a service caller needs an open sandbox row.
+            if context.auth_mode == "staff":
+                return
+            raise ServiceError("AUTH_REQUIRED")
+        row = _row(rows[0], ("state", "sandbox"))
+        if row["state"] != "active" or (context.auth_mode == "service" and row["sandbox"] != 1):
+            raise ServiceError("AUTH_REQUIRED")
+
+    def request(self, connection, workspace_id, request_id, *, lock=False) -> RequestRecord | None:
+        rows = self.x(connection, "select " + ", ".join(REQUEST_COLUMNS) +
+                      " from public.sqag_quote_requests where workspace_id=? and request_id=?" +
+                      (" for update" if lock else ""), (workspace_id, request_id)).fetchall()
+        return RequestRecord(**_row(rows[0], REQUEST_COLUMNS)) if rows else None
+
+    def owned_request(self, connection, context, request_id, *, lock=False) -> RequestRecord:
+        record = self.request(connection, context.workspace_id, request_id, lock=lock)
+        if record is None or not context.owns(
+                auth_mode=record.auth_mode, tenant_id=record.tenant_id, workspace_id=record.workspace_id,
+                owner_subject=record.owner_subject, caller_id=record.caller_id):
+            raise ServiceError("NOT_FOUND")
+        return record
+
+    def job(self, connection, workspace_id, job_id, *, lock=False) -> JobRecord | None:
+        rows = self.x(connection, "select " + ", ".join(JOB_COLUMNS) +
+                      " from public.sqag_quote_jobs where workspace_id=? and job_id=?" +
+                      (" for update" if lock else ""), (workspace_id, job_id)).fetchall()
+        return JobRecord(**_row(rows[0], JOB_COLUMNS)) if rows else None
+
+    def update_request(self, connection, record: RequestRecord, now: int, **changes) -> RequestRecord:
+        state = changes.get("state", record.state)
+        if state != record.state and state not in POLICY_TRANSITIONS[record.caller_policy][record.state]:
+            raise _Conflict()
+        changes.update(state_revision=record.state_revision + 1, updated_at=max(now, record.updated_at))
+        names = sorted(changes)
+        cursor = self.x(connection, "update public.sqag_quote_requests set " +
+                        ", ".join(f"{name}=?" for name in names) +
+                        " where workspace_id=? and request_id=? and state_revision=?",
+                        [changes[name] for name in names] +
+                        [record.workspace_id, record.request_id, record.state_revision])
+        if cursor.rowcount != 1:
+            raise _Conflict()
+        return RequestRecord(**{**record.__dict__, **changes})
+
+    def update_job(self, connection, job: JobRecord, now: int, **changes) -> JobRecord:
+        state = changes.get("state", job.state)
+        if state != job.state and state not in JOB_TRANSITIONS[job.state]:
+            raise _Conflict()
+        if state in ("completed", "failed"):
+            changes.update(active=0, lease_token=None, lease_expires_at=None, paid_step=None)
+        changes["updated_at"] = max(now, job.updated_at)
+        names = sorted(changes)
+        # The lease token is the fence: a reclaimed or closed job no longer matches.
+        cursor = self.x(connection, "update public.sqag_quote_jobs set " +
+                        ", ".join(f"{name}=?" for name in names) +
+                        " where workspace_id=? and job_id=? and state=? and attempts=? and "
+                        "coalesce(lease_token, '')=?",
+                        [changes[name] for name in names] +
+                        [job.workspace_id, job.job_id, job.state, job.attempts, job.lease_token or ""])
+        if cursor.rowcount != 1:
+            raise _Conflict()
+        return JobRecord(**{**job.__dict__, **changes})
+
+    def insert_job(self, connection, record: RequestRecord, job_id: str, kind: str, formats: str | None,
+                   now: int) -> None:
+        self.x(connection, "insert into public.sqag_quote_jobs (workspace_id, job_id, request_id, kind, "
+               "basis_revision, state, active, formats, attempts, created_at, updated_at) "
+               "values (?,?,?,?,?,'queued',1,?,0,?,?)",
+               (record.workspace_id, job_id, record.request_id, kind, record.basis_revision, formats, now, now))
+
+    def close(self, connection, record: RequestRecord, job: JobRecord | None, now: int, *,
+              request_state: str, error_code: str | None) -> None:
+        """End the active job and move the request out of its active state, in one transaction."""
+        if job is not None:
+            self.update_job(connection, job, now, state="failed" if error_code else "completed",
+                            error_code=error_code)
+        changes = {"state": request_state, "active_job_id": None}
+        if request_state == "expired":
+            # Retention: the expired request keeps metadata only, never its quote content.
+            changes.update(basis_json=None, priced_json=None, result_json=None, notes=None,
+                           confirmed_basis_revision=None, priced_basis_revision=None)
+        self.update_request(connection, record, now, **changes)
+
+
+class _Transactions:
+    def __init__(self, connections, dialect):
+        self._connections = connections
+        self._dialect = dialect
+
+    def run(self, work: Callable[[Any], Any], *, retry_unique: bool = False) -> Any:
+        """Run work in one transaction. A unique violation (a racing twin) retries once."""
+        for attempt in range(2 if retry_unique else 1):
+            try:
+                with self._connections() as connection:
+                    self._dialect.begin(connection)
+                    return work(connection)
+            except ServiceError:
+                raise
+            except _Conflict:
+                raise ServiceError("STATE_CONFLICT") from None
+            except Exception as exc:
+                if retry_unique and attempt == 0 and self._dialect.unique_violation(exc):
+                    continue
+                raise
+        raise ServiceError("CAPACITY_UNAVAILABLE")
+
+
+class RegistryAuthority:
+    """Service callers: the registry's locked fence, and the tenant policy captured at create."""
+
+    def __init__(self, *, registry, dialect):
+        self._registry = registry
+        self._store = _Store(dialect)
+
+    def fence(self, connection, context, operation):
+        if context.auth_mode != "service":
+            raise ServiceError("AUTH_REQUIRED")
+        try:
+            self._registry.revalidate(connection, context, operation)
+        except RegistryDenied:
+            raise ServiceError("AUTH_REQUIRED") from None
+        except RegistryError:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+
+    def capture(self, connection, context):
+        rows = self._store.x(connection, "select policy_json from public.sqag_quote_api_tenants where tenant_id=?",
+                             (context.tenant_id,)).fetchall()
+        if len(rows) != 1:
+            raise ServiceError("AUTH_REQUIRED")
+        try:
+            policy = validate_policy(_row(rows[0], ("policy_json",))["policy_json"])
+        except RegistryError:
+            raise ServiceError("PRICING_REFERENCE_UNAVAILABLE") from None
+        return CapturedAuthority(policy["active_pricing_reference_id"], policy["active_profile_id"],
+                                 policy["tax_rate"], context.authority_revision)
+
+
+class AuthorityByMode:
+    """Route the fence and capture to the authority for the context's auth mode."""
+
+    def __init__(self, *, service: Authority | None = None, staff: Authority | None = None):
+        self._by_mode = {"service": service, "staff": staff}
+
+    def _pick(self, context) -> Authority:
+        authority = self._by_mode.get(getattr(context, "auth_mode", None))
+        if authority is None:
+            raise ServiceError("AUTH_REQUIRED")
+        return authority
+
+    def fence(self, connection, context, operation):
+        self._pick(context).fence(connection, context, operation)
+
+    def capture(self, connection, context):
+        return self._pick(context).capture(connection, context)
+
+
+class QuoteService:
+    """Commands and reads for quote requests. Owns admission order, state rules and receipts."""
+
+    def __init__(self, *, connections, dialect, authority: Authority, clock=time.time,
+                 new_id: Callable[[str], str] | None = None):
+        self._tx = _Transactions(connections, dialect)
+        self._store = _Store(dialect)
+        self._authority = authority
+        self._clock = clock
+        self._new_id = new_id or (lambda prefix: prefix + secrets.token_hex(16))
+
+    def _now(self) -> int:
+        return int(self._clock())
+
+    @staticmethod
+    def _admit(context, operation) -> None:
+        op = CATALOGUE.get(operation)
+        if (type(context) is not QuoteContext or op is None or operation not in context.operations
+                or context.auth_mode not in op.audiences or context.caller_policy not in op.caller_policies):
+            raise ServiceError("SCOPE_DENIED")
+
+    # Commands --------------------------------------------------------------------------
+
+    def create(self, context, *, idempotency_key, inputs, notes=None, client_reference=None) -> Accepted:
+        """inputs: metadata of the stored design files (name, media type, size, SHA-256); never file bytes."""
+        self._admit(context, "create")
+        if not isinstance(inputs, dict) or not isinstance(inputs.get("designs"), list) or not inputs["designs"]:
+            raise ServiceError("DESIGN_REQUIRED")
+        inputs_json = _dump(inputs)
+        if len(inputs_json.encode("utf-8")) > MAX_INPUTS_BYTES:
+            raise ServiceError("INVALID_REQUEST")
+        notes = self._notes(notes)
+        if client_reference is not None and (type(client_reference) is not str
+                                             or not 1 <= len(client_reference) <= 128):
+            raise ServiceError("INVALID_REQUEST")
+        body = {"inputs": inputs, "notes": notes, "client_reference": client_reference}
+
+        def apply(connection, now):
+            captured = self._authority.capture(connection, context)
+            request_id, job_id = self._new_id("qr_"), self._new_id("qj_")
+            straight = context.caller_policy == "straight_through"
+            self._store.x(connection, "insert into public.sqag_quote_requests (workspace_id, request_id, auth_mode, "
+                          "tenant_id, owner_subject, caller_id, caller_policy, state, active_job_id, "
+                          "authority_revision, pricing_reference_id, profile_id, tax_rate, inputs_json, notes, "
+                          "client_reference, created_at, uploads_expire_at, expires_at, updated_at) "
+                          "values (?,?,?,?,?,?,?,'drafting',?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (context.workspace_id, request_id, context.auth_mode, context.tenant_id,
+                           context.owner_subject, context.caller_id, context.caller_policy, job_id,
+                           captured.authority_revision, captured.pricing_reference_id, captured.profile_id,
+                           captured.tax_rate, inputs_json, notes, client_reference, now, now + UPLOAD_SECONDS,
+                           now + RESULT_SECONDS, now))
+            record = self._store.request(connection, context.workspace_id, request_id)
+            self._store.insert_job(connection, record, job_id, "straight_through" if straight else "draft",
+                                   "xlsx" if straight else None, now)
+            return request_id, job_id
+
+        return self._mutate(context, "create", None, idempotency_key, body, apply)
+
+    def draft(self, context, request_id, *, idempotency_key, notes=None) -> Accepted:
+        """Queue a new basis revision (new notes for a changed design)."""
+        self._admit(context, "draft")
+        notes = self._notes(notes)
+
+        def apply(connection, now):
+            record = self._locked_request(connection, context, request_id, now)
+            transitions = POLICY_TRANSITIONS[record.caller_policy][record.state]
+            if record.state not in CATALOGUE.get("draft").from_states or "drafting" not in transitions:
+                raise ServiceError("STATE_CONFLICT")
+            job_id = self._new_id("qj_")
+            straight = record.caller_policy == "straight_through"
+            changes = {"state": "drafting", "active_job_id": job_id, "basis_revision": record.basis_revision + 1,
+                       "confirmed_basis_revision": None, "priced_basis_revision": None, "basis_json": None,
+                       "priced_json": None, "result_json": None}
+            if notes is not None:
+                changes["notes"] = notes
+            record = self._store.update_request(connection, record, now, **changes)
+            self._store.insert_job(connection, record, job_id, "straight_through" if straight else "draft",
+                                   "xlsx" if straight else None, now)
+            return record.request_id, job_id
+
+        return self._mutate(context, "draft", request_id, idempotency_key, {"notes": notes}, apply)
+
+    def price(self, context, *, idempotency_key, quote_request_id, basis_revision, confirmed_basis_revision):
+        """Confirm the current basis revision and queue pricing."""
+        self._admit(context, "price")
+        revisions = self._revisions(basis_revision, confirmed_basis_revision)
+        body = {"quote_request_id": quote_request_id, "basis_revision": revisions[0],
+                "confirmed_basis_revision": revisions[1]}
+
+        def apply(connection, now):
+            record = self._locked_request(connection, context, quote_request_id, now)
+            if record.state != "awaiting_confirmation" or "pricing" not in POLICY_TRANSITIONS[
+                    record.caller_policy][record.state]:
+                raise ServiceError("STATE_CONFLICT")
+            if not revisions[0] == revisions[1] == record.basis_revision or record.basis_json is None:
+                raise ServiceError("BASIS_STALE")
+            job_id = self._new_id("qj_")
+            record = self._store.update_request(connection, record, now, state="pricing", active_job_id=job_id,
+                                                confirmed_basis_revision=record.basis_revision,
+                                                priced_basis_revision=None, priced_json=None)
+            self._store.insert_job(connection, record, job_id, "price", None, now)
+            return record.request_id, job_id
+
+        return self._mutate(context, "price", quote_request_id, idempotency_key, body, apply,
+                            path_has_id=False)
+
+    def export(self, context, request_id, *, idempotency_key, basis_revision, confirmed_basis_revision, formats):
+        """Queue the estimate files for the priced, confirmed revision."""
+        self._admit(context, "export")
+        revisions = self._revisions(basis_revision, confirmed_basis_revision)
+        if (type(formats) not in (list, tuple) or not formats or len(set(formats)) != len(formats)
+                or any(item not in FORMATS for item in formats)):
+            raise ServiceError("INVALID_REQUEST")
+        canonical = tuple(item for item in FORMATS if item in formats)
+        body = {"basis_revision": revisions[0], "confirmed_basis_revision": revisions[1], "formats": list(canonical)}
+
+        def apply(connection, now):
+            record = self._locked_request(connection, context, request_id, now)
+            if record.state != "awaiting_confirmation" or "generating" not in POLICY_TRANSITIONS[
+                    record.caller_policy][record.state]:
+                raise ServiceError("STATE_CONFLICT")
+            if not (revisions[0] == revisions[1] == record.basis_revision == record.confirmed_basis_revision
+                    == record.priced_basis_revision) or record.priced_json is None:
+                raise ServiceError("BASIS_STALE")
+            job_id = self._new_id("qj_")
+            record = self._store.update_request(connection, record, now, state="generating", active_job_id=job_id)
+            self._store.insert_job(connection, record, job_id, "export", " ".join(canonical), now)
+            return record.request_id, job_id
+
+        return self._mutate(context, "export", request_id, idempotency_key, body, apply)
+
+    @staticmethod
+    def _notes(notes):
+        if notes is None:
+            return None
+        if (type(notes) is not str or not notes
+                or len(notes.encode("utf-8")) > API_LIMITS["notes_utf8_bytes"]):
+            raise ServiceError("INVALID_REQUEST")
+        return notes
+
+    @staticmethod
+    def _revisions(*values):
+        if any(type(value) is not int or value < 1 for value in values):
+            raise ServiceError("INVALID_REQUEST")
+        return values
+
+    def _locked_request(self, connection, context, request_id, now) -> RequestRecord:
+        record = self._store.owned_request(connection, context, request_id, lock=True)
+        if record.expired(now):
+            raise ServiceError("RESULT_EXPIRED")
+        return record
+
+    def _mutate(self, context, operation, request_id, idempotency_key, body, apply, *, path_has_id=True):
+        if type(idempotency_key) is not str or not _KEY.fullmatch(idempotency_key):
+            raise ServiceError("INVALID_REQUEST")
+        if request_id is not None and (type(request_id) is not str or not _ID.fullmatch(request_id)):
+            raise ServiceError("NOT_FOUND")
+        path = CATALOGUE.get(operation).path
+        if path_has_id and request_id is not None:
+            path = path.replace("{id}", request_id)
+        digest = body_digest(body)
+        scope = (context.workspace_id, context.tenant_id, context.auth_mode, context.owner_subject,
+                 context.caller_id, "POST", path, idempotency_key)
+
+        def work(connection):
+            now = self._now()
+            self._store.workspace_open(connection, context)
+            self._authority.fence(connection, context, operation)
+            rows = self._store.x(connection, "select " + ", ".join(RECEIPT_COLUMNS) +
+                                 " from public.sqag_quote_receipts where workspace_id=? and tenant_id=? and "
+                                 "auth_mode=? and owner_subject=? and caller_id=? and method=? and "
+                                 "resource_path=? and idempotency_key=?", scope).fetchall()
+            if rows:
+                receipt = _row(rows[0], RECEIPT_COLUMNS)
+                if now >= receipt["expires_at"]:
+                    raise ServiceError("RESULT_EXPIRED")
+                if receipt["body_digest"] != digest or receipt["operation"] != operation:
+                    raise ServiceError("IDEMPOTENCY_CONFLICT")
+                return Accepted(receipt["request_id"], receipt["job_id"], operation, replayed=True)
+            new_request_id, job_id = apply(connection, now)
+            self._store.x(connection, "insert into public.sqag_quote_receipts (workspace_id, tenant_id, auth_mode, "
+                          "owner_subject, caller_id, method, resource_path, idempotency_key, body_digest, operation, "
+                          "request_id, job_id, authority_revision, created_at, expires_at) "
+                          "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (*scope, digest, operation, new_request_id, job_id, context.authority_revision,
+                           now, now + RECEIPT_SECONDS))
+            return Accepted(new_request_id, job_id, operation)
+
+        return self._tx.run(work, retry_unique=True)
+
+    # Reads -----------------------------------------------------------------------------
+
+    def _read(self, context, operation, request_id, work):
+        self._admit(context, operation)
+        if type(request_id) is not str or not _ID.fullmatch(request_id):
+            raise ServiceError("NOT_FOUND")
+
+        def run(connection):
+            self._store.workspace_open(connection, context)
+            record = self._store.owned_request(connection, context, request_id)
+            if record.expired(self._now()):
+                raise ServiceError("RESULT_EXPIRED")
+            return work(connection, record)
+
+        return self._tx.run(run)
+
+    def poll(self, context, job_id) -> dict[str, Any]:
+        self._admit(context, "poll")
+        if type(job_id) is not str or not _ID.fullmatch(job_id):
+            raise ServiceError("NOT_FOUND")
+
+        def run(connection):
+            self._store.workspace_open(connection, context)
+            job = self._store.job(connection, context.workspace_id, job_id)
+            if job is None:
+                raise ServiceError("NOT_FOUND")
+            record = self._store.owned_request(connection, context, job.request_id)
+            if record.expired(self._now()):
+                raise ServiceError("RESULT_EXPIRED")
+            return {"job_id": job.job_id, "quote_request_id": job.request_id, "kind": job.kind,
+                    "state": job.state, "error_code": job.error_code, "request_state": record.state}
+
+        return self._tx.run(run)
+
+    def basis(self, context, request_id) -> RequestRecord:
+        return self._read(context, "basis", request_id, lambda connection, record: record)
+
+    def result(self, context, request_id) -> Any:
+        def work(connection, record):
+            if record.state != "completed":
+                raise ServiceError("RESULT_NOT_READY")
+            return record.json("result_json")
+
+        return self._read(context, "result", request_id, work)
+
+    def artifact(self, context, request_id, kind) -> Any:
+        if kind not in FORMATS:
+            raise ServiceError("NOT_FOUND")
+
+        def work(connection, record):
+            if record.state != "completed":
+                raise ServiceError("RESULT_NOT_READY")
+            artifacts = (record.json("result_json") or {}).get("artifacts") or {}
+            if kind not in artifacts:
+                raise ServiceError("NOT_FOUND")
+            return artifacts[kind]
+
+        return self._read(context, "artifact", request_id, work)
+
+    # Retention -------------------------------------------------------------------------
+
+    def expire_due(self, *, limit=100) -> int:
+        """Move requests past their deadline to expired and stop their active jobs."""
+        def run(connection):
+            now = self._now()
+            rows = self._store.x(connection, "select workspace_id, request_id from public.sqag_quote_requests "
+                                 "where state <> 'expired' and expires_at <= ? order by expires_at limit ? "
+                                 "for update skip locked", (now, limit)).fetchall()
+            for row in rows:
+                key = _row(row, ("workspace_id", "request_id"))
+                record = self._store.request(connection, key["workspace_id"], key["request_id"], lock=True)
+                job = (self._store.job(connection, record.workspace_id, record.active_job_id, lock=True)
+                       if record.active_job_id else None)
+                self._store.close(connection, record, job, now, request_state="expired",
+                                  error_code="RESULT_EXPIRED")
+            return len(rows)
+
+        return self._tx.run(run)
+
+
+class QuoteJobRunner:
+    """Claims durable jobs under a lease and runs their steps; every advance is a fenced CAS."""
+
+    def __init__(self, *, connections, dialect, steps: QuoteSteps, clock=time.time,
+                 new_token: Callable[[], str] | None = None, lease_seconds: int = LEASE_SECONDS):
+        self._tx = _Transactions(connections, dialect)
+        self._store = _Store(dialect)
+        self._steps = steps
+        self._clock = clock
+        self._new_token = new_token or (lambda: secrets.token_hex(16))
+        self._lease = lease_seconds
+
+    def _now(self) -> int:
+        return int(self._clock())
+
+    def run_once(self) -> bool:
+        """Claim and run one job; False when nothing was runnable."""
+        claim = self.claim()
+        if claim is None:
+            return False
+        self.run(claim)
+        return True
+
+    def claim(self) -> JobClaim | None:
+        while True:
+            outcome = self._tx.run(self._claim_one)
+            if outcome != "closed":
+                return outcome
+
+    def _claim_one(self, connection):
+        now = self._now()
+        rows = self._store.x(connection, "select workspace_id, job_id from public.sqag_quote_jobs "
+                             "where state='queued' or (state='running' and lease_expires_at <= ?) "
+                             "order by created_at, job_id limit 1 for update skip locked", (now,)).fetchall()
+        if not rows:
+            return None
+        key = _row(rows[0], ("workspace_id", "job_id"))
+        job = self._store.job(connection, key["workspace_id"], key["job_id"], lock=True)
+        record = self._store.request(connection, job.workspace_id, job.request_id, lock=True)
+        if record.active_job_id != job.job_id or record.state not in ACTIVE_STATES:
+            self._store.update_job(connection, job, now, state="failed", error_code="STATE_CONFLICT")
+            return "closed"
+        if record.expired(now):
+            self._store.close(connection, record, job, now, request_state="expired", error_code="RESULT_EXPIRED")
+            return "closed"
+        if job.paid_step is not None:
+            # The paid call may have run: never call it again.
+            self._store.close(connection, record, job, now, request_state="failed", error_code="RECOVERY_REQUIRED")
+            return "closed"
+        if job.attempts >= MAX_ATTEMPTS:
+            self._store.close(connection, record, job, now, request_state="failed",
+                              error_code="CAPACITY_UNAVAILABLE")
+            return "closed"
+        token = self._new_token()
+        self._store.update_job(connection, job, now, state="running", lease_token=token,
+                               lease_expires_at=now + self._lease, attempts=job.attempts + 1)
+        return JobClaim(job.workspace_id, job.job_id, job.request_id, job.kind, token)
+
+    def _held(self, connection, claim, now):
+        """(job, request) when this claim still holds the job; else None (a late worker)."""
+        job = self._store.job(connection, claim.workspace_id, claim.job_id, lock=True)
+        if job is None or job.state != "running" or job.lease_token != claim.lease_token:
+            return None
+        record = self._store.request(connection, claim.workspace_id, claim.request_id, lock=True)
+        if record.active_job_id != job.job_id:
+            return None
+        if record.expired(now):
+            self._store.close(connection, record, job, now, request_state="expired", error_code="RESULT_EXPIRED")
+            return None
+        return job, record
+
+    def _step_for(self, job: JobRecord, record: RequestRecord) -> str | None:
+        allowed = {"draft": ("drafting",), "price": ("pricing",), "export": ("generating",),
+                   "straight_through": ACTIVE_STATES}[job.kind]
+        if record.state not in allowed:
+            return None
+        return {"drafting": "draft", "pricing": "price", "generating": "export"}[record.state]
+
+    def run(self, claim: JobClaim) -> None:
+        while True:
+            prepared = self._tx.run(lambda connection: self._prepare(connection, claim))
+            if prepared is None:
+                return
+            step, record, formats = prepared
+            try:
+                if step == "draft":
+                    outcome = self._steps.draft(record)
+                elif step == "price":
+                    outcome = self._steps.price(record)
+                else:
+                    # The tenant's captured tax goes in explicitly; None means blank tax (no tax line).
+                    outcome = self._steps.export(record, tuple(formats.split(" ")), record.tax_rate)
+                if type(outcome) is not StepOutcome:
+                    raise TypeError("Invalid step outcome")
+            except Exception:
+                self._tx.run(lambda connection: self._step_raised(connection, claim, step))
+                return
+            if not self._tx.run(lambda connection: self._finish(connection, claim, step, outcome)):
+                return
+
+    def _prepare(self, connection, claim):
+        now = self._now()
+        held = self._held(connection, claim, now)
+        if held is None:
+            return None
+        job, record = held
+        step = self._step_for(job, record)
+        if step is None:
+            self._store.update_job(connection, job, now, state="failed", error_code="STATE_CONFLICT")
+            return None
+        if step == "draft":
+            # Record the paid step before the paid call; a reclaim then refuses to call again
+            # (a claim ends a job with the mark set before it counts an attempt).
+            self._store.update_job(connection, job, now, paid_step="draft")
+        return step, record, job.formats
+
+    def _step_raised(self, connection, claim, step):
+        now = self._now()
+        held = self._held(connection, claim, now)
+        if held is None:
+            return
+        job, record = held
+        if step == "draft":
+            # The provider outcome is uncertain: never retry a paid call.
+            self._store.close(connection, record, job, now, request_state="failed", error_code="RECOVERY_REQUIRED")
+        else:
+            # Unpaid: give the lease back so a later claim reruns it (three claims at most).
+            self._store.update_job(connection, job, now, lease_expires_at=now)
+
+    def _finish(self, connection, claim, step, outcome) -> bool:
+        """Commit a step's outcome. True when the same job has a next step to run."""
+        now = self._now()
+        held = self._held(connection, claim, now)
+        if held is None:
+            return False
+        job, record = held
+        data = None
+        if outcome.status == "ok":
+            data = _dump(outcome.data)
+            if len(data.encode("utf-8")) > MAX_JSON_BYTES:
+                outcome = StepOutcome("failed", error_code="ANALYSIS_FAILED")
+        if outcome.status != "ok":
+            state = "needs_input" if outcome.status == "needs_input" else "failed"
+            self._store.close(connection, record, job, now, request_state=state, error_code=outcome.error_code)
+            return False
+        straight = record.caller_policy == "straight_through"
+        if step == "draft":
+            if straight:
+                self._store.update_request(connection, record, now, state="pricing", basis_json=data)
+                self._store.update_job(connection, job, now, paid_step=None, lease_expires_at=now + self._lease)
+                return True
+            record = self._store.update_request(connection, record, now, basis_json=data)
+            self._store.close(connection, record, job, now, request_state="awaiting_confirmation", error_code=None)
+            return False
+        if step == "price":
+            if straight:
+                self._store.update_request(connection, record, now, state="generating", priced_json=data,
+                                           priced_basis_revision=record.basis_revision)
+                self._store.update_job(connection, job, now, lease_expires_at=now + self._lease)
+                return True
+            record = self._store.update_request(connection, record, now, priced_json=data,
+                                                priced_basis_revision=record.basis_revision)
+            self._store.close(connection, record, job, now, request_state="awaiting_confirmation", error_code=None)
+            return False
+        record = self._store.update_request(connection, record, now, result_json=data)
+        self._store.close(connection, record, job, now, request_state="completed", error_code=None)
+        return False

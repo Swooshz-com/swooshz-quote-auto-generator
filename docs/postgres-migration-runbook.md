@@ -24,6 +24,7 @@ chat, logs, screenshots, and command history.
 10. `011_quote_ai_spend_postgres.sql`
 11. `012_quote_api_admission_postgres.sql`
 12. `013_quote_templates_postgres.sql`
+13. `014_quote_service_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -87,6 +88,32 @@ fallback. Remove that tolerance once 013 is applied everywhere. Applying 013
 to the rehearsal or live database needs the owner's own OK naming the target
 and the migration checksum. Application rollback can keep the additive table
 and its ledger entry; saved templates simply go unused by the old version.
+
+Migration 014 adds the quote service records for the Quotation API:
+`sqag_quote_workspaces` (workspace state active, suspended or closed, and a
+sandbox marker), `sqag_quote_api_caller_grants` (per caller: named scopes and
+caller policy, `confirm_first` or `straight_through`), `sqag_quote_requests`
+(owner, state, basis revisions, captured pricing reference, profile and tax,
+basis and result), `sqag_quote_jobs` (durable jobs with leases, a paid-step
+marker and at most one active job per request, enforced by a partial unique
+index) and `sqag_quote_receipts` (idempotency receipts). Checks in the tables
+hold the closed request and job states, a lease on every running job, an error
+code on every failed job and no confirmation state for a straight-through
+caller. Runtime can select, insert and update requests and jobs, select and
+insert receipts, and only select workspaces and caller grants; maintenance and PUBLIC have no grant.
+It changes no existing table or row and seeds nothing. The API stays off and
+nothing composes these tables into startup; the SQLite file is a synthetic test
+fixture loaded after 012's, never a runtime SQLite migration.
+
+For rollout, 014 follows 013, so a database at 012 applies 013 then 014.
+Applying 014 to the rehearsal or live database needs the owner's own OK naming
+the target and the migration checksum. A failed 014 transaction rolls back its
+tables, indexes, grants and ledger row together and leaves the database at 013
+with 014 pending (tested on a disposable PostgreSQL 17). After commit,
+application rollback keeps the additive tables and ledger entry; the previous
+image does not read them, though its strict preflight reports the extra ledger
+entry, so inspect with current tooling. No DROP, down migration or ledger edit
+is a rollback.
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete

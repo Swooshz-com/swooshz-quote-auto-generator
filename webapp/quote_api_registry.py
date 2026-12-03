@@ -5,13 +5,16 @@ COMMITTED. SQLite is a synthetic-fixture adapter only, with explicit fixture DDL
 Mutation callers own the transaction and must supply a trusted audit sink whose
 stage(connection, event) enlists durable evidence in that same transaction.
 No production audit sink, operator protocol or exactly-once job release is wired.
+A caller's operations come from its named scopes and its caller policy from
+sqag_quote_api_caller_grants (migration 014); a caller without a grant row keeps its
+migration 012 operations_mask and confirms first. Both adapters need migration 014.
 """
 
 from contextlib import contextmanager
 import json
 import re
 
-from webapp.api_catalogue import CATALOGUE
+from webapp.api_catalogue import CALLER_POLICIES, CATALOGUE, SCOPES
 from webapp.quote_api_auth import ServiceCredential
 from webapp.quote_context import QuoteContext
 
@@ -37,6 +40,9 @@ CALLER_COLUMNS = ("tenant_id", "caller_id", "owner_subject", "credential_id", "s
 LOOKUP_COLUMNS = ("credential_id", "verifier", "tenant_id", "workspace_id", "caller_id",
                   "owner_subject", "credential_revision", "tenant_revision", "caller_revision",
                   "operations_mask", "expires_at", "caller_state", "tenant_state", "policy_json")
+GRANT_COLUMNS = ("scopes", "caller_policy")
+GRANT_LOOKUP = ("select scopes, caller_policy from public.sqag_quote_api_caller_grants "
+                "where tenant_id=? and caller_id=?")
 FIXTURE_LOOKUP = """select c.credential_id, c.verifier, c.tenant_id, t.workspace_id,
     c.caller_id, c.owner_subject, c.credential_revision,
     t.authority_revision as tenant_revision, c.authority_revision as caller_revision,
@@ -109,7 +115,26 @@ def _projection(row, columns):
     return dict(zip(columns, row))
 
 
-def _record(row):
+def _authority(mask, grant):
+    """(operations, caller policy): named scopes from a grant row, else the 012 mask.
+    A grant row with a nonzero mask is ambiguous authority and fails closed."""
+    mask = _integer(mask, 0, 255)
+    if grant is None:
+        return CATALOGUE.operations_from_mask(mask), "confirm_first"
+    g = _projection(grant, GRANT_COLUMNS)
+    _require(mask == 0 and type(g["scopes"]) is str and g["caller_policy"] in CALLER_POLICIES)
+    scopes = g["scopes"].split(" ")
+    _require(scopes == sorted(set(scopes)) and set(scopes) <= SCOPES)
+    return frozenset().union(*(CATALOGUE.names(scope=scope) for scope in scopes)), g["caller_policy"]
+
+
+def _grant(connection, sql, tenant_id, caller_id):
+    rows = connection.execute(sql, (tenant_id, caller_id)).fetchall()
+    _require(len(rows) <= 1)
+    return rows[0] if rows else None
+
+
+def _record(row, grant=None):
     r = _projection(row, LOOKUP_COLUMNS)
     for key, grammar in (("credential_id", CREDENTIAL), ("tenant_id", ID),
                          ("caller_id", ID), ("workspace_id", RESOURCE)):
@@ -122,7 +147,7 @@ def _record(row):
     _require(type(verifier) is bytes and len(verifier) == 32)
     for key in ("credential_revision", "tenant_revision", "caller_revision"):
         _integer(r[key], 1, MAX_REVISION)
-    mask = _integer(r["operations_mask"], 0, 255)
+    operations, policy = _authority(r["operations_mask"], grant)
     _integer(r["expires_at"], 1, MAX_TIME)
     _require(r["caller_state"] in ("active", "disabled", "revoked")
              and r["tenant_state"] in ("active", "disabled", "revoked"))
@@ -132,7 +157,7 @@ def _record(row):
         workspace_id=r["workspace_id"], caller_id=r["caller_id"], owner_subject=r["owner_subject"],
         revision=str(r["credential_revision"]),
         authority_revision=f't{r["tenant_revision"]}:c{r["caller_revision"]}',
-        operations=CATALOGUE.operations_from_mask(mask),
+        operations=operations, caller_policy=policy,
         expires_at=r["expires_at"], enabled=r["caller_state"] == "active",
         tenant_enabled=r["tenant_state"] == "active",
         revoked="revoked" in (r["caller_state"], r["tenant_state"]))
@@ -171,7 +196,10 @@ class PostgresCredentialRegistry:
                     "caller_state, tenant_state, policy_json from public.sqag_quote_api_admission_lookup(?)",
                     (credential_id,)).fetchall()
                 _require(len(rows) <= 1)
-                record = _record(rows[0]) if rows else None
+                record = None
+                if rows:
+                    r = _projection(rows[0], LOOKUP_COLUMNS)
+                    record = _record(rows[0], _grant(connection, self._sql(GRANT_LOOKUP), r["tenant_id"], r["caller_id"]))
                 _require(record is None or record.credential_id == credential_id)
                 return record
         except Exception:
@@ -198,14 +226,15 @@ class PostgresCredentialRegistry:
             _integer(row["created_at"], 0, MAX_TIME)
             _integer(row["expires_at"], row["created_at"] + 1, MAX_TIME)
         _integer(c["credential_revision"], 1, MAX_REVISION)
-        mask = _integer(c["operations_mask"], 0, 255)
-        current_ops = CATALOGUE.operations_from_mask(mask)
+        current_ops, current_policy = _authority(
+            c["operations_mask"], _grant(connection, self._sql(GRANT_LOOKUP), context.tenant_id, context.caller_id))
         if (not context.owns(auth_mode="service", tenant_id=t["tenant_id"], workspace_id=t["workspace_id"],
                              owner_subject=c["owner_subject"], caller_id=c["caller_id"])
                 or c["tenant_id"] != t["tenant_id"] or context.auth_revision != str(c["credential_revision"])
                 or context.authority_revision != f't{t["authority_revision"]}:c{c["authority_revision"]}'
                 or context.authority_snapshot != (("registry_revision", context.authority_revision),)
                 or context.operations != current_ops or operation not in current_ops
+                or context.caller_policy != current_policy
                 or t["state"] != "active" or c["state"] != "active"
                 or t["revoked_at"] is not None or c["revoked_at"] is not None
                 or now >= min(t["expires_at"], c["expires_at"])):
@@ -312,6 +341,9 @@ class SQLiteCredentialRegistry(PostgresCredentialRegistry):
                 self._identity(connection)
                 rows = connection.execute(self._sql(FIXTURE_LOOKUP), (credential_id,)).fetchall()
                 _require(len(rows) <= 1)
-                return _record(rows[0]) if rows else None
+                if not rows:
+                    return None
+                r = _projection(rows[0], LOOKUP_COLUMNS)
+                return _record(rows[0], _grant(connection, self._sql(GRANT_LOOKUP), r["tenant_id"], r["caller_id"]))
         except Exception:
             raise RegistryError() from None
