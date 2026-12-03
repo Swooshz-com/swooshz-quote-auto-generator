@@ -15,7 +15,7 @@ import time
 from types import MappingProxyType
 from typing import Protocol
 
-from webapp.api_catalogue import CATALOGUE
+from webapp.api_catalogue import CALLER_POLICIES, CATALOGUE
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS
 
 
@@ -108,6 +108,7 @@ class ServiceCredential:
     enabled: bool = True
     tenant_enabled: bool = True
     revoked: bool = False
+    caller_policy: str = "confirm_first"
 
     def __post_init__(self):
         if type(self.verifier) is not bytes or len(self.verifier) != 32:
@@ -119,6 +120,7 @@ class ServiceCredential:
             if type(value) is not str or not value or len(value) > 512:
                 raise ValueError("Invalid credential record")
         if (type(self.expires_at) not in (int, float) or not math.isfinite(self.expires_at)
+                or self.caller_policy not in CALLER_POLICIES
                 or any(type(v) is not bool for v in (self.enabled, self.tenant_enabled, self.revoked))):
             raise ValueError("Invalid credential record")
         ops = frozenset(self.operations)
@@ -201,4 +203,5 @@ class QuoteApiAdmission:
             "service", record.owner_subject, record.tenant_id, record.workspace_id,
             record.caller_id, record.revision, record.operations, "CustomerEstimateView",
             record.authority_revision, (("registry_revision", record.authority_revision),), reference,
+            record.caller_policy,
         )

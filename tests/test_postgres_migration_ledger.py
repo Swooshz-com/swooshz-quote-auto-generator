@@ -576,7 +576,8 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
     def test_admission_011_to_012_is_additive_unseeded_and_repeatable(self):
         self.apply(self.manifest[:10])
         before=self.inspect()
-        self.assertEqual(before['pendingMigrationIds'],['012_quote_api_admission_postgres.sql','013_quote_templates_postgres.sql'])
+        self.assertEqual(before['pendingMigrationIds'],['012_quote_api_admission_postgres.sql','013_quote_templates_postgres.sql',
+                                                       '014_quote_service_postgres.sql'])
         result=self.apply(self.manifest[:11])
         self.assertEqual(result['appliedNow'],['012_quote_api_admission_postgres.sql'])
         self.assertEqual(self.apply(self.manifest[:11])['appliedNow'],[])
@@ -586,14 +587,14 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 self.assertEqual(c.execute('select count(*) as count from public.'+table).fetchone()['count'],0)
         finally:
             c.rollback(); c.close()
-        self.assertEqual(self.inspect()['pendingMigrationIds'],['013_quote_templates_postgres.sql'])
+        self.assertEqual(self.inspect()['pendingMigrationIds'],['013_quote_templates_postgres.sql','014_quote_service_postgres.sql'])
 
     def test_quote_templates_012_to_013_is_additive_empty_runtime_only_and_repeatable(self):
         self.apply(self.manifest[:11])
-        self.assertEqual(self.inspect()['pendingMigrationIds'],['013_quote_templates_postgres.sql'])
-        self.assertEqual(self.apply()['appliedNow'],['013_quote_templates_postgres.sql'])
-        self.assertEqual(self.apply()['appliedNow'],[])
-        self.assertEqual(self.inspect()['pendingMigrationIds'],[])
+        self.assertEqual(self.inspect()['pendingMigrationIds'],['013_quote_templates_postgres.sql','014_quote_service_postgres.sql'])
+        self.assertEqual(self.apply(self.manifest[:12])['appliedNow'],['013_quote_templates_postgres.sql'])
+        self.assertEqual(self.apply(self.manifest[:12])['appliedNow'],[])
+        self.assertEqual(self.inspect()['pendingMigrationIds'],['014_quote_service_postgres.sql'])
         c=self.connect()
         try:
             self.assertEqual(c.execute('select count(*) as count from public.sqag_quote_templates').fetchone()['count'],0)
@@ -612,6 +613,76 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 c.execute(insert,('ws-a','tpl-2'))
         finally:
             c.rollback(); c.close()
+
+    QUOTE_SERVICE_TABLES = ('sqag_quote_workspaces', 'sqag_quote_api_caller_grants', 'sqag_quote_requests',
+                            'sqag_quote_jobs', 'sqag_quote_receipts')
+
+    def quote_service_grants(self):
+        c = self.connect()
+        try:
+            rows = c.execute(
+                "select table_name, grantee, privilege_type from information_schema.role_table_grants "
+                "where table_schema='public' and table_name = any(?) and grantee<>'sqag_migrator' "
+                "order by table_name, grantee, privilege_type", (list(self.QUOTE_SERVICE_TABLES),)).fetchall()
+            return [(row['table_name'], row['grantee'], row['privilege_type']) for row in rows]
+        finally:
+            c.rollback(); c.close()
+
+    def test_quote_service_013_to_014_is_additive_empty_runtime_scoped_and_repeatable(self):
+        self.apply(self.manifest[:12])
+        self.assertEqual(self.inspect()['pendingMigrationIds'], ['014_quote_service_postgres.sql'])
+        self.assertEqual(self.apply()['appliedNow'], ['014_quote_service_postgres.sql'])
+        self.assertEqual(self.apply()['appliedNow'], [])
+        report = self.inspect()
+        self.assertEqual((report['pendingMigrationIds'], report['blockers']), ([], []))
+        self.assertEqual(self.quote_service_grants(), [
+            ('sqag_quote_api_caller_grants', 'sqag_runtime', 'SELECT'),
+            *[('sqag_quote_jobs', 'sqag_runtime', p) for p in ('INSERT', 'SELECT', 'UPDATE')],
+            *[('sqag_quote_receipts', 'sqag_runtime', p) for p in ('INSERT', 'SELECT')],
+            *[('sqag_quote_requests', 'sqag_runtime', p) for p in ('INSERT', 'SELECT', 'UPDATE')],
+            ('sqag_quote_workspaces', 'sqag_runtime', 'SELECT'),
+        ])
+        c = self.connect()
+        try:
+            for table in self.QUOTE_SERVICE_TABLES:
+                self.assertEqual(c.execute('select count(*) as count from public.' + table).fetchone()['count'], 0)
+            c.execute(
+                "insert into public.sqag_quote_requests (workspace_id, request_id, auth_mode, tenant_id, owner_subject, "
+                "caller_id, caller_policy, state, active_job_id, authority_revision, pricing_reference_id, profile_id, "
+                "inputs_json, created_at, uploads_expire_at, expires_at, updated_at) values "
+                "('ws-a', 'qr1', 'staff', 'ws-a', 'u', 'u', 'confirm_first', 'drafting', 'qj1', 'r1', 'book', 'prof', "
+                "'[]', 0, 10, 20, 0)")
+            job = ("insert into public.sqag_quote_jobs (workspace_id, job_id, request_id, kind, basis_revision, state, "
+                   "lease_token, lease_expires_at, created_at, updated_at) values ('ws-a', ?, 'qr1', 'draft', 1, ?, ?, ?, 0, 0)")
+            c.execute(job, ('qj1', 'queued', None, None))
+            c.execute('savepoint second_job')
+            with self.assertRaises(Exception):  # One active job per request.
+                c.execute(job, ('qj2', 'queued', None, None))
+            c.execute('rollback to savepoint second_job')
+            with self.assertRaises(Exception):  # A running job holds a lease.
+                c.execute("update public.sqag_quote_jobs set state='running' where job_id='qj1'")
+        finally:
+            c.rollback(); c.close()
+
+    def test_failed_014_rolls_back_every_object_and_ledger_row_then_applies_cleanly(self):
+        self.apply(self.manifest[:12])
+        real = self.manifest[12]
+        self.assertEqual(real.migration_id, '014_quote_service_postgres.sql')
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / real.migration_id
+            payload = canonical_migration_payload(real.path) + b"\nselect from invalid syntax;\n"
+            path.write_bytes(payload)
+            failing = replace(real, path=path, checksum_sha256=sha256(payload).hexdigest())
+            with self.assertRaises(Exception):
+                self.apply((*self.manifest[:12], failing))
+        self.assertTrue(set(self.QUOTE_SERVICE_TABLES).isdisjoint(self.public_tables()))
+        self.assertEqual(self.quote_service_grants(), [])
+        report = self.inspect()
+        self.assertTrue(report['safeToApply'], report)
+        self.assertEqual(report['pendingMigrationIds'], ['014_quote_service_postgres.sql'])
+        self.assertEqual(report['appliedMigrationIds'][-1], '013_quote_templates_postgres.sql')
+        self.assertEqual(self.apply()['appliedNow'], ['014_quote_service_postgres.sql'])
+        self.assertEqual(self.inspect()['blockers'], [])
 
     @classmethod
     def setUpClass(cls):

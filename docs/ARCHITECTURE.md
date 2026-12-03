@@ -54,6 +54,25 @@ brief and produces the XLSX with the selected profile layout or quote template.
 The external quotation API remains disabled. Staff access and persisted quote
 data are governed by the existing server and storage boundaries.
 
+## Quote application service
+
+`webapp/quote_service.py` owns the quotation API's persisted state (migration
+014: `sqag_quote_requests`, `sqag_quote_jobs`, `sqag_quote_receipts`, with
+workspace state and caller grants). `QuoteService` admits each command in a
+fixed order (catalogue scope, audience and caller policy; open workspace;
+authority fence; idempotency receipt; owner; expiry; state rule) and writes the
+request change, the queued job and the receipt in one transaction, guarded by a
+compare-and-swap on the request's `state_revision`. `QuoteJobRunner` claims
+jobs under a lease token, records the paid draft step and commits before the
+paid call, and ends a job whose paid mark survives a reclaim, or whose drafter
+raised, as `RECOVERY_REQUIRED` instead of calling again. Unpaid steps rerun, three
+claims at most. The feature code runs behind the injected `QuoteSteps` (draft,
+price, export); export receives the tenant's captured tax, `None` meaning blank
+tax and no tax line (`scripts/generate_quote.py` `"tax": {"blank": true}`).
+Nothing in the app composes the service yet: the v1 adapter (slice E) and the
+staff routes (slice D2) do that later, and the in-memory `JOBS` dict still runs
+staff jobs.
+
 ## Request database work
 
 Each HTTP GET or POST, and each stage of an Excel or PDF job, runs inside one

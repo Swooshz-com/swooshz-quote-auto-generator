@@ -4,7 +4,7 @@ A feature field reaches a caller view only when its definition is marked for tha
 audience (`Field.audiences`). An unmarked field stays staff only, so a new AI output or
 generator field changes the staff view at once and a caller view only after someone marks
 it. A marker on a name holding a listed internal word or name (cost, pricing keywords, AI
-confidence, audit...) in any case, separator or plural form is refused. Each view also
+confidence, audit...) in any case, separator or plural form, or run together, is refused. Each view also
 lists its API-owned fields (confirmation notes, the money object), fixed on purpose. The spec builder writes each view's schema, and `View.project`
 builds a fresh caller object from a feature value, never a feature value with fields removed.
 Standard library only.
@@ -56,19 +56,28 @@ def _words(name: str) -> tuple[str, ...]:
 
 _NEVER_WORD_FORMS = frozenset(_singular(word) for word in _NEVER_WORDS)
 _NEVER_RUNS = tuple(_words(name) for name in NEVER_CALLER)
+# Each internal word and name with its separators and case removed (markup, workspaceid, suppliernote),
+# looked for anywhere in a name's own letters, so run-together and odd-capital forms are caught too.
+_NEVER_LETTERS = frozenset({*_NEVER_WORD_FORMS, *("".join(run) for run in _NEVER_RUNS)})
 
 
 def caller_safe(name) -> bool:
     """False for a name that must never reach a caller view: any name that is not a plain
-    identifier, or holds an internal word or name in any case, separator or plural form
-    (unitCost, pricing_keywords, suppliers). Review of each marker stays the main control."""
+    identifier, or holds an internal word or name in any case, separator or plural form,
+    including run together or with a capital inside a word (unitCost, pricing_keywords,
+    suppliers, markUp, workSpace_id, COSTs, unitcost). Matching is on the name's letters, so
+    a safe word that happens to contain an internal one (preview holds view) is refused too:
+    the guard errs towards staff only. Review of each marker stays the main control."""
     if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
         return False
     words = _words(name)
     if set(words) & _NEVER_WORD_FORMS:
         return False
-    return not any(words[start:start + len(run)] == run
-                   for run in _NEVER_RUNS for start in range(len(words) - len(run) + 1))
+    if any(words[start:start + len(run)] == run
+           for run in _NEVER_RUNS for start in range(len(words) - len(run) + 1)):
+        return False
+    letters = re.sub(r"[^a-z]", "", name.lower())
+    return not any(word in letters for word in _NEVER_LETTERS)
 
 
 def _marked(field: Field, audience: str) -> Field:
@@ -167,9 +176,12 @@ class View:
             raise ValueError(f"Invalid projection input: {self.name!r}")
         result = {}
         for feature_key, key, child in self._fields:
+            # Null is accepted exactly where the published schema allows it: the feature's own
+            # nullable fields and the keys this view publishes as nullable (EstimateLine quantity, unit).
+            nullable = child.nullable or key in self.nullable
             if feature_key in value:
-                result[key] = _copy(child, value[feature_key])
-            elif child.nullable and not child.optional:
+                result[key] = None if value[feature_key] is None and nullable else _copy(child, value[feature_key])
+            elif nullable and not child.optional:
                 result[key] = None  # Contract admission drops a null value; the view publishes it as null.
             elif not child.optional:
                 raise ValueError(f"Missing {feature_key!r} for {self.name!r}")

@@ -151,6 +151,10 @@ class DefaultDenyTest(unittest.TestCase):
                  "pricingKeyword",
                  # The pricing reference's own matching data and margin (G2 L5).
                  "match_terms", "object_families", "objectFamily", "margin", "margin_pct",
+                 # A capital inside an internal word, odd capitals and run-together forms (slice C round 2
+                 # M1, L6): the plain lower-case letters are checked as well as the camelCase split.
+                 "markUp", "MarkUp", "markUp_pct", "unit_markUp", "workSpace_id", "COSTs", "unitcost",
+                 "unitcosts", "supplierNotes2", "SUPPLIERNOTES", "aiSpend", "rawSource", "gstamount",
                  # Not a plain identifier: refused rather than guessed at.
                  "unit label", "unit.cost", "", "_"}
         for name in sorted(names):
@@ -238,6 +242,25 @@ class ProjectionTest(unittest.TestCase):
                          ("quantity", "12"), ("quantity", True), ("unit", {"unit": "sqm"})):
             with self.subTest(key=key, value=bad), self.assertRaisesRegex(ValueError, "does not match"):
                 view.project({**line, key: bad}, NOTES)
+
+    def test_estimate_line_nulls_where_the_spec_publishes_null(self):
+        # Slice C round 1 L1: the spec publishes EstimateLine quantity and unit as nullable, so the
+        # projection accepts null for them (an unknown scope is an unresolved line) and the output passes.
+        line = DRAFT_SYNTHESIS.admit(draft_reply())["line_items"][0]
+        for key in ("quantity", "unit"):
+            schema = COMMITTED["components"]["schemas"]["EstimateLine"]["properties"][key]
+            self.assertIn({"type": "null"}, schema["anyOf"])
+            output = VIEWS["EstimateLine"].project({**line, key: None}, {"needs_confirmation": [], "price": UNRESOLVED})
+            with self.subTest(key=key):
+                self.assertIsNone(output[key])
+                self.check("EstimateLine", output)
+        missing = {key: value for key, value in line.items() if key not in ("quantity", "unit")}
+        output = VIEWS["EstimateLine"].project(missing, {"needs_confirmation": [], "price": UNRESOLVED})
+        self.assertEqual((output["quantity"], output["unit"]), (None, None))
+        self.check("EstimateLine", output)
+        # Null stays refused where the spec does not publish it.
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            VIEWS["EstimateLine"].project({**line, "description": None}, {"needs_confirmation": [], "price": UNRESOLVED})
 
     def test_estimate_wording_and_price_to_be_discussed_stay_exact(self):
         schemas = COMMITTED["components"]["schemas"]
