@@ -16,7 +16,10 @@ async function generationOutputCases() {
     const rest = source.slice(start);
     return rest.slice(0, /^\}/m.exec(rest).index + 1);
   });
-  const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0];
+  const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
+    + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
+    // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
+    + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; } };';
   const productionSource = constants + '\n' + functions.join('\n');
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });
@@ -310,6 +313,9 @@ function fixture(names) {
   elements.sideNextButton = { getAttribute() { return "false"; } };
   const state = { isPreparingOutput: false, activeSidePanel: "customer", quoteSessionLoadError: "" };
   const context = vm.createContext({ state, elements, calls, Promise,
+    // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
+    quoteSaveConflict: { held: () => false, report: () => false, offerChoices: () => false },
+    QUOTE_SAVE_CONFLICT_MESSAGE: source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = "(.*)";$/m)[1],
     appIsBusy: () => state.isPreparingOutput,
     GENERIC_FAILURE_MESSAGE: "Failed. Please try again.",
     newClientErrorReference: () => "ERR-1234ABCD",

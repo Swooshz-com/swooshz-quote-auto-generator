@@ -10338,6 +10338,8 @@ async function handleViewPdf(event) {
     if (generated) pdfReady = showGeneratedExportReadyModal(true);
   } finally {
     if (!pdfReady) hideExcelGeneratingModal();
+    // A refused save during generation is said once "Generating PDF" closes (#209).
+    if (!pdfReady) quoteSaveConflict.report();
   }
 }
 
@@ -20205,11 +20207,14 @@ function wireEvents() {
     }
     showExcelGeneratingModal(generationLoadingModalOptions(false));
     await waitForUiPaint();
+    let generated = false;
     try {
-      const generated = await handleGenerate();
+      generated = await handleGenerate();
       if (generated) await downloadCurrentExcelFile();
     } finally {
       hideExcelGeneratingModal();
+      // A refused save during generation is said once "Generating Excel" closes (#209).
+      if (!generated) quoteSaveConflict.report();
     }
   });
   elements.sideViewPdfButton.addEventListener("click", handleViewPdf);

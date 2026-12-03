@@ -109,6 +109,12 @@ try {
   await other.context().close();
   await page.locator("#showName").fill("Synthetic Show Changed");
   await page.waitForFunction(() => state.pricingDraftVersion === false, null, { timeout: 15000 });
+  // The refused background save says so at once, with Save as a new quote and Reopen (#209); staff close it.
+  await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
+    && !elements.saveAsNewQuoteButton.hidden && !elements.reopenQuoteButton.hidden, null, { timeout: 10000 });
+  result.staleAutosave = (await dialog(page))?.message || "";
+  assert(result.staleAutosave.includes("changed in another tab or session"), "the refused background save was not said at once", result.staleAutosave);
+  await page.locator("#excelGeneratingCloseButton").click();
   result.staleNext = [];
   for (let attempt = 0; attempt < 2; attempt++) {
     await page.locator("#sideNextButton").click();
