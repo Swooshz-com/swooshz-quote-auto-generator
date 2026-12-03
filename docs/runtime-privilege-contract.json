@@ -372,7 +372,7 @@
     {
       "path": "migrations/014_quote_service_postgres.sql",
       "sequence_no": 13,
-      "sha256": "e4e2e05cae948e2078e5ab80343f272610a90226ac5eb53a8ebd7437f9d8fb92",
+      "sha256": "ac5b4c774cae531a85fb15f301c6dd83709ec9a027ddc3c9fa24f81fd86e857f",
       "tables": [
         "sqag_quote_api_caller_grants",
         "sqag_quote_jobs",
@@ -420,7 +420,7 @@
     "sqag_quote_api_caller_grants": {"privileges": ["SELECT"]},
     "sqag_quote_requests": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
     "sqag_quote_jobs": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
-    "sqag_quote_receipts": {"privileges": ["SELECT", "INSERT", "UPDATE"]}
+    "sqag_quote_receipts": {"privileges": ["SELECT", "INSERT"]}
   },
   "maintenance_tables": {
     "sqag_quote_sessions": {"privileges": ["SELECT", "DELETE"]},

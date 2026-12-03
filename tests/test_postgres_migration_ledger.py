@@ -637,8 +637,9 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
         self.assertEqual((report['pendingMigrationIds'], report['blockers']), ([], []))
         self.assertEqual(self.quote_service_grants(), [
             ('sqag_quote_api_caller_grants', 'sqag_runtime', 'SELECT'),
-            *[(table, 'sqag_runtime', p) for table in ('sqag_quote_jobs', 'sqag_quote_receipts', 'sqag_quote_requests')
-              for p in ('INSERT', 'SELECT', 'UPDATE')],
+            *[('sqag_quote_jobs', 'sqag_runtime', p) for p in ('INSERT', 'SELECT', 'UPDATE')],
+            *[('sqag_quote_receipts', 'sqag_runtime', p) for p in ('INSERT', 'SELECT')],
+            *[('sqag_quote_requests', 'sqag_runtime', p) for p in ('INSERT', 'SELECT', 'UPDATE')],
             ('sqag_quote_workspaces', 'sqag_runtime', 'SELECT'),
         ])
         c = self.connect()

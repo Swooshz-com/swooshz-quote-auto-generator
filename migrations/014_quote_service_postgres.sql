@@ -100,4 +100,5 @@ create index sqag_quote_jobs_claim_idx on public.sqag_quote_jobs (state, created
 create index sqag_quote_requests_expiry_idx on public.sqag_quote_requests (expires_at);
 revoke all privileges on table public.sqag_quote_workspaces, public.sqag_quote_api_caller_grants, public.sqag_quote_requests, public.sqag_quote_jobs, public.sqag_quote_receipts from public, sqag_runtime, sqag_maintenance;
 grant select on table public.sqag_quote_workspaces, public.sqag_quote_api_caller_grants to sqag_runtime;
-grant select, insert, update on table public.sqag_quote_requests, public.sqag_quote_jobs, public.sqag_quote_receipts to sqag_runtime;
+grant select, insert, update on table public.sqag_quote_requests, public.sqag_quote_jobs to sqag_runtime;
+grant select, insert on table public.sqag_quote_receipts to sqag_runtime;

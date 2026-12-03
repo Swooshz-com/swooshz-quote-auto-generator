@@ -73,7 +73,7 @@ RUNTIME_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "sqag_quote_api_caller_grants": ("SELECT",),
     "sqag_quote_requests": ("SELECT", "INSERT", "UPDATE"),
     "sqag_quote_jobs": ("SELECT", "INSERT", "UPDATE"),
-    "sqag_quote_receipts": ("SELECT", "INSERT", "UPDATE"),
+    "sqag_quote_receipts": ("SELECT", "INSERT"),
     "sqag_generation_runs": ("SELECT", "INSERT", "UPDATE"),
     "sqag_generation_evidence": ("SELECT", "INSERT"),
     "sqag_audit_events": ("SELECT", "INSERT"),

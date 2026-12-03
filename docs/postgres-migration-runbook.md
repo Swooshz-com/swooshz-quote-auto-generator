@@ -99,8 +99,8 @@ marker and at most one active job per request, enforced by a partial unique
 index) and `sqag_quote_receipts` (idempotency receipts). Checks in the tables
 hold the closed request and job states, a lease on every running job, an error
 code on every failed job and no confirmation state for a straight-through
-caller. Runtime can select, insert and update requests, jobs and receipts, and
-only select workspaces and caller grants; maintenance and PUBLIC have no grant.
+caller. Runtime can select, insert and update requests and jobs, select and
+insert receipts, and only select workspaces and caller grants; maintenance and PUBLIC have no grant.
 It changes no existing table or row and seeds nothing. The API stays off and
 nothing composes these tables into startup; the SQLite file is a synthetic test
 fixture loaded after 012's, never a runtime SQLite migration.

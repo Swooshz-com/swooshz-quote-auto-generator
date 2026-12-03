@@ -171,9 +171,9 @@ class ServiceCases:
                                (state, workspace))
 
     # Bring one request of `owner` to `state`; returns its request id.
-    def make(self, owner, state):
+    def make(self, owner, state, **extra):
         straight = owner == "straight"
-        accepted = self.create(owner)
+        accepted = self.create(owner, **extra)
         rid = accepted.request_id
         if state == "drafting":
             return rid
@@ -486,6 +486,52 @@ class ServiceCases:
         self.assertEqual((record.state, record.basis_json), ("failed", None))
         self.assertEqual(self.job(self.last_job(rid)).error_code, "RECOVERY_REQUIRED")
 
+    def test_late_unpaid_worker_after_reclaim_publishes_nothing(self):
+        # Unpaid steps rerun on reclaim, so only the lease token tells the late worker it lost the job.
+        rid = self.make("staff", "pricing")
+        other = self.make_runner()
+        reclaimed = {}
+
+        def slow(request):
+            self.now += qs.LEASE_SECONDS
+            reclaimed["claim"] = other.claim()
+            return qs.StepOutcome("ok", {"by": "late worker"})
+        self.steps.on["price"] = slow
+        self.runner.run_once()
+        self.assertIsNotNone(reclaimed["claim"])
+        record = self.request(rid)
+        self.assertEqual((record.state, record.priced_json), ("pricing", None))
+        self.steps.on["price"] = lambda r: qs.StepOutcome("ok", {"by": "second worker"})
+        other.run(reclaimed["claim"])
+        record = self.request(rid)
+        self.assertEqual((record.state, record.json("priced_json")), ("awaiting_confirmation", {"by": "second worker"}))
+        self.assertEqual(self.steps.calls["price"], 2)
+
+    def test_service_callers_need_an_active_sandbox_workspace_row(self):
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql("update public.sqag_quote_workspaces set sandbox=0 where workspace_id=?"),
+                               ("ws_a",))
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.create("confirm")
+        self.assertEqual(caught.exception.code, "AUTH_REQUIRED")
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql("delete from public.sqag_quote_workspaces where workspace_id=?"),
+                               ("ws_a",))
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.create("confirm")
+        self.assertEqual(caught.exception.code, "AUTH_REQUIRED")
+        self.assertEqual(self.count("sqag_quote_requests"), 0)
+        self.assertIsInstance(self.create("staff"), qs.Accepted)  # Staff need no workspace row.
+
+    def test_same_key_and_body_on_another_request_is_not_a_replay(self):
+        first = self.make("staff", "awaiting_confirmation")
+        second = self.make("staff", "awaiting_confirmation")
+        a = self.service.draft(staff(), first, idempotency_key="shared", notes="Same")
+        b = self.service.draft(staff(), second, idempotency_key="shared", notes="Same")
+        self.assertEqual((a.request_id, b.request_id, b.replayed), (first, second, False))
+        self.assertNotEqual(a.job_id, b.job_id)
+        self.assertEqual(self.request(second).state, "drafting")
+
     def test_late_worker_after_expiry_cannot_revive_the_request(self):
         rid = self.create("staff").request_id
 
@@ -503,15 +549,19 @@ class ServiceCases:
             self.service.basis(staff("staff:bob"), rid)
         self.assertEqual(caught.exception.code, "NOT_FOUND")
 
-    def test_expiry_sweep_stops_queued_work_and_clears_content(self):
-        rid = self.make("staff", "completed")
+    def test_expiry_sweep_stops_queued_work_and_clears_basis_priced_result_and_notes(self):
+        rid = self.make("staff", "completed", notes="Synthetic note")
+        record = self.request(rid)
+        self.assertTrue(all((record.basis_json, record.priced_json, record.result_json, record.notes)))
         queued = self.create("staff").request_id
         self.now += qs.RESULT_SECONDS
         self.assertEqual(self.service.expire_due(), 2)
         self.assertFalse(self.runner.run_once())
         for request_id in (rid, queued):
             record = self.request(request_id)
-            self.assertEqual((record.state, record.result_json, record.active_job_id), ("expired", None, None))
+            self.assertEqual((record.state, record.basis_json, record.priced_json, record.result_json, record.notes,
+                              record.confirmed_basis_revision, record.priced_basis_revision, record.active_job_id),
+                             ("expired", None, None, None, None, None, None, None))
         self.assertEqual(self.job(self.last_job(queued)).error_code, "RESULT_EXPIRED")
 
     def count(self, table):
