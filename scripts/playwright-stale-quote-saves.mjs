@@ -140,11 +140,41 @@ try {
     await second.screenshot({ path: path.join(run.runRoot, `quote-not-saved-${width}.png`) });
   }
   await second.setViewportSize({ width: 1280, height: 900 });
+  // Closing the dialog keeps the work on the page: another price and a step tab stay on it, and every way off the
+  // quote (Back to Dashboard, the brand, Logout) asks again instead of leaving the work behind.
+  await second.locator("#excelGeneratingCloseButton").click();
+  await editPrice(second, "spotlight", 444);
+  await idle(second);
+  await run.openPanel(second, "quote_company");
+  await run.openPanel(second, "output");
+  const exits = [];
+  for (const [exit, selector] of [["Back to Dashboard", "#backToDashboardButton"], ["the brand", "#topbarBrandButton"], ["Logout", "#topbarLogoutLink"]]) {
+    await second.locator(selector).click();
+    await conflictShown(second, exit);
+    const stayed = await second.evaluate(() => ({ view: state.activeAppView, session: state.quoteSessionId, signedIn: state.authenticated,
+      carpet: effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === "carpet")),
+      spotlight: effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === "spotlight")) }));
+    assert(stayed.view === "quote" && stayed.session === quoteId && stayed.signedIn && stayed.carpet === 30 && stayed.spotlight === 444,
+      `${exit} left the work this page could not save`, stayed);
+    exits.push(exit);
+    await second.locator("#excelGeneratingCloseButton").click();
+  }
+  assert(JSON.stringify(await run.record(quoteId)) === firstSave, "the held work reached the first browser's quote");
+  await second.locator("#backToDashboardButton").click();
+  await conflictShown(second, "Back to Dashboard, again");
   const outputCopy = await saveAsNew(second, quoteId);
-  assert(await savedPrice(outputCopy.session, "carpet") === 30 && await price(second, "carpet") === 30,
-    "the new quote does not hold the second browser's price", { saved: await savedPrice(outputCopy.session, "carpet") });
+  assert(await savedPrice(outputCopy.session, "carpet") === 30 && await price(second, "carpet") === 30
+    && await savedPrice(outputCopy.session, "spotlight") === 444 && await price(second, "spotlight") === 444,
+    "the new quote does not hold the second browser's prices", { saved: await savedPrice(outputCopy.session, "carpet") });
   assert(JSON.stringify(await run.record(quoteId)) === firstSave, "saving as a new quote changed the first browser's quote");
-  result.outputPrice = { quote: quoteId, copy: outputCopy.session, panel: outputCopy.panel, dialog: outputConflict.title, refused: refused.length };
+  // Modify of the new quote from the Dashboard keeps the work.
+  await idle(second);
+  await second.locator("#backToDashboardButton").click();
+  await second.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  await run.openDashboardQuote(second, outputCopy.session);
+  assert(await price(second, "carpet") === 30 && await price(second, "spotlight") === 444, "Modify of the new quote lost the work",
+    { carpet: await price(second, "carpet"), spotlight: await price(second, "spotlight") });
+  result.outputPrice = { quote: quoteId, copy: outputCopy.session, panel: outputCopy.panel, dialog: outputConflict.title, refused: refused.length, exits };
 
   // 2. Step tab. Both browsers on the same version again; the first saves a new price, then the second changes a
   // Quote Company field and moves to another step at once. Reopen then shows the first browser's quote.
@@ -219,6 +249,11 @@ try {
   release();
   await second.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 90000 });
   await conflictShown(second, "analysis");
+  // A held analysis is never left behind either: after Close, Back to Dashboard asks again and the result stays.
+  await second.locator("#excelGeneratingCloseButton").click();
+  await second.locator("#backToDashboardButton").click();
+  await conflictShown(second, "analysis, Back to Dashboard");
+  assert(await second.evaluate(() => state.activeAppView) === "quote", "Back to Dashboard left the held analysis");
   await second.unroute("**/api/jobs/*", holdPoll);
   const lineIds = lines.map((line) => line.id).sort();
   const analysedLines = (sections) => (sections || []).flatMap((section) => section.lines || []).map((line) => line.id).filter((id) => lineIds.includes(id)).sort();

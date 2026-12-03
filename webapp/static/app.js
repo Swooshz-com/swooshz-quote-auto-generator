@@ -16563,8 +16563,9 @@ async function returnToDashboard({ quiet = false } = {}) {
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
-  // Work this page cannot save is not left behind without a word: staff are asked once (#209).
-  if (quiet !== true && quoteSaveConflict.report({ once: true })) return;
+  // Work this page cannot save is never left behind without a word: staff are asked every time, and stay on the
+  // quote until they choose Save as a new quote or Reopen (#209).
+  if (quiet !== true && quoteSaveConflict.report()) return;
   if (state.pricingDraftVersion === false || state.quoteViewOnly) {
     clearQuoteSessionDraftSaveTimer();
     saveSessionState();
@@ -19750,8 +19751,8 @@ function showQuoteNotSavedModal(message) {
 // a stale save never overwrites and never throws work away). The page keeps its work, and the "Quote not saved" dialog
 // offers two ways out: "Save as a new quote" copies the page into a new quote the way Duplicate Quote copies a saved
 // one, leaving the other quote as it is; "Reopen" opens the saved quote, dropping the changes on this page. A refused
-// save, Next, Confirm, Generate and the analysis say so every time; a step tab, the Dashboard and a background save
-// say so once for each refusal.
+// save, Next, Confirm, Generate, the analysis and every way off the quote (Back to Dashboard, the brand, Logout) say so
+// every time; a step tab and a background save, which keep the work on the page, say so once for each refusal.
 class QuoteSaveConflict {
   constructor({ saveAsNewButton, reopenButton }) {
     this.saveAsNewButton = saveAsNewButton;
@@ -20047,6 +20048,8 @@ function wireEvents() {
   if (elements.topbarLogoutLink) {
     elements.topbarLogoutLink.addEventListener("click", async (event) => {
       event.preventDefault();
+      // Signing out clears this browser's copy, so work this page cannot save asks first (#209).
+      if (quoteSaveConflict.report()) return;
         state.isSigningOut = true;
       const href = elements.topbarLogoutLink.getAttribute("href") || "/logout";
       const headers = state.csrfToken
