@@ -318,6 +318,7 @@ const state = {
   pricingLedgerRevisions: {},
   pricingDraftVersion: "",
   olderRecoveryCopyHoldNotice: "",
+  quoteSaveConflictAnnounced: false,
   pendingQuoteDependencyChanges: [],
   basisConfirmed: false,
   isAnalysisRunning: false,
@@ -626,6 +627,8 @@ const elements = {
   excelGeneratingActions: qs("#excelGeneratingActions"),
   excelGeneratingActionButton: qs("#excelGeneratingActionButton"),
   excelGeneratingCloseButton: qs("#excelGeneratingCloseButton"),
+  reopenQuoteButton: qs("#reopenQuoteButton"),
+  saveAsNewQuoteButton: qs("#saveAsNewQuoteButton"),
   basisChatOverlay: qs("#basisChatOverlay"),
   basisChatTitle: qs("#basisChatTitle"),
   basisChatContext: qs("#basisChatContext"),
@@ -1660,6 +1663,8 @@ function newClientErrorReference() {
 }
 
 const PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.";
+// A save refused because another tab or session saved the quote first (#209). The page keeps its work until staff choose.
+const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
 
 function genericFailureMessage(data = {}) {
   const reference = typeof data === "string" ? "" : errorReferenceFrom(data);
@@ -5162,6 +5167,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.standardServiceRows = normalizeStandardServiceDecisions(restoredState.standardServiceRows);
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
+  state.quoteSaveConflictAnnounced = false;
   state.pricingLedgerRevisions = {};
   // Old snapshots could reserve an ID before the first save reached the server.
   if (targetSessionId && (options.createDraft === true || (isOwnedBrowserSnapshot
@@ -10145,6 +10151,8 @@ function showExcelGeneratingModal(options = {}) {
     elements.excelGeneratingActionButton.hidden = false;
     elements.excelGeneratingActionButton.dataset.exportAction = "";
   }
+  if (elements.reopenQuoteButton) elements.reopenQuoteButton.hidden = true;
+  if (elements.saveAsNewQuoteButton) elements.saveAsNewQuoteButton.hidden = true;
   if (["excel_ready", "pdf_ready"].includes(state.restorableOverlay)) {
     state.restorableOverlay = "";
     saveWorkspaceViewState();
@@ -10330,6 +10338,8 @@ async function handleViewPdf(event) {
     if (generated) pdfReady = showGeneratedExportReadyModal(true);
   } finally {
     if (!pdfReady) hideExcelGeneratingModal();
+    // A refused save during generation is said once "Generating PDF" closes (#209).
+    if (!pdfReady) quoteSaveConflict.report();
   }
 }
 
@@ -14948,6 +14958,7 @@ function rememberPricingSelectionAcknowledgement({ session }, draftKey) {
 }
 
 function requireQuoteDraftReopen() {
+  if (state.pricingDraftVersion !== false) state.quoteSaveConflictAnnounced = false;
   state.pricingDraftVersion = false;
   saveSessionState();
 }
@@ -16173,6 +16184,8 @@ async function saveCurrentQuoteSession(options = {}) {
       }
       if (options.saveFailure) options.saveFailure.failure = failure;
       state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
+      // A refused save is said at once, from whichever save it was (#209).
+      quoteSaveConflict.report({ message: state.quoteSessionLoadError });
       return null;
     }
     state.quoteSessionLoadError = "";
@@ -16319,7 +16332,7 @@ function quoteSessionSaveFailureFrom(result = {}) {
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
   if (failure?.draft_stale) {
-    message = PRICING_SELECTION_STALE_MESSAGE;
+    message = QUOTE_SAVE_CONFLICT_MESSAGE;
   } else if (failure?.draft_reopen) {
     message = "Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.";
   } else if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) {
@@ -16358,7 +16371,11 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
   blockedOutputDraftSaveOptions = null;
   if (!quoteSessionDraftStateCanSave()) return;
   if (sessionStateSaved !== true) saveSessionState();
-  if (state.pricingDraftVersion === false) return;
+  if (state.pricingDraftVersion === false) {
+    // The change stays on this page and in its browser copy; staff are told once that it cannot reach the quote.
+    quoteSaveConflict.report({ once: true });
+    return;
+  }
   const pending = quoteSessionDraftSaveTimer;
   if (pending?.kind === "selection" && pending.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) {
     pending.options = options;
@@ -16469,9 +16486,11 @@ async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.active
   if (panelIndex < SIDE_PANEL_SEQUENCE.indexOf("customer")) return;
   if (!state.quoteSessionDraftSaveStarted) {
     await startQuoteSessionDraftSaveAfterCustomerStep();
-    return;
+  } else {
+    await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
-  await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
+  // A step tab on a quote this page cannot save says so (a refused save already has).
+  quoteSaveConflict.report({ once: true });
 }
 
 function hasCurrentQuoteDraft() {
@@ -16539,10 +16558,14 @@ function showDashboard(options = {}) {
   }
 }
 
-async function returnToDashboard() {
+// quiet: a new sign-in leaves the restored quote for the Dashboard without asking.
+async function returnToDashboard({ quiet = false } = {}) {
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
+  // Work this page cannot save is never left behind without a word: staff are asked every time, and stay on the
+  // quote until they choose Save as a new quote or Reopen (#209).
+  if (quiet !== true && quoteSaveConflict.report()) return;
   if (state.pricingDraftVersion === false || state.quoteViewOnly) {
     clearQuoteSessionDraftSaveTimer();
     saveSessionState();
@@ -17321,14 +17344,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   state.activeSidePanel = "output";
   const saved = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true });
   if (!isCurrent()) return null;
-  if (!saved) {
-    if (!state.isPageUnloading) {
-      clearDashboardOperation();
-      dashboardRestoreError(state.quoteSessionLoadError || "The duplicated quote could not be saved.");
-    }
-    return null;
-  }
-  return saved;
+  return saved || null;
 }
 
 function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
@@ -17345,6 +17361,58 @@ function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
   // Reuse legacy recovery's price demotion. Source prices are evidence only;
   // this quote's explicit confirmation must obtain its own server grants.
   return normalizeRestoredPricingRow(unbound, normalizer);
+}
+
+// Saves a quote draft as a new quote under targetSessionId: Duplicate Quote's copy of a saved quote (#445), and the
+// copy of a page that can no longer save to its own quote (#209). The copy keeps the draft's customer, company, Quote
+// Basis decisions and Output, has no Excel or PDF of its own and no source prices: Confirm prices it for itself, and a
+// copy of a confirmed quote is priced in place. Returns { session }, { error } (the message staff see, empty for the
+// save's own), or null once isCurrent() says the work was replaced.
+async function saveDraftAsNewQuote(draftState, targetSessionId, isCurrent) {
+  const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0;
+  const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
+  draftState = {
+    ...draftState,
+    // The source's Excel and PDF stay the source's (publication proofs bind them to it); the copy generates its own.
+    downloadFile: null, pdfFile: null, downloadFileRevision: -1, pdfFileRevision: -1,
+    lineItems: Array.isArray(draftState.lineItems) ? draftState.lineItems.map((row) => copiedQuotePricingRow(row)) : draftState.lineItems,
+    outputRows: Array.isArray(draftState.outputRows) ? draftState.outputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.outputRows,
+    originalOutputRows: Array.isArray(draftState.originalOutputRows) ? draftState.originalOutputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.originalOutputRows,
+    originalAnalysisSnapshot: isPlainObject(draftState.originalAnalysisSnapshot)
+      ? { ...draftState.originalAnalysisSnapshot, pricing_analysis_seal: null,
+        ...(Array.isArray(draftState.originalAnalysisSnapshot.line_items)
+          ? { line_items: draftState.originalAnalysisSnapshot.line_items.map((row) => copiedQuotePricingRow(row)) } : {}) } : null,
+  };
+  const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: targetSessionId, quoteSessionDraftSaveStarted: true }, {
+    sessionId: targetSessionId, forceQuoteView: false, createDraft: true,
+  });
+  if (!restored) return { error: "This quote session was saved with an incompatible draft format." };
+  // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
+  // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
+  if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
+  restampCopiedCustomerStepCheckpoint();
+  if (state.outputRows.length) state.lineItems = outputRowsToLineItems();
+  const normalizePayload = buildLineItemNormalizePayload();
+  const normalized = await postJson("/api/line-items/normalize", normalizePayload);
+  if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
+  if (!normalized.ok || !sameLineItemSourceIdentities(normalized.data?.line_items, normalizePayload.line_items)) {
+    return { error: genericFailureMessages(normalized.data || {})[0] };
+  }
+  state.lineItems = normalized.data.line_items.map(normalizeLineItem);
+  // A source that never reached Output gives a copy without Output rows, so the copy stops where its source did.
+  // Otherwise the copy is saved with its source's Output and Reset rows, catalogue rows without the source's prices
+  // (rows deleted in Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
+  state.outputRows = sourceHasOutput ? state.lineItems.map(outputRowFromLineItem) : [];
+  state.quoteSessionDraftSaveStarted = true;
+  state.quoteSessionRestoredSessionId = "";
+  state.quoteSessionRestoredDraftKey = "";
+  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true });
+  if (!session) return { error: state.quoteSessionLoadError };
+  if (sourceConfirmed) {
+    session = await priceDuplicatedOutput(session, isCurrent, targetSessionId);
+    if (!session) return isCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId ? { error: state.quoteSessionLoadError } : null;
+  }
+  return { session };
 }
 
 async function duplicateDashboardQuote(sessionId, options = {}) {
@@ -17388,61 +17456,16 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
     draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
     if (!operationIsCurrent()) return false;
-    const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0;
-    const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
-    draftState = {
-      ...draftState,
-      // The source's Excel and PDF stay the source's (publication proofs bind them to it); the copy generates its own.
-      downloadFile: null, pdfFile: null, downloadFileRevision: -1, pdfFileRevision: -1,
-      lineItems: Array.isArray(draftState.lineItems) ? draftState.lineItems.map((row) => copiedQuotePricingRow(row)) : draftState.lineItems,
-      outputRows: Array.isArray(draftState.outputRows) ? draftState.outputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.outputRows,
-      originalOutputRows: Array.isArray(draftState.originalOutputRows) ? draftState.originalOutputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.originalOutputRows,
-      originalAnalysisSnapshot: isPlainObject(draftState.originalAnalysisSnapshot)
-        ? { ...draftState.originalAnalysisSnapshot, pricing_analysis_seal: null,
-          ...(Array.isArray(draftState.originalAnalysisSnapshot.line_items)
-            ? { line_items: draftState.originalAnalysisSnapshot.line_items.map((row) => copiedQuotePricingRow(row)) } : {}) } : null,
-    };
-    const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: operation.targetSessionId, quoteSessionDraftSaveStarted: true }, {
-      sessionId: operation.targetSessionId, forceQuoteView: false, createDraft: true,
-    });
-    if (!restored) {
-      finishDashboardOperation();
-      dashboardRestoreError("This quote session was saved with an incompatible draft format.");
-      return false;
-    }
-    // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
-    // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
-    if (!operationIsCurrent() || safeQuoteSessionId(state.quoteSessionId) !== operation.targetSessionId) return false;
-    restampCopiedCustomerStepCheckpoint();
-    if (state.outputRows.length) state.lineItems = outputRowsToLineItems();
-    const normalizePayload = buildLineItemNormalizePayload();
-    const normalized = await postJson("/api/line-items/normalize", normalizePayload);
-    if (!operationIsCurrent() || safeQuoteSessionId(state.quoteSessionId) !== operation.targetSessionId) return false;
-    if (!normalized.ok || !sameLineItemSourceIdentities(normalized.data?.line_items, normalizePayload.line_items)) {
-      finishDashboardOperation();
-      dashboardRestoreError(genericFailureMessages(normalized.data || {})[0]);
-      return false;
-    }
-    state.lineItems = normalized.data.line_items.map(normalizeLineItem);
-    // A source that never reached Output gives a copy without Output rows, so the copy stops where its source did.
-    // Otherwise the copy is saved with its source's Output and Reset rows, catalogue rows without the source's prices
-    // (rows deleted in Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
-    state.outputRows = sourceHasOutput ? state.lineItems.map(outputRowFromLineItem) : [];
-    state.quoteSessionDraftSaveStarted = true;
-    state.quoteSessionRestoredSessionId = "";
-    state.quoteSessionRestoredDraftKey = "";
-    let duplicatedSession = await saveCurrentQuoteSession({ sessionId: operation.targetSessionId, includeDraftState: true });
-    if (!duplicatedSession) {
+    const copied = await saveDraftAsNewQuote(draftState, operation.targetSessionId, operationIsCurrent);
+    if (!copied) return false;
+    if (copied.error !== undefined) {
       if (!state.isPageUnloading) {
         clearDashboardOperation();
-        dashboardRestoreError(state.quoteSessionLoadError || "The duplicated quote could not be saved.");
+        dashboardRestoreError(copied.error || "The duplicated quote could not be saved.");
       }
       return false;
     }
-    if (sourceConfirmed) {
-      duplicatedSession = await priceDuplicatedOutput(duplicatedSession, operationIsCurrent, operation.targetSessionId);
-      if (!duplicatedSession) return false;
-    }
+    const duplicatedSession = copied.session;
     state.dashboardSelectionMode = false;
     state.dashboardSelectedSessionIds = [];
     state.dashboardActiveSessionId = safeQuoteSessionId(duplicatedSession.session_id || operation.targetSessionId);
@@ -18424,7 +18447,9 @@ async function handleDraftBasis(options = {}) {
     state.isAnalysisRunning = false;
     clearActiveJob();
     setWorkflowStage("ready_to_analyze");
-    showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
+    // Nothing was analysed or charged; a quote changed elsewhere is the "Quote not saved" dialog, not an analysis failure.
+    if (quoteSaveConflict.report()) clearAiFailureBanner();
+    else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_reference_save_failed" });
     syncControlStates();
     return;
@@ -18616,6 +18641,9 @@ async function confirmBasis(options = {}) {
     message: "Building the pricing review rows. Excel download will be available after this finishes.",
   });
   syncControlStates();
+  // A quote changed elsewhere is said in the "Quote not saved" dialog once Preparing Output closes, not as an
+  // "AI analysis blocked." banner (#209).
+  let saveConflict = false;
   try {
     const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });
     if (!refreshed.ok) {
@@ -18641,7 +18669,11 @@ async function confirmBasis(options = {}) {
           ? "Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again."
           : PRICING_SELECTION_STALE_MESSAGE;
       }
-      showBlockedBasisAction(message, title);
+      const refusedSave = refreshed.data?.quote_session_save_failure;
+      saveConflict = quoteSaveConflict.held() && (refusedSave !== undefined
+        ? Boolean(refusedSave?.draft_stale || refusedSave?.draft_reopen)
+        : refreshed.data?.status === "conflict" && message === PRICING_SELECTION_STALE_MESSAGE);
+      if (!saveConflict) showBlockedBasisAction(message, title);
       return;
     }
     state.basisConfirmed = true;
@@ -18655,13 +18687,15 @@ async function confirmBasis(options = {}) {
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");
-    renderOutputValidationMessages(saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen
+    saveConflict = quoteSaveConflict.held();
+    renderOutputValidationMessages(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen)
       ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors);
     setSidePanel("output", { force: true });
   } finally {
     state.isPreparingOutput = false;
     if (!state.isPageUnloading) hideExcelGeneratingModal();
     syncControlStates();
+    if (saveConflict) quoteSaveConflict.report();
   }
 }
 
@@ -18813,7 +18847,7 @@ async function handleGenerate(options = {}) {
     clearActiveJob();
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus("Reference save failed", "is-bad");
-    renderMessages([quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)], "error");
+    if (!quoteSaveConflict.report()) renderMessages([quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)], "error");
     syncControlStates();
     return;
   }
@@ -18920,7 +18954,8 @@ async function handleGenerate(options = {}) {
 function generationFailureMessages(data, submittedVersion, blocked = false) {
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
-    return [PRICING_SELECTION_STALE_MESSAGE];
+    // Said in the "Quote not saved" dialog when this page holds the work (#209).
+    return quoteSaveConflict.report() ? [] : [QUOTE_SAVE_CONFLICT_MESSAGE];
   }
   return blocked ? (data?.errors || ["Generation blocked."]) : genericFailureMessages(data);
 }
@@ -19708,8 +19743,134 @@ function showQuoteNotSavedModal(message) {
   elements.excelGeneratingActions.hidden = false;
   elements.excelGeneratingActionButton.hidden = true;
   elements.excelGeneratingModal.classList.add("is-ready");
-  elements.excelGeneratingCloseButton?.focus();
+  // Work this page cannot save to its quote gets the two ways out (#209).
+  (quoteSaveConflict.offerChoices() ? elements.saveAsNewQuoteButton : elements.excelGeneratingCloseButton)?.focus();
 }
+
+// A quote this page can no longer save to: another tab or session saved it first, or a save's outcome is unknown (#209:
+// a stale save never overwrites and never throws work away). The page keeps its work, and the "Quote not saved" dialog
+// offers two ways out: "Save as a new quote" copies the page into a new quote the way Duplicate Quote copies a saved
+// one, leaving the other quote as it is; "Reopen" opens the saved quote, dropping the changes on this page. A refused
+// save, Next, Confirm, Generate, the analysis and every way off the quote (Back to Dashboard, the brand, Logout) say so
+// every time; a step tab and a background save, which keep the work on the page, say so once for each refusal.
+class QuoteSaveConflict {
+  constructor({ saveAsNewButton, reopenButton }) {
+    this.saveAsNewButton = saveAsNewButton;
+    this.reopenButton = reopenButton;
+  }
+
+  bind() {
+    this.saveAsNewButton?.addEventListener("click", () => this.saveAsNewQuote());
+    this.reopenButton?.addEventListener("click", () => this.reopen());
+  }
+
+  // This page holds work that it cannot write to its own quote.
+  held() {
+    return state.pricingDraftVersion === false && !state.quoteViewOnly && Boolean(safeQuoteSessionId(state.quoteSessionId || ""));
+  }
+
+  // Only staff working on the quote are asked: the Dashboard, a page being left and a sign-in in progress stay quiet.
+  canAsk() {
+    return this.held() && state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
+      && !state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning
+      && !state.quoteSessionRestoreBusy;
+  }
+
+  // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
+  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE } = {}) {
+    if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
+    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE);
+    return true;
+  }
+
+  // The "Quote not saved" dialog offers the two choices while the page holds work it cannot save.
+  offerChoices() {
+    const held = this.held();
+    if (this.saveAsNewButton) this.saveAsNewButton.hidden = !held;
+    if (this.reopenButton) this.reopenButton.hidden = !held;
+    if (held) {
+      state.quoteSaveConflictAnnounced = true;
+      // Close first, the main choice last, as in the app's other dialogs.
+      elements.excelGeneratingActions?.prepend(elements.excelGeneratingCloseButton);
+    }
+    return held;
+  }
+
+  isCurrentFor(recoveryEpoch, recoveryScope) {
+    return recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
+      && !state.isPageUnloading && !state.authenticationRecoveryRequested && !state.isSigningOut
+      && !state.isRecoveryScopeTransitioning;
+  }
+
+  // The page's own draft, files included, at the step staff are on, saved as a new quote. The quote this page could
+  // not save to is never written.
+  async saveAsNewQuote() {
+    if (!this.held() || appIsBusy() || state.quoteSessionRestoreBusy) return false;
+    if (commitActiveOutputEditor() === "blocked") return false;
+    hideExcelGeneratingModal();
+    const sourceSessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    const recoveryEpoch = browserRecoveryEpoch;
+    const recoveryScope = currentBrowserRecoveryScope();
+    const isCurrent = () => this.isCurrentFor(recoveryEpoch, recoveryScope);
+    clearQuoteSessionDraftSaveTimer();
+    state.quoteSessionRestoreBusy = true;
+    setDashboardLoadingState(true, { title: "Saving as a new quote", message: "Copying your work on this page into a new quote." });
+    let copied = null;
+    try {
+      const draftFiles = sessionFileRecordsFromDraft();
+      await persistSessionFiles(draftFiles).catch(() => {});
+      let draftState = { ...currentQuoteSessionDraftState(), activeSidePanel: state.activeSidePanel };
+      draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
+      draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
+      if (!isCurrent()) return false;
+      copied = await saveDraftAsNewQuote(draftState, newClientQuoteSessionId(), isCurrent);
+    } finally {
+      if (isCurrent()) {
+        state.quoteSessionRestoreBusy = false;
+        setDashboardLoadingState(false);
+      }
+    }
+    if (!copied || !isCurrent()) return false;
+    if (!copied.session) {
+      // The work is on this page as the new quote, not yet saved: the next save tries again.
+      showQuoteNotSavedModal(copied.error || "Your work could not be saved as a new quote. Please try again.");
+      return false;
+    }
+    // Staff go on in the new quote as it was saved, as Modify quote opens it.
+    const opened = await modifyDashboardQuote(copied.session.session_id);
+    if (!isCurrent()) return false;
+    if (!opened) showQuoteFlow();
+    const reference = dashboardShortSessionReference(copied.session);
+    showExcelGeneratingModal({
+      eyebrow: "Quote workspace",
+      title: "Saved as a new quote",
+      message: `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.`,
+    });
+    elements.excelGeneratingSpinner.hidden = true;
+    elements.excelGeneratingActions.hidden = false;
+    elements.excelGeneratingActionButton.hidden = true;
+    elements.excelGeneratingModal.classList.add("is-ready");
+    elements.excelGeneratingCloseButton?.focus();
+    return true;
+  }
+
+  // Opens the saved quote as Modify quote does; the changes on this page are dropped.
+  async reopen() {
+    if (!this.held() || appIsBusy() || state.quoteSessionRestoreBusy) return false;
+    hideExcelGeneratingModal();
+    state.quoteSessionRestoreError = "";
+    const reopened = await modifyDashboardQuote(state.quoteSessionId);
+    if (!reopened && this.held() && state.activeAppView === "quote") {
+      showQuoteNotSavedModal(state.quoteSessionRestoreError || QUOTE_SAVE_CONFLICT_MESSAGE);
+    }
+    return reopened;
+  }
+}
+
+const quoteSaveConflict = new QuoteSaveConflict({
+  saveAsNewButton: elements.saveAsNewQuoteButton,
+  reopenButton: elements.reopenQuoteButton,
+});
 
 async function withQuoteStepLoading(operation) {
   if (appIsBusy()) return false;
@@ -19887,6 +20048,8 @@ function wireEvents() {
   if (elements.topbarLogoutLink) {
     elements.topbarLogoutLink.addEventListener("click", async (event) => {
       event.preventDefault();
+      // Signing out clears this browser's copy, so work this page cannot save asks first (#209).
+      if (quoteSaveConflict.report()) return;
         state.isSigningOut = true;
       const href = elements.topbarLogoutLink.getAttribute("href") || "/logout";
       const headers = state.csrfToken
@@ -20042,11 +20205,14 @@ function wireEvents() {
     }
     showExcelGeneratingModal(generationLoadingModalOptions(false));
     await waitForUiPaint();
+    let generated = false;
     try {
-      const generated = await handleGenerate();
+      generated = await handleGenerate();
       if (generated) await downloadCurrentExcelFile();
     } finally {
       hideExcelGeneratingModal();
+      // A refused save during generation is said once "Generating Excel" closes (#209).
+      if (!generated) quoteSaveConflict.report();
     }
   });
   elements.sideViewPdfButton.addEventListener("click", handleViewPdf);
@@ -20056,6 +20222,7 @@ function wireEvents() {
   elements.excelGeneratingCloseButton?.addEventListener("click", () => {
     hideExcelGeneratingModal();
   });
+  quoteSaveConflict.bind();
   elements.excelGeneratingModal?.addEventListener("click", (event) => {
     if (
       event.target === elements.excelGeneratingModal
@@ -20546,7 +20713,7 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it.
     if (newSignIn && (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard())) {
-      await returnToDashboard();
+      await returnToDashboard({ quiet: true });
     }
   } else {
     showDashboard({ load: false });

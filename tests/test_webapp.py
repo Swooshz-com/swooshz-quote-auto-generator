@@ -16053,6 +16053,43 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
             },
         )
 
+    def test_stale_browser_save_gets_409_and_leaves_the_quote_as_the_other_browser_saved_it(self):
+        # Two browsers on one quote (#209): both open it at one version and the first saves. The second's save at the
+        # version it opened is answered 409 quote_draft_stale and changes nothing; its work saves as a new quote only.
+        with tempfile.TemporaryDirectory() as tmp:
+            data_root, log_root = Path(tmp) / "data", Path(tmp) / "_logs" / "app"
+            env = isolated_env(QUOTE_DATA_ROOT=str(data_root), QUOTE_OUTPUT_ROOT=str(Path(tmp) / "output"), QUOTE_LOG_ROOT=str(log_root))
+            record = data_root / "quote-sessions" / "quote-stale-two-browsers" / "quote-session.json"
+
+            def save(project, version, session_id="quote-stale-two-browsers"):
+                return self._post_local_quote_session(runner, {
+                    "session_id": session_id, "customer_summary": {"project_name": project},
+                    "draft_state": {"activeSidePanel": "basis", "workflowStage": "basis_review"},
+                    "expected_draft_version": version,
+                })
+
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(webapp, "configured_data_root", return_value=data_root),
+                mock.patch.object(webapp, "configured_log_root", return_value=log_root),
+                LocalRunnerServer() as runner,
+            ):
+                created = save("Synthetic opened", "")
+                self.assertEqual(created["status"], 200, created)
+                opened = created["body"]["quote_session"]["draft_version"]
+                first = save("Synthetic first browser", opened)
+                self.assertEqual(first["status"], 200, first)
+                saved = record.read_bytes()
+                for version in (opened, ""):
+                    stale = save("Synthetic second browser", version)
+                    self.assertEqual(stale["status"], 409, stale)
+                    self.assertEqual((stale["body"]["status"], stale["body"]["reason_code"]), ("conflict", "quote_draft_stale"))
+                    self.assertEqual(record.read_bytes(), saved, "a refused save changed the quote")
+                fork = save("Synthetic second browser", "", session_id="quote-stale-two-browsers-copy")
+                self.assertEqual(fork["status"], 200, fork)
+                self.assertEqual(fork["body"]["quote_session"]["customer_summary"]["project_name"], "Synthetic second browser")
+                self.assertEqual(record.read_bytes(), saved, "saving as a new quote changed the other quote")
+
     @staticmethod
     def _run466_fake_generator(outputs: dict[str, tuple[bytes, bytes | None]]):
         def fake_generator(command, **_kwargs):
@@ -18741,7 +18778,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertNotIn("quoteDraftShouldPersistToDashboard()", start_new_quote_body)
         self.assertNotIn("saveQuoteSessionDraftState", start_new_quote_body)
         self.assertNotIn("saveCurrentQuoteSession", start_new_quote_body)
-        return_dashboard_body = js.split("async function returnToDashboard()", 1)[1].split("async function handleTopbarBrandClick", 1)[0]
+        return_dashboard_body = js.split("async function returnToDashboard(", 1)[1].split("async function handleTopbarBrandClick", 1)[0]
         self.assertIn("currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()", return_dashboard_body)
         self.assertIn("if (currentQuoteSessionIsRestoredFromDashboard())", return_dashboard_body)
         self.assertIn("discardCurrentQuoteDraftSession", return_dashboard_body)
@@ -28764,7 +28801,7 @@ function extractFunction(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-const constantNames = ["CSRF_HEADER_NAME", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
+const constantNames = ["CSRF_HEADER_NAME", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
@@ -29034,6 +29071,8 @@ const renderQuoteDashboard = () => {};
 const scrollDashboardSessionIntoView = () => {};
 // The step message popup is a screen effect (its own browser test covers it).
 const stepMessagePopup = { show() {}, close() {} };
+// The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
+const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; } };
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
@@ -29045,7 +29084,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
-  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "finishDashboardOperation", "copiedQuotePricingRow",
+  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput", "sameLineItemSourceIdentities", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");

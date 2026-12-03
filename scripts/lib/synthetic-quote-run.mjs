@@ -128,8 +128,8 @@ export class SyntheticQuoteRun {
     return Buffer.from(base64, "base64");
   }
 
-  // Dashboard to Quote Basis, as staff do it.
-  async buildToBasis(page, { knownDetails = "" } = {}) {
+  // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true } = {}) {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles({ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) });
@@ -154,6 +154,10 @@ export class SyntheticQuoteRun {
       ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]];
     for (const [selector, value] of company) await page.locator(selector).fill(value);
     await page.locator("#sideNextButton").click();
+    if (!startAnalysis) {
+      await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });
+      return;
+    }
     await page.locator("#analysisConfirmStartButton").click();
     await this.basisReady(page);
   }
