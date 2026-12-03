@@ -25,8 +25,8 @@ class StaleQuoteSavesBrowserTest(unittest.TestCase):
             self.assertNotEqual(evidence[path]['copy'], evidence[path]['quote'], path)
         self.assertEqual(evidence['outputPrice']['dialog'], 'Quote not saved')
         self.assertGreaterEqual(evidence['outputPrice']['refused'], 1)
-        # After Close, every way off the quote asks again instead of leaving the held work behind.
-        self.assertEqual(evidence['outputPrice']['exits'], ['Back to Dashboard', 'the brand', 'Logout'])
+        # After Close, Back to Dashboard, the brand, Logout and a new sign-in all keep the held work and ask again.
+        self.assertEqual(evidence['outputPrice']['exits'], ['Back to Dashboard', 'the brand', 'Logout', 'a new sign-in'])
         self.assertEqual(evidence['stepTab']['reopened'], evidence['stepTab']['quote'])
         self.assertEqual(evidence['analysis']['lines'], ['carpet', 'spotlight'])
 

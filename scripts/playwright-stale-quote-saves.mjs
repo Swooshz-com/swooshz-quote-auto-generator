@@ -4,6 +4,7 @@
 // a new quote" and "Reopen". Saving as a new quote keeps the work under a new quote and shows its reference; the first
 // quote stays exactly as the other browser saved it. Synthetic data and the mock AI only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { signIn } from "./internal-password-browser-test.mjs";
 import path from "node:path";
 
 const run = new SyntheticQuoteRun("stale-quote-saves");
@@ -92,6 +93,14 @@ const holdSaves = async (page) => {
     await page.unroute("**/api/quote-sessions", handler);
   };
 };
+// The session ends (its cookie is gone) and staff sign in again in the same browser: the held quote stays open and the
+// dialog says so at once, instead of a quiet return to the Dashboard where Modify would load the server copy over it.
+const signInAgain = async (page, where) => {
+  await page.context().clearCookies();
+  await signIn(page, run.server.baseUrl);
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+  return conflictShown(page, where);
+};
 const saveAsNew = async (page, sourceId) => {
   await page.locator("#saveAsNewQuoteButton").click();
   await page.waitForFunction((id) => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote"
@@ -160,6 +169,14 @@ try {
     await second.locator("#excelGeneratingCloseButton").click();
   }
   assert(JSON.stringify(await run.record(quoteId)) === firstSave, "the held work reached the first browser's quote");
+  await signInAgain(second, "a new sign-in");
+  const signedIn = await second.evaluate(() => ({ view: state.activeAppView, session: state.quoteSessionId, version: state.pricingDraftVersion,
+    carpet: effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === "carpet")),
+    spotlight: effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === "spotlight")) }));
+  assert(signedIn.view === "quote" && signedIn.session === quoteId && signedIn.version === false && signedIn.carpet === 30
+    && signedIn.spotlight === 444, "a new sign-in left the work this page could not save", signedIn);
+  exits.push("a new sign-in");
+  await second.locator("#excelGeneratingCloseButton").click();
   await second.locator("#backToDashboardButton").click();
   await conflictShown(second, "Back to Dashboard, again");
   const outputCopy = await saveAsNew(second, quoteId);
@@ -262,6 +279,13 @@ try {
   const untouched = JSON.parse(await JSON.stringify(await run.record(analysedId)));
   assert(JSON.stringify(untouched) === analysisSave && !(untouched.draft_state.quoteBasisSections || []).length,
     "the finished analysis was written over the first browser's quote");
+  // A new sign-in keeps the held analysis open and says so at once.
+  await second.locator("#excelGeneratingCloseButton").click();
+  await signInAgain(second, "analysis, a new sign-in");
+  const afterSignIn = await second.evaluate(() => ({ view: state.activeAppView, session: state.quoteSessionId, sections: state.quoteBasisSections }));
+  assert(afterSignIn.view === "quote" && afterSignIn.session === analysedId
+    && JSON.stringify(analysedLines(afterSignIn.sections)) === JSON.stringify(lineIds), "a new sign-in left the held analysis",
+  { view: afterSignIn.view, lines: analysedLines(afterSignIn.sections) });
   const analysisCopy = await saveAsNew(second, analysedId);
   const copied = (await run.record(analysisCopy.session)).draft_state;
   const copiedLines = analysedLines(copied.quoteBasisSections);

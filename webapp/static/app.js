@@ -16558,14 +16558,13 @@ function showDashboard(options = {}) {
   }
 }
 
-// quiet: a new sign-in leaves the restored quote for the Dashboard without asking.
-async function returnToDashboard({ quiet = false } = {}) {
+async function returnToDashboard() {
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
-  // Work this page cannot save is never left behind without a word: staff are asked every time, and stay on the
-  // quote until they choose Save as a new quote or Reopen (#209).
-  if (quiet !== true && quoteSaveConflict.report()) return;
+  // While this page holds work it cannot save, Back to Dashboard and the brand ask every time and stay on the quote
+  // until staff choose Save as a new quote or Reopen (#209).
+  if (quoteSaveConflict.report()) return;
   if (state.pricingDraftVersion === false || state.quoteViewOnly) {
     clearQuoteSessionDraftSaveTimer();
     saveSessionState();
@@ -19751,8 +19750,8 @@ function showQuoteNotSavedModal(message) {
 // a stale save never overwrites and never throws work away). The page keeps its work, and the "Quote not saved" dialog
 // offers two ways out: "Save as a new quote" copies the page into a new quote the way Duplicate Quote copies a saved
 // one, leaving the other quote as it is; "Reopen" opens the saved quote, dropping the changes on this page. A refused
-// save, Next, Confirm, Generate, the analysis and every way off the quote (Back to Dashboard, the brand, Logout) say so
-// every time; a step tab and a background save, which keep the work on the page, say so once for each refusal.
+// save, Next, Confirm, Generate, the analysis, Back to Dashboard, the brand and Logout say so every time; a step tab, a
+// background save and a restored page (a reload or a new sign-in, which stays on the quote) say so once per refusal.
 class QuoteSaveConflict {
   constructor({ saveAsNewButton, reopenButton }) {
     this.saveAsNewButton = saveAsNewButton;
@@ -20711,9 +20710,11 @@ async function boot() {
     // A new sign-in opens the Dashboard. Leave the restored quote the way Back
     // to Dashboard does, which saves it first, so reopening it shows the work.
     // A draft too early to be listed on the Dashboard stays open instead,
-    // because leaving would discard it.
-    if (newSignIn && (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard())) {
-      await returnToDashboard({ quiet: true });
+    // because leaving would discard it. So does a quote this page cannot save:
+    // it says so below, so its work is never dropped by Modify later (#209).
+    if (newSignIn && !quoteSaveConflict.held()
+      && (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard())) {
+      await returnToDashboard();
     }
   } else {
     showDashboard({ load: false });
@@ -20721,6 +20722,8 @@ async function boot() {
   }
   restoreRestorableOverlay();
   showOlderRecoveryCopyHoldNotice();
+  // A restored quote this page cannot save (after a reload or a new sign-in) says so at once, with its two ways out.
+  quoteSaveConflict.report({ once: true });
   if (newSignIn) saveWorkspaceViewState();
 }
 
