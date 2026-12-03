@@ -256,17 +256,52 @@ function extract(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-// The Known details Apply family as it ships; page plumbing around it is plain data in, data out here.
+// A top-level constant as it ships, up to its closing semicolon (strings skipped, brackets balanced).
+function extractConstant(name) {
+  const match = new RegExp(`\\n(?:const|let) ${name} = `).exec(source);
+  if (!match) return null;
+  let depth = 0;
+  for (let index = match.index + match[0].length; index < source.length; index += 1) {
+    const char = source[index];
+    if (`"'\``.includes(char)) {
+      for (index += 1; source[index] !== char; index += 1) if (source[index] === "\\") index += 1;
+    } else if ("{[(".includes(char)) depth += 1;
+    else if ("}])".includes(char)) depth -= 1;
+    else if (char === ";" && depth === 0) return `var ${source.slice(match.index + match[0].length - name.length - 3, index + 1)}`;
+  }
+  throw new Error(`Unclosed production constant ${name}`);
+}
+// The named page functions with every top-level function and constant they use, except those defined here.
+function withDependencies(roots, defined) {
+  const functions = [], constants = [], seen = new Set(defined);
+  const queue = [...roots];
+  while (queue.length) {
+    const name = queue.shift();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const isFunction = new RegExp(`\\nfunction ${name}\\(`).test(source);
+    const text = isFunction ? extract(name) : extractConstant(name);
+    if (!text) continue;
+    (isFunction ? functions : constants).push(text);
+    queue.push(...new Set(text.match(/\b[A-Za-z_$][\w$]*\b/g)));
+  }
+  // A constant may be built from one found after it.
+  return [...functions, ...constants.reverse()].join("\n");
+}
+// The Known details Apply family and the section canonicalisers as they ship; page plumbing around them
+// (rows, standard service rows, booth size and the analysis snapshot) is plain data in, data out here.
 const family = [...source.matchAll(/\nfunction (knownDetails\w+)\(/g)].map((match) => match[1]);
+const stubs = ["normalizeLineItem", "normalizeBoothDimensions", "withStandardServiceRows", "currentStandardServiceDecisions",
+  "applyStandardServiceRows", "captureOriginalAnalysisSnapshot", "isPlainObject", "state"];
 eval([...family, "normalizeKnownDetailsSizeProposal", "applyKnownDetailsSize"].map(extract).join("\n"));
+eval(withDependencies(["confirmOnlyQuoteBasisSections", "canonicalQuoteBasisSections", "quoteBasisFromSections"],
+  [...family, ...stubs]));
 function isPlainObject(value) { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
 const same = (value) => value;
-const confirmOnlyQuoteBasisSections = same, canonicalQuoteBasisSections = same, normalizeLineItem = same;
-const normalizeBoothDimensions = same;
+const normalizeLineItem = same, normalizeBoothDimensions = same;
 function withStandardServiceRows(_sections, lineItems) { return { lineItems }; }
 function currentStandardServiceDecisions() { return {}; }
 function applyStandardServiceRows() {}
-function quoteBasisFromSections() { return {}; }
 function captureOriginalAnalysisSnapshot() {}
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const draft = input.draft;
@@ -543,8 +578,9 @@ class KnownDetailsDraftTest(unittest.TestCase):
         # #385 G2 H1 and M1: the note counts the basis lines Apply resized, whatever a catalogue name or the row says.
         resized = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, so 1 full-floor line was "
                    "resized to match. Check the other area-based quantities before generating.")
-        none = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, and no full-floor line matched "
-                "its size. Check the other area-based quantities before generating.")
+        # #385 L-a: a full-floor line may exist and still not be resized, so the note does not say none matched.
+        none = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, and no full-floor line was "
+                "resized to match. Check the other area-based quantities before generating.")
         named = "[ Floor 8m x 9m ] - sqm synthetic carpet tile"
         cases = {
             "pair in the basis line's catalogue name only": (named, "sqm synthetic carpet tile", 96, resized),
@@ -575,25 +611,42 @@ class KnownDetailsDraftTest(unittest.TestCase):
         # The row is the full-floor line then: Apply resizes it, the line follows, and the note counts that line.
         resized = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, so 1 full-floor line was "
                    "resized to match. Check the other area-based quantities before generating.")
+        kept = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, and 1 full-floor line kept the "
+                "change staff made. Check the other area-based quantities before generating.")
+        none = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, and no full-floor line was "
+                "resized to match. Check the other area-based quantities before generating.")
         cases = {
-            "matched": ("sqm synthetic carpet tile", "sqm synthetic carpet tile"),
-            "unmatched": ("Raised floor throughout the 8m x 9m booth", "Raised floor throughout the 96 sqm booth"),
+            "matched": ("sqm synthetic carpet tile", "sqm synthetic carpet tile", "sqm synthetic carpet tile", 96),
+            "unmatched": ("Raised floor throughout the 8m x 9m booth", "Raised floor throughout the 8m x 9m booth",
+                          "Raised floor throughout the 96 sqm booth", 96),
+            # #385 M-d1: the server reads the count back from a bare reference, so line and row keep that count and
+            # the note must not count the line as resized.
+            "bare reference with its own size": ("[ 72 sqm synthetic carpet tile ]", "sqm synthetic carpet tile",
+                                                 "synthetic carpet tile", 72),
+            "bare reference with another size": ("[ 70 sqm synthetic carpet tile ]", "sqm synthetic carpet tile",
+                                                 "synthetic carpet tile", 70),
         }
-        for name, (text, applied_text) in cases.items():
+        for name, (text, row_text, applied_text, quantity) in cases.items():
             with self.subTest(name):
                 reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)},
                                      carpet_quantity=72)
                 reply["quote_basis_sections"][0]["lines"][0].update(text=text, quantity=None, unit=None)
-                reply["line_items"][0]["description"] = text
+                reply["line_items"][0]["description"] = row_text
                 result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
                 proposal = result["known_details_size_proposal"]
                 applied = proposal["applied"]
                 line = next(line for line in self.basis_lines(applied) if line.get("id") == "carpet")
                 row = next(row for row in applied["line_items"] if row["source_basis_line_id"] == "carpet")
-                self.assertEqual((webapp.parse_float_or_none(line["quantity"]), row["quantity"]), (96, 96))
+                self.assertEqual((webapp.parse_float_or_none(line["quantity"]), row["quantity"]), (quantity, quantity))
                 self.assertIn(applied_text, line["text"])
-                self.assertEqual(self.known_details_notes(applied), [resized])
-                self.assertEqual(proposal["resized_lines"]["line_ids"], ["carpet"])
+                note = resized if quantity == 96 else none
+                self.assertEqual(self.known_details_notes(applied), [note])
+                self.assertEqual(proposal.get("resized_lines", {}).get("line_ids", []), ["carpet"] if quantity == 96 else [])
+                # #385 L-d1: the page's own Apply on this draft, without and after a staff edit of the line.
+                for edited, shown, page_note in ((None, str(quantity), note), ("80", "80", kept if quantity == 96 else none)):
+                    with self.subTest(name, edited=edited):
+                        outcome = run_page_apply(self, result, {"carpet": edited} if edited else {})
+                        self.assertEqual((float(outcome["quantity"]), outcome["notes"]), (float(shown), [page_note]))
 
     def test_apply_after_a_staff_edit_counts_only_lines_apply_changed(self):
         # #385 L1 (comment 7009812666): staff change the floor line before Apply; Apply keeps their number, and the
