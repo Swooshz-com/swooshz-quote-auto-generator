@@ -53,6 +53,8 @@ async function check(mode) {
     loadQuoteDashboard: async () => calls.push(['load-dashboard']),
     restoreRestorableOverlay: () => calls.push(['overlay']),
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
+    // A restored quote this page cannot save says so once at the end of boot (#209).
+    quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; } },
   };
   vm.createContext(c);
   vm.runInContext(readiness + extract('workspaceViewIsFromEarlierSignIn') + boot, c);
@@ -66,9 +68,11 @@ async function check(mode) {
   await result;
   if (mode === 'ready') {
     assert.strictEqual(c.state.isBooting, false);
-    for (const event of ['restore','persist','resume-job','auth-finish','overlay','older-copy-notice']) {
+    for (const event of ['restore','persist','resume-job','auth-finish','overlay','older-copy-notice','held-notice']) {
       assert.strictEqual(calls.filter(x => x[0] === event).length, 1, event);
     }
+    assert.deepStrictEqual(calls.find(x => x[0] === 'held-notice'), ['held-notice', true], 'boot did not say a held quote once');
+    assert.ok(calls.findIndex(x => x[0] === 'held-notice') > calls.findIndex(x => x[0] === 'older-copy-notice'), 'held notice before the older-copy notice');
   } else {
     assert.deepStrictEqual(calls.filter(x => ['restore','persist','resume-job','resume-dashboard','auth-finish','overlay'].includes(x[0])), [], mode);
     if (mode !== 'session-failed') {
