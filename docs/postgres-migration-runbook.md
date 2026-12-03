@@ -89,7 +89,7 @@ to the rehearsal or live database needs the owner's own OK naming the target
 and the migration checksum. Application rollback can keep the additive table
 and its ledger entry; saved templates simply go unused by the old version.
 
-Migration 014 adds the quote service records for the Quotation API (#306):
+Migration 014 adds the quote service records for the Quotation API:
 `sqag_quote_workspaces` (workspace state active, suspended or closed, and a
 sandbox marker), `sqag_quote_api_caller_grants` (per caller: named scopes and
 caller policy, `confirm_first` or `straight_through`), `sqag_quote_requests`
