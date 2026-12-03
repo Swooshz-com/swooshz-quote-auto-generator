@@ -1,0 +1,646 @@
+"""Quote application service (#306 slice D): closure matrix, receipts, jobs and recovery.
+
+The same cases run on the SQLite fixture and, when the disposable PostgreSQL 17 service is
+configured, on PostgreSQL connected as sqag_runtime. Service contexts come from the real
+registry lookup; the steps are fakes that count calls. Names state the failure each test
+prevents. All data is synthetic.
+"""
+import contextlib
+import importlib.util
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import unittest
+
+from webapp import quote_api_registry as registry
+from webapp.api_catalogue import CATALOGUE
+from webapp import quote_service as qs
+from webapp.quote_api_auth import secret_verifier
+from webapp.quote_context import QuoteContext
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = (ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql")
+START = 1_000_000
+FAR = 253402300000
+
+
+def policy(tax="0.09"):
+    return json.dumps({"version": 1, "pricing_reference_ids": ["book_test"], "profile_ids": ["profile_test"],
+                       "active_pricing_reference_id": "book_test", "active_profile_id": "profile_test",
+                       "tax_rate": tax})
+
+
+# name: (tenant, workspace, credential id, owner subject, scopes, caller policy)
+CALLERS = {
+    "confirm": ("tenant.a", "ws_a", "C" * 21 + "A", "service:" + "D" * 21 + "A", "quote.read quote.write", "confirm_first"),
+    "straight": ("tenant.a", "ws_a", "E" * 21 + "A", "service:" + "F" * 21 + "A", "quote.read quote.write", "straight_through"),
+    "readonly": ("tenant.a", "ws_a", "G" * 21 + "A", "service:" + "H" * 21 + "A", "quote.read", "confirm_first"),
+    "other_tenant": ("tenant.b", "ws_b", "J" * 21 + "A", "service:" + "K" * 21 + "A", "quote.read quote.write", "confirm_first"),
+}
+TENANTS = {"tenant.a": ("ws_a", "0.09"), "tenant.b": ("ws_b", None)}
+INPUTS = {"designs": [{"name": "render-1.png", "media_type": "image/png", "bytes": 1024, "sha256": "a" * 64}]}
+
+
+def staff(subject="staff:alice", workspace="ws_a"):
+    return QuoteContext("staff", subject, workspace, workspace, subject, "r1", CATALOGUE.names(), "staff_internal",
+                        "r1", (("role", "admin"),), "test-reference")
+
+
+def seed_sql(execute):
+    for tenant, (workspace, tax) in TENANTS.items():
+        execute("insert into sqag_quote_api_tenants (tenant_id, workspace_id, state, policy_json, created_at, "
+                "expires_at) values (?,?,?,?,?,?)", (tenant, workspace, "active", policy(tax), 0, FAR))
+        execute("insert into sqag_quote_workspaces (workspace_id, state, sandbox, updated_at) values (?,?,?,?)",
+                (workspace, "active", 1, 0))
+    for name, (tenant, _, credential, subject, scopes, caller_policy) in CALLERS.items():
+        execute("insert into sqag_quote_api_callers (tenant_id, caller_id, owner_subject, credential_id, verifier, "
+                "state, operations_mask, created_at, expires_at) values (?,?,?,?,?,?,?,?,?)",
+                (tenant, "caller." + name, subject, credential, secret_verifier(bytes(range(32))), "active", 0, 0, FAR))
+        execute("insert into sqag_quote_api_caller_grants (tenant_id, caller_id, scopes, caller_policy) "
+                "values (?,?,?,?)", (tenant, "caller." + name, scopes, caller_policy))
+
+
+class StaffAuthority:
+    """Staff authority stand-in until slice D2 wires the workspace's own settings."""
+
+    def __init__(self):
+        self.revoked = False
+
+    def fence(self, connection, context, operation):
+        if self.revoked:
+            raise qs.ServiceError("AUTH_REQUIRED")
+
+    def capture(self, connection, context):
+        return qs.CapturedAuthority("book_test", "profile_test", "0.09", context.authority_revision)
+
+
+class Steps:
+    """Counts calls. Each step's behaviour is a callable (request) -> StepOutcome, or raises."""
+
+    def __init__(self):
+        self.reset()
+        self.calls = {"draft": 0, "price": 0, "export": 0}
+        self.exports = []
+
+    def reset(self):
+        self.on = {"draft": lambda r: qs.StepOutcome("ok", {"lines": [{"description": "Panel"}]}),
+                   "price": lambda r: qs.StepOutcome("ok", {"lines": [{"amount": "240.00"}]}),
+                   "export": lambda r: qs.StepOutcome("ok", {"artifacts": {"xlsx": {"sha256": "b" * 64}}})}
+
+    def draft(self, request):
+        self.calls["draft"] += 1
+        return self.on["draft"](request)
+
+    def price(self, request):
+        self.calls["price"] += 1
+        return self.on["price"](request)
+
+    def export(self, request, formats, tax_rate):
+        self.calls["export"] += 1
+        self.exports.append((formats, tax_rate))
+        return self.on["export"](request)
+
+
+def raises(exc=RuntimeError):
+    def step(request):
+        raise exc("synthetic step failure")
+    return step
+
+
+class Crash(BaseException):
+    """A worker process dying mid-step: not an Exception, so nothing in the runner handles it."""
+
+
+class ServiceCases:
+    """Shared cases; subclasses supply transaction(), dialect, registry and seeding."""
+
+    def build(self):
+        self.now = START
+        self.ids = 0
+        self.steps = Steps()
+        self.staff_authority = StaffAuthority()
+        authority = qs.AuthorityByMode(service=qs.RegistryAuthority(registry=self.registry, dialect=self.dialect),
+                                       staff=self.staff_authority)
+        self.service = qs.QuoteService(connections=self.transaction, dialect=self.dialect, authority=authority,
+                                       clock=lambda: self.now, new_id=self.new_id)
+        self.runner = self.make_runner()
+
+    def make_runner(self, lease_seconds=qs.LEASE_SECONDS):
+        return qs.QuoteJobRunner(connections=self.transaction, dialect=self.dialect, steps=self.steps,
+                                 clock=lambda: self.now, lease_seconds=lease_seconds)
+
+    def new_id(self, prefix):
+        with self.id_lock:
+            self.ids += 1
+            return f"{prefix}{self.ids:06d}"
+
+    def ctx(self, name):
+        if name.startswith("staff"):
+            return staff("staff:bob") if name == "staff_other" else staff()
+        record = self.registry.lookup(CALLERS[name][2])
+        return QuoteContext("service", record.owner_subject, record.tenant_id, record.workspace_id,
+                            record.caller_id, record.revision, record.operations, "CustomerEstimateView",
+                            record.authority_revision, (("registry_revision", record.authority_revision),),
+                            "test-reference", record.caller_policy)
+
+    def key(self):
+        self.keys = getattr(self, "keys", 0) + 1
+        return f"key-{self.keys}"
+
+    def create(self, name="confirm", **extra):
+        return self.service.create(self.ctx(name), idempotency_key=self.key(), inputs=INPUTS, **extra)
+
+    def drain(self):
+        self.steps.reset()
+        while self.runner.run_once():
+            pass
+
+    def request(self, request_id, workspace="ws_a"):
+        with self.transaction() as connection:
+            return qs._Store(self.dialect).request(connection, workspace, request_id)
+
+    def job(self, job_id, workspace="ws_a"):
+        with self.transaction() as connection:
+            return qs._Store(self.dialect).job(connection, workspace, job_id)
+
+    def set_workspace(self, state, workspace="ws_a"):
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql("update public.sqag_quote_workspaces set state=? where workspace_id=?"),
+                               (state, workspace))
+
+    # Bring one request of `owner` to `state`; returns its request id.
+    def make(self, owner, state):
+        straight = owner == "straight"
+        accepted = self.create(owner)
+        rid = accepted.request_id
+        if state == "drafting":
+            return rid
+        if state in ("needs_input", "failed"):
+            self.steps.on["draft"] = lambda r: qs.StepOutcome(state, error_code="NEEDS_INPUT" if state == "needs_input"
+                                                              else "ANALYSIS_FAILED")
+            self.runner.run_once()
+            return rid
+        if state == "expired":
+            self.now += qs.RESULT_SECONDS
+            self.service.expire_due()
+            return rid
+        if straight:
+            if state == "pricing":
+                self.steps.on["price"] = raises()
+            elif state == "generating":
+                self.steps.on["export"] = raises()
+            self.runner.run_once()
+            return rid
+        self.runner.run_once()  # awaiting_confirmation
+        if state == "awaiting_confirmation":
+            return rid
+        record = self.request(rid)
+        self.service.price(self.ctx(owner), idempotency_key=self.key(), quote_request_id=rid,
+                           basis_revision=record.basis_revision, confirmed_basis_revision=record.basis_revision)
+        if state == "pricing":
+            return rid
+        self.runner.run_once()
+        if state == "priced":
+            return rid
+        self.service.export(self.ctx(owner), rid, idempotency_key=self.key(), basis_revision=record.basis_revision,
+                            confirmed_basis_revision=record.basis_revision, formats=["xlsx"])
+        if state == "generating":
+            return rid
+        self.runner.run_once()
+        return rid
+
+    def command(self, name, caller, rid):
+        """Run one command; returns 'ok' or the error code."""
+        context = self.ctx(caller)
+        record = self.request(rid)
+        revision = record.basis_revision if record else 1
+        calls = {
+            "draft": lambda: self.service.draft(context, rid, idempotency_key=self.key(), notes="Change the floor"),
+            "price": lambda: self.service.price(context, idempotency_key=self.key(), quote_request_id=rid,
+                                                basis_revision=revision, confirmed_basis_revision=revision),
+            "export": lambda: self.service.export(context, rid, idempotency_key=self.key(), basis_revision=revision,
+                                                  confirmed_basis_revision=revision, formats=["xlsx"]),
+            "poll": lambda: self.service.poll(context, self.last_job(rid)),
+            "basis": lambda: self.service.basis(context, rid),
+            "result": lambda: self.service.result(context, rid),
+            "artifact": lambda: self.service.artifact(context, rid, "xlsx"),
+        }
+        try:
+            calls[name]()
+            return "ok"
+        except qs.ServiceError as error:
+            return error.code
+
+    def last_job(self, rid):
+        with self.transaction() as connection:
+            rows = connection.execute(self.dialect.sql(
+                "select job_id from public.sqag_quote_jobs where request_id=? order by created_at desc, job_id desc"),
+                (rid,)).fetchall()
+        return qs._row(rows[0], ("job_id",))["job_id"]
+
+    # The G0 closure matrix (plan section 5, revision 3 section 4.3), written out independently.
+    @staticmethod
+    def expected(command, owner, state):
+        service = owner != "staff"
+        if command in ("price", "export") and service:
+            return "SCOPE_DENIED"  # Staff-only operations (catalogue audiences, revision 3).
+        if state == "expired":
+            return "RESULT_EXPIRED"
+        if command == "draft":
+            return "ok" if state in ("awaiting_confirmation", "priced", "completed", "needs_input", "failed") \
+                else "STATE_CONFLICT"
+        if command == "price":
+            return "ok" if state in ("awaiting_confirmation", "priced") else "STATE_CONFLICT"
+        if command == "export":
+            return {"priced": "ok", "awaiting_confirmation": "BASIS_STALE"}.get(state, "STATE_CONFLICT")
+        if command in ("poll", "basis"):
+            return "ok"
+        return "ok" if state == "completed" else "RESULT_NOT_READY"
+
+    COMMANDS = ("draft", "price", "export", "poll", "basis", "result", "artifact")
+    STATES = {
+        "staff": ("drafting", "awaiting_confirmation", "priced", "pricing", "generating", "completed",
+                  "needs_input", "failed", "expired"),
+        "confirm": ("drafting", "awaiting_confirmation", "needs_input", "failed", "expired"),
+        "straight": ("drafting", "pricing", "generating", "completed", "needs_input", "failed", "expired"),
+    }
+    # Who else asks: (caller, expected code for a write, expected code for a read).
+    OTHERS = {
+        "staff": (("staff_other", "NOT_FOUND", "NOT_FOUND"), ("confirm", None, "NOT_FOUND")),
+        "confirm": (("straight", None, "NOT_FOUND"), ("other_tenant", None, "NOT_FOUND"),
+                    ("readonly", "SCOPE_DENIED", "NOT_FOUND"), ("staff", "NOT_FOUND", "NOT_FOUND")),
+        "straight": (("confirm", None, "NOT_FOUND"), ("other_tenant", None, "NOT_FOUND"),
+                     ("readonly", "SCOPE_DENIED", "NOT_FOUND")),
+    }
+
+    def test_closure_matrix_command_by_state_by_caller(self):
+        cells = 0
+        for owner, states in self.STATES.items():
+            for state in states:
+                for command in self.COMMANDS:
+                    with self.subTest(owner=owner, state=state, command=command):
+                        self.steps.reset()
+                        rid = self.make(owner, state)
+                        before = self.request(rid)
+                        got = self.command(command, owner, rid)
+                        self.assertEqual(got, self.expected(command, owner, state))
+                        if got != "ok" or command in ("poll", "basis", "result", "artifact"):
+                            # Refusals and reads never change state.
+                            self.assertEqual(self.request(rid), before)
+                        for other, write_code, read_code in self.OTHERS[owner]:
+                            write = command in ("draft", "price", "export")
+                            if write and command != "draft" and other != "staff" and other != "staff_other":
+                                code = "SCOPE_DENIED"  # Service keys never hold price or export.
+                            elif write:
+                                code = write_code or "NOT_FOUND"
+                            else:
+                                code = read_code
+                            self.assertEqual(self.command(command, other, rid), code, other)
+                        self.set_workspace("suspended")
+                        try:
+                            self.assertIn(self.command(command, owner, rid), ("AUTH_REQUIRED", "SCOPE_DENIED"))
+                            if not (command in ("price", "export") and owner != "staff"):
+                                self.assertEqual(self.command(command, owner, rid), "AUTH_REQUIRED")
+                        finally:
+                            self.set_workspace("active")
+                        cells += 1
+                        self.drain()
+        self.assertEqual(cells, sum(len(s) for s in self.STATES.values()) * len(self.COMMANDS))
+
+    def test_confirm_first_flow_reaches_completed_and_passes_captured_tax(self):
+        rid = self.make("staff", "completed")
+        record = self.request(rid)
+        self.assertEqual(record.state, "completed")
+        self.assertEqual(record.confirmed_basis_revision, record.priced_basis_revision)
+        self.assertEqual(self.steps.exports, [(("xlsx",), "0.09")])
+        self.assertEqual(self.service.artifact(staff(), rid, "xlsx"), {"sha256": "b" * 64})
+        self.assertEqual(self.steps.calls, {"draft": 1, "price": 1, "export": 1})
+
+    def test_straight_through_never_waits_for_confirmation_and_blank_tax_stays_blank(self):
+        rid = self.make("straight", "completed")
+        self.assertEqual(self.request(rid).state, "completed")
+        self.assertEqual(self.steps.exports, [(("xlsx",), "0.09")])
+        self.assertEqual(self.steps.calls, {"draft": 1, "price": 1, "export": 1})
+        # Tenant B's captured tax is blank: it is stored as blank, never replaced by a default.
+        accepted = self.service.create(self.ctx("other_tenant"), idempotency_key="b-1", inputs=INPUTS)
+        self.runner.run_once()
+        record = self.request(accepted.request_id, "ws_b")
+        self.assertIsNone(record.tax_rate)
+        self.assertEqual(record.state, "awaiting_confirmation")
+
+    def test_blank_tax_reaches_the_exporter_as_none(self):
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql("update public.sqag_quote_api_tenants set policy_json=? "
+                                                "where tenant_id=?"), (policy(None), "tenant.a"))
+        rid = self.make("straight", "completed")
+        self.assertIsNone(self.request(rid).tax_rate)
+        self.assertEqual(self.steps.exports, [(("xlsx",), None)])
+
+    def test_stale_revisions_are_basis_stale(self):
+        rid = self.make("staff", "priced")
+        for basis, confirmed in ((2, 2), (1, 2), (2, 1)):
+            with self.assertRaises(qs.ServiceError) as caught:
+                self.service.export(staff(), rid, idempotency_key=self.key(), basis_revision=basis,
+                                    confirmed_basis_revision=confirmed, formats=["xlsx"])
+            self.assertEqual(caught.exception.code, "BASIS_STALE")
+            with self.assertRaises(qs.ServiceError) as caught:
+                self.service.price(staff(), idempotency_key=self.key(), quote_request_id=rid, basis_revision=basis,
+                                   confirmed_basis_revision=confirmed)
+            self.assertEqual(caught.exception.code, "BASIS_STALE")
+        # A new draft makes the old revision stale.
+        self.service.draft(staff(), rid, idempotency_key=self.key())
+        self.drain()
+        self.assertEqual(self.request(rid).basis_revision, 2)
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.service.price(staff(), idempotency_key=self.key(), quote_request_id=rid, basis_revision=1,
+                               confirmed_basis_revision=1)
+        self.assertEqual(caught.exception.code, "BASIS_STALE")
+
+    def test_replay_returns_the_first_receipt_with_no_second_job_or_paid_call(self):
+        context = self.ctx("confirm")
+        first = self.service.create(context, idempotency_key="same", inputs=INPUTS, notes="Booth A")
+        again = self.service.create(context, idempotency_key="same", inputs=INPUTS, notes="Booth A")
+        self.assertEqual((again.request_id, again.job_id, again.replayed), (first.request_id, first.job_id, True))
+        self.drain()
+        self.service.create(context, idempotency_key="same", inputs=INPUTS, notes="Booth A")
+        self.assertEqual(self.steps.calls["draft"], 1)
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.service.create(context, idempotency_key="same", inputs=INPUTS, notes="Booth B")
+        self.assertEqual(caught.exception.code, "IDEMPOTENCY_CONFLICT")
+        # The key is scoped to its caller: another caller's same key is its own request.
+        other = self.service.create(self.ctx("straight"), idempotency_key="same", inputs=INPUTS, notes="Booth A")
+        self.assertNotEqual(other.request_id, first.request_id)
+        self.now += qs.RECEIPT_SECONDS
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.service.create(context, idempotency_key="same", inputs=INPUTS, notes="Booth A")
+        self.assertEqual(caught.exception.code, "RESULT_EXPIRED")
+
+    def test_replay_rechecks_authority_and_scope_first(self):
+        context = self.ctx("confirm")
+        self.service.create(context, idempotency_key="same", inputs=INPUTS)
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql("update public.sqag_quote_api_callers set state='disabled' "
+                                                "where caller_id=?"), ("caller.confirm",))
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.service.create(context, idempotency_key="same", inputs=INPUTS)
+        self.assertEqual(caught.exception.code, "AUTH_REQUIRED")
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.service.create(self.ctx("readonly"), idempotency_key="same", inputs=INPUTS)
+        self.assertEqual(caught.exception.code, "SCOPE_DENIED")
+
+    def test_missing_design_is_refused_before_any_work(self):
+        for inputs in (None, {}, {"designs": []}):
+            with self.assertRaises(qs.ServiceError) as caught:
+                self.service.create(self.ctx("confirm"), idempotency_key=self.key(), inputs=inputs)
+            self.assertEqual(caught.exception.code, "DESIGN_REQUIRED")
+        self.assertFalse(self.runner.run_once())
+
+    def test_same_key_racing_creates_make_one_request(self):
+        context = self.ctx("confirm")
+        results = self.race(lambda: self.service.create(context, idempotency_key="race", inputs=INPUTS))
+        accepted = [r for r in results if isinstance(r, qs.Accepted)]
+        self.assertEqual(len(accepted), 2, results)
+        self.assertEqual(len({(a.request_id, a.job_id) for a in accepted}), 1)
+        self.assertEqual(sorted(a.replayed for a in accepted), [False, True])
+        self.assertEqual(self.count("sqag_quote_requests"), 1)
+        self.assertEqual(self.count("sqag_quote_jobs"), 1)
+
+    def test_racing_drafts_accept_one_mutation_per_revision(self):
+        rid = self.make("staff", "awaiting_confirmation")
+        results = self.race(lambda: self.service.draft(staff(), rid, idempotency_key=self.key()))
+        codes = sorted("ok" if isinstance(r, qs.Accepted) else r.code for r in results)
+        self.assertEqual(codes, ["STATE_CONFLICT", "ok"])
+        self.assertEqual(self.request(rid).basis_revision, 2)
+
+    def test_racing_runners_claim_a_job_once(self):
+        self.create("staff")
+        claims = self.race(self.runner.claim)
+        self.assertEqual(sum(1 for c in claims if isinstance(c, qs.JobClaim)), 1, claims)
+
+    def test_drafter_that_raised_is_never_called_again(self):
+        rid = self.create("staff").request_id
+        self.steps.on["draft"] = raises()
+        self.runner.run_once()
+        # Ended at once, not left for a later claim to sort out.
+        record, job = self.request(rid), self.job(self.last_job(rid))
+        self.assertEqual((record.state, job.state, job.error_code), ("failed", "failed", "RECOVERY_REQUIRED"))
+        self.drain()
+        record, job = self.request(rid), self.job(self.last_job(rid))
+        self.assertEqual((record.state, job.state, job.error_code), ("failed", "failed", "RECOVERY_REQUIRED"))
+        self.assertEqual(self.steps.calls["draft"], 1)
+
+    def test_worker_dying_in_the_paid_step_leads_to_recovery_not_a_second_call(self):
+        rid = self.create("straight").request_id
+
+        def crash(request):
+            raise Crash()
+        self.steps.on["draft"] = crash
+        with self.assertRaises(Crash):
+            self.runner.run_once()
+        job = self.job(self.last_job(rid))
+        self.assertEqual((job.state, job.paid_step), ("running", "draft"))
+        self.steps.reset()
+        self.assertFalse(self.runner.run_once())  # Lease still held.
+        # Even on its last allowed claim, a job with the paid mark ends RECOVERY_REQUIRED (not
+        # "claims used up"), so the caller learns the paid outcome is uncertain.
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql("update public.sqag_quote_jobs set attempts=3 where job_id=?"),
+                               (job.job_id,))
+        self.now += qs.LEASE_SECONDS
+        self.drain()
+        record, job = self.request(rid), self.job(job.job_id)
+        self.assertEqual((record.state, job.state, job.error_code), ("failed", "failed", "RECOVERY_REQUIRED"))
+        self.assertEqual(self.steps.calls["draft"], 1)
+
+    def test_unpaid_steps_rerun_up_to_three_claims(self):
+        rid = self.create("straight").request_id
+        failures = iter([True, True, False])
+        self.steps.on["price"] = lambda r: (_ for _ in ()).throw(RuntimeError()) if next(failures) \
+            else qs.StepOutcome("ok", {"lines": []})
+        for _ in range(3):
+            self.runner.run_once()
+        self.assertEqual(self.request(rid).state, "completed")
+        self.assertEqual(self.steps.calls, {"draft": 1, "price": 3, "export": 1})
+        rid = self.create("straight").request_id
+        self.steps.on["export"] = raises()
+        while self.runner.run_once():
+            pass
+        job = self.job(self.last_job(rid))
+        self.assertEqual((self.request(rid).state, job.error_code), ("failed", "CAPACITY_UNAVAILABLE"))
+        self.assertEqual(self.steps.calls["draft"], 2)
+
+    def test_late_worker_after_reclaim_cannot_publish(self):
+        rid = self.create("staff").request_id
+        other = self.make_runner()
+
+        def slow(request):
+            self.now += qs.LEASE_SECONDS
+            self.steps.on["draft"] = lambda r: self.fail("second paid call")
+            self.assertTrue(other.run_once())  # Reclaims: paid step marked, so recovery.
+            return qs.StepOutcome("ok", {"lines": []})
+        self.steps.on["draft"] = slow
+        self.runner.run_once()
+        record = self.request(rid)
+        self.assertEqual((record.state, record.basis_json), ("failed", None))
+        self.assertEqual(self.job(self.last_job(rid)).error_code, "RECOVERY_REQUIRED")
+
+    def test_late_worker_after_expiry_cannot_revive_the_request(self):
+        rid = self.create("staff").request_id
+
+        def slow(request):
+            self.now += qs.RESULT_SECONDS
+            return qs.StepOutcome("ok", {"lines": []})
+        self.steps.on["draft"] = slow
+        self.runner.run_once()
+        record, job = self.request(rid), self.job(self.last_job(rid))
+        self.assertEqual((record.state, record.basis_json, job.error_code), ("expired", None, "RESULT_EXPIRED"))
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.service.basis(staff(), rid)
+        self.assertEqual(caught.exception.code, "RESULT_EXPIRED")
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.service.basis(staff("staff:bob"), rid)
+        self.assertEqual(caught.exception.code, "NOT_FOUND")
+
+    def test_expiry_sweep_stops_queued_work_and_clears_content(self):
+        rid = self.make("staff", "completed")
+        queued = self.create("staff").request_id
+        self.now += qs.RESULT_SECONDS
+        self.assertEqual(self.service.expire_due(), 2)
+        self.assertFalse(self.runner.run_once())
+        for request_id in (rid, queued):
+            record = self.request(request_id)
+            self.assertEqual((record.state, record.result_json, record.active_job_id), ("expired", None, None))
+        self.assertEqual(self.job(self.last_job(queued)).error_code, "RESULT_EXPIRED")
+
+    def count(self, table):
+        with self.transaction() as connection:
+            row = connection.execute(self.dialect.sql(f"select count(*) as n from public.{table}")).fetchone()
+        return qs._row(row, ("n",))["n"]
+
+    def race(self, call, threads=2):
+        barrier = threading.Barrier(threads)
+        results = [None] * threads
+
+        def run(index):
+            barrier.wait()
+            try:
+                results[index] = call()
+            except qs.ServiceError as error:
+                results[index] = error
+        workers = [threading.Thread(target=run, args=(index,)) for index in range(threads)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(30)
+        return results
+
+
+class SQLiteQuoteServiceTest(ServiceCases, unittest.TestCase):
+    def admin(self):
+        """Test-only changes to registry, workspace and job rows (an operator's, not the app's)."""
+        return self.transaction()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "service.sqlite3"
+        self.id_lock = threading.Lock()
+        self.local, self.connections = threading.local(), []
+        self.addCleanup(lambda: [connection.close() for connection in self.connections])
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
+            connection.execute("pragma journal_mode=wal")
+            for source in FIXTURES:
+                connection.executescript(source.read_text(encoding="utf-8"))
+            seed_sql(connection.execute)
+            connection.commit()
+        self.dialect = qs.SQLiteDialect()
+        self.registry = registry.SQLiteCredentialRegistry(connection_factory=self.transaction, clock=lambda: self.now)
+        self.build()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        # One connection per thread, reused: each transaction still begins immediate and commits.
+        connection = getattr(self.local, "connection", None)
+        if connection is None:
+            connection = sqlite3.connect(self.path, timeout=10, check_same_thread=False, isolation_level=None)
+            connection.row_factory = sqlite3.Row
+            connection.execute("pragma foreign_keys=on")
+            connection.execute("pragma synchronous=off")  # Disposable fixture: skip fsync, keep locking.
+            self.local.connection = connection
+            with self.id_lock:
+                self.connections.append(connection)
+        connection.execute("begin immediate")
+        try:
+            yield connection
+            connection.execute("commit")
+        except BaseException:
+            connection.execute("rollback")
+            raise
+
+
+def postgres_enabled():
+    from tests.disposable_database_mode import bootstrap_settings, DisposableDatabaseError
+    try:
+        bootstrap_settings()
+    except DisposableDatabaseError:
+        return False
+    return importlib.util.find_spec("psycopg") is not None
+
+
+@unittest.skipUnless(postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
+class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
+    """Runs as sqag_runtime with only the grants migration 014 and the privilege contract give."""
+
+    def setUp(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        from tests.disposable_database_mode import DisposableDatabase, bootstrap_settings, role_url
+        from webapp.server import PostgresConnectionAdapter
+
+        self.psycopg, self.dict_row, self.adapter = psycopg, dict_row, PostgresConnectionAdapter
+        settings = bootstrap_settings()
+        self.database = DisposableDatabase(settings, migration_head="014_quote_service_postgres.sql")
+        self.addCleanup(self.database.drop)
+        self.database.create()
+        self.id_lock = threading.Lock()
+        self.local, self.connections = threading.local(), []
+        self.addCleanup(lambda: [connection.close() for connection in self.connections])
+        self.admin_url = role_url(settings, settings["user"], self.database.name)
+        with psycopg.connect(self.admin_url) as connection:
+            seed_sql(lambda sql, params: connection.execute(sql.replace("?", "%s"), params))
+            connection.commit()
+        self.dialect = qs.PostgresDialect()
+        self.registry = registry.PostgresCredentialRegistry(connection_factory=self.transaction)
+        self.build()
+
+    @contextlib.contextmanager
+    def admin(self):
+        """Test-only changes to registry, workspace and job rows, as the bootstrap superuser."""
+        raw = self.psycopg.connect(self.admin_url, row_factory=self.dict_row)
+        try:
+            yield self.adapter(raw)
+            raw.commit()
+        finally:
+            raw.close()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        # One runtime connection per thread, reused like a pool; each use is one transaction.
+        connection = getattr(self.local, "connection", None)
+        if connection is None:
+            connection = self.adapter(self.psycopg.connect(self.database.runtime_url, row_factory=self.dict_row))
+            self.local.connection = connection
+            with self.id_lock:
+                self.connections.append(connection)
+        try:
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+
+
+if __name__ == "__main__":
+    unittest.main()

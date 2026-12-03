@@ -1422,6 +1422,14 @@ def quote_tax_config(brief: dict[str, Any]) -> tuple[str, float]:
     return label, min(rate, 1.0)
 
 
+def quote_tax_blank(brief: dict[str, Any]) -> bool:
+    """True only for an explicit `"tax": {"blank": true}`: the quote then has no tax line and its
+    total is the subtotal (quotation API v1: blank tax means no tax line). A missing or null tax
+    keeps the default rate, so existing briefs are unchanged."""
+    tax = brief.get("tax")
+    return isinstance(tax, dict) and tax.get("blank") is True
+
+
 def quote_tax_rate(brief: dict[str, Any]) -> float:
     return quote_tax_config(brief)[1]
 
@@ -1526,8 +1534,9 @@ def build_quote_rows(brief: dict[str, Any], lines: list[QuoteLine]) -> list[list
     rows.extend([[], ["", "", "Total", money(subtotal), currency]])
     if discount:
         rows.insert(-1, ["", "", "Less goodwill discount", money(discount), currency])
-    rows.append(["", "", quote_tax_label(brief), money(tax_amount), currency])
-    rows.append(["", "", quote_total_including_tax_label(brief), money(final_total), currency])
+    if not quote_tax_blank(brief):
+        rows.append(["", "", quote_tax_label(brief), money(tax_amount), currency])
+        rows.append(["", "", quote_total_including_tax_label(brief), money(final_total), currency])
     terms_heading = clean_text(brief.get("terms_heading"))
     payment_terms = brief.get("payment_terms") or []
     if terms_heading or payment_terms:
@@ -3880,26 +3889,27 @@ def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, 
         cached_total,
     )
     set_ooxml_cell(root, total_row, 6, currency, layout_styles["total_currency"])
-    set_ooxml_cell(root, gst_row, 4, quote_tax_label(brief), layout_styles["gst_label"])
-    set_ooxml_formula(
-        root,
-        gst_row,
-        5,
-        f"ROUND(E{total_row}*{tax_rate:.6f},2)",
-        layout_styles["gst_amount"],
-        cached_tax,
-    )
-    set_ooxml_cell(root, gst_row, 6, currency, layout_styles["gst_currency"])
-    set_ooxml_cell(root, grand_row, 4, quote_total_including_tax_label(brief), layout_styles["grand_label"])
-    set_ooxml_formula(
-        root,
-        grand_row,
-        5,
-        f"SUM(E{total_row}:E{gst_row})",
-        layout_styles["grand_amount"],
-        cached_grand,
-    )
-    set_ooxml_cell(root, grand_row, 6, currency, layout_styles["grand_currency"])
+    if not quote_tax_blank(brief):
+        set_ooxml_cell(root, gst_row, 4, quote_tax_label(brief), layout_styles["gst_label"])
+        set_ooxml_formula(
+            root,
+            gst_row,
+            5,
+            f"ROUND(E{total_row}*{tax_rate:.6f},2)",
+            layout_styles["gst_amount"],
+            cached_tax,
+        )
+        set_ooxml_cell(root, gst_row, 6, currency, layout_styles["gst_currency"])
+        set_ooxml_cell(root, grand_row, 4, quote_total_including_tax_label(brief), layout_styles["grand_label"])
+        set_ooxml_formula(
+            root,
+            grand_row,
+            5,
+            f"SUM(E{total_row}:E{gst_row})",
+            layout_styles["grand_amount"],
+            cached_grand,
+        )
+        set_ooxml_cell(root, grand_row, 6, currency, layout_styles["grand_currency"])
 
     acceptance = brief.get("acceptance") if isinstance(brief.get("acceptance"), dict) else {}
     signature = brief.get("signature") if isinstance(brief.get("signature"), dict) else {}
@@ -4458,6 +4468,8 @@ class TemplateQuoteRenderer:
             (quote_tax_label(self.brief), f"ROUND({letter}{total_row}*{tax_rate:.6f},2)", cached_tax, (None, None)),
             (quote_total_including_tax_label(self.brief), f"SUM({letter}{total_row}:{letter}{total_row + 1})", cached_grand, ("thin", "double")),
         )
+        if quote_tax_blank(self.brief):
+            rows = rows[:1]
         for offset, (label, formula, cached, (top, bottom)) in enumerate(rows):
             row = total_row + offset
             set_ooxml_cell(self.root, row, block["label_col"], label, self._block_style(block, bold=True, horizontal="right", top=top, bottom=bottom))
@@ -5382,9 +5394,13 @@ def build_pdf_cell_map(brief: dict[str, Any], lines: list[QuoteLine]) -> dict[tu
     tax_rate = quote_tax_rate(brief)
     tax_amount = round_commercial_cents(subtotal * tax_rate) or 0.0
     cells[(92, 5)] = subtotal
-    cells[(93, 5)] = tax_amount
-    cells[(93, 6)] = currency
-    cells[(94, 5)] = round_commercial_cents(subtotal + tax_amount) or 0.0
+    if quote_tax_blank(brief):
+        for key in ((93, 4), (94, 4), (94, 6)):
+            cells.pop(key, None)
+    else:
+        cells[(93, 5)] = tax_amount
+        cells[(93, 6)] = currency
+        cells[(94, 5)] = round_commercial_cents(subtotal + tax_amount) or 0.0
     text_row = 99
     terms_heading = clean_text(brief.get("terms_heading"))
     payment_terms = brief.get("payment_terms") or []

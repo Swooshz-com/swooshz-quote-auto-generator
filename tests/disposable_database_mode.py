@@ -54,14 +54,15 @@ def role_url(settings: dict[str, str], role: str, database: str) -> str:
     return f"postgresql://{quote(role, safe='')}@{host}:{quote(settings['port'], safe='')}/{quote(database, safe='')}"
 
 
-def live_migrations():
+def live_migrations(head: str = LIVE_MIGRATION_HEAD):
+    """The manifest through `head` (default: what live has applied)."""
     from webapp.postgres_migrations import migration_manifest
 
     migrations = migration_manifest(ROOT / "migrations")
     ids = [item.migration_id for item in migrations]
-    if LIVE_MIGRATION_HEAD not in ids:
-        raise DisposableDatabaseError("the live migration head is not in the manifest")
-    return migrations[: ids.index(LIVE_MIGRATION_HEAD) + 1]
+    if head not in ids:
+        raise DisposableDatabaseError("the migration head is not in the manifest")
+    return migrations[: ids.index(head) + 1]
 
 
 @dataclass
@@ -70,6 +71,8 @@ class DisposableDatabase:
     name: str = field(default_factory=lambda: DATABASE_PREFIX + uuid.uuid4().hex)
     created_roles: list[str] = field(default_factory=list)
     created: bool = False
+    # Later heads are for tests of unreleased migrations; the app's database mode keeps live's head.
+    migration_head: str = LIVE_MIGRATION_HEAD
 
     def _connect(self, database: str = "postgres"):
         import psycopg
@@ -120,7 +123,7 @@ class DisposableDatabase:
             connection.execute("grant usage, create on schema public to sqag_migrator")
             connection.execute("grant usage on schema public to sqag_runtime, sqag_maintenance")
 
-        migrations = live_migrations()
+        migrations = live_migrations(self.migration_head)
         migrator_url = role_url(self.settings, "sqag_migrator", self.name)
         with webapp.postgres_storage_connection(migrator_url, expected_role=webapp.SQAG_MIGRATOR_DATABASE_ROLE) as connection:
             migration_contract.apply_postgres_migrations(connection, migrations)

@@ -407,6 +407,25 @@ the owner-approved CI lane.
   listed without a reader being refused plainly. Existing
   discovery includes this module. Browser and owner UAT are not required.
 
+- Quote application service (requests, durable jobs, receipts; migration 014): Run
+  `python -m unittest tests.test_quote_service tests.test_generate_quote_blank_tax`.
+  The same cases run on the SQLite fixture and, with the disposable PostgreSQL 17
+  service configured (`SQAG_TEST_POSTGRES_*`), on PostgreSQL connected as
+  `sqag_runtime` with only migration 014's grants. They walk the closure matrix
+  (every command by request state, for the owner of each caller policy, another
+  owner, another tenant, a read-only key and a suspended workspace) against a
+  table written out from the G0 plan; replay (same body returns the first
+  receipt with no second job or paid call, changed body conflicts, expired key
+  answers RESULT_EXPIRED, revoked authority refused before replay); racing
+  creates with one key, racing drafts and racing runners; paid-step recovery (a
+  drafter that raised or a worker that died after the paid mark ends
+  RECOVERY_REQUIRED and is never called again, even on its last claim); unpaid
+  reruns capped at three claims; late workers after a reclaim or after expiry;
+  the expiry sweep; and the tenant's captured tax reaching the exporter, blank
+  as None. The generator test checks every render path drops the tax rows for
+  an explicit `"tax": {"blank": true}` and keeps them otherwise. Nothing in the
+  app calls the service yet, so browser and owner UAT are not required.
+
 - Pricing-reference startup and first Customer entry: Run
   `python -m unittest tests.test_webapp.WebappServerTest.test_static_next_to_customer_initializes_untouched_commercial_defaults tests.test_webapp.WebappServerTest.test_static_authority_profile_race_discards_late_request_completely`
   and `node scripts/playwright-smoke.mjs --pricing-startup`. The bounded browser
