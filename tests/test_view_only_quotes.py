@@ -97,6 +97,30 @@ class ViewOnlyQuoteStorageTest(unittest.TestCase):
         self.assertEqual(made["session_id"], "quote-admin-own")
         self.assertEqual(self.quotes(), ["quote-admin-own", QUOTE])
 
+    def test_a_stale_save_of_own_quote_is_refused_and_its_work_saves_as_a_new_quote(self):
+        # Two browsers of the owner open the quote at one version (#209). The first saves; the second's save at the
+        # version it opened is refused and leaves the quote as the first left it, whatever it carries.
+        opened = self.owner.get_quote_session(QUOTE, include_draft_state=True)["draft_version"]
+        first = webapp.save_quote_session_from_browser({
+            **patch(customer_summary={"project_name": "Synthetic First Browser"}), "expected_draft_version": opened}, self.owner)
+        self.assertNotEqual(first["draft_version"], opened)
+        self.saved = self.record()
+        work = patch(customer_summary={"project_name": "Synthetic Second Browser"})
+        for name, version in {"the version it opened": opened, "create only": "", "an unknown version": "1" * 64}.items():
+            with self.subTest(version=name), self.assertRaises(webapp.PricingSelectionConflict):
+                webapp.save_quote_session_from_browser({**copy.deepcopy(work), "expected_draft_version": version}, self.owner)
+            self.assertEqual(self.record(), self.saved, f"a refused save at {name} changed the quote")
+            self.assertEqual(self.quotes(), [QUOTE])
+        # Save as a new quote: the same work under a new quote, created only; the first browser's quote is unchanged.
+        fork = copy.deepcopy(work)
+        fork["quote_session"]["session_id"] = "quote-view-only-fork"
+        made = webapp.save_quote_session_from_browser({**fork, "expected_draft_version": ""}, self.owner)
+        self.assertEqual(made["session_id"], "quote-view-only-fork")
+        self.assertEqual(self.quotes(), ["quote-view-only-fork", QUOTE])
+        self.assertEqual(self.owner.get_quote_session("quote-view-only-fork", include_draft_state=True)["customer_summary"]["project_name"],
+                         "Synthetic Second Browser")
+        self.assertEqual(self.record(), self.saved, "saving as a new quote changed the first browser's quote")
+
 
 class ViewOnlyQuoteBrowserTest(unittest.TestCase):
     def test_rendered_admin_reads_another_users_quote_and_writes_nothing(self):

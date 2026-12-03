@@ -16,6 +16,16 @@ function extract(name) {
   throw Error('Unclosed production function');
 }
 const clone = value => JSON.parse(JSON.stringify(value));
+// Every way Use reference price can refuse a live row, and the message that row then shows.
+const refusals = {
+  noEditor:'Row 2: This row changed before its reference price was used. Choose Use reference price again.',
+  staleEditor:'Row 2: This row changed before its reference price was used. Choose Use reference price again.',
+  otherCell:'Row 2: This row changed before its reference price was used. Choose Use reference price again.',
+  noReference:'Row 2: No catalogue price in the current pricing reference matches this row. Enter its price instead.',
+  duplicate:'Row 2: This row is not linked to exactly one Quote Basis line, so its reference price cannot be confirmed. Enter its price instead.',
+  missingRowId:'Row 2: This row is not linked to exactly one Quote Basis line, so its reference price cannot be confirmed. Enter its price instead.',
+  noAuthority:"Row 2: The catalogue item no longer matches this row's section, description or unit. Enter its price instead.",
+};
 const beforeVersion = 'a'.repeat(64);
 const savedVersion = 'b'.repeat(64);
 const selectedVersion = 'c'.repeat(64);
@@ -30,7 +40,7 @@ async function run(test = {}) {
   const checkpoints = [];
   let currentReference = {id:'synthetic-reference',source:'local',digest:'synthetic-digest'};
   const editor = {isConnected:true};
-  const button = {isConnected:true,closest:()=>({contains:value=>value===editor})};
+  const button = {isConnected:true,dataset:{outputRow:'1'},closest:()=>({contains:value=>value===editor && !test.otherCell})};
   const c = {state,activeOutputEditor:{row,editor,revision:5},browserRecoveryEpoch:1, JSON,Number,Map,Set,Object,Array,Boolean,String,
     elements:{pricingMatchesBody:{contains:()=>true}},
     appIsBusy:()=>Boolean(state.outputReferenceSelection),
@@ -42,7 +52,7 @@ async function run(test = {}) {
     pricingReferenceCatalogItem:()=>({id:row.pricing_keyword,sale_unit_price:18}),
     outputReferenceCatalogItem:()=>({id:row.pricing_keyword,sale_unit_price:18}),
     buildPricingAuthority:(variant,value)=>({variant,price:18,catalog_item_id:value.pricing_keyword}),
-    normalizeOutputPricingAuthority:value=>value,
+    normalizeOutputPricingAuthority:value=>test.noAuthority?null:value,
     outputPriceAuthority:value=>value.pricing_authority,
     pricingAuthorityPrice:authority=>Number.isFinite(authority?.price)?authority.price:null,
     applyPricingAuthorityProjection:(value,authority)=>({...value,pricing_authority:authority,unit_price_override:authority.price}),
@@ -130,7 +140,11 @@ async function run(test = {}) {
   }
   if(test.noEditor) c.activeOutputEditor=null;
   if(test.detached) button.isConnected=false;
+  if(test.disabled) button.disabled=true;
   if(test.duplicate) state.outputRows.push({...row});
+  if(test.missingRowId) row.source_basis_line_id='';
+  if(test.staleEditor) c.activeOutputEditor.revision=4;
+  if(test.busy) state.outputReferenceSelection={current:()=>true};
   vm.createContext(c);
   if(test.productionRetry) {
     const transport=c.postJson;let selectionSends=0;
@@ -153,11 +167,12 @@ async function run(test = {}) {
     'validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement',
     'requireQuoteDraftReopen',
-    'applyOutputReferencePricing',
+    'refuseOutputReferencePricing', 'applyOutputReferencePricing',
   ].map(extract).join('\n'),c);
   const result=await c.applyOutputReferencePricing(button);
   const requests=calls.filter(value=>typeof value==='object'&&value.url==='/api/quote-sessions/pricing-selections');
-  const shouldSelect=!test.noReference&&!test.noEditor&&!test.detached&&!test.duplicate&&!test.saveFailure&&!test.missingBaseline&&test.changeAt!=='save'&&test.changeAt!=='request'&&!test.existingGrant&&!test.normalizeFailure&&!test.badNormalization&&!test.throwRequest;
+  const refusal=refusals[Object.keys(refusals).find(key=>test[key])];
+  const shouldSelect=!refusal&&!test.busy&&!test.detached&&!test.disabled&&!test.saveFailure&&!test.missingBaseline&&test.changeAt!=='save'&&test.changeAt!=='request'&&!test.existingGrant&&!test.normalizeFailure&&!test.badNormalization&&!test.throwRequest;
   assert.equal(requests.length,shouldSelect?(test.productionRetry&&!test.changeAt?2:1):0,'No stale conditional retry; one explicit selection, plus only a current CSRF retry');
   if(requests.length) {
     assert.equal(requests[0].url,'/api/quote-sessions/pricing-selections');
@@ -167,7 +182,9 @@ async function run(test = {}) {
     assert.equal(requests[0].payload.quote_session.draft_state.lineItems[1].pricing_authority.variant,'catalog');
   }
   const success=(shouldSelect||test.existingGrant)&&!test.changeAt&&!test.refused&&!test.httpFailure&&!test.malformed&&!test.throwRequest;
-  assert.equal(result,success?'committed':(test.noReference||test.noEditor||test.detached||test.duplicate?'unchanged':'blocked'));
+  assert.equal(result,success?'committed':(refusal||test.detached||test.disabled||test.busy?'unchanged':'blocked'));
+  if(refusal) assert.equal(JSON.stringify(messages),JSON.stringify([[refusal]]),'A row Use reference price cannot price says why');
+  if(test.detached||test.disabled||test.busy) assert.equal(messages.length,0,'A click with no live row, or on a disabled control, adds nothing');
   assert.equal(state.outputRows[0],other,'Other Output rows retain their identity and manual prices');
   assert.deepEqual(state.originalOutputRows,[{source_basis_line_id:'removed-row'}]);
   if(success) {
@@ -187,7 +204,7 @@ async function run(test = {}) {
     assert.equal(state.pricingDraftVersion,test.unchanged?savedVersion:selectedVersion,'Only the proved draft version is adopted');
     assert.equal(checkpoints.length,1);
   }
-  assert.equal(state.outputReferenceSelection,null);
+  if(!test.busy) assert.equal(state.outputReferenceSelection,null);
   return {result,requests,messages};
 }
 (async()=>{
@@ -205,9 +222,34 @@ async function run(test = {}) {
     vm.createContext(c);vm.runInContext(extract('outputReferenceCatalogItem'),c);
     assert.equal(c.outputReferenceCatalogItem(row)?.id || null,test.blocked?null:'synthetic-panel',JSON.stringify(test));
   }
+  // Output checks a row's price the way it shows it: a row the server left without a price ("???") needs one,
+  // and a refused selection says why, whatever the quote's commercial state. A row from before price authority
+  // keeps its catalogue price only where no authority exists to show.
+  const priceRuleCases=[
+    {owned:false,authority:{variant:'none'},error:'Row 1: Unit price is required.'},
+    {owned:false,authority:{variant:'none'},issue:'ineligible',error:'Row 1: This item needs pricing review. Choose a reference or enter a price manually.'},
+    {owned:true,authority:{variant:'none'},issue:'unit_review_required',error:'Row 1: The selected reference uses a different quantity unit. Review the unit and enter a price manually if needed.'},
+    {owned:false,authority:{variant:'catalog',price:33},error:null},
+    {owned:true,authority:{variant:'catalog',price:33},error:null},
+    {owned:false,error:null},
+    {owned:true,error:'Row 1: Unit price is required.'},
+  ];
+  for(const test of priceRuleCases) {
+    const row={source_basis_line_id:'rail',description:'m length synthetic wall rail',quantity:4,unit:'m length',price_mode:'Priced',pricing_keyword:'synthetic-wall-rail',catalog_unit_price:33,unit_price_override:'',...(test.authority?{pricing_authority:test.authority}:{})};
+    const c={state:{outputRows:[row],pricingIssues:test.issue?[{source_basis_line_id:'rail',reason:test.issue}]:[],quoteCommercialLifecycle:test.owned?'EXISTING':'NEW_UNINITIALISED'},
+      Object,Array,String,Number,Math,
+      currentPricingReference:()=>({id:'synthetic-reference'}),pricingReferenceCatalogItem:()=>({id:'synthetic-wall-rail'}),
+      normalizeOutputPricingAuthority:value=>value,canonicalPricingAuthorityText:value=>String(value||'').trim(),
+      PRICING_AUTHORITY_TRUSTED_VARIANTS:new Set(['manual','catalog','included']),roundCommercialCents:value=>Math.round(value*100)/100};
+    vm.createContext(c);
+    vm.runInContext(['quoteCommercialStateIsOwned','numberOrNull','pricingAuthorityNumber','pricingAuthorityPrice','effectiveOutputUnitPrice',
+      'unitPriceEditKind','outputPricingIsDeferred','pricingSelectionReviewMessage','outputRowsValid'].map(extract).join('\n'),c);
+    const result=c.outputRowsValid([row]);
+    assert.equal(JSON.stringify(result),JSON.stringify(test.error?{valid:false,errors:[test.error]}:{valid:true,errors:[]}),JSON.stringify(test));
+  }
   if(input.single) return console.log(JSON.stringify(await run(input.single)));
   const cases=['catalog','manual','included','historical','none'].map(variant=>({variant}));
-  cases.push({concurrentClick:true},{existingGrant:true},{normalizeFailure:true},{badNormalization:true},{noReference:true},{noEditor:true},{detached:true},{duplicate:true},{saveFailure:true},{throwRequest:true},{missingBaseline:true});
+  cases.push({concurrentClick:true},{existingGrant:true},{normalizeFailure:true},{badNormalization:true},{detached:true},{disabled:true},{busy:true},...Object.keys(refusals).map(key=>({[key]:true})),{saveFailure:true},{throwRequest:true},{missingBaseline:true});
   for(const httpFailure of [401,403,409,500]) cases.push({httpFailure});
   for(const refused of ['unit_review_required','contradiction','not_in_catalogue','reference_changed','ineligible']) cases.push({refused});
   cases.push({unchanged:true,malformed:'same-version-unchanged'},{unchanged:true,refused:'ineligible'});
@@ -216,5 +258,5 @@ async function run(test = {}) {
   cases.push({productionRetry:true});
   for(const change of ['scope','epoch','session','revision','row','basis','reference','commercials','unload','auth']) cases.push({productionRetry:true,changeAt:'refresh',change});
   for(const test of cases) {try {await run(test);} catch(error) {error.message=JSON.stringify(test)+': '+error.message;throw error;}}
-  console.log(JSON.stringify({status:'PASS',cases:cases.length,bindingCases:bindingCases.length}));
+  console.log(JSON.stringify({status:'PASS',cases:cases.length,bindingCases:bindingCases.length,priceRuleCases:priceRuleCases.length}));
 })().catch(error=>{console.error(error);process.exitCode=1;});

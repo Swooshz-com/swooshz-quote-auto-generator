@@ -251,10 +251,19 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
   await floodCross.click();
   assert(await page.evaluate(async () => !state.lineItems.some((row) => row.reincluded_catalog_selection)
     && !(await saveQuoteSessionDraftState())), "cancelling the selection released the stale draft for autosave");
+  // The X cannot reach the quote this stale page holds: staff are told once, with Save as a new quote and Reopen (#209).
+  await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
+    && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
+    && !elements.saveAsNewQuoteButton.hidden && !elements.reopenQuoteButton.hidden, null, { timeout: 10000 });
+  await page.locator("#excelGeneratingCloseButton").click();
+  // Leaving asks again while the page holds work it cannot save (#209); Reopen opens the saved quote.
   await page.locator("#topbarBrandButton").click();
-  await page.locator('.dashboard-session-card[data-quote-session-id="' + excludedSession + '"]').click();
-  await page.locator('[data-dashboard-panel-action="modify-session"][data-quote-session-id="' + excludedSession + '"]').click();
-  await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy);
+  await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
+    && !elements.reopenQuoteButton.hidden && state.activeAppView === "quote", null, { timeout: 10000 });
+  await page.locator("#reopenQuoteButton").click();
+  await page.waitForFunction((id) => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy()
+    && state.quoteSessionId === id && typeof state.pricingDraftVersion === "string" && state.pricingDraftVersion.length === 64,
+  excludedSession, { timeout: 30000 });
   if (!(await sculpture.isVisible())) await basisTab.click();
   await assertExcludedBasis();
   await (await basisControl(page, "u1-excluded-match", '[data-basis-tag="Include"]')).click();
@@ -485,8 +494,18 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
           && JSON.stringify(readback.exports) === JSON.stringify(saved.exports),
           "legacy recovery did not use create-only or changed the newer saved quote");
       }
+      // The refused create-only save is said at once, with Save as a new quote and Reopen (#209); staff close it first.
+      assert(await page.evaluate(() => elements.excelGeneratingModal.classList.contains("is-open")
+        && /This quote changed in another tab or session/.test(elements.excelGeneratingMessage.textContent)
+        && !elements.saveAsNewQuoteButton.hidden && !elements.reopenQuoteButton.hidden), "the refused legacy save was not said at once");
+      await page.locator("#excelGeneratingCloseButton").click();
+      // Leaving asks again while the page holds work it cannot save (#209); Reopen opens the saved quote.
       await page.locator("#topbarBrandButton").click();
-      await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy());
+      await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
+        && !elements.reopenQuoteButton.hidden && state.activeAppView === "quote", null, { timeout: 10000 });
+      await page.locator("#reopenQuoteButton").click();
+      await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy()
+        && typeof state.pricingDraftVersion === "string" && state.pricingDraftVersion.length === 64, null, { timeout: 30000 });
       await page.evaluate(() => {
         state.images.push({ ...state.images[0], name: "Synthetic unsaved image", session_file_key: "synthetic-unsaved-image" });
       });

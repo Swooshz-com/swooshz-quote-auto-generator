@@ -510,6 +510,84 @@ try {
   await expectSaved("released, after Re", sessionId, Object.fromEntries(released.map((id) => [id, "Include"])));
   await confirmOnce("released", page);
   await expectPriced(page, RELEASED);
+  await page.context().close();
+
+  // 7. The release copy's sequence for an edited catalogue size: a generated quote reopened with Quote
+  // Basis sizes changed and not confirmed (one typed with Enter; one typed, cancelled with Escape, typed again and
+  // left by clicking away), a price cancelled with Escape in the older Output, Download back to Quote Basis, then
+  // Confirm. Each edited line keeps its catalogue price at its new size. Then Use reference price on a row whose
+  // price was taken away either prices it again or says why.
+  const EDITED = [
+    { route: "edited size, Enter", id: "socket", size: "7", ends: "price" },
+    { route: "edited size, Escape then click away", id: "chair", cancelled: "9", size: "5", ends: "price" },
+  ];
+  await run.restartServer();
+  ({ page, sessionId } = await build());
+  await confirmToOutput(page);
+  const generated = page.waitForEvent("download", { timeout: 90000 });
+  await page.locator("#sideDownloadButton").click();
+  await generated;
+  await idle(page);
+  await toDashboard(page);
+  await reopen(page, sessionId);
+  const sizeBox = async (id) => {
+    await (await run.basisControl(page, id, "[data-basis-quantity-edit]")).click();
+    return page.locator("#basisReviewSurface .basis-quantity-text input").first();
+  };
+  for (const { id, cancelled, size } of EDITED) {
+    if (cancelled) {
+      const box = await sizeBox(id);
+      await box.fill(cancelled);
+      await box.press("Escape");
+      const away = await sizeBox(id);
+      await away.fill(size);
+      await page.locator("#quoteBasisPanel").click({ position: { x: 4, y: 4 } });
+    } else {
+      const box = await sizeBox(id);
+      await box.fill(size);
+      await box.press("Enter");
+    }
+    await page.waitForFunction(({ lineId, wanted }) => !appIsBusy() && state.quoteBasisSections.flatMap((section) => section.lines || [])
+      .some((line) => line.id === lineId && String(line.quantity) === wanted), { lineId: id, wanted: size }, { timeout: 20000 });
+  }
+  await idle(page);
+  await toDashboard(page);
+  await run.openDashboardQuote(page, sessionId);
+  await run.openPanel(page, "output");
+  await idle(page);
+  await page.locator('tr[data-output-row="0"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]').click();
+  await page.locator("[data-output-editor-field]").first().fill("99");
+  await page.locator("[data-output-editor-field]").first().press("Escape");
+  await idle(page);
+  await page.locator("#sideDownloadButton").click();
+  await page.waitForFunction(() => state.activeSidePanel === "basis" && !appIsBusy(), null, { timeout: 20000 });
+  await confirmOnce("edited sizes", page);
+  await expectPriced(page, EDITED);
+  const outputMessages = () => page.locator("#pricingReviewMessages .message").allInnerTexts();
+  if ((await outputMessages()).length) broken.push("edited sizes: Output asks for review of priced rows: " + (await outputMessages()).join(" | "));
+  const rowAt = (id) => page.evaluate((rowId) => state.outputRows.findIndex((row) => row.source_basis_line_id === rowId), id);
+  await page.locator(`[data-output-delete-row="${await rowAt("chair")}"]`).click();
+  await page.locator("#confirmOutputDeleteButton").click();
+  await idle(page);
+  await run.openPanel(page, "basis");
+  await confirmOnce("edited size, row deleted", page);
+  await expectPriced(page, [{ route: "edited size, row deleted", id: "chair", ends: "asks" }]);
+  const asked = await outputMessages();
+  const chairRow = `Row ${(await rowAt("chair")) + 1}: `;
+  if (!asked.some((text) => text.startsWith(chairRow))) broken.push("edited size, row deleted: Output shows no price but asks nothing: " + asked.join(" | "));
+  await page.locator(`tr[data-output-row="${await rowAt("chair")}"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]`).click();
+  await page.locator(`button[data-output-reference-action][data-output-row="${await rowAt("chair")}"]`).click();
+  await idle(page);
+  const used = await page.evaluate((rowId) => {
+    const row = state.outputRows.find((entry) => entry.source_basis_line_id === rowId);
+    return { variant: row?.pricing_authority?.variant || null, price: row ? effectiveOutputUnitPrice(row) : null };
+  }, "chair");
+  const said = await outputMessages();
+  if (!(used.variant === "catalog" && used.price === priceList.chair) && !said.length) {
+    broken.push(`Use reference price neither priced the row nor said why: ${JSON.stringify(used)}`);
+  } else if (used.variant !== "catalog") {
+    broken.push(`Use reference price did not price the row at its catalogue price ${priceList.chair}: ${said.join(" | ")}`);
+  }
 
   if (broken.length) throw new Error(broken.length + " decisions were not kept:\n" + broken.join("\n"));
   run.finish({});

@@ -39,7 +39,8 @@ class OlderQuoteReopenBrowserTest(unittest.TestCase):
         self.assertEqual(held['dialog']['title'], 'Quote not saved')
         self.assertIs(held['version'], False)
         self.assertEqual(held['rows'], evidence['generatedRows'])
-        self.assertIn(held['dialog']['message'], held['download'])
+        # Download says the same message again, now in the "Quote not saved" dialog (#209) rather than the popup.
+        self.assertTrue(any(held['dialog']['message'] in text for text in held['download']), held['download'])
         # Left on the Dashboard, the copy is held quietly on every load; Modify quote opens cleanly.
         for view in evidence['olderCopyOnDashboard']:
             self.assertEqual(view['view'], 'dashboard')

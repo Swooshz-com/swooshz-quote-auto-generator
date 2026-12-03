@@ -137,6 +137,7 @@ from webapp.quote_engine import (
     bracketed_catalog_reference_parts,
     bracketed_reference_matches_catalog_item,
     catalog_item_alias_values,
+    catalog_reference_values,
     catalog_item_identity_key,
     catalog_item_unit_hint,
     catalog_line_contradicts_item,
@@ -26552,18 +26553,26 @@ def footprint_quantity_matches(value: Any, area: float) -> bool:
     return quantity is not None and area > 0 and abs(quantity - area) <= BOOTH_FOOTPRINT_MATCH_TOLERANCE * area
 
 
-def rescaled_footprint_text(value: Any, old_area: float, new_area: float) -> Any:
-    """The text of a row resized to new_area: a leading count and unit follows, a bracketed catalogue reference stays."""
+def rescaled_footprint_text(
+    value: Any, old_area: float, new_area: float, new_size: str, height_separator: str, names: tuple[str, ...] = (),
+) -> Any:
+    """The text of a row resized to new_area: a leading count and unit follows, a stated width x depth of old_area becomes
+    new_size; a bracketed catalogue reference stays, and so does a width x depth inside the row's catalogue names."""
     if not isinstance(value, str):
         return value
     reference = bracketed_catalog_reference_parts(value)
     if reference:
         name, detail = reference
-        return f"[ {name} ] - {rescaled_footprint_text(detail, old_area, new_area)}" if detail else value
+        if not detail:
+            return value
+        return f"[ {name} ] - {rescaled_footprint_text(detail, old_area, new_area, new_size, height_separator, names)}"
     prefix = leading_quantity_prefix(value)
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
     pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?(\s*(?:sqm|sq\.?\s*m\b|m2|m\u00b2))"
     text = re.sub(pattern, lambda match: f"{format_dimension(new_area)}{match.group(1)}", prefix["text"] if prefix else value, flags=re.IGNORECASE)
+    named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
+    text = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
+        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))
     return f"{format_dimension(new_area)} {prefix['unit']} {text}" if prefix else text
 
 
@@ -26583,6 +26592,43 @@ BOOTH_STATED_PAIR_RE = re.compile(
 BOOTH_SIZE_STATED_BEFORE_RE = re.compile(
     r"(?:\bfootprint|\b(?:booth|stand|space|floor)(?:\s+(?:size|area|dimensions?|footprint|space))?)(?:\s+(?:of|is|at))?\W*$")
 BOOTH_SIZE_STATED_AFTER_RE = re.compile(r"^\W*(?:booth|stand|space|footprint)\b")
+
+
+def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
+    """Each width x depth pair stated in value, as (start, end, area in sqm); "3x3x2.5m" is read once."""
+    pairs = []
+    for match in BOOTH_STATED_PAIR_RE.finditer(value):
+        if booth_size_pair_continues_earlier(value, match.start()):
+            continue
+        unit = match.group(4) or match.group(2) or ""
+        width = booth_length_in_metres(match.group(1), match.group(2) or unit)
+        depth = booth_length_in_metres(match.group(3), match.group(4) or unit)
+        if width is not None and depth is not None:
+            pairs.append((match.start(), match.end(), width * depth))
+    return pairs
+
+
+def with_booth_size_pairs_replaced(
+    value: str, size: str, height_separator: str, replace: Callable[[float, int, int], bool],
+) -> str:
+    """value with each stated pair that replace(area, start, end) picks written as size; "6m x 6m x 4m H" keeps its height."""
+    pieces: list[str] = []
+    position = 0
+    for start, end, area in stated_booth_size_pairs(value):
+        if not replace(area, start, end):
+            continue
+        pieces.extend((value[position:start], size))
+        position = end
+        height = re.match(r"\s*(?:x|\u00d7|\*|by)\s*(?=\d)", value[position:], re.IGNORECASE)
+        if height:
+            pieces.append(height_separator)
+            position += height.end()
+    return "".join((*pieces, value[position:]))
+
+
+def booth_size_height_separator(dimensions: dict[str, Any]) -> str:
+    """What joins a booth size and a stated height: "8m x 12m x 4m H", but "96 sqm, 4m H"."""
+    return " x " if dimensions.get("booth_width") else ", "
 
 
 def applied_booth_profile_text(value: Any, staff: dict[str, Any], ai_area: float | None) -> Any:
@@ -26606,25 +26652,10 @@ def applied_booth_profile_text(value: Any, staff: dict[str, Any], ai_area: float
             or BOOTH_SIZE_STATED_BEFORE_RE.search(text[max(0, start - 60):start].lower())
             or BOOTH_SIZE_STATED_AFTER_RE.match(text[end:end + 30].lower()))
 
+    text = with_booth_size_pairs_replaced(
+        value, label, booth_size_height_separator(staff), lambda area, start, end: contradicts(area, value, start, end))
     pieces: list[str] = []
     position = 0
-    for match in BOOTH_STATED_PAIR_RE.finditer(value):
-        if booth_size_pair_continues_earlier(value, match.start()):
-            continue
-        unit = match.group(4) or match.group(2) or ""
-        width = booth_length_in_metres(match.group(1), match.group(2) or unit)
-        depth = booth_length_in_metres(match.group(3), match.group(4) or unit)
-        if width is None or depth is None or not contradicts(width * depth, value, match.start(), match.end()):
-            continue
-        pieces.extend((value[position:match.start()], label))
-        position = match.end()
-        # "6m x 6m x 4m H" keeps its height.
-        height = re.match(r"\s*(?:x|\u00d7|\*|by)\s*(?=\d)", value[position:], re.IGNORECASE)
-        if height:
-            pieces.append(" x " if staff.get("booth_width") else ", ")
-            position += height.end()
-    text = "".join((*pieces, value[position:]))
-    pieces, position = [], 0
     for match in BOOTH_SIZE_AREA_RE.finditer(text):
         if contradicts(parse_float_or_none(match.group(1).replace(",", "")), text, match.start(), match.end()):
             pieces.extend((text[position:match.start(1)], format_dimension(round(staff_area, 2))))
@@ -26652,11 +26683,15 @@ def staff_footprint_rescale(
     parsed: dict[str, Any],
     payload_dimensions: dict[str, Any],
     ai_dimensions: dict[str, Any],
+    catalog_lookup: Mapping[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Resize full-footprint sqm rows the AI sized on another booth than Known details.
 
     Generic rule: a sqm row whose quantity equals the AI's own booth area (within 1%)
-    covers the whole floor, so it takes the staff area. Other rows are left alone.
+    covers the whole floor, so it takes the staff area, and a width x depth of that area
+    in its own words becomes the staff size (a catalogue name stays as it is). Other rows
+    are left alone. A row follows its basis line, as the draft aligns it to that line; a
+    basis line with no quantity, which the draft fills from its row, follows the row.
     """
     if clean_text(payload_dimensions.get("dimension_source")) != "staff":
         return parsed, None
@@ -26671,14 +26706,23 @@ def staff_footprint_rescale(
         return result, None
     staff_area = round(staff_area, 2)
     staff_quantity = int(staff_area) if float(staff_area).is_integer() else staff_area
-    resized = 0
+    staff_size = booth_size_label(payload_dimensions.get("booth_width"), payload_dimensions.get("booth_depth"), staff_area)
+    height_separator = booth_size_height_separator(payload_dimensions)
+
+    def resized_texts(row: dict[str, Any]) -> dict[str, Any]:
+        item = (catalog_lookup or {}).get(clean_text(row.get("pricing_keyword")))
+        names = tuple(catalog_reference_values(item)) if item else ()
+        return {
+            key: rescaled_footprint_text(row[key], ai_area, staff_area, staff_size, height_separator, names)
+            for key in ("text", "description") if key in row
+        }
 
     def resize(row: Any) -> bool:
         if not isinstance(row, dict) or canonical_pricing_authority_unit(row.get("unit")) != "sqm":
             return False
         if not footprint_quantity_matches(row.get("quantity"), ai_area):
             return False
-        texts = {key: rescaled_footprint_text(row[key], ai_area, staff_area) for key in ("text", "description") if key in row}
+        texts = resized_texts(row)
         # The server reads a row's leading count from its text: where that would still be the old size, the row stays as drafted.
         if any(read and footprint_quantity_matches(read["quantity"], ai_area) for read in map(row_text_measurement, texts.values())):
             return False
@@ -26689,34 +26733,71 @@ def staff_footprint_rescale(
         row.update(texts, quantity=staff_quantity)
         return True
 
-    for row in result.get("line_items") or []:
-        resized += int(resize(row))
+    resized_line_ids: list[str] = []
+    line_resized: dict[str, bool] = {}
+    unsized_lines: dict[str, dict[str, Any]] = {}
     for section in result.get("quote_basis_sections") or []:
         for line in (section.get("lines") or []) if isinstance(section, dict) else []:
-            resize(line)
+            line_id = safe_resource_id(line.get("id"), "") if isinstance(line, dict) else ""
+            changed = resize(line)
+            if not line_id:
+                continue
+            if changed:
+                resized_line_ids.append(line_id)
+            if not changed and parse_float_or_none(line.get("quantity")) is None:
+                unsized_lines[line_id] = line  # The draft fills it from its row, so it follows the row.
+            else:
+                line_resized[line_id] = changed
+    for row in result.get("line_items") or []:
+        line_id = safe_resource_id(row.get("source_basis_line_id"), "") if isinstance(row, dict) else ""
+        if not line_resized.get(line_id, True):
+            continue  # Its basis line keeps the AI's size, so the row does too.
+        if resize(row) and line_id in unsized_lines:
+            line = unsized_lines.pop(line_id)
+            line.update(resized_texts(line))
+            resized_line_ids.append(line_id)
     return result, {
         "ai_area_sqm": round(ai_area, 2),
         "staff_area_sqm": staff_area,
         "staff_booth_size": clean_text(payload_dimensions.get("booth_size")),
-        "resized_line_count": resized,
+        "resized_line_ids": resized_line_ids,
     }
 
 
-def staff_booth_rescale_note(rescale: Any) -> str:
+def staff_rescale_of_final_draft(rescale: dict[str, Any], sections: list[dict[str, Any]]) -> dict[str, Any]:
+    """The resize as the finished draft holds it: only basis lines that still carry the staff area count."""
+    ids = set(rescale.get("resized_line_ids") or [])
+    kept = [
+        safe_resource_id(line.get("id"), "")
+        for section in sections for line in section.get("lines") or []
+        if isinstance(line, dict) and safe_resource_id(line.get("id"), "") in ids
+        and footprint_quantity_matches(line.get("quantity"), rescale["staff_area_sqm"])
+    ]
+    return {**rescale, "resized_line_ids": kept, "resized_line_count": len(kept)}
+
+
+def staff_booth_rescale_note(rescale: Any, staff_kept: int = 0) -> str:
+    """The resize note; staff_kept of the resized lines kept a change staff made before Apply (the page counts them)."""
     if not isinstance(rescale, dict):
         return ""
     staff_area = parse_float_or_none(rescale.get("staff_area_sqm"))
     ai_area = parse_float_or_none(rescale.get("ai_area_sqm"))
-    count = int(parse_float_or_none(rescale.get("resized_line_count")) or 0)
+    count = int(parse_float_or_none(rescale.get("resized_line_count")) or 0) - staff_kept
     if staff_area is None or ai_area is None:
         return ""
     size = clean_text(rescale.get("staff_booth_size")) or f"{format_dimension(staff_area)} sqm"
     staff_label = size if size.endswith("sqm") else f"{size} ({format_dimension(staff_area)} sqm)"
     # Plain wording: the review screen drops a colon before a number and the dot after "sqm".
-    resized = (
-        f"so {count} full-floor line{' was' if count == 1 else 's were'} resized to match"
-        if count else "and no full-floor line matched its size"
-    )
+    kept = f"{staff_kept} full-floor line{'' if staff_kept == 1 else 's'} kept the change staff made"
+    if count and staff_kept:
+        resized = f"so {count} full-floor line{' was' if count == 1 else 's were'} resized to match and {kept}"
+    elif staff_kept:
+        resized = f"and {kept}"
+    else:
+        resized = (
+            f"so {count} full-floor line{' was' if count == 1 else 's were'} resized to match"
+            if count else "and no full-floor line matched its size"
+        )
     return (
         f"Booth size from Known details is {staff_label}, but the AI analysis used {format_dimension(ai_area)} sqm, "
         f"{resized}. Check the other area-based quantities before generating."
@@ -26771,13 +26852,22 @@ def normalize_ai_draft(
     dimensions = booth_dimensions_from_payload({"project": raw_project}) if raw_project else {}
     staff_rescale = None
     staff_dimensions, staff_problem, staff_proposal = None, "", None
+    catalog_lookup = (
+        pricing_catalog_runtime_lookup_for_payload(
+            payload,
+            profile_id_from_payload(payload),
+            auth_session=auth_session,
+        )
+        if has_payload_context
+        else {}
+    )
     if has_payload_context:
         staff_dimensions, staff_problem, staff_proposal = staff_booth_dimensions(parsed, payload)
         if staff_proposal:
             # The applied draft is normalised again from this reply with the size held (no AI call).
             staff_proposal = {"dimensions": staff_proposal, "parsed": copy.deepcopy(parsed)}
         parsed, staff_rescale = staff_footprint_rescale(
-            parsed, staff_dimensions or booth_dimensions_from_payload(payload), dimensions)
+            parsed, staff_dimensions or booth_dimensions_from_payload(payload), dimensions, catalog_lookup)
     raw_line_items = parsed.get("line_items") if isinstance(parsed.get("line_items"), list) else []
     pricing_reference_sections = (
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session)
@@ -26795,15 +26885,6 @@ def normalize_ai_draft(
             auth_session=auth_session,
         )
         trusted_input_authorities = trusted_manual_included_input_authorities(trusted_input_items)
-    catalog_lookup = (
-        pricing_catalog_runtime_lookup_for_payload(
-            payload,
-            profile_id_from_payload(payload),
-            auth_session=auth_session,
-        )
-        if has_payload_context
-        else {}
-    )
     require_provider_amount_representable(raw_line_items, catalog_lookup, quote_exchange_rate_from_payload(payload))
     line_items = normalize_line_items(
         {**payload, "line_items": raw_line_items},
@@ -26857,7 +26938,7 @@ def normalize_ai_draft(
         "project": dimensions,
     }
     if staff_rescale:
-        result["_staff_booth_rescale"] = staff_rescale
+        result["_staff_booth_rescale"] = staff_rescale_of_final_draft(staff_rescale, sections)
     if staff_dimensions:
         result["_staff_booth_size"] = staff_dimensions
     elif staff_problem:
@@ -28420,12 +28501,20 @@ def with_known_details_size_proposal(
     applied = completed_draft_with_pricing_reference_snapshot(applied_payload, applied, auth_session=auth_session)
     if applied.get("status") == "blocked":
         return result
+    rescale = applied_basis.get("_staff_booth_rescale")
+    resized = {
+        # Apply keeps a quantity staff changed, so the page picks the note for the lines Apply really changed:
+        # notes[n] is the note when n of these lines kept a change staff made.
+        "line_ids": rescale["resized_line_ids"],
+        "notes": [clean_text(staff_booth_rescale_note(rescale, kept)) for kept in range(rescale["resized_line_count"] + 1)],
+    } if isinstance(rescale, dict) and rescale.get("resized_line_count") else None
     return {**result, "known_details_size_proposal": {
         "booth_width": dims.get("booth_width"),
         "booth_depth": dims.get("booth_depth"),
         "booth_area_sqm": dims.get("booth_area_sqm"),
         "booth_size": dims.get("booth_size"),
         "applied": {key: applied[key] for key in KNOWN_DETAILS_APPLIED_DRAFT_KEYS if key in applied},
+        **({"resized_lines": resized} if resized else {}),
     }}
 
 

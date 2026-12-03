@@ -82,10 +82,16 @@ class ButtonStandardTest(unittest.TestCase):
         self.assertIn("width: 32px;\n  height: 32px;", desktop)
         self.assertIn("grid-template-columns: repeat(3, 44px);", mobile)
         self.assertIn("height: 44px;", mobile)
-        # L2: the copy column fills the panel only while the PDF ready actions show.
-        self.assertIn(""".excel-generating-copy:has(> .excel-generating-actions:not([hidden]) > [data-export-action="pdf"]) {
+        # L2: the copy column fills the panel only while the PDF ready actions or the "Quote not saved" choices show.
+        self.assertIn(""".excel-generating-copy:has(> .excel-generating-actions:not([hidden]) > [data-export-action="pdf"]),
+.excel-generating-copy:has(> .excel-generating-actions:not([hidden]) > #saveAsNewQuoteButton:not([hidden])) {
   flex: 1 1 auto;
 }""", desktop)
+        # The "Quote not saved" choices (Close, Reopen, Save as a new quote) are a standard action group too.
+        self.assertIn(""".excel-generating-actions:has([data-export-action="pdf"]) > button,
+.excel-generating-actions:has(> #saveAsNewQuoteButton:not([hidden])) > button {
+  box-sizing: border-box;
+  height: 40px;""", self.css)
         # N3: narrow phones stack the profile actions and give review actions the full row.
         self.assertIn(""".company-preset-profile-card .company-preset-action-panel {
     grid-template-columns: minmax(0, 1fr);
