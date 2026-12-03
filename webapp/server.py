@@ -11176,8 +11176,6 @@ def public_database_profile_summary(profile: dict[str, Any]) -> dict[str, Any]:
         summary["permissions"] = copy.deepcopy(profile["permissions"])
     if "quote_template_id" in profile:
         summary["quote_template_id"] = profile["quote_template_id"]
-    if "own_layout" in profile:
-        summary["own_layout"] = profile["own_layout"]
     if "revision" in profile or "_revision" in profile:
         summary["revision"] = profile.get("revision", profile.get("_revision", 0))
     if defaults:
@@ -13536,10 +13534,6 @@ class DatabaseSqagStorage:
         result = copy.deepcopy(profile)
         result["permissions"] = self.profile_policy.capabilities(profile)
         result["revision"] = profile.get("_revision", 0)
-        # Without artifact storage no layout workbook can be read, so there is nothing to go back to.
-        result["own_layout"] = (
-            profile_has_own_layout(profile) and configured_artifact_storage_mode() in {"database", "object"}
-        )
         result.pop("_access", None)
         result.pop("_revision", None)
         result.pop("_own_layout", None)
@@ -13581,28 +13575,16 @@ class DatabaseSqagStorage:
         return self._run_storage_transaction(change)
 
     def change_profile_quote_template(self, profile_id, choice, *, revision):
-        """Set only the profile's quote template; who may change the profile is the same as for a save.
-
-        OWN_LAYOUT_CHOICE takes the template off again: the profile is stored as it was before any template
-        was picked, so its next quotes use its own layout workbook.
-        """
+        """Set only the profile's quote template; who may change the profile is the same as for a save."""
         if type(revision) is not int:
             raise SqagStorageAccessError("Profile revision is required.", status=409, reason="profile_revision_required")
-        if choice != OWN_LAYOUT_CHOICE and not quote_template_choice_valid(choice):
+        if not quote_template_choice_valid(choice):
             raise ValueError("Quote template choice is invalid.")
         def change(connection):
             existing = self._profile_change_row(connection, profile_id)
             self._authorize_profile_change(existing, revision=revision)
-            own_layout = profile_has_own_layout(existing)
-            if choice == OWN_LAYOUT_CHOICE:
-                if not own_layout or not self._profile_layout_artifact_exists(profile_id, connection=connection):
-                    raise ValueError("This profile has no layout of its own.")
-                existing.pop("quote_template_id", None)
-                existing.pop("_own_layout", None)
-            else:
-                existing["quote_template_id"] = choice
-                if own_layout:
-                    existing["_own_layout"] = True
+            existing["quote_template_id"] = choice
+            existing.pop("_own_layout", None)
             existing["_revision"] = existing.get("_revision", 0) + 1
             self._execute_upsert_payload(connection, "sqag_profiles", "profile_id", profile_id, existing)
             return self._public_access_profile(existing)
@@ -13666,16 +13648,10 @@ class DatabaseSqagStorage:
                 if existing is not None and "quote_template_id" in existing:
                     # Saves from screens without a template control keep the profile's choice.
                     stored["quote_template_id"] = existing["quote_template_id"]
-                elif create and not profile_payload_has_layout_artifact(profile):
-                    # New profiles follow the workspace default template; imports carrying
-                    # their own layout workbook keep that workbook.
+                elif create:
+                    # New profiles follow the workspace default template, imports with a layout
+                    # workbook too: the workbook is stored but never lays out a quote.
                     stored["quote_template_id"] = DEFAULT_QUOTE_TEMPLATE_CHOICE
-            stored.pop("_own_layout", None)
-            if "quote_template_id" in stored and (
-                profile_payload_has_layout_artifact(profile)
-                or (existing is not None and profile_has_own_layout(existing))
-            ):
-                stored["_own_layout"] = True
 
         artifact_mode = configured_artifact_storage_mode()
         materialize_default_layout = configured_storage_mode() == "database"
@@ -18955,19 +18931,19 @@ def database_profile_storage_for_auth_session(auth_session: dict[str, Any] | Non
 
 # Quote templates (#167). Admins save up to SQAG_QUOTE_TEMPLATE_LIMIT checked definitions per
 # workspace; each keeps only its current version (no history) and a save number. A profile picks
-# one with `quote_template_id`: absent keeps the profile's own layout workbook (every profile saved
-# before templates existed), "default" follows the workspace default, "standard" is the built-in
-# Standard template, and a saved template id uses that template. Quotes already made keep their
-# stored files; each new quote records the template name, save number and fingerprint.
-# Every stored profile has a layout workbook, but for a profile created without one it is only a copy
-# of the bundled default. `_own_layout` marks a profile that has a template now and a workbook of its
-# own (it used that workbook before, or one was uploaded), so it can be switched back.
+# one with `quote_template_id`: "default" (and absent, on profiles saved before templates existed)
+# follows the workspace default, "standard" is the built-in Standard template, and a saved template id
+# uses that template. Every quote is laid out by a template: a profile's own layout workbook is never
+# used for the layout (owner decision INT-SQAG-202611260018). Stored workbooks are kept as profile data,
+# because the publication proof still binds their digest. Quotes already made keep their stored files;
+# each new quote records the template name, save number and fingerprint. `_own_layout` was written by
+# releases that could switch a profile back to its workbook; it stays a reserved key, so it never
+# reaches a profile digest or a client.
 QUOTE_TEMPLATE_LIMIT_ENV_NAME = "SQAG_QUOTE_TEMPLATE_LIMIT"
 QUOTE_TEMPLATE_DEFAULT_LIMIT = 10
 QUOTE_TEMPLATE_MAX_LIMIT = 100
 STANDARD_QUOTE_TEMPLATE_ID = "standard"
 DEFAULT_QUOTE_TEMPLATE_CHOICE = "default"
-OWN_LAYOUT_CHOICE = "own"
 QUOTE_TEMPLATE_ID_RE = re.compile(r"tpl-[0-9a-f]{32}")
 QUOTE_TEMPLATE_DELETED_NOTE = "The template chosen for this profile was deleted, so the default template was used."
 QUOTE_TEMPLATE_TABLE = "sqag_quote_templates"
@@ -18986,10 +18962,6 @@ def configured_quote_template_limit() -> int:
             "The quote template limit setting is invalid.", status=503, reason="quote_template_limit_invalid",
         )
     return int(raw)
-
-
-def profile_has_own_layout(profile: dict[str, Any]) -> bool:
-    return "quote_template_id" not in profile or profile.get("_own_layout") is True
 
 
 def quote_template_choice_valid(value: Any) -> bool:
@@ -19045,8 +19017,8 @@ class QuoteTemplateStore:
     def ready(self) -> bool:
         """False only while migration 013 is not applied (no table yet); any other fault raises.
 
-        Until 013 reaches a database the app keeps working: quotes use the Standard template
-        or the profile's own layout. Remove this tolerance once 013 is applied everywhere.
+        Until 013 reaches a database the app keeps working: quotes use the Standard template.
+        Remove this tolerance once 013 is applied everywhere.
         """
         return self._connected(self._table_present)
 
@@ -19155,12 +19127,15 @@ class QuoteTemplateStore:
     def usage(self, default_id: str) -> dict[str, int]:
         """How many company profiles in the workspace each template lays out (counts only, no names).
 
-        A profile set to the workspace default counts for the current default template.
+        A profile that follows the workspace default (or has no choice yet) counts for the current
+        default template.
         """
         counts: dict[str, int] = {}
         for payload in self.storage._read_payloads("sqag_profiles", "profile_id"):
-            choice = payload.get("quote_template_id")
-            if self.storage._is_deleted_profile_payload(payload) or not isinstance(choice, str):
+            if self.storage._is_deleted_profile_payload(payload):
+                continue
+            choice = payload.get("quote_template_id", DEFAULT_QUOTE_TEMPLATE_CHOICE)
+            if not isinstance(choice, str):
                 continue
             template_id = default_id if choice == DEFAULT_QUOTE_TEMPLATE_CHOICE else choice
             counts[template_id] = counts.get(template_id, 0) + 1
@@ -19290,17 +19265,21 @@ def quote_template_store_for_storage(storage: Any) -> QuoteTemplateStore | None:
 
 @dataclass(frozen=True)
 class QuoteTemplateResolution:
-    """How one quote is laid out: `definition` None means the profile's own layout workbook."""
+    """The template one quote is laid out with: its checked definition and what the run records."""
 
-    definition: dict[str, Any] | None
+    definition: dict[str, Any]
     record: dict[str, Any]
     note: str = ""
 
 
 def resolve_quote_template(choice: Any, store: QuoteTemplateStore | None) -> QuoteTemplateResolution:
-    """Pick the template for a profile's `quote_template_id` (absent keeps the legacy layout)."""
-    if choice is None:
-        return QuoteTemplateResolution(None, {"legacy_layout": True})
+    """Pick the template for a profile's `quote_template_id`; every quote gets one.
+
+    "standard" is the built-in Standard template. "default", and no choice (a profile saved before
+    templates existed), use the workspace default: its saved default template, else Standard. A
+    saved template id uses that template; one that no longer exists uses the workspace default with
+    QUOTE_TEMPLATE_DELETED_NOTE. A profile's own layout workbook is never used.
+    """
     saved = store if store is not None and store.ready() else None
 
     def chosen(record: dict[str, Any], note: str = "") -> QuoteTemplateResolution:
@@ -19314,7 +19293,7 @@ def resolve_quote_template(choice: Any, store: QuoteTemplateStore | None) -> Quo
 
     if choice == STANDARD_QUOTE_TEMPLATE_ID:
         return chosen(standard_quote_template_record())
-    if choice == DEFAULT_QUOTE_TEMPLATE_CHOICE:
+    if choice is None or choice == DEFAULT_QUOTE_TEMPLATE_CHOICE:
         return workspace_default()
     record = saved.get(choice) if saved is not None and isinstance(choice, str) else None
     if record is None:
@@ -34789,10 +34768,12 @@ def _run_quote_job(
     if normalized_pdf_mode not in {"none", "workbook"}:
         normalized_pdf_mode = "none"
 
+    # The profile's stored layout workbook never lays out the quote (the template does, over the bundled
+    # base below); it is read only because the publication proof and run record still bind its digest.
     if configured_storage_mode() == "database":
         profile = database_profile_detail_for_payload(payload, auth_session=auth_session)
-        layout_template_path = write_database_profile_layout_for_generation(payload, job_tmp, auth_session=auth_session)
-        if profile is None or layout_template_path is None:
+        profile_layout_path = write_database_profile_layout_for_generation(payload, job_tmp, auth_session=auth_session)
+        if profile is None or profile_layout_path is None:
             log_database_profile_resolution_block(payload, "workspace_profile_layout_missing_or_unavailable")
             return blocked([PROFILE_SELECTION_ERROR_MESSAGE], "profile_layout_unavailable")
     else:
@@ -34802,7 +34783,7 @@ def _run_quote_job(
             return storage_block(exc)
         if profile is None:
             return blocked([PROFILE_SELECTION_ERROR_MESSAGE], "profile_layout_unavailable")
-        layout_template_path = profile.quotation_layout_path
+        profile_layout_path = profile.quotation_layout_path
     profile_settings = profile.config if isinstance(profile, ProfilePack) else profile
     try:
         quote_template_resolution = resolve_quote_template(
@@ -34826,6 +34807,8 @@ def _run_quote_job(
     }
     brief_path = job_tmp / "brief.json"
     atomic_write_text(brief_path, json.dumps(brief, indent=2))
+    quote_template_path = job_tmp / "quote-template.json"
+    atomic_write_text(quote_template_path, quote_template.canonical_quote_template_json(quote_template_resolution.definition))
 
     command = [
         sys.executable,
@@ -34837,13 +34820,11 @@ def _run_quote_job(
         "--template",
         str(pricing_catalog_path),
         "--layout-template",
-        str(layout_template_path),
+        str(DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH),
+        "--quote-template",
+        str(quote_template_path),
         "--allow-ambiguous",
     ]
-    if quote_template_resolution.definition is not None:
-        quote_template_path = job_tmp / "quote-template.json"
-        atomic_write_text(quote_template_path, quote_template.canonical_quote_template_json(quote_template_resolution.definition))
-        command.extend(["--quote-template", str(quote_template_path)])
     if normalized_pdf_mode != "none":
         command.extend(["--pdf-mode", normalized_pdf_mode])
 
@@ -34928,13 +34909,12 @@ def _run_quote_job(
         "pdf_mode": normalized_pdf_mode,
         "errors": errors_for_response,
     }
-    if quote_template_resolution.definition is not None:
-        result["quote_template"] = {**quote_template_resolution.record, "note": quote_template_resolution.note}
+    result["quote_template"] = {**quote_template_resolution.record, "note": quote_template_resolution.note}
     profile_snapshot_for_publication = copy.deepcopy(profile.config if isinstance(profile, ProfilePack) else profile)
     profile_snapshot_for_publication.pop("pack", None)
     profile_snapshot_for_publication = content_profile(profile_snapshot_for_publication)
     pricing_snapshot_for_publication = load_json_file(pricing_catalog_path)
-    layout_bytes_for_publication = layout_template_path.read_bytes()
+    layout_bytes_for_publication = profile_layout_path.read_bytes()
     layout_rules_for_publication = embedded_layout_rules_from_xlsx_bytes(layout_bytes_for_publication)
     if not layout_rules_for_publication and isinstance(profile, ProfilePack) and profile.layout_rules_path.suffix.lower() == ".json":
         layout_rules_for_publication = load_json_file(profile.layout_rules_path)
@@ -35094,7 +35074,7 @@ def _run_quote_job(
     profile_snapshot.pop("pack", None)
     profile_snapshot = content_profile(profile_snapshot)
     pricing_bytes = pricing_catalog_path.read_bytes()
-    layout_bytes = layout_template_path.read_bytes()
+    layout_bytes = profile_layout_path.read_bytes()
     layout_rules_snapshot = embedded_layout_rules_from_xlsx_bytes(layout_bytes)
     if not layout_rules_snapshot and isinstance(profile, ProfilePack) and profile.layout_rules_path.suffix.lower() == ".json":
         layout_rules_snapshot = load_json_file(profile.layout_rules_path)
@@ -35144,14 +35124,11 @@ def _run_quote_job(
         "output_rows": copy.deepcopy(payload.get("line_items") or []),
         "profile": {"snapshot": profile_snapshot, "sha256": hashlib.sha256(json.dumps(profile_snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()},
         "pricing_reference": {"snapshot": json.loads(pricing_bytes.decode("utf-8")), "sha256": hashlib.sha256(pricing_bytes).hexdigest()},
-        "layout_template": {"filename": layout_template_path.name, "sha256": hashlib.sha256(layout_bytes).hexdigest(), "size_bytes": len(layout_bytes)},
+        "layout_template": {"filename": profile_layout_path.name, "sha256": hashlib.sha256(layout_bytes).hexdigest(), "size_bytes": len(layout_bytes)},
         # The quote's template is evidence of how it was laid out, not template history:
         # editing or deleting the template later never changes this quote or its files.
-        "quote_template": (
-            {**quote_template_resolution.record, "note": quote_template_resolution.note,
-             "definition": copy.deepcopy(quote_template_resolution.definition)}
-            if quote_template_resolution.definition is not None else dict(quote_template_resolution.record)
-        ),
+        "quote_template": {**quote_template_resolution.record, "note": quote_template_resolution.note,
+                           "definition": copy.deepcopy(quote_template_resolution.definition)},
         "generation_configuration": generation_configuration,
         "inputs": input_references,
         "layout_rules": {"snapshot": layout_rules_snapshot, "sha256": hashlib.sha256(json.dumps(layout_rules_snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()},
@@ -36026,7 +36003,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     profile = {"id": safe_resource_id(payload.get("id"), ""), "quote_template_id": payload.get("quote_template_id")}
                     if not profile["id"]:
                         raise ValueError("Profile id is required and may only contain letters, numbers, dashes, or underscores.")
-                    if profile["quote_template_id"] != OWN_LAYOUT_CHOICE and not quote_template_choice_valid(profile["quote_template_id"]):
+                    if not quote_template_choice_valid(profile["quote_template_id"]):
                         raise ValueError("Quote template choice is invalid.")
                 else:
                     profile = normalize_profile_payload(payload)
@@ -36047,8 +36024,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 elif operation == "template":
                     if not isinstance(storage, DatabaseSqagStorage):
                         raise ValueError("Quote templates need database storage.")
-                    if profile["quote_template_id"] != OWN_LAYOUT_CHOICE:
-                        check_profile_quote_template_choice(profile, storage)
+                    check_profile_quote_template_choice(profile, storage)
                     saved = storage.change_profile_quote_template(profile["id"], profile["quote_template_id"], revision=revision)
                 else:
                     check_profile_quote_template_choice(profile, storage)

@@ -11,12 +11,15 @@ and checks it; nothing else may accept a definition without going through
 `templates/quote-template/standard.json`; it mirrors today's bundled layout
 (`templates/quote-layout/quotation-layout.xlsx`) and is the final fallback.
 
-Profiles without a template keep using their own layout workbook exactly as
-today. Admins build templates in Settings > Quote Templates, and the Company
-Profile "Quote template" dropdown picks one for a profile. A profile with a
-layout workbook of its own can be switched back to it from the same dropdown;
-its new quotes are then laid out exactly as before any template was picked. A
-profile created without a workbook has no layout of its own to go back to.
+Every quote is laid out by a template. Admins build templates in Settings >
+Quote Templates, and the Company Profile "Quote template" dropdown lists every
+template, marking the workspace default "(default)", and picks one for a
+profile. A profile with no choice (saved before templates existed) or set to
+follow the default uses the workspace default. A profile's own layout workbook
+is never used for the layout: it stays stored with the profile, and the
+publication proof still records its digest. A quote made earlier with a
+profile workbook is laid out with the workspace default when it is generated
+again.
 
 `scripts/generate_quote.py` renders a quote with a template through
 `write_template_quote_xlsx`, or from the command line with

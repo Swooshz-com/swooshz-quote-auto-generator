@@ -262,18 +262,22 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
         status, body = self.call(admin, "POST", "/api/settings/quote-templates", {"definition": definition("Blue")})
         blue = body["template"]
         inspection = s.DatabaseSqagStorage(self.url, self.workspace, "admin", "inspection")
-        for profile_id, choice in (("synthetic-a", blue["id"]), ("synthetic-b", "default"), ("synthetic-c", "standard")):
+        # None: a profile saved before templates existed, which follows the workspace default too (#167 S7a).
+        for profile_id, choice in (("synthetic-a", blue["id"]), ("synthetic-b", "default"), ("synthetic-c", "standard"),
+                                   ("synthetic-d", None)):
             saved = inspection.save_profile(s.normalize_profile_payload({"id": profile_id, "defaults": {}}))
             payload = inspection._read_payload("sqag_profiles", "profile_id", saved["id"])
             payload["quote_template_id"] = choice
+            if choice is None:
+                del payload["quote_template_id"]
             inspection._upsert_payload("sqag_profiles", "profile_id", saved["id"], payload)
         listed = self.call(admin, "GET", "/api/settings/quote-templates")[1]
         by_name = {item["name"]: item for item in listed["templates"]}
-        self.assertEqual((by_name["Standard"]["usage"], by_name["Blue"]["usage"]), (2, 1))  # "default" follows Standard
+        self.assertEqual((by_name["Standard"]["usage"], by_name["Blue"]["usage"]), (3, 1))  # "default" and none follow Standard
         self.assertEqual(by_name["Blue"]["definition"]["name"], "Blue")
         self.assertEqual(self.call(admin, "POST", "/api/settings/quote-templates/default", {"template_id": blue["id"]})[0], 200)
         by_name = {item["name"]: item for item in self.call(admin, "GET", "/api/settings/quote-templates")[1]["templates"]}
-        self.assertEqual((by_name["Standard"]["usage"], by_name["Blue"]["usage"]), (1, 2))
+        self.assertEqual((by_name["Standard"]["usage"], by_name["Blue"]["usage"]), (1, 3))
         staff = self.call(operator, "GET", "/api/settings/quote-templates")[1]
         self.assertNotIn("definition", json.dumps(staff))
         self.assertNotIn("usage", json.dumps(staff))
@@ -374,7 +378,8 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
             "operation": "template", "id": "", "quote_template_id": "standard", "revision": 0})[0], 400)
 
 
-    def test_a_profile_can_be_switched_back_to_its_own_layout(self):
+    def test_the_own_layout_choice_is_gone_and_its_old_marker_never_leaves_the_server(self):
+        """Profile workbooks are retired (#167 S7a, INT-SQAG-202611260018): "own" is no longer a choice."""
         admin, operator = self.login(auth_http.email()), self.login(auth_http.email("operator"))
         blue = self.call(admin, "POST", "/api/settings/quote-templates", {"definition": definition("Blue")})[1]["template"]
         profiles = "/api/settings/profiles"
@@ -387,74 +392,56 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
             body = self.call(headers, "GET", "/api/profiles")[1]
             return next((item for item in body["company_profiles"] if item["id"] == profile_id), None)
 
-        def create(headers, label, *, legacy):
+        def create(headers, label, **legacy):
             status, body = self.call(headers, "POST", profiles, {"operation": "create", "id": "x", "label": label, "defaults": {}})
             self.assertEqual(status, 200, body)
-            if legacy:  # as every profile saved before templates existed
-                payload = stored(body["profile"]["id"])
-                del payload["quote_template_id"]
+            payload = stored(body["profile"]["id"])
+            if legacy:  # as an earlier release stored it
+                payload.pop("quote_template_id", None)
+                payload.update(legacy.get("stored", {}))
                 inspection._upsert_payload("sqag_profiles", "profile_id", payload["id"], payload)
-            return body["profile"]
+            return {**body["profile"], "revision": payload["_revision"]}
 
         def choose(headers, profile_id, choice, revision):
             reset_rate_limits()  # more profile changes than one minute allows
             return self.call(headers, "POST", profiles, {
                 "operation": "template", "id": profile_id, "quote_template_id": choice, "revision": revision})
 
-        own = create(operator, "Synthetic own", legacy=True)
-        untouched = stored(own["id"])
-        self.assertIs(listed(operator, own["id"])["own_layout"], True)
-        for choice in (blue["id"], "default", "standard"):  # whatever was picked, and however often
+        # A profile saved before templates existed lists its choice as it is, with no own-layout flag, and any
+        # template can be picked; the retired "own" choice is refused and changes nothing.
+        own = create(operator, "Synthetic own", stored={})
+        self.assertNotIn("quote_template_id", listed(operator, own["id"]))
+        self.assertNotIn("own_layout", listed(operator, own["id"]))
+        before = stored(own["id"])
+        status, body = choose(operator, own["id"], "own", own["revision"])
+        self.assertEqual((status, body["errors"]), (400, ["Quote template choice is invalid."]))
+        self.assertEqual(stored(own["id"]), before)
+        for choice in (blue["id"], "default", "standard"):
             with self.subTest(choice=choice):
                 revision = stored(own["id"])["_revision"]
                 status, body = choose(operator, own["id"], choice, revision)
-                self.assertEqual((status, body["profile"]["own_layout"]), (200, True), body)
-                # A save from a screen without the template control keeps both the template and the way back.
-                status, body = self.call(operator, "POST", profiles, {
-                    "operation": "update", "id": own["id"], "label": "Synthetic own", "defaults": {}, "revision": revision + 1})
-                self.assertEqual(status, 200, body)
-                self.assertEqual(stored(own["id"])["quote_template_id"], choice)
-                self.assertEqual((listed(operator, own["id"])["own_layout"], listed(operator, own["id"])["quote_template_id"]), (True, choice))
-                before = stored(own["id"])
-                for label, headers, expected, stale in (("stale revision", operator, 409, revision), ("another member", admin, 404, revision + 2)):
-                    with self.subTest(refused=label):
-                        status, body = choose(headers, own["id"], "own", stale)
-                        self.assertEqual(status, expected, body)
-                        self.assertEqual(stored(own["id"]), before)
-                self.assertEqual(self.call(operator, "POST", profiles, {
-                    "operation": "template", "id": own["id"], "quote_template_id": "own"})[0], 400, "no revision")
-                status, body = choose(operator, own["id"], "own", revision + 2)
-                self.assertEqual((status, body["profile"]["own_layout"], body["profile"]["revision"]), (200, True, revision + 3), body)
-                self.assertNotIn("quote_template_id", body["profile"])
-                kept = {"_revision", "saved_at"}
-                self.assertEqual({k: v for k, v in stored(own["id"]).items() if k not in kept},
-                                 {k: v for k, v in untouched.items() if k not in kept})
-                self.assertNotIn("quote_template_id", listed(operator, own["id"]))
+                self.assertEqual((status, body["profile"]["quote_template_id"]), (200, choice), body)
+                self.assertNotIn("own_layout", body["profile"])
+                self.assertEqual(listed(operator, own["id"])["quote_template_id"], choice)
 
-        # A shared profile: an admin may switch it back, an operator may not.
-        shared = create(admin, "Synthetic shared", legacy=True)
+        # A shared profile carrying the marker an earlier release stored: no answer ever shows it, and a
+        # template pick drops it.
+        shared = create(admin, "Synthetic shared", stored={"_own_layout": True, "quote_template_id": blue["id"]})
         status, body = self.call(admin, "POST", profiles, {
             "operation": "access", "id": shared["id"], "revision": shared["revision"],
             "access": {"version": 1, "owner_user_id": None, "visibility": "shared"}})
         self.assertEqual(status, 200, body)
-        revision = body["profile"]["revision"]
-        self.assertEqual(choose(admin, shared["id"], blue["id"], revision)[0], 200)
-        before = stored(shared["id"])
-        self.assertEqual(choose(operator, shared["id"], "own", revision + 1)[0], 404)
-        self.assertEqual(stored(shared["id"]), before)
-        self.assertIs(listed(operator, shared["id"])["own_layout"], True)
-        # The mark itself stays with the stored row: not in what the page gets, nor in what a quote records.
-        self.assertIs(before["_own_layout"], True)
+        self.assertIs(stored(shared["id"])["_own_layout"], True)
         self.assertNotIn("_own_layout", listed(admin, shared["id"]))
+        self.assertNotIn("own_layout", listed(operator, shared["id"]))
         self.assertNotIn("_own_layout", inspection.profile_detail(shared["id"], source="company"))
-        # Nor in any settings answer: list, export, and what each kind of change sends back.
         access = {"version": 1, "owner_user_id": None, "visibility": "shared"}
         for label, method, route, body in (
             ("list", "GET", profiles, None),
             ("export", "GET", f"{profiles}/{shared['id']}/export.json", None),
+            ("access", "POST", profiles, {"operation": "access", "access": access}),
             ("template", "POST", profiles, {"operation": "template", "quote_template_id": "standard"}),
             ("update", "POST", profiles, {"operation": "update", "label": "Synthetic shared", "defaults": {}}),
-            ("access", "POST", profiles, {"operation": "access", "access": access}),
         ):
             with self.subTest(answer=label):
                 reset_rate_limits()
@@ -464,54 +451,18 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
                 self.assertEqual(status, 200, answer)
                 self.assertIn(shared["id"], answer)
                 self.assertNotIn("_own_layout", answer)
-                self.assertIs(stored(shared["id"])["_own_layout"], True)
-        self.assertEqual(choose(admin, shared["id"], "own", stored(shared["id"])["_revision"])[0], 200)
+                self.assertNotIn("own_layout", answer)
+        self.assertNotIn("_own_layout", stored(shared["id"]))
+        self.assertEqual(choose(operator, shared["id"], "own", stored(shared["id"])["_revision"])[0], 400)
 
-        # A profile created without a workbook has nothing to go back to: not offered, not accepted.
-        fresh = create(operator, "Synthetic fresh", legacy=False)
-        self.assertIs(listed(operator, fresh["id"])["own_layout"], False)
-        before = stored(fresh["id"])
-        # Who may change it, and the save number, come first: another member, or an old page, learns nothing about its layout.
-        for label, headers, expected, revision in (("another member", admin, 404, fresh["revision"]),
-                                                   ("stale revision", operator, 409, fresh["revision"] + 1)):
-            with self.subTest(no_own_layout=label):
-                status, body = choose(headers, fresh["id"], "own", revision)
-                self.assertEqual(status, expected, body)
-                self.assertNotIn("layout", json.dumps(body))
-        self.assertEqual(stored(fresh["id"]), before)
-        status, body = choose(operator, fresh["id"], "own", fresh["revision"])
-        self.assertEqual((status, body["errors"]), (400, ["This profile has no layout of its own."]))
-        self.assertEqual(stored(fresh["id"]), before)
-        self.assertEqual(choose(operator, fresh["id"], blue["id"], fresh["revision"])[0], 200)
-        self.assertIs(listed(operator, fresh["id"])["own_layout"], False)
-        self.assertEqual(choose(operator, fresh["id"], "own", fresh["revision"] + 1)[0], 400)
-        # The mark is the server's: a save cannot bring it, or the choice, along.
+        # A save can bring neither the marker nor the retired choice along.
+        fresh = create(operator, "Synthetic fresh")
+        self.assertEqual(stored(fresh["id"])["quote_template_id"], "default")
         for extra in ({"_own_layout": True}, {"quote_template_id": "own"}):
             status, body = self.call(operator, "POST", profiles, {
-                "operation": "update", "id": fresh["id"], "label": "x", "defaults": {}, "revision": fresh["revision"] + 1, **extra})
+                "operation": "update", "id": fresh["id"], "label": "x", "defaults": {}, "revision": fresh["revision"], **extra})
             self.assertEqual(status, 400, body)
-        # A workbook that is gone cannot be gone back to.
-        with inspection.connection() as connection:
-            connection.execute("delete from sqag_file_artifacts where owner_id = ?", (own["id"],))
-            connection.commit()
-        # Nor does another workspace's workbook count, even for a profile with the same id there.
-        other = s.DatabaseSqagStorage(self.url, "workspace-other", "admin", "other-admin")
-        other.save_profile({"id": own["id"], "label": "Synthetic theirs", "defaults": {}})
-        self.assertTrue(other._profile_layout_artifact_exists(own["id"]))
-        theirs = other._read_payload("sqag_profiles", "profile_id", own["id"])
-        # And a workbook left without its profile is not counted because another workspace has that profile.
-        third = s.DatabaseSqagStorage(self.url, "workspace-third", "admin", "third-admin")
-        third.save_profile({"id": own["id"], "label": "Synthetic third", "defaults": {}})
-        with third.connection() as connection:
-            connection.execute("delete from sqag_profiles where workspace_id = ?", ("workspace-third",))
-            connection.commit()
-        self.assertFalse(third._profile_layout_artifact_exists(own["id"]))
-        revision = stored(own["id"])["_revision"]
-        self.assertEqual(choose(operator, own["id"], blue["id"], revision)[0], 200)
-        before = stored(own["id"])
-        self.assertEqual(choose(operator, own["id"], "own", revision + 1)[0], 400)
-        self.assertEqual(stored(own["id"]), before)
-        self.assertEqual(other._read_payload("sqag_profiles", "profile_id", own["id"]), theirs)
+        self.assertEqual(stored(fresh["id"])["_revision"], fresh["revision"])
 
 
 class QuoteTemplateChoicesUnitTest(unittest.TestCase):
