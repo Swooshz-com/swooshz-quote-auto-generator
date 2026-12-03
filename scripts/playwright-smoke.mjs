@@ -570,6 +570,13 @@ async function verifyMobileBasisLegendAndOutputCards(page) {
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#pricingMatchesBody tr").first().waitFor({ state: "visible", timeout: 15000 });
   await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
+  // The restore above carried no server version, so the reloaded quote cannot save: it says so at once with
+  // Save as a new quote and Reopen (#209). Staff close it and keep reviewing the page.
+  await page.waitForFunction(() => state.pricingDraftVersion === false
+    && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
+    && /changed in another tab or session/.test(document.querySelector("#excelGeneratingMessage")?.textContent || "")
+    && !document.querySelector("#saveAsNewQuoteButton").hidden, null, { timeout: 15000 });
+  await page.locator("#excelGeneratingCloseButton").click();
   const browserRestoreEvidence = await page.evaluate((expected) => {
     const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
     return {
