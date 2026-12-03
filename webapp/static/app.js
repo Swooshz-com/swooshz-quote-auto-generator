@@ -16484,12 +16484,7 @@ async function startQuoteSessionDraftSaveAfterCustomerStep() {
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
   const panelIndex = SIDE_PANEL_SEQUENCE.indexOf(panelName);
   if (panelIndex < SIDE_PANEL_SEQUENCE.indexOf("customer")) return;
-  // A quote opened from the Dashboard and not changed is not written again, as Back to Dashboard does, so moving
-  // between its steps never makes another tab's or browser's copy of it out of date (#209).
-  const unchangedReopenedQuote = currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged();
-  if (unchangedReopenedQuote) {
-    // Nothing to write.
-  } else if (!state.quoteSessionDraftSaveStarted) {
+  if (!state.quoteSessionDraftSaveStarted) {
     await startQuoteSessionDraftSaveAfterCustomerStep();
   } else {
     await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });

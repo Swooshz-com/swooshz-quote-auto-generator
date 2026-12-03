@@ -150,6 +150,8 @@ try {
   // Quote Company field and moves to another step at once. Reopen then shows the first browser's quote.
   await openOnOtherBrowser(second, quoteId);
   await run.openPanel(second, "quote_company");
+  // A step tab writes the opened quote again, so the first browser opens its latest version before its change.
+  await openOnOtherBrowser(first, quoteId);
   await editPrice(first, "carpet", 21);
   await idle(first);
   const tabSave = JSON.stringify(await run.record(quoteId));
@@ -173,6 +175,7 @@ try {
   // 3. Dashboard. The first browser saves again; the second changes a field and goes back to the Dashboard. It stays
   // on the quote with the dialog, and its work is saved as a new quote.
   await run.openPanel(second, "quote_company");
+  await openOnOtherBrowser(first, quoteId);
   await editPrice(first, "carpet", 22);
   await idle(first);
   const dashboardSave = JSON.stringify(await run.record(quoteId));
