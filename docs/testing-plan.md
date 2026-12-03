@@ -1260,7 +1260,9 @@ priced/Included row's description, quantity, unit and amount (numeric, or the
 literal text Included with no formula for an Included row), then checks
 cached totals, dynamic formulas/currency, bold headers, centred quantities, money
 formatting, hidden internal columns, original uploaded logo, header placement and
-the selected quotation print area. It runs before and after native PDF generation.
+the selected quotation print area. A quote laid out by a quote template places its
+logo with a one-cell anchor; the verifier binds it to the Standard template's logo
+block cell and box and to the header column (`tests/test_workbook_anchor_bounds.py`). It runs before and after native PDF generation.
 Currency/tax expectations come from the selected reference config; customer,
 project, company name and header details come from the fixture inputs entered in
 the smoke, not the generation request echo. Both header/logo anchors must remain
