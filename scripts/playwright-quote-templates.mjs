@@ -150,10 +150,11 @@ try {
     // A failed response is judged by its status in the response listener below.
     if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) problems.push(`console: ${message.text()}`);
   });
-  let expectedFailures = []; // statuses a step provokes on purpose on the template routes
+  let expectedFailures = []; // statuses a step provokes on purpose on the template and pricing reference routes
   page.on("response", (response) => {
     const url = new URL(response.url());
-    const expected = (url.pathname.startsWith("/api/settings/quote-templates") || url.pathname.endsWith("/quote-template")) && expectedFailures.includes(response.status());
+    const provoked = url.pathname.startsWith("/api/settings/quote-templates") || url.pathname.endsWith("/quote-template") || url.pathname === "/api/settings/pricing-references";
+    const expected = provoked && expectedFailures.includes(response.status());
     if (response.status() >= 400 && !expected && !(url.pathname === "/api/settings/quote-templates/preview" && response.status() === 503)) {
       problems.push(`${response.status()} ${url.pathname}`);
     }
@@ -615,6 +616,32 @@ try {
   assert.equal(await tagSelect.inputValue(), "default");
   await shot(page, "manage-template-deleted", ".pricing-reference-settings-panel");
 
+  step("the pricing reference's own edits, save error and saved notice show over the template warning");
+  // A fresh page: the template editor used above leaves its width fields in the Settings form, and their
+  // browser check blocks a pricing reference save until the page reloads (a known fault, reported apart).
+  await page.reload();
+  await page.waitForLoadState("networkidle"); // the page may restore Settings as it was
+  await openManage("company::synthetic-tag-b");
+  await tagStatus.getByText('The template tagged to "Synthetic Tag B" was deleted.').waitFor();
+  await tagStatus.locator("[data-pricing-reference-table-open]").click();
+  const firstDescription = page.locator("#pricingReferenceTableBody [data-preview-field='description']").first();
+  await firstDescription.fill(`${await firstDescription.inputValue()} edited`);
+  await page.locator("#pricingReferenceTableCloseButton").click();
+  await tagStatus.getByText("1 pricing row amended in Review Rows.").waitFor();
+  assert.equal(await tagStatus.getByText("Template deleted").count(), 0);
+  const packFailure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_reference: "ERR-5000ABCD" }) };
+  expectedFailures = [500];
+  await page.route("**/api/settings/pricing-references", (route) => (route.request().method() === "POST" ? route.fulfill(packFailure) : route.fallback()));
+  await page.locator("#pricingReferenceSaveButton").click();
+  await tagStatus.getByText(/Reference: ERR-5000ABCD/).waitFor();
+  assert.equal(await tagStatus.getAttribute("class").then((value) => value.includes("is-blocked")), true);
+  assert.equal(await tagStatus.getByText("Template deleted").count(), 0);
+  await page.unroute("**/api/settings/pricing-references");
+  expectedFailures = [];
+  await page.locator("#pricingReferenceSaveButton").click();
+  await tagStatus.getByText("Saved successfully.").waitFor();
+  assert.equal(await tagged("synthetic-tag-b"), extra.id, "a pack save keeps its tag");
+
   step("a save that fails shows the support code and keeps the saved choice");
   const tagFailure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_reference: "ERR-1234ABCD" }) };
   expectedFailures = [500];
@@ -684,7 +711,7 @@ try {
   }
   await otherAdmin("DELETE", `${API}/${took.id}?save_number=1`);
   assert.deepEqual(await pressSave(), [200], "with a place free the same draft is saved");
-  await page.locator("#qtListStatus").getByText('"No room" is ready to pick in Company Profile.').waitFor();
+  await page.locator("#qtListStatus").getByText('"No room" is ready to tag to a pricing reference in Pricing Reference > Manage.').waitFor();
   assert.equal(await page.locator("#qtCounter").innerText(), "10 of 10 saved");
 
   step("the last free place is taken under the draft's own name: Save works once that template is deleted");
@@ -713,7 +740,7 @@ try {
     return { inert: document.querySelector("#qtEditorView").inert, saveOff: document.querySelector("#qtSaveButton").disabled, editing: Boolean(quoteTemplatesSettings.editor) };
   });
   assert.deepEqual(reading, { inert: true, saveOff: true, editing: true });
-  await page.locator("#qtListStatus").getByText('"Same name" is ready to pick in Company Profile.').waitFor();
+  await page.locator("#qtListStatus").getByText('"Same name" is ready to tag to a pricing reference in Pricing Reference > Manage.').waitFor();
   await page.unroute(`**${API}`);
   assert.deepEqual(answers.slice(-2), [409, 200], "the name is free again, so the same draft is saved, once");
   assert.equal(await page.locator("#qtCounter").innerText(), "10 of 10 saved");

@@ -380,6 +380,7 @@ const state = {
   pricingReferenceEditNotice: "",
   pricingReferenceAutoLoadToken: "",
   pricingReferenceSavedNotice: "",
+  pricingReferenceSaveFailure: null,
   pricingReferenceDeleteConfirmId: "",
   pricingReferenceDeleteConfirmSource: "",
   pricingReferenceDeleteError: "",
@@ -6818,28 +6819,49 @@ function pricingReferenceSaveProgressMarkup() {
   `;
 }
 
+// A failed save of the pack being edited keeps its error in the Manage box until the rows, the pack or the
+// next save change it: later redraws of the box read the stored draft, which carries no errors.
+function rememberPricingReferenceSaveFailure(errors) {
+  state.pricingReferenceSaveFailure = state.editingPricingReferenceId && state.pendingPricingReference
+    ? { draft: state.pendingPricingReference, rows: pricingReferenceDraftUndoSnapshot(state.pendingPricingReference), errors }
+    : null;
+}
+
+function pricingReferenceSaveFailureErrors(result) {
+  const failure = state.pricingReferenceSaveFailure;
+  if (!failure || !result || !state.editingPricingReferenceId || failure.draft !== state.pendingPricingReference) return [];
+  if (result !== failure.draft && result.items !== failure.draft.items) return [];
+  return pricingReferenceItemChangeCount(failure.rows, failure.draft) === 0 ? failure.errors : [];
+}
+
+function renderPricingReferenceTemplateTagStatus(status, tagNotice, result) {
+  const tagRowCount = Array.isArray(result?.items) ? result.items.length : Number(result?.rowCount || 0);
+  status.hidden = false;
+  status.className = `pricing-reference-manage-status is-${tagNotice.kind}`;
+  status.innerHTML = `
+    <div>
+      <span>${escapeHtml(tagNotice.eyebrow)}</span>
+      <strong>${escapeHtml(tagNotice.title)}</strong>
+      <p>${escapeHtml(tagNotice.text)}</p>
+    </div>
+    ${state.editingPricingReferenceId && tagRowCount > 0 ? '<button class="secondary-button pricing-reference-table-open" type="button" data-pricing-reference-table-open>Review</button>' : ""}
+  `;
+}
+
 function renderPricingReferenceManageStatus(result = state.pendingPricingReference) {
   const status = elements.pricingReferenceManageStatus;
   if (!status) return;
-  const resultErrors = Array.isArray(result?.errors) ? result.errors.filter(Boolean) : [];
-  // The selected pack's quote template (saved, deleted, not available, not saved) has the box between loads and saves.
+  const ownErrors = Array.isArray(result?.errors) ? result.errors.filter(Boolean) : [];
+  const resultErrors = ownErrors.length ? ownErrors : pricingReferenceSaveFailureErrors(result);
+  // The selected pack's quote template notice (saved, deleted, not available, not saved) takes the box only
+  // while the pack itself has nothing to say: loading, saving, errors, row issues and edits come first.
   const tagNotice = String(result?.layout || "") === "loading-pricing-reference" || state.pricingReferenceSaveBusy
     ? null : pricingReferenceTemplateTag.statusNotice();
-  if (tagNotice) {
-    const tagRowCount = Array.isArray(result?.items) ? result.items.length : Number(result?.rowCount || 0);
-    status.hidden = false;
-    status.className = `pricing-reference-manage-status is-${tagNotice.kind}`;
-    status.innerHTML = `
-      <div>
-        <span>${escapeHtml(tagNotice.eyebrow)}</span>
-        <strong>${escapeHtml(tagNotice.title)}</strong>
-        <p>${escapeHtml(tagNotice.text)}</p>
-      </div>
-      ${state.editingPricingReferenceId && tagRowCount > 0 ? '<button class="secondary-button pricing-reference-table-open" type="button" data-pricing-reference-table-open>Review</button>' : ""}
-    `;
-    return;
-  }
   if (!result || (!state.editingPricingReferenceId && !resultErrors.length)) {
+    if (tagNotice) {
+      renderPricingReferenceTemplateTagStatus(status, tagNotice, result);
+      return;
+    }
     status.hidden = true;
     status.innerHTML = "";
     return;
@@ -6869,6 +6891,12 @@ function renderPricingReferenceManageStatus(result = state.pendingPricingReferen
   const editNotice = String(state.pricingReferenceEditNotice || "").trim();
   const rowIssues = pricingReferenceRowIssues(result.items || []);
   const noUnsavedChanges = !savedNotice && !editNotice && !hasChanges;
+  // A pack save notice gives way only to the answer of a template pick made after it.
+  const packQuiet = !resultErrors.length && !rowIssues.length && !editNotice && !hasChanges;
+  if (tagNotice && packQuiet && (!savedNotice || pricingReferenceTemplateTag.isPickNotice(tagNotice))) {
+    renderPricingReferenceTemplateTagStatus(status, tagNotice, result);
+    return;
+  }
   const rowCount = Array.isArray(result.items) ? result.items.length : Number(result.rowCount || 0);
   const blockingStatusText = rowIssues.length
     ? `${rowIssues.length} pricing row${rowIssues.length === 1 ? "" : "s"} still need edit before saving.`
@@ -9224,6 +9252,9 @@ async function savePricingReferenceFromModal(event) {
   const tax = pricingReferenceModalTax();
   const currency = pricingReferenceModalCurrency();
   const result = state.pendingPricingReference;
+  // A pack save answers after any earlier template pick or failed save, so those stop showing.
+  pricingReferenceTemplateTag.clearNotice();
+  state.pricingReferenceSaveFailure = null;
   const canSave = result?.canSave ?? Boolean(result && !result.errors.length && result.items.length);
   const saveBlockReason = pricingReferenceSaveBlockReason(result);
   if (!name || !result || !canSave || saveBlockReason) {
@@ -9265,6 +9296,7 @@ async function savePricingReferenceFromModal(event) {
     if (!ok) {
       state.pricingReferenceSaveBusy = false;
       stopElapsedTimer("pricingReferenceSaveElapsed");
+      rememberPricingReferenceSaveFailure(genericFailureMessages(data));
       renderPricingReferencePreview({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
       renderPricingReferenceManageStatus({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
       setPricingReferenceSaveButtonState({
@@ -9339,6 +9371,7 @@ async function savePricingReferenceFromModal(event) {
       error_reference: errorReferenceFrom(error),
       canSave: Boolean(fallbackResult?.canSave),
     };
+    rememberPricingReferenceSaveFailure(errors);
     renderPricingReferencePreview(failureResult);
     renderPricingReferenceManageStatus(failureResult);
     setPricingReferenceSaveButtonState({
@@ -21290,9 +21323,10 @@ class QuoteTemplateDraft {
 }
 // --- quote template model: end ---
 
-// Settings > Quote Templates and the Company Profile "Quote template" dropdown (#167). Admins list,
-// build, preview, save, delete and pick the default quote layout; QuoteTemplateDraft above owns the
-// layout being edited. The page sets styles through the CSSOM only (the CSP blocks style attributes).
+// Settings > Quote Templates (#167). Admins list, build, preview, save, delete and pick the default quote
+// layout, and tag templates to pricing references in Settings > Pricing Reference > Manage.
+// QuoteTemplateDraft above owns the layout being edited. The page sets styles through the CSSOM only
+// (the CSP blocks style attributes).
 const QT_ICONS = {
   x: '<path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>',
   plus: '<path d="M12 5v14"></path><path d="M5 12h14"></path>',
@@ -21984,7 +22018,7 @@ class QuoteTemplatesSettings {
     }
     this.closeEditor();
     await this.loadList();
-    this.setBanner(this.el("qtListStatus"), "Saved.", `"${name}" is ready to pick in Company Profile.`);
+    this.setBanner(this.el("qtListStatus"), "Saved.", `"${name}" is ready to tag to a pricing reference in Pricing Reference > Manage.`);
     this.focusRow(data?.template?.id);
   }
 
@@ -22892,6 +22926,11 @@ class PricingReferenceTemplateTag {
   clearNotice() {
     this.notice = null;
     this.pick = null;
+  }
+
+  // True for the answer to a template pick (saved or not saved), false for a standing notice.
+  isPickNotice(notice) {
+    return Boolean(notice) && notice === this.notice;
   }
 
   render() {
