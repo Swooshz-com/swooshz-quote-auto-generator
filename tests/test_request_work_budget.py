@@ -364,7 +364,8 @@ class RouteBudget:
     SERVICE_EXPECTED = {
         "service draft step": ("ok", 2, 4, 11, 11, 0),
         "service price step": ("ok", 1, 2, 16, 16, 0),
-        "service export step": ("ok", 1, 2, 31, 31, 2),
+        # The renderer reads the selected company pricing reference's current template tag once.
+        "service export step": ("ok", 1, 2, 32, 32, 2),
     }
 
     def admin_opener(self):

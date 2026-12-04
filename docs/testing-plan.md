@@ -475,6 +475,8 @@ the owner-approved CI lane.
   export asks for confirmation. The budget rows "service draft step", "service
   price step" and "service export step" count each step's database work, with
   no connection open during the paid analysis or while the generator runs.
+  The SQLite export budget includes one statement and one transaction end
+  to read the selected company pricing reference's current template tag.
   Nothing in the app calls the
   steps yet, so browser and owner UAT are not required.
 
