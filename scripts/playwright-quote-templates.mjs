@@ -4,7 +4,7 @@
 // previews the PDF and Excel file, saves, makes it the workspace default, picks it in Company Profile,
 // fills the workspace to the 10-template limit and deletes one; an operator sees Settings greyed out.
 // It also checks every way out of the editor with unsaved changes, what two admins working at once see,
-// the profile dropdown by keyboard and in its own-layout, read-only and unavailable states, and that a
+// the profile dropdown (templates only, "(default)" on the default) by keyboard and in its no-choice, read-only and unavailable states, and that a
 // support code on the page is in the server log.
 // QT_SCREENSHOT_DIR (default _tmp/quote-templates-shots) receives screenshots at 1440/1024/880/375 px.
 import assert from "node:assert/strict";
@@ -512,54 +512,60 @@ try {
   await page.locator("#presetSelect").selectOption(`company:${profileId}`);
   await page.locator("#quoteTemplateField").scrollIntoViewIfNeeded();
   assert.equal(await page.locator("#quoteTemplateNote").innerText(), "Workspace default: Standard copy");
-  const templateId = await page.locator("#quoteTemplateSelect option", { hasText: "Standard copy" }).getAttribute("value");
+  const field = page.locator("#quoteTemplateSelect");
+  // The list shows every template plainly, "(default)" on the workspace default; no own layout, no "Workspace
+  // default" entry and no group (owner decision INT-SQAG-202611260016/-0018).
+  const optionTexts = () => field.locator("option").allInnerTexts();
+  assert.deepEqual(await optionTexts(), ["Standard", "Standard copy (default)"]);
+  assert.equal(await field.locator("optgroup").count(), 0);
+  assert.equal(await field.locator("option:checked").innerText(), "Standard copy (default)", "a new profile follows the workspace default");
+  const templateId = await field.locator("option", { hasText: "Standard copy" }).getAttribute("value");
   const picked = page.waitForResponse((response) => response.url().endsWith("/api/settings/profiles") && response.request().method() === "POST");
-  await page.locator("#quoteTemplateSelect").selectOption(templateId);
+  await field.selectOption("standard");
   assert.equal((await picked).status(), 200);
-  await page.locator("#presetStatus").getByText("will use Standard copy for new quotes").waitFor();
+  await page.locator("#presetStatus").getByText("will use Standard for new quotes").waitFor();
   await shot(page, "profile-dropdown", "#quoteCompanyPanel");
 
   step("Company Profile by keyboard: arrow keys only look, Enter or leaving the field saves, the focus stays");
-  const field = page.locator("#quoteTemplateSelect");
   const posts = [];
   page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/api/settings/profiles")) posts.push(request.postDataJSON().quote_template_id); });
   const settled = () => page.waitForFunction(() => !quoteTemplatesSettings.profileSaveBusy);
+  await settled();
   await field.focus();
-  await page.keyboard.press("ArrowUp"); // Standard (built in)
-  await page.keyboard.press("ArrowUp"); // Workspace default
+  await page.keyboard.press("ArrowDown"); // Standard copy (default)
   await page.waitForTimeout(400);
-  assert.deepEqual([await field.inputValue(), posts, await focusId(page)], ["default", [], "quoteTemplateSelect"]);
+  assert.deepEqual([await field.inputValue(), posts, await focusId(page)], [templateId, [], "quoteTemplateSelect"]);
   await page.evaluate(() => updatePresetButtons()); // a redraw keeps the option being looked at
-  assert.equal(await field.inputValue(), "default");
+  assert.equal(await field.inputValue(), templateId);
   await page.keyboard.press("Escape");
-  assert.deepEqual([await field.inputValue(), posts], [templateId, []], "Escape goes back to the saved template");
-  await page.keyboard.press("ArrowUp");
+  assert.deepEqual([await field.inputValue(), posts], ["standard", []], "Escape goes back to the saved template");
+  await page.keyboard.press("ArrowDown");
   await page.route("**/api/settings/profiles", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.fallback(); });
   await page.keyboard.press("Enter");
-  assert.deepEqual([await field.inputValue(), await focusId(page)], ["standard", "quoteTemplateSelect"], "the focus stays while it saves");
+  assert.deepEqual([await field.inputValue(), await focusId(page)], [templateId, "quoteTemplateSelect"], "the focus stays while it saves");
   await page.keyboard.press("Enter"); // never sends the same choice twice
   await page.keyboard.press("ArrowUp"); // not taken until the save is back
-  assert.deepEqual([await field.inputValue(), posts], ["standard", ["standard"]]);
-  await page.locator("#presetStatus").getByText("will use Standard for new quotes").waitFor();
+  assert.deepEqual([await field.inputValue(), posts], [templateId, [templateId]]);
+  await page.locator("#presetStatus").getByText("will use Standard copy for new quotes").waitFor();
   await settled();
   await page.unroute("**/api/settings/profiles");
-  assert.deepEqual([posts, await field.inputValue(), await focusId(page)], [["standard"], "standard", "quoteTemplateSelect"]);
+  assert.deepEqual([posts, await field.inputValue(), await focusId(page)], [[templateId], templateId, "quoteTemplateSelect"]);
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Tab");
-  await page.locator("#presetStatus").getByText("will use the workspace default for new quotes").waitFor();
+  await page.locator("#presetStatus").getByText("will use Standard for new quotes").waitFor();
   await settled();
-  assert.deepEqual([posts, await field.inputValue()], [["standard", "default"], "default"]);
+  assert.deepEqual([posts, await field.inputValue()], [[templateId, "standard"], "standard"]);
   assert.notEqual(await focusId(page), "quoteTemplateSelect");
   await field.focus();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowUp"); // back on the saved one: nothing to save
   await page.keyboard.press("Tab");
   await page.waitForTimeout(300);
-  assert.deepEqual(posts, ["standard", "default"]);
+  assert.deepEqual(posts, [templateId, "standard"]);
   // A mouse press ends the looking even while a key is still held down, so the pick that follows saves at once.
   await field.focus();
   await page.keyboard.down("ArrowDown");
-  assert.deepEqual([await field.inputValue(), posts], ["standard", ["standard", "default"]]);
+  assert.deepEqual([await field.inputValue(), posts], [templateId, [templateId, "standard"]]);
   await field.evaluate((node) => node.addEventListener("mousedown", (event) => event.preventDefault(), { once: true })); // keeps the browser's own list closed
   const place = await field.boundingBox();
   await page.mouse.click(place.x + place.width / 2, place.y + place.height / 2);
@@ -567,57 +573,44 @@ try {
   await page.locator("#presetStatus").getByText("will use Standard copy for new quotes").waitFor();
   await settled();
   await page.keyboard.up("ArrowDown");
-  assert.deepEqual(posts, ["standard", "default", templateId]);
-  await field.selectOption("default");
-  await page.locator("#presetStatus").getByText("will use the workspace default for new quotes").waitFor();
-  await settled();
-  posts.length = 2;
-  assert.equal(await field.locator("option[value=own]").count(), 0, "a profile without a layout of its own is not offered one");
+  assert.deepEqual(posts, [templateId, "standard", templateId]);
+  assert.deepEqual(await optionTexts(), ["Standard", "Standard copy (default)"], "the list never grows an own-layout entry");
 
-  step("Company Profile saved before templates existed: one key never changes it, and it can be switched back");
+  step("Company Profile saved before templates existed: it shows and uses the default template, one key never changes it");
+  posts.length = 0;
   const own = await newProfile("Synthetic Own Layout");
   sql("update sqag_profiles set payload_json = json_remove(payload_json, '$.quote_template_id') where profile_id = ?", own.id);
   await page.evaluate(async () => { await loadProfiles(); renderPresetOptions(); });
   await page.locator("#presetSelect").selectOption(`company:${own.id}`);
-  assert.equal(await field.locator("option:checked").innerText(), "Profile's own layout");
+  assert.equal(await field.locator("option:checked").innerText(), "Standard copy (default)");
+  assert.deepEqual(await optionTexts(), ["Standard", "Standard copy (default)"]);
   assert.ok(await field.isEnabled());
   await field.focus();
-  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Escape");
   await page.waitForTimeout(300);
-  assert.equal(await field.locator("option:checked").innerText(), "Profile's own layout");
-  assert.deepEqual(posts, ["standard", "default"], "one arrow key saves nothing");
-  posts.length = 0;
-  await page.keyboard.press("ArrowDown"); // Workspace default
-  await page.keyboard.press("ArrowDown"); // Standard (built in)
+  assert.equal(await field.locator("option:checked").innerText(), "Standard copy (default)");
+  assert.deepEqual(posts, [], "one arrow key saves nothing");
+  await page.keyboard.press("ArrowUp"); // Standard
   await page.keyboard.press("Enter");
   await page.locator("#presetStatus").getByText('"Synthetic Own Layout" will use Standard for new quotes.').waitFor();
   await settled();
-  assert.equal(await field.inputValue(), "standard");
-  assert.equal(await field.locator("option[value=own]").innerText(), "Profile's own layout");
-  await shot(page, "profile-own-layout", "#quoteCompanyPanel");
+  assert.deepEqual([await field.inputValue(), posts, await focusId(page)], ["standard", ["standard"], "quoteTemplateSelect"]);
+  await shot(page, "profile-no-choice", "#quoteCompanyPanel");
   await page.evaluate(async () => { await loadProfiles(); renderPresetOptions(); }); // also after the page reads it again
   await page.locator("#presetSelect").selectOption(`company:${own.id}`);
-  assert.equal(await field.locator("option[value=own]").innerText(), "Profile's own layout");
-  await field.focus();
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  assert.deepEqual([await field.inputValue(), posts], ["own", ["standard"]]);
-  await page.keyboard.press("Enter");
-  await page.locator("#presetStatus").getByText('"Synthetic Own Layout" will use its own layout for new quotes.').waitFor();
-  await settled();
-  assert.deepEqual([await field.inputValue(), posts, await focusId(page)], ["own", ["standard", "own"], "quoteTemplateSelect"]);
+  assert.equal(await field.inputValue(), "standard");
   const restored = (await (await context.request.get(base + "/api/profiles")).json()).company_profiles.find((item) => item.id === own.id);
-  assert.deepEqual([restored.own_layout, "quote_template_id" in restored], [true, false]);
+  assert.deepEqual([restored.quote_template_id, "own_layout" in restored], ["standard", false]);
   own.revision = restored.revision;
   await otherAdmin("POST", "/api/settings/profiles", {
     operation: "access", id: own.id, revision: own.revision, access: { version: 1, owner_user_id: null, visibility: "shared" },
   });
   const conflict = page.waitForResponse((response) => response.url().endsWith("/api/settings/profiles") && response.request().method() === "POST");
-  await field.selectOption("standard");
+  await field.selectOption(templateId);
   assert.equal((await conflict).status(), 409);
   await page.locator("#presetStatus").getByText("This profile changed since the page loaded. Reload the page, then pick the template again.").waitFor();
-  assert.equal(await field.locator("option:checked").innerText(), "Profile's own layout");
+  assert.equal(await field.locator("option:checked").innerText(), "Standard");
   problems.splice(problems.indexOf("409 /api/settings/profiles"), 1);
 
   step("at the limit New template is off and the limit message shows; delete one");

@@ -5,7 +5,9 @@ guards with `draft_quote_core`, and `render_quote_files`) that the quote service
 This module drives the real routes over HTTP on the SQLite publication fixture with synthetic
 inputs and compares every status and body with responses recorded on the base commit before the
 extraction (`tests/fixtures/staff-paths-golden.json`). Ids, error references and run ids come
-from one counter and wall time is one frozen instant, so bodies compare byte for byte with no masks.
+from one counter, wall time is one frozen instant, and the app revision and the layout workbook's
+zip container are pinned to host-independent values, so bodies compare byte for byte with no masks
+on Windows and Linux alike.
 
 Re-record only for an intended staff response change, and say why in the PR:
 `python -m tests.test_staff_paths_unchanged --record`.
