@@ -1,7 +1,6 @@
 """Which template lays out a quote, what the run records, and that old quotes never change."""
 import contextlib
 import copy
-import dataclasses
 import hashlib
 import json
 import os
@@ -43,62 +42,6 @@ def sheet_text(path):
                        if name.startswith("xl/worksheets/sheet") or name == "xl/sharedStrings.xml")
 
 
-class QuoteTemplateResolutionTest(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        url = "sqlite:///" + (Path(directory.name) / "resolve.sqlite3").as_posix()
-        patcher = mock.patch.dict(os.environ, {"APP_MODE": "local", "SQAG_DISABLE_DOTENV": "1"})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        s.apply_sqag_storage_migrations(url)
-        self.store = s.QuoteTemplateStore(s.DatabaseSqagStorage(url, "workspace-synthetic", "admin", "admin-user"))
-
-    def resolved(self, choice, store="saved"):
-        result = s.resolve_quote_template(choice, self.store if store == "saved" else None)
-        return result.record.get("id"), result.note
-
-    def test_resolution_table(self):
-        chosen = self.store.create(definition("Chosen"))
-        fallback = self.store.create(definition("Workspace default"))
-        gone = self.store.create(definition("Gone"))
-        self.store.delete(gone["id"], 1)
-        deleted = s.QUOTE_TEMPLATE_DELETED_NOTE
-        rows = (
-            # (profile choice, workspace default, expected template, expected note)
-            # No choice (a profile saved before templates existed) follows the workspace default (#167 S7a).
-            (None, None, "standard", ""),
-            ("standard", None, "standard", ""),
-            ("default", None, "standard", ""),
-            (chosen["id"], None, chosen["id"], ""),
-            (gone["id"], None, "standard", deleted),
-            (None, fallback["id"], fallback["id"], ""),
-            ("standard", fallback["id"], "standard", ""),
-            ("default", fallback["id"], fallback["id"], ""),
-            (chosen["id"], fallback["id"], chosen["id"], ""),
-            (gone["id"], fallback["id"], fallback["id"], deleted),
-        )
-        for choice, default, expected, note in rows:
-            self.store.set_default(default or "standard")
-            with self.subTest(choice=choice, default=default):
-                self.assertEqual(self.resolved(choice), (expected, note))
-        # Local-file workspaces have no saved templates: always Standard, never a profile workbook.
-        self.assertEqual(self.resolved("default", store=None), ("standard", ""))
-        self.assertEqual(self.resolved(chosen["id"], store=None), ("standard", deleted))
-        self.assertEqual(self.resolved(None, store=None), ("standard", ""))
-
-    def test_record_names_the_exact_template_used(self):
-        chosen = self.store.create(definition("Recorded"))
-        result = s.resolve_quote_template(chosen["id"], self.store)
-        self.assertEqual(result.record, {"id": chosen["id"], "name": "Recorded", "save_number": 1, "builtin": False,
-                                         "sha256": chosen["fingerprint"]})
-        self.assertEqual(result.definition, chosen["definition"])
-        standard = s.resolve_quote_template("standard", self.store)
-        self.assertEqual(standard.record["sha256"],
-                         quote_template.quote_template_fingerprint(quote_template.load_standard_quote_template()))
-        self.assertTrue(standard.record["builtin"])
-
-
 class QuoteTemplateEvidenceCompactionTest(unittest.TestCase):
     def test_an_oversized_run_record_compacts_the_template_definition_before_the_brief(self):
         standard = quote_template.load_standard_quote_template()
@@ -128,7 +71,8 @@ class QuoteTemplateEvidenceCompactionTest(unittest.TestCase):
 
 
 class QuoteTemplateGenerationTest(unittest.TestCase):
-    """Real generator runs through the web job path with a profile that names a template."""
+    """Real generator runs through the web job path; the quote's pricing reference is the fixture's local pack,
+    which has no tag, so these quotes use the workspace default. Tagged company packs: DatabaseProfileTemplateTest."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir=str(tw.test_temp_root()))
@@ -156,16 +100,6 @@ class QuoteTemplateGenerationTest(unittest.TestCase):
         s.apply_sqag_storage_migrations(url)
         self.storage = s.DatabaseSqagStorage(url, "workspace-synthetic", "admin", "admin-user")
         self.store = s.QuoteTemplateStore(self.storage)
-        self.choice = None
-        real_profile = s.profile_defaults_source_for_payload
-
-        def profile_with_choice(*args, **kwargs):
-            profile = real_profile(*args, **kwargs)
-            if self.choice is None:
-                return profile
-            return dataclasses.replace(profile, config={**profile.config, "quote_template_id": self.choice})
-
-        stack.enter_context(mock.patch.object(s, "profile_defaults_source_for_payload", side_effect=profile_with_choice))
         stack.enter_context(mock.patch.object(s, "database_profile_storage_for_auth_session", return_value=self.storage))
         self.finish = stack.enter_context(mock.patch.object(
             s, "finish_generation_forensics", wraps=s.finish_generation_forensics))
@@ -178,8 +112,7 @@ class QuoteTemplateGenerationTest(unittest.TestCase):
 
         stack.enter_context(mock.patch.object(s.subprocess, "run", side_effect=run))
 
-    def generate(self, choice):
-        self.choice = choice
+    def generate(self):
         payload = tw.valid_payload()
         payload["line_items"] = [{
             "section": "Synthetic Floors", "quantity": 12, "unit": "sqm",
@@ -193,18 +126,18 @@ class QuoteTemplateGenerationTest(unittest.TestCase):
         manifest = self.finish.call_args.kwargs["canonical_manifest"]
         return result, Path(result["output_dir"]) / "quotation.xlsx", manifest, self.commands[-1]
 
-    def test_a_profile_without_a_choice_exports_with_the_workspace_default_template(self):
+    def test_a_quote_without_a_tagged_pack_exports_with_the_workspace_default_template(self):
         """Profile workbooks are retired (#167 S7a): the fixture profile's own workbook differs from the bundled
         one, and its quote still comes out exactly as the Standard template lays it out."""
         profile_layout = tw.QUOTE_GENERATOR_FIXTURE_ROOT / "profiles" / "synthetic-exhibition-fixture-template" / "quotation-layout.xlsx"
         self.assertNotEqual(members(profile_layout), members(s.DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH))
-        result, xlsx, manifest, command = self.generate(None)
+        result, xlsx, manifest, command = self.generate()
         self.assertEqual(Path(command[command.index("--layout-template") + 1]), s.DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH)
         template_path = Path(command[command.index("--quote-template") + 1])
         standard = quote_template.load_standard_quote_template()
         self.assertEqual(json.loads(template_path.read_text(encoding="utf-8")), standard)
         expected = {"id": "standard", "name": "Standard", "save_number": 0, "builtin": True,
-                    "sha256": quote_template.quote_template_fingerprint(standard), "note": ""}
+                    "sha256": quote_template.quote_template_fingerprint(standard), "source": "workspace_default", "note": ""}
         self.assertEqual(result["quote_template"], expected)
         self.assertEqual(manifest["quote_template"], {**expected, "definition": standard})
         # The same brief and template through the plain generator gives the same workbook, member for member,
@@ -218,22 +151,23 @@ class QuoteTemplateGenerationTest(unittest.TestCase):
                 completed = subprocess.run(cli, capture_output=True, text=True, cwd=str(ROOT))
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 self.assertEqual(members(xlsx), members(direct / "quotation.xlsx"))
-        # A saved workspace default lays out the same profile's next quote.
+        # A saved workspace default lays out the next quote.
         saved = self.store.create(definition("Workspace look", total_label="Workspace sum"))
         self.store.set_default(saved["id"])
-        result, xlsx, _, _ = self.generate(None)
+        result, xlsx, _, _ = self.generate()
         self.assertEqual(result["quote_template"]["id"], saved["id"])
         self.assertIn("Workspace sum", sheet_text(xlsx))
 
     def test_saved_template_lays_out_the_quote_and_is_recorded_in_full(self):
         saved = self.store.create(definition("Wide columns", total_label="Grand sum (sqm)"))
-        result, xlsx, manifest, command = self.generate(saved["id"])
+        self.store.set_default(saved["id"])
+        result, xlsx, manifest, command = self.generate()
         template_path = Path(command[command.index("--quote-template") + 1])
         self.assertEqual(json.loads(template_path.read_text(encoding="utf-8")), saved["definition"])
         self.assertIn("Grand sum (sqm)", sheet_text(xlsx))
         self.assertNotIn("m2", sheet_text(xlsx))
         expected = {"id": saved["id"], "name": "Wide columns", "save_number": 1, "builtin": False,
-                    "sha256": saved["fingerprint"], "note": ""}
+                    "sha256": saved["fingerprint"], "source": "workspace_default", "note": ""}
         self.assertEqual(result["quote_template"], expected)
         self.assertEqual(manifest["quote_template"], {**expected, "definition": saved["definition"]})
 
@@ -245,35 +179,37 @@ class QuoteTemplateGenerationTest(unittest.TestCase):
 
     def test_editing_or_deleting_the_template_never_changes_an_old_quote(self):
         saved = self.store.create(definition("Original", total_label="Original sum"))
-        first, xlsx, manifest, _ = self.generate(saved["id"])
+        self.store.set_default(saved["id"])
+        first, xlsx, manifest, _ = self.generate()
         before, recorded = xlsx.read_bytes(), copy.deepcopy(manifest["quote_template"])
         self.assertEqual(self.download(first), (200, before))
         edited = self.store.update(saved["id"], definition("Edited", total_label="Edited sum"), 1)
         self.assertEqual(xlsx.read_bytes(), before)
         self.assertEqual(self.download(first), (200, before))
-        _, second_xlsx, second_manifest, _ = self.generate(saved["id"])
+        _, second_xlsx, second_manifest, _ = self.generate()
         self.assertIn("Edited sum", sheet_text(second_xlsx))
         self.assertEqual(second_manifest["quote_template"]["save_number"], 2)
         self.store.delete(saved["id"], edited["save_number"])
         self.assertEqual(xlsx.read_bytes(), before)
         self.assertEqual(self.download(first), (200, before))
         self.assertEqual(recorded["definition"]["name"], "Original")
-        result, third_xlsx, third_manifest, _ = self.generate(saved["id"])
-        self.assertEqual(result["quote_template"]["id"], "standard")
-        self.assertEqual(result["quote_template"]["note"], s.QUOTE_TEMPLATE_DELETED_NOTE)
-        self.assertEqual(third_manifest["quote_template"]["note"], s.QUOTE_TEMPLATE_DELETED_NOTE)
+        # Deleting the workspace default makes Standard the default again (a deleted tag's note: the database tests).
+        result, third_xlsx, third_manifest, _ = self.generate()
+        self.assertEqual((result["quote_template"]["id"], result["quote_template"]["note"]), ("standard", ""))
+        self.assertEqual(third_manifest["quote_template"]["id"], "standard")
         self.assertNotIn("Edited sum", sheet_text(third_xlsx))
 
     def test_formula_like_template_text_stays_plain_text(self):
         saved = self.store.create(definition("Guarded", total_label="=SUM(A1:A9)"))
-        _, xlsx, _, _ = self.generate(saved["id"])
+        self.store.set_default(saved["id"])
+        _, xlsx, _, _ = self.generate()
         text = sheet_text(xlsx)
         self.assertNotIn("SUM(A1:A9)</f>", text)
         self.assertIn("SUM(A1:A9)", text)
 
 
 class DatabaseProfileTemplateTest(unittest.TestCase):
-    """The rehearsal and live path: the profile and its template choice are read from the database.
+    """The rehearsal and live path: the profile and the company pricing reference with its tag come from the database.
 
     The generator subprocess is stubbed as in the web suite's database generation tests, so these
     check which template the job passes and records; QuoteTemplateGenerationTest covers the workbook.
@@ -323,30 +259,51 @@ class DatabaseProfileTemplateTest(unittest.TestCase):
         self.assertEqual(result["status"], "completed", result)
         return result, captured
 
-    def test_saved_profiles_choose_the_template_and_saves_without_a_choice_keep_it(self):
-        saved = self.store.create(definition("Linked look", total_label="Linked total"))
-        linked = tw.workspace_profile_with_layout("linked-profile")
-        linked["quote_template_id"] = saved["id"]
-        self.storage.save_profile(linked)
-        result, captured = self.generate("linked-profile")
+    def pin_profile(self, profile_id, choice):
+        """A profile holding a template choice, as releases before S7b stored it."""
+        payload = self.stored(profile_id)
+        self.storage._upsert_payload("sqag_profiles", "profile_id", profile_id, {**payload, "quote_template_id": choice})
+
+    def test_the_pricing_reference_tag_chooses_the_template_and_a_deleted_one_falls_back(self):
+        saved = self.store.create(definition("Tagged look", total_label="Tagged total"))
+        other = self.store.create(definition("Pinned look", total_label="Pinned total"))
+        fallback = self.store.create(definition("Workspace look"))
+        self.store.set_default(fallback["id"])
+        self.storage.save_profile(tw.workspace_profile_with_layout("pinned-profile"))
+        self.pin_profile("pinned-profile", other["id"])
+        self.storage.set_pricing_reference_quote_template("workspace-pricing", saved["id"])
+        result, captured = self.generate("pinned-profile")
+        # The profile pinned to another template changes nothing: the pack's tag decides.
         self.assertEqual(captured["template"], saved["definition"])
-        self.assertEqual({key: result["quote_template"][key] for key in ("id", "name", "save_number", "note")},
-                         {"id": saved["id"], "name": "Linked look", "save_number": 1, "note": ""})
+        self.assertEqual({key: result["quote_template"][key] for key in ("id", "name", "save_number", "source", "note")},
+                         {"id": saved["id"], "name": "Tagged look", "save_number": 1, "source": "pricing_reference", "note": ""})
 
-        # A save from a screen without the template control (today's Company Profile screen) keeps the link.
-        update = {key: value for key, value in linked.items() if key != "quote_template_id"}
-        update["label"] = "Linked profile renamed"
-        self.storage.save_profile(update, operation="update", revision=self.stored("linked-profile")["_revision"])
-        self.assertEqual((self.stored("linked-profile")["label"], self.stored("linked-profile")["quote_template_id"]),
-                         ("Linked profile renamed", saved["id"]))
-        self.assertEqual(self.generate("linked-profile")[1]["template"]["name"], "Linked look")
+        # A profile save, with or without a choice in it, leaves both the pin and the tag alone.
+        update = {**tw.workspace_profile_with_layout("pinned-profile"), "label": "Pinned renamed", "quote_template_id": "standard"}
+        self.storage.save_profile(s.normalize_profile_payload(update), operation="update",
+                                  revision=self.stored("pinned-profile")["_revision"])
+        self.assertEqual((self.stored("pinned-profile")["label"], self.stored("pinned-profile")["quote_template_id"]),
+                         ("Pinned renamed", other["id"]))
+        self.assertEqual(self.generate("pinned-profile")[1]["template"]["name"], "Tagged look")
 
-        # After the template is deleted the profile's quotes use Standard and say why.
+        # "standard" pins the built-in template even with a saved workspace default.
+        self.storage.set_pricing_reference_quote_template("workspace-pricing", "standard")
+        result, captured = self.generate("pinned-profile")
+        self.assertEqual((result["quote_template"]["id"], result["quote_template"]["source"]), ("standard", "pricing_reference"))
+
+        # After the tagged template is deleted, quotes use the workspace default and say why.
+        self.storage.set_pricing_reference_quote_template("workspace-pricing", saved["id"])
         self.store.delete(saved["id"], 1)
-        result, captured = self.generate("linked-profile")
-        self.assertEqual((result["quote_template"]["id"], result["quote_template"]["note"]),
-                         ("standard", s.QUOTE_TEMPLATE_DELETED_NOTE))
-        self.assertEqual(captured["template"], quote_template.load_standard_quote_template())
+        result, captured = self.generate("pinned-profile")
+        self.assertEqual((result["quote_template"]["id"], result["quote_template"]["source"], result["quote_template"]["note"]),
+                         (fallback["id"], "workspace_default", s.QUOTE_TEMPLATE_DELETED_NOTE))
+        self.assertEqual(captured["template"], fallback["definition"])
+
+        # "default" removes the tag: the workspace default, no note.
+        self.storage.set_pricing_reference_quote_template("workspace-pricing", "default")
+        result, _ = self.generate("pinned-profile")
+        self.assertEqual((result["quote_template"]["id"], result["quote_template"]["source"], result["quote_template"]["note"]),
+                         (fallback["id"], "workspace_default", ""))
 
     def generate_for_real(self, profile_id):
         """The real generator on a stored profile; returns the workbook and the PDF made from it.
@@ -388,6 +345,28 @@ class DatabaseProfileTemplateTest(unittest.TestCase):
         output = Path(result["output_dir"])
         return result, members(output / "quotation.xlsx"), (output / "quotation.pdf").read_bytes()
 
+    def test_a_tagged_pack_gives_its_template_workbook_member_for_member(self):
+        """The real generator: a pack tagged to a template gives the same workbook and PDF as that template
+        being the workspace default, and a profile pinned to another template changes nothing."""
+        tagged = self.store.create(definition("Tagged look", total_label="Tagged total"))
+        pinned = self.store.create(definition("Pinned look", total_label="Pinned total"))
+        self.storage.save_profile(tw.workspace_profile_with_layout("real-profile"))
+        self.storage.set_pricing_reference_quote_template("workspace-pricing", tagged["id"])
+        by_tag, tag_book, tag_pdf = self.generate_for_real("real-profile")
+        self.assertEqual((by_tag["quote_template"]["id"], by_tag["quote_template"]["source"]), (tagged["id"], "pricing_reference"))
+        self.pin_profile("real-profile", pinned["id"])
+        _, pinned_book, pinned_pdf = self.generate_for_real("real-profile")
+        self.assertEqual((pinned_book, pinned_pdf), (tag_book, tag_pdf))
+        self.storage.set_pricing_reference_quote_template("workspace-pricing", "default")
+        untagged, standard_book, _ = self.generate_for_real("real-profile")
+        self.assertEqual((untagged["quote_template"]["id"], untagged["quote_template"]["source"]), ("standard", "workspace_default"))
+        self.assertNotEqual(standard_book, tag_book)
+        self.store.set_default(tagged["id"])
+        by_default, default_book, default_pdf = self.generate_for_real("real-profile")
+        self.assertEqual((by_default["quote_template"]["id"], by_default["quote_template"]["source"]),
+                         (tagged["id"], "workspace_default"))
+        self.assertEqual((default_book, default_pdf), (tag_book, tag_pdf))
+
     def legacy_profile(self, profile_id, **stored):
         """A profile as releases before templates saved it: its own layout workbook and no template choice."""
         self.storage.save_profile(tw.workspace_profile_with_layout(profile_id))
@@ -405,7 +384,7 @@ class DatabaseProfileTemplateTest(unittest.TestCase):
         for key in ("_pack_assets", "pack", "profile_pack"):
             fresh.pop(key, None)
         self.storage.save_profile(fresh)
-        self.assertEqual(self.stored("default-profile")["quote_template_id"], "default")
+        self.assertNotIn("quote_template_id", self.stored("default-profile"))
         former, former_book, former_pdf = self.generate_for_real("former-own-profile")
         following, following_book, following_pdf = self.generate_for_real("default-profile")
         self.assertEqual((former["quote_template"]["id"], former["quote_template"]["note"]), ("standard", ""))
@@ -423,33 +402,33 @@ class DatabaseProfileTemplateTest(unittest.TestCase):
         # The stored workbook is kept, untouched (deleting stored workbooks is a separate owner-approved step).
         self.assertIsNotNone(self.storage.profile_layout_artifact("former-own-profile"))
 
-    def test_the_same_profile_id_in_two_workspaces_stays_apart(self):
+    def test_the_same_pack_id_in_two_workspaces_keeps_its_own_tag(self):
         others = s.DatabaseSqagStorage(self.storage.database_url, "workspace-another", "admin", "another-admin")
-        for storage, label in ((self.storage, "Ours"), (others, "Theirs")):
-            storage.save_profile({**tw.workspace_profile_with_layout("same-profile"), "label": label})
-        for storage, label, choice in ((self.storage, "Ours", "standard"), (others, "Theirs", "default")):
-            before = others._read_payload("sqag_profiles", "profile_id", "same-profile")
-            changed = storage.change_profile_quote_template("same-profile", choice, revision=1)
-            self.assertEqual((changed["label"], changed["quote_template_id"], changed["revision"]), (label, choice, 2))
-            if storage is self.storage:
-                self.assertEqual(others._read_payload("sqag_profiles", "profile_id", "same-profile"), before)
-        self.assertEqual((self.stored("same-profile")["label"], self.stored("same-profile")["quote_template_id"]), ("Ours", "standard"))
+        others.save_pricing_reference(tw.workspace_pricing_reference("workspace-pricing"))
+        theirs = s.QuoteTemplateStore(others).create(definition("Theirs"))
+        others.set_pricing_reference_quote_template("workspace-pricing", theirs["id"])
+        before = others._read_payload("sqag_pricing_references", "reference_id", "workspace-pricing")
+        self.storage.set_pricing_reference_quote_template("workspace-pricing", "standard")
+        self.assertEqual(others._read_payload("sqag_pricing_references", "reference_id", "workspace-pricing"), before)
+        self.assertEqual(self.storage.pricing_reference_quote_template_tag("workspace-pricing"), "standard")
+        # Another workspace's template cannot be tagged here.
+        with self.assertRaises(s.SqagStorageAccessError) as refused:
+            self.storage.set_pricing_reference_quote_template("workspace-pricing", theirs["id"])
+        self.assertEqual(refused.exception.reason, "template_not_found")
 
     def test_the_own_layout_choice_is_gone(self):
-        """No profile can be switched back to its own workbook, and no profile says it has one."""
+        """No profile says it has its own workbook, and a save drops the marker an earlier release stored."""
         self.legacy_profile("way-back-profile", _own_layout=True, quote_template_id="standard")
-        with self.assertRaisesRegex(ValueError, "Quote template choice is invalid"):
-            self.storage.change_profile_quote_template("way-back-profile", "own", revision=1)
-        self.assertEqual(self.stored("way-back-profile")["quote_template_id"], "standard")
         detail = next(item for item in self.storage.list_company_profiles() if item["id"] == "way-back-profile")
         summary = next(item for item in self.storage.list_profiles() if item["id"] == "way-back-profile")
         for listed in (detail, summary):
-            self.assertNotIn("own_layout", listed)
-            self.assertNotIn("_own_layout", listed)
-        # A pick drops the marker an earlier release stored.
-        picked = self.storage.change_profile_quote_template("way-back-profile", "default", revision=1)
-        self.assertNotIn("own_layout", picked)
+            for key in ("own_layout", "_own_layout", "quote_template_id"):
+                self.assertNotIn(key, listed)
+        saved = self.storage.save_profile(tw.workspace_profile_with_layout("way-back-profile"), operation="update",
+                                          revision=self.stored("way-back-profile")["_revision"])
+        self.assertNotIn("own_layout", saved)
         self.assertNotIn("_own_layout", self.stored("way-back-profile"))
+        self.assertEqual(self.stored("way-back-profile")["quote_template_id"], "standard")
 
     def test_profiles_with_their_own_workbook_use_templates_and_new_ones_follow_the_default(self):
         self.legacy_profile("legacy-profile")
@@ -467,7 +446,7 @@ class DatabaseProfileTemplateTest(unittest.TestCase):
                     for key in ("_pack_assets", "pack", "profile_pack"):
                         fresh.pop(key, None)
                 created = self.storage.save_profile(fresh, operation="create")
-                self.assertEqual(self.stored(created["id"])["quote_template_id"], "default")
+                self.assertNotIn("quote_template_id", self.stored(created["id"]))
                 self.store.set_default("standard")
                 result, captured = self.generate(created["id"])
                 self.assertEqual(result["quote_template"]["id"], "standard")

@@ -12,14 +12,18 @@ and checks it; nothing else may accept a definition without going through
 (`templates/quote-layout/quotation-layout.xlsx`) and is the final fallback.
 
 Every quote is laid out by a template. Admins build templates in Settings >
-Quote Templates, and the Company Profile "Quote template" dropdown lists every
-template, marking the workspace default "(default)", and picks one for a
-profile. A profile with no choice (saved before templates existed) or set to
-follow the default uses the workspace default. A profile's own layout workbook
-is never used for the layout: it stays stored with the profile, and the
-publication proof still records its digest. A quote made earlier with a
-profile workbook is laid out with the workspace default when it is generated
-again.
+Quote Templates and tag each workspace pricing reference with one in Settings >
+Pricing Reference > Manage ("Quote template", first choice "Default (...)").
+A quote uses the template tagged to its pricing reference, read from the
+reference's live row when the quote is made; a reference with no tag (or set to
+"Default"), a built-in or local reference, and a database without the template
+table use the workspace default. A tagged template that was deleted falls back
+to the workspace default and the quote says so. Profiles do not choose a
+template: a choice stored by an earlier release is kept but never read, and a
+profile's own layout workbook is never used for the layout (it stays stored
+with the profile, and the publication proof still records its digest). A quote
+made earlier with a profile workbook is laid out with its pricing reference's
+template when it is generated again.
 
 `scripts/generate_quote.py` renders a quote with a template through
 `write_template_quote_xlsx`, or from the command line with

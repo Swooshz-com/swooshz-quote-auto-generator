@@ -9507,8 +9507,10 @@ button.qt-problem:hover { text-decoration: underline; }
 /* Delete confirm: the standard eyebrow (12 px / 850 / 0.03em). */
 #qtDeleteModal .basis-chat-eyebrow { font-size: 12px; font-weight: 850; letter-spacing: 0.03em; }
 
-/* ---------- Company Profile dropdown ---------- */
-#quoteTemplateSelect:disabled { background: var(--line-subtle); color: var(--muted-light); cursor: not-allowed; }
+/* ---------- Settings > Pricing Reference > Manage: the pack's quote template ---------- */
+.pricing-reference-template-field { display: grid; gap: 8px; margin-top: 4px; }
+.pricing-reference-template-field .compact-control { width: 100%; }
+.pricing-reference-template-field select { min-height: 44px; font-size: 15px; }
 
 /* 880 px: the rail and pane go full width; the side panel moves under the page. */
 @media (max-width: 880px) {

@@ -41,9 +41,10 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
     """Reuses the permissions test's sqlite + password-login host; its own tests are not re-run here."""
 
     test_route_permission_table = None
-    test_staff_list_shows_names_only_and_bad_requests_are_refused = None
+    test_staff_cannot_list_templates_and_bad_requests_are_refused = None
     test_refused_saves_say_why_without_internals = None
-    test_profile_links_follow_profile_privacy = None
+    test_hostile_tag_bodies_are_refused_and_write_nothing = None
+    test_a_profile_save_cannot_set_a_template = None
 
     def setUp(self):
         super().setUp()
@@ -230,11 +231,21 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
                 record = self.logged(log_root, answer["error_reference"])
                 self.assertEqual(record["details"]["reason"], "quote_template_request_failed")
                 self.assertNotIn("synthetic crash", json.dumps([record, answer]))
-        # A database fault while the profile list reads the template names: 503, logged, never a guessed list.
+        # A database fault while a pricing reference is tagged: logged with the reference given, nothing written.
+        self.seed_pack()
+        before = self.pack_row()
+        with mock.patch.object(s.QuoteTemplateStore, "_row", side_effect=RuntimeError("synthetic crash /tmp/x")):
+            status, answer = self.call(admin, "POST", f"/api/settings/pricing-references/{permissions_test.REFERENCE_ID}/quote-template",
+                                       {"source": "company", "quote_template_id": saved["id"]})
+        self.assertEqual(status, 500, answer)
+        record = self.logged(log_root, answer["error_reference"])
+        self.assertEqual(record["details"]["reason"], "quote_template_request_failed")
+        self.assertNotIn("synthetic crash", json.dumps([record, answer]))
+        self.assertEqual(self.pack_row(), before)
+        # The profile list no longer reads templates, so a template fault never stops the page loading.
         with mock.patch.object(s.QuoteTemplateStore, "_table_present", side_effect=RuntimeError("synthetic crash")):
             status, answer = self.call(admin, "GET", "/api/profiles")
-        self.assertEqual(status, 503, answer)
-        self.assertEqual(self.logged(log_root, answer["error_reference"])["details"]["reason"], "quote_templates_unavailable")
+        self.assertEqual(status, 200, answer)
 
     def test_preview_is_rate_limited_per_client_before_rendering(self):
         admin = self.login(auth_http.email())
@@ -261,64 +272,44 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
         render.assert_not_called()
         status, body = self.call(admin, "POST", "/api/settings/quote-templates", {"definition": definition("Blue")})
         blue = body["template"]
-        inspection = s.DatabaseSqagStorage(self.url, self.workspace, "admin", "inspection")
-        # None: a profile saved before templates existed, which follows the workspace default too (#167 S7a).
-        for profile_id, choice in (("synthetic-a", blue["id"]), ("synthetic-b", "default"), ("synthetic-c", "standard"),
-                                   ("synthetic-d", None)):
-            saved = inspection.save_profile(s.normalize_profile_payload({"id": profile_id, "defaults": {}}))
-            payload = inspection._read_payload("sqag_profiles", "profile_id", saved["id"])
-            payload["quote_template_id"] = choice
-            if choice is None:
-                del payload["quote_template_id"]
-            inspection._upsert_payload("sqag_profiles", "profile_id", saved["id"], payload)
+        inspection = self.inspection()
+        # Usage counts pricing references: untagged ones, and one tagged with a template since deleted, follow the default.
+        for reference_id, tag in (("synthetic-a", blue["id"]), ("synthetic-b", None), ("synthetic-c", "standard"),
+                                  ("synthetic-d", "tpl-" + "d" * 32)):
+            payload = {"id": reference_id, "items": []}
+            if tag is not None:
+                payload["quote_template_id"] = tag
+            inspection._upsert_payload("sqag_pricing_references", "reference_id", reference_id, payload)
+        # Profiles holding a choice from an earlier release count for nothing.
+        saved = inspection.save_profile(s.normalize_profile_payload({"id": "synthetic-profile", "defaults": {}}))
+        payload = inspection._read_payload("sqag_profiles", "profile_id", saved["id"])
+        inspection._upsert_payload("sqag_profiles", "profile_id", saved["id"], {**payload, "quote_template_id": blue["id"]})
         listed = self.call(admin, "GET", "/api/settings/quote-templates")[1]
         by_name = {item["name"]: item for item in listed["templates"]}
-        self.assertEqual((by_name["Standard"]["usage"], by_name["Blue"]["usage"]), (3, 1))  # "default" and none follow Standard
+        self.assertEqual((by_name["Standard"]["usage"], by_name["Blue"]["usage"]), (3, 1))
         self.assertEqual(by_name["Blue"]["definition"]["name"], "Blue")
         self.assertEqual(self.call(admin, "POST", "/api/settings/quote-templates/default", {"template_id": blue["id"]})[0], 200)
         by_name = {item["name"]: item for item in self.call(admin, "GET", "/api/settings/quote-templates")[1]["templates"]}
         self.assertEqual((by_name["Standard"]["usage"], by_name["Blue"]["usage"]), (1, 3))
-        staff = self.call(operator, "GET", "/api/settings/quote-templates")[1]
-        self.assertNotIn("definition", json.dumps(staff))
-        self.assertNotIn("usage", json.dumps(staff))
-        for item in staff["templates"] + listed["templates"]:
+        for item in listed["templates"]:
             self.assertNotIn("synthetic-a", json.dumps(item))
+        self.assertEqual(self.call(operator, "GET", "/api/settings/quote-templates")[0], 403)
 
-    def test_profile_list_sends_template_names_for_the_dropdown(self):
+    def test_profile_list_carries_no_templates(self):
         admin, operator = self.login(auth_http.email()), self.login(auth_http.email("operator"))
-        # Another workspace's template, and its default, never show here.
-        other = s.DatabaseSqagStorage(self.url, "workspace-other", "admin", "other-admin")
-        theirs = s.QuoteTemplateStore(other).create(definition("Theirs"))
-        s.QuoteTemplateStore(other).set_default(theirs["id"])
-        status, body = self.call(operator, "GET", "/api/profiles")
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body["quote_templates"], {"available": True, "default_template_id": "standard",
-                                                   "templates": [{"id": "standard", "name": "Standard", "builtin": True}]})
         blue = self.call(admin, "POST", "/api/settings/quote-templates", {"definition": definition("Blue")})[1]["template"]
         self.call(admin, "POST", "/api/settings/quote-templates/default", {"template_id": blue["id"]})
-        choices = self.call(operator, "GET", "/api/profiles")[1]["quote_templates"]
-        self.assertEqual(choices["default_template_id"], blue["id"])
-        self.assertEqual([(item["name"], item["builtin"]) for item in choices["templates"]],
-                         [("Standard", True), ("Blue", False)])
-        self.assertNotIn("definition", json.dumps(choices))
-        others = s.quote_template_choices(other)
-        self.assertEqual(([item["name"] for item in others["templates"]], others["default_template_id"]),
-                         (["Standard", "Theirs"], theirs["id"]))
-        # The page loads this list every time, so the names take one connection and no layouts are read.
-        storage = s.DatabaseSqagStorage(self.url, self.workspace, "admin", "inspection")
-        opened, original = [], s.DatabaseSqagStorage.connection
-
-        def counted(inner, *args, **kwargs):
-            opened.append(1)
-            return original(inner, *args, **kwargs)
-
-        with mock.patch.object(s.DatabaseSqagStorage, "connection", counted), \
-                mock.patch.object(s.QuoteTemplateStore, "_record", side_effect=AssertionError("a layout was read")):
-            self.assertEqual(s.quote_template_choices(storage), choices)
-        self.assertEqual(len(opened), 1)
+        # The page loads this list every time; it reads no template at all.
+        with mock.patch.object(s.QuoteTemplateStore, "_table_present", side_effect=AssertionError("templates were read")):
+            for who in (admin, operator):
+                status, body = self.call(who, "GET", "/api/profiles")
+                self.assertEqual(status, 200, body)
+                self.assertNotIn("quote_templates", body)
+                self.assertNotIn("quote_template_id", json.dumps(body))
+                self.assertNotIn("Blue", json.dumps(body))
 
     def test_profile_list_works_before_migration_013(self):
-        """The live database has no template table yet: the page must load, with the dropdown locked."""
+        """A database without the template table: the page loads; Settings says templates are unavailable."""
         admin, operator = self.login(auth_http.email()), self.login(auth_http.email("operator"))
         status, body = self.call(operator, "POST", "/api/settings/profiles", {
             "operation": "create", "id": "synthetic-own", "label": "Synthetic own", "defaults": {}})
@@ -330,53 +321,13 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
         for who in (admin, operator):
             status, listed = self.call(who, "GET", "/api/profiles")
             self.assertEqual(status, 200, listed)
-            self.assertEqual(listed["quote_templates"], {"available": False, "default_template_id": "standard",
-                                                         "templates": [{"id": "standard", "name": "Standard", "builtin": True}]})
+            self.assertNotIn("quote_templates", listed)
         self.assertEqual([item["label"] for item in listed["company_profiles"]], ["Synthetic own"])
         # Settings says the same, with a reference the server logged.
         log_root = self.own_log_root()
         status, answer = self.call(admin, "GET", "/api/settings/quote-templates")
         self.assertEqual(status, 503, answer)
         self.assertEqual(self.logged(log_root, answer["error_reference"])["details"]["reason"], "quote_templates_not_migrated")
-
-    def test_template_operation_changes_only_the_template(self):
-        admin, operator = self.login(auth_http.email()), self.login(auth_http.email("operator"))
-        blue = self.call(admin, "POST", "/api/settings/quote-templates", {"definition": definition("Blue")})[1]["template"]
-        profiles = "/api/settings/profiles"
-        status, body = self.call(operator, "POST", profiles, {
-            "operation": "create", "id": "synthetic-own", "label": "Synthetic own", "defaults": {"payment_terms": "Net 30"}})
-        self.assertEqual(status, 200, body)
-        own = body["profile"]
-        inspection = s.DatabaseSqagStorage(self.url, self.workspace, "admin", "inspection")
-        before = inspection._read_payload("sqag_profiles", "profile_id", own["id"])
-        status, body = self.call(operator, "POST", profiles, {
-            "operation": "template", "id": own["id"], "quote_template_id": blue["id"], "revision": own["revision"],
-            "label": "Ignored rename"})
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body["profile"]["revision"], own["revision"] + 1)
-        after = inspection._read_payload("sqag_profiles", "profile_id", own["id"])
-        self.assertEqual(after["quote_template_id"], blue["id"])
-        self.assertEqual({k: v for k, v in after.items() if k not in {"quote_template_id", "_revision"}},
-                         {k: v for k, v in before.items() if k not in {"quote_template_id", "_revision"}})
-        refusals = (
-            ("old revision", {"quote_template_id": "standard", "revision": own["revision"]}, 409),
-            ("no revision", {"quote_template_id": "standard"}, 400),
-            ("unknown template", {"quote_template_id": "tpl-" + "f" * 32, "revision": own["revision"] + 1}, 400),
-            ("malformed template", {"quote_template_id": "../x", "revision": own["revision"] + 1}, 400),
-        )
-        for label, extra, expected in refusals:
-            with self.subTest(refusal=label):
-                status, body = self.call(operator, "POST", profiles, {"operation": "template", "id": own["id"], **extra})
-                self.assertEqual(status, expected, body)
-                self.assertEqual(inspection._read_payload("sqag_profiles", "profile_id", own["id"]), after)
-        # An admin cannot change another member's personal profile through this operation either.
-        status, body = self.call(admin, "POST", profiles, {
-            "operation": "template", "id": own["id"], "quote_template_id": "standard", "revision": own["revision"] + 1})
-        self.assertEqual(status, 404, body)
-        self.assertEqual(inspection._read_payload("sqag_profiles", "profile_id", own["id"]), after)
-        self.assertEqual(self.call(admin, "POST", profiles, {
-            "operation": "template", "id": "", "quote_template_id": "standard", "revision": 0})[0], 400)
-
 
     def test_the_own_layout_choice_is_gone_and_its_old_marker_never_leaves_the_server(self):
         """Profile workbooks are retired (#167 S7a, INT-SQAG-202611260018): "own" is no longer a choice."""
@@ -407,25 +358,20 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
             return self.call(headers, "POST", profiles, {
                 "operation": "template", "id": profile_id, "quote_template_id": choice, "revision": revision})
 
-        # A profile saved before templates existed lists its choice as it is, with no own-layout flag, and any
-        # template can be picked; the retired "own" choice is refused and changes nothing.
+        # A profile saved before templates existed lists no choice and no own-layout flag; no choice can be picked
+        # at all, the retired "own" included, and nothing changes.
         own = create(operator, "Synthetic own", stored={})
         self.assertNotIn("quote_template_id", listed(operator, own["id"]))
         self.assertNotIn("own_layout", listed(operator, own["id"]))
         before = stored(own["id"])
-        status, body = choose(operator, own["id"], "own", own["revision"])
-        self.assertEqual((status, body["errors"]), (400, ["Quote template choice is invalid."]))
-        self.assertEqual(stored(own["id"]), before)
-        for choice in (blue["id"], "default", "standard"):
+        for choice in ("own", blue["id"], "standard"):
             with self.subTest(choice=choice):
-                revision = stored(own["id"])["_revision"]
-                status, body = choose(operator, own["id"], choice, revision)
-                self.assertEqual((status, body["profile"]["quote_template_id"]), (200, choice), body)
-                self.assertNotIn("own_layout", body["profile"])
-                self.assertEqual(listed(operator, own["id"])["quote_template_id"], choice)
+                status, body = choose(operator, own["id"], choice, own["revision"])
+                self.assertEqual((status, body["errors"]), (400, ["Invalid profile operation."]))
+                self.assertEqual(stored(own["id"]), before)
 
-        # A shared profile carrying the marker an earlier release stored: no answer ever shows it, and a
-        # template pick drops it.
+        # A shared profile carrying the marker and template choice an earlier release stored: no answer ever
+        # shows either, and a save drops the marker while the stored choice stays as it was.
         shared = create(admin, "Synthetic shared", stored={"_own_layout": True, "quote_template_id": blue["id"]})
         status, body = self.call(admin, "POST", profiles, {
             "operation": "access", "id": shared["id"], "revision": shared["revision"],
@@ -440,7 +386,6 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
             ("list", "GET", profiles, None),
             ("export", "GET", f"{profiles}/{shared['id']}/export.json", None),
             ("access", "POST", profiles, {"operation": "access", "access": access}),
-            ("template", "POST", profiles, {"operation": "template", "quote_template_id": "standard"}),
             ("update", "POST", profiles, {"operation": "update", "label": "Synthetic shared", "defaults": {}}),
         ):
             with self.subTest(answer=label):
@@ -452,25 +397,25 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
                 self.assertIn(shared["id"], answer)
                 self.assertNotIn("_own_layout", answer)
                 self.assertNotIn("own_layout", answer)
+                self.assertNotIn("quote_template_id", answer)
         self.assertNotIn("_own_layout", stored(shared["id"]))
+        self.assertEqual(stored(shared["id"])["quote_template_id"], blue["id"])
         self.assertEqual(choose(operator, shared["id"], "own", stored(shared["id"])["_revision"])[0], 400)
 
-        # A save can bring neither the marker nor the retired choice along.
+        # A save cannot bring the marker along, and a template choice in it is dropped.
         fresh = create(operator, "Synthetic fresh")
-        self.assertEqual(stored(fresh["id"])["quote_template_id"], "default")
-        for extra in ({"_own_layout": True}, {"quote_template_id": "own"}):
-            status, body = self.call(operator, "POST", profiles, {
-                "operation": "update", "id": fresh["id"], "label": "x", "defaults": {}, "revision": fresh["revision"], **extra})
-            self.assertEqual(status, 400, body)
+        self.assertNotIn("quote_template_id", stored(fresh["id"]))
+        status, body = self.call(operator, "POST", profiles, {
+            "operation": "update", "id": fresh["id"], "label": "x", "defaults": {}, "revision": fresh["revision"],
+            "_own_layout": True})
+        self.assertEqual(status, 400, body)
         self.assertEqual(stored(fresh["id"])["_revision"], fresh["revision"])
-
-
-class QuoteTemplateChoicesUnitTest(unittest.TestCase):
-    def test_local_file_storage_locks_the_dropdown_on_standard(self):
-        storage = s.LocalSqagStorage.__new__(s.LocalSqagStorage)
-        self.assertEqual(s.quote_template_choices(storage), {
-            "available": False, "default_template_id": "standard",
-            "templates": [{"id": "standard", "name": "Standard", "builtin": True}]})
+        reset_rate_limits()
+        status, body = self.call(operator, "POST", profiles, {
+            "operation": "update", "id": fresh["id"], "label": "x", "defaults": {}, "revision": fresh["revision"],
+            "quote_template_id": "own"})
+        self.assertEqual(status, 200, body)
+        self.assertNotIn("quote_template_id", stored(fresh["id"]))
 
 
 if __name__ == "__main__":

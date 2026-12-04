@@ -15553,9 +15553,18 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         # The delete confirm reuses the existing dialog pattern and starts hidden.
         self.assertIn('class="modal-overlay profile-delete-modal" id="qtDeleteModal" role="dialog" aria-modal="true"', html)
         self.assertRegex(html, r'id="qtDeleteModal"[^>]*\bhidden>')
-        # The Company Profile panel gets the template dropdown but no link to manage templates.
+        # Templates are chosen per pricing reference (#167 S7b): Quote Company has no template control, and
+        # Settings > Pricing Reference > Manage holds the "Quote template" dropdown, "Default (...)" first.
         company_panel = html.split('id="quoteCompanyPanel"', 1)[1].split("</section>", 1)[0]
-        self.assertIn('id="quoteTemplateSelect"', company_panel)
+        for removed in ("quoteTemplateSelect", "quoteTemplateField", "quoteTemplateNote"):
+            self.assertNotIn(removed, html + js)
+        self.assertNotIn("Quote template", company_panel)
+        field = html.split('id="pricingReferenceTemplateField"', 1)[1].split("</div>", 1)[0]
+        self.assertIn('<select id="pricingReferenceTemplateSelect" aria-describedby="pricingReferenceTemplateHelp">', field)
+        self.assertIn('<option value="default">Default (Standard)</option>', field)
+        self.assertIn("Quote template", field)
+        self.assertLess(html.index("pricing-reference-delete-controls"), html.index('id="pricingReferenceTemplateField"'))
+        self.assertIn("/quote-template`", js)
         self.assertNotIn("Manage templates", html + js)
         # The page's content security policy forbids style attributes; layout goes through the CSSOM.
         self.assertNotIn('style="', html)
@@ -23056,8 +23065,6 @@ const statuses = [];
 function appIsBusy() { return false; }
 function renderPresetStatus(message = "") { statuses.push(message); }
 
-// The Quote template dropdown is drawn by its own component; this test covers the profile buttons.
-const quoteTemplatesSettings = { renderProfileField() {} };
 eval([
   "safeId",
   "neutralizeFormulaText",
@@ -24344,6 +24351,8 @@ eval([
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+// The quote template tag field (#167 S7b) has its own tests; here it shows nothing and stays idle.
+const pricingReferenceTemplateTag = { renderField() {}, statusNotice() { return null; }, clearNotice() {}, load() {} };
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -24454,6 +24463,8 @@ assert.strictEqual(protectedPricingReferenceReason(deletionPricingReference()), 
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+// The quote template tag field (#167 S7b) has its own tests; here it shows nothing and stays idle.
+const pricingReferenceTemplateTag = { renderField() {}, statusNotice() { return null; }, clearNotice() {}, load() {} };
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -25608,7 +25619,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertIn("pricing-reference-upload-field", pricing_reference_modal)
         self.assertIn("pricing-reference-upload-field pricing-reference-delete-section", pricing_reference_modal)
         self.assertIn("pricing-reference-field-title", pricing_reference_modal)
-        self.assertIn("Select a local pricing reference pack to review and edit its pricing rows.<br>Delete saved local packs that are no longer needed.", pricing_reference_modal)
+        self.assertIn("Select a pricing reference to review its pricing rows and choose the quote template its quotes use.<br>Delete saved local packs that are no longer needed.", pricing_reference_modal)
         self.assertNotIn("Default profile references are protected.", pricing_reference_modal)
         self.assertIn("pricing-reference-template-footer", pricing_reference_modal)
         self.assertIn("is-placeholder", js)
@@ -30992,6 +31003,8 @@ assert.strictEqual(saveButton.title, "");
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+// The quote template tag field (#167 S7b) has its own tests; here it shows nothing and stays idle.
+const pricingReferenceTemplateTag = { renderField() {}, statusNotice() { return null; }, clearNotice() {}, load() {} };
 
 function extractFunction(name) {
   const marker = `function ${name}`;
