@@ -32,6 +32,7 @@ from tests.publication_storage_support import PublicationStorageCases, s
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN_PATH = ROOT / "tests" / "fixtures" / "staff-paths-golden.json"
+LOG_ROOT = ROOT / "_logs" / "app" / "publication-storage" / "pub-staff-golden"
 SERVICE_TABLES = (ROOT / "migrations" / "012_quote_api_admission.sql", ROOT / "migrations" / "014_quote_service.sql")
 SYNTHETIC_PROVIDER_KEY = "sk-synthetic-staff-golden"
 FROZEN_EPOCH = 1_796_000_000.0  # one fixed clock for wall time; the monotonic clock stays real
@@ -139,6 +140,10 @@ class StaffPaths:
             stack.enter_context(mock.patch.object(time, "time", return_value=FROZEN_EPOCH))
             stack.enter_context(mock.patch.object(s.secrets, "token_hex", side_effect=self.fixed_hex))
             stack.enter_context(mock.patch.object(s.secrets, "token_urlsafe", side_effect=self.fixed_urlsafe))
+            # Rate limits count wall time, which is frozen here: start from empty buckets.
+            stack.enter_context(mock.patch.dict(s.RATE_LIMIT_BUCKETS, {}, clear=True))
+            stack.enter_context(mock.patch.dict(s.RATE_LIMIT_OVERFLOW_BUCKETS, {}, clear=True))
+            shutil.rmtree(LOG_ROOT, ignore_errors=True)  # the fixed folder name keeps its logs between runs
             with mock.patch.object(tempfile, "TemporaryDirectory", fixed_name_directory):
                 stack.enter_context(fixture.case("memory"))
             self.add_service_tables()
@@ -171,7 +176,8 @@ class StaffPaths:
                      {"type": "draft", "payload": copy.deepcopy(review), "job_id": "job-golden-draft-review"})
             self.job(results, "draft: accepted with the fake provider",
                      {"type": "draft", "payload": copy.deepcopy(base), "job_id": "job-golden-draft-ok"})
-            drafted = json.loads(results["draft: accepted with the fake provider: poll"][1])["result"]
+            # A draft that did not finish shows as a body difference below, not an error here.
+            drafted = json.loads((results.get("draft: accepted with the fake provider: poll") or [0, "{}"])[1]).get("result", {})
             self.job(results, "basis chat: missing images",
                      {"type": "basis_chat", "payload": copy.deepcopy(no_images), "job_id": "job-golden-chat-images"})
 
@@ -180,7 +186,7 @@ class StaffPaths:
             assert status == 200, response
             version = json.loads(response)["quote_session"]["draft_version"]
             priced = {**copy.deepcopy(base), "expected_draft_version": version,
-                      **{key: copy.deepcopy(drafted[key]) for key in ("quote_basis", "quote_basis_sections", "line_items")}}
+                      **{key: copy.deepcopy(drafted.get(key) or []) for key in ("quote_basis", "quote_basis_sections", "line_items")}}
             for section in priced["quote_basis_sections"]:  # the user ticks every drafted line
                 for line in section["lines"]:
                     line["tag"] = "Include"
@@ -238,10 +244,10 @@ class StaffPathsUnchangedTest(unittest.TestCase):
     def test_every_staff_response_matches_the_base_recording(self):
         golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
         observed = StaffPaths().run()
-        self.assertEqual(list(observed), list(golden), "the case list changed")
         for name, expected in golden.items():
             with self.subTest(case=name):
-                self.assertEqual(observed[name], expected)
+                self.assertEqual(observed.get(name), expected)
+        self.assertEqual(list(observed), list(golden), "the case list changed")
 
 
 if __name__ == "__main__":
