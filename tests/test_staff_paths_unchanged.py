@@ -132,9 +132,9 @@ class StaffPaths:
         status, response = self.call("GET", f"/api/jobs/{job_id}")
         self.record(results, name + ": poll", status, response)
 
-    def run(self) -> dict[str, list]:
-        fixture = self.fixture
-        results: dict[str, list] = {}
+    @contextlib.contextmanager
+    def staged(self):
+        """The fixture with fixed ids, one frozen clock, the service tables and a fake provider."""
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(dt, "datetime", FrozenDatetime))
             stack.enter_context(mock.patch.object(time, "time", return_value=FROZEN_EPOCH))
@@ -145,11 +145,30 @@ class StaffPaths:
             stack.enter_context(mock.patch.dict(s.RATE_LIMIT_OVERFLOW_BUCKETS, {}, clear=True))
             shutil.rmtree(LOG_ROOT, ignore_errors=True)  # the fixed folder name keeps its logs between runs
             with mock.patch.object(tempfile, "TemporaryDirectory", fixed_name_directory):
-                stack.enter_context(fixture.case("memory"))
+                stack.enter_context(self.fixture.case("memory"))
             self.add_service_tables()
             stack.enter_context(mock.patch.dict(os.environ, {s.OPENROUTER_API_KEY_ENV_NAME: SYNTHETIC_PROVIDER_KEY}))
-            provider = stack.enter_context(mock.patch.object(s, "request_openai_quote_basis",
-                                                             side_effect=lambda *a, **k: synthetic_ai_draft()))
+            yield stack.enter_context(mock.patch.object(s, "request_openai_quote_basis",
+                                                        side_effect=lambda *a, **k: synthetic_ai_draft()))
+
+    def draft_version(self) -> str:
+        status, response = self.call("GET", f"/api/quote-sessions/{self.fixture.session_id}")
+        assert status == 200, response
+        return json.loads(response)["quote_session"]["draft_version"]
+
+    def priced_payload(self, base: dict, drafted: dict) -> dict:
+        """The drafted rows and basis as the browser sends them after the user ticks every line."""
+        priced = {**copy.deepcopy(base), "expected_draft_version": self.draft_version(),
+                  **{key: copy.deepcopy(drafted.get(key) or []) for key in ("quote_basis", "quote_basis_sections", "line_items")}}
+        for section in priced["quote_basis_sections"]:
+            for line in section["lines"]:
+                line["tag"] = "Include"
+        return priced
+
+    def run(self) -> dict[str, list]:
+        fixture = self.fixture
+        results: dict[str, list] = {}
+        with self.staged() as provider:
             base = copy.deepcopy(fixture.payload)
 
             # Draft (analysis) jobs.
@@ -182,14 +201,7 @@ class StaffPaths:
                      {"type": "basis_chat", "payload": copy.deepcopy(no_images), "job_id": "job-golden-chat-images"})
 
             # Normalize: the drafted rows priced, then each refusal.
-            status, response = self.call("GET", f"/api/quote-sessions/{fixture.session_id}")
-            assert status == 200, response
-            version = json.loads(response)["quote_session"]["draft_version"]
-            priced = {**copy.deepcopy(base), "expected_draft_version": version,
-                      **{key: copy.deepcopy(drafted.get(key) or []) for key in ("quote_basis", "quote_basis_sections", "line_items")}}
-            for section in priced["quote_basis_sections"]:  # the user ticks every drafted line
-                for line in section["lines"]:
-                    line["tag"] = "Include"
+            priced = self.priced_payload(base, drafted)
             self.record(results, "normalize: drafted rows priced", *self.call("POST", "/api/line-items/normalize", priced))
             self.record(results, "normalize: exchange rate refused", *self.call("POST", "/api/line-items/normalize", review))
             self.record(results, "normalize: pricing review required", *self.call("POST", "/api/line-items/normalize", moved))
@@ -203,8 +215,7 @@ class StaffPaths:
             fixture.outputs["job-golden-generate"] = (b"PK-synthetic-golden-workbook", None)
             self.job(results, "generate: accepted", {"type": "generate", "payload": copy.deepcopy(base), "job_id": "job-golden-generate"})
             fixture.outputs["job-golden-generate-pdf"] = (b"PK-synthetic-golden-workbook-2", b"%PDF-1.4\n% Synthetic golden PDF\n%%EOF\n")
-            status, response = self.call("GET", f"/api/quote-sessions/{fixture.session_id}")
-            pdf_payload = {**copy.deepcopy(base), "expected_draft_version": json.loads(response)["quote_session"]["draft_version"]}
+            pdf_payload = {**copy.deepcopy(base), "expected_draft_version": self.draft_version()}
             self.job(results, "generate pdf: accepted", {"type": "generate_pdf", "payload": pdf_payload, "job_id": "job-golden-generate-pdf"})
             no_profile = copy.deepcopy(base)
             no_profile["profile_id"] = "synthetic-missing-profile"
@@ -217,6 +228,22 @@ class StaffPaths:
             with mock.patch.object(s.subprocess, "run", side_effect=OSError("synthetic generator crash")):
                 self.job(results, "generate: generator crash",
                          {"type": "generate", "payload": copy.deepcopy(base), "job_id": "job-golden-generate-crash"})
+
+            # Two refusals at once: the first guard in staff order answers.
+            both = {**copy.deepcopy(no_details), "images": []}
+            self.job(results, "draft: missing images and details",
+                     {"type": "draft", "payload": copy.deepcopy(both), "job_id": "job-golden-draft-both"})
+            self.job(results, "basis chat: missing images and details",
+                     {"type": "basis_chat", "payload": copy.deepcopy(both), "job_id": "job-golden-chat-both"})
+            self.job(results, "generate: missing images and profile",
+                     {"type": "generate", "payload": {**copy.deepcopy(no_profile), "images": []}, "job_id": "job-golden-generate-both"})
+            self.job(results, "generate: missing details and profile",
+                     {"type": "generate", "payload": {**copy.deepcopy(no_profile), "client": no_details["client"],
+                                                      "project": no_details["project"]}, "job_id": "job-golden-generate-details"})
+            rate_and_reference = {**copy.deepcopy(review), "pricing_reference_id": "synthetic-missing-pricing",
+                                  "pricing_reference": copy.deepcopy(moved["pricing_reference"])}
+            self.record(results, "normalize: exchange rate refused and reference moved",
+                        *self.call("POST", "/api/line-items/normalize", rate_and_reference))
             results["provider calls"] = [provider.call_count, ""]
             results["service request rows"] = [self.service_request_rows(), ""]
         return results
@@ -249,6 +276,99 @@ class StaffPathsUnchangedTest(unittest.TestCase):
                 self.assertEqual(observed.get(name), expected)
         self.assertEqual(list(observed), list(golden), "the case list changed")
 
+
+
+def comparable_draft(result: dict) -> dict:
+    """A draft result without what differs per call: the job and run ids, the seal's own id and MAC."""
+    result = {key: value for key, value in result.items()
+              if key not in {"job_id", "generation_run_id", "_forensic_pricing_counts"}}
+    result["pricing_analysis_seal"] = {key: value for key, value in result["pricing_analysis_seal"].items()
+                                       if key not in {"analysis_id", "mac"}}
+    return result
+
+
+class FeatureCoresTest(unittest.TestCase):
+    """Each shared core called directly gives what its staff route gives for the same synthetic input."""
+
+    maxDiff = None
+
+    def staff_job(self, paths, name, job_type, payload, job_id):
+        results = {}
+        paths.job(results, name, {"type": job_type, "payload": copy.deepcopy(payload), "job_id": job_id})
+        start = json.loads(results[name + ": start"][1])
+        return start if name + ": poll" not in results else json.loads(results[name + ": poll"][1])["result"]
+
+    def test_each_core_matches_its_staff_route(self):
+        paths = StaffPaths()
+        with paths.staged() as provider:
+            fixture, auth = paths.fixture, paths.fixture.auth
+            base = copy.deepcopy(fixture.payload)
+
+            # Draft refusals: the staff message and its category, before any provider call.
+            no_images = {**copy.deepcopy(base), "images": []}
+            no_details = copy.deepcopy(base)
+            no_details["client"] = {**no_details["client"], "name": ""}
+            unsaved = {key: value for key, value in copy.deepcopy(base).items() if key != "quote_session"}
+            unsaved["pricing_reference_id"] = "synthetic-missing-pricing"
+            unsaved["pricing_reference"] = {**unsaved["pricing_reference"], "id": "synthetic-missing-pricing"}
+            for name, payload, category in (("images", no_images, "images_missing"),
+                                            ("details", no_details, "quote_details_missing"),
+                                            ("reference", unsaved, "preflight")):
+                with self.subTest(draft_refusal=name):
+                    core = s.draft_quote_core(payload, auth_session=auth)
+                    staff = self.staff_job(paths, name, "draft", payload, f"job-core-draft-{name}")
+                    self.assertEqual((core.refusal, core.result), (category, staff))
+            self.assertEqual(provider.call_count, 0, "a refused draft reached the provider")
+
+            # Draft analysis.
+            core = s.draft_quote_core(base, auth_session=auth)
+            staff = self.staff_job(paths, "draft", "draft", base, "job-core-draft")
+            self.assertEqual(core.refusal, "")
+            self.assertEqual(comparable_draft(core.result), comparable_draft(staff))
+            self.assertEqual(provider.call_count, 2)
+
+            # Pricing: the normalize route answers the core's rows or its blocked result.
+            priced = paths.priced_payload(base, staff)
+            review = copy.deepcopy(base)
+            review["quote_session"]["draft_state"]["quoteDetails"]["exchange_rate"] = 0
+            for name, payload in (("priced", priced), ("exchange rate", review), ("reference", unsaved)):
+                with self.subTest(pricing=name):
+                    pricing = s.price_line_items(copy.deepcopy(payload), auth_session=auth)
+                    status, body = paths.call("POST", "/api/line-items/normalize", payload)
+                    expected = ((400, pricing.blocked) if pricing.blocked is not None
+                                else (200, {"status": "normalized", "line_items": pricing.line_items}))
+                    self.assertEqual((status, json.loads(body)), expected)
+            self.assertTrue(s.price_line_items(copy.deepcopy(priced), auth_session=auth).line_items)
+
+            # Render: the generator's result as the staff job reports it, with no quote-session change.
+            payload = s.generation_payload_with_profile_defaults(copy.deepcopy(base), auth_session=auth)
+            payload = s.payload_with_database_pricing_reference_detail(payload, auth_session=auth)
+            job_tmp, output_dir = fixture.root / "scratch" / "job-core-render", fixture.root / "out" / "job-core-render"
+            job_tmp.mkdir(parents=True)
+            output_dir.mkdir(parents=True)
+            fixture.outputs["job-core-render"] = (b"PK-synthetic-core-workbook", None)
+            version = paths.draft_version()
+            render = s.render_quote_files(payload, job_id="job-core-render", job_tmp=job_tmp,
+                                          output_dir=output_dir, auth_session=auth)
+            self.assertIsInstance(render, s.QuoteRender)
+            self.assertEqual((output_dir / "quotation.xlsx").read_bytes(), b"PK-synthetic-core-workbook")
+            self.assertEqual(paths.draft_version(), version, "rendering changed the quote session")
+            fixture.outputs["job-core-generate"] = (b"PK-synthetic-core-workbook", None)
+            staff = self.staff_job(paths, "generate", "generate", base, "job-core-generate")
+            for key in ("status", "return_code", "pricing_matches", "output_rows", "export_status", "pdf_mode", "errors"):
+                with self.subTest(render=key):
+                    self.assertEqual(render.result.get(key), staff.get(key))
+
+            no_profile = {**copy.deepcopy(payload), "profile_id": "synthetic-missing-profile"}
+            stop = s.render_quote_files(no_profile, job_id="job-core-render", job_tmp=job_tmp,
+                                        output_dir=output_dir, auth_session=auth)
+            self.assertEqual((stop.category, stop.errors), ("profile_layout_unavailable", (s.PROFILE_SELECTION_ERROR_MESSAGE,)))
+            with mock.patch.object(s.subprocess, "run", side_effect=OSError("synthetic generator crash")):
+                stop = s.render_quote_files(payload, job_id="job-core-render", job_tmp=job_tmp,
+                                            output_dir=output_dir, auth_session=auth)
+            self.assertEqual(stop.category, "generator_execution_failed")
+            self.assertRegex(stop.error_reference, r"^ERR-[0-9A-F]{8}$")
+            self.assertEqual(paths.service_request_rows(), 0)
 
 if __name__ == "__main__":
     if "--record" in sys.argv:

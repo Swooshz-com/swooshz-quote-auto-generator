@@ -87,6 +87,26 @@
   200,
   "{\n  \"job_id\": \"job-golden-generate-crash\",\n  \"type\": \"generate\",\n  \"status\": \"failed\",\n  \"created_at\": \"2026-11-30T00:53:20Z\",\n  \"updated_at\": \"2026-11-30T00:53:20Z\",\n  \"generation_run_id\": \"run-000000000000000000000035\",\n  \"result\": {\n    \"status\": \"failed\",\n    \"errors\": [\n      \"Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0000003B.\"\n    ],\n    \"error_reference\": \"ERR-0000003B\",\n    \"generation_run_id\": \"run-000000000000000000000035\"\n  },\n  \"errors\": [\n    \"Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0000003B.\"\n  ]\n}"
  ],
+ "draft: missing images and details: start": [
+  400,
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ]\n}"
+ ],
+ "basis chat: missing images and details: start": [
+  400,
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ]\n}"
+ ],
+ "generate: missing images and profile: start": [
+  400,
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"generation_run_id\": \"run-00000000000000000000003f\"\n}"
+ ],
+ "generate: missing details and profile: start": [
+  400,
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Fill quote details before continuing: Client name, Quotation Title.\"\n  ],\n  \"generation_run_id\": \"run-000000000000000000000046\"\n}"
+ ],
+ "normalize: exchange rate refused and reference moved": [
+  400,
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Pricing review required: saved quote commercial state requires review before generation.\"\n  ],\n  \"quoteCommercialReview\": {\n    \"schema\": \"swooshz.quote-commercial-review.v1\",\n    \"version\": 1,\n    \"status\": \"REVIEW_REQUIRED\",\n    \"reason_code\": \"pricing_reference_unavailable\",\n    \"blocked_identity\": {\n      \"id\": \"publication-pricing-memory\",\n      \"source\": \"company\"\n    }\n  }\n}"
+ ],
  "provider calls": [
   1,
   ""
