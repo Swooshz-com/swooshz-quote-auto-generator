@@ -12736,6 +12736,7 @@ class RequestWork:
         self._open: list[_RequestWorkConnection] = []
         self._schema_ready: set[tuple[Any, ...]] = set()
         self._closed = False
+        self._end_stage_before_ai_calls = False
 
     @classmethod
     def current(cls) -> "RequestWork | None":
@@ -12771,6 +12772,28 @@ class RequestWork:
         work._schema_ready.clear()
         for held in idle:
             work._discard(held)
+
+    @classmethod
+    @contextlib.contextmanager
+    def end_stage_before_ai_calls(cls):
+        """Within the active RequestWork, end the stage at each `before_ai_call`, so no connection
+        stays open through a paid AI call. Staff routes and jobs never ask for it."""
+        work = cls.current()
+        if work is None:
+            yield
+            return
+        previous = work._end_stage_before_ai_calls
+        work._end_stage_before_ai_calls = True
+        try:
+            yield
+        finally:
+            work._end_stage_before_ai_calls = previous
+
+    @classmethod
+    def before_ai_call(cls) -> None:
+        work = cls.current()
+        if work is not None and work._end_stage_before_ai_calls:
+            cls.end_stage()
 
     @property
     def open_connections(self) -> int:
@@ -20296,6 +20319,7 @@ def gateway_attempt(configuration, operation, attempt, status, duration, details
 
 
 def gateway_request(gateway: AiGateway, operation: str, body: dict[str, Any], *, send_budget=None, draft_batch=False, response_contract=None) -> dict[str, Any]:
+    RequestWork.before_ai_call()
     try:
         return gateway.request(operation, body, **({"send_budget": send_budget} if send_budget is not None else {}),
                                **({"draft_batch": True} if draft_batch else {}),
@@ -22142,6 +22166,30 @@ class AIModelOutputError(OpenAIAnalysisError):
         self.diagnostics = diagnostics or {}
 
 
+# The provider sent back nothing to analyse: no connection or no reply, an HTTP error status, or no
+# credential. A reply that arrived but was unusable (shape, JSON, contract, schema, normalization)
+# is an analysis failure instead.
+PROVIDER_NO_ANSWER_BOUNDARIES = frozenset({"provider_transport", "provider_http"})
+
+
+class ProviderUnavailableError(RuntimeError):
+    """Raised by `draft_quote_basis` when its caller asks for it and the provider gave no answer.
+
+    The quote service's draft step lets it reach its job runner, which ends the request
+    RECOVERY_REQUIRED (the outcome of a paid call is unknown, never called twice). Staff callers
+    never ask: they get the blocked or local-starter draft as before.
+    """
+
+    def __init__(self, reason: str, error_reference: str) -> None:
+        super().__init__("AI provider gave no answer.")
+        self.reason = reason
+        self.error_reference = error_reference
+
+
+def provider_gave_no_answer(exc: OpenAIAnalysisError) -> bool:
+    return isinstance(exc, AIConfigurationError) or exc.diagnostics.get("failure_boundary") in PROVIDER_NO_ANSWER_BOUNDARIES
+
+
 def safe_ai_diagnostic_enum(value: Any) -> str:
     text = clean_text(value).lower()
     return text if re.fullmatch(r"[a-z0-9][a-z0-9_.:/-]{0,63}", text) else ""
@@ -22787,7 +22835,9 @@ def build_quote_draft_prompt(
     project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
     client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
     profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
-    generator_label = clean_text(payload.get("generator_label")) or clean_text(profile.config.get("label")) or "Quotation"
+    # A database profile is its settings mapping; a file profile pack carries them as `config`.
+    profile_settings = profile.config if isinstance(profile, ProfilePack) else profile
+    generator_label = clean_text(payload.get("generator_label")) or clean_text(profile_settings.get("label")) or "Quotation"
     user_feedback = clean_multiline(payload.get("user_feedback"))
     include_current_draft = bool(user_feedback)
     line_items = payload.get("line_items") if include_current_draft and isinstance(payload.get("line_items"), list) else []
@@ -28788,7 +28838,15 @@ def completed_draft_with_pricing_reference_snapshot(
 
 
 @scoped_ai_transport_operation("draft_quote_basis")
-def draft_quote_basis(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, Any]:
+def draft_quote_basis(
+    payload: dict[str, Any],
+    auth_session: dict[str, Any] | None = None,
+    *,
+    raise_provider_unavailable: bool = False,
+) -> dict[str, Any]:
+    """The staff draft's analysis. `raise_provider_unavailable` (the quote service's draft step only)
+    raises `ProviderUnavailableError` where the provider gave no answer, instead of the blocked
+    result or the local starter draft staff get."""
     payload = copy.deepcopy(payload) if isinstance(payload, dict) else {}
     if pricing_reference_snapshot_for_payload(payload) is None:
         snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session)
@@ -28832,7 +28890,7 @@ def draft_quote_basis(payload: dict[str, Any], auth_session: dict[str, Any] | No
     analysis_mode = draft_analysis_mode(payload)
     draft_configuration = capture_openai_draft_configuration(analysis_mode, operation_owner=current_ai_transport_owner())
     draft_model = draft_configuration.model
-    if protected_mode and not openai_key:
+    if (protected_mode or raise_provider_unavailable) and not openai_key:
         error_reference = new_error_reference()
         log_ai_call_attempt(
             feature="draft_quote_basis",
@@ -28853,11 +28911,14 @@ def draft_quote_basis(payload: dict[str, Any], auth_session: dict[str, Any] | No
             model=draft_model,
             missing_env=[missing_env],
         )
+        if raise_provider_unavailable:
+            raise ProviderUnavailableError("remote_ai_unconfigured", error_reference)
         return protected_ai_draft_blocked_result(error_reference)
 
     if openai_key:
         attempt_started_at = time.perf_counter()
         try:
+            RequestWork.before_ai_call()
             ai_basis = request_openai_quote_basis(
                 payload,
                 openai_key,
@@ -28976,6 +29037,8 @@ def draft_quote_basis(payload: dict[str, Any], auth_session: dict[str, Any] | No
                     **provider_failure_details,
                 },
             )
+            if raise_provider_unavailable and provider_gave_no_answer(exc):
+                raise ProviderUnavailableError("remote_ai_failed", error_reference) from None
             if protected_mode or draft_configuration.response_contract is not None or isinstance(exc, DraftBatchError) or exc.diagnostics.get("failure_boundary") in {
                 "model_output_contract", "model_output_json", "provider_response_shape", "provider_response_contract", "provider_response_schema", "application_normalization",
             } or exc.diagnostics.get("response_contract_reason"):
@@ -34489,12 +34552,14 @@ def draft_quote_core(
     auth_session: dict[str, Any] | None = None,
     *,
     before_analysis: Callable[[], None] | None = None,
+    raise_provider_unavailable: bool = False,
 ) -> QuoteDraft:
     """The staff draft's guards then its analysis, without the job, spend claim or forensics run.
 
     The staff path runs the same guards in `create_job` (around its job and spend steps) and the
     analysis in its worker; the quote service's draft step (`webapp/quote_steps.py`) calls this
-    whole. `before_analysis` runs once every guard passed, right before the paid analysis call.
+    whole. `before_analysis` runs once every guard passed, before the analysis.
+    `raise_provider_unavailable` is passed to `draft_quote_basis`.
     """
     payload = dict(payload)
     for key in ("_generation_run_id", "_forensic_quote_session_id", "_pricing_reference_snapshot"):
@@ -34510,7 +34575,8 @@ def draft_quote_core(
         return QuoteDraft(result, refusal.category)
     if before_analysis is not None:
         before_analysis()
-    return QuoteDraft(draft_quote_basis(payload, auth_session=auth_session))
+    return QuoteDraft(draft_quote_basis(payload, auth_session=auth_session,
+                                        raise_provider_unavailable=raise_provider_unavailable))
 
 
 def create_job(

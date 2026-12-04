@@ -5,8 +5,12 @@ pricing reference, profile and tax), calls the shared core for the step and turn
 result into a `StepOutcome` through one table per step. Before any paid call the draft step reads
 every design file the request lists, checks its size, SHA-256 and media, and the draft core runs its
 pricing-reference and quote-detail guards; a refusal ends `needs_input` without calling the
-provider or marking spend. A provider, storage or generator error is raised: the runner ends a draft with it as
-`RECOVERY_REQUIRED` and reruns price and export.
+provider or marking spend. When the provider gives no answer (no connection or reply, an HTTP
+error status, no credential) the core raises `ProviderUnavailableError`; a reply that arrived but
+was unusable is `ANALYSIS_FAILED`. A provider, storage or generator error is raised: the runner ends
+a draft with it as `RECOVERY_REQUIRED` (never a second paid call) and reruns price and export. No
+database connection stays open through a paid call: the draft step ends its database stage right
+before the analysis and before each provider send.
 
 Nothing in the app composes this yet. Slice E supplies the durable design-file reader, the
 artifact store, the spend recorder, the workspace auth-session view and the quote details source;
@@ -63,7 +67,7 @@ class StepFailed(RuntimeError):
 class FeatureCores:
     """The shared feature code the steps call (`webapp/server.py` in the app, fakes nowhere)."""
 
-    draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis)
+    draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis, raise_provider_unavailable)
     validate_designs: Callable[[dict[str, Any]], Any]  # raises design_error for unusable media
     design_error: type
     price: Callable[..., Any]            # price_line_items(payload, auth_session)
@@ -74,7 +78,7 @@ class FeatureCores:
     render_type: type
     work_root: Callable[[], Path]
     work_scope: Callable[[], ContextManager[Any]]  # one step's database work (RequestWork.scope)
-    end_stage: Callable[[], None]                  # close idle connections before a long outside call
+    no_connection_through_ai: Callable[[], ContextManager[Any]]  # end the stage before each AI call
     pricing_unavailable_messages: frozenset[str]
 
     @classmethod
@@ -91,7 +95,7 @@ class FeatureCores:
             render_type=server.QuoteRender,
             work_root=server.configured_tmp_root,
             work_scope=server.RequestWork.scope,
-            end_stage=server.RequestWork.end_stage,
+            no_connection_through_ai=server.RequestWork.end_stage_before_ai_calls,
             pricing_unavailable_messages=frozenset({
                 server.PRICING_REFERENCE_SELECTION_ERROR_MESSAGE,
                 server.QUOTE_COMMERCIAL_REVIEW_MESSAGE,
@@ -169,7 +173,7 @@ class FeatureSteps:
     # Each step shares its database connections across its reads, as a staff request or job stage does.
 
     def draft(self, request: RequestRecord) -> StepOutcome:
-        with self._cores.work_scope():
+        with self._cores.work_scope(), self._cores.no_connection_through_ai():
             return self._draft(request)
 
     def price(self, request: RequestRecord) -> StepOutcome:
@@ -179,11 +183,6 @@ class FeatureSteps:
     def export(self, request: RequestRecord, formats: tuple[str, ...], tax_rate: str | None) -> StepOutcome:
         with self._cores.work_scope():
             return self._export(request, formats, tax_rate)
-
-    def _before_analysis(self, request: RequestRecord) -> None:
-        # The spend mark first, then no connection stays open through the paid call.
-        self._spend.record(request)
-        self._cores.end_stage()
 
     def _draft(self, request: RequestRecord) -> StepOutcome:
         images = self._images(request)
@@ -195,8 +194,10 @@ class FeatureSteps:
             self._cores.validate_designs(payload)
         except self._cores.design_error:
             return _needs("DESIGN_REQUIRED")
+        # Spend is marked once every guard passed, before the analysis.
         drafted = self._cores.draft(payload, self._session_view(request),
-                                    before_analysis=lambda: self._before_analysis(request))
+                                    before_analysis=lambda: self._spend.record(request),
+                                    raise_provider_unavailable=True)
         if drafted.refusal:
             code = DRAFT_REFUSALS.get(drafted.refusal)
             if code is None:
@@ -211,6 +212,7 @@ class FeatureSteps:
             return StepOutcome("ok", {key: value for key, value in result.items() if not key.startswith("_")})
         if status == "blocked":
             if result.get("error_reference"):
+                # The provider replied, but the reply could not be used.
                 return StepOutcome("failed", error_code="ANALYSIS_FAILED")
             if self._pricing_unavailable(result):
                 return _needs("PRICING_REFERENCE_UNAVAILABLE")

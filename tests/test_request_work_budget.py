@@ -354,8 +354,9 @@ class RouteBudget:
     # The quote service's feature steps (#306 D2b-2), called directly so only the cores' own work is
     # counted, not the service's request and job transactions. Status is the step outcome. Each step
     # runs in one RequestWork scope (without it: 21, 42 and 81 connections).
-    # Draft: the staff draft guards, then a second connection after the stage ends before the paid
-    # call; no job, spend claim or forensic run. Price: the normalize route's chain without the
+    # Draft: the staff draft guards and the analysis's own reads, the stage ended right before the
+    # paid call (no connection open there), then a second connection for the drafted result; no
+    # job, spend claim or forensic run. Price: the normalize route's chain without the
     # route's session reads (16 statements against 22). Export: the generate job's checks and render
     # with no quote-session publication or forensic run (31 statements against the worker's 115).
     SERVICE_EXPECTED = {
@@ -373,7 +374,17 @@ class RouteBudget:
             meter = Meter(world.fixture.backend, stack)
             rid = world.create().request_id
             step = lambda call: lambda: call().status
+            open_at_analysis = []
+            analysis = world.provider.side_effect
+
+            def provider(*args, **kwargs):
+                with meter.lock:
+                    open_at_analysis.append(meter.counts["opened"] - meter.counts["closed"])
+                return analysis(*args, **kwargs)
+            world.provider.side_effect = provider
             self.measure(meter, "service draft step", step(lambda: world.steps.draft(world.request(rid))))
+            self.assertEqual(open_at_analysis, [0], "a database connection stayed open through the paid analysis")
+            world.provider.side_effect = analysis
             world.runner.run_once()
             world.price(rid)
             world.runner.run_once()

@@ -462,13 +462,18 @@ the owner-approved CI lane.
   the generator gets the brief the staff render core builds, no staff quote
   session, publication or generation run is written, and each row of the step
   outcome table: unusable design files, pricing reference and quote detail
-  refusals before any spend mark or provider call, unusable analysis, provider
-  errors and worker deaths never calling twice, export reruns after a
-  generator crash or storage error, and unmapped results raising. The real
+  refusals before any spend mark or provider call, each draft refusal's code,
+  provider failures through the real gateway and transport with only the HTTPS
+  opener faked (a timeout, 5xx or 429 and no credential end
+  `RECOVERY_REQUIRED` and never send twice; an unusable reply ends
+  `ANALYSIS_FAILED`; no connection open at the send), worker deaths never
+  calling twice, export pricing refusals, export reruns after a generator
+  crash or storage error, and unmapped results raising. The real
   generator case pins today's limit: without confirmed catalogue prices the
   export asks for confirmation. The budget rows "service draft step", "service
   price step" and "service export step" count each step's database work, with
-  no connection open while the generator runs. Nothing in the app calls the
+  no connection open during the paid analysis or while the generator runs.
+  Nothing in the app calls the
   steps yet, so browser and owner UAT are not required.
 
 - Pricing-reference startup and first Customer entry: Run

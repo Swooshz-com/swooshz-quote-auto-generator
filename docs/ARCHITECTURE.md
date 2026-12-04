@@ -79,9 +79,15 @@ and forensics). It builds the staff feature payload from the request (design
 files, notes as known details, captured pricing reference, profile and tax) and
 maps each core result to a step outcome through one table; a result no row
 covers raises, never a silent ok. Before the paid call it reads every design
-file again (size, SHA-256, media) and lets the draft guards refuse, marks spend
-only once they pass, and ends the database stage so no connection stays open
-through the call. Each step runs in one `RequestWork` scope. Export writes no
+file again (size, SHA-256, media) and lets the draft guards refuse, and marks
+spend only once they pass. The draft step's `RequestWork` ends its stage right
+before the analysis and before each provider send
+(`RequestWork.end_stage_before_ai_calls`, which staff paths never use), so no
+connection stays open through the paid call. When the provider gives no answer
+(no reply, an HTTP error status, no credential) the draft core raises
+`ProviderUnavailableError` and the runner ends the request
+`RECOVERY_REQUIRED`, never calling again; a reply that arrived but cannot be
+used is `ANALYSIS_FAILED`. Each step runs in one `RequestWork` scope. Export writes no
 staff quote session, publication or forensic run. Nothing in the app composes
 the service or the steps yet: slice E supplies the durable design-file reader,
 artifact store, spend recorder, workspace auth-session view and quote details,

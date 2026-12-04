@@ -13,18 +13,23 @@ import copy
 import dataclasses
 import hashlib
 import inspect
+import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
 from tests import quote_steps_support as sup
 from tests import test_runtime_privilege_contract as runtime
+from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.publication_storage_support import s
 from webapp import quote_service as qs
 from webapp import quote_steps
+from webapp.ai_gateway import OPENROUTER_RESPONSES_URL
 
 
 class Crash(BaseException):
@@ -34,6 +39,21 @@ class Crash(BaseException):
 def outcome(world, request_id):
     record = world.request(request_id)
     return record.state, world.job(record.active_job_id or last_job(world, request_id)).error_code
+
+
+def timed_out(request):
+    raise TimeoutError("synthetic provider timeout")
+
+
+def http_status(status):
+    def reply(request):
+        raise urllib.error.HTTPError(OPENROUTER_RESPONSES_URL, status, "synthetic", {}, io.BytesIO(b"{}"))
+    return reply
+
+
+def unusable_reply(request):
+    """A complete provider reply whose text is not the draft's JSON."""
+    return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], "Synthetic text, not JSON"))
 
 
 def last_job(world, request_id):
@@ -172,25 +192,39 @@ class StepsCases:
             self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
             self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
 
-    def test_unusable_analysis_fails_and_a_provider_error_never_calls_again(self):
+    def test_a_provider_that_gave_no_answer_needs_recovery_and_is_never_called_again(self):
+        # The real analysis, gateway and transport; only the HTTPS opener is fake. No reply (a
+        # timeout) or an error status leaves the paid call's outcome unknown: RECOVERY_REQUIRED, and
+        # the reclaim never sends again. No database connection is open at the send.
         with self.world() as world:
-            world.provider.side_effect = s.OpenAIAnalysisError(
-                "synthetic unusable answer", diagnostics={"failure_boundary": "model_output_json"})
+            for name, reply in (("timeout", timed_out), ("upstream 503", http_status(503)),
+                                ("upstream 500", http_status(500)), ("rate limited 429", http_status(429))):
+                with self.subTest(provider=name), sup.real_provider_path(world, reply) as opener:
+                    rid = world.create().request_id
+                    world.runner.run_once()
+                    world.now += qs.LEASE_SECONDS
+                    while world.runner.run_once():
+                        pass
+                    self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                                     (("failed", "RECOVERY_REQUIRED"), 1, [0]))
+
+    def test_a_reply_that_cannot_be_used_is_an_analysis_failure(self):
+        with self.world() as world, sup.real_provider_path(world, unusable_reply) as opener:
             rid = world.create().request_id
             world.runner.run_once()
-            self.assertEqual(outcome(world, rid), ("failed", "ANALYSIS_FAILED"))
-            self.assertEqual(world.provider.call_count, 1)
+            self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                             (("failed", "ANALYSIS_FAILED"), 1, [0]))
 
-            world.provider.side_effect = RuntimeError("synthetic transport failure")
+    def test_no_provider_credential_needs_recovery_without_a_send(self):
+        with self.world() as world, sup.real_provider_path(world, timed_out) as opener,                 mock.patch.dict(os.environ):
+            os.environ.pop(s.OPENROUTER_API_KEY_ENV_NAME, None)
             rid = world.create().request_id
             world.runner.run_once()
-            self.assertEqual(outcome(world, rid), ("failed", "RECOVERY_REQUIRED"))
-            world.now += qs.LEASE_SECONDS
-            while world.runner.run_once():
-                pass
-            self.assertEqual(world.provider.call_count, 2)
+            self.assertEqual((outcome(world, rid), opener.sends, world.provider.call_count),
+                             (("failed", "RECOVERY_REQUIRED"), 0, 0))
 
-            # A worker dying inside the paid call: the reclaim ends it, never a second call.
+    def test_a_worker_dying_in_the_paid_call_is_never_called_again(self):
+        with self.world() as world:
             world.provider.side_effect = Crash()
             rid = world.create().request_id
             with self.assertRaises(Crash):
@@ -200,8 +234,14 @@ class StepsCases:
             while world.runner.run_once():
                 pass
             self.assertEqual(outcome(world, rid), ("failed", "RECOVERY_REQUIRED"))
-            self.assertEqual(world.provider.call_count, 3)
-            self.assertEqual([mark[1] for mark in world.spend.marks], [0, 1, 2])
+            self.assertEqual((world.provider.call_count, [mark[1] for mark in world.spend.marks]), (1, [0]))
+
+    def test_known_details_past_the_staff_limit_need_input_before_the_paid_call(self):
+        with self.world() as world:
+            rid = world.create(notes="Synthetic booth note. " * 100).request_id
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
+            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
 
     def test_export_outcomes_and_reruns(self):
         with self.world() as world:
@@ -289,7 +329,8 @@ class StepsCases:
             world.runner.run_once()
             self.assertEqual(world.request(rid).state, "completed")
             service_brief = world.briefs[-1]
-            # The staff generate job's chain on the same request: profile defaults, checks, reference detail.
+            # The staff generate job's chain on the same request: profile defaults, checks, reference
+            # detail, and the tax the staff render derives itself (the service passes its captured tax).
             record = world.request(rid)
             payload = {**world.steps._payload(record), **quote_steps.confirmed_basis(record.json("basis_json")),
                        "images": world.steps._images(record), "line_items": record.json("priced_json")["line_items"]}
@@ -299,8 +340,7 @@ class StepsCases:
             root = world.fixture.root / "scratch" / "svc-staff-render"
             (root / "work").mkdir(parents=True)
             render = s.render_quote_files(payload, job_id="svc-staff-render", job_tmp=root / "work",
-                                          output_dir=root / "svc-staff-render", auth_session=world.fixture.auth,
-                                          brief_tax={"label": "GST", "rate": 0.09})
+                                          output_dir=root / "svc-staff-render", auth_session=world.fixture.auth)
             self.assertIsInstance(render, s.QuoteRender)
             staff_brief = world.briefs[-1]
             for brief in (service_brief, staff_brief):
@@ -357,7 +397,7 @@ class StepTableTest(unittest.TestCase):
         for result, expected in cases:
             with self.subTest(result=result):
                 spend = []
-                steps = self.steps(draft=lambda payload, auth, before_analysis, result=result: (
+                steps = self.steps(draft=lambda payload, auth, before_analysis, result=result, **kwargs: (
                     before_analysis(), s.QuoteDraft(result))[1])
                 steps._spend = mock.Mock(record=spend.append)
                 self.assertEqual(steps.draft(self.record()), expected)
@@ -372,6 +412,42 @@ class StepTableTest(unittest.TestCase):
                 steps._designs.files = {digest: content for digest in steps._designs.files} if content else {}
                 self.assertEqual(steps.draft(self.record()), qs.StepOutcome("needs_input", error_code="DESIGN_REQUIRED"))
 
+    def test_each_draft_refusal_gives_its_v1_code_without_spend(self):
+        # The v1 codes, written out here rather than read from the table they check.
+        expected = {
+            "known_details_invalid": "NEEDS_INPUT", "quote_details_missing": "NEEDS_INPUT",
+            "images_missing": "DESIGN_REQUIRED", "image_limit": "DESIGN_REQUIRED",
+            "pricing_reference_unavailable": "PRICING_REFERENCE_UNAVAILABLE",
+            "pricing_reference_invalid": "PRICING_REFERENCE_UNAVAILABLE",
+            "commercial_review_required": "PRICING_REFERENCE_UNAVAILABLE",
+            "exchange_rate_invalid": "PRICING_REFERENCE_UNAVAILABLE",
+            "profile_invalid": "PRICING_REFERENCE_UNAVAILABLE",
+        }
+        self.assertEqual(set(expected), set(quote_steps.DRAFT_REFUSALS))
+        for category, code in expected.items():
+            with self.subTest(refusal=category):
+                steps = self.steps(draft=lambda *a, category=category, **k: s.QuoteDraft(
+                    {"status": "blocked", "errors": ["Synthetic refusal"]}, category))
+                self.assertEqual(steps.draft(self.record()), qs.StepOutcome("needs_input", error_code=code))
+                steps._spend.record.assert_not_called()
+
+    def test_export_pricing_refusals_are_the_pricing_reference_and_other_gaps_need_input(self):
+        basis = json.dumps({"quote_basis_sections": [], "line_items": []})
+        cases = [(message, "PRICING_REFERENCE_UNAVAILABLE", lambda payload, auth: payload)
+                 for message in (s.PRICING_REFERENCE_SELECTION_ERROR_MESSAGE, s.QUOTE_COMMERCIAL_REVIEW_MESSAGE,
+                                 s.PROFILE_SELECTION_ERROR_MESSAGE)]
+        cases.append(("Synthetic missing client name.", "NEEDS_INPUT", lambda payload, auth: payload))
+        cases.append((None, "PRICING_REFERENCE_UNAVAILABLE", lambda payload, auth: None))
+        for message, code, resolve in cases:
+            with self.subTest(error=message or "reference detail did not resolve"):
+                steps = self.steps(generation_defaults=lambda payload, auth: payload,
+                                   generation_errors=lambda payload, auth, message=message: (
+                                       ["Synthetic other gap.", message] if message else []),
+                                   resolve_pricing=resolve,
+                                   render=lambda *a, **k: self.fail("rendered past a refusal"))
+                record = self.record(basis_json=basis, priced_json=json.dumps({"line_items": []}))
+                self.assertEqual(steps.export(record, ("xlsx",), None), qs.StepOutcome("needs_input", error_code=code))
+
     def test_unmapped_results_raise_never_a_silent_ok(self):
         draft_cases = (s.QuoteDraft({"status": "blocked", "errors": ["Synthetic new refusal"]}, "synthetic_new"),
                        s.QuoteDraft({"status": "blocked", "errors": ["Synthetic new refusal"]}),
@@ -381,11 +457,6 @@ class StepTableTest(unittest.TestCase):
                 steps = self.steps(draft=lambda *a, result=drafted, **k: result)
                 with self.assertRaises(quote_steps.StepFailed):
                     steps.draft(self.record())
-        for code, drafted in (("NEEDS_INPUT", s.QuoteDraft({}, "quote_details_missing")),
-                              ("PRICING_REFERENCE_UNAVAILABLE", s.QuoteDraft({}, "exchange_rate_invalid")),
-                              ("DESIGN_REQUIRED", s.QuoteDraft({}, "image_limit"))):
-            steps = self.steps(draft=lambda *a, result=drafted, **k: result)
-            self.assertEqual(steps.draft(self.record()), qs.StepOutcome("needs_input", error_code=code))
         stop = s.QuoteRenderStop("synthetic_stop")
         steps = self.steps(render=lambda *a, **k: stop, generation_defaults=lambda payload, auth: payload,
                            generation_errors=lambda payload, auth: [], resolve_pricing=lambda payload, auth: payload)

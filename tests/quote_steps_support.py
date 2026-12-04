@@ -207,6 +207,44 @@ def composed_world(database_url=None, admin=None):
         yield world
 
 
+REAL_ANALYSIS = s.request_openai_quote_basis  # the real analysis call, captured before any test patches it
+
+
+class ProviderOpener:
+    """The HTTPS opener under the real gateway and transport: the one fake on the paid call's path.
+
+    `reply` is called with the request and returns a response or raises what the network would.
+    Each send records how many database connections the draft step's RequestWork held at that moment.
+    """
+
+    def __init__(self, reply):
+        self.reply, self.sends, self.open_at_send = reply, 0, []
+
+    def open(self, request, timeout=None):
+        self.sends += 1
+        work = s.RequestWork.current()
+        self.open_at_send.append(None if work is None else work.open_connections)
+        return self.reply(request)
+
+
+@contextlib.contextmanager
+def real_provider_path(world, reply):
+    """Run the draft's real analysis: request_openai_quote_basis, gateway_request, AiGateway and
+    BoundedHttpsTransport, with only the HTTPS opener replaced. Yields the opener."""
+    from webapp.ai_gateway import BoundedHttpsTransport
+    fake = ProviderOpener(reply)
+
+    def initialize(subject, *, opener=None):
+        subject._opener = fake
+    with mock.patch.object(BoundedHttpsTransport, "__init__", initialize):
+        previous = world.provider.side_effect
+        world.provider.side_effect = REAL_ANALYSIS
+        try:
+            yield fake
+        finally:
+            world.provider.side_effect = previous
+
+
 def postgres_admin_opener(url):
     """An admin opener for `composed_world` on an admin URL resolved before the world opens.
 
