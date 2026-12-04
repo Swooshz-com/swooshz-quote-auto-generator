@@ -247,7 +247,7 @@ class StaffPathsUnchangedTest(unittest.TestCase):
 if __name__ == "__main__":
     if "--record" in sys.argv:
         GOLDEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-        GOLDEN_PATH.write_text(json.dumps(StaffPaths().run(), indent=1, sort_keys=False) + "\n", encoding="utf-8")
+        GOLDEN_PATH.write_text(json.dumps(StaffPaths().run(), indent=1) + "\n", encoding="utf-8", newline="\n")
         print(f"recorded {GOLDEN_PATH}")
     else:
         unittest.main()
