@@ -202,7 +202,7 @@ class QuoteTemplateStoreContract:
         saved, other = mine.create(definition("Mine")), theirs.create(definition("Theirs"))
 
         def names(store):
-            return [(item["name"], item["is_default"]) for item in store.names()]
+            return [(item["name"], item["is_default"]) for item in store.list()]
 
         self.assertEqual((names(mine), names(theirs)), ([("Mine", False)], [("Theirs", False)]))
         # Making one template the default neither marks nor clears anything in the other workspace.
@@ -244,13 +244,22 @@ class SqliteQuoteTemplateStoreTest(QuoteTemplateStoreContract, unittest.TestCase
     def storage(self, workspace=WORKSPACE):
         return s.DatabaseSqagStorage(self.url, workspace, "admin", "admin-user")
 
-    # SQLite only: in the PostgreSQL fixture the runtime role holds migration 013's grants, not those on profiles.
-    def test_profile_counts_stay_in_their_workspace(self):
+    # SQLite only: this writes a pack row straight into the table to set up the count.
+    def test_pack_counts_stay_in_their_workspace(self):
         mine, theirs = self.store(), self.store("workspace-other")
         saved = mine.create(definition("Mine"))
-        self.storage("workspace-other")._upsert_payload("sqag_profiles", "profile_id", "synthetic-theirs", {
-            "id": "synthetic-theirs", "quote_template_id": saved["id"]})
-        self.assertEqual((mine.usage("standard"), theirs.usage("standard")), ({}, {saved["id"]: 1}))
+        other = self.storage("workspace-other")
+        for reference_id, tag in (("synthetic-tagged", saved["id"]), ("synthetic-standard", "standard"),
+                                  ("synthetic-untagged", None), ("synthetic-dangling", "tpl-" + "b" * 32),
+                                  ("synthetic-damaged-list", [saved["id"]]), ("synthetic-damaged-map", {"id": "standard"})):
+            payload = {"id": reference_id, "items": []}
+            if tag is not None:
+                payload["quote_template_id"] = tag
+            other._upsert_payload("sqag_pricing_references", "reference_id", reference_id, payload)
+        # Untagged packs, packs tagged with a template that is gone and damaged tags count for the default.
+        self.assertEqual(mine.usage("standard", {saved["id"]}), {})
+        self.assertEqual(theirs.usage("standard", {saved["id"]}), {saved["id"]: 1, "standard": 5})
+        self.assertEqual(theirs.usage(saved["id"], {saved["id"]}), {saved["id"]: 5, "standard": 1})
 
     def test_before_migration_013_templates_are_off_and_quotes_fall_back(self):
         with self.storage().connection() as connection:
@@ -260,19 +269,24 @@ class SqliteQuoteTemplateStoreTest(QuoteTemplateStoreContract, unittest.TestCase
         self.assertFalse(store.ready())
         self.assert_storage_error(503, "quote_templates_not_migrated", store.list)
         self.assert_storage_error(503, "quote_templates_not_migrated", lambda: store.create(definition("X")))
-        standard = s.resolve_quote_template("default", store)
-        self.assertEqual((standard.record["id"], standard.note), ("standard", ""))
-        missing = s.resolve_quote_template("tpl-" + "a" * 32, store)
-        self.assertEqual((missing.record["id"], missing.note), ("standard", s.QUOTE_TEMPLATE_DELETED_NOTE))
+        # Before migration 013 no tag is read: every quote uses Standard, with no note.
+        selection = {"ok": True, "id": "synthetic-pack", "source": "company"}
+        with mock.patch.object(s.DatabaseSqagStorage, "pricing_reference_quote_template_tag",
+                               return_value="tpl-" + "a" * 32) as read_tag:
+            standard = s.resolve_quote_template(selection, self.storage())
+        self.assertEqual((standard.record["id"], standard.record["source"], standard.note),
+                         ("standard", "workspace_default", ""))
+        read_tag.assert_not_called()
 
     def test_a_half_built_table_or_broken_database_is_an_error_not_a_fallback(self):
+        selection = {"ok": True, "id": "synthetic-pack", "source": "company"}
         with self.storage().connection() as connection:
             connection.execute("drop table sqag_quote_templates")
             connection.execute("create table sqag_quote_templates (workspace_id text, template_id text)")
             connection.commit()
-        self.assert_storage_error(503, "quote_templates_not_migrated", lambda: s.resolve_quote_template("default", self.store()))
+        self.assert_storage_error(503, "quote_templates_not_migrated", lambda: s.resolve_quote_template(selection, self.storage()))
         with mock.patch.object(s.DatabaseSqagStorage, "connection", side_effect=OSError("disk gone")):
-            self.assert_storage_error(503, "quote_templates_unavailable", lambda: s.resolve_quote_template("default", self.store()))
+            self.assert_storage_error(503, "quote_templates_unavailable", lambda: s.resolve_quote_template(selection, self.storage()))
 
 
 @unittest.skipUnless(ledger.postgres_test_conninfo(), "isolated PostgreSQL test service is not configured")
