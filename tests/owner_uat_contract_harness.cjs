@@ -96,7 +96,7 @@ if (input.mode==='reopen') {
   const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement',
     'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'refreshLineItemsFromServer', 'reinclusionRowsAtLineQuantity', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
-    'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave',
+    'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'mergedQuoteSessionSaveOptions',
     'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n');
   const turn = () => new Promise(resolve => setImmediate(resolve));
   async function check({ inflight, outcome, queueWhileSelecting = false, blockRetry = false, replacementKind }) {
@@ -228,7 +228,7 @@ if (input.mode==='reopen') {
   })().catch(error => { console.error(error); process.exitCode = 1; });
 } else if (input.mode==='temporal') {
   const vm=require('node:vm');
-  const code=['saveQuoteSessionDraftState','queueQuoteSessionDraftStateSave','clearQuoteSessionDraftSaveTimer','resumeBlockedOutputDraftSave'].map(extract).join('\n');
+  const code=['saveQuoteSessionDraftState','queueQuoteSessionDraftStateSave','mergedQuoteSessionSaveOptions','clearQuoteSessionDraftSaveTimer','resumeBlockedOutputDraftSave'].map(extract).join('\n');
   function carrier() {
     const writes=[],releases=[],timers=new Map();let timerId=0;
     const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,

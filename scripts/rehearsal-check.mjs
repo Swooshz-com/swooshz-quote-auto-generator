@@ -73,7 +73,7 @@ import { signIn } from "./internal-password-browser-test.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./lib/artifact-checks.mjs";
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
 import { copyTargets, derivedReasons, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
-import { probeOpenQuote } from "./lib/basis-click-probe.mjs";
+import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -1158,14 +1158,15 @@ async function liveWalk(run, manifest) {
 // Pass A's click probe runs on this many of the largest manifest quotes.
 const CLICK_BUDGET_QUOTES = 2;
 
-// The answer the server gives a quote save, built locally from the quote's
-// readback and the save body, so the app carries on as after a real save.
+// The answer the server gives a quote save (the whole quote or a tick or X's
+// lines), built locally from the quote's readback and the save body, so the
+// app carries on as after a real save.
 // A new draft version each time; the ledger rows are the readback's.
 export function savedAck(readback, body) {
   const { draft_state: _state, draft_files: _files, ...summary } = readback || {};
   const rows = Object.fromEntries(Object.entries(readback?.pricing_ledger?.rows || {}).filter(([, revision]) => Number.isSafeInteger(revision) && revision >= 0));
   const revision = Number.isSafeInteger(readback?.pricing_ledger?.revision) ? readback.pricing_ledger.revision : 0;
-  const draftVersion = sha256(JSON.stringify([body?.expected_draft_version ?? "", body?.draft_state ?? null, Date.now()]));
+  const draftVersion = sha256(JSON.stringify([body?.expected_draft_version ?? "", body?.draft_state ?? body?.lines ?? null, Date.now()]));
   return { status: "saved", quote_session: { ...summary, session_id: body?.session_id, draft_version: draftVersion, pricing_ledger: { revision, rows } } };
 }
 
@@ -1179,7 +1180,7 @@ export function saveStub(run, readback, stubbed) {
     if (READ_METHODS.has(method)) return route.continue();
     if (url.origin !== run.baseUrl) return route.abort();
     stubbed.push({ method, path: blockedPath(url.toString(), run.baseUrl) });
-    if (method === "POST" && url.pathname === "/api/quote-sessions") {
+    if (method === "POST" && QUOTE_SAVE_ROUTES.has(url.pathname)) {
       let body = null;
       try { body = request.postDataJSON(); } catch { body = null; }
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(savedAck(readback, body)) });
@@ -1189,7 +1190,8 @@ export function saveStub(run, readback, stubbed) {
 }
 
 // Quote saves the probe browser's stub answered so far.
-const stubbedQuoteSaves = (stubbed) => stubbed.filter((entry) => entry.method === "POST" && entry.path === "/api/quote-sessions").length;
+const QUOTE_SAVE_ROUTES = new Set([WHOLE_QUOTE_SAVE_ROUTE, LINE_SAVE_ROUTE]);
+const stubbedQuoteSaves = (stubbed) => stubbed.filter((entry) => entry.method === "POST" && QUOTE_SAVE_ROUTES.has(entry.path)).length;
 
 // The app's own reason for a Quote Basis lock that only Next in Customer clears.
 const CUSTOMER_NEXT_LOCK = "Click Next in Customer to save this step before continuing.";
@@ -1294,10 +1296,8 @@ async function clickBudgetOnQuote(run, sessionId) {
     page.on("pageerror", (error) => pageErrors.push(error.name));
     const quotePosts = [];
     page.on("request", (request) => {
-      if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/quote-sessions") return;
-      let files = -1;
-      try { const body = request.postDataJSON(); files = Array.isArray(body?.draft_files) ? body.draft_files.length : 0; } catch { files = -1; }
-      quotePosts.push({ files });
+      const post = quoteSavePost(request);
+      if (post) quotePosts.push(post);
     });
     await page.goto(`${run.baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 30000 });
     await waitForDashboardQuote(run, page, sessionId, "attached", 30000);
