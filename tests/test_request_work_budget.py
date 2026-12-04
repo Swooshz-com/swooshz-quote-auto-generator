@@ -180,7 +180,9 @@ class RouteBudget:
         "start Excel and PDF job": (202, 1, 3, 36, 17, 1),
         # 114 statements, was 113: since #435 the worker reads the pricing ledger record of any named
         # quote before a file is built, so a quote the user may not edit is refused first.
-        "job worker, both stages": (None, 3, 5, 114, 58, 4),
+        # 115 statements and 59 ends, was 114 and 58: since #167 S7a every quote uses a template, so a
+        # profile following the workspace default reads the saved default template once.
+        "job worker, both stages": (None, 3, 5, 115, 59, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
         "list that fails after reading": (500, 1, 2, 67, 51, 4),
     }
