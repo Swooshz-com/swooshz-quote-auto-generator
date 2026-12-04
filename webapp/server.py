@@ -22836,7 +22836,7 @@ def build_quote_draft_prompt(
     client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
     profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
     # A database profile is its settings mapping; a file profile pack carries them as `config`.
-    profile_settings = profile.config if isinstance(profile, ProfilePack) else profile
+    profile_settings = profile if isinstance(profile, dict) else profile.config
     generator_label = clean_text(payload.get("generator_label")) or clean_text(profile_settings.get("label")) or "Quotation"
     user_feedback = clean_multiline(payload.get("user_feedback"))
     include_current_draft = bool(user_feedback)
