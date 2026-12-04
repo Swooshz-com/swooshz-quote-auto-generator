@@ -5,12 +5,14 @@ pricing reference, profile and tax), calls the shared core for the step and turn
 result into a `StepOutcome` through one table per step. Before any paid call the draft step reads
 every design file the request lists, checks its size, SHA-256 and media, and the draft core runs its
 pricing-reference and quote-detail guards; a refusal ends `needs_input` without calling the
-provider or marking spend. When the provider gives no answer (no connection or reply, an HTTP
-error status, no credential) the core raises `ProviderUnavailableError`; a reply that arrived but
-was unusable is `ANALYSIS_FAILED`. A provider, storage or generator error is raised: the runner ends
-a draft with it as `RECOVERY_REQUIRED` (never a second paid call) and reruns price and export. No
-database connection stays open through a paid call: the draft step ends its database stage right
-before the analysis and before each provider send.
+provider or marking spend. When the provider gives no answer to any send (no connection or reply,
+an HTTP error status, no or a malformed credential), single or batched (a render PDF past 12 pages
+is sent in page batches, then one synthesis send), the core raises `ProviderUnavailableError`; a
+reply that arrived but was unusable is `ANALYSIS_FAILED`. A provider, storage or generator error is
+raised: the runner ends a draft with it as `RECOVERY_REQUIRED` (never a second paid call) and reruns
+price and export. No database connection stays open through a paid call: the draft step ends its
+database stage right before the analysis, before the page batches (sent from pool threads) and
+before each send on its own thread.
 
 Nothing in the app composes this yet. Slice E supplies the durable design-file reader, the
 artifact store, the spend recorder, the workspace auth-session view and the quote details source;

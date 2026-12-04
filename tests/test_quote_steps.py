@@ -56,6 +56,18 @@ def unusable_reply(request):
     return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], "Synthetic text, not JSON"))
 
 
+def batches_answer(synthesis):
+    """Each page batch gets one synthetic observation per page; the synthesis send gets `synthesis`."""
+    def reply(request):
+        body = json.loads(request.data)
+        if "Synthesize a single quote basis" in json.dumps(body):
+            return synthesis(request)
+        pages = sum(part.get("type") == "input_image" for message in body["input"] for part in message["content"])
+        return FixtureHttpResponse(responses_envelope(body["model"], json.dumps(
+            {"observations": [f"Synthetic observation {n}" for n in range(pages)]})))
+    return reply
+
+
 def last_job(world, request_id):
     with world.connections() as connection:
         rows = connection.execute(world.dialect.sql(
@@ -222,6 +234,42 @@ class StepsCases:
             world.runner.run_once()
             self.assertEqual((outcome(world, rid), opener.sends, world.provider.call_count),
                              (("failed", "RECOVERY_REQUIRED"), 0, 0))
+
+    def test_a_malformed_provider_credential_needs_recovery_without_a_send(self):
+        # The gateway refuses a key holding whitespace or control characters before any send
+        # (AIConfigurationError): no answer, so RECOVERY_REQUIRED, as for no key at all. A batched
+        # draft (13-page render PDF) meets it inside a page batch, wrapped as a batch failure.
+        with self.world() as world,                 mock.patch.dict(os.environ, {s.OPENROUTER_API_KEY_ENV_NAME: "synthetic key with a space"}):
+            for name, design in (("single send", sup.DESIGN), ("page batches", sup.synthetic_pdf(13))):
+                with self.subTest(draft=name), sup.real_provider_path(world, timed_out) as opener:
+                    rid = world.create(design=design).request_id
+                    world.runner.run_once()
+                    self.assertEqual((outcome(world, rid), opener.sends), (("failed", "RECOVERY_REQUIRED"), 0))
+
+    def test_a_batched_draft_whose_provider_gave_no_answer_needs_recovery(self):
+        # A render PDF past 12 pages is drafted in page batches sent from pool threads, then one
+        # synthesis send. A batch or synthesis send with no reply or an error status leaves the
+        # paid outcome unknown, as a single send does: RECOVERY_REQUIRED, the reclaim never sends
+        # again, and no database connection is open at any send. 13 pages: 3 batches, all in flight.
+        pdf = sup.synthetic_pdf(13)
+        with self.world() as world:
+            for name, reply, sends in (("batch timeout", timed_out, 3), ("batch upstream 503", http_status(503), 3),
+                                       ("synthesis timeout", batches_answer(timed_out), 4)):
+                with self.subTest(provider=name), sup.real_provider_path(world, reply) as opener:
+                    rid = world.create(design=pdf).request_id
+                    world.runner.run_once()
+                    world.now += qs.LEASE_SECONDS
+                    while world.runner.run_once():
+                        pass
+                    self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                                     (("failed", "RECOVERY_REQUIRED"), sends, [0] * sends))
+
+    def test_a_batched_reply_that_cannot_be_used_is_an_analysis_failure(self):
+        with self.world() as world, sup.real_provider_path(world, unusable_reply) as opener:
+            rid = world.create(design=sup.synthetic_pdf(13)).request_id
+            world.runner.run_once()
+            self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                             (("failed", "ANALYSIS_FAILED"), 3, [0, 0, 0]))
 
     def test_a_worker_dying_in_the_paid_call_is_never_called_again(self):
         with self.world() as world:

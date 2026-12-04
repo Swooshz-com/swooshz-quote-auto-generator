@@ -22168,7 +22168,8 @@ class AIModelOutputError(OpenAIAnalysisError):
 
 # The provider sent back nothing to analyse: no connection or no reply, an HTTP error status, or no
 # credential. A reply that arrived but was unusable (shape, JSON, contract, schema, normalization)
-# is an analysis failure instead.
+# is an analysis failure instead. A batched draft wraps a batch or synthesis send's failure in a
+# DraftBatchError whose cause is the send's own error.
 PROVIDER_NO_ANSWER_BOUNDARIES = frozenset({"provider_transport", "provider_http"})
 
 
@@ -22187,6 +22188,8 @@ class ProviderUnavailableError(RuntimeError):
 
 
 def provider_gave_no_answer(exc: OpenAIAnalysisError) -> bool:
+    if isinstance(exc, DraftBatchError) and isinstance(exc.__cause__, OpenAIAnalysisError):
+        exc = exc.__cause__
     return isinstance(exc, AIConfigurationError) or exc.diagnostics.get("failure_boundary") in PROVIDER_NO_ANSWER_BOUNDARIES
 
 
@@ -28267,6 +28270,9 @@ class OpenAIDraftRequest:
         return PreparedDraftBatches(batch_configuration, bodies, synthesis_prompt)
 
     def observe_batches(self, prepared, plan, budget):
+        # Batch sends run in pool threads, where this request's RequestWork is not current, so
+        # their own `before_ai_call` does nothing: end its stage here, on its own thread.
+        RequestWork.before_ai_call()
         return DraftBatchRunner(
             prepared, plan.bodies, self.gateway, self.operation, plan.configuration, budget,
         ).run()

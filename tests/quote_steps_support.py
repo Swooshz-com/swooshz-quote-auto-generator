@@ -69,7 +69,9 @@ class Designs:
     def add(self, content):
         digest = hashlib.sha256(content).hexdigest()
         self.files[digest] = content
-        return {"name": "render-1.png", "media_type": "image/png", "bytes": len(content), "sha256": digest}
+        pdf = content.startswith(b"%PDF-")
+        return {"name": "render-1.pdf" if pdf else "render-1.png",
+                "media_type": "application/pdf" if pdf else "image/png", "bytes": len(content), "sha256": digest}
 
     def read(self, workspace_id, request_id, sha256):
         self.reads += 1
@@ -207,6 +209,20 @@ def composed_world(database_url=None, admin=None):
         yield world
 
 
+def synthetic_pdf(pages):
+    """A render PDF of blank pages; past MAX_RENDERED_PDF_PAGES the draft batches its pages."""
+    import pypdfium2 as pdfium
+    stream = io.BytesIO()
+    document = pdfium.PdfDocument.new()
+    try:
+        for _ in range(pages):
+            document.new_page(72, 72).close()
+        document.save(stream)
+    finally:
+        document.close()
+    return stream.getvalue()
+
+
 REAL_ANALYSIS = s.request_openai_quote_basis  # the real analysis call, captured before any test patches it
 
 
@@ -214,16 +230,19 @@ class ProviderOpener:
     """The HTTPS opener under the real gateway and transport: the one fake on the paid call's path.
 
     `reply` is called with the request and returns a response or raises what the network would.
-    Each send records how many database connections the draft step's RequestWork held at that moment.
+    Each send records how many database connections the draft step's RequestWork held at that moment,
+    read from the send's context: batch sends run in pool threads, where it is not `current()`.
     """
 
     def __init__(self, reply):
         self.reply, self.sends, self.open_at_send = reply, 0, []
+        self._lock = threading.Lock()
 
     def open(self, request, timeout=None):
-        self.sends += 1
-        work = s.RequestWork.current()
-        self.open_at_send.append(None if work is None else work.open_connections)
+        work = s.REQUEST_WORK_CONTEXT.get()
+        with self._lock:
+            self.sends += 1
+            self.open_at_send.append(None if work is None else work.open_connections)
         return self.reply(request)
 
 
