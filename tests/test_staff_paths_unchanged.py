@@ -21,10 +21,12 @@ import json
 import os
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -36,6 +38,10 @@ LOG_ROOT = ROOT / "_logs" / "app" / "publication-storage" / "pub-staff-golden"
 SERVICE_TABLES = (ROOT / "migrations" / "012_quote_api_admission.sql", ROOT / "migrations" / "014_quote_service.sql")
 SYNTHETIC_PROVIDER_KEY = "sk-synthetic-staff-golden"
 FROZEN_EPOCH = 1_796_000_000.0  # one fixed clock for wall time; the monotonic clock stays real
+# The forensic manifests record the app revision, read from the checkout's git HEAD (the fixture
+# clears GIT_REVISION): a commit id on CI, often empty in a worktree. Pin one synthetic value.
+FIXED_APP_REVISION = "0" * 40
+REAL_ZIP_COMPRESSOR = zipfile._get_compressor
 
 
 class FrozenDatetime(dt.datetime):
@@ -65,6 +71,37 @@ def synthetic_ai_draft() -> dict:
              "pricing_keyword": "workspace-row"},
         ],
     }
+
+
+class StoredDeflate:
+    """Deflate made of stored blocks: the same bytes from every zlib build.
+
+    The server rewrites the layout workbook with ZIP_DEFLATED, and zlib-ng (Windows CPython) and
+    zlib (Linux CI) compress to different bytes, which reach the layout digest and the draft version.
+    Stored blocks are valid deflate that every reader inflates; zipfile still writes the CRC and sizes.
+    """
+
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    def compress(self, data) -> bytes:
+        self.data += data
+        return b""
+
+    def flush(self, *_mode) -> bytes:
+        data = bytes(self.data)
+        blocks = [data[start:start + 0xFFFF] for start in range(0, len(data), 0xFFFF)] or [b""]
+        out = bytearray()
+        for index, block in enumerate(blocks):
+            out.append(1 if index == len(blocks) - 1 else 0)
+            out += struct.pack("<HH", len(block), len(block) ^ 0xFFFF) + block
+        return bytes(out)
+
+
+def same_compressor_everywhere(compress_type, compresslevel=None):
+    if compress_type == zipfile.ZIP_DEFLATED:
+        return StoredDeflate()
+    return REAL_ZIP_COMPRESSOR(compress_type, compresslevel)
 
 
 @contextlib.contextmanager
@@ -140,6 +177,8 @@ class StaffPaths:
             stack.enter_context(mock.patch.object(time, "time", return_value=FROZEN_EPOCH))
             stack.enter_context(mock.patch.object(s.secrets, "token_hex", side_effect=self.fixed_hex))
             stack.enter_context(mock.patch.object(s.secrets, "token_urlsafe", side_effect=self.fixed_urlsafe))
+            stack.enter_context(mock.patch.object(s, "runtime_application_revision", return_value=FIXED_APP_REVISION))
+            stack.enter_context(mock.patch.object(zipfile, "_get_compressor", same_compressor_everywhere))
             # Rate limits count wall time, which is frozen here: start from empty buckets.
             stack.enter_context(mock.patch.dict(s.RATE_LIMIT_BUCKETS, {}, clear=True))
             stack.enter_context(mock.patch.dict(s.RATE_LIMIT_OVERFLOW_BUCKETS, {}, clear=True))
