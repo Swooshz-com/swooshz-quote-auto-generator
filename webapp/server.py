@@ -607,6 +607,7 @@ POST_RATE_LIMITS = {
     "/api/settings/pricing-references/import-preview": 10,
     "/api/settings/pricing-references": 20,
     "/api/settings/pricing-references/:id": 20,
+    "/api/settings/pricing-references/:id/quote-template": 20,
     "/api/settings/profiles": 30,
     "/api/settings/profiles/:id": 30,
     "/api/settings/quote-templates": 20,
@@ -9819,10 +9820,8 @@ def normalize_profile_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "saved_at": utc_timestamp(),
     }
     check_profile_logo_data_url(normalized["defaults"])
-    if "quote_template_id" in profile_payload:
-        if not quote_template_choice_valid(profile_payload["quote_template_id"]):
-            raise ValueError("Quote template choice is invalid.")
-        normalized["quote_template_id"] = profile_payload["quote_template_id"]
+    # A profile never chooses its quote template (#167 S7b): `quote_template_id` from a client or an
+    # older export is dropped here, and save_profile keeps whatever value the stored profile has.
     pack_assets = normalize_profile_pack_assets(profile_payload, payload)
     if pack_assets:
         normalized["_pack_assets"] = pack_assets
@@ -10760,6 +10759,8 @@ def rate_limit_path_key(path: str) -> str:
         return "/api/support/feedback/:id"
     if re.fullmatch(r"/api/settings/pricing-references/[A-Za-z0-9_-]+", normalized_path):
         return "/api/settings/pricing-references/:id"
+    if re.fullmatch(r"/api/settings/pricing-references/[A-Za-z0-9_-]+/quote-template", normalized_path):
+        return "/api/settings/pricing-references/:id/quote-template"
     if normalized_path in {"/api/quote-sessions/pricing-selections", "/api/quote-sessions/line-decisions"}:
         return normalized_path
     if re.fullmatch(r"/api/quote-sessions/[A-Za-z0-9_-]+", normalized_path):
@@ -11175,8 +11176,6 @@ def public_database_profile_summary(profile: dict[str, Any]) -> dict[str, Any]:
     }
     if isinstance(profile.get("permissions"), dict):
         summary["permissions"] = copy.deepcopy(profile["permissions"])
-    if "quote_template_id" in profile:
-        summary["quote_template_id"] = profile["quote_template_id"]
     if "revision" in profile or "_revision" in profile:
         summary["revision"] = profile.get("revision", profile.get("_revision", 0))
     if defaults:
@@ -13538,6 +13537,8 @@ class DatabaseSqagStorage:
         result.pop("_access", None)
         result.pop("_revision", None)
         result.pop("_own_layout", None)
+        # A choice stored by an earlier release stays in the row but is never shown: profiles do not choose templates.
+        result.pop("quote_template_id", None)
         return result
 
     def _profile_change_row(self, connection, profile_id, *, lock=True):
@@ -13570,22 +13571,6 @@ class DatabaseSqagStorage:
             existing = self._profile_change_row(connection, profile_id)
             self._authorize_profile_change(existing, revision=revision)
             existing["_access"] = copy.deepcopy(access)
-            existing["_revision"] = existing.get("_revision", 0) + 1
-            self._execute_upsert_payload(connection, "sqag_profiles", "profile_id", profile_id, existing)
-            return self._public_access_profile(existing)
-        return self._run_storage_transaction(change)
-
-    def change_profile_quote_template(self, profile_id, choice, *, revision):
-        """Set only the profile's quote template; who may change the profile is the same as for a save."""
-        if type(revision) is not int:
-            raise SqagStorageAccessError("Profile revision is required.", status=409, reason="profile_revision_required")
-        if not quote_template_choice_valid(choice):
-            raise ValueError("Quote template choice is invalid.")
-        def change(connection):
-            existing = self._profile_change_row(connection, profile_id)
-            self._authorize_profile_change(existing, revision=revision)
-            existing["quote_template_id"] = choice
-            existing.pop("_own_layout", None)
             existing["_revision"] = existing.get("_revision", 0) + 1
             self._execute_upsert_payload(connection, "sqag_profiles", "profile_id", profile_id, existing)
             return self._public_access_profile(existing)
@@ -13645,14 +13630,11 @@ class DatabaseSqagStorage:
             if stored["_access"] is None:
                 del stored["_access"]
             stored["_revision"] = (existing or {}).get("_revision", 0) + 1
-            if "quote_template_id" not in stored:
-                if existing is not None and "quote_template_id" in existing:
-                    # Saves from screens without a template control keep the profile's choice.
-                    stored["quote_template_id"] = existing["quote_template_id"]
-                elif create:
-                    # New profiles follow the workspace default template, imports with a layout
-                    # workbook too: the workbook is stored but never lays out a quote.
-                    stored["quote_template_id"] = DEFAULT_QUOTE_TEMPLATE_CHOICE
+            # A save never sets a template: an earlier release's stored value is kept (it is part of the
+            # profile digest the publication proof binds) and never read for a layout; new profiles get none.
+            stored.pop("quote_template_id", None)
+            if existing is not None and "quote_template_id" in existing:
+                stored["quote_template_id"] = existing["quote_template_id"]
 
         artifact_mode = configured_artifact_storage_mode()
         materialize_default_layout = configured_storage_mode() == "database"
@@ -13904,7 +13886,8 @@ class DatabaseSqagStorage:
             }}
         return payload
 
-    def list_pricing_references(self) -> list[dict[str, Any]]:
+    def list_pricing_references(self, *, with_quote_template: bool = False) -> list[dict[str, Any]]:
+        """Company packs for a list; `with_quote_template` adds each pack's tag (admin Settings only)."""
         with self.connection() as connection:
             rows = connection.execute(
                 "select reference_id, payload_json from sqag_pricing_references where workspace_id = ?",
@@ -13917,7 +13900,10 @@ class DatabaseSqagStorage:
             except SqagStorageAccessError as exc:
                 log_unavailable_listed_pricing_reference(row["reference_id"], "company", exc)
                 continue
-            company_references.append(public_company_pricing_reference({**stored, "id": row["reference_id"]}))
+            summary = public_company_pricing_reference({**stored, "id": row["reference_id"]})
+            company_references.append(
+                admin_pricing_reference_with_quote_template(summary, stored) if with_quote_template else summary
+            )
         return sorted(company_references, key=lambda item: (clean_text(item.get("label") or item.get("id")).casefold(), clean_text(item.get("source")).casefold(), clean_text(item.get("id")).casefold()))
 
     def _read_pricing_reference_for_save(
@@ -13969,9 +13955,12 @@ class DatabaseSqagStorage:
         artifact_mode = configured_artifact_storage_mode()
 
         def require_current(connection: Any) -> None:
-            _, revision = self._read_pricing_reference_for_save(connection, reference_id)
+            # Runs under the pack's lock in the save's own transaction: the tag is taken from the row as it
+            # is now, so a save of rows never drops or reverts a tag written since the editor opened.
+            current, revision = self._read_pricing_reference_for_save(connection, reference_id)
             if before_save is not None:
                 before_save.require_current(revision)
+            carry_pricing_reference_quote_template(current, stored)
 
         if artifact_mode in {"database", "object"}:
             stored, items, retained_kinds = self._prepare_pricing_visual_artifacts(reference_id, stored)
@@ -14129,6 +14118,81 @@ class DatabaseSqagStorage:
             return None
         reference, _ = self._pricing_reference_record(safe_id)
         return self._company_pricing_reference_detail(reference) if reference is not None else None
+
+    def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> dict[str, Any] | None:
+        """A company pack's detail with its quote template tag, for admin Settings only."""
+        safe_id = safe_resource_id(reference_id, "")
+        if not safe_id:
+            raise ValueError("Pricing reference id is required and may only contain letters, numbers, dashes, or underscores.")
+        if clean_text(source).lower() not in {"", "company"}:
+            return None
+        reference, _ = self._pricing_reference_record(safe_id)
+        if reference is None:
+            return None
+        return admin_pricing_reference_with_quote_template(self._company_pricing_reference_detail(reference), reference)
+
+    def pricing_reference_quote_template_tag(self, reference_id: str) -> Any:
+        """The quote template tagged to a company pack, read from its live row; None when untagged or gone.
+
+        A damaged value is returned as it is, so the quote says its tagged template could not be used.
+        """
+        with self.connection() as connection:
+            row = connection.execute(
+                "select payload_json from sqag_pricing_references where workspace_id = ? and reference_id = ?",
+                (self.workspace_id, reference_id),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return read_stored_pricing_reference(row["payload_json"], reference_id).get(PRICING_REFERENCE_QUOTE_TEMPLATE_KEY)
+        except SqagStorageAccessError:
+            return None
+
+    def set_pricing_reference_quote_template(self, reference_id: str, choice: Any) -> str:
+        """Tag one company pack with a quote template ("default" removes the tag); returns the choice.
+
+        Changes only the tag: rows, `saved_at`, the save revision and the catalogue digest stay as they
+        are, and no AI step runs. Takes the same per-pack lock as a save of the pack's rows, and checks
+        the template exists inside the same transaction. Who may call it is decided by the HTTP handler.
+        """
+        safe_id = safe_resource_id(reference_id, "")
+        if not safe_id or safe_id != reference_id:
+            raise ValueError("Pricing reference id is required and may only contain letters, numbers, dashes, or underscores.")
+        tag = pricing_reference_quote_template_tag_value(choice)
+        store = QuoteTemplateStore(self)
+
+        def change(connection: Any) -> str:
+            self._begin_object_lifecycle_transaction(connection, "pricing_reference", safe_id)
+            row = connection.execute(
+                "select payload_json from sqag_pricing_references where workspace_id = ? and reference_id = ?",
+                (self.workspace_id, safe_id),
+            ).fetchone()
+            if row is None:
+                raise SqagStorageAccessError(
+                    "The selected pricing reference is unavailable.", status=404, reason="pricing_reference_missing",
+                )
+            current = read_stored_pricing_reference(row["payload_json"], safe_id)
+            if tag is not None and tag != STANDARD_QUOTE_TEMPLATE_ID and store._row(connection, tag) is None:
+                raise SqagStorageAccessError(
+                    "The chosen quote template does not exist. Pick another template.",
+                    status=400, reason="template_not_found",
+                )
+            if tag is None:
+                current.pop(PRICING_REFERENCE_QUOTE_TEMPLATE_KEY, None)
+            else:
+                current[PRICING_REFERENCE_QUOTE_TEMPLATE_KEY] = tag
+            self._execute_upsert_payload(connection, "sqag_pricing_references", "reference_id", safe_id, current)
+            return choice
+
+        store.ensure_ready()
+        try:
+            return self._run_storage_transaction(change)
+        except SqagStorageAccessError:
+            raise
+        except Exception as exc:
+            if not self._expected_storage_failure(exc):
+                raise
+            raise self._storage_unavailable_error(exc) from exc
 
     @staticmethod
     def _company_pricing_reference_detail(reference: dict[str, Any]) -> dict[str, Any]:
@@ -18931,22 +18995,25 @@ def database_profile_storage_for_auth_session(auth_session: dict[str, Any] | Non
 
 
 # Quote templates (#167). Admins save up to SQAG_QUOTE_TEMPLATE_LIMIT checked definitions per
-# workspace; each keeps only its current version (no history) and a save number. A profile picks
-# one with `quote_template_id`: "default" (and absent, on profiles saved before templates existed)
-# follows the workspace default, "standard" is the built-in Standard template, and a saved template id
-# uses that template. Every quote is laid out by a template: a profile's own layout workbook is never
-# used for the layout (owner decision INT-SQAG-202611260018). Stored workbooks are kept as profile data,
-# because the publication proof still binds their digest. Quotes already made keep their stored files;
-# each new quote records the template name, save number and fingerprint. `_own_layout` was written by
-# releases that could switch a profile back to its workbook; it stays a reserved key, so it never
-# reaches a profile digest or a client.
+# workspace; each keeps only its current version (no history) and a save number. Each company pricing
+# reference pack may be tagged by an admin with one template (owner decision INT-SQAG-202612040005):
+# key `quote_template_id` in the pack's stored payload, "standard" for the built-in Standard template or
+# a saved template id; no key follows the workspace default. Every quote is laid out by the template
+# tagged to its active pricing reference pack, else the workspace default; nobody picks a template
+# while making a quote. Profiles may still hold a `quote_template_id` written by earlier releases; it
+# is kept (it is part of the profile digest the publication proof binds) and never read for a layout.
+# A profile's own layout workbook never lays out a quote either (owner decision INT-SQAG-202611260018).
+# Quotes already made keep their stored files; each new quote records the template name, save number,
+# fingerprint and where the choice came from. `_own_layout` was written by releases that could switch a
+# profile back to its workbook; it stays a reserved key, so it never reaches a profile digest or a client.
 QUOTE_TEMPLATE_LIMIT_ENV_NAME = "SQAG_QUOTE_TEMPLATE_LIMIT"
 QUOTE_TEMPLATE_DEFAULT_LIMIT = 10
 QUOTE_TEMPLATE_MAX_LIMIT = 100
 STANDARD_QUOTE_TEMPLATE_ID = "standard"
 DEFAULT_QUOTE_TEMPLATE_CHOICE = "default"
 QUOTE_TEMPLATE_ID_RE = re.compile(r"tpl-[0-9a-f]{32}")
-QUOTE_TEMPLATE_DELETED_NOTE = "The template chosen for this profile was deleted, so the default template was used."
+QUOTE_TEMPLATE_DELETED_NOTE = "The template tagged to this pricing reference was deleted, so the default template was used."
+PRICING_REFERENCE_QUOTE_TEMPLATE_KEY = "quote_template_id"
 QUOTE_TEMPLATE_TABLE = "sqag_quote_templates"
 QUOTE_TEMPLATE_COLUMNS = frozenset({
     "workspace_id", "template_id", "name", "definition_json", "fingerprint",
@@ -19108,37 +19175,16 @@ class QuoteTemplateStore:
     def default(self) -> dict[str, Any] | None:
         return next((record for record in self.list() if record["is_default"]), None)
 
-    def names(self) -> list[dict[str, Any]] | None:
-        """Id, name and default mark of each saved template, without the layouts; None before migration 013.
+    def usage(self, default_id: str, saved_ids: set[str]) -> dict[str, int]:
+        """How many company pricing reference packs each template lays out (counts only, no names).
 
-        Read on one connection, because the profile list asks for it on every page load.
-        """
-        def read(connection: Any) -> list[dict[str, Any]] | None:
-            if not self._table_present(connection):
-                return None
-            rows = connection.execute(
-                "select template_id, name, is_default from sqag_quote_templates "
-                "where workspace_id = ? order by created_at, template_id",
-                (self.workspace_id,),
-            ).fetchall()
-            return [{"id": row["template_id"], "name": row["name"], "is_default": bool(row["is_default"])} for row in rows]
-
-        return self._connected(read)
-
-    def usage(self, default_id: str) -> dict[str, int]:
-        """How many company profiles in the workspace each template lays out (counts only, no names).
-
-        A profile that follows the workspace default (or has no choice yet) counts for the current
-        default template.
+        A pack with no tag, or tagged with a template that no longer exists, counts for the current
+        default template, the one its quotes use. So does a damaged tag that is not a string.
         """
         counts: dict[str, int] = {}
-        for payload in self.storage._read_payloads("sqag_profiles", "profile_id"):
-            if self.storage._is_deleted_profile_payload(payload):
-                continue
-            choice = payload.get("quote_template_id", DEFAULT_QUOTE_TEMPLATE_CHOICE)
-            if not isinstance(choice, str):
-                continue
-            template_id = default_id if choice == DEFAULT_QUOTE_TEMPLATE_CHOICE else choice
+        for payload in self.storage._read_payloads("sqag_pricing_references", "reference_id"):
+            tag = payload.get(PRICING_REFERENCE_QUOTE_TEMPLATE_KEY)
+            template_id = tag if isinstance(tag, str) and (tag == STANDARD_QUOTE_TEMPLATE_ID or tag in saved_ids) else default_id
             counts[template_id] = counts.get(template_id, 0) + 1
         return counts
 
@@ -19213,7 +19259,7 @@ class QuoteTemplateStore:
         return self.storage._run_storage_transaction(overwrite)
 
     def delete(self, template_id: str, save_number: Any) -> None:
-        """Remove a saved template permanently. Profiles that chose it fall back at generation time."""
+        """Remove a saved template permanently. Pricing references tagged with it fall back at generation time."""
         if template_id == STANDARD_QUOTE_TEMPLATE_ID:
             raise self._builtin()
         if type(save_number) is not int:
@@ -19273,75 +19319,65 @@ class QuoteTemplateResolution:
     note: str = ""
 
 
-def resolve_quote_template(choice: Any, store: QuoteTemplateStore | None) -> QuoteTemplateResolution:
-    """Pick the template for a profile's `quote_template_id`; every quote gets one.
+def resolve_quote_template(selection: dict[str, Any], storage: Any) -> QuoteTemplateResolution:
+    """Pick the template for one quote from its active pricing reference pack; every quote gets one.
 
-    "standard" is the built-in Standard template. "default", and no choice (a profile saved before
-    templates existed), use the workspace default: its saved default template, else Standard. A
-    saved template id uses that template; one that no longer exists uses the workspace default with
-    QUOTE_TEMPLATE_DELETED_NOTE. A profile's own layout workbook is never used.
+    `selection` is the quote's explicit pricing reference selection (id and source). A company pack's
+    tag is read from its live row (a tag is a setting, not frozen pricing, so a quote priced from a
+    snapshot re-exports with today's tag): "standard" is the built-in Standard template and a saved
+    template id uses that template; one that no longer exists uses the workspace default with
+    QUOTE_TEMPLATE_DELETED_NOTE. No tag, a pack that is gone, a bundled or local pack, local file
+    storage and a database without migration 013 use the workspace default (its saved default
+    template, else Standard). The profile never chooses: its stored `quote_template_id` is not read.
     """
+    store = quote_template_store_for_storage(storage)
     saved = store if store is not None and store.ready() else None
+    tag: Any = None
+    if saved is not None and selection.get("ok") and selection.get("source") == "company":
+        tag = storage.pricing_reference_quote_template_tag(selection["id"])
 
-    def chosen(record: dict[str, Any], note: str = "") -> QuoteTemplateResolution:
+    def chosen(record: dict[str, Any], source: str, note: str = "") -> QuoteTemplateResolution:
         manifest = {key: record[key] for key in ("id", "name", "save_number", "builtin")}
         manifest["sha256"] = record["fingerprint"]
+        manifest["source"] = source
         return QuoteTemplateResolution(record["definition"], manifest, note)
 
     def workspace_default(note: str = "") -> QuoteTemplateResolution:
         record = saved.default() if saved is not None else None
-        return chosen(record or standard_quote_template_record(), note)
+        return chosen(record or standard_quote_template_record(), "workspace_default", note)
 
-    if choice == STANDARD_QUOTE_TEMPLATE_ID:
-        return chosen(standard_quote_template_record())
-    if choice is None or choice == DEFAULT_QUOTE_TEMPLATE_CHOICE:
+    if tag is None:
         return workspace_default()
-    record = saved.get(choice) if saved is not None and isinstance(choice, str) else None
+    if tag == STANDARD_QUOTE_TEMPLATE_ID:
+        return chosen(standard_quote_template_record(), "pricing_reference")
+    record = saved.get(tag) if isinstance(tag, str) else None
     if record is None:
         return workspace_default(QUOTE_TEMPLATE_DELETED_NOTE)
-    return chosen(record)
+    return chosen(record, "pricing_reference")
 
 
-def check_profile_quote_template_choice(profile: dict[str, Any], storage: Any) -> None:
-    """Refuse a profile save that names a template id that is not saved in this workspace."""
-    if "quote_template_id" not in profile:
-        return
-    choice = profile["quote_template_id"]
-    if choice in {DEFAULT_QUOTE_TEMPLATE_CHOICE, STANDARD_QUOTE_TEMPLATE_ID}:
-        return
-    store = quote_template_store_for_storage(storage)
-    if store is None or not store.ready() or store.get(choice) is None:
-        raise SqagStorageAccessError(
-            "The chosen quote template does not exist. Pick another template.", status=400, reason="template_not_found",
-        )
+def pricing_reference_quote_template_tag_value(choice: Any) -> str | None:
+    """The tag a pack stores for an admin's choice: None (no key) for "default", else the choice."""
+    if not quote_template_choice_valid(choice):
+        raise ValueError("Quote template choice is invalid.")
+    return None if choice == DEFAULT_QUOTE_TEMPLATE_CHOICE else choice
 
 
-def quote_template_choices(storage: Any) -> dict[str, Any]:
-    """Template names for the Company Profile "Quote template" dropdown, sent with /api/profiles.
+def carry_pricing_reference_quote_template(current: dict[str, Any] | None, stored: dict[str, Any]) -> None:
+    """Give a pack about to be saved the tag its stored row has now, so only the tag route changes it."""
+    stored.pop(PRICING_REFERENCE_QUOTE_TEMPLATE_KEY, None)
+    tag = current.get(PRICING_REFERENCE_QUOTE_TEMPLATE_KEY) if isinstance(current, dict) else None
+    if isinstance(tag, str):
+        stored[PRICING_REFERENCE_QUOTE_TEMPLATE_KEY] = tag
 
-    Rides on the profile list the page already loads, so the dropdown adds no request of its own.
-    `available` is False where profiles cannot pick a template (local file storage, or migration 013
-    not applied yet); the page then shows the dropdown locked with a note, never a guessed choice.
+
+def admin_pricing_reference_with_quote_template(summary: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
+    """An admin's view of a company pack: the public summary plus its quote template tag ("default" when untagged).
+
+    Staff projections (`public_company_pricing_reference`, /api/profiles, quote snapshots) never carry the tag.
     """
-    standard = standard_quote_template_record()
-    unavailable = {
-        "available": False,
-        "default_template_id": STANDARD_QUOTE_TEMPLATE_ID,
-        "templates": [{"id": standard["id"], "name": standard["name"], "builtin": True}],
-    }
-    store = quote_template_store_for_storage(storage)
-    saved = store.names() if store is not None else None
-    if saved is None:
-        return unavailable
-    default_id = next((record["id"] for record in saved if record["is_default"]), STANDARD_QUOTE_TEMPLATE_ID)
-    return {
-        "available": True,
-        "default_template_id": default_id,
-        "templates": [
-            *unavailable["templates"],
-            *({"id": record["id"], "name": record["name"], "builtin": False} for record in saved),
-        ],
-    }
+    tag = stored.get(PRICING_REFERENCE_QUOTE_TEMPLATE_KEY) if isinstance(stored, dict) else None
+    return {**summary, "quote_template_id": tag if isinstance(tag, str) else DEFAULT_QUOTE_TEMPLATE_CHOICE}
 
 
 QUOTE_TEMPLATE_PREVIEW_PATH = PROJECT_ROOT / "scripts" / "quote_template_preview.py"
@@ -34821,11 +34857,11 @@ def render_quote_files(
         if profile is None:
             return QuoteRenderStop("profile_layout_unavailable", (PROFILE_SELECTION_ERROR_MESSAGE,))
         profile_layout_path = profile.quotation_layout_path
-    profile_settings = profile.config if isinstance(profile, ProfilePack) else profile
+    # The template comes from the quote's pricing reference pack, never from the profile (#167 S7b).
     try:
         quote_template_resolution = resolve_quote_template(
-            profile_settings.get("quote_template_id") if isinstance(profile_settings, dict) else None,
-            quote_template_store_for_storage(database_profile_storage_for_auth_session(auth_session)),
+            explicit_pricing_reference_selection(payload),
+            database_profile_storage_for_auth_session(auth_session),
         )
     except SqagStorageAccessError as exc:
         return QuoteRenderStop(exc.reason, storage_error=exc)
@@ -35959,9 +35995,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             try:
                 workspace = storage.workspace()
                 company_profiles = []
-                quote_templates = None
                 if self.current_permissions().get("canGenerateQuote"):
-                    quote_templates = quote_template_choices(storage)
                     company_profiles = [
                         public_database_profile_summary(profile)
                         for profile in storage.list_company_profiles()
@@ -35989,7 +36023,6 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({
                 "profiles": available_profiles,
                 "company_profiles": company_profiles,
-                **({"quote_templates": quote_templates} if quote_templates is not None else {}),
                 "pricing_references": pricing_references,
                 "pricing_reference_order_digit_limit": integer_digit_limit(),
                 "default_profile_id": default_profile_id,
@@ -36031,7 +36064,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if storage is None:
                 return
             try:
-                pricing_references = storage.list_pricing_references()
+                pricing_references = (
+                    storage.list_pricing_references(with_quote_template=True)
+                    if isinstance(storage, DatabaseSqagStorage)
+                    else storage.list_pricing_references()
+                )
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -36074,7 +36111,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 storage = self.current_app_storage()
                 if storage is None:
                     return
-                detail = storage.pricing_reference_detail(pricing_reference_detail_match.group(1), source=source)
+                detail = (
+                    storage.admin_pricing_reference_detail(pricing_reference_detail_match.group(1), source=source)
+                    if isinstance(storage, DatabaseSqagStorage)
+                    else storage.pricing_reference_detail(pricing_reference_detail_match.group(1), source=source)
+                )
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -36312,6 +36353,13 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             })
             return
 
+        pricing_reference_template_match = re.fullmatch(
+            r"/api/settings/pricing-references/([A-Za-z0-9_-]+)/quote-template", parsed.path,
+        )
+        if pricing_reference_template_match:
+            self.handle_pricing_reference_quote_template(pricing_reference_template_match.group(1), payload, auth_session)
+            return
+
         if self.handle_quote_template_route("POST", parsed, payload):
             return
 
@@ -36322,20 +36370,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             try:
                 operation = payload.get("operation", "create")
-                if operation not in {"create", "update", "access", "template"}:
+                if operation not in {"create", "update", "access"}:
                     raise ValueError("Invalid profile operation.")
                 revision = payload.get("revision")
-                if operation in {"update", "access", "template"} and type(revision) is not int:
+                if operation in {"update", "access"} and type(revision) is not int:
                     raise ValueError("Profile revision is required.")
-                if operation == "template":
-                    # Only the quote template changes, so the rest of the profile is not resubmitted.
-                    profile = {"id": safe_resource_id(payload.get("id"), ""), "quote_template_id": payload.get("quote_template_id")}
-                    if not profile["id"]:
-                        raise ValueError("Profile id is required and may only contain letters, numbers, dashes, or underscores.")
-                    if not quote_template_choice_valid(profile["quote_template_id"]):
-                        raise ValueError("Quote template choice is invalid.")
-                else:
-                    profile = normalize_profile_payload(payload)
+                profile = normalize_profile_payload(payload)
                 if profile_payload_has_layout_artifact(profile):
                     try:
                         ensure_quote_artifact_storage_available_for_auth_session(self.current_auth_session())
@@ -36350,13 +36390,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     if not isinstance(storage, DatabaseSqagStorage):
                         raise ValueError("Access changes require user-scoped storage.")
                     saved = storage.change_profile_access(profile["id"], payload.get("access"), revision=revision)
-                elif operation == "template":
-                    if not isinstance(storage, DatabaseSqagStorage):
-                        raise ValueError("Quote templates need database storage.")
-                    check_profile_quote_template_choice(profile, storage)
-                    saved = storage.change_profile_quote_template(profile["id"], profile["quote_template_id"], revision=revision)
                 else:
-                    check_profile_quote_template_choice(profile, storage)
                     saved = storage.save_profile(profile, operation=operation, revision=revision)
                 append_runtime_telemetry(
                     auth_session,
@@ -37077,8 +37111,55 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             "permissions": permissions,
         }
 
+    def handle_pricing_reference_quote_template(
+        self, reference_id: str, payload: dict[str, Any], auth_session: dict[str, Any] | None,
+    ) -> None:
+        """Tag a company pricing reference pack with the quote template its quotes use (admins only)."""
+        allowed, error = self.require_permission("canManagePricingReferences")
+        if not allowed:
+            self.send_json(error, status=403)
+            return
+        route = "/api/settings/pricing-references/:id/quote-template"
+        try:
+            if payload.get("source") != "company":
+                raise ValueError("Only workspace pricing references can have a quote template.")
+            choice = payload.get("quote_template_id")
+            pricing_reference_quote_template_tag_value(choice)
+            storage = self.current_app_storage()
+            if storage is None:
+                return
+            if not isinstance(storage, DatabaseSqagStorage):
+                raise SqagStorageAccessError(
+                    "Quote templates need database storage.", status=503, reason="quote_templates_storage_unavailable",
+                )
+            saved = storage.set_pricing_reference_quote_template(reference_id, choice)
+            append_runtime_telemetry(
+                auth_session,
+                "operator_action",
+                "completed",
+                action_reference=safe_resource_id(reference_id, ""),
+                operation_route=route,
+                purpose="settings_update",
+            )
+        except SqagStorageAccessError as exc:
+            self.send_json(storage_access_error_payload(exc), status=exc.status)
+            return
+        except ValueError as exc:
+            self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
+            return
+        except ConnectionError:
+            raise  # the browser went away; there is nobody to answer
+        except Exception as exc:
+            error_reference = new_error_reference()
+            write_local_log("server_error", unexpected_error_log_details(
+                error_reference, exc, reason="quote_template_request_failed", status=500,
+            ))
+            self.send_json(failed_result_payload(error_reference), status=500)
+            return
+        self.send_json({"status": "saved", "pricing_reference_id": reference_id, "quote_template_id": saved})
+
     def handle_quote_template_route(self, method: str, parsed: Any, payload: dict[str, Any] | None = None) -> bool:
-        """Serve /api/settings/quote-templates. Staff may list templates; only admins read or change them."""
+        """Serve /api/settings/quote-templates. Only admins list, read or change templates."""
         path = parsed.path
         if path != "/api/settings/quote-templates" and not path.startswith("/api/settings/quote-templates/"):
             return False
@@ -37090,7 +37171,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Not found"}, status=404)
             return True
         listing = method == "GET" and target is None
-        allowed, error = self.require_permission("canGenerateQuote" if listing else "canManageSettings")
+        allowed, error = self.require_permission("canManageSettings")
         if not allowed:
             self.send_json(error, status=403)
             return True
@@ -37120,15 +37201,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 saved = store.list()
                 default_id = next((record["id"] for record in saved if record["is_default"]), STANDARD_QUOTE_TEMPLATE_ID)
                 records = [standard_quote_template_record(), *saved]
-                summaries = [quote_template_summary(record, default_id) for record in records]
-                if self.current_permissions().get("canManageSettings"):
-                    # Admins also get each layout (for the list's page thumbnail and the editor)
-                    # and how many profiles use it (for the delete warning). Staff get names only.
-                    usage = store.usage(default_id)
-                    summaries = [
-                        {**summary, "definition": record["definition"], "usage": usage.get(record["id"], 0)}
-                        for summary, record in zip(summaries, records)
-                    ]
+                # Each layout (for the list's page thumbnail and the editor) and how many pricing
+                # references use it (for the list and the delete warning).
+                usage = store.usage(default_id, {record["id"] for record in saved})
+                summaries = [
+                    {**quote_template_summary(record, default_id), "definition": record["definition"],
+                     "usage": usage.get(record["id"], 0)}
+                    for record in records
+                ]
                 self.send_json({
                     "templates": summaries,
                     "default_template_id": default_id,

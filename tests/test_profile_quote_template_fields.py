@@ -1,4 +1,4 @@
-"""Profile fields S3 adds or tightens: template choice, logo size and declared type, upload wording."""
+"""Profile fields: no template choice, logo size and declared type, upload wording."""
 import base64
 import unittest
 
@@ -56,13 +56,11 @@ class ProfileQuoteTemplateFieldsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^Pricing reference file is larger than"):
             s.decode_data_url_bytes(data_url("text/plain", b"x" * (2 * 1024 * 1024)), 1024 * 1024)
 
-    def test_template_choice_is_kept_only_when_well_formed(self):
-        for choice in ("default", "standard", "tpl-" + "0a" * 16):
+    def test_a_profile_never_carries_a_template_choice(self):
+        """Templates are chosen per pricing reference: a profile body's template choice is dropped, never stored."""
+        for choice in ("default", "standard", "tpl-" + "0a" * 16, "", "own", "../tpl", 3, None, ["standard"]):
             with self.subTest(choice=choice):
-                self.assertEqual(s.normalize_profile_payload({**profile(), "quote_template_id": choice})["quote_template_id"], choice)
-        for choice in ("", "own", "Standard", "tpl-XYZ", "../tpl", 3, None, ["standard"]):
-            with self.subTest(choice=choice), self.assertRaisesRegex(ValueError, "Quote template choice is invalid"):
-                s.normalize_profile_payload({**profile(), "quote_template_id": choice})
+                self.assertNotIn("quote_template_id", s.normalize_profile_payload({**profile(), "quote_template_id": choice}))
         self.assertNotIn("quote_template_id", s.normalize_profile_payload(profile()))
 
 

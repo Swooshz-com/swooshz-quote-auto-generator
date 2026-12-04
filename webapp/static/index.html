@@ -493,11 +493,6 @@
                           Current Profile
                           <select id="presetSelect"></select>
                         </label>
-                        <label class="compact-control" id="quoteTemplateField">
-                          Quote template
-                          <select id="quoteTemplateSelect"><option value="standard">Standard (default)</option></select>
-                        </label>
-                        <p class="settings-note" id="quoteTemplateNote">Workspace default: Standard</p>
                       </div>
                       <div class="company-preset-action-panel" aria-label="Profile controls">
                         <input id="importPresetFile" type="file" accept="application/json,.json" hidden>
@@ -980,7 +975,7 @@
               <section class="pricing-reference-mode-panel pricing-reference-manage-panel" id="pricingReferenceManagePanel" role="tabpanel" aria-labelledby="pricingReferenceManageTab" data-pricing-reference-mode-panel="manage">
                 <section class="pricing-reference-upload-field pricing-reference-delete-section" id="pricingReferenceDeleteSection">
                   <span class="pricing-reference-field-title">Existing local references</span>
-                  <span class="settings-note">Select a local pricing reference pack to review and edit its pricing rows.<br>Delete saved local packs that are no longer needed.</span>
+                  <span class="settings-note">Select a pricing reference to review its pricing rows and choose the quote template its quotes use.<br>Delete saved local packs that are no longer needed.</span>
                   <div class="pricing-reference-delete-controls">
                     <label class="compact-control">
                       Pricing reference
@@ -996,6 +991,15 @@
                       </svg>
                       <span>Delete</span>
                     </button>
+                  </div>
+                  <div class="pricing-reference-template-field" id="pricingReferenceTemplateField">
+                    <label class="compact-control">
+                      Quote template
+                      <select id="pricingReferenceTemplateSelect" aria-describedby="pricingReferenceTemplateHelp">
+                        <option value="default">Default (Standard)</option>
+                      </select>
+                    </label>
+                    <span class="settings-note" id="pricingReferenceTemplateHelp">Quotes priced with this reference use this template. "Default" follows the workspace default if it changes later.</span>
                   </div>
                   <div class="pricing-reference-delete-confirm" id="pricingReferenceDeleteConfirm" role="group" aria-labelledby="pricingReferenceDeleteConfirmTitle" hidden>
                     <div>
@@ -1069,7 +1073,7 @@
                 <div class="qt-list-head">
                   <div class="qt-list-title">
                     <h4>Quote templates</h4>
-                    <p class="settings-note">The layout of the Excel and PDF quote. Each company profile picks one.</p>
+                    <p class="settings-note">The layout of the Excel and PDF quote. Each pricing reference uses one; pricing references without their own use the default.</p>
                   </div>
                   <div class="qt-list-tools">
                     <span class="qt-meter" id="qtMeter"><span class="qt-meter-bar" aria-hidden="true"><span id="qtMeterFill"></span></span><span id="qtCounter"></span></span>

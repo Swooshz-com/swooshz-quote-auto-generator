@@ -15553,9 +15553,18 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         # The delete confirm reuses the existing dialog pattern and starts hidden.
         self.assertIn('class="modal-overlay profile-delete-modal" id="qtDeleteModal" role="dialog" aria-modal="true"', html)
         self.assertRegex(html, r'id="qtDeleteModal"[^>]*\bhidden>')
-        # The Company Profile panel gets the template dropdown but no link to manage templates.
+        # Templates are chosen per pricing reference (#167 S7b): Quote Company has no template control, and
+        # Settings > Pricing Reference > Manage holds the "Quote template" dropdown, "Default (...)" first.
         company_panel = html.split('id="quoteCompanyPanel"', 1)[1].split("</section>", 1)[0]
-        self.assertIn('id="quoteTemplateSelect"', company_panel)
+        for removed in ("quoteTemplateSelect", "quoteTemplateField", "quoteTemplateNote"):
+            self.assertNotIn(removed, html + js)
+        self.assertNotIn("Quote template", company_panel)
+        field = html.split('id="pricingReferenceTemplateField"', 1)[1].split("</div>", 1)[0]
+        self.assertIn('<select id="pricingReferenceTemplateSelect" aria-describedby="pricingReferenceTemplateHelp">', field)
+        self.assertIn('<option value="default">Default (Standard)</option>', field)
+        self.assertIn("Quote template", field)
+        self.assertLess(html.index("pricing-reference-delete-controls"), html.index('id="pricingReferenceTemplateField"'))
+        self.assertIn("/quote-template`", js)
         self.assertNotIn("Manage templates", html + js)
         # The page's content security policy forbids style attributes; layout goes through the CSSOM.
         self.assertNotIn('style="', html)
@@ -23056,8 +23065,6 @@ const statuses = [];
 function appIsBusy() { return false; }
 function renderPresetStatus(message = "") { statuses.push(message); }
 
-// The Quote template dropdown is drawn by its own component; this test covers the profile buttons.
-const quoteTemplatesSettings = { renderProfileField() {} };
 eval([
   "safeId",
   "neutralizeFormulaText",
@@ -24344,6 +24351,8 @@ eval([
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+// The quote template tag field (#167 S7b) has its own tests; here it shows nothing and stays idle.
+const pricingReferenceTemplateTag = { renderField() {}, statusNotice() { return null; }, clearNotice() {}, load() {} };
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -24454,6 +24463,8 @@ assert.strictEqual(protectedPricingReferenceReason(deletionPricingReference()), 
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+// The quote template tag field (#167 S7b) has its own tests; here it shows nothing and stays idle.
+const pricingReferenceTemplateTag = { renderField() {}, statusNotice() { return null; }, clearNotice() {}, load() {} };
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -25608,7 +25619,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertIn("pricing-reference-upload-field", pricing_reference_modal)
         self.assertIn("pricing-reference-upload-field pricing-reference-delete-section", pricing_reference_modal)
         self.assertIn("pricing-reference-field-title", pricing_reference_modal)
-        self.assertIn("Select a local pricing reference pack to review and edit its pricing rows.<br>Delete saved local packs that are no longer needed.", pricing_reference_modal)
+        self.assertIn("Select a pricing reference to review its pricing rows and choose the quote template its quotes use.<br>Delete saved local packs that are no longer needed.", pricing_reference_modal)
         self.assertNotIn("Default profile references are protected.", pricing_reference_modal)
         self.assertIn("pricing-reference-template-footer", pricing_reference_modal)
         self.assertIn("is-placeholder", js)
@@ -30992,6 +31003,8 @@ assert.strictEqual(saveButton.title, "");
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+// The quote template tag field (#167 S7b) has its own tests; here it shows nothing and stays idle.
+const pricingReferenceTemplateTag = { renderField() {}, statusNotice() { return null; }, clearNotice() {}, load() {} };
 
 function extractFunction(name) {
   const marker = `function ${name}`;
@@ -31040,6 +31053,8 @@ eval([
   "sentenceLineBreakText",
   "pricingReferenceRowIssues",
   "pricingReferenceEditStatusText",
+  "pricingReferenceDraftUndoSnapshot",
+  "pricingReferenceSaveFailureErrors",
   "renderPricingReferenceManageStatus",
 ].map(extractFunction).join("\n"));
 
@@ -31075,6 +31090,152 @@ assert.strictEqual(status.classList.contains("is-blocked"), true);
 assert.ok(status.innerHTML.includes("Reference unavailable"));
 assert.ok(status.innerHTML.includes("Could not load editable pricing reference rows."));
 assert.ok(!status.innerHTML.includes(">Review</button>"));
+"""
+        completed = subprocess.run(
+            [node, "-e", script],
+            cwd=str(ROOT),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
+
+    def test_static_pricing_reference_manage_status_keeps_pack_states_over_the_template_notice(self):
+        node = require_node(self)
+
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+const source = fs.readFileSync("webapp/static/app.js", "utf8");
+
+function extractFunction(name) {
+  const marker = `function ${name}(`;
+  const start = source.indexOf(marker);
+  if (start < 0) throw new Error(`Missing function ${name}`);
+  const bodyStart = source.indexOf(") {", start) + 2;
+  let depth = 0;
+  for (let index = bodyStart; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === "{") depth += 1;
+    if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, index + 1);
+    }
+  }
+  throw new Error(`Unclosed function ${name}`);
+}
+
+const deleted = { kind: "warn", eyebrow: "Template deleted", title: "The template tagged to \"Synthetic Pack\" was deleted.", text: "Its quotes use the workspace default (Standard) until you pick another template." };
+const picked = { kind: "saved", eyebrow: "Saved", title: "Quotes priced with \"Synthetic Pack\" now use Blue header.", text: "Quotes already made keep their files." };
+const pricingReferenceTemplateTag = {
+  current: deleted,
+  pick: null,
+  statusNotice() { return this.current; },
+  isPickNotice(notice) { return Boolean(notice) && notice === this.pick; },
+};
+const status = {
+  hidden: true,
+  innerHTML: "",
+  className: "",
+  classList: {
+    values: new Set(),
+    remove(name) { this.values.delete(name); },
+    toggle(name, enabled) { if (enabled) this.values.add(name); else this.values.delete(name); },
+    contains(name) { return this.values.has(name); },
+  },
+};
+const state = {
+  editingPricingReferenceId: "synthetic-pack",
+  pricingReferenceSaveBusy: false,
+  pricingReferenceSavedNotice: "",
+  pricingReferenceEditNotice: "",
+  pendingPricingReference: null,
+  pricingReferenceSaveFailure: null,
+};
+const elements = { pricingReferenceManageStatus: status, pricingReferenceName: { value: "Synthetic Pack" } };
+let pendingChanges = false;
+function escapeHtml(value = "") { return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char])); }
+function pricingReferenceSaveBlockReason(result = {}) { return result.canSave ? "" : "Fix the highlighted pricing-reference rows before saving."; }
+function pricingReferenceHasPendingChanges() { return pendingChanges; }
+// The row comparison has its own tests; here rows count as changed when they differ as stored.
+function pricingReferenceItemChangeCount(before, result) { return before === JSON.stringify({ items: result.items }) ? 0 : 1; }
+
+eval([
+  "sentenceLineBreakText",
+  "pricingReferenceRowIssues",
+  "pricingReferenceEditStatusText",
+  "renderPricingReferenceManageStatus",
+].map(extractFunction).join("\n"));
+// Earlier builds drew the template notice inside the status function and kept no failed save.
+eval(["pricingReferenceDraftUndoSnapshot", "rememberPricingReferenceSaveFailure", "pricingReferenceSaveFailureErrors", "renderPricingReferenceTemplateTagStatus"]
+  .filter((name) => source.includes(`function ${name}(`))
+  .map(extractFunction).join("\n"));
+
+const rows = [{ warning: "OK" }, { warning: "OK" }];
+const pack = (extra = {}) => ({ sourceName: "Synthetic Pack", canSave: true, items: rows, errors: [], ...extra });
+const failed = ["The pricing reference was not saved. Reference: ERR-SYNTH-0500"];
+
+// A failed pack save after a row edit shows its error and reference, though the tagged template was deleted.
+state.pricingReferenceEditNotice = "Added 1 editable pricing row.";
+pendingChanges = true;
+state.pendingPricingReference = pack();
+if (typeof rememberPricingReferenceSaveFailure === "function") rememberPricingReferenceSaveFailure(failed);
+renderPricingReferenceManageStatus({ ...state.pendingPricingReference, errors: failed });
+assert.strictEqual(status.hidden, false);
+assert.ok(status.innerHTML.includes("ERR-SYNTH-0500"), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Template deleted"), status.innerHTML);
+assert.strictEqual(status.classList.contains("is-blocked"), true);
+// The save button then redraws the box from the stored draft, which has no errors: the error stays.
+renderPricingReferenceManageStatus();
+assert.ok(status.innerHTML.includes("ERR-SYNTH-0500"), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Template deleted"), status.innerHTML);
+// A further row edit ends it.
+state.pendingPricingReference.items = [...rows, { warning: "OK" }];
+renderPricingReferenceManageStatus();
+assert.ok(!status.innerHTML.includes("ERR-SYNTH-0500"), status.innerHTML);
+state.pendingPricingReference = null;
+
+// Row issues and unsaved edits keep the box too.
+state.pricingReferenceEditNotice = "";
+renderPricingReferenceManageStatus(pack({ canSave: false, items: [{ warning: "OK" }, { warning: "duplicate pricing row" }] }));
+assert.ok(status.innerHTML.includes("1 need edit before saving."), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Template deleted"), status.innerHTML);
+renderPricingReferenceManageStatus(pack());
+assert.ok(status.innerHTML.includes("2 rows loaded and ready to save after review."), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Template deleted"), status.innerHTML);
+
+// A pack save's notice shows over a standing template notice.
+pendingChanges = false;
+state.pricingReferenceSavedNotice = "Saved successfully.";
+renderPricingReferenceManageStatus(pack());
+assert.ok(status.innerHTML.includes("Saved successfully."), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Template deleted"), status.innerHTML);
+
+// The answer to a template pick made after that save shows instead.
+pricingReferenceTemplateTag.current = picked;
+pricingReferenceTemplateTag.pick = picked;
+renderPricingReferenceManageStatus(pack());
+assert.ok(status.innerHTML.includes("now use Blue header."), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Saved successfully."), status.innerHTML);
+
+// With nothing from the pack, the template notice has the box, as in the approved mockup.
+state.pricingReferenceSavedNotice = "";
+pricingReferenceTemplateTag.current = deleted;
+pricingReferenceTemplateTag.pick = null;
+renderPricingReferenceManageStatus(pack());
+assert.strictEqual(status.className, "pricing-reference-manage-status is-warn");
+assert.ok(status.innerHTML.includes("Template deleted"), status.innerHTML);
+assert.ok(status.innerHTML.includes(">Review</button>"));
+
+// No pack chosen: the template notice shows, else the box hides.
+state.editingPricingReferenceId = "";
+renderPricingReferenceManageStatus(null);
+assert.strictEqual(status.hidden, false);
+assert.ok(status.innerHTML.includes("Template deleted"), status.innerHTML);
+pricingReferenceTemplateTag.current = null;
+renderPricingReferenceManageStatus(null);
+assert.strictEqual(status.hidden, true);
 """
         completed = subprocess.run(
             [node, "-e", script],

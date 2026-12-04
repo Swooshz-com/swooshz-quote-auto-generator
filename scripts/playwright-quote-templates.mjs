@@ -1,11 +1,14 @@
-// Settings > Quote Templates, end to end in a real browser (#167 S5).
+// Settings > Quote Templates and each pricing reference's template, end to end in a real browser (#167 S5, S7b).
 // Runs the loopback password harness on a new SQLite database (synthetic users and data only), then:
 // admin copies Standard, moves a block, adds and renames a table column, changes the heading colour,
-// previews the PDF and Excel file, saves, makes it the workspace default, picks it in Company Profile,
-// fills the workspace to the 10-template limit and deletes one; an operator sees Settings greyed out.
-// It also checks every way out of the editor with unsaved changes, what two admins working at once see,
-// the profile dropdown (templates only, "(default)" on the default) by keyboard and in its no-choice, read-only and unavailable states, and that a
-// support code on the page is in the server log.
+// previews the PDF and Excel file, saves, makes it the workspace default, fills the workspace to the
+// 10-template limit and deletes one; an operator sees Settings greyed out.
+// It also checks every way out of the editor with unsaved changes and what two admins working at once see.
+// Quote Company has no template control (admin and operator). In Settings > Pricing Reference > Manage an
+// admin tags a pricing reference pack with a template by mouse and by keyboard (arrows only look, Escape goes
+// back, Enter or leaving the field saves once), sees the saved, deleted-template and not-saved states, and
+// the field is locked on a database without migration 013. An operator is refused the template list and the
+// tag route (403). A support code on the page is in the server log.
 // QT_SCREENSHOT_DIR (default _tmp/quote-templates-shots) receives screenshots at 1440/1024/880/375 px.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -147,10 +150,11 @@ try {
     // A failed response is judged by its status in the response listener below.
     if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) problems.push(`console: ${message.text()}`);
   });
-  let expectedFailures = []; // statuses a step provokes on purpose on the template routes
+  let expectedFailures = []; // statuses a step provokes on purpose on the template and pricing reference routes
   page.on("response", (response) => {
     const url = new URL(response.url());
-    const expected = url.pathname.startsWith("/api/settings/quote-templates") && expectedFailures.includes(response.status());
+    const provoked = url.pathname.startsWith("/api/settings/quote-templates") || url.pathname.endsWith("/quote-template") || url.pathname === "/api/settings/pricing-references";
+    const expected = provoked && expectedFailures.includes(response.status());
     if (response.status() >= 400 && !expected && !(url.pathname === "/api/settings/quote-templates/preview" && response.status() === 503)) {
       problems.push(`${response.status()} ${url.pathname}`);
     }
@@ -494,124 +498,164 @@ try {
   await discard(page);
   expectedFailures = [];
 
-  step("Company Profile picks the template");
-  const newProfile = async (label) => {
-    const created = await context.request.post(base + "/api/settings/profiles", {
-      headers: { ...csrf, Origin: base }, data: { operation: "create", id: "synthetic-profile", label, defaults: {} },
-    });
-    assert.equal(created.status(), 200);
-    return (await created.json()).profile; // database storage names new profiles itself
-  };
-  const profileId = (await newProfile("Synthetic Template Profile")).id;
+  step("Quote Company has no template control for an admin");
   await page.locator("#pricingReferenceCloseButton").click();
-  await page.evaluate(async () => { await loadProfiles(); renderPresetOptions(); });
   await page.locator("#newQuoteButton").click();
-  // The step bar keeps Quote Company locked until images are uploaded; the profile card does not need them.
+  // The step bar keeps Quote Company locked until images are uploaded; the card does not need them.
   await page.evaluate(() => setSidePanel("quote_company", { force: true }));
   await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
-  await page.locator("#presetSelect").selectOption(`company:${profileId}`);
-  await page.locator("#quoteTemplateField").scrollIntoViewIfNeeded();
-  assert.equal(await page.locator("#quoteTemplateNote").innerText(), "Workspace default: Standard copy");
-  const field = page.locator("#quoteTemplateSelect");
-  // The list shows every template plainly, "(default)" on the workspace default; no own layout, no "Workspace
-  // default" entry and no group (owner decision INT-SQAG-202611260016/-0018).
-  const optionTexts = () => field.locator("option").allInnerTexts();
-  assert.deepEqual(await optionTexts(), ["Standard", "Standard copy (default)"]);
-  assert.equal(await field.locator("optgroup").count(), 0);
-  assert.equal(await field.locator("option:checked").innerText(), "Standard copy (default)", "a new profile follows the workspace default");
-  const templateId = await field.locator("option", { hasText: "Standard copy" }).getAttribute("value");
-  const picked = page.waitForResponse((response) => response.url().endsWith("/api/settings/profiles") && response.request().method() === "POST");
-  await field.selectOption("standard");
-  assert.equal((await picked).status(), 200);
-  await page.locator("#presetStatus").getByText("will use Standard for new quotes").waitFor();
-  await shot(page, "profile-dropdown", "#quoteCompanyPanel");
-
-  step("Company Profile by keyboard: arrow keys only look, Enter or leaving the field saves, the focus stays");
-  const posts = [];
-  page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/api/settings/profiles")) posts.push(request.postDataJSON().quote_template_id); });
-  const settled = () => page.waitForFunction(() => !quoteTemplatesSettings.profileSaveBusy);
-  await settled();
-  await field.focus();
-  await page.keyboard.press("ArrowDown"); // Standard copy (default)
-  await page.waitForTimeout(400);
-  assert.deepEqual([await field.inputValue(), posts, await focusId(page)], [templateId, [], "quoteTemplateSelect"]);
-  await page.evaluate(() => updatePresetButtons()); // a redraw keeps the option being looked at
-  assert.equal(await field.inputValue(), templateId);
-  await page.keyboard.press("Escape");
-  assert.deepEqual([await field.inputValue(), posts], ["standard", []], "Escape goes back to the saved template");
-  await page.keyboard.press("ArrowDown");
-  await page.route("**/api/settings/profiles", async (route) => { await new Promise((resolve) => setTimeout(resolve, 600)); await route.fallback(); });
-  await page.keyboard.press("Enter");
-  assert.deepEqual([await field.inputValue(), await focusId(page)], [templateId, "quoteTemplateSelect"], "the focus stays while it saves");
-  await page.keyboard.press("Enter"); // never sends the same choice twice
-  await page.keyboard.press("ArrowUp"); // not taken until the save is back
-  assert.deepEqual([await field.inputValue(), posts], [templateId, [templateId]]);
-  await page.locator("#presetStatus").getByText("will use Standard copy for new quotes").waitFor();
-  await settled();
-  await page.unroute("**/api/settings/profiles");
-  assert.deepEqual([posts, await field.inputValue(), await focusId(page)], [[templateId], templateId, "quoteTemplateSelect"]);
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("Tab");
-  await page.locator("#presetStatus").getByText("will use Standard for new quotes").waitFor();
-  await settled();
-  assert.deepEqual([posts, await field.inputValue()], [[templateId, "standard"], "standard"]);
-  assert.notEqual(await focusId(page), "quoteTemplateSelect");
-  await field.focus();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowUp"); // back on the saved one: nothing to save
-  await page.keyboard.press("Tab");
-  await page.waitForTimeout(300);
-  assert.deepEqual(posts, [templateId, "standard"]);
-  // A mouse press ends the looking even while a key is still held down, so the pick that follows saves at once.
-  await field.focus();
-  await page.keyboard.down("ArrowDown");
-  assert.deepEqual([await field.inputValue(), posts], [templateId, [templateId, "standard"]]);
-  await field.evaluate((node) => node.addEventListener("mousedown", (event) => event.preventDefault(), { once: true })); // keeps the browser's own list closed
-  const place = await field.boundingBox();
-  await page.mouse.click(place.x + place.width / 2, place.y + place.height / 2);
-  await field.selectOption(templateId);
-  await page.locator("#presetStatus").getByText("will use Standard copy for new quotes").waitFor();
-  await settled();
-  await page.keyboard.up("ArrowDown");
-  assert.deepEqual(posts, [templateId, "standard", templateId]);
-  assert.deepEqual(await optionTexts(), ["Standard", "Standard copy (default)"], "the list never grows an own-layout entry");
-
-  step("Company Profile saved before templates existed: it shows and uses the default template, one key never changes it");
-  posts.length = 0;
-  const own = await newProfile("Synthetic Own Layout");
-  sql("update sqag_profiles set payload_json = json_remove(payload_json, '$.quote_template_id') where profile_id = ?", own.id);
-  await page.evaluate(async () => { await loadProfiles(); renderPresetOptions(); });
-  await page.locator("#presetSelect").selectOption(`company:${own.id}`);
-  assert.equal(await field.locator("option:checked").innerText(), "Standard copy (default)");
-  assert.deepEqual(await optionTexts(), ["Standard", "Standard copy (default)"]);
-  assert.ok(await field.isEnabled());
-  await field.focus();
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
-  assert.equal(await field.locator("option:checked").innerText(), "Standard copy (default)");
-  assert.deepEqual(posts, [], "one arrow key saves nothing");
-  await page.keyboard.press("ArrowUp"); // Standard
-  await page.keyboard.press("Enter");
-  await page.locator("#presetStatus").getByText('"Synthetic Own Layout" will use Standard for new quotes.').waitFor();
-  await settled();
-  assert.deepEqual([await field.inputValue(), posts, await focusId(page)], ["standard", ["standard"], "quoteTemplateSelect"]);
-  await shot(page, "profile-no-choice", "#quoteCompanyPanel");
-  await page.evaluate(async () => { await loadProfiles(); renderPresetOptions(); }); // also after the page reads it again
-  await page.locator("#presetSelect").selectOption(`company:${own.id}`);
-  assert.equal(await field.inputValue(), "standard");
-  const restored = (await (await context.request.get(base + "/api/profiles")).json()).company_profiles.find((item) => item.id === own.id);
-  assert.deepEqual([restored.quote_template_id, "own_layout" in restored], ["standard", false]);
-  own.revision = restored.revision;
-  await otherAdmin("POST", "/api/settings/profiles", {
-    operation: "access", id: own.id, revision: own.revision, access: { version: 1, owner_user_id: null, visibility: "shared" },
+  assert.equal(await page.locator("#quoteTemplateSelect").count(), 0);
+  assert.equal(await page.locator("#quoteTemplateField").count(), 0);
+  assert.equal(await page.locator("#quoteTemplateNote").count(), 0);
+  const profiles = await (await context.request.get(base + "/api/profiles")).json();
+  assert.equal("quote_templates" in profiles, false, "/api/profiles carries no template list");
+  const retired = await context.request.post(base + "/api/settings/profiles", {
+    headers: { ...csrf, Origin: base }, data: { operation: "template", id: "synthetic-profile", quote_template_id: "standard" },
   });
-  const conflict = page.waitForResponse((response) => response.url().endsWith("/api/settings/profiles") && response.request().method() === "POST");
-  await field.selectOption(templateId);
-  assert.equal((await conflict).status(), 409);
-  await page.locator("#presetStatus").getByText("This profile changed since the page loaded. Reload the page, then pick the template again.").waitFor();
-  assert.equal(await field.locator("option:checked").innerText(), "Standard");
-  problems.splice(problems.indexOf("409 /api/settings/profiles"), 1);
+  assert.equal(retired.status(), 400);
+  assert.match(JSON.stringify(await retired.json()), /Invalid profile operation\./);
+
+  step("Settings > Pricing Reference > Manage: the pricing reference's template, by mouse");
+  const TAG = "/quote-template";
+  const tagPosts = [];
+  page.on("request", (request) => { if (request.method() === "POST" && request.url().includes(TAG)) tagPosts.push(request.postDataJSON()); });
+  const tagSelect = page.locator("#pricingReferenceTemplateSelect");
+  const tagStatus = page.locator("#pricingReferenceManageStatus");
+  const tagged = async (id) => (await (await context.request.get(base + "/api/settings/pricing-references")).json())
+    .pricing_references.find((item) => item.id === id)?.quote_template_id;
+  for (const [id, label] of [["synthetic-tag-a", "Synthetic Tag A"], ["synthetic-tag-b", "Synthetic Tag B"]]) {
+    await otherAdmin("POST", "/api/settings/pricing-references", {
+      id, label, tax: { label: "GST", rate: 0.09 }, currency: "SGD", items: catalog.items.slice(0, 2),
+    });
+  }
+  const extra = (await otherAdmin("POST", API, { definition: await page.evaluate(() => ({ ...quoteTemplatesSettings.template("standard").definition, name: "Tag me" })) })).template;
+  const copyTemplateId = await page.evaluate(() => quoteTemplatesSettings.savedTemplates().find((template) => template.name === "Standard copy").id);
+  await page.evaluate(async () => { await loadProfiles(); });
+  // Opens Settings on Manage with the choice of the pack read afresh, and picks the pack.
+  const openManage = async (value) => {
+    if (await page.locator("#pricingReferenceModal").isVisible()) await page.locator("#pricingReferenceCloseButton").click();
+    await page.evaluate(() => { pricingReferenceTemplateTag.loaded = false; });
+    await page.locator("#settingsButton").click();
+    await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
+    await page.locator("#settingsPricingTab").click();
+    await page.locator("#pricingReferenceManageTab").click();
+    await page.waitForFunction(() => pricingReferenceTemplateTag.loaded);
+    await page.locator("#deletePricingReferenceSelect").selectOption(value);
+  };
+  await openManage("company::synthetic-tag-a");
+  assert.deepEqual(await tagSelect.locator("option").allInnerTexts(), ["Default (Standard copy)", "Standard", "Standard copy", "Tag me"]);
+  assert.equal(await tagSelect.inputValue(), "default");
+  assert.ok(await tagSelect.isEnabled());
+  assert.ok(await page.locator("#pricingReferenceTemplateField").isVisible());
+  const mouse = page.waitForResponse((response) => response.url().endsWith(`/synthetic-tag-a${TAG}`));
+  await tagSelect.selectOption(copyTemplateId);
+  assert.equal((await mouse).status(), 200);
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag A" now use Standard copy.').waitFor();
+  assert.equal(await tagStatus.getAttribute("class").then((value) => value.includes("is-saved")), true);
+  assert.equal(await tagStatus.locator("span").textContent(), "Saved");
+  assert.equal(await tagStatus.locator("p").innerText(), "Quotes already made keep their files. The next Excel or PDF uses this template.");
+  assert.deepEqual(tagPosts, [{ source: "company", quote_template_id: copyTemplateId }]);
+  assert.equal(await tagged("synthetic-tag-a"), copyTemplateId, "the server stored the pick");
+  await shot(page, "manage-template-tag", ".pricing-reference-settings-panel");
+
+  step("the pricing reference's template by keyboard: arrow keys only look, Escape goes back, Enter saves once");
+  tagPosts.length = 0;
+  await tagSelect.focus();
+  await page.keyboard.press("ArrowUp"); // Standard
+  await page.waitForTimeout(400);
+  assert.deepEqual([await tagSelect.inputValue(), tagPosts, await focusId(page)], ["standard", [], "pricingReferenceTemplateSelect"]);
+  await page.keyboard.press("Escape");
+  assert.deepEqual([await tagSelect.inputValue(), tagPosts], [copyTemplateId, []], "Escape goes back to the saved template");
+  await page.waitForTimeout(300);
+  assert.deepEqual(tagPosts, []);
+  await page.keyboard.press("ArrowUp");
+  assert.deepEqual([await tagSelect.inputValue(), tagPosts], ["standard", []]);
+  const keyed = page.waitForResponse((response) => response.url().endsWith(`/synthetic-tag-a${TAG}`));
+  await page.keyboard.press("Enter");
+  assert.equal((await keyed).status(), 200);
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag A" now use Standard.').waitFor();
+  await page.waitForTimeout(300);
+  assert.deepEqual(tagPosts, [{ source: "company", quote_template_id: "standard" }], "Enter sent exactly one save");
+  assert.equal(await focusId(page), "pricingReferenceTemplateSelect");
+  assert.equal(await tagged("synthetic-tag-a"), "standard");
+  // Leaving the field with a looked-at option saves it too.
+  tagPosts.length = 0;
+  await page.keyboard.press("ArrowDown");
+  assert.deepEqual(tagPosts, []);
+  await page.keyboard.press("Tab");
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag A" now use Standard copy.').waitFor();
+  assert.deepEqual(tagPosts, [{ source: "company", quote_template_id: copyTemplateId }]);
+  // Back to the default: the status names the workspace default.
+  tagPosts.length = 0;
+  await tagSelect.selectOption("default");
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag A" now use the workspace default (Standard copy).').waitFor();
+  assert.deepEqual(tagPosts, [{ source: "company", quote_template_id: "default" }]);
+  assert.equal(await tagged("synthetic-tag-a"), "default");
+
+  step("a pricing reference tagged with a template that is then deleted: warning, and the select shows default");
+  await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-tag-b");
+  await tagSelect.selectOption(extra.id);
+  await tagStatus.getByText('Quotes priced with "Synthetic Tag B" now use Tag me.').waitFor();
+  assert.equal(await tagged("synthetic-tag-b"), extra.id);
+  await page.locator("#settingsTemplatesTab").click();
+  await page.locator("#qtList .qt-row").first().waitFor();
+  await listReady(page);
+  await page.getByRole("button", { name: "More actions for Tag me" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  assert.match(await page.locator("#qtDeleteDetail").innerText(), /^1 pricing reference uses it\. It will switch to the workspace default \(Standard copy\) and say so on their next quote\./);
+  await page.locator("#qtDeleteConfirm").click();
+  await page.locator("#qtListStatus").getByText("Deleted.").waitFor();
+  // Back on Manage without reopening Settings: the earlier "Saved" box gives way to the warning.
+  await page.locator("#settingsPricingTab").click();
+  await page.locator("#pricingReferenceManageTab").click();
+  assert.equal(await page.locator("#deletePricingReferenceSelect").inputValue(), "company::synthetic-tag-b");
+  await tagStatus.getByText('The template tagged to "Synthetic Tag B" was deleted.').waitFor();
+  assert.equal(await tagStatus.getAttribute("class").then((value) => value.includes("is-warn")), true);
+  assert.equal(await tagStatus.locator("span").textContent(), "Template deleted");
+  assert.equal(await tagStatus.locator("p").innerText(), "Its quotes use the workspace default (Standard copy) until you pick another template.");
+  assert.equal(await tagSelect.inputValue(), "default");
+  await shot(page, "manage-template-deleted", ".pricing-reference-settings-panel");
+
+  step("the pricing reference's own edits, save error and saved notice show over the template warning");
+  // A fresh page: the template editor used above leaves its width fields in the Settings form, and their
+  // browser check blocks a pricing reference save until the page reloads (a known fault, reported apart).
+  await page.reload();
+  await page.waitForLoadState("networkidle"); // the page may restore Settings as it was
+  await openManage("company::synthetic-tag-b");
+  await tagStatus.getByText('The template tagged to "Synthetic Tag B" was deleted.').waitFor();
+  await tagStatus.locator("[data-pricing-reference-table-open]").click();
+  const firstDescription = page.locator("#pricingReferenceTableBody [data-preview-field='description']").first();
+  await firstDescription.fill(`${await firstDescription.inputValue()} edited`);
+  await page.locator("#pricingReferenceTableCloseButton").click();
+  await tagStatus.getByText("1 pricing row amended in Review Rows.").waitFor();
+  assert.equal(await tagStatus.getByText("Template deleted").count(), 0);
+  const packFailure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_reference: "ERR-5000ABCD" }) };
+  expectedFailures = [500];
+  await page.route("**/api/settings/pricing-references", (route) => (route.request().method() === "POST" ? route.fulfill(packFailure) : route.fallback()));
+  await page.locator("#pricingReferenceSaveButton").click();
+  await tagStatus.getByText(/Reference: ERR-5000ABCD/).waitFor();
+  assert.equal(await tagStatus.getAttribute("class").then((value) => value.includes("is-blocked")), true);
+  assert.equal(await tagStatus.getByText("Template deleted").count(), 0);
+  await page.unroute("**/api/settings/pricing-references");
+  expectedFailures = [];
+  await page.locator("#pricingReferenceSaveButton").click();
+  await tagStatus.getByText("Saved successfully.").waitFor();
+  assert.equal(await tagged("synthetic-tag-b"), extra.id, "a pack save keeps its tag");
+
+  step("a save that fails shows the support code and keeps the saved choice");
+  const tagFailure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_reference: "ERR-1234ABCD" }) };
+  expectedFailures = [500];
+  await page.route(`**/synthetic-tag-b${TAG}`, (route) => route.fulfill(tagFailure));
+  await tagSelect.selectOption("standard");
+  await tagStatus.getByText("The quote template was not saved.").waitFor();
+  assert.equal(await tagStatus.getAttribute("class").then((value) => value.includes("is-blocked")), true);
+  assert.equal(await tagStatus.locator("span").textContent(), "Not saved");
+  assert.equal(await tagStatus.locator("p").innerText(), "This pricing reference changed or the connection dropped. Reload Settings and pick again. Reference: ERR-1234ABCD");
+  await page.unroute(`**/synthetic-tag-b${TAG}`);
+  expectedFailures = [];
+  assert.equal(await tagged("synthetic-tag-b"), extra.id, "a failed save changes nothing");
+  await shot(page, "manage-template-not-saved", ".pricing-reference-settings-panel");
+  await page.locator("#pricingReferenceCloseButton").click();
 
   step("at the limit New template is off and the limit message shows; delete one");
   const standard = await (await context.request.get(base + "/api/settings/quote-templates")).json();
@@ -642,8 +686,8 @@ try {
   // Deleting the default: profiles that follow it move on without a note, so the dialog does not promise one.
   await page.getByRole("button", { name: "More actions for Standard copy" }).click();
   await page.getByRole("menuitem", { name: "Delete" }).click();
-  assert.equal(await page.locator("#qtDeleteDetail").innerText(),
-    "1 company profile uses it. It will switch to the workspace default (Standard). It is the workspace default, so Standard becomes the default. Quotes already made keep their layout.");
+  assert.match(await page.locator("#qtDeleteDetail").innerText(),
+    /^\d+ pricing references? uses? it\. (It|They) will switch to the workspace default \(Standard\)\. It is the workspace default, so Standard becomes the default\. Quotes already made keep their layout\.$/);
   await page.locator("#qtDeleteCancel").click();
 
   step("the last free place is taken meanwhile: the draft stays, and Save works once a place is free");
@@ -667,7 +711,7 @@ try {
   }
   await otherAdmin("DELETE", `${API}/${took.id}?save_number=1`);
   assert.deepEqual(await pressSave(), [200], "with a place free the same draft is saved");
-  await page.locator("#qtListStatus").getByText('"No room" is ready to pick in Company Profile.').waitFor();
+  await page.locator("#qtListStatus").getByText('"No room" is ready to tag to a pricing reference in Pricing Reference > Manage.').waitFor();
   assert.equal(await page.locator("#qtCounter").innerText(), "10 of 10 saved");
 
   step("the last free place is taken under the draft's own name: Save works once that template is deleted");
@@ -696,7 +740,7 @@ try {
     return { inert: document.querySelector("#qtEditorView").inert, saveOff: document.querySelector("#qtSaveButton").disabled, editing: Boolean(quoteTemplatesSettings.editor) };
   });
   assert.deepEqual(reading, { inert: true, saveOff: true, editing: true });
-  await page.locator("#qtListStatus").getByText('"Same name" is ready to pick in Company Profile.').waitFor();
+  await page.locator("#qtListStatus").getByText('"Same name" is ready to tag to a pricing reference in Pricing Reference > Manage.').waitFor();
   await page.unroute(`**${API}`);
   assert.deepEqual(answers.slice(-2), [409, 200], "the name is free again, so the same draft is saved, once");
   assert.equal(await page.locator("#qtCounter").innerText(), "10 of 10 saved");
@@ -718,7 +762,7 @@ try {
   await page.unroute(`**${API}`);
   await page.locator("#pricingReferenceCloseButton").click();
 
-  step("operator: Settings is greyed out and template changes are refused");
+  step("operator: Settings is greyed out, Quote Company has no template control, and template routes are refused");
   const operatorContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await operatorContext.route("**/*", (route) => (new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient")));
   const operator = await operatorContext.newPage();
@@ -726,35 +770,36 @@ try {
   await signIn(operator, base, ...OPERATOR);
   await operator.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
   assert.ok(await operator.locator("#settingsButton").isDisabled());
-  const operatorCsrf = await operator.evaluate(() => ({ [state.csrfHeaderName]: state.csrfToken }));
-  const listing = await (await operatorContext.request.get(base + "/api/settings/quote-templates")).json();
-  assert.ok(listing.templates.every((template) => !("definition" in template)));
-  const refused = await operatorContext.request.post(base + "/api/settings/quote-templates/preview", {
-    headers: { ...operatorCsrf, Origin: base }, data: { definition, format: "xlsx" },
-  });
-  assert.equal(refused.status(), 403);
-
-  step("operator: a shared profile's dropdown is read-only");
   await operator.evaluate(async () => { await loadProfiles(); renderPresetOptions(); });
   await operator.locator("#newQuoteButton").click();
   await operator.evaluate(() => setSidePanel("quote_company", { force: true }));
   await operator.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
-  await operator.locator("#presetSelect").selectOption(`company:${own.id}`);
-  assert.ok(await operator.locator("#quoteTemplateSelect").isDisabled());
-  assert.equal(await operator.locator("#quoteTemplateNote").innerText(), "Read-only profile");
+  assert.equal(await operator.locator("#quoteTemplateSelect").count(), 0);
+  const operatorCall = (method, route, data) => operator.evaluate(async ([verb, url, body]) => {
+    const response = await fetch(url, {
+      method: verb, headers: { [state.csrfHeaderName]: state.csrfToken, ...(body ? { "Content-Type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return response.status;
+  }, [method, route, data]);
+  assert.equal(await operatorCall("GET", API), 403, "an operator cannot list the templates");
+  assert.equal(await operatorCall("POST", `/api/settings/pricing-references/synthetic-tag-a${TAG}`, { source: "company", quote_template_id: "standard" }), 403);
+  assert.equal(await operatorCall("POST", `${API}/preview`, { definition, format: "xlsx" }), 403);
+  assert.equal(await tagged("synthetic-tag-a"), "default", "the operator's refused tag changed nothing");
 
-  step("a database without migration 013: the page loads, the dropdown is locked and Settings shows a logged support code");
+  step("a database without migration 013: the page loads, the template field is locked and Settings shows a logged support code");
   sql("drop table sqag_quote_templates");
   await page.reload();
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
   await page.evaluate(async () => { await loadProfiles(); renderPresetOptions(); });
-  await page.evaluate(() => setSidePanel("quote_company", { force: true })); // a reload reopens the quote
-  await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
-  await page.locator("#presetSelect").selectOption(`company:${profileId}`);
-  assert.ok(await page.locator("#quoteTemplateSelect").isDisabled());
-  assert.equal(await page.locator("#quoteTemplateNote").innerText(), "Quote templates are not available on this server.");
   expectedFailures = [503];
-  await page.locator("#settingsButton").click();
+  await openManage("company::synthetic-tag-a");
+  assert.ok(await tagSelect.isDisabled());
+  await tagStatus.getByText("Quote templates are not available on this server.").waitFor();
+  assert.equal(await tagStatus.locator("span").textContent(), "Not available");
+  assert.equal(await tagStatus.locator("p").innerText(), "Quotes use the Standard layout.");
+  assert.equal(await tagStatus.getAttribute("class").then((value) => value.includes("is-warn")), true);
+  await shot(page, "manage-template-unavailable", ".pricing-reference-settings-panel");
   await page.locator("#settingsTemplatesTab").click();
   await page.locator("#qtListError").waitFor({ state: "visible" });
   const listError = await page.locator("#qtListErrorText").innerText();

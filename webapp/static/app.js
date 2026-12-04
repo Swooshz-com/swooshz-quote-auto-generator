@@ -256,7 +256,6 @@ const state = {
   selectedPresetValue: "",
   profiles: [],
   companyProfiles: [],
-  quoteTemplateChoices: null,
   workspace: null,
   pricingReferences: [],
   defaultProfileId: DEFAULT_PROFILE_ID,
@@ -381,6 +380,7 @@ const state = {
   pricingReferenceEditNotice: "",
   pricingReferenceAutoLoadToken: "",
   pricingReferenceSavedNotice: "",
+  pricingReferenceSaveFailure: null,
   pricingReferenceDeleteConfirmId: "",
   pricingReferenceDeleteConfirmSource: "",
   pricingReferenceDeleteError: "",
@@ -5743,7 +5743,6 @@ function updatePresetButtons() {
     elements.profileActionsMenuButton.setAttribute("aria-disabled", String(elements.profileActionsMenuButton.disabled));
     if (busy) closeProfileActionsMenu();
   }
-  quoteTemplatesSettings.renderProfileField({ preset, canManageProfiles: canManage, busy });
 }
 
 function handlePresetSelectChange() {
@@ -6820,11 +6819,49 @@ function pricingReferenceSaveProgressMarkup() {
   `;
 }
 
+// A failed save of the pack being edited keeps its error in the Manage box until the rows, the pack or the
+// next save change it: later redraws of the box read the stored draft, which carries no errors.
+function rememberPricingReferenceSaveFailure(errors) {
+  state.pricingReferenceSaveFailure = state.editingPricingReferenceId && state.pendingPricingReference
+    ? { draft: state.pendingPricingReference, rows: pricingReferenceDraftUndoSnapshot(state.pendingPricingReference), errors }
+    : null;
+}
+
+function pricingReferenceSaveFailureErrors(result) {
+  const failure = state.pricingReferenceSaveFailure;
+  if (!failure || !result || !state.editingPricingReferenceId || failure.draft !== state.pendingPricingReference) return [];
+  if (result !== failure.draft && result.items !== failure.draft.items) return [];
+  return pricingReferenceItemChangeCount(failure.rows, failure.draft) === 0 ? failure.errors : [];
+}
+
+function renderPricingReferenceTemplateTagStatus(status, tagNotice, result) {
+  const tagRowCount = Array.isArray(result?.items) ? result.items.length : Number(result?.rowCount || 0);
+  status.hidden = false;
+  status.className = `pricing-reference-manage-status is-${tagNotice.kind}`;
+  status.innerHTML = `
+    <div>
+      <span>${escapeHtml(tagNotice.eyebrow)}</span>
+      <strong>${escapeHtml(tagNotice.title)}</strong>
+      <p>${escapeHtml(tagNotice.text)}</p>
+    </div>
+    ${state.editingPricingReferenceId && tagRowCount > 0 ? '<button class="secondary-button pricing-reference-table-open" type="button" data-pricing-reference-table-open>Review</button>' : ""}
+  `;
+}
+
 function renderPricingReferenceManageStatus(result = state.pendingPricingReference) {
   const status = elements.pricingReferenceManageStatus;
   if (!status) return;
-  const resultErrors = Array.isArray(result?.errors) ? result.errors.filter(Boolean) : [];
+  const ownErrors = Array.isArray(result?.errors) ? result.errors.filter(Boolean) : [];
+  const resultErrors = ownErrors.length ? ownErrors : pricingReferenceSaveFailureErrors(result);
+  // The selected pack's quote template notice (saved, deleted, not available, not saved) takes the box only
+  // while the pack itself has nothing to say: loading, saving, errors, row issues and edits come first.
+  const tagNotice = String(result?.layout || "") === "loading-pricing-reference" || state.pricingReferenceSaveBusy
+    ? null : pricingReferenceTemplateTag.statusNotice();
   if (!result || (!state.editingPricingReferenceId && !resultErrors.length)) {
+    if (tagNotice) {
+      renderPricingReferenceTemplateTagStatus(status, tagNotice, result);
+      return;
+    }
     status.hidden = true;
     status.innerHTML = "";
     return;
@@ -6854,6 +6891,12 @@ function renderPricingReferenceManageStatus(result = state.pendingPricingReferen
   const editNotice = String(state.pricingReferenceEditNotice || "").trim();
   const rowIssues = pricingReferenceRowIssues(result.items || []);
   const noUnsavedChanges = !savedNotice && !editNotice && !hasChanges;
+  // A pack save notice gives way only to the answer of a template pick made after it.
+  const packQuiet = !resultErrors.length && !rowIssues.length && !editNotice && !hasChanges;
+  if (tagNotice && packQuiet && (!savedNotice || pricingReferenceTemplateTag.isPickNotice(tagNotice))) {
+    renderPricingReferenceTemplateTagStatus(status, tagNotice, result);
+    return;
+  }
   const rowCount = Array.isArray(result.items) ? result.items.length : Number(result.rowCount || 0);
   const blockingStatusText = rowIssues.length
     ? `${rowIssues.length} pricing row${rowIssues.length === 1 ? "" : "s"} still need edit before saving.`
@@ -7029,6 +7072,7 @@ function updatePricingReferenceDeleteButton() {
   button.title = busy ? "Pricing reference operation is still running." : reason || "Delete this saved pricing reference.";
   button.setAttribute("aria-disabled", String(button.disabled));
   if (typeof updatePricingReferenceExportButton === "function") updatePricingReferenceExportButton();
+  pricingReferenceTemplateTag.renderField();
 }
 
 function pricingReferenceDeleteConfirmReference() {
@@ -7249,6 +7293,7 @@ function pricingReferenceItemChangeCount(beforeSnapshot = "", result = state.pen
 function markPricingReferenceDraftChanged() {
   state.pricingReferenceSavedNotice = "";
   state.pricingReferenceEditNotice = "";
+  pricingReferenceTemplateTag.clearNotice();
   if (state.pendingPricingReference) {
     renderPricingReferencePreview(state.pendingPricingReference);
     return;
@@ -9062,6 +9107,8 @@ function openPricingReferenceModal(options = {}) {
   elements.pricingReferenceModal.hidden = false;
   elements.pricingReferenceModal.classList.add("is-open");
   quoteTemplatesSettings.onSettingsOpened();
+  pricingReferenceTemplateTag.clearNotice();
+  pricingReferenceTemplateTag.load();
   state.restorableOverlay = "pricing_reference_settings";
   saveSessionState();
   const canManage = setPricingReferenceModalAccessState();
@@ -9205,6 +9252,9 @@ async function savePricingReferenceFromModal(event) {
   const tax = pricingReferenceModalTax();
   const currency = pricingReferenceModalCurrency();
   const result = state.pendingPricingReference;
+  // A pack save answers after any earlier template pick or failed save, so those stop showing.
+  pricingReferenceTemplateTag.clearNotice();
+  state.pricingReferenceSaveFailure = null;
   const canSave = result?.canSave ?? Boolean(result && !result.errors.length && result.items.length);
   const saveBlockReason = pricingReferenceSaveBlockReason(result);
   if (!name || !result || !canSave || saveBlockReason) {
@@ -9246,6 +9296,7 @@ async function savePricingReferenceFromModal(event) {
     if (!ok) {
       state.pricingReferenceSaveBusy = false;
       stopElapsedTimer("pricingReferenceSaveElapsed");
+      rememberPricingReferenceSaveFailure(genericFailureMessages(data));
       renderPricingReferencePreview({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
       renderPricingReferenceManageStatus({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
       setPricingReferenceSaveButtonState({
@@ -9257,6 +9308,8 @@ async function savePricingReferenceFromModal(event) {
     }
     didSave = true;
     const savedReference = data.pricing_reference || {};
+    // A new or replaced pack keeps the tag its row has; read the tags again rather than guess.
+    pricingReferenceTemplateTag.load();
     if (!await loadProfiles()) throw new Error("settings_list_refresh_failed");
     syncSelectedPricingReference();
     renderProfileOptions();
@@ -9318,6 +9371,7 @@ async function savePricingReferenceFromModal(event) {
       error_reference: errorReferenceFrom(error),
       canSave: Boolean(fallbackResult?.canSave),
     };
+    rememberPricingReferenceSaveFailure(errors);
     renderPricingReferencePreview(failureResult);
     renderPricingReferenceManageStatus(failureResult);
     setPricingReferenceSaveButtonState({
@@ -9375,6 +9429,8 @@ async function deleteRepoPricingReference(referenceId, source = "") {
     hidePricingReferenceDeleteConfirm();
     clearPricingReferenceDraft({ clearFile: true, resetMetadata: true });
     state.pricingReferenceSettingsMode = PRICING_REFERENCE_SETTINGS_MODE_MANAGE;
+    // A pack made again under the same name starts untagged; read the tags again rather than keep the old one.
+    pricingReferenceTemplateTag.load();
     if (!await loadProfiles()) throw new Error("settings_list_refresh_failed");
     syncSelectedPricingReference();
     renderProfileOptions();
@@ -9449,7 +9505,6 @@ async function loadProfiles() {
   state.profiles = hydrated.profiles;
   state.pricingReferenceOrderDigitLimit = data.pricing_reference_order_digit_limit;
   state.companyProfiles = hydrated.companyProfiles;
-  state.quoteTemplateChoices = canReadCompanyProfiles && isPlainObject(data.quote_templates) ? data.quote_templates : null;
   state.workspace = workspace;
   state.defaultProfileId = defaultProfileId;
   state.defaultPricingReferenceId = defaultPricingReferenceId;
@@ -20177,6 +20232,7 @@ function handleBeforeUnload(event) {
 
 function wireEvents() {
   quoteTemplatesSettings.bind();
+  pricingReferenceTemplateTag.bind();
   viewOnlyQuoteGuard.bind();
   stepMessagePopup.bind();
   if (elements.topbarLogoutLink) {
@@ -20477,6 +20533,7 @@ function wireEvents() {
   elements.pricingReferenceImportTab?.addEventListener("click", handlePricingReferenceImportTabClick);
   elements.deletePricingReferenceSelect?.addEventListener("change", () => {
     hidePricingReferenceDeleteConfirm();
+    pricingReferenceTemplateTag.clearNotice();
     updatePricingReferenceDeleteButton();
     editSelectedPricingReference({ openTable: false });
   });
@@ -21266,9 +21323,10 @@ class QuoteTemplateDraft {
 }
 // --- quote template model: end ---
 
-// Settings > Quote Templates and the Company Profile "Quote template" dropdown (#167). Admins list,
-// build, preview, save, delete and pick the default quote layout; QuoteTemplateDraft above owns the
-// layout being edited. The page sets styles through the CSSOM only (the CSP blocks style attributes).
+// Settings > Quote Templates (#167). Admins list, build, preview, save, delete and pick the default quote
+// layout, and tag templates to pricing references in Settings > Pricing Reference > Manage.
+// QuoteTemplateDraft above owns the layout being edited. The page sets styles through the CSSOM only
+// (the CSP blocks style attributes).
 const QT_ICONS = {
   x: '<path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>',
   plus: '<path d="M12 5v14"></path><path d="M5 12h14"></path>',
@@ -21386,9 +21444,6 @@ class QuoteTemplatesSettings {
     this.previewBusy = false;
     this.saveBusy = false;
     this.logoAspect = 18.1 / 47.8;
-    this.profileSaveBusy = false;
-    this.profilePick = null;
-    this.profileKeyPick = false;
   }
 
   el(id) { return document.getElementById(id); }
@@ -21416,18 +21471,6 @@ class QuoteTemplatesSettings {
     this.el("qtDeleteCancel")?.addEventListener("click", () => this.closeDelete());
     this.el("qtDeleteConfirm")?.addEventListener("click", () => this.confirmDelete());
     document.querySelectorAll("[data-qt-delete-close]").forEach((node) => node.addEventListener("click", () => this.closeDelete()));
-    const profileField = this.el("quoteTemplateSelect");
-    profileField?.addEventListener("change", () => this.profileFieldChanged());
-    profileField?.addEventListener("keydown", (event) => this.profileFieldKey(event));
-    profileField?.addEventListener("keyup", () => { this.profileKeyPick = false; });
-    profileField?.addEventListener("mousedown", (event) => {
-      this.profileKeyPick = false;
-      if (this.profileSaveBusy) event.preventDefault();
-    });
-    profileField?.addEventListener("blur", () => {
-      // When the whole window loses focus the field is still the active element, so nothing is saved yet.
-      if (document.activeElement !== profileField) this.commitProfilePick();
-    });
     if (window.ResizeObserver && this.el("qtStage")) new ResizeObserver(() => this.applyZoom()).observe(this.el("qtStage"));
     document.addEventListener("click", (event) => {
       if (this.menuOpen && !event.target.closest(".qt-more")) this.closeRowMenu(false);
@@ -21657,8 +21700,8 @@ class QuoteTemplatesSettings {
 
   usageText(template) {
     if (template.builtin) return "Built in, so it cannot be changed. Copy it to make your own.";
-    if (!template.usage) return "Not used by any profile yet";
-    return `Used by ${template.usage}${template.usage === 1 ? " profile" : " profiles"}`;
+    if (!template.usage) return "Not used by any pricing reference yet";
+    return `Used by ${template.usage}${template.usage === 1 ? " pricing reference" : " pricing references"}`;
   }
 
   async loadList({ focusNew = false } = {}) {
@@ -21815,7 +21858,7 @@ class QuoteTemplatesSettings {
       return;
     }
     await this.loadList();
-    this.setBanner(this.el("qtListStatus"), "Default changed.", `"${template.name}" is now the workspace default. Profiles that follow the workspace default use it.`);
+    this.setBanner(this.el("qtListStatus"), "Default changed.", `"${template.name}" is now the workspace default. Pricing references without their own template use it.`);
     this.focusRow(id);
   }
 
@@ -21975,7 +22018,7 @@ class QuoteTemplatesSettings {
     }
     this.closeEditor();
     await this.loadList();
-    this.setBanner(this.el("qtListStatus"), "Saved.", `"${name}" is ready to pick in Company Profile.`);
+    this.setBanner(this.el("qtListStatus"), "Saved.", `"${name}" is ready to tag to a pricing reference in Pricing Reference > Manage.`);
     this.focusRow(data?.template?.id);
   }
 
@@ -22658,9 +22701,9 @@ class QuoteTemplatesSettings {
     const nextDefault = isDefault ? "Standard" : (this.template(this.list.defaultId)?.name || "Standard");
     const parts = [];
     if (template.usage > 0) {
-      // Profiles that follow the workspace default move with it without a note, and the default's count includes them.
+      // Pricing references that follow the workspace default move with it without a note, and the default's count includes them.
       const noted = isDefault ? "" : " and say so on their next quote";
-      parts.push(`${template.usage === 1 ? "1 company profile uses it. It" : `${template.usage} company profiles use it. They`} will switch to the workspace default (${nextDefault})${noted}.`);
+      parts.push(`${template.usage === 1 ? "1 pricing reference uses it. It" : `${template.usage} pricing references use it. They`} will switch to the workspace default (${nextDefault})${noted}.`);
     }
     if (isDefault) parts.push("It is the workspace default, so Standard becomes the default.");
     parts.push("Quotes already made keep their layout.");
@@ -22711,112 +22754,6 @@ class QuoteTemplatesSettings {
     this.setBanner(this.el("qtListStatus"), "Deleted.", `"${target.name}" is gone.${target.isDefault ? " Standard is now the default." : ""}`);
     this.focusRow(null);
   }
-
-  /* ---------- Company Profile "Quote template" dropdown ---------- */
-
-  // The saved company profile picked in Current Profile, or null for a built-in profile template.
-  selectedCompanyProfile(preset) {
-    if (preset?.source !== "company") return null;
-    return state.companyProfiles.find((profile) => safeProfileId(profile.id || profile.label, "") === preset.id) || null;
-  }
-
-  profileTemplates() {
-    const templates = state.quoteTemplateChoices?.templates;
-    return Array.isArray(templates) ? templates : [];
-  }
-
-  // The template the profile's quotes use now: its chosen template, else the workspace default (also for a
-  // profile saved before templates existed, one set to follow the default, and one whose template was deleted).
-  profileChoice(profile) {
-    const stored = profile && typeof profile.quote_template_id === "string" ? profile.quote_template_id : "";
-    if (stored && stored !== "default" && this.profileTemplates().some((template) => template.id === stored)) return stored;
-    return state.quoteTemplateChoices?.default_template_id || "standard";
-  }
-
-  renderProfileField({ preset, canManageProfiles, busy }) {
-    const select = this.el("quoteTemplateSelect");
-    const note = this.el("quoteTemplateNote");
-    if (!select || !note) return;
-    const choices = state.quoteTemplateChoices;
-    const templates = this.profileTemplates();
-    const profile = this.selectedCompanyProfile(preset);
-    const value = this.profileChoice(profile);
-    if (this.profilePick?.profileId !== profile?.id) this.profilePick = null;
-    select.textContent = "";
-    // Every template, plainly; the workspace default is marked (owner decision INT-SQAG-202611260016/-0018).
-    const defaultId = choices?.default_template_id || "standard";
-    // Until the profile list brings the names, the built-in Standard stands in (the server always lists it).
-    (templates.length ? templates : [{ id: "standard", name: "Standard" }]).forEach((template) => select.appendChild(qtNode("option", { value: template.id, text: `${template.name}${template.id === defaultId ? " (default)" : ""}` })));
-    if (this.profilePick) select.value = this.profilePick.choice;
-    if (!this.profilePick || select.value !== this.profilePick.choice) { this.profilePick = null; select.value = value; }
-    const editable = Boolean(choices?.available && profile && canManageProfiles && profile.permissions?.canUpdate !== false && Number.isInteger(profile.revision ?? profile._revision));
-    // While its own choice is being saved the field keeps the focus and takes no other (see profileFieldChanged).
-    select.disabled = !editable || busy;
-    select.setAttribute("aria-disabled", String(select.disabled || this.profileSaveBusy));
-    const defaultName = templates.find((template) => template.id === choices?.default_template_id)?.name || "Standard";
-    if (this.profileSaveBusy) note.textContent = "Saving…";
-    else if (choices && !choices.available) note.textContent = "Quote templates are not available on this server.";
-    else if (!editable) note.textContent = "Read-only profile";
-    else note.textContent = `Workspace default: ${defaultName}`;
-  }
-
-  // Arrow keys and letters on the closed list step through the options one by one; none of those is a choice
-  // yet. Enter or leaving the field takes the option shown, Escape goes back to the saved one. A click, and a
-  // pick in the opened list, is a choice and saves at once.
-  profileFieldKey(event) {
-    if (["Tab", "Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-    const opensList = event.key === " " || event.key === "F4" || (event.altKey && ["ArrowDown", "ArrowUp"].includes(event.key));
-    this.profileKeyPick = !opensList && event.key !== "Enter";
-    if (event.key === "Enter" && this.profilePick) {
-      event.preventDefault();
-      this.commitProfilePick();
-    } else if (event.key === "Escape" && this.profilePick) {
-      this.profilePick = null;
-      updatePresetButtons();
-    }
-  }
-
-  profileFieldChanged() {
-    const profile = this.selectedCompanyProfile(selectedPreset());
-    if (!profile || this.profileSaveBusy) { updatePresetButtons(); return; }
-    const choice = this.el("quoteTemplateSelect").value;
-    this.profilePick = choice === this.profileChoice(profile) ? null : { profileId: profile.id, choice };
-    if (!this.profileKeyPick) this.commitProfilePick();
-  }
-
-  commitProfilePick() {
-    if (this.profilePick && !this.profileSaveBusy) this.saveProfileChoice(this.profilePick.choice);
-  }
-
-  async saveProfileChoice(choice) {
-    const preset = selectedPreset();
-    const profile = this.selectedCompanyProfile(preset);
-    if (!profile || profile.id !== this.profilePick?.profileId) return;
-    const templateName = this.profileTemplates().find((template) => template.id === choice)?.name || "the chosen template";
-    this.profileSaveBusy = true;
-    updatePresetButtons();
-    const { ok, status, data } = await this.api.post("/api/settings/profiles", {
-      operation: "template", id: profile.id, quote_template_id: choice, revision: profile.revision ?? profile._revision ?? 0,
-    });
-    this.profileSaveBusy = false;
-    this.profilePick = null;
-    if (ok && isPlainObject(data?.profile)) {
-      profile.quote_template_id = data.profile.quote_template_id;
-      if (Number.isInteger(data.profile.revision)) profile.revision = data.profile.revision;
-      renderPresetStatus(`"${profile.label || preset.name}" will use ${templateName} for new quotes.`);
-    } else {
-      renderPresetStatus(status === 409
-        ? "This profile changed since the page loaded. Reload the page, then pick the template again."
-        : genericFailureMessage(data));
-    }
-    updatePresetButtons();
-  }
-
-  // Called when the Settings list changes, so the dropdown offers the same templates.
-  static applyChoices(choices) {
-    state.quoteTemplateChoices = choices;
-    updatePresetButtons();
-  }
 }
 
 async function quoteTemplateDeleteRequest(url) {
@@ -22851,7 +22788,250 @@ const quoteTemplatesSettings = new QuoteTemplatesSettings({
     postBlob: quoteTemplatePreviewRequest,
   },
   permissions: () => state.permissions,
-  onChoicesChanged: (choices) => QuoteTemplatesSettings.applyChoices(choices),
+  onChoicesChanged: (choices) => pricingReferenceTemplateTag.applyTemplates(choices),
+});
+
+// Settings > Pricing Reference > Manage: the "Quote template" dropdown of the selected pricing reference (#167 S7b).
+// Admins only (the section is hidden for everyone else, and the server refuses the change for them). A pick
+// saves at once through its own route; it never touches the pricing rows and never runs the AI. "Default (...)"
+// follows the workspace default; a named template, Standard included, pins that template.
+class PricingReferenceTemplateTag {
+  constructor({ api }) {
+    this.api = api;
+    this.templates = [];
+    this.defaultId = "standard";
+    this.available = false;
+    this.loaded = false;
+    this.loadFailure = null;
+    this.tags = new Map();
+    this.notice = null;
+    this.busy = false;
+    this.pick = null;
+    this.keyPick = false;
+    this.loadRequest = 0;
+  }
+
+  el(id) { return document.getElementById(id); }
+
+  bind() {
+    const select = this.el("pricingReferenceTemplateSelect");
+    if (!select) return;
+    select.addEventListener("change", () => this.changed());
+    select.addEventListener("keydown", (event) => this.key(event));
+    select.addEventListener("keyup", () => { this.keyPick = false; });
+    select.addEventListener("mousedown", (event) => {
+      this.keyPick = false;
+      if (this.busy) event.preventDefault();
+    });
+    select.addEventListener("blur", () => {
+      // When the whole window loses focus the field is still the active element, so nothing is saved yet.
+      if (document.activeElement !== select) this.commit();
+    });
+  }
+
+  static key(reference) {
+    return reference ? `${String(reference.source || "").trim()}:${String(reference.id || "").trim()}` : "";
+  }
+
+  reference() {
+    return deletionPricingReference();
+  }
+
+  referenceName(reference = this.reference()) {
+    return String(reference?.label || reference?.id || "this pricing reference");
+  }
+
+  templateName(id) {
+    return this.templates.find((template) => template.id === id)?.name || "";
+  }
+
+  defaultName() {
+    return this.templateName(this.defaultId) || "Standard";
+  }
+
+  // The stored tag of the selected pack: "default", "standard" or a saved template id.
+  storedTag(reference = this.reference()) {
+    return this.tags.get(PricingReferenceTemplateTag.key(reference)) || "default";
+  }
+
+  // Quote templates and the packs' tags come from the admin routes when Settings opens and after changes there.
+  async load() {
+    if (!canManagePricingReferences()) return;
+    const request = this.loadRequest + 1;
+    this.loadRequest = request;
+    const references = await this.api.get("/api/settings/pricing-references");
+    const listed = references.ok && Array.isArray(references.data?.pricing_references);
+    // Only database storage tags pricing references, and its admin list says each one's tag. Without any,
+    // nothing here can be tagged, so the template list (unavailable on file storage) is not asked for.
+    const taggable = listed && references.data.pricing_references.some((reference) => typeof reference?.quote_template_id === "string");
+    const templates = taggable ? await this.api.get("/api/settings/quote-templates") : { ok: false, status: 503, data: null };
+    if (request !== this.loadRequest) return;
+    this.loaded = true;
+    this.tags = new Map();
+    const unavailable = templates.status === 503;
+    // A failed read never shows a guessed choice: the field stays locked and the status box says so.
+    if (!listed) this.loadFailure = references.data || {};
+    else this.loadFailure = unavailable || (templates.ok && Array.isArray(templates.data?.templates)) ? null : templates.data || {};
+    if (listed) {
+      references.data.pricing_references.forEach((reference) => {
+        if (typeof reference?.quote_template_id === "string") this.tags.set(PricingReferenceTemplateTag.key(reference), reference.quote_template_id);
+      });
+    }
+    if (!this.loadFailure && !unavailable) {
+      this.applyTemplates({
+        available: true,
+        default_template_id: templates.data.default_template_id || "standard",
+        templates: templates.data.templates.map((template) => ({ id: template.id, name: template.name })),
+      });
+    } else {
+      this.applyTemplates({ available: false, default_template_id: "standard", templates: [] });
+    }
+  }
+
+  // Also called when Settings > Quote Templates loads its list, so both show the same names and default.
+  applyTemplates({ available, default_template_id: defaultId, templates }) {
+    this.available = Boolean(available);
+    this.defaultId = defaultId || "standard";
+    this.templates = Array.isArray(templates) ? templates : [];
+    this.render();
+  }
+
+  // The notice the Manage status box shows for the selected pack, or null.
+  statusNotice() {
+    if (!this.loaded || !canManagePricingReferences()) return null;
+    const reference = this.reference();
+    if (!reference) return null;
+    const notice = this.notice && this.notice.key === PricingReferenceTemplateTag.key(reference) ? this.notice : null;
+    // A failed save stays on show; a "Saved" notice gives way once its template is deleted or the list fails.
+    if (notice && notice.kind !== "saved") return notice;
+    if (this.loadFailure) {
+      const code = errorReferenceFrom(this.loadFailure);
+      return { kind: "blocked", eyebrow: "Not available", title: "Quote templates could not be loaded.", text: `Reload Settings and try again.${code ? ` Reference: ${code}` : ""}` };
+    }
+    if (!this.available || String(reference.source || "").trim() !== "company") {
+      return { kind: "warn", eyebrow: "Not available", title: "Quote templates are not available on this server.", text: "Quotes use the Standard layout." };
+    }
+    const tag = this.storedTag(reference);
+    if (tag !== "default" && tag !== "standard" && !this.templateName(tag)) {
+      return {
+        kind: "warn",
+        eyebrow: "Template deleted",
+        title: `The template tagged to "${this.referenceName(reference)}" was deleted.`,
+        text: `Its quotes use the workspace default (${this.defaultName()}) until you pick another template.`,
+      };
+    }
+    return notice;
+  }
+
+  clearNotice() {
+    this.notice = null;
+    this.pick = null;
+  }
+
+  // True for the answer to a template pick (saved or not saved), false for a standing notice.
+  isPickNotice(notice) {
+    return Boolean(notice) && notice === this.notice;
+  }
+
+  render() {
+    this.renderField();
+    renderPricingReferenceManageStatus();
+  }
+
+  renderField() {
+    const field = this.el("pricingReferenceTemplateField");
+    const select = this.el("pricingReferenceTemplateSelect");
+    if (!field || !select) return;
+    const reference = this.reference();
+    if (this.pick && this.pick.key !== PricingReferenceTemplateTag.key(reference)) this.pick = null;
+    select.textContent = "";
+    const options = [{ id: "default", name: `Default (${this.defaultName()})` }, ...(this.templates.length ? this.templates : [{ id: "standard", name: "Standard" }])];
+    options.forEach((template) => {
+      const option = document.createElement("option");
+      option.value = template.id;
+      option.textContent = template.name;
+      select.appendChild(option);
+    });
+    const tag = this.storedTag(reference);
+    const value = options.some((option) => option.id === tag) ? tag : "default";
+    select.value = this.pick ? this.pick.choice : value;
+    if (select.value !== (this.pick ? this.pick.choice : value)) { this.pick = null; select.value = value; }
+    const usable = Boolean(reference && this.loaded && !this.loadFailure && this.available && String(reference.source || "").trim() === "company" && canManagePricingReferences());
+    // While its own choice is being saved the field keeps the focus and takes no other.
+    select.disabled = !usable || pricingReferenceOperationBusy();
+    select.setAttribute("aria-disabled", String(select.disabled || this.busy));
+    select.setAttribute("aria-busy", String(this.busy));
+  }
+
+  // Arrow keys and letters on the closed list step through the options one by one; none of those is a choice
+  // yet. Enter or leaving the field takes the option shown, Escape goes back to the saved one. A click, and a
+  // pick in the opened list, is a choice and saves at once.
+  key(event) {
+    if (["Tab", "Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+    const opensList = event.key === " " || event.key === "F4" || (event.altKey && ["ArrowDown", "ArrowUp"].includes(event.key));
+    this.keyPick = !opensList && event.key !== "Enter";
+    if (event.key === "Enter" && this.pick) {
+      event.preventDefault();
+      this.commit();
+    } else if (event.key === "Escape" && this.pick) {
+      event.stopPropagation();
+      this.pick = null;
+      this.render();
+    }
+  }
+
+  changed() {
+    const reference = this.reference();
+    if (!reference || this.busy) { this.render(); return; }
+    const choice = this.el("pricingReferenceTemplateSelect").value;
+    this.pick = choice === this.storedTag(reference) ? null : { key: PricingReferenceTemplateTag.key(reference), choice };
+    if (!this.keyPick) this.commit();
+  }
+
+  commit() {
+    if (this.pick && !this.busy) this.save(this.pick);
+  }
+
+  async save(pick) {
+    const reference = this.reference();
+    if (!reference || PricingReferenceTemplateTag.key(reference) !== pick.key) return;
+    const name = pick.choice === "default" ? `the workspace default (${this.defaultName()})` : this.templateName(pick.choice) || "the chosen template";
+    this.busy = true;
+    this.notice = null;
+    this.render();
+    const { ok, data } = await this.api.post(`/api/settings/pricing-references/${encodeURIComponent(reference.id)}/quote-template`, {
+      source: "company", quote_template_id: pick.choice,
+    });
+    this.busy = false;
+    this.pick = null;
+    if (ok && data?.status === "saved") {
+      this.tags.set(pick.key, typeof data.quote_template_id === "string" ? data.quote_template_id : pick.choice);
+      this.notice = {
+        key: pick.key,
+        kind: "saved",
+        eyebrow: "Saved",
+        title: `Quotes priced with "${this.referenceName(reference)}" now use ${name}.`,
+        text: "Quotes already made keep their files. The next Excel or PDF uses this template.",
+      };
+    } else {
+      const code = errorReferenceFrom(data);
+      this.notice = {
+        key: pick.key,
+        kind: "blocked",
+        eyebrow: "Not saved",
+        title: "The quote template was not saved.",
+        text: `This pricing reference changed or the connection dropped. Reload Settings and pick again.${code ? ` Reference: ${code}` : ""}`,
+      };
+    }
+    this.render();
+  }
+}
+
+const pricingReferenceTemplateTag = new PricingReferenceTemplateTag({
+  api: {
+    get: (url) => getJson(url, { expectedStatus: 503 }),
+    post: (url, payload) => postJson(url, payload),
+  },
 });
 
 boot();

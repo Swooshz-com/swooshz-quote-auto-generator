@@ -130,7 +130,8 @@ cannot list, load, export, update, delete or change access to another user's
 personal profile. Shared profiles are readable across the workspace and managed
 by admins. Legacy rows without access metadata retain workspace reads and
 admin-only mutation until an explicitly approved backfill. Pricing Reference
-remains global within the workspace with admin-only management. Quote access
+remains global within the workspace with admin-only management, including the
+quote template tagged to each pricing reference; staff do not pick templates. Quote access
 is unchanged: published quotes with verified run evidence use that evidence for
 profile authority without granting access to the live private profile. Without
 verified run evidence, the server first checks that the caller can open the quote,

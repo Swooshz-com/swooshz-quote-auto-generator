@@ -165,7 +165,8 @@ class RouteBudget:
     # name: (status, connections, schema checks, statements and transaction ends on SQLite, object reads)
     EXPECTED = {
         "list signed out": (401, 0, 0, 0, 0, 0),
-        "profiles": (200, 1, 2, 6, 6, 0),
+        # One statement and one end fewer than before #167 S7b: the list no longer reads the template names.
+        "profiles": (200, 1, 2, 5, 5, 0),
         # One statement and one end fewer than before #443: the list no longer reads AI spend.
         "list, 2 exported and 1 draft": (200, 1, 2, 35, 27, 2),
         "list, 3 exported and 1 draft": (200, 1, 2, 51, 39, 3),
@@ -180,9 +181,10 @@ class RouteBudget:
         "start Excel and PDF job": (202, 1, 3, 36, 17, 1),
         # 114 statements, was 113: since #435 the worker reads the pricing ledger record of any named
         # quote before a file is built, so a quote the user may not edit is refused first.
-        # 115 statements and 59 ends, was 114 and 58: since #167 S7a every quote uses a template, so a
-        # profile following the workspace default reads the saved default template once.
-        "job worker, both stages": (None, 3, 5, 115, 59, 4),
+        # 116 statements and 60 ends, was 114 and 58 before #167 S7a: every quote uses a template, so the
+        # workspace default is read once (S7a), and since S7b the quote's company pricing reference's tag is
+        # read once from its live row (one statement, one end).
+        "job worker, both stages": (None, 3, 5, 116, 60, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.
