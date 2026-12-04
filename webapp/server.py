@@ -19179,12 +19179,12 @@ class QuoteTemplateStore:
         """How many company pricing reference packs each template lays out (counts only, no names).
 
         A pack with no tag, or tagged with a template that no longer exists, counts for the current
-        default template, the one its quotes use.
+        default template, the one its quotes use. So does a damaged tag that is not a string.
         """
         counts: dict[str, int] = {}
         for payload in self.storage._read_payloads("sqag_pricing_references", "reference_id"):
             tag = payload.get(PRICING_REFERENCE_QUOTE_TEMPLATE_KEY)
-            template_id = tag if tag == STANDARD_QUOTE_TEMPLATE_ID or tag in saved_ids else default_id
+            template_id = tag if isinstance(tag, str) and (tag == STANDARD_QUOTE_TEMPLATE_ID or tag in saved_ids) else default_id
             counts[template_id] = counts.get(template_id, 0) + 1
         return counts
 

@@ -271,6 +271,31 @@ class QuoteTemplateRolePermissionsTest(unittest.TestCase):
                                  (allowed, allowed))
 
 
+class QuoteTemplateLocalRoleHttpTest(unittest.TestCase):
+    """The local management role over HTTP, next to admin and staff."""
+
+    http_json = tw.WebappServerTest.http_json
+
+    def test_the_local_management_role_passes_the_gate_over_http(self):
+        # Management exists only as the local USER_TYPE (no staff password or platform login has it). Local file
+        # storage keeps no templates, so a role that passes the gate is told that (503) where staff get 403.
+        routes = (("list", "GET", "/api/settings/quote-templates", None),
+                  ("tag", "POST", f"/api/settings/pricing-references/{REFERENCE_ID}/quote-template",
+                   {"source": "company", "quote_template_id": "standard"}))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="template-management-")))
+        for role, expected in (("management", 503), ("admin", 503), ("operator", 403), ("viewer", 403)):
+            env = {"APP_MODE": "local", "USER_TYPE": role, "SQAG_STORAGE_MODE": "local", "SQAG_DISABLE_DOTENV": "1",
+                   "SESSION_SECRET": "synthetic-session-secret", "QUOTE_DATA_ROOT": str(root / "data"),
+                   "QUOTE_LOG_ROOT": str(root / "logs")}
+            with mock.patch.dict(os.environ, env, clear=True), tw.LocalRunnerServer() as runner:
+                session = self.http_json(runner, "GET", "/api/session")["body"]
+                headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
+                for action, method, route, body in routes:
+                    with self.subTest(role=role, action=action):
+                        response = self.http_json(runner, method, route, body=body, headers=headers)
+                        self.assertEqual(response["status"], expected, response["text"])
+
+
 class QuoteTemplateViewerHttpTest(unittest.TestCase):
     """Viewers exist only as platform workspace members, so this row runs a platform session over HTTP."""
 
@@ -339,9 +364,10 @@ class QuoteTemplateViewerHttpTest(unittest.TestCase):
                 self.assertEqual(listed["status"], 200, listed["text"])
                 self.assertEqual([item["name"] for item in listed["body"]["templates"]], ["Standard", "Seed"])
             # An owner whose membership the platform no longer confirms (blocked) is refused everywhere too.
-            blocked = s.PlatformLaunchError("Platform session could not be verified.", status=401,
-                                            reason="platform_validation_context_mismatch")
-            with mock.patch.object(s, "validated_platform_auth_session", side_effect=blocked), \
+            # The real validator runs: a membership the platform does not confirm answers 401, as on every
+            # other route, so the session has to sign in again.
+            blocked = {"valid": True, "currentRole": "blocked"}
+            with mock.patch.object(s, "platform_service_request", return_value=blocked) as platform, \
                     tw.LocalRunnerServer() as runner:
                 for action, method, route, body in routes:
                     with self.subTest(action=action, who="blocked"):
@@ -351,6 +377,7 @@ class QuoteTemplateViewerHttpTest(unittest.TestCase):
                         self.assertNotIn("Seed", response["text"])
                         self.assertEqual(store.list(), [seed])
                         self.assertEqual(pack(), before_pack)
+                        self.assertTrue(platform.called, "the platform was asked")
 
 
 if __name__ == "__main__":

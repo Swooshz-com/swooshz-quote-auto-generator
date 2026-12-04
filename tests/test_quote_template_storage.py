@@ -250,15 +250,16 @@ class SqliteQuoteTemplateStoreTest(QuoteTemplateStoreContract, unittest.TestCase
         saved = mine.create(definition("Mine"))
         other = self.storage("workspace-other")
         for reference_id, tag in (("synthetic-tagged", saved["id"]), ("synthetic-standard", "standard"),
-                                  ("synthetic-untagged", None), ("synthetic-dangling", "tpl-" + "b" * 32)):
+                                  ("synthetic-untagged", None), ("synthetic-dangling", "tpl-" + "b" * 32),
+                                  ("synthetic-damaged-list", [saved["id"]]), ("synthetic-damaged-map", {"id": "standard"})):
             payload = {"id": reference_id, "items": []}
             if tag is not None:
                 payload["quote_template_id"] = tag
             other._upsert_payload("sqag_pricing_references", "reference_id", reference_id, payload)
-        # Untagged packs and packs tagged with a template that is gone count for the default.
+        # Untagged packs, packs tagged with a template that is gone and damaged tags count for the default.
         self.assertEqual(mine.usage("standard", {saved["id"]}), {})
-        self.assertEqual(theirs.usage("standard", {saved["id"]}), {saved["id"]: 1, "standard": 3})
-        self.assertEqual(theirs.usage(saved["id"], {saved["id"]}), {saved["id"]: 3, "standard": 1})
+        self.assertEqual(theirs.usage("standard", {saved["id"]}), {saved["id"]: 1, "standard": 5})
+        self.assertEqual(theirs.usage(saved["id"], {saved["id"]}), {saved["id"]: 5, "standard": 1})
 
     def test_before_migration_013_templates_are_off_and_quotes_fall_back(self):
         with self.storage().connection() as connection:
