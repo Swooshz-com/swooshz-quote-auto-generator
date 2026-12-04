@@ -21680,7 +21680,7 @@ class QuoteTemplatesSettings {
       return;
     }
     await this.loadList();
-    this.setBanner(this.el("qtListStatus"), "Default changed.", `"${template.name}" is now the workspace default. Profiles set to Workspace default use it.`);
+    this.setBanner(this.el("qtListStatus"), "Default changed.", `"${template.name}" is now the workspace default. Profiles that follow the workspace default use it.`);
     this.focusRow(id);
   }
 
@@ -22523,7 +22523,7 @@ class QuoteTemplatesSettings {
     const nextDefault = isDefault ? "Standard" : (this.template(this.list.defaultId)?.name || "Standard");
     const parts = [];
     if (template.usage > 0) {
-      // Profiles set to Workspace default follow it without a note, and the default's count includes them.
+      // Profiles that follow the workspace default move with it without a note, and the default's count includes them.
       const noted = isDefault ? "" : " and say so on their next quote";
       parts.push(`${template.usage === 1 ? "1 company profile uses it. It" : `${template.usage} company profiles use it. They`} will switch to the workspace default (${nextDefault})${noted}.`);
     }
@@ -22590,11 +22590,12 @@ class QuoteTemplatesSettings {
     return Array.isArray(templates) ? templates : [];
   }
 
-  // What the profile has now. One saved before templates existed keeps its own layout until a template is picked.
+  // The template the profile's quotes use now: its chosen template, else the workspace default (also for a
+  // profile saved before templates existed, one set to follow the default, and one whose template was deleted).
   profileChoice(profile) {
     const stored = profile && typeof profile.quote_template_id === "string" ? profile.quote_template_id : "";
-    if (!stored) return "own";
-    return stored === "default" || this.profileTemplates().some((template) => template.id === stored) ? stored : "default";
+    if (stored && stored !== "default" && this.profileTemplates().some((template) => template.id === stored)) return stored;
+    return state.quoteTemplateChoices?.default_template_id || "standard";
   }
 
   renderProfileField({ preset, canManageProfiles, busy }) {
@@ -22607,12 +22608,10 @@ class QuoteTemplatesSettings {
     const value = this.profileChoice(profile);
     if (this.profilePick?.profileId !== profile?.id) this.profilePick = null;
     select.textContent = "";
-    // A profile with a layout of its own can always go back to it.
-    if (value === "own" || profile?.own_layout === true) select.appendChild(qtNode("option", { value: "own", text: "Profile's own layout" }));
-    select.appendChild(qtNode("option", { value: "default", text: "Workspace default" }));
-    if (templates.length) {
-      select.appendChild(qtNode("optgroup", { label: "Templates" }, templates.map((template) => qtNode("option", { value: template.id, text: `${template.name}${template.builtin ? " (built in)" : ""}` }))));
-    }
+    // Every template, plainly; the workspace default is marked (owner decision INT-SQAG-202611260016/-0018).
+    const defaultId = choices?.default_template_id || "standard";
+    // Until the profile list brings the names, the built-in Standard stands in (the server always lists it).
+    (templates.length ? templates : [{ id: "standard", name: "Standard" }]).forEach((template) => select.appendChild(qtNode("option", { value: template.id, text: `${template.name}${template.id === defaultId ? " (default)" : ""}` })));
     if (this.profilePick) select.value = this.profilePick.choice;
     if (!this.profilePick || select.value !== this.profilePick.choice) { this.profilePick = null; select.value = value; }
     const editable = Boolean(choices?.available && profile && canManageProfiles && profile.permissions?.canUpdate !== false && Number.isInteger(profile.revision ?? profile._revision));
@@ -22658,8 +22657,7 @@ class QuoteTemplatesSettings {
     const preset = selectedPreset();
     const profile = this.selectedCompanyProfile(preset);
     if (!profile || profile.id !== this.profilePick?.profileId) return;
-    const templateName = choice === "own" ? "its own layout" : choice === "default" ? "the workspace default"
-      : this.profileTemplates().find((template) => template.id === choice)?.name || "the chosen template";
+    const templateName = this.profileTemplates().find((template) => template.id === choice)?.name || "the chosen template";
     this.profileSaveBusy = true;
     updatePresetButtons();
     const { ok, status, data } = await this.api.post("/api/settings/profiles", {
@@ -22669,7 +22667,6 @@ class QuoteTemplatesSettings {
     this.profilePick = null;
     if (ok && isPlainObject(data?.profile)) {
       profile.quote_template_id = data.profile.quote_template_id;
-      profile.own_layout = data.profile.own_layout;
       if (Number.isInteger(data.profile.revision)) profile.revision = data.profile.revision;
       renderPresetStatus(`"${profile.label || preset.name}" will use ${templateName} for new quotes.`);
     } else {

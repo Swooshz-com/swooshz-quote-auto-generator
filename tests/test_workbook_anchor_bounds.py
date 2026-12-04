@@ -96,3 +96,64 @@ class WorkbookAnchorBoundsTest(unittest.TestCase):
             self.assertEqual(result.returncode, code, result.stderr)
             if code:
                 self.assertIn('differs from selected template', result.stderr)
+
+
+class TemplateWorkbookAnchorTest(unittest.TestCase):
+    """Every quote is now laid out by a quote template, whose logo has a one-cell anchor (no end marker)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        from pathlib import Path
+        from scripts import generate_quote as generator
+        from scripts.quote_template import load_standard_quote_template
+        base = fixture.CurrentWorkbookReceiptTest
+        (fixture.ROOT / '_tmp').mkdir(exist_ok=True)
+        base.setUpClass.__func__(cls)
+        file = Path(cls.temporary.name) / 'template-quotation.xlsx'
+        generator.write_template_quote_xlsx(load_standard_quote_template(), file, cls.payload, cls.lines)
+        cls.data = file.read_bytes()
+
+    tearDownClass = classmethod(fixture.CurrentWorkbookReceiptTest.tearDownClass.__func__)
+    verify = fixture.CurrentWorkbookReceiptTest.verify
+    mutate = fixture.CurrentWorkbookReceiptTest.mutate
+
+    def logo_anchor(self, tree):
+        return next(anchor for anchor in tree if anchor.find('xdr:pic/xdr:nvPicPr/xdr:cNvPr', NS) is not None
+                    and anchor.find('xdr:pic/xdr:nvPicPr/xdr:cNvPr', NS).get('name') == 'Header Logo')
+
+    def test_standard_template_workbook_passes_with_its_one_cell_logo(self):
+        import zipfile, io, xml.etree.ElementTree as ET
+        with zipfile.ZipFile(io.BytesIO(self.data)) as archive:
+            drawing = ET.fromstring(archive.read('xl/drawings/drawing1.xml'))
+        self.assertEqual(self.logo_anchor(drawing).tag, '{' + NS['xdr'] + '}oneCellAnchor')
+        self.assertEqual(self.verify(), {'status': 'valid', 'rows_bound': 2, 'totals_bound': 3, 'original_logo': True})
+
+    def test_logo_moved_off_its_block_is_rejected(self):
+        for axis, value in (('row', '0'), ('col', '0'), ('row', '5')):
+            with self.subTest(axis=axis, value=value):
+                def edit(tree):
+                    self.logo_anchor(tree).find('xdr:from/xdr:' + axis, NS).text = value
+                with self.assertRaisesRegex(AssertionError, "not at the template's logo block"):
+                    self.verify(self.mutate('xl/drawings/drawing1.xml', edit))
+
+    def test_logo_larger_than_its_box_or_past_the_header_column_is_rejected(self):
+        for attribute, message in (('cy', "larger than the template's logo box"), ('cx', "larger than the template's logo box")):
+            with self.subTest(attribute=attribute):
+                def edit(tree):
+                    extent = self.logo_anchor(tree).find('xdr:ext', NS)
+                    extent.set(attribute, str(int(extent.get(attribute)) * 3))
+                with self.assertRaisesRegex(AssertionError, message):
+                    self.verify(self.mutate('xl/drawings/drawing1.xml', edit))
+
+        def shift(tree):
+            self.logo_anchor(tree).find('xdr:from/xdr:colOff', NS).text = '1700000'
+        with self.assertRaisesRegex(AssertionError, 'runs past the header column'):
+            self.verify(self.mutate('xl/drawings/drawing1.xml', shift))
+
+    def test_header_moved_up_to_the_logo_row_is_rejected(self):
+        def edit(tree):
+            header = next(anchor for anchor in tree if anchor.find('xdr:sp', NS) is not None)
+            header.find('xdr:from/xdr:row', NS).text = '1'
+        with self.assertRaisesRegex(AssertionError, 'overlaps logo'):
+            self.verify(self.mutate('xl/drawings/drawing1.xml', edit))

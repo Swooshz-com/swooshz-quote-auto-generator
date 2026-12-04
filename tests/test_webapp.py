@@ -33242,7 +33242,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertEqual(result["status"], "completed")
         self.assertEqual(Path(command[command.index("--template") + 1]), job_catalog)
         self.assertEqual(observed_catalog, expected_catalog)
-        self.assertEqual(Path(command[command.index("--layout-template") + 1]), KONCEPT_LAYOUT)
+        self.assertEqual(Path(command[command.index("--layout-template") + 1]), webapp.DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH)
         self.assertNotIn("--pdf-mode", command)
         self.assertNotIn("quotation.pdf", command)
 
@@ -34909,7 +34909,7 @@ main().catch((error) => {
         self.assertIn("Select a valid company profile before generating a quote.", result["errors"])
         run.assert_not_called()
 
-    def test_database_generate_uses_workspace_profile_layout_artifact_and_defaults(self):
+    def test_database_generate_uses_workspace_profile_defaults_and_the_bundled_layout_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             database_url = f"sqlite:///{(root / 'sqag-storage.sqlite3').as_posix()}"
@@ -34949,14 +34949,12 @@ main().catch((error) => {
                 brief_path = Path(command[command.index("--brief") + 1])
                 layout_path = Path(command[command.index("--layout-template") + 1])
                 brief = json.loads(brief_path.read_text(encoding="utf-8"))
-                layout_bytes = layout_path.read_bytes()
-                layout_path_text = str(layout_path)
 
         self.assertEqual(result["status"], "completed")
-        webapp.validate_profile_layout_xlsx(layout_bytes)
-        self.assertGreater(len(layout_bytes), 0)
-        self.assertNotEqual(layout_path_text, str(KONCEPT_LAYOUT))
-        self.assertIn(str(root / "tmp"), layout_path_text)
+        # The stored profile workbook no longer lays out quotes (#167 S7a): the template does, over the bundled base.
+        self.assertEqual(layout_path, webapp.DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH)
+        self.assertIn("--quote-template", command)
+        self.assertEqual(result["quote_template"]["id"], "standard")
         self.assertEqual(brief["company"]["name"], valid_payload()["company"]["name"])
         self.assertEqual(brief["_webapp"]["profile"]["id"], "workspace-profile")
 
@@ -40802,7 +40800,9 @@ main().catch((error) => {
         self.assertEqual(result["status"], "completed")
         self.assertEqual(command[command.index("--template") + 1], str(job_catalog_path))
         self.assertEqual(observed_catalog, expected_catalog)
-        self.assertEqual(command[command.index("--layout-template") + 1], expected_layout_path)
+        # The profile pack's own workbook is never the layout (#167 S7a); the bundled base is.
+        self.assertNotIn(expected_layout_path, command)
+        self.assertEqual(command[command.index("--layout-template") + 1], str(webapp.DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH))
         self.assertNotIn(str(KONCEPT_CATALOG), command)
         self.assertNotIn(str(KONCEPT_LAYOUT), command)
 
@@ -41379,7 +41379,9 @@ main().catch((error) => {
         self.assertFalse(rules_path.exists())
         self.assertEqual(rules_payload["custom_layout_fixture"], True)
         self.assertIn("xl/styles.xml", workbook_names)
-        self.assertIn("xl/theme/theme1.xml", workbook_names)
+        # Laid out by the workspace default template (#167 S7a), not the stored custom workbook: no theme part.
+        self.assertEqual(result["quote_template"]["id"], "standard")
+        self.assertNotIn("xl/theme/theme1.xml", workbook_names)
         self.assertEqual(result["pricing_matches"][0]["keyword"], "synthetic-internal-graphics-row")
 
     def test_exact_pricing_reference_catalog_preserves_selected_nested_and_default_path(self):
