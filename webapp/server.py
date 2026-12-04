@@ -26245,6 +26245,41 @@ def normalize_line_items_for_quote_basis_review(
     return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session=auth_session)
 
 
+@dataclass(frozen=True)
+class LineItemPricing:
+    """Rows priced for review, or the blocked result the normalize route answers with 400."""
+
+    line_items: list[dict[str, Any]]
+    blocked: dict[str, Any] | None = None
+
+
+def price_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> LineItemPricing:
+    """Price edited rows against the selected pricing reference; writes nothing.
+
+    The normalize route and the quote service's price step share it. The first refusal wins, in
+    this order: commercial review or exchange rate, pricing-reference authority, then the reference
+    detail. Storage errors are the caller's to answer.
+    """
+    commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
+    if commercial_review_block:
+        return LineItemPricing([], commercial_review_block)
+    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
+    if pricing_reference_error:
+        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
+            log_database_pricing_reference_resolution_block(payload)
+        return LineItemPricing([], pricing_reference_authority_blocked_result(
+            payload, [pricing_reference_error], auth_session=auth_session,
+        ))
+    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
+    if resolved_payload is None:
+        log_database_pricing_reference_resolution_block(payload)
+        return LineItemPricing([], pricing_reference_authority_blocked_result(
+            payload, [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE], auth_session=auth_session,
+        ))
+    line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session)
+    return LineItemPricing([canonicalize_primary_order_fields(row) for row in line_items])
+
+
 def normalize_line_items_for_final_brief(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
@@ -34351,6 +34386,125 @@ def claim_quote_spend(binding: QuoteSpendBinding | None, job_id: str) -> QuoteSp
         ) from exc
 
 
+def quote_job_preflight(
+    payload: dict[str, Any],
+    job_type: str,
+    auth_session: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str] | None:
+    """First quote job guards, before any job id, spend binding or forensics run.
+
+    Returns the blocked result and its category, or None. A draft also captures its
+    pricing-reference snapshot into `payload` here.
+    """
+    details_error = known_details_error(payload)
+    if details_error:
+        return {"status": "blocked", "errors": [details_error]}, "known_details_invalid"
+    if job_type == "draft":
+        snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session)
+        if snapshot is None:
+            return pricing_reference_authority_blocked_result(
+                payload,
+                [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
+                auth_session=auth_session,
+            ), "pricing_reference_unavailable"
+        payload["_pricing_reference_snapshot"] = snapshot
+    review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
+    if not review_block:
+        return None
+    if review_block.get("reason_code") == QUOTE_EXCHANGE_RATE_INVALID_REASON:
+        return review_block, "exchange_rate_invalid"
+    return review_block, "commercial_review_required"
+
+
+@dataclass(frozen=True)
+class QuoteJobRefusal:
+    """Why a quote job may not start: the staff message, its forensic category and its result shape."""
+
+    errors: tuple[str, ...]
+    category: str
+    pricing_reference_rejected: bool = False
+
+
+def quote_job_admission(
+    payload: dict[str, Any],
+    job_type: str,
+    auth_session: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], QuoteJobRefusal | None]:
+    """Quote job input guards in their staff order; the first refusal wins.
+
+    Returns the payload as the guards left it (profile defaults for a generation, the pricing
+    reference detail once every guard passed) and the refusal, or None when the job may start.
+    """
+    if not image_entries(payload):
+        return payload, QuoteJobRefusal((MISSING_IMAGES_MESSAGE,), "images_missing")
+    image_error = image_limit_error(payload)
+    if image_error:
+        return payload, QuoteJobRefusal((image_error,), "image_limit")
+    pricing_reference_error = pricing_reference_authority_error(
+        payload,
+        auth_session=auth_session,
+    )
+    if pricing_reference_error:
+        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
+            log_database_pricing_reference_resolution_block(payload)
+        return payload, QuoteJobRefusal((pricing_reference_error,), "pricing_reference_invalid", True)
+    if job_type in {"generate", "generate_pdf"}:
+        payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
+    missing_details = quote_detail_missing_fields(payload)
+    if missing_details:
+        action_label = {
+            "draft": "AI analysis",
+            "basis_chat": "AI basis chat",
+        }.get(job_type, "continuing")
+        return payload, QuoteJobRefusal(
+            (f"Fill quote details before {action_label}: {', '.join(missing_details)}.",),
+            "quote_details_missing",
+        )
+    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
+    if pricing_reference_error:
+        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
+            log_database_pricing_reference_resolution_block(payload)
+        return payload, QuoteJobRefusal((pricing_reference_error,), "pricing_reference_invalid", True)
+    profile_error = profile_selection_error(payload, auth_session=auth_session) if job_type in {"generate", "generate_pdf"} else ""
+    if profile_error:
+        log_database_profile_resolution_block(payload)
+        return payload, QuoteJobRefusal((profile_error,), "profile_invalid")
+    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
+    if resolved_payload is None:
+        log_database_pricing_reference_resolution_block(payload)
+        return payload, QuoteJobRefusal((PRICING_REFERENCE_SELECTION_ERROR_MESSAGE,), "pricing_reference_unavailable", True)
+    return resolved_payload, None
+
+
+@dataclass(frozen=True)
+class QuoteDraft:
+    """One draft's outcome: the staff-shaped result and, when a guard refused before analysis, its category."""
+
+    result: dict[str, Any]
+    refusal: str = ""
+
+
+def draft_quote_core(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> QuoteDraft:
+    """The staff draft's guards then its analysis, without the job, spend claim or forensics run.
+
+    The staff path runs the same guards in `create_job` (around its job and spend steps) and the
+    analysis in its worker; the quote service's draft step calls this whole.
+    """
+    payload = dict(payload)
+    for key in ("_generation_run_id", "_forensic_quote_session_id", "_pricing_reference_snapshot"):
+        payload.pop(key, None)
+    preflight_block = quote_job_preflight(payload, "draft", auth_session)
+    if preflight_block:
+        return QuoteDraft(*preflight_block)
+    payload, refusal = quote_job_admission(payload, "draft", auth_session)
+    if refusal is not None:
+        result = {"status": "blocked", "errors": list(refusal.errors)}
+        if refusal.pricing_reference_rejected:
+            result = pricing_reference_authority_blocked_result(payload, list(refusal.errors), auth_session=auth_session)
+        return QuoteDraft(result, refusal.category)
+    return QuoteDraft(draft_quote_basis(payload, auth_session=auth_session))
+
+
 def create_job(
     job_type: str,
     payload: dict[str, Any],
@@ -34371,24 +34525,9 @@ def create_job(
         expected_draft_version = payload["expected_draft_version"]
         if not isinstance(expected_draft_version, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_draft_version):
             return {"status": "blocked", "errors": ["Generation draft version is invalid."]}
-    details_error = known_details_error(payload)
-    if details_error:
-        return {"status": "blocked", "errors": [details_error]}
-    if normalized_type == "draft":
-        snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session)
-        if snapshot is None:
-            return pricing_reference_authority_blocked_result(
-                payload,
-                [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
-                auth_session=auth_session,
-            )
-        payload["_pricing_reference_snapshot"] = snapshot
-    commercial_review_block = quote_commercial_review_preflight(
-        payload,
-        auth_session=auth_session,
-    )
-    if commercial_review_block:
-        return commercial_review_block
+    preflight_block = quote_job_preflight(payload, normalized_type, auth_session)
+    if preflight_block:
+        return preflight_block[0]
     generation_run_id = ""
     validated_session_id = ""
     def blocked(
@@ -34507,58 +34646,13 @@ def create_job(
                 "generation_run_id": replay.run_id,
                 "idempotent_replay": True,
             }
-    if not image_entries(payload):
-        return blocked([MISSING_IMAGES_MESSAGE], "images_missing")
-    image_error = image_limit_error(payload)
-    if image_error:
-        return blocked([image_error], "image_limit")
-    pricing_reference_error = pricing_reference_authority_error(
-        payload,
-        auth_session=auth_session,
-    )
-    if pricing_reference_error:
-        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-            log_database_pricing_reference_resolution_block(payload)
+    payload, refusal = quote_job_admission(payload, normalized_type, auth_session)
+    if refusal is not None:
         return blocked(
-            [pricing_reference_error],
-            "pricing_reference_invalid",
-            pricing_reference_rejected=True,
+            list(refusal.errors),
+            refusal.category,
+            pricing_reference_rejected=refusal.pricing_reference_rejected,
         )
-    if normalized_type in {"generate", "generate_pdf"}:
-        payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
-    missing_details = quote_detail_missing_fields(payload)
-    if missing_details:
-        action_label = {
-            "draft": "AI analysis",
-            "basis_chat": "AI basis chat",
-        }.get(normalized_type, "continuing")
-
-        return blocked(
-            [f"Fill quote details before {action_label}: {', '.join(missing_details)}."],
-            "quote_details_missing",
-        )
-    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
-    if pricing_reference_error:
-        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-            log_database_pricing_reference_resolution_block(payload)
-        return blocked(
-            [pricing_reference_error],
-            "pricing_reference_invalid",
-            pricing_reference_rejected=True,
-        )
-    profile_error = profile_selection_error(payload, auth_session=auth_session) if normalized_type in {"generate", "generate_pdf"} else ""
-    if profile_error:
-        log_database_profile_resolution_block(payload)
-        return blocked([profile_error], "profile_invalid")
-    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
-    if resolved_payload is None:
-        log_database_pricing_reference_resolution_block(payload)
-        return blocked(
-            [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
-            "pricing_reference_unavailable",
-            pricing_reference_rejected=True,
-        )
-    payload = resolved_payload
     if normalized_type == "basis_chat":
         # After every shared guard above, admit the Re message and its selected row before the spend claim or AI call.
         revise_refusal = revise_line_admission_error(payload)
@@ -34658,6 +34752,200 @@ def generation_draft_conflict(job_id: str) -> dict[str, Any]:
         "job_id": job_id, "status": "failed", "reason_code": "quote_draft_stale",
         "errors": [PRICING_SELECTION_STALE_MESSAGE],
     }
+
+
+@dataclass(frozen=True)
+class QuoteRenderStop:
+    """Why rendering stopped before a result: a profile refusal, a storage error or a generator failure.
+
+    The caller answers and records it; a generator failure was already logged under its reference.
+    """
+
+    category: str
+    errors: tuple[str, ...] = ()
+    storage_error: SqagStorageAccessError | None = None
+    error_reference: str = ""
+    return_code: int | None = None
+
+
+@dataclass(frozen=True)
+class QuoteRender:
+    """The generator's result for one quote and the inputs it was built from."""
+
+    result: dict[str, Any]
+    error_reference: str
+    profile: Any
+    profile_layout_path: Path
+    pricing_catalog_path: Path
+    quote_template_resolution: Any
+    uploaded_images: list[dict[str, Any]]
+    brief: dict[str, Any]
+    brief_path: Path
+    completed: subprocess.CompletedProcess
+    pdf_mode: str
+
+
+def render_quote_files(
+    payload: dict[str, Any],
+    *,
+    job_id: str,
+    job_tmp: Path,
+    output_dir: Path,
+    pdf_mode: str = "none",
+    auth_session: dict[str, Any] | None = None,
+) -> QuoteRender | QuoteRenderStop:
+    """Build one quote's files from a validated, resolved payload; publishes nothing.
+
+    The staff generate job and the quote service's export step share it. It reads the profile,
+    layout, quote template and pricing reference, writes the brief and images under `job_tmp`,
+    ends the request's database stage and runs the generator into `output_dir`. Quote-session
+    publication and generation forensics stay with the caller.
+    """
+    normalized_pdf_mode = clean_text(pdf_mode).lower()
+    if normalized_pdf_mode not in {"none", "workbook"}:
+        normalized_pdf_mode = "none"
+
+    # The profile's stored layout workbook never lays out the quote (the template does, over the bundled
+    # base below); it is read only because the publication proof and run record still bind its digest.
+    if configured_storage_mode() == "database":
+        profile = database_profile_detail_for_payload(payload, auth_session=auth_session)
+        profile_layout_path = write_database_profile_layout_for_generation(payload, job_tmp, auth_session=auth_session)
+        if profile is None or profile_layout_path is None:
+            log_database_profile_resolution_block(payload, "workspace_profile_layout_missing_or_unavailable")
+            return QuoteRenderStop("profile_layout_unavailable", (PROFILE_SELECTION_ERROR_MESSAGE,))
+    else:
+        try:
+            profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
+        except SqagStorageAccessError as exc:
+            return QuoteRenderStop(exc.reason, storage_error=exc)
+        if profile is None:
+            return QuoteRenderStop("profile_layout_unavailable", (PROFILE_SELECTION_ERROR_MESSAGE,))
+        profile_layout_path = profile.quotation_layout_path
+    profile_settings = profile.config if isinstance(profile, ProfilePack) else profile
+    try:
+        quote_template_resolution = resolve_quote_template(
+            profile_settings.get("quote_template_id") if isinstance(profile_settings, dict) else None,
+            quote_template_store_for_storage(database_profile_storage_for_auth_session(auth_session)),
+        )
+    except SqagStorageAccessError as exc:
+        return QuoteRenderStop(exc.reason, storage_error=exc)
+    pricing_catalog_path = pricing_catalog_path_for_payload(payload, job_tmp, auth_session=auth_session)
+    uploaded_images = save_uploaded_images(image_entries(payload), job_tmp)
+    brief = payload_to_brief(payload, auth_session=auth_session)
+    brief["line_items"] = [
+        {**row, "diagnostic_row_id": f"row-{index}",
+         "source_basis_line_id": row.get("source_basis_line_id", "")}
+        for index, row in enumerate(brief["line_items"])
+    ]
+    brief["_webapp"] = {
+        "job_id": job_id,
+        "profile": profile_prompt_summary(profile),
+        "uploaded_images": uploaded_images,
+    }
+    brief_path = job_tmp / "brief.json"
+    atomic_write_text(brief_path, json.dumps(brief, indent=2))
+    quote_template_path = job_tmp / "quote-template.json"
+    atomic_write_text(quote_template_path, quote_template.canonical_quote_template_json(quote_template_resolution.definition))
+
+    command = [
+        sys.executable,
+        str(GENERATOR_PATH),
+        "--brief",
+        str(brief_path),
+        "--out",
+        str(output_dir),
+        "--template",
+        str(pricing_catalog_path),
+        "--layout-template",
+        str(DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH),
+        "--quote-template",
+        str(quote_template_path),
+        "--allow-ambiguous",
+    ]
+    if normalized_pdf_mode != "none":
+        command.extend(["--pdf-mode", normalized_pdf_mode])
+
+    # No database connection stays open while the generator runs; publication is a new stage.
+    RequestWork.end_stage()
+    try:
+        completed = subprocess.run(
+        command,
+        cwd=str(PROJECT_ROOT),
+        text=True,
+        capture_output=True,
+            timeout=90,
+        )
+    except Exception as exc:
+        error_reference = new_error_reference()
+        write_local_log("generate_failed", unexpected_error_log_details(error_reference, exc, job_id=job_id))
+        return QuoteRenderStop("generator_execution_failed", error_reference=error_reference)
+
+    status = "completed"
+    if completed.returncode == 2:
+        status = "needs_confirmation"
+    elif completed.returncode != 0:
+        status = "failed"
+    generator_error_lines = [] if status == "completed" else safe_error_messages(subprocess_error_lines(completed))
+    error_reference = new_error_reference() if status == "failed" else ""
+    errors_for_response = generic_referenced_errors(error_reference) if status == "failed" else generator_error_lines
+
+    if status != "completed":
+        log_details: dict[str, Any] = {
+            "job_id": job_id,
+            "status": status,
+            "return_code": completed.returncode,
+        }
+        if status == "failed":
+            log_details.update({
+                "error_reference": error_reference,
+                "error_count": len(generator_error_lines),
+                "failure_kind": "generator_failed",
+            })
+        else:
+            log_details["errors"] = errors_for_response
+        write_local_log(
+            "generate_needs_review" if status == "needs_confirmation" else "generate_failed",
+            log_details,
+        )
+
+    try:
+        pricing_matches = read_pricing_matches(output_dir / "pricing_matches.csv")
+        hard_failure_without_diagnostics = status == "failed" and not pricing_matches
+        output_rows = None if hard_failure_without_diagnostics else generation_output_rows(brief["line_items"], pricing_matches)
+    except (OSError, csv.Error, TypeError, ValueError) as exc:
+        projection_reference = new_error_reference()
+        write_local_log("generate_failed", unexpected_error_log_details(
+            projection_reference, exc, job_id=job_id, failure_kind="generator_output_invalid",
+        ))
+        return QuoteRenderStop(
+            "generator_output_invalid", error_reference=projection_reference, return_code=completed.returncode,
+        )
+
+    result = {
+        "job_id": job_id,
+        "status": status,
+        "return_code": completed.returncode,
+        "files": [] if hard_failure_without_diagnostics else output_files(job_id, output_dir),
+        "pricing_matches": pricing_matches,
+        **({"output_rows": output_rows} if output_rows is not None else {}),
+        "export_status": read_export_status(output_dir / "export_status.txt"),
+        "pdf_mode": normalized_pdf_mode,
+        "errors": errors_for_response,
+    }
+    result["quote_template"] = {**quote_template_resolution.record, "note": quote_template_resolution.note}
+    return QuoteRender(
+        result=result,
+        error_reference=error_reference,
+        profile=profile,
+        profile_layout_path=profile_layout_path,
+        pricing_catalog_path=pricing_catalog_path,
+        quote_template_resolution=quote_template_resolution,
+        uploaded_images=uploaded_images,
+        brief=brief,
+        brief_path=brief_path,
+        completed=completed,
+        pdf_mode=normalized_pdf_mode,
+    )
 
 
 def _run_quote_job(
@@ -34920,152 +35208,37 @@ def _run_quote_job(
     else:
         job_tmp.mkdir(parents=True, exist_ok=True)
         output_dir.mkdir(parents=True, exist_ok=True)
-    normalized_pdf_mode = clean_text(pdf_mode).lower()
-    if normalized_pdf_mode not in {"none", "workbook"}:
-        normalized_pdf_mode = "none"
-
-    # The profile's stored layout workbook never lays out the quote (the template does, over the bundled
-    # base below); it is read only because the publication proof and run record still bind its digest.
-    if configured_storage_mode() == "database":
-        profile = database_profile_detail_for_payload(payload, auth_session=auth_session)
-        profile_layout_path = write_database_profile_layout_for_generation(payload, job_tmp, auth_session=auth_session)
-        if profile is None or profile_layout_path is None:
-            log_database_profile_resolution_block(payload, "workspace_profile_layout_missing_or_unavailable")
-            return blocked([PROFILE_SELECTION_ERROR_MESSAGE], "profile_layout_unavailable")
-    else:
-        try:
-            profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
-        except SqagStorageAccessError as exc:
-            return storage_block(exc)
-        if profile is None:
-            return blocked([PROFILE_SELECTION_ERROR_MESSAGE], "profile_layout_unavailable")
-        profile_layout_path = profile.quotation_layout_path
-    profile_settings = profile.config if isinstance(profile, ProfilePack) else profile
-    try:
-        quote_template_resolution = resolve_quote_template(
-            profile_settings.get("quote_template_id") if isinstance(profile_settings, dict) else None,
-            quote_template_store_for_storage(database_profile_storage_for_auth_session(auth_session)),
-        )
-    except SqagStorageAccessError as exc:
-        return storage_block(exc)
-    pricing_catalog_path = pricing_catalog_path_for_payload(payload, job_tmp, auth_session=auth_session)
-    uploaded_images = save_uploaded_images(image_entries(payload), job_tmp)
-    brief = payload_to_brief(payload, auth_session=auth_session)
-    brief["line_items"] = [
-        {**row, "diagnostic_row_id": f"row-{index}",
-         "source_basis_line_id": row.get("source_basis_line_id", "")}
-        for index, row in enumerate(brief["line_items"])
-    ]
-    brief["_webapp"] = {
-        "job_id": job_id,
-        "profile": profile_prompt_summary(profile),
-        "uploaded_images": uploaded_images,
-    }
-    brief_path = job_tmp / "brief.json"
-    atomic_write_text(brief_path, json.dumps(brief, indent=2))
-    quote_template_path = job_tmp / "quote-template.json"
-    atomic_write_text(quote_template_path, quote_template.canonical_quote_template_json(quote_template_resolution.definition))
-
-    command = [
-        sys.executable,
-        str(GENERATOR_PATH),
-        "--brief",
-        str(brief_path),
-        "--out",
-        str(output_dir),
-        "--template",
-        str(pricing_catalog_path),
-        "--layout-template",
-        str(DEFAULT_QUOTE_LAYOUT_TEMPLATE_PATH),
-        "--quote-template",
-        str(quote_template_path),
-        "--allow-ambiguous",
-    ]
-    if normalized_pdf_mode != "none":
-        command.extend(["--pdf-mode", normalized_pdf_mode])
-
-    # No database connection stays open while the generator runs; publication is a new stage.
-    RequestWork.end_stage()
-    try:
-        completed = subprocess.run(
-        command,
-        cwd=str(PROJECT_ROOT),
-        text=True,
-        capture_output=True,
-            timeout=90,
-        )
-    except Exception as exc:
-        error_reference = new_error_reference()
-        write_local_log("generate_failed", unexpected_error_log_details(error_reference, exc, job_id=job_id))
-        return finish_generation_forensics(
-            generation_run_id,
-            failed_result_payload(error_reference),
-            auth_session,
-            error_category="generator_execution_failed",
-            validated_session_id=validated_session_id,
-            canonical_manifest=terminal_manifest(
-                "failed", "generator_execution_failed", "generator_execution"
-            ),
-        )
-
-    status = "completed"
-    if completed.returncode == 2:
-        status = "needs_confirmation"
-    elif completed.returncode != 0:
-        status = "failed"
-    generator_error_lines = [] if status == "completed" else safe_error_messages(subprocess_error_lines(completed))
-    error_reference = new_error_reference() if status == "failed" else ""
-    errors_for_response = generic_referenced_errors(error_reference) if status == "failed" else generator_error_lines
-
-    if status != "completed":
-        log_details: dict[str, Any] = {
-            "job_id": job_id,
-            "status": status,
-            "return_code": completed.returncode,
-        }
-        if status == "failed":
-            log_details.update({
-                "error_reference": error_reference,
-                "error_count": len(generator_error_lines),
-                "failure_kind": "generator_failed",
-            })
-        else:
-            log_details["errors"] = errors_for_response
-        write_local_log(
-            "generate_needs_review" if status == "needs_confirmation" else "generate_failed",
-            log_details,
-        )
-
-    try:
-        pricing_matches = read_pricing_matches(output_dir / "pricing_matches.csv")
-        hard_failure_without_diagnostics = status == "failed" and not pricing_matches
-        output_rows = None if hard_failure_without_diagnostics else generation_output_rows(brief["line_items"], pricing_matches)
-    except (OSError, csv.Error, TypeError, ValueError) as exc:
-        projection_reference = new_error_reference()
-        write_local_log("generate_failed", unexpected_error_log_details(
-            projection_reference, exc, job_id=job_id, failure_kind="generator_output_invalid",
-        ))
-        invalid_output_manifest = terminal_manifest("failed", "generator_output_invalid", "generator_output")
-        invalid_output_manifest.update(generator_executed=True, return_code=completed.returncode)
-        return finish_generation_forensics(
-            generation_run_id,
-            {**failed_result_payload(projection_reference), "job_id": job_id, "return_code": completed.returncode},
-            auth_session, error_category="generator_output_invalid", validated_session_id=validated_session_id,
-            canonical_manifest=invalid_output_manifest,
-        )
-
-    result = {
-        "job_id": job_id,
-        "status": status,
-        "return_code": completed.returncode,
-        "files": [] if hard_failure_without_diagnostics else output_files(job_id, output_dir),
-        "pricing_matches": pricing_matches,
-        **({"output_rows": output_rows} if output_rows is not None else {}),
-        "export_status": read_export_status(output_dir / "export_status.txt"),
-        "pdf_mode": normalized_pdf_mode,
-        "errors": errors_for_response,
-    }
-    result["quote_template"] = {**quote_template_resolution.record, "note": quote_template_resolution.note}
+    render = render_quote_files(
+        payload, job_id=job_id, job_tmp=job_tmp, output_dir=output_dir, pdf_mode=pdf_mode, auth_session=auth_session,
+    )
+    if isinstance(render, QuoteRenderStop):
+        if render.storage_error is not None:
+            return storage_block(render.storage_error)
+        if render.category == "generator_execution_failed":
+            return finish_generation_forensics(
+                generation_run_id,
+                failed_result_payload(render.error_reference),
+                auth_session,
+                error_category="generator_execution_failed",
+                validated_session_id=validated_session_id,
+                canonical_manifest=terminal_manifest(
+                    "failed", "generator_execution_failed", "generator_execution"
+                ),
+            )
+        if render.category == "generator_output_invalid":
+            invalid_output_manifest = terminal_manifest("failed", "generator_output_invalid", "generator_output")
+            invalid_output_manifest.update(generator_executed=True, return_code=render.return_code)
+            return finish_generation_forensics(
+                generation_run_id,
+                {**failed_result_payload(render.error_reference), "job_id": job_id, "return_code": render.return_code},
+                auth_session, error_category="generator_output_invalid", validated_session_id=validated_session_id,
+                canonical_manifest=invalid_output_manifest,
+            )
+        return blocked(list(render.errors), render.category)
+    result, error_reference, profile = render.result, render.error_reference, render.profile
+    profile_layout_path, pricing_catalog_path = render.profile_layout_path, render.pricing_catalog_path
+    quote_template_resolution, uploaded_images = render.quote_template_resolution, render.uploaded_images
+    brief, brief_path, completed, normalized_pdf_mode = render.brief, render.brief_path, render.completed, render.pdf_mode
     profile_snapshot_for_publication = copy.deepcopy(profile.config if isinstance(profile, ProfilePack) else profile)
     profile_snapshot_for_publication.pop("pack", None)
     profile_snapshot_for_publication = content_profile(profile_snapshot_for_publication)
@@ -36274,53 +36447,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             # A damaged selected pack fails closed with a support reference (#375).
             try:
-                commercial_review_block = quote_commercial_review_preflight(
-                    payload,
-                    auth_session=auth_session,
-                )
-                if commercial_review_block:
-                    self.send_json(commercial_review_block, status=400)
-                    return
-                pricing_reference_error = pricing_reference_authority_error(
-                    payload,
-                    auth_session=self.current_auth_session(),
-                )
-                if pricing_reference_error:
-                    if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-                        log_database_pricing_reference_resolution_block(payload)
-                    self.send_json(
-                        pricing_reference_authority_blocked_result(
-                            payload,
-                            [pricing_reference_error],
-                            auth_session=self.current_auth_session(),
-                        ),
-                        status=400,
-                    )
-                    return
-                resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=self.current_auth_session())
-                if resolved_payload is None:
-                    log_database_pricing_reference_resolution_block(payload)
-                    self.send_json(
-                        pricing_reference_authority_blocked_result(
-                            payload,
-                            [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
-                            auth_session=self.current_auth_session(),
-                        ),
-                        status=400,
-                    )
-                    return
-                payload = resolved_payload
-                line_items = normalize_line_items_for_quote_basis_review(
-                    payload,
-                    auth_session=self.current_auth_session(),
-                )
+                pricing = price_line_items(payload, auth_session=auth_session)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
-            self.send_json({
-                "status": "normalized",
-                "line_items": [canonicalize_primary_order_fields(row) for row in line_items],
-            })
+            if pricing.blocked is not None:
+                self.send_json(pricing.blocked, status=400)
+                return
+            self.send_json({"status": "normalized", "line_items": pricing.line_items})
             return
 
         if parsed.path == "/api/quote-sessions/pricing-selections":

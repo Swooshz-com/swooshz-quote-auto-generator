@@ -69,9 +69,14 @@ raised, as `RECOVERY_REQUIRED` instead of calling again. Unpaid steps rerun, thr
 claims at most. The feature code runs behind the injected `QuoteSteps` (draft,
 price, export); export receives the tenant's captured tax, `None` meaning blank
 tax and no tax line (`scripts/generate_quote.py` `"tax": {"blank": true}`).
-Nothing in the app composes the service yet: the v1 adapter (slice E) and the
-staff routes (slice D2) do that later, and the in-memory `JOBS` dict still runs
-staff jobs.
+The steps share the staff paths' own feature cores in `webapp/server.py`:
+`price_line_items` (the normalize route's pricing chain), `quote_job_preflight`
+and `quote_job_admission` (the job guards, in staff order) with
+`draft_quote_core` for a draft, and `render_quote_files` (the generator run,
+split from quote-session publication and forensics). Nothing in the app
+composes the service yet: the steps adapter and the v1 adapter (slice E) do
+that later. Staff jobs stay on the in-memory `JOBS` dict until the staff
+screens move onto the API.
 
 ## Request database work
 
