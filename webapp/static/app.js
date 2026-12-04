@@ -13528,6 +13528,8 @@ function commitBasisTagPlan(plan) {
   state.quoteBasis = quoteBasisFromSections(sections);
   const rows = currentReinclusionRows();
   const reinclusionChanged = plan.reinclusionChanged || rows !== state.lineItems;
+  // Rows that lost a re-include mark are saved with the lines the click changed.
+  const unmarked = rows === state.lineItems ? [] : rows.filter((row, index) => row !== state.lineItems[index]).map((row) => row.source_basis_line_id);
   state.lineItems = rows;
   state.basisConfirmed = false;
   markOutputRowsDirty();
@@ -13536,8 +13538,13 @@ function commitBasisTagPlan(plan) {
   else updateBasisLines([...changedLineIds, ...pricingChanges.keys()], "edited");
   syncControlStates();
   if (deferralChanged || reinclusionChanged) {
-    // syncControlStates has just written the browser copy.
-    queueQuoteSessionDraftStateSave({ quoteGenerated: false, sessionStateSaved: true });
+    // syncControlStates has just written the browser copy. Only the changed lines are sent (#429).
+    queueQuoteSessionDraftStateSave({
+      quoteGenerated: false,
+      sessionStateSaved: true,
+      lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))],
+      clearOutput: outputsCleared,
+    });
   }
 }
 
@@ -16122,6 +16129,29 @@ function currentQuoteSessionPayload(options = {}) {
   return payload;
 }
 
+// Every save of the quote that the server refuses or answers without a valid acknowledgement ends here.
+function refuseQuoteSessionSave(result, url, saveFailure = null) {
+  const failure = quoteSessionSaveFailureFrom(result);
+  // A transport interruption retains the last proved baseline. A later
+  // explicit save still compares that version before it can write.
+  if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
+    if (result.ok) failure.draft_reopen = true;
+    requireQuoteDraftReopen();
+  }
+  if (result.ok) {
+    failure.error_reference ||= newClientErrorReference();
+    if (!state.isPageUnloading) logClientEvent("server_error", {
+      url, status: failure.status,
+      error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)],
+    });
+  }
+  if (saveFailure) saveFailure.failure = failure;
+  state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
+  // A refused save is said at once, from whichever save it was (#209).
+  quoteSaveConflict.report({ message: state.quoteSessionLoadError });
+  return null;
+}
+
 async function saveCurrentQuoteSession(options = {}) {
   if (state.quoteViewOnly) return null;
   if (commitActiveOutputEditor({ commit: options.commitEditor !== false }) === "blocked") return null;
@@ -16167,27 +16197,7 @@ async function saveCurrentQuoteSession(options = {}) {
       && session.session_id === payload.session_id && safeQuoteSessionId(session.session_id)
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
-    if (!validAcknowledgement) {
-      const failure = quoteSessionSaveFailureFrom(result);
-      // A transport interruption retains the last proved baseline. A later
-      // explicit save still compares that version before it can write.
-      if (failure.draft_stale || (ok && !failure.fetch_failed)) {
-        if (ok) failure.draft_reopen = true;
-        requireQuoteDraftReopen();
-      }
-      if (ok) {
-        failure.error_reference ||= newClientErrorReference();
-        if (!state.isPageUnloading) logClientEvent("server_error", {
-          url: "/api/quote-sessions", status: failure.status,
-          error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)],
-        });
-      }
-      if (options.saveFailure) options.saveFailure.failure = failure;
-      state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
-      // A refused save is said at once, from whichever save it was (#209).
-      quoteSaveConflict.report({ message: state.quoteSessionLoadError });
-      return null;
-    }
+    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     state.quoteSessionLoadError = "";
     const savedSessionId = safeQuoteSessionId(session.session_id);
     const currentContext = currentGenerationContext();
@@ -16378,10 +16388,10 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
   }
   const pending = quoteSessionDraftSaveTimer;
   if (pending?.kind === "selection" && pending.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) {
-    pending.options = options;
+    pending.options = mergedQuoteSessionSaveOptions(pending.options, options);
     return;
   }
-  clearQuoteSessionDraftSaveTimer();
+  options = mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options);
   const delay = Number.isFinite(Number(options.delay)) ? Math.max(0, Number(options.delay)) : 650;
   const scheduled = { kind: "timer", id: null, options };
   scheduled.id = window.setTimeout(() => {
@@ -16392,9 +16402,134 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
       return;
     }
     // The browser copy was written when this save was queued, and is written again once the server accepts it.
-    saveQuoteSessionDraftState({ ...options, commitEditor: false, sessionStateSaved: true }).catch(() => {});
+    const save = options.lineDecisions ? saveQuoteSessionLineDecisions : saveQuoteSessionDraftState;
+    save({ ...options, commitEditor: false, sessionStateSaved: true }).catch(() => {});
   }, delay);
   quoteSessionDraftSaveTimer = scheduled;
+}
+
+// Saves waiting together: a whole-quote save carries every line, so the lines of a tick or X (#429) add up
+// only while no whole-quote save waits.
+function mergedQuoteSessionSaveOptions(previous, next) {
+  if (!next.lineDecisions || !previous) return next;
+  if (!previous.lineDecisions) {
+    const { lineDecisions, clearOutput, ...whole } = next;
+    return whole;
+  }
+  return {
+    ...next,
+    lineDecisions: [...new Set([...previous.lineDecisions, ...next.lineDecisions])],
+    clearOutput: Boolean(previous.clearOutput || next.clearOutput),
+  };
+}
+
+// A tick or X sends only its lines' decisions (#429): each line's tag and custom flags as a whole-quote save
+// would hold them (a line ticked back in stays saved as excluded until Confirm), its row's pricing deferral
+// and re-include mark, and what the click did to the draft as a whole. Null when only the whole quote can
+// carry the change; the server merges the rest under the draft version this page holds.
+function quoteLineDecisionRequest(ids, { clearOutput = false } = {}) {
+  const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+  const expectedVersion = state.pricingDraftVersion;
+  if (!sessionId || !validQuoteDraftVersion(expectedVersion) || state.basisConfirmed !== false) return null;
+  if (!Number.isSafeInteger(state.outputRevision) || state.outputRevision < 0) return null;
+  if (clearOutput && (state.outputRows.length || state.originalOutputRows.length)) return null;
+  const wanted = new Set(ids);
+  const rows = currentReinclusionRows();
+  const found = [];
+  for (const section of state.quoteBasisSections) {
+    (section.lines || []).forEach((line) => {
+      if ([line.id, line.source_line_item_id].some((id) => id && wanted.has(id))) found.push({ section, line });
+    });
+  }
+  const savedLines = pendingReinclusionTagged([{ lines: found.map((entry) => entry.line) }], rows, "Include", "Exclude")[0].lines;
+  const lines = [];
+  for (const [index, { section, line }] of found.entries()) {
+    const saved = savedLines[index];
+    const tag = normalizeBasisTag(saved.tag);
+    const { id = "", source_line_item_id: sourceId = "" } = line;
+    if (typeof section.id !== "string" || safeId(section.id, "") !== section.id || typeof id !== "string" || typeof sourceId !== "string"
+      || !["Include", "Custom", "Exclude"].includes(tag)) return null;
+    const decision = { section_id: section.id, id, source_line_item_id: sourceId, tag };
+    for (const key of ["custom_pricing", "custom_confirmed"]) {
+      if (!Object.hasOwn(line, key)) continue;
+      if (typeof line[key] !== "boolean") return null;
+      decision[key] = line[key];
+    }
+    lines.push(decision);
+  }
+  const lineItems = [];
+  for (const row of rows) {
+    if (!wanted.has(row?.source_basis_line_id)) continue;
+    const decision = { source_basis_line_id: row.source_basis_line_id };
+    for (const key of ["deferred_pricing", "unmatched_pricing_offer", "reincluded_catalog_selection"]) {
+      const value = row[key] ?? null;
+      if (value !== null && (typeof value !== "string" || !value || value.length > 5000)) return null;
+      decision[key] = value;
+    }
+    lineItems.push(decision);
+  }
+  if (!lines.length && !lineItems.length) return null;
+  if (lines.length > 200 || lineItems.length > 200 || new Set(lineItems.map((row) => row.source_basis_line_id)).size !== lineItems.length) return null;
+  return {
+    savedLines,
+    payload: {
+      session_id: sessionId,
+      expected_draft_version: expectedVersion,
+      lines,
+      line_items: lineItems,
+      draft: { basisConfirmed: false, outputRevision: state.outputRevision, ...(clearOutput ? { outputRows: [], originalOutputRows: [] } : {}) },
+    },
+  };
+}
+
+// Sent in turn with every other save of the quote. When the server's saved draft lacks one of the lines,
+// or the change needs the whole quote, it saves the whole quote instead, as before (#429).
+async function saveQuoteSessionLineDecisions(options = {}) {
+  const { lineDecisions, clearOutput, ...whole } = options;
+  const priorSave = quoteSessionDraftSavePromise;
+  const queuedSessionId = safeQuoteSessionId(state.quoteSessionId || "");
+  const savePromise = (async () => {
+    if (priorSave) {
+      await priorSave.catch(() => null);
+      await Promise.resolve();
+    }
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    if (!sessionId || sessionId !== queuedSessionId || !quoteSessionDraftStateCanSave() || state.pricingDraftVersion === false) return null;
+    if (quoteSessionDraftSaveTimer?.kind === "selection" && quoteSessionDraftSaveTimer.sessionId === sessionId) return null;
+    const request = quoteLineDecisionRequest(lineDecisions, { clearOutput });
+    if (!request) return { wholeQuote: true };
+    const expectedVersion = request.payload.expected_draft_version;
+    const recoveryEpoch = browserRecoveryEpoch;
+    state.quoteSessionLoadError = "";
+    recordSavedExclusions(sessionId, [{ lines: request.savedLines }]);
+    const result = await postJson("/api/quote-sessions/line-decisions", request.payload, { persistSession: false, sessionId });
+    // A response for an abandoned session or an older version must not adopt or relabel anything.
+    if (browserRecoveryEpoch !== recoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId
+      || state.pricingDraftVersion !== expectedVersion) return null;
+    const { ok, data } = result;
+    if (ok && data?.status === "unsaved" && data.reason_code === "quote_line_decisions_unsaved") return { wholeQuote: true };
+    const session = isPlainObject(data) && isPlainObject(data.quote_session) ? data.quote_session : null;
+    const validAcknowledgement = Boolean(ok && data?.status === "saved" && session && session.session_id === sessionId
+      && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
+      && unchangedDraftLedgerMatches(session, expectedVersion));
+    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions/line-decisions", options.saveFailure);
+    state.quoteSessionLoadError = "";
+    mergeDashboardQuoteSession(session);
+    state.pricingLedgerRevisions = { [sessionId]: session.pricing_ledger.rows };
+    state.pricingDraftVersion = session.draft_version;
+    // The saved draft is no longer the one last sent whole, so the next whole-quote save is never skipped.
+    quoteSessionConfirmedDraftKey = "";
+    saveSessionState();
+    return session;
+  })();
+  quoteSessionDraftSavePromise = savePromise;
+  let saved;
+  try {
+    saved = await savePromise;
+  } finally {
+    if (quoteSessionDraftSavePromise === savePromise) quoteSessionDraftSavePromise = null;
+  }
+  return saved?.wholeQuote ? saveQuoteSessionDraftState(whole) : saved;
 }
 
 function quoteCommercialFieldChanged(target = null) {

@@ -50,6 +50,7 @@ generation engine and no failed-request fallback to legacy routes.
 | `basis_chat` dispatch and lookups via old POST/GET jobs | Stay internal, selected by fixed operation allowlist; no generic external job-type passthrough. |
 | `/api/quote-sessions/pricing-selections` | Stay internal; `apply_pricing_selections` admits authority, then uses the shared pricing service. |
 | `/api/quote-sessions` save/list/detail/delete/retry | Stay internal for autosave, dashboard, restoration, duplicate/Modify and spend; share repositories and publication reader. |
+| `/api/quote-sessions/line-decisions` | Stay internal; a Quote Basis tick or X saves only its lines into the saved draft through the same version check and save as `/api/quote-sessions`. |
 | `/api/settings/profiles...`, `/api/profiles` save/delete/export/read | Stay internal. |
 | `/api/settings/pricing-references...`, `/api/pricing-reference/template.xlsx` detail/preview/save/delete/import/download | Stay internal. |
 | `/api/feedback...`, `/api/session`, `/api/log`, `/api/health`, `/logout` | Stay internal; health retains its existing public policy. |
