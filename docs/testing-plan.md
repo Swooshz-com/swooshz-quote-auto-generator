@@ -421,14 +421,30 @@ the owner-approved CI lane.
   commits between the receipt read and insert is replayed after the
   unique-key retry), racing drafts and racing runners; the store refusing every
   request move its caller policy's table forbids; staff working in an active
-  non-sandbox workspace while service callers need a sandbox one; paid-step recovery (a
-  drafter that raised or a worker that died after the paid mark ends
+  non-sandbox workspace while service callers need a sandbox one; paid-step
+  recovery (a drafter that raised or a worker that died after the paid mark ends
   RECOVERY_REQUIRED and is never called again, even on its last claim); unpaid
   reruns capped at three claims; late workers after a reclaim or after expiry;
   the expiry sweep; and the tenant's captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
   an explicit `"tax": {"blank": true}` and keeps them otherwise. Nothing in the
   app calls the service yet, so browser and owner UAT are not required.
+
+- Shared feature cores (normalize pricing, quote job guards with the draft, the
+  generator run split from publication): Run
+  `python -m unittest tests.test_staff_paths_unchanged tests.test_request_work_budget`.
+  The first drives the normalize route, draft, basis chat, generate and
+  generate PDF jobs over HTTP on the SQLite publication fixture with synthetic
+  inputs (refusals one and two at a time, a fake provider, a stale draft
+  version, a generator crash) and compares every status and body, byte for
+  byte, and the hash of every forensic evidence record with
+  `tests/fixtures/staff-paths-golden.json`, recorded on the base before the
+  cores were shared. Ids come from one counter and wall time is frozen, so
+  nothing is masked. It also calls each core directly and checks it gives what
+  its route gives, and that no staff path writes a quote service row. Re-record
+  only for an intended staff response change, with the reason in the PR:
+  `python -m tests.test_staff_paths_unchanged --record`. The browser suites
+  cover the staff screens; owner UAT is not required.
 
 - Pricing-reference startup and first Customer entry: Run
   `python -m unittest tests.test_webapp.WebappServerTest.test_static_next_to_customer_initializes_untouched_commercial_defaults tests.test_webapp.WebappServerTest.test_static_authority_profile_race_discards_late_request_completely`

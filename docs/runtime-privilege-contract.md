@@ -229,10 +229,11 @@ each change is limited to the caller's workspace.
 Migration 014 adds the quote service records. The runtime role may select,
 insert and update quote requests and their durable jobs (`sqag_quote_requests`,
 `sqag_quote_jobs`), and may only select and insert idempotency receipts
-(`sqag_quote_receipts`); it cannot delete any of them, so expiry is a state change and retention deletion is a later,
-separately granted step. It may only select workspace state
-(`sqag_quote_workspaces`) and caller grants (`sqag_quote_api_caller_grants`,
-named scopes and caller policy per caller); the operator writes those.
+(`sqag_quote_receipts`); it cannot delete any of them, so expiry is a state
+change and retention deletion is a later, separately granted step. It may
+only select workspace state (`sqag_quote_workspaces`) and caller grants
+(`sqag_quote_api_caller_grants`, named scopes and caller policy per caller);
+the operator writes those.
 Maintenance and PUBLIC have no grant on any of the five tables.
 
 ## Admission registry column grants
