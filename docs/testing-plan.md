@@ -417,7 +417,11 @@ the owner-approved CI lane.
   table written out from the G0 plan; replay (same body returns the first
   receipt with no second job or paid call, changed body conflicts, expired key
   answers RESULT_EXPIRED, revoked authority refused before replay); racing
-  creates with one key, racing drafts and racing runners; paid-step recovery (a
+  creates with one key (service and staff; on PostgreSQL a staff twin that
+  commits between the receipt read and insert is replayed after the
+  unique-key retry), racing drafts and racing runners; the store refusing every
+  request move its caller policy's table forbids; staff working in an active
+  non-sandbox workspace while service callers need a sandbox one; paid-step recovery (a
   drafter that raised or a worker that died after the paid mark ends
   RECOVERY_REQUIRED and is never called again, even on its last claim); unpaid
   reruns capped at three claims; late workers after a reclaim or after expiry;

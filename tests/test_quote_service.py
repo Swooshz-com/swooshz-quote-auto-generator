@@ -19,6 +19,7 @@ from webapp.api_catalogue import CATALOGUE
 from webapp import quote_service as qs
 from webapp.quote_api_auth import secret_verifier
 from webapp.quote_context import QuoteContext
+from webapp.quote_states import POLICY_TRANSITIONS, REQUEST_STATES
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql")
@@ -523,6 +524,60 @@ class ServiceCases:
         self.assertEqual(self.count("sqag_quote_requests"), 0)
         self.assertIsInstance(self.create("staff"), qs.Accepted)  # Staff need no workspace row.
 
+    def test_staff_work_in_an_active_non_sandbox_workspace_row(self):
+        # The sandbox marker limits service callers only; staff use real (sandbox=0) workspaces.
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql("update public.sqag_quote_workspaces set sandbox=0 where workspace_id=?"),
+                               ("ws_a",))
+        rid = self.create("staff").request_id
+        self.runner.run_once()
+        self.assertEqual(self.request(rid).state, "awaiting_confirmation")
+        self.assertIsInstance(self.service.draft(staff(), rid, idempotency_key=self.key()), qs.Accepted)
+        self.assertEqual(self.service.basis(staff(), rid).state, "drafting")
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.create("confirm")
+        self.assertEqual(caught.exception.code, "AUTH_REQUIRED")
+        self.set_workspace("suspended")
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.create("staff")
+        self.assertEqual(caught.exception.code, "AUTH_REQUIRED")
+        self.assertEqual(self.count("sqag_quote_requests"), 1)
+
+    def test_staff_same_key_racing_creates_make_one_request(self):
+        # The staff fence takes no row lock, so on PostgreSQL both reach the receipt insert.
+        results = self.race(lambda: self.service.create(staff(), idempotency_key="race", inputs=INPUTS))
+        accepted = [r for r in results if isinstance(r, qs.Accepted)]
+        self.assertEqual(len(accepted), 2, results)
+        self.assertEqual(len({(a.request_id, a.job_id) for a in accepted}), 1)
+        self.assertEqual(sorted(a.replayed for a in accepted), [False, True])
+        self.assertEqual((self.count("sqag_quote_requests"), self.count("sqag_quote_jobs")), (1, 1))
+
+    def test_store_refuses_every_request_move_the_policy_table_forbids(self):
+        # The commands check states first; the store's own check is the last guard on every write.
+        store = qs._Store(self.dialect)
+        reachable = {"staff": ("drafting", "awaiting_confirmation", "pricing", "generating", "completed",
+                               "needs_input", "failed", "expired"),
+                     "straight": ("drafting", "pricing", "generating", "completed", "needs_input", "failed",
+                                  "expired")}
+        for owner, states in reachable.items():
+            for state in states:
+                self.steps.reset()
+                rid = self.make(owner, state)
+                before = self.request(rid)
+                self.assertEqual(before.state, state)
+                allowed = POLICY_TRANSITIONS[before.caller_policy][state]
+                for target in REQUEST_STATES:
+                    if target == state or target in allowed:
+                        continue
+                    with self.subTest(owner=owner, state=state, target=target):
+                        with self.assertRaises(qs.ServiceError) as caught:
+                            self.service._tx.run(lambda connection: store.update_request(
+                                connection, store.request(connection, "ws_a", rid, lock=True), self.now,
+                                state=target))
+                        self.assertEqual(caught.exception.code, "STATE_CONFLICT")
+                        self.assertEqual(self.request(rid), before)
+                self.drain()
+
     def test_same_key_and_body_on_another_request_is_not_a_replay(self):
         first = self.make("staff", "awaiting_confirmation")
         second = self.make("staff", "awaiting_confirmation")
@@ -664,6 +719,35 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
         self.dialect = qs.PostgresDialect()
         self.registry = registry.PostgresCredentialRegistry(connection_factory=self.transaction)
         self.build()
+
+    def test_receipt_a_racing_staff_twin_committed_first_is_replayed_after_the_unique_retry(self):
+        # PostgreSQL only: SQLite's `begin immediate` holds the write lock from the receipt read to
+        # the commit, so no twin can commit in between there. Here the twin commits after this
+        # create found no receipt and before it inserts its own, so the insert hits the unique key.
+        twin = {}
+        capture = self.staff_authority.capture
+
+        def capture_while_a_twin_commits(connection, context):
+            if not twin:
+                twin["started"] = True
+
+                def run():
+                    try:
+                        twin["accepted"] = self.service.create(staff(), idempotency_key="twin", inputs=INPUTS)
+                    except BaseException as error:  # Reported by the assertion below.
+                        twin["error"] = error
+                worker = threading.Thread(target=run)
+                worker.start()
+                worker.join(30)
+            return capture(connection, context)
+        self.staff_authority.capture = capture_while_a_twin_commits
+        accepted = self.service.create(staff(), idempotency_key="twin", inputs=INPUTS)
+        self.assertNotIn("error", twin)
+        first = twin["accepted"]
+        self.assertEqual((accepted.request_id, accepted.job_id, accepted.replayed, first.replayed),
+                         (first.request_id, first.job_id, True, False))
+        self.assertEqual((self.count("sqag_quote_requests"), self.count("sqag_quote_jobs"),
+                          self.count("sqag_quote_receipts")), (1, 1, 1))
 
     @contextlib.contextmanager
     def admin(self):
