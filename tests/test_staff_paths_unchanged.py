@@ -16,12 +16,12 @@ import contextlib
 import copy
 import datetime as dt
 import http.client
+import io
 import itertools
 import json
 import os
 import shutil
 import sqlite3
-import struct
 import sys
 import tempfile
 import time
@@ -41,7 +41,6 @@ FROZEN_EPOCH = 1_796_000_000.0  # one fixed clock for wall time; the monotonic c
 # The forensic manifests record the app revision, read from the checkout's git HEAD (the fixture
 # clears GIT_REVISION): a commit id on CI, often empty in a worktree. Pin one synthetic value.
 FIXED_APP_REVISION = "0" * 40
-REAL_ZIP_COMPRESSOR = zipfile._get_compressor
 
 
 class FrozenDatetime(dt.datetime):
@@ -73,35 +72,31 @@ def synthetic_ai_draft() -> dict:
     }
 
 
-class StoredDeflate:
-    """Deflate made of stored blocks: the same bytes from every zlib build.
+REAL_EMBED_LAYOUT_RULES = s.xlsx_bytes_with_embedded_layout_rules
 
-    The server rewrites the layout workbook with ZIP_DEFLATED, and zlib-ng (Windows CPython) and
-    zlib (Linux CI) compress to different bytes, which reach the layout digest and the draft version.
-    Stored blocks are valid deflate that every reader inflates; zipfile still writes the CRC and sizes.
+
+def canonical_zip(raw: bytes) -> bytes:
+    """The same members and contents in a zip whose own bytes do not depend on the host.
+
+    The server rewrites the layout workbook with `zipfile` defaults, so the archive bytes (and the
+    layout digest in the generation manifest, the publication proof and the draft version) differ
+    by OS, zlib build and Python version. Stored entries with fixed header fields are the same
+    everywhere; every member and its content is kept as the server wrote it.
     """
-
-    def __init__(self) -> None:
-        self.data = bytearray()
-
-    def compress(self, data) -> bytes:
-        self.data += data
-        return b""
-
-    def flush(self, *_mode) -> bytes:
-        data = bytes(self.data)
-        blocks = [data[start:start + 0xFFFF] for start in range(0, len(data), 0xFFFF)] or [b""]
-        out = bytearray()
-        for index, block in enumerate(blocks):
-            out.append(1 if index == len(blocks) - 1 else 0)
-            out += struct.pack("<HH", len(block), len(block) ^ 0xFFFF) + block
-        return bytes(out)
+    with zipfile.ZipFile(io.BytesIO(raw)) as source:
+        members = [(info.filename, source.read(info)) for info in source.infolist()]
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as target:
+        for name, content in members:
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o600 << 16
+            target.writestr(info, content)
+    return buffer.getvalue()
 
 
-def same_compressor_everywhere(compress_type, compresslevel=None):
-    if compress_type == zipfile.ZIP_DEFLATED:
-        return StoredDeflate()
-    return REAL_ZIP_COMPRESSOR(compress_type, compresslevel)
+def host_independent_layout(raw: bytes, rules: dict) -> bytes:
+    return canonical_zip(REAL_EMBED_LAYOUT_RULES(raw, rules))
 
 
 @contextlib.contextmanager
@@ -178,7 +173,7 @@ class StaffPaths:
             stack.enter_context(mock.patch.object(s.secrets, "token_hex", side_effect=self.fixed_hex))
             stack.enter_context(mock.patch.object(s.secrets, "token_urlsafe", side_effect=self.fixed_urlsafe))
             stack.enter_context(mock.patch.object(s, "runtime_application_revision", return_value=FIXED_APP_REVISION))
-            stack.enter_context(mock.patch.object(zipfile, "_get_compressor", same_compressor_everywhere))
+            stack.enter_context(mock.patch.object(s, "xlsx_bytes_with_embedded_layout_rules", host_independent_layout))
             # Rate limits count wall time, which is frozen here: start from empty buckets.
             stack.enter_context(mock.patch.dict(s.RATE_LIMIT_BUCKETS, {}, clear=True))
             stack.enter_context(mock.patch.dict(s.RATE_LIMIT_OVERFLOW_BUCKETS, {}, clear=True))
