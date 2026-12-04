@@ -34251,14 +34251,19 @@ def claim_quote_spend(binding: QuoteSpendBinding | None, job_id: str) -> QuoteSp
         ) from exc
 
 
-def quote_job_preflight(payload: dict[str, Any], job_type: str, auth_session: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """First quote job guards, before any job id, spend binding or forensics run: the blocked result, or None.
+def quote_job_preflight(
+    payload: dict[str, Any],
+    job_type: str,
+    auth_session: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str] | None:
+    """First quote job guards, before any job id, spend binding or forensics run.
 
-    A draft also captures its pricing-reference snapshot into `payload` here.
+    Returns the blocked result and its category, or None. A draft also captures its
+    pricing-reference snapshot into `payload` here.
     """
     details_error = known_details_error(payload)
     if details_error:
-        return {"status": "blocked", "errors": [details_error]}
+        return {"status": "blocked", "errors": [details_error]}, "known_details_invalid"
     if job_type == "draft":
         snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session)
         if snapshot is None:
@@ -34266,9 +34271,14 @@ def quote_job_preflight(payload: dict[str, Any], job_type: str, auth_session: di
                 payload,
                 [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
                 auth_session=auth_session,
-            )
+            ), "pricing_reference_unavailable"
         payload["_pricing_reference_snapshot"] = snapshot
-    return quote_commercial_review_preflight(payload, auth_session=auth_session)
+    review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
+    if not review_block:
+        return None
+    if review_block.get("reason_code") == QUOTE_EXCHANGE_RATE_INVALID_REASON:
+        return review_block, "exchange_rate_invalid"
+    return review_block, "commercial_review_required"
 
 
 @dataclass(frozen=True)
@@ -34350,7 +34360,7 @@ def draft_quote_core(payload: dict[str, Any], auth_session: dict[str, Any] | Non
         payload.pop(key, None)
     preflight_block = quote_job_preflight(payload, "draft", auth_session)
     if preflight_block:
-        return QuoteDraft(preflight_block, "preflight")
+        return QuoteDraft(*preflight_block)
     payload, refusal = quote_job_admission(payload, "draft", auth_session)
     if refusal is not None:
         result = {"status": "blocked", "errors": list(refusal.errors)}
@@ -34382,7 +34392,7 @@ def create_job(
             return {"status": "blocked", "errors": ["Generation draft version is invalid."]}
     preflight_block = quote_job_preflight(payload, normalized_type, auth_session)
     if preflight_block:
-        return preflight_block
+        return preflight_block[0]
     generation_run_id = ""
     validated_session_id = ""
     def blocked(

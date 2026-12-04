@@ -318,12 +318,21 @@ class FeatureCoresTest(unittest.TestCase):
             no_images = {**copy.deepcopy(base), "images": []}
             no_details = copy.deepcopy(base)
             no_details["client"] = {**no_details["client"], "name": ""}
-            unsaved = {key: value for key, value in copy.deepcopy(base).items() if key != "quote_session"}
-            unsaved["pricing_reference_id"] = "synthetic-missing-pricing"
-            unsaved["pricing_reference"] = {**unsaved["pricing_reference"], "id": "synthetic-missing-pricing"}
+            moved = copy.deepcopy(base)
+            moved["pricing_reference_id"] = "synthetic-missing-pricing"
+            moved["pricing_reference"] = {**moved["pricing_reference"], "id": "synthetic-missing-pricing"}
+            unsaved = {key: value for key, value in copy.deepcopy(moved).items() if key != "quote_session"}
+            review = {**copy.deepcopy(base), "quote_exchange_rate": 0}
+            review["quote_session"]["draft_state"]["quoteDetails"]["exchange_rate"] = 0
+            stale_basis = copy.deepcopy(base)  # the reference changed since this quote saved its pricing basis
+            stale_basis["quote_session"]["draft_state"]["quoteDetails"]["commercial_snapshot"]["pricing_basis"]["digest"] = (
+                "sha256:" + "0" * 64)
             for name, payload, category in (("images", no_images, "images_missing"),
                                             ("details", no_details, "quote_details_missing"),
-                                            ("reference", unsaved, "preflight")):
+                                            ("reference", unsaved, "pricing_reference_unavailable"),
+                                            ("reference moved", moved, "pricing_reference_unavailable"),
+                                            ("pricing review", stale_basis, "commercial_review_required"),
+                                            ("exchange rate", review, "exchange_rate_invalid")):
                 with self.subTest(draft_refusal=name):
                     core = s.draft_quote_core(payload, auth_session=auth)
                     staff = self.staff_job(paths, name, "draft", payload, f"job-core-draft-{name}")
@@ -339,8 +348,6 @@ class FeatureCoresTest(unittest.TestCase):
 
             # Pricing: the normalize route answers the core's rows or its blocked result.
             priced = paths.priced_payload(base, staff)
-            review = copy.deepcopy(base)
-            review["quote_session"]["draft_state"]["quoteDetails"]["exchange_rate"] = 0
             for name, payload in (("priced", priced), ("exchange rate", review), ("reference", unsaved)):
                 with self.subTest(pricing=name):
                     pricing = s.price_line_items(copy.deepcopy(payload), auth_session=auth)
