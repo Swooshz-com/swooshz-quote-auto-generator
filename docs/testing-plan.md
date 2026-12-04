@@ -441,8 +441,8 @@ the owner-approved CI lane.
   `tests/fixtures/staff-paths-golden.json`, recorded on the base before the
   cores were shared. Ids come from one counter, wall time is frozen, and the
   app revision and the layout workbook's zip container are pinned to
-  host-independent values, so nothing is masked and Windows and Linux give
-  the same bytes. It also calls each core directly and checks it gives what
+  host-independent values and the pricing catalogue file keeps Linux line
+  ends, so nothing is masked and Windows and Linux give the same bytes. It also calls each core directly and checks it gives what
   its route gives, and that no staff path writes a quote service row. Re-record
   only for an intended staff response change, with the reason in the PR:
   `python -m tests.test_staff_paths_unchanged --record`. The browser suites

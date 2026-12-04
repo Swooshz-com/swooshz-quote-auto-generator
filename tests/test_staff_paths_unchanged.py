@@ -6,8 +6,8 @@ This module drives the real routes over HTTP on the SQLite publication fixture w
 inputs and compares every status and body with responses recorded on the base commit before the
 extraction (`tests/fixtures/staff-paths-golden.json`). Ids, error references and run ids come
 from one counter, wall time is one frozen instant, and the app revision and the layout workbook's
-zip container are pinned to host-independent values, so bodies compare byte for byte with no masks
-on Windows and Linux alike.
+zip container are pinned to host-independent values and the pricing catalogue file keeps Linux line
+ends, so bodies compare byte for byte with no masks on Windows and Linux alike.
 
 Re-record only for an intended staff response change, and say why in the PR:
 `python -m tests.test_staff_paths_unchanged --record`.
@@ -75,6 +75,7 @@ def synthetic_ai_draft() -> dict:
 
 
 REAL_EMBED_LAYOUT_RULES = s.xlsx_bytes_with_embedded_layout_rules
+REAL_PRICING_CATALOG_PATH = s.pricing_catalog_path_for_payload
 
 
 def canonical_zip(raw: bytes) -> bytes:
@@ -99,6 +100,19 @@ def canonical_zip(raw: bytes) -> bytes:
 
 def host_independent_layout(raw: bytes, rules: dict) -> bytes:
     return canonical_zip(REAL_EMBED_LAYOUT_RULES(raw, rules))
+
+
+def lf_pricing_catalog(*args, **kwargs) -> Path:
+    """The pricing catalogue file as Linux writes it.
+
+    The server writes it with `Path.write_text`, so Windows gives CRLF line ends, and the generation
+    manifest hashes the file's bytes. Linux (CI and the deploy image) writes LF; this keeps those bytes.
+    """
+    path = REAL_PRICING_CATALOG_PATH(*args, **kwargs)
+    data = path.read_bytes()
+    if b"\r\n" in data:
+        path.write_bytes(data.replace(b"\r\n", b"\n"))
+    return path
 
 
 @contextlib.contextmanager
@@ -176,6 +190,7 @@ class StaffPaths:
             stack.enter_context(mock.patch.object(s.secrets, "token_urlsafe", side_effect=self.fixed_urlsafe))
             stack.enter_context(mock.patch.object(s, "runtime_application_revision", return_value=FIXED_APP_REVISION))
             stack.enter_context(mock.patch.object(s, "xlsx_bytes_with_embedded_layout_rules", host_independent_layout))
+            stack.enter_context(mock.patch.object(s, "pricing_catalog_path_for_payload", lf_pricing_catalog))
             # Rate limits count wall time, which is frozen here: start from empty buckets.
             stack.enter_context(mock.patch.dict(s.RATE_LIMIT_BUCKETS, {}, clear=True))
             stack.enter_context(mock.patch.dict(s.RATE_LIMIT_OVERFLOW_BUCKETS, {}, clear=True))
