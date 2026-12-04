@@ -184,6 +184,9 @@ class RouteBudget:
         # profile following the workspace default reads the saved default template once.
         "job worker, both stages": (None, 3, 5, 115, 59, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
+        # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
+        # version check and saves it as "save draft" does (one statement and one end fewer).
+        "save tick or X lines": (200, 2, 3, 19, 12, 1),
         "list that fails after reading": (500, 1, 2, 67, 51, 4),
     }
 
@@ -306,6 +309,34 @@ class RouteBudget:
 
             with mock.patch.object(s, "iso_timestamp_sort_value", side_effect=RuntimeError("synthetic failure")):
                 self.measure(meter, "list that fails after reading", get("/api/quote-sessions"))
+
+            # A tick or X sends only its lines (#429). The draft is first saved as a browser saves it: the logo
+            # as a saved file, basis lines and their rows.
+            lines = copy.deepcopy(draft_payload)
+            draft_state = lines["quote_session"]["draft_state"]
+            company = draft_state["quoteDetails"]["company"]
+            company.pop("logo_data_url", None)
+            company["logo_session_file_key"] = "logo-budget-synthetic"
+            draft_state["quoteBasisSections"] = [{"id": "budget-floors", "title": "Floors", "lines": [
+                {"id": "budget-carpet", "tag": "Include", "text": "Synthetic carpet across the booth floor"},
+                {"id": "budget-sculpture", "tag": "Include", "text": "Synthetic kinetic sculpture for the corner"}]}]
+            draft_state["lineItems"] = [
+                {"source_basis_line_id": "budget-carpet", "description": "Synthetic carpet", "quantity": 36, "unit": "sqm"},
+                {"source_basis_line_id": "budget-sculpture", "description": "Synthetic kinetic sculpture", "quantity": 1,
+                 "unit": "nos", "unmatched_pricing_offer": "synthetic-budget-offer"}]
+            status, body = self.call(fixture, "GET", f"/api/quote-sessions/{draft}")
+            self.assertEqual(status, 200, body)
+            current = json.loads(body)["quote_session"]["draft_version"]
+            status, body = self.call(fixture, "POST", "/api/quote-sessions", {**lines, "expected_draft_version": current})
+            self.assertEqual(status, 200, body)
+            tick = {"session_id": draft, "expected_draft_version": json.loads(body)["quote_session"]["draft_version"],
+                    "lines": [{"section_id": "budget-floors", "id": "budget-sculpture", "source_line_item_id": "", "tag": "Custom",
+                               "custom_pricing": True, "custom_confirmed": True}],
+                    "line_items": [{"source_basis_line_id": "budget-sculpture", "deferred_pricing": "synthetic-budget-offer",
+                                    "unmatched_pricing_offer": "synthetic-budget-offer", "reincluded_catalog_selection": None}],
+                    "draft": {"basisConfirmed": False, "outputRevision": 1}}
+            self.measure(meter, "save tick or X lines",
+                         lambda: self.call(fixture, "POST", "/api/quote-sessions/line-decisions", tick)[0])
 
         for name, expected in self.EXPECTED.items():
             with self.subTest(route=name):

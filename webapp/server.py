@@ -616,6 +616,7 @@ POST_RATE_LIMITS = {
     "/api/settings/quote-templates/preview": 6,
     "/api/quote-sessions": 30,
     "/api/quote-sessions/pricing-selections": 30,
+    "/api/quote-sessions/line-decisions": 30,
     "/api/quote-sessions/:id": 30,
     "/api/feedback": 10,
     # Privileged detail reads append audits, so cap them below status writes.
@@ -10759,7 +10760,7 @@ def rate_limit_path_key(path: str) -> str:
         return "/api/support/feedback/:id"
     if re.fullmatch(r"/api/settings/pricing-references/[A-Za-z0-9_-]+", normalized_path):
         return "/api/settings/pricing-references/:id"
-    if normalized_path == "/api/quote-sessions/pricing-selections":
+    if normalized_path in {"/api/quote-sessions/pricing-selections", "/api/quote-sessions/line-decisions"}:
         return normalized_path
     if re.fullmatch(r"/api/quote-sessions/[A-Za-z0-9_-]+", normalized_path):
         return "/api/quote-sessions/:id"
@@ -25706,6 +25707,149 @@ def save_quote_session_from_browser(payload: dict[str, Any], storage: Any) -> di
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
 
 
+# A tick or X saves only the lines it changed (#429): the decision fields below, merged into the saved
+# draft under the same version check and ledger lock as a whole-quote save, which they then go through.
+QUOTE_LINE_DECISION_TAGS = frozenset({"Include", "Custom", "Exclude"})
+QUOTE_LINE_DECISION_ROW_FIELDS = ("deferred_pricing", "unmatched_pricing_offer", "reincluded_catalog_selection")
+QUOTE_LINE_DECISION_ID_CHARS = 200
+QUOTE_LINE_DECISION_VALUE_CHARS = 5000
+QUOTE_LINE_DECISIONS_UNSAVED_REASON = "quote_line_decisions_unsaved"
+
+
+class QuoteLineDecisionsUnsaved(Exception):
+    """The saved draft does not hold a line the decisions name exactly once: the browser saves its whole draft."""
+
+
+class QuoteExchangeRateRefused(ValueError):
+    """The saved quote's exchange rate is refused, as a whole-quote save of it would be."""
+
+
+def quote_line_decision_id(value: Any, *, required: bool) -> str | None:
+    if not isinstance(value, str) or len(value) > QUOTE_LINE_DECISION_ID_CHARS or (required and not value):
+        return None
+    return value
+
+
+def quote_line_decision_request(payload: Any) -> dict[str, Any] | None:
+    """The request's decisions, or None when anything in it is not exactly the shape the browser sends."""
+    if not isinstance(payload, dict) or set(payload) != {"session_id", "expected_draft_version", "lines", "line_items", "draft"}:
+        return None
+    session_id = safe_quote_session_id(payload["session_id"], "")
+    version = payload["expected_draft_version"]
+    lines, rows, draft = payload["lines"], payload["line_items"], payload["draft"]
+    if (not session_id or session_id != payload["session_id"]
+            or not isinstance(version, str) or not re.fullmatch(r"[0-9a-f]{64}", version)
+            or not isinstance(lines, list) or not isinstance(rows, list) or not (lines or rows)
+            or len(lines) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS or len(rows) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
+            or not isinstance(draft, dict)):
+        return None
+    line_keys = {"section_id", "id", "source_line_item_id", "tag"}
+    parsed_lines = []
+    seen_lines: set[tuple[str, str, str]] = set()
+    for line in lines:
+        if not isinstance(line, dict) or set(line) - {"custom_pricing", "custom_confirmed"} != line_keys:
+            return None
+        section_id = quote_line_decision_id(line["section_id"], required=True)
+        line_id = quote_line_decision_id(line["id"], required=False)
+        source_id = quote_line_decision_id(line["source_line_item_id"], required=False)
+        identity = (section_id, line_id, source_id)
+        if (None in identity or not (line_id or source_id) or identity in seen_lines
+                or line["tag"] not in QUOTE_LINE_DECISION_TAGS
+                or any(key in line and type(line[key]) is not bool for key in ("custom_pricing", "custom_confirmed"))):
+            return None
+        seen_lines.add(identity)
+        parsed_lines.append(dict(line))
+    parsed_rows = []
+    seen_rows: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"source_basis_line_id", *QUOTE_LINE_DECISION_ROW_FIELDS}:
+            return None
+        row_id = quote_line_decision_id(row["source_basis_line_id"], required=True)
+        if row_id is None or row_id in seen_rows or any(
+            row[key] is not None and (not isinstance(row[key], str) or not 0 < len(row[key]) <= QUOTE_LINE_DECISION_VALUE_CHARS)
+            for key in QUOTE_LINE_DECISION_ROW_FIELDS
+        ):
+            return None
+        seen_rows.add(row_id)
+        parsed_rows.append(dict(row))
+    # A tick or X leaves the basis unconfirmed and the output out of date, and may clear the output rows.
+    revision = draft.get("outputRevision")
+    if (set(draft) - {"outputRows", "originalOutputRows"} != {"basisConfirmed", "outputRevision"}
+            or draft["basisConfirmed"] is not False or type(revision) is not int or not 0 <= revision < 2 ** 53
+            or any(draft.get(key, []) != [] for key in ("outputRows", "originalOutputRows"))):
+        return None
+    return {
+        "session_id": session_id, "expected_draft_version": version, "lines": parsed_lines, "line_items": parsed_rows,
+        "output_revision": revision, "clear_output": sorted(key for key in ("outputRows", "originalOutputRows") if key in draft),
+    }
+
+
+def merge_quote_line_decisions(draft_state: Any, request: dict[str, Any]) -> dict[str, Any]:
+    """The saved draft with only the request's decision fields changed. Every line and row named must be there once."""
+    draft = copy.deepcopy(draft_state) if isinstance(draft_state, dict) else {}
+    sections, rows = draft.get("quoteBasisSections"), draft.get("lineItems")
+    if (request["lines"] and not isinstance(sections, list)) or (request["line_items"] and not isinstance(rows, list)):
+        raise QuoteLineDecisionsUnsaved()
+    for decision in request["lines"]:
+        matches = [
+            line
+            for section in sections if isinstance(section, dict) and section.get("id") == decision["section_id"]
+            for line in (section.get("lines") if isinstance(section.get("lines"), list) else [])
+            if isinstance(line, dict) and (line.get("id") or "") == decision["id"]
+            and (line.get("source_line_item_id") or "") == decision["source_line_item_id"]
+        ]
+        if len(matches) != 1:
+            raise QuoteLineDecisionsUnsaved()
+        matches[0]["tag"] = decision["tag"]
+        for key in ("custom_pricing", "custom_confirmed"):
+            if key in decision:
+                matches[0][key] = decision[key]
+    for decision in request["line_items"]:
+        matches = [row for row in rows if isinstance(row, dict) and row.get("source_basis_line_id") == decision["source_basis_line_id"]]
+        if len(matches) != 1:
+            raise QuoteLineDecisionsUnsaved()
+        for key in QUOTE_LINE_DECISION_ROW_FIELDS:
+            if decision[key] is None:
+                matches[0].pop(key, None)
+            else:
+                matches[0][key] = decision[key]
+    draft["basisConfirmed"] = False
+    saved_revision = draft.get("outputRevision")
+    saved_revision = saved_revision if type(saved_revision) is int and saved_revision >= 0 else 0
+    # Never back to a revision a saved Excel or PDF was made at: the change always leaves them out of date.
+    draft["outputRevision"] = max(request["output_revision"], saved_revision + 1)
+    for key in request["clear_output"]:
+        draft[key] = []
+    # The basis text follows the sections; the save rebuilds it from them.
+    draft.pop("quoteBasis", None)
+    return draft
+
+
+def save_quote_line_decisions(request: dict[str, Any], storage: Any) -> dict[str, Any]:
+    """Merge a tick or X's line decisions into the saved draft and save it as the browser's whole-quote save would."""
+    session_id = request["session_id"]
+    with pricing_ledger_mutation(storage, session_id):
+        existing, editable = read_pricing_ledger_record(storage, session_id)
+        if not editable:
+            raise SqagStorageAccessError("You do not have permission to perform this action.", status=403, reason="quote_session_not_editable")
+        precondition = QuoteDraftPrecondition.from_version(
+            existing, pricing_ledger_scope_for_storage(storage), request["expected_draft_version"],
+        )
+        precondition.require_current(existing)
+        # The same request a browser sends for this quote, its summaries read back from the saved quote.
+        payload = {
+            "session_id": session_id,
+            **{key: copy.deepcopy(existing.get(key) or {})
+               for key in ("customer_summary", "quote_company_profile", "pricing_reference", "commercials")},
+            "status": {"quote_generated": False},
+            "draft_state": merge_quote_line_decisions(existing.get("draft_state"), request),
+        }
+        rate_refusal = quote_exchange_rate_refusal(payload)
+        if rate_refusal:
+            raise QuoteExchangeRateRefused(rate_refusal)
+        return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
+
+
 def plan_pricing_selection_grants(
     selections: list[dict[str, Any]], ledger: dict[str, Any], draft: dict[str, Any],
     reference: tuple, lookup: dict[str, dict[str, Any]],
@@ -36171,6 +36315,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.handle_pricing_selections(payload, auth_session)
             return
 
+        if parsed.path == "/api/quote-sessions/line-decisions":
+            self.handle_quote_line_decisions(payload, auth_session)
+            return
+
         if parsed.path == "/api/quote-sessions":
             allowed, error = self.require_permission("canGenerateQuote")
             if not allowed:
@@ -36712,6 +36860,50 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "failed", "errors": safe_error_messages([f"Unexpected local runner error. Reference: {error_reference}."])}, status=500)
             return
         self.send_json(result)
+
+    def handle_quote_line_decisions(self, payload: dict[str, Any], auth_session: dict[str, Any] | None) -> None:
+        """Save a tick or X's changed lines into the saved draft (see save_quote_line_decisions)."""
+        allowed, error = self.require_permission("canGenerateQuote")
+        if not allowed:
+            self.send_json(error, status=403)
+            return
+        request = quote_line_decision_request(payload)
+        if request is None:
+            self.send_json({"status": "blocked", "reason_code": "quote_line_decisions_invalid",
+                            "errors": ["Quote line decisions are invalid."]}, status=400)
+            return
+        storage = self.current_quote_session_storage()
+        if storage is None:
+            return
+        try:
+            session = save_quote_line_decisions(request, storage)
+            session_id = safe_quote_session_id(session.get("session_id"), "")
+            append_runtime_telemetry(
+                auth_session, "configuration", "completed", action_reference=session_id, session_reference=session_id,
+                operation_route="/api/quote-sessions/line-decisions", purpose="quote_session_saved",
+            )
+        except QuoteLineDecisionsUnsaved:
+            # Nothing was written and nothing failed: the browser sends its whole draft at the same version instead.
+            self.send_json({"status": "unsaved", "reason_code": QUOTE_LINE_DECISIONS_UNSAVED_REASON})
+            return
+        except PricingSelectionConflict:
+            self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
+                            "errors": [PRICING_SELECTION_STALE_MESSAGE]}, status=409)
+            return
+        except QuoteExchangeRateRefused as exc:
+            self.send_json({"status": "blocked", "errors": [str(exc)], "reason_code": QUOTE_EXCHANGE_RATE_INVALID_REASON}, status=400)
+            return
+        except QuoteCommercialStateError as exc:
+            self.send_json({"status": "blocked", "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE],
+                            "quoteCommercialReview": getattr(exc, "quote_commercial_review", None)}, status=400)
+            return
+        except SqagStorageAccessError as exc:
+            self.send_json(storage_access_error_payload(exc), status=exc.status)
+            return
+        except ValueError as exc:
+            self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
+            return
+        self.send_json({"status": "saved", "quote_session": session})
 
     def current_staff_identity(self, session: dict[str, Any] | None) -> dict[str, str] | None:
         policy = self.server.internal_policy

@@ -24,7 +24,7 @@ function replaceOnce(before, after) {
 const local = (file) => JSON.stringify(pathToFileURL(path.join(root, 'scripts', file)).href);
 replaceOnce('const sourceRoot = fileURLToPath(new URL("..", import.meta.url));', 'const sourceRoot = process.cwd();');
 replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";', `import { signIn } from ${local('internal-password-browser-test.mjs')};
-import { CLICK_COUNT_BUDGET, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget } from ${local('lib/basis-click-probe.mjs')};`);
+import { CLICK_COUNT_BUDGET, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost } from ${local('lib/basis-click-probe.mjs')};`);
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
   `import { SyntheticBrowserBoundary, freshBrowserRun } from ${local('synthetic-browser-boundary.mjs')};`);
 // Real-shaped fillers: lines with a possible catalogue match (Review), bespoke lines with no catalogue
@@ -64,10 +64,8 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const check = (ok, message, detail) => { if (!ok) failures.push(message + (detail === undefined ? "" : ": " + JSON.stringify(detail))); };
     const quotePosts = [];
     page.on("request", (request) => {
-      if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/quote-sessions") return;
-      let files = -1;
-      try { const body = request.postDataJSON(); files = Array.isArray(body?.draft_files) ? body.draft_files.length : 0; } catch { files = -1; }
-      quotePosts.push({ at: Date.now(), files });
+      const post = quoteSavePost(request);
+      if (post) quotePosts.push({ at: Date.now(), ...post });
     });
 
     // 1. Settle: the quote and every reference file are saved on the server and nothing is pending.
@@ -122,6 +120,9 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const unmatchedSaves = samples.filter((sample) => sample.group === "Unmatched").reduce((total, sample) => total + sample.quoteSaves, 0);
     check(unmatchedSaves > 0, "no Unmatched click took the deferred quote save path, so the fixture does not test it", unmatchedSaves);
     check(result.clickBudget.bursts[0].quoteSaves === 1, "the Unmatched burst did not end in exactly one quote save", result.clickBudget.bursts[0].quoteSaves);
+    // What one tick or X sends (#429): a line save of a few hundred bytes, where the whole quote was about 1.3 MB.
+    const savedBytes = [...samples, ...result.clickBudget.bursts].flatMap((sample) => sample.savedRequestBytes);
+    result.clickBudget.lineSaveBytes = { saves: savedBytes.length, maxBytes: Math.max(0, ...savedBytes) };
     const paints = samples.map((sample) => sample.inputToPaintMs).sort((a, b) => a - b);
     result.clickBudget.inputToPaint = { medianMs: paints[Math.floor(paints.length / 2)], maxMs: paints[paints.length - 1] };
     check(result.clickBudget.inputToPaint.medianMs <= budget.medianInputToPaintMs, "median click input-to-paint is over budget", result.clickBudget.inputToPaint);
@@ -168,7 +169,8 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       ["a second copy of the quote per click", "saveSessionState", "original(); JSON.stringify(buildSessionSnapshot());", [tooMuch]],
       ["a second copy of the draft per click", "saveSessionState", "original(); JSON.stringify(currentQuoteSessionDraftState());", [tooMuch]],
       ["a second browser copy written per click", "saveSessionState", "original(); original();", ["more than once per click", "outside the click and its save", tooMuch]],
-      ["a second copy of the draft per save", "saveQuoteSessionDraftState", "JSON.stringify(currentQuoteSessionDraftState()); return original();", [tooMuch]],
+      ["a second copy of the draft per save", "saveQuoteSessionLineDecisions", "JSON.stringify(currentQuoteSessionDraftState()); return original();", [tooMuch]],
+      ["a tick or X that saves the whole quote", "saveQuoteSessionLineDecisions", "const { lineDecisions, clearOutput, ...whole } = values[0]; return saveQuoteSessionDraftState(whole);", ["saved the whole quote instead of only its lines"]],
       ["a changed quote never written to the browser copy", "saveSessionState", "", ["without writing it to browser storage"]],
       ["a change only its save writes to the browser copy", "syncControlStates", "const real = window.saveSessionState; window.saveSessionState = () => {}; try { return original(); } finally { window.saveSessionState = real; }", ["without writing it to browser storage"]],
       ["a click the app ignores", "applyBasisTag", "", ["changed nothing although a line"]],
