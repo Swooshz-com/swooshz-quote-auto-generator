@@ -277,7 +277,7 @@ class QuoteApiHttpTest(unittest.TestCase):
         routes = (("GET", "/api/session"), ("GET", "/api/settings/profiles"), ("GET", "/api/settings/pricing-references"),
                   ("GET", "/api/jobs/job-test"), ("GET", "/api/quote-sessions"), ("POST", "/api/jobs"),
                   ("POST", "/api/draft"), ("POST", "/api/generate"), ("POST", "/api/line-items/normalize"),
-                  ("POST", "/api/quote-sessions/pricing-selections"), ("POST", "/api/log"),
+                  ("POST", "/api/quote-sessions/pricing-selections"), ("POST", "/api/quote-sessions/line-decisions"), ("POST", "/api/log"),
                   ("GET", "/api/support/feedback"), ("DELETE", "/api/settings/profiles/profile-test"),
                   ("POST", "/login"), ("POST", "/logout"), ("OPTIONS", "/api/session"))
         with mock.patch.object(server.QuoteRunnerHandler, "read_json", side_effect=AssertionError("internal body")):

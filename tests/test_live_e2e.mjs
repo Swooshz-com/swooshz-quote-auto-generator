@@ -331,6 +331,12 @@ test("the click probe's saves are answered in the browser and never reach the co
   assert.notEqual(ack.quote_session.draft_version, body.expected_draft_version);
   assert.deepEqual(ack.quote_session.pricing_ledger, { revision: 4, rows: { "row-1": 2 } });
   assert.ok(!("draft_state" in ack.quote_session) && !("draft_files" in ack.quote_session));
+  // A tick or X's line save (#429) is acknowledged the same way.
+  const lineBody = { session_id: id(1), expected_draft_version: "a".repeat(64), lines: [{ section_id: "s", id: "l", source_line_item_id: "", tag: "Exclude" }], line_items: [] };
+  const lineAck = savedAck(readback, lineBody);
+  assert.equal(lineAck.status, "saved");
+  assert.notEqual(lineAck.quote_session.draft_version, lineBody.expected_draft_version);
+  assert.deepEqual(lineAck.quote_session.pricing_ledger, ack.quote_session.pricing_ledger);
 
   const run = { baseUrl: "https://quote-rehearsal-copy.example.test" };
   const stubbed = [];
@@ -349,6 +355,7 @@ test("the click probe's saves are answered in the browser and never reach the co
     [["GET", run.baseUrl + "/api/quote-sessions"], ["continue"]],
     [["GET", "https://fonts.example.test/a.woff2"], ["continue"]],
     [["POST", run.baseUrl + "/api/quote-sessions", body], ["fulfill", 200, "saved"]],
+    [["POST", run.baseUrl + "/api/quote-sessions/line-decisions", lineBody], ["fulfill", 200, "saved"]],
     [["POST", run.baseUrl + "/api/client-events", {}], ["fulfill", 204, ""]],
     [["DELETE", run.baseUrl + "/api/quote-sessions/" + id(1)], ["fulfill", 204, ""]],
     [["POST", "https://other.example.test/api/quote-sessions", body], ["abort"]],
@@ -358,7 +365,7 @@ test("the click probe's saves are answered in the browser and never reach the co
     await stub(fake);
     assert.deepEqual(fake.calls, [expected], args.slice(0, 2).join(" "));
   }
-  assert.deepEqual(stubbed.map((entry) => entry.method), ["POST", "POST", "DELETE"]);
+  assert.deepEqual(stubbed.map((entry) => entry.method), ["POST", "POST", "POST", "DELETE"]);
   assert.ok(stubbed.every((entry) => !entry.path.includes("1111111111")), "ids in stubbed paths are masked");
 });
 
@@ -576,7 +583,10 @@ const measuredQuotes = [
   { sizes: { quote_bytes: 209210, quote_as_text_bytes: 229500, browser_copy_bytes: 440527, restored_key_bytes: 229332, sections_bytes: 29071, basis_bytes: 8248, view_bytes: 668 }, clicks: [486763], idle: 29071, burst: [5, 0, 2435538] },
   { sizes: { quote_bytes: 224430, quote_as_text_bytes: 247640, browser_copy_bytes: 473873, restored_key_bytes: 247551, sections_bytes: 23372, basis_bytes: 3596, view_bytes: 668 }, clicks: [505105, 505158], idle: 23372, burst: [5, 0, 2526786], savingClicks: [2339189, 2342143, 2342829, 2343234] },
 ];
+// `saves`: how many line saves (#429) the sample sent, or the saves themselves.
 function judged(sample, saves, budget) {
+  const posts = Array.isArray(saves) ? saves : Array.from({ length: saves }, () => ({ files: 0, lineSave: true, bytes: 600 }));
+  saves = posts.length;
   const failures = [];
   const changing = sample.changingClicks ?? 1;
   const clicks = sample.clicks ?? 1;
@@ -584,7 +594,7 @@ function judged(sample, saves, budget) {
     group: "Review", action: "click", clicks, expectedClicks: clicks, changingClicks: changing, idleClicks: clicks - changing, ignoredClicks: 0,
     clickQuoteLocalStorageWrites: changing, quoteLocalStorageWrites: changing + saves, writers: [], indexedDbPuts: 0, basisRenders: 0, matchesFullRender: true,
     rebuiltRows: 0, keptRows: 40, serialisedBytes: 0, encodedBytes: 0, lateSaves: 0, ...sample,
-  }, Array.from({ length: saves }, () => ({ files: 0 })), budget, (ok, message) => { if (!ok) failures.push(message.replace("Review:click ", "")); });
+  }, posts, budget, (ok, message) => { if (!ok) failures.push(message.replace("Review:click ", "")); });
   return failures;
 }
 
@@ -607,12 +617,19 @@ test("the click budget follows the browser copy a click writes, and fails on a s
     const fast = { clicks: changing + idleClicks, changingClicks: changing };
     assert.deepEqual(judged({ ...fast, serialisedBytes }, 0, budget), []);
     assert.deepEqual(judged({ ...fast, serialisedBytes: serialisedBytes + sizes.quote_bytes }, 0, budget), tooMuch);
-    // Clicks with their real save: a seventh copy of the draft goes over, and more saves than a burst may make never raise the budget.
+    // Clicks with their real whole-quote save, before #429: within the whole-quote budget, but a tick or X now saves only its lines.
+    const whole = [{ files: 0, lineSave: false, bytes: 1300000 }];
     for (const saving of savingClicks) {
-      assert.deepEqual(judged({ serialisedBytes: saving }, 1, budget), [], "one save");
-      assert.deepEqual(judged({ serialisedBytes: saving + sizes.quote_bytes }, 1, budget), tooMuch, "a seventh draft copy in a save");
-      assert.deepEqual(judged({ serialisedBytes: 2 * saving - clicks[0] }, 2, budget), [...tooMuch, "saved the quote more than once"]);
+      assert.deepEqual(judged({ serialisedBytes: saving }, whole, budget), ["saved the whole quote instead of only its lines"], "a whole-quote save");
+      assert.deepEqual(judged({ serialisedBytes: saving + sizes.quote_bytes }, whole, budget), [...tooMuch, "saved the whole quote instead of only its lines"], "a seventh draft copy in a save");
     }
+    // A click with its line save: the click and the browser copy the acknowledgement writes. A copy of the
+    // draft in the save goes over, as do more saves than a burst may make and a line save carrying the quote.
+    const lineSaving = clicks[0] + sizes.browser_copy_bytes;
+    assert.deepEqual(judged({ serialisedBytes: lineSaving }, 1, budget), [], "one line save");
+    assert.deepEqual(judged({ serialisedBytes: lineSaving + sizes.quote_bytes }, 1, budget), tooMuch, "a draft copy in a line save");
+    assert.deepEqual(judged({ serialisedBytes: 2 * lineSaving - clicks[0] }, 2, budget), [...tooMuch, "saved the quote more than once"]);
+    assert.deepEqual(judged({ serialisedBytes: lineSaving }, [{ files: 0, lineSave: true, bytes: sizes.quote_bytes }], budget), ["sent a line save larger than its lines need"]);
     // What the workspace view holds never adds to a budget.
     assert.deepEqual(clickProbe.quoteClickBudget({ ...sizes, view_bytes: 400000 }), budget);
   }
