@@ -174,6 +174,10 @@ class StaffPaths:
         self.record(results, name + ": start", status, response)
         if status != 202 or not run_worker:
             return
+        # The job starts its (mocked) worker on a new thread after answering: wait for it.
+        deadline = time.monotonic() + 10
+        while not dispatched and time.monotonic() < deadline:
+            time.sleep(0.01)
         assert len(dispatched) == 1, dispatched
         s.run_job_worker(*dispatched[0])
         job_id = json.loads(response)["job_id"]
@@ -437,6 +441,40 @@ class FeatureCoresTest(unittest.TestCase):
             self.assertEqual(stop.category, "generator_execution_failed")
             self.assertRegex(stop.error_reference, r"^ERR-[0-9A-F]{8}$")
             self.assertEqual(paths.service_request_rows(), 0)
+
+
+class StaffRenderStopTest(unittest.TestCase):
+    """Each render stop reaches the staff generate job's answer and its forensic run as before the cores."""
+
+    maxDiff = None
+
+    def generate(self, paths, job_id):
+        results = {}
+        paths.job(results, "generate", {"type": "generate", "payload": copy.deepcopy(paths.fixture.payload),
+                                        "job_id": job_id})
+        self.assertEqual(results["generate: start"][0], 202, results)
+        with contextlib.closing(paths.database()) as connection:
+            category = connection.execute("select coalesce(error_category, '') from sqag_generation_runs "
+                                          "where job_id = ?", (job_id,)).fetchone()[0]
+        return json.loads(results["generate: poll"][1]), category
+
+    def test_storage_error_and_missing_layout_inside_the_render(self):
+        paths = StaffPaths()
+        with paths.staged():
+            outage = s.SqagStorageAccessError("synthetic storage outage", status=503, reason="storage_unavailable")
+            with mock.patch.object(s, "resolve_quote_template", side_effect=outage):
+                job, category = self.generate(paths, "job-stop-storage")
+            expected = s.storage_access_error_payload(outage)
+            self.assertEqual((job["status"], category), ("failed", "storage_unavailable"))
+            result = job["result"]
+            self.assertEqual({key: result[key] for key in expected if key != "error_reference"},
+                             {key: value for key, value in expected.items() if key != "error_reference"})
+            self.assertRegex(result["error_reference"], r"^ERR-[0-9A-F]{8}$")
+            with mock.patch.object(s, "write_database_profile_layout_for_generation", return_value=None):
+                job, category = self.generate(paths, "job-stop-layout")
+            self.assertEqual(category, "profile_layout_unavailable")
+            self.assertEqual((job["result"]["status"], job["result"]["errors"]),
+                             ("blocked", [s.PROFILE_SELECTION_ERROR_MESSAGE]))
 
 if __name__ == "__main__":
     if "--record" in sys.argv:

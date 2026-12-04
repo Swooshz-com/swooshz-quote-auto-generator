@@ -442,11 +442,34 @@ the owner-approved CI lane.
   cores were shared. Ids come from one counter, wall time is frozen, and the
   app revision and the layout workbook's zip container are pinned to
   host-independent values and the pricing catalogue file keeps Linux line
-  ends, so nothing is masked and Windows and Linux give the same bytes. It also calls each core directly and checks it gives what
-  its route gives, and that no staff path writes a quote service row. Re-record
-  only for an intended staff response change, with the reason in the PR:
+  ends, so nothing is masked and Windows and Linux give the same bytes. It
+  also calls each core directly and checks it gives what its route gives, that
+  no staff path writes a quote service row, and that a storage error and a
+  missing profile layout inside the render reach the generate job's answer
+  and forensic run as before. Re-record only for an intended staff response
+  change, with the reason in the PR:
   `python -m tests.test_staff_paths_unchanged --record`. The browser suites
   cover the staff screens; owner UAT is not required.
+
+- Quote service feature steps (`webapp/quote_steps.py`): Run
+  `python -m unittest tests.test_quote_steps tests.test_request_work_budget`.
+  A synthetic request walks create, draft (fake provider), confirm, price and
+  export to completed through the real `QuoteService` and `QuoteJobRunner`
+  with the real staff cores, on the SQLite publication fixture and, with the
+  disposable PostgreSQL 17 service, as `sqag_runtime`; a straight-through
+  request with blank tax reaches the generator as `"tax": {"blank": true}`.
+  It checks the priced rows equal the normalize route's for the same basis,
+  the generator gets the brief the staff render core builds, no staff quote
+  session, publication or generation run is written, and each row of the step
+  outcome table: unusable design files, pricing reference and quote detail
+  refusals before any spend mark or provider call, unusable analysis, provider
+  errors and worker deaths never calling twice, export reruns after a
+  generator crash or storage error, and unmapped results raising. The real
+  generator case pins today's limit: without confirmed catalogue prices the
+  export asks for confirmation. The budget rows "service draft step", "service
+  price step" and "service export step" count each step's database work, with
+  no connection open while the generator runs. Nothing in the app calls the
+  steps yet, so browser and owner UAT are not required.
 
 - Pricing-reference startup and first Customer entry: Run
   `python -m unittest tests.test_webapp.WebappServerTest.test_static_next_to_customer_initializes_untouched_commercial_defaults tests.test_webapp.WebappServerTest.test_static_authority_profile_race_discards_late_request_completely`

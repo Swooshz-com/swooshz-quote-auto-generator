@@ -25,6 +25,7 @@ import time
 import unittest
 from unittest import mock
 
+from tests import quote_steps_support
 from tests import test_runtime_privilege_contract as runtime
 from tests.publication_storage_support import PublicationStorageCases, s
 
@@ -319,6 +320,54 @@ class RouteBudget:
         # One more exported quote adds no connection to the list.
         self.assertEqual(self.observed["list, 3 exported and 1 draft"][1], self.observed["list, 2 exported and 1 draft"][1])
 
+    # The quote service's feature steps (#306 D2b-2), called directly so only the cores' own work is
+    # counted, not the service's request and job transactions. Status is the step outcome. Each step
+    # runs in one RequestWork scope (without it: 21, 42 and 81 connections).
+    # Draft: the staff draft guards, then a second connection after the stage ends before the paid
+    # call; no job, spend claim or forensic run. Price: the normalize route's chain without the
+    # route's session reads (16 statements against 22). Export: the generate job's checks and render
+    # with no quote-session publication or forensic run (31 statements against the worker's 115).
+    SERVICE_EXPECTED = {
+        "service draft step": ("ok", 2, 4, 11, 11, 0),
+        "service price step": ("ok", 1, 2, 16, 16, 0),
+        "service export step": ("ok", 1, 2, 31, 31, 2),
+    }
+
+    def admin_opener(self):
+        return None
+
+    def test_service_step_budgets(self):
+        with quote_steps_support.composed_world(self.database_url, self.admin_opener()) as world,                 contextlib.ExitStack() as stack:
+            meter = Meter(world.fixture.backend, stack)
+            rid = world.create().request_id
+            step = lambda call: lambda: call().status
+            self.measure(meter, "service draft step", step(lambda: world.steps.draft(world.request(rid))))
+            world.runner.run_once()
+            world.price(rid)
+            world.runner.run_once()
+            self.measure(meter, "service price step", step(lambda: world.steps.price(world.request(rid))))
+            open_at_generator = []
+            generate = world.fixture.generator.side_effect
+
+            def generator(command, **kwargs):
+                with meter.lock:
+                    open_at_generator.append(meter.counts["opened"] - meter.counts["closed"])
+                return generate(command, **kwargs)
+            world.fixture.generator.side_effect = generator
+            record = world.request(rid)
+            self.measure(meter, "service export step",
+                         step(lambda: world.steps.export(record, ("xlsx", "pdf"), record.tax_rate)))
+            self.assertEqual(open_at_generator, [0], "a database connection stayed open while the generator ran")
+        for name, expected in self.SERVICE_EXPECTED.items():
+            with self.subTest(step=name):
+                status, connections, schema_checks, statements, transaction_ends, object_reads, left_open = self.observed[name]
+                self.assertEqual(left_open, 0, "connections left open when the step ended")
+                want_status, want_connections, want_schema, want_statements, want_ends, want_objects = expected
+                self.assertEqual((status, connections, schema_checks, object_reads),
+                                 (want_status, want_connections, want_schema, want_objects))
+                if self.statements_asserted:
+                    self.assertEqual((statements, transaction_ends), (want_statements, want_ends))
+
 
 class SqliteRequestWorkBudgetTest(RouteBudget, unittest.TestCase):
     engine_name = "sqlite"
@@ -335,10 +384,13 @@ class PostgresRequestWorkBudgetTest(RouteBudget, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        fixture = runtime.RuntimePrivilegeContractPostgresIntegrationTest("runTest")
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
-        self.database_url = runtime.safe_postgres_url("sqag_runtime", fixture.database_name)
+        self.runtime = runtime.RuntimePrivilegeContractPostgresIntegrationTest("runTest")
+        self.addCleanup(self.runtime.doCleanups)
+        self.runtime.setUp()
+        self.database_url = runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
+
+    def admin_opener(self):
+        return self.runtime._admin_connection
 
 
 if __name__ == "__main__":

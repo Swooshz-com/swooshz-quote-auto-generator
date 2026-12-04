@@ -69,14 +69,27 @@ raised, as `RECOVERY_REQUIRED` instead of calling again. Unpaid steps rerun, thr
 claims at most. The feature code runs behind the injected `QuoteSteps` (draft,
 price, export); export receives the tenant's captured tax, `None` meaning blank
 tax and no tax line (`scripts/generate_quote.py` `"tax": {"blank": true}`).
-The steps share the staff paths' own feature cores in `webapp/server.py`:
-`price_line_items` (the normalize route's pricing chain), `quote_job_preflight`
-and `quote_job_admission` (the job guards, in staff order) with
-`draft_quote_core` for a draft, and `render_quote_files` (the generator run,
-split from quote-session publication and forensics). Nothing in the app
-composes the service yet: the steps adapter and the v1 adapter (slice E) do
-that later. Staff jobs stay on the in-memory `JOBS` dict until the staff
-screens move onto the API.
+`webapp/quote_steps.py` (`FeatureSteps`) implements those steps over the staff
+paths' own feature cores in `webapp/server.py`: `draft_quote_core` (the staff
+job guards `quote_job_preflight` and `quote_job_admission`, in staff order, then
+the analysis), `price_line_items` (the normalize route's pricing chain) and, for
+export, the generate job's profile defaults, checks and reference detail with
+`render_quote_files` (the generator run, split from quote-session publication
+and forensics). It builds the staff feature payload from the request (design
+files, notes as known details, captured pricing reference, profile and tax) and
+maps each core result to a step outcome through one table; a result no row
+covers raises, never a silent ok. Before the paid call it reads every design
+file again (size, SHA-256, media) and lets the draft guards refuse, marks spend
+only once they pass, and ends the database stage so no connection stays open
+through the call. Each step runs in one `RequestWork` scope. Export writes no
+staff quote session, publication or forensic run. Nothing in the app composes
+the service or the steps yet: slice E supplies the durable design-file reader,
+artifact store, spend recorder, workspace auth-session view and quote details,
+and the v1 adapter. Until a service request can carry confirmed catalogue
+prices (staff keep them in a quote session's pricing ledger), its rows price as
+unmatched and the real generator asks for confirmation (`NEEDS_INPUT`). Staff
+jobs stay on the in-memory `JOBS` dict until the staff screens move onto the
+API.
 
 ## Request database work
 

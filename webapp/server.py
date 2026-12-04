@@ -34328,11 +34328,17 @@ class QuoteDraft:
     refusal: str = ""
 
 
-def draft_quote_core(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> QuoteDraft:
+def draft_quote_core(
+    payload: dict[str, Any],
+    auth_session: dict[str, Any] | None = None,
+    *,
+    before_analysis: Callable[[], None] | None = None,
+) -> QuoteDraft:
     """The staff draft's guards then its analysis, without the job, spend claim or forensics run.
 
     The staff path runs the same guards in `create_job` (around its job and spend steps) and the
-    analysis in its worker; the quote service's draft step calls this whole.
+    analysis in its worker; the quote service's draft step (`webapp/quote_steps.py`) calls this
+    whole. `before_analysis` runs once every guard passed, right before the paid analysis call.
     """
     payload = dict(payload)
     for key in ("_generation_run_id", "_forensic_quote_session_id", "_pricing_reference_snapshot"):
@@ -34346,6 +34352,8 @@ def draft_quote_core(payload: dict[str, Any], auth_session: dict[str, Any] | Non
         if refusal.pricing_reference_rejected:
             result = pricing_reference_authority_blocked_result(payload, list(refusal.errors), auth_session=auth_session)
         return QuoteDraft(result, refusal.category)
+    if before_analysis is not None:
+        before_analysis()
     return QuoteDraft(draft_quote_basis(payload, auth_session=auth_session))
 
 
@@ -34637,13 +34645,16 @@ def render_quote_files(
     output_dir: Path,
     pdf_mode: str = "none",
     auth_session: dict[str, Any] | None = None,
+    brief_tax: dict[str, Any] | None = None,
 ) -> QuoteRender | QuoteRenderStop:
     """Build one quote's files from a validated, resolved payload; publishes nothing.
 
-    The staff generate job and the quote service's export step share it. It reads the profile,
-    layout, quote template and pricing reference, writes the brief and images under `job_tmp`,
-    ends the request's database stage and runs the generator into `output_dir`. Quote-session
-    publication and generation forensics stay with the caller.
+    The staff generate job and the quote service's export step (`webapp/quote_steps.py`) share
+    it. It reads the profile, layout, quote template and pricing reference, writes the brief and
+    images under `job_tmp`, ends the request's database stage and runs the generator into
+    `output_dir`. Quote-session publication and generation forensics stay with the caller.
+    `brief_tax` (the service's captured tax; `{"blank": True}` for no tax line) replaces the tax
+    the payload gives; the staff job never passes it.
     """
     normalized_pdf_mode = clean_text(pdf_mode).lower()
     if normalized_pdf_mode not in {"none", "workbook"}:
@@ -34686,6 +34697,8 @@ def render_quote_files(
         "profile": profile_prompt_summary(profile),
         "uploaded_images": uploaded_images,
     }
+    if brief_tax is not None:
+        brief["tax"] = dict(brief_tax)
     brief_path = job_tmp / "brief.json"
     atomic_write_text(brief_path, json.dumps(brief, indent=2))
     quote_template_path = job_tmp / "quote-template.json"
