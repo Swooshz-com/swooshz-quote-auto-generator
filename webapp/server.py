@@ -25724,6 +25724,14 @@ class QuoteExchangeRateRefused(ValueError):
     """The saved quote's exchange rate is refused, as a whole-quote save of it would be."""
 
 
+class QuoteLineDecisionsReview(ValueError):
+    """The saved quote's commercials need review, as a whole-quote save of it would be told."""
+
+    def __init__(self, review: dict[str, Any]):
+        super().__init__(QUOTE_COMMERCIAL_REVIEW_MESSAGE)
+        self.review = review
+
+
 def quote_line_decision_id(value: Any, *, required: bool) -> str | None:
     if not isinstance(value, str) or len(value) > QUOTE_LINE_DECISION_ID_CHARS or (required and not value):
         return None
@@ -25825,7 +25833,7 @@ def merge_quote_line_decisions(draft_state: Any, request: dict[str, Any]) -> dic
     return draft
 
 
-def save_quote_line_decisions(request: dict[str, Any], storage: Any) -> dict[str, Any]:
+def save_quote_line_decisions(request: dict[str, Any], storage: Any, auth_session: dict[str, Any] | None = None) -> dict[str, Any]:
     """Merge a tick or X's line decisions into the saved draft and save it as the browser's whole-quote save would."""
     session_id = request["session_id"]
     with pricing_ledger_mutation(storage, session_id):
@@ -25844,6 +25852,10 @@ def save_quote_line_decisions(request: dict[str, Any], storage: Any) -> dict[str
             "status": {"quote_generated": False},
             "draft_state": merge_quote_line_decisions(existing.get("draft_state"), request),
         }
+        # The whole-quote route's own checks, in its order.
+        review = quote_commercial_persistence_preflight(payload, auth_session=auth_session)
+        if review:
+            raise QuoteLineDecisionsReview(review)
         rate_refusal = quote_exchange_rate_refusal(payload)
         if rate_refusal:
             raise QuoteExchangeRateRefused(rate_refusal)
@@ -36876,7 +36888,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         if storage is None:
             return
         try:
-            session = save_quote_line_decisions(request, storage)
+            session = save_quote_line_decisions(request, storage, auth_session)
             session_id = safe_quote_session_id(session.get("session_id"), "")
             append_runtime_telemetry(
                 auth_session, "configuration", "completed", action_reference=session_id, session_reference=session_id,
@@ -36890,12 +36902,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
                             "errors": [PRICING_SELECTION_STALE_MESSAGE]}, status=409)
             return
+        except QuoteLineDecisionsReview as exc:
+            self.send_json({"status": "blocked", "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE], "quoteCommercialReview": exc.review}, status=400)
+            return
         except QuoteExchangeRateRefused as exc:
             self.send_json({"status": "blocked", "errors": [str(exc)], "reason_code": QUOTE_EXCHANGE_RATE_INVALID_REASON}, status=400)
-            return
-        except QuoteCommercialStateError as exc:
-            self.send_json({"status": "blocked", "errors": [QUOTE_COMMERCIAL_REVIEW_MESSAGE],
-                            "quoteCommercialReview": getattr(exc, "quote_commercial_review", None)}, status=400)
             return
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)

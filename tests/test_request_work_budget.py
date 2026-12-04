@@ -185,8 +185,8 @@ class RouteBudget:
         "job worker, both stages": (None, 3, 5, 115, 59, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
-        # version check and saves it as "save draft" does (one statement and one end fewer).
-        "save tick or X lines": (200, 2, 3, 19, 12, 1),
+        # version check and saves it as "save draft" does, with the same database work.
+        "save tick or X lines": (200, 2, 3, 20, 13, 1),
         "list that fails after reading": (500, 1, 2, 67, 51, 4),
     }
 

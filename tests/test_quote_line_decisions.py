@@ -304,6 +304,25 @@ class QuoteLineDecisionsTest(unittest.TestCase):
                 status, body = backend.call("POST", ROUTE, decisions(version, "quote-ld-unsaved"))
                 self.assertEqual(status, 200, "the version a refused merge was sent at is still current")
 
+    def test_commercials_that_need_review_block_a_line_save_as_they_block_a_whole_save(self):
+        review = {"reason": "synthetic_pricing_reference_changed"}
+        for backend_class in self.backends:
+            with self.subTest(storage=backend_class.name), backend_class(self).running() as backend:
+                payload, version = self.create(backend, "quote-ld-review")
+                saved = backend.raw("quote-ld-review")
+                with mock.patch.object(s, "quote_commercial_persistence_preflight", return_value=review) as preflight:
+                    whole = backend.call("POST", "/api/quote-sessions", {**copy.deepcopy(payload), "expected_draft_version": version})
+                    line = backend.call("POST", ROUTE, decisions(version, "quote-ld-review"))
+                self.assertEqual(whole[0], 400, whole[1])
+                self.assertEqual(line, whole)
+                self.assertEqual(line[1]["quoteCommercialReview"], review)
+                # The line save is judged on the saved quote with its decisions in it.
+                checked = preflight.call_args_list[-1].args[0]
+                self.assertEqual(checked["session_id"], "quote-ld-review")
+                tags = {line["id"]: line["tag"] for section in checked["draft_state"]["quoteBasisSections"] for line in section["lines"]}
+                self.assertEqual((tags["ld-sculpture"], tags["ld-banner"]), ("Custom", "Exclude"))
+                self.assertEqual(backend.raw("quote-ld-review"), saved, "a blocked line save changed the quote")
+
     def test_only_the_exact_decision_shape_is_accepted(self):
         version = "a" * 64
         line = decisions(version, "quote-ld-shape")["lines"][0]
