@@ -13,13 +13,30 @@ export const CLICK_PHASE_MS = 400;
 // The exact counts. A click that changes the quote writes one browser copy of it and renders the
 // Quote Basis once; it never rewrites reference files to IndexedDB, rebuilds unchanged rows or saves
 // more than once per burst. A click on a line already in that state changes and writes nothing.
+// A click that saves sends only its lines (#429): a line save of at most postedBytesPerLineSave,
+// never the whole quote.
 // The byte budgets here are the CI job's first pass, on its never-reopened synthetic quote (about
-// 215 KB per click, 1.3 MB per save); any other quote gets its own (see quoteClickBudget).
+// 215 KB per click, 1.3 MB per whole-quote save); any other quote gets its own (see quoteClickBudget).
 export const CLICK_COUNT_BUDGET = Object.freeze({
   clickQuoteLocalStorageWrites: 1, indexedDbPuts: 0, basisRenders: 1, rebuiltRows: 0, quoteSavesPerBurst: 1,
   serialisedBytesPerClick: 256 * 1024, serialisedBytesPerIdleClick: 64 * 1024, serialisedBytesPerQuoteSave: 1.5 * 1024 * 1024,
+  serialisedBytesPerLineSave: 256 * 1024, postedBytesPerLineSave: 32 * 1024,
   encodedBytesPerClick: 16 * 1024,
 });
+
+// The two ways the page saves a quote: the whole quote, and a tick or X's lines alone (#429).
+export const WHOLE_QUOTE_SAVE_ROUTE = "/api/quote-sessions";
+export const LINE_SAVE_ROUTE = "/api/quote-sessions/line-decisions";
+
+// One quote save seen leaving the page, or null for any other request: its route, the reference files
+// it carries and the size of its body.
+export function quoteSavePost(request) {
+  const route = request.method() === "POST" ? new URL(request.url()).pathname : "";
+  if (route !== WHOLE_QUOTE_SAVE_ROUTE && route !== LINE_SAVE_ROUTE) return null;
+  let files = -1;
+  try { const body = request.postDataJSON(); files = Array.isArray(body?.draft_files) ? body.draft_files.length : 0; } catch { files = -1; }
+  return { lineSave: route === LINE_SAVE_ROUTE, files, bytes: (request.postData() || "").length };
+}
 
 // The sizes of the open quote, measured before the first measured click, so nothing the clicks do can
 // raise a budget. A reopened quote's browser copy also holds the dashboard-restore key (a JSON string
@@ -47,8 +64,9 @@ export const VIEW_BYTES = 4 * 1024;
 const DRAFT_SERIALISATIONS_PER_SAVE = 6;
 
 // The byte budgets of a measured quote. A changing click: one browser copy, the section clone and two
-// basis projections. A click with nothing to change: the section clone alone. A save: the draft six
-// times, one browser copy and four basis projections. Each is exact but for SMALL_CALLS_BYTES, so a
+// basis projections. A click with nothing to change: the section clone alone. A whole-quote save: the
+// draft six times, one browser copy and four basis projections. A line save: its own small request
+// and the browser copy its acknowledgement writes. Each is exact but for SMALL_CALLS_BYTES, so a
 // second copy of a quote larger than that, in a click or a save, goes over.
 export function quoteClickBudget(sizes) {
   return {
@@ -56,6 +74,7 @@ export function quoteClickBudget(sizes) {
     serialisedBytesPerClick: sizes.browser_copy_bytes + sizes.sections_bytes + 2 * sizes.basis_bytes + SMALL_CALLS_BYTES,
     serialisedBytesPerIdleClick: sizes.sections_bytes + SMALL_CALLS_BYTES,
     serialisedBytesPerQuoteSave: DRAFT_SERIALISATIONS_PER_SAVE * sizes.quote_bytes + sizes.browser_copy_bytes + 4 * sizes.basis_bytes + SMALL_CALLS_BYTES,
+    serialisedBytesPerLineSave: sizes.browser_copy_bytes + SMALL_CALLS_BYTES,
   };
 }
 
@@ -224,12 +243,15 @@ export function judgeClickCounts(sample, posts, budget, check) {
   // Only the clicks the probe made and the saves a burst may make add to the budget.
   const changing = Math.min(sample.changingClicks, sample.expectedClicks);
   const allowed = budget.serialisedBytesPerClick * changing + budget.serialisedBytesPerIdleClick * (sample.expectedClicks - changing)
-    + budget.serialisedBytesPerQuoteSave * Math.min(posts.length, budget.quoteSavesPerBurst);
+    + posts.slice(0, budget.quoteSavesPerBurst).reduce((total, post) => total + (post.lineSave ? budget.serialisedBytesPerLineSave : budget.serialisedBytesPerQuoteSave), 0);
   check(sample.serialisedBytes <= allowed, label + " serialised too much data", { serialised: sample.serialisedBytes, allowed });
   check(sample.encodedBytes <= budget.encodedBytesPerClick * sample.clicks, label + " text-encoded too much data", sample.encodedBytes);
   check(posts.length <= budget.quoteSavesPerBurst, label + " saved the quote more than once", posts.length);
   check(sample.lateSaves === 0, label + " sent a quote save after the " + CLICK_WINDOW_MS + " ms click window", sample.lateSaves);
   check(posts.every((post) => post.files === 0), label + " sent reference files the server already has", posts.map((post) => post.files));
+  check(posts.every((post) => post.lineSave), label + " saved the whole quote instead of only its lines", posts.length);
+  check(posts.every((post) => !post.lineSave || post.bytes <= budget.postedBytesPerLineSave), label + " sent a line save larger than its lines need",
+    posts.map((post) => post.bytes));
 }
 
 // Where a basis line is now, by its id.
@@ -284,6 +306,7 @@ export async function measureClicks(page, { group, action, clicks, expectedClick
   const sample = { group, action, expectedClicks, ...(await readClickProbe(page)) };
   const posts = quotePosts.slice(postsBefore);
   sample.quoteSaves = posts.length;
+  sample.savedRequestBytes = posts.map((post) => post.bytes);
   sample.lateSaves = quotePosts.length - postsInWindow;
   judge(sample, posts);
   return sample;
@@ -307,6 +330,7 @@ export const clickFacts = (sample) => ({
   quote_local_storage_writes: sample.quoteLocalStorageWrites, indexed_db_puts: sample.indexedDbPuts, basis_renders: sample.basisRenders,
   rebuilt_rows: sample.rebuiltRows, kept_rows: sample.keptRows, matches_full_render: sample.matchesFullRender,
   serialised_bytes: sample.serialisedBytes, encoded_bytes: sample.encodedBytes, quote_saves: sample.quoteSaves, late_saves: sample.lateSaves,
+  saved_request_bytes: sample.savedRequestBytes,
   input_to_paint_ms: Math.round(sample.inputToPaintMs), longest_frame_ms: Math.max(0, ...sample.clickFrames, ...sample.laterFrames),
 });
 

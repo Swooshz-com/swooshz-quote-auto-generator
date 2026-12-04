@@ -211,6 +211,39 @@ try {
   const other = await run.signedInPage();
   await run.openDashboardQuote(other, sessionId);
   expect("another browser, quote not left", await tagsOf(other), ends);
+  // A tick or X sends only its lines (#429), under the version its page opened. The first browser X's a line and
+  // ticks it back in (two newer saves, the same decisions); an X in the other browser, still on the older version,
+  // is refused, says so at once and changes nothing.
+  const lineSaves = [];
+  page.on("response", (response) => {
+    if (new URL(response.url()).pathname === "/api/quote-sessions/line-decisions") lineSaves.push({ status: response.status(), bytes: (response.request().postData() || "").length });
+  });
+  other.on("response", (response) => {
+    if (new URL(response.url()).pathname === "/api/quote-sessions/line-decisions") lineSaves.push({ stale: true, status: response.status(), bytes: (response.request().postData() || "").length });
+  });
+  if (await other.evaluate(() => state.activeSidePanel) !== "basis") {
+    await run.openPanel(other, "basis");
+    await idle(other);
+  }
+  const current = (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions/" + sessionId)).json()).quote_session?.draft_version;
+  assert(await page.evaluate(() => state.pricingDraftVersion) === current && await other.evaluate(() => state.pricingDraftVersion) === current,
+    "the two browsers do not hold the saved version before the stale X");
+  await run.tag(page, "spotlight6", "Exclude");
+  await idle(page);
+  await run.tag(page, "spotlight6", "Include");
+  await idle(page);
+  const newer = JSON.stringify(await run.record(sessionId));
+  await run.tag(other, "spotlight6", "Exclude");
+  await other.waitForFunction(() => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Quote not saved"
+    && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 15000 }).catch(() => {});
+  const staleDialog = await other.evaluate(() => document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
+    ? document.querySelector("#excelGeneratingTitle").innerText.trim() : "");
+  if (staleDialog !== "Quote not saved") broken.push(`stale X: the other browser showed ${JSON.stringify(staleDialog)}, not Quote not saved`);
+  if (JSON.stringify(await run.record(sessionId)) !== newer) broken.push("stale X: the refused line save changed the quote");
+  const fresh = lineSaves.filter((entry) => !entry.stale);
+  const stale = lineSaves.filter((entry) => entry.stale);
+  if (fresh.length < 2 || !fresh.every((entry) => entry.status === 200) || stale.length !== 1 || stale[0].status !== 409
+    || !lineSaves.every((entry) => entry.bytes < 4096)) broken.push("tick and X saves: " + JSON.stringify(lineSaves));
   await other.context().close();
   await reload(page);
   expect("F5", await tagsOf(page), ends);
