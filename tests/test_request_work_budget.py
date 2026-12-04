@@ -337,7 +337,8 @@ class RouteBudget:
         return None
 
     def test_service_step_budgets(self):
-        with quote_steps_support.composed_world(self.database_url, self.admin_opener()) as world,                 contextlib.ExitStack() as stack:
+        with quote_steps_support.composed_world(self.database_url, self.admin_opener()) as world, \
+                contextlib.ExitStack() as stack:
             meter = Meter(world.fixture.backend, stack)
             rid = world.create().request_id
             step = lambda call: lambda: call().status
@@ -390,7 +391,8 @@ class PostgresRequestWorkBudgetTest(RouteBudget, unittest.TestCase):
         self.database_url = runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
 
     def admin_opener(self):
-        return self.runtime._admin_connection
+        return quote_steps_support.postgres_admin_opener(
+            runtime.safe_postgres_url(self.runtime.bootstrap_role, self.runtime.database_name))
 
 
 if __name__ == "__main__":

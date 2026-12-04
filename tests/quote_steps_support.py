@@ -189,8 +189,11 @@ def composed_world(database_url=None, admin=None):
             with connections() as connection:
                 connection.execute(dialect.sql(statement), params)
         else:
-            with admin() as connection:
-                connection.execute(statement.replace("?", "%s"), params)
+            try:
+                with admin() as connection:
+                    connection.execute(statement.replace("?", "%s"), params)
+            except unittest.SkipTest as error:  # a skip here would hide every PostgreSQL case
+                raise AssertionError(f"the PostgreSQL admin connection was not available: {error}") from error
         original = fixture.generator.side_effect
 
         def generator(command, **kwargs):
@@ -202,6 +205,18 @@ def composed_world(database_url=None, admin=None):
             return original(command, **kwargs)
         fixture.generator.side_effect = generator
         yield world
+
+
+def postgres_admin_opener(url):
+    """An admin opener for `composed_world` on an admin URL resolved before the world opens.
+
+    The publication fixture clears the environment, so an opener that reads the test database
+    settings when called (the runtime case's `_admin_connection`) would skip the case instead."""
+    def connect():
+        import psycopg
+        from psycopg.rows import dict_row
+        return psycopg.connect(url, row_factory=dict_row, options="-c search_path=public,pg_catalog", autocommit=True)
+    return connect
 
 
 def real_generator(command, **kwargs):

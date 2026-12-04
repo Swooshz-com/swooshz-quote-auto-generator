@@ -414,7 +414,8 @@ class PostgresQuoteStepsTest(StepsCases, unittest.TestCase):
         self.database_url = runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
 
     def admin_opener(self):
-        return self.runtime._admin_connection
+        return sup.postgres_admin_opener(
+            runtime.safe_postgres_url(self.runtime.bootstrap_role, self.runtime.database_name))
 
 
 if __name__ == "__main__":
