@@ -22825,18 +22825,19 @@ class PricingReferenceTemplateTag {
     if (!canManagePricingReferences()) return;
     const request = this.loadRequest + 1;
     this.loadRequest = request;
-    const [templates, references] = await Promise.all([
-      this.api.get("/api/settings/quote-templates"),
-      this.api.get("/api/settings/pricing-references"),
-    ]);
+    const references = await this.api.get("/api/settings/pricing-references");
+    const listed = references.ok && Array.isArray(references.data?.pricing_references);
+    // Only database storage tags pricing references, and its admin list says each one's tag. Without any,
+    // nothing here can be tagged, so the template list (unavailable on file storage) is not asked for.
+    const taggable = listed && references.data.pricing_references.some((reference) => typeof reference?.quote_template_id === "string");
+    const templates = taggable ? await this.api.get("/api/settings/quote-templates") : { ok: false, status: 503, data: null };
     if (request !== this.loadRequest) return;
     this.loaded = true;
     this.tags = new Map();
-    const listed = references.ok && Array.isArray(references.data?.pricing_references);
     const unavailable = templates.status === 503;
     // A failed read never shows a guessed choice: the field stays locked and the status box says so.
-    this.loadFailure = unavailable || (listed && templates.ok && Array.isArray(templates.data?.templates))
-      ? null : (listed ? templates.data : references.data) || {};
+    if (!listed) this.loadFailure = references.data || {};
+    else this.loadFailure = unavailable || (templates.ok && Array.isArray(templates.data?.templates)) ? null : templates.data || {};
     if (listed) {
       references.data.pricing_references.forEach((reference) => {
         if (typeof reference?.quote_template_id === "string") this.tags.set(PricingReferenceTemplateTag.key(reference), reference.quote_template_id);
