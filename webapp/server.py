@@ -26110,6 +26110,41 @@ def normalize_line_items_for_quote_basis_review(
     return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session=auth_session)
 
 
+@dataclass(frozen=True)
+class LineItemPricing:
+    """Rows priced for review, or the blocked result the normalize route answers with 400."""
+
+    line_items: list[dict[str, Any]]
+    blocked: dict[str, Any] | None = None
+
+
+def price_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> LineItemPricing:
+    """Price edited rows against the selected pricing reference; writes nothing.
+
+    The normalize route and the quote service's price step share it. The first refusal wins, in
+    this order: commercial review or exchange rate, pricing-reference authority, then the reference
+    detail. Storage errors are the caller's to answer.
+    """
+    commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
+    if commercial_review_block:
+        return LineItemPricing([], commercial_review_block)
+    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
+    if pricing_reference_error:
+        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
+            log_database_pricing_reference_resolution_block(payload)
+        return LineItemPricing([], pricing_reference_authority_blocked_result(
+            payload, [pricing_reference_error], auth_session=auth_session,
+        ))
+    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
+    if resolved_payload is None:
+        log_database_pricing_reference_resolution_block(payload)
+        return LineItemPricing([], pricing_reference_authority_blocked_result(
+            payload, [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE], auth_session=auth_session,
+        ))
+    line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session)
+    return LineItemPricing([canonicalize_primary_order_fields(row) for row in line_items])
+
+
 def normalize_line_items_for_final_brief(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
@@ -34216,6 +34251,115 @@ def claim_quote_spend(binding: QuoteSpendBinding | None, job_id: str) -> QuoteSp
         ) from exc
 
 
+def quote_job_preflight(payload: dict[str, Any], job_type: str, auth_session: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """First quote job guards, before any job id, spend binding or forensics run: the blocked result, or None.
+
+    A draft also captures its pricing-reference snapshot into `payload` here.
+    """
+    details_error = known_details_error(payload)
+    if details_error:
+        return {"status": "blocked", "errors": [details_error]}
+    if job_type == "draft":
+        snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session)
+        if snapshot is None:
+            return pricing_reference_authority_blocked_result(
+                payload,
+                [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
+                auth_session=auth_session,
+            )
+        payload["_pricing_reference_snapshot"] = snapshot
+    return quote_commercial_review_preflight(payload, auth_session=auth_session)
+
+
+@dataclass(frozen=True)
+class QuoteJobRefusal:
+    """Why a quote job may not start: the staff message, its forensic category and its result shape."""
+
+    errors: tuple[str, ...]
+    category: str
+    pricing_reference_rejected: bool = False
+
+
+def quote_job_admission(
+    payload: dict[str, Any],
+    job_type: str,
+    auth_session: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], QuoteJobRefusal | None]:
+    """Quote job input guards in their staff order; the first refusal wins.
+
+    Returns the payload as the guards left it (profile defaults for a generation, the pricing
+    reference detail once every guard passed) and the refusal, or None when the job may start.
+    """
+    if not image_entries(payload):
+        return payload, QuoteJobRefusal((MISSING_IMAGES_MESSAGE,), "images_missing")
+    image_error = image_limit_error(payload)
+    if image_error:
+        return payload, QuoteJobRefusal((image_error,), "image_limit")
+    pricing_reference_error = pricing_reference_authority_error(
+        payload,
+        auth_session=auth_session,
+    )
+    if pricing_reference_error:
+        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
+            log_database_pricing_reference_resolution_block(payload)
+        return payload, QuoteJobRefusal((pricing_reference_error,), "pricing_reference_invalid", True)
+    if job_type in {"generate", "generate_pdf"}:
+        payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
+    missing_details = quote_detail_missing_fields(payload)
+    if missing_details:
+        action_label = {
+            "draft": "AI analysis",
+            "basis_chat": "AI basis chat",
+        }.get(job_type, "continuing")
+        return payload, QuoteJobRefusal(
+            (f"Fill quote details before {action_label}: {', '.join(missing_details)}.",),
+            "quote_details_missing",
+        )
+    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
+    if pricing_reference_error:
+        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
+            log_database_pricing_reference_resolution_block(payload)
+        return payload, QuoteJobRefusal((pricing_reference_error,), "pricing_reference_invalid", True)
+    profile_error = profile_selection_error(payload, auth_session=auth_session) if job_type in {"generate", "generate_pdf"} else ""
+    if profile_error:
+        log_database_profile_resolution_block(payload)
+        return payload, QuoteJobRefusal((profile_error,), "profile_invalid")
+    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
+    if resolved_payload is None:
+        log_database_pricing_reference_resolution_block(payload)
+        return payload, QuoteJobRefusal((PRICING_REFERENCE_SELECTION_ERROR_MESSAGE,), "pricing_reference_unavailable", True)
+    return resolved_payload, None
+
+
+@dataclass(frozen=True)
+class QuoteDraft:
+    """One draft's outcome: the staff-shaped result and, when a guard refused before analysis, its category."""
+
+    result: dict[str, Any]
+    refusal: str = ""
+
+
+def draft_quote_core(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> QuoteDraft:
+    """The staff draft's guards then its analysis, without the job, spend claim or forensics run.
+
+    The staff path runs the same guards in `create_job` (around its job and spend steps) and the
+    analysis in its worker; the quote service's draft step calls this whole.
+    """
+    payload = dict(payload)
+    for key in ("_generation_run_id", "_forensic_quote_session_id", "_pricing_reference_snapshot"):
+        payload.pop(key, None)
+    preflight_block = quote_job_preflight(payload, "draft", auth_session)
+    if preflight_block:
+        return QuoteDraft(preflight_block, "preflight")
+    payload, refusal = quote_job_admission(payload, "draft", auth_session)
+    if refusal is not None:
+        result = {"status": "blocked", "errors": list(refusal.errors)}
+        if refusal.pricing_reference_rejected:
+            result = pricing_reference_authority_blocked_result(payload, list(refusal.errors), auth_session=auth_session)
+        return QuoteDraft(result, refusal.category)
+    return QuoteDraft(draft_quote_basis(payload, auth_session=auth_session))
+
+
 def create_job(
     job_type: str,
     payload: dict[str, Any],
@@ -34236,24 +34380,9 @@ def create_job(
         expected_draft_version = payload["expected_draft_version"]
         if not isinstance(expected_draft_version, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_draft_version):
             return {"status": "blocked", "errors": ["Generation draft version is invalid."]}
-    details_error = known_details_error(payload)
-    if details_error:
-        return {"status": "blocked", "errors": [details_error]}
-    if normalized_type == "draft":
-        snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session)
-        if snapshot is None:
-            return pricing_reference_authority_blocked_result(
-                payload,
-                [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
-                auth_session=auth_session,
-            )
-        payload["_pricing_reference_snapshot"] = snapshot
-    commercial_review_block = quote_commercial_review_preflight(
-        payload,
-        auth_session=auth_session,
-    )
-    if commercial_review_block:
-        return commercial_review_block
+    preflight_block = quote_job_preflight(payload, normalized_type, auth_session)
+    if preflight_block:
+        return preflight_block
     generation_run_id = ""
     validated_session_id = ""
     def blocked(
@@ -34372,58 +34501,13 @@ def create_job(
                 "generation_run_id": replay.run_id,
                 "idempotent_replay": True,
             }
-    if not image_entries(payload):
-        return blocked([MISSING_IMAGES_MESSAGE], "images_missing")
-    image_error = image_limit_error(payload)
-    if image_error:
-        return blocked([image_error], "image_limit")
-    pricing_reference_error = pricing_reference_authority_error(
-        payload,
-        auth_session=auth_session,
-    )
-    if pricing_reference_error:
-        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-            log_database_pricing_reference_resolution_block(payload)
+    payload, refusal = quote_job_admission(payload, normalized_type, auth_session)
+    if refusal is not None:
         return blocked(
-            [pricing_reference_error],
-            "pricing_reference_invalid",
-            pricing_reference_rejected=True,
+            list(refusal.errors),
+            refusal.category,
+            pricing_reference_rejected=refusal.pricing_reference_rejected,
         )
-    if normalized_type in {"generate", "generate_pdf"}:
-        payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
-    missing_details = quote_detail_missing_fields(payload)
-    if missing_details:
-        action_label = {
-            "draft": "AI analysis",
-            "basis_chat": "AI basis chat",
-        }.get(normalized_type, "continuing")
-
-        return blocked(
-            [f"Fill quote details before {action_label}: {', '.join(missing_details)}."],
-            "quote_details_missing",
-        )
-    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
-    if pricing_reference_error:
-        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-            log_database_pricing_reference_resolution_block(payload)
-        return blocked(
-            [pricing_reference_error],
-            "pricing_reference_invalid",
-            pricing_reference_rejected=True,
-        )
-    profile_error = profile_selection_error(payload, auth_session=auth_session) if normalized_type in {"generate", "generate_pdf"} else ""
-    if profile_error:
-        log_database_profile_resolution_block(payload)
-        return blocked([profile_error], "profile_invalid")
-    resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
-    if resolved_payload is None:
-        log_database_pricing_reference_resolution_block(payload)
-        return blocked(
-            [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
-            "pricing_reference_unavailable",
-            pricing_reference_rejected=True,
-        )
-    payload = resolved_payload
     if normalized_type == "basis_chat":
         # After every shared guard above, admit the Re message and its selected row before the spend claim or AI call.
         revise_refusal = revise_line_admission_error(payload)
@@ -36142,53 +36226,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             # A damaged selected pack fails closed with a support reference (#375).
             try:
-                commercial_review_block = quote_commercial_review_preflight(
-                    payload,
-                    auth_session=auth_session,
-                )
-                if commercial_review_block:
-                    self.send_json(commercial_review_block, status=400)
-                    return
-                pricing_reference_error = pricing_reference_authority_error(
-                    payload,
-                    auth_session=self.current_auth_session(),
-                )
-                if pricing_reference_error:
-                    if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-                        log_database_pricing_reference_resolution_block(payload)
-                    self.send_json(
-                        pricing_reference_authority_blocked_result(
-                            payload,
-                            [pricing_reference_error],
-                            auth_session=self.current_auth_session(),
-                        ),
-                        status=400,
-                    )
-                    return
-                resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=self.current_auth_session())
-                if resolved_payload is None:
-                    log_database_pricing_reference_resolution_block(payload)
-                    self.send_json(
-                        pricing_reference_authority_blocked_result(
-                            payload,
-                            [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE],
-                            auth_session=self.current_auth_session(),
-                        ),
-                        status=400,
-                    )
-                    return
-                payload = resolved_payload
-                line_items = normalize_line_items_for_quote_basis_review(
-                    payload,
-                    auth_session=self.current_auth_session(),
-                )
+                pricing = price_line_items(payload, auth_session=auth_session)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
-            self.send_json({
-                "status": "normalized",
-                "line_items": [canonicalize_primary_order_fields(row) for row in line_items],
-            })
+            if pricing.blocked is not None:
+                self.send_json(pricing.blocked, status=400)
+                return
+            self.send_json({"status": "normalized", "line_items": pricing.line_items})
             return
 
         if parsed.path == "/api/quote-sessions/pricing-selections":
