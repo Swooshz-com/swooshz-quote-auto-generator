@@ -246,6 +246,7 @@ class StaffPaths:
                         *self.call("POST", "/api/line-items/normalize", rate_and_reference))
             results["provider calls"] = [provider.call_count, ""]
             results["service request rows"] = [self.service_request_rows(), ""]
+            results["forensic evidence"] = [0, self.forensic_evidence()]
         return results
 
     def database(self) -> sqlite3.Connection:
@@ -257,6 +258,15 @@ class StaffPaths:
             for path in SERVICE_TABLES:
                 connection.executescript(path.read_text(encoding="utf-8"))
             connection.commit()
+
+    def forensic_evidence(self) -> str:
+        """Every generation run and the hash of each evidence record it kept, manifests included, in write order."""
+        with contextlib.closing(self.database()) as connection:
+            runs = connection.execute("select run_id, job_id, job_type, status, coalesce(error_category, '') "
+                                      "from sqag_generation_runs order by run_id").fetchall()
+            evidence = connection.execute("select run_id, evidence_type, evidence_sha256 from sqag_generation_evidence "
+                                          "order by rowid").fetchall()
+        return json.dumps({"runs": [list(row) for row in runs], "evidence": [list(row) for row in evidence]}, indent=1)
 
     def service_request_rows(self) -> int:
         """No staff route creates or changes a quote service request (G0 closure matrix addition 1)."""
