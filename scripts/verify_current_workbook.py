@@ -1,7 +1,10 @@
 """Check the maintained smoke's workbook against independently entered values.
 
-Uses only the standard library. The library accepts an explicit template_path;
-the CLI checks the bundled templates/quote-layout/quotation-layout.xlsx geometry.
+Uses only the standard library. The library accepts an explicit template_path
+and quote_template_path; the CLI checks the bundled
+templates/quote-layout/quotation-layout.xlsx header geometry and, for a quote laid
+out by a quote template (its logo has a one-cell anchor), the logo box of the
+built-in Standard template, templates/quote-template/standard.json.
 Descriptions, quantities and prices are accepted fixture inputs.
 Currency/tax come from reference config and header text from entered form values,
 never the generation request echo.
@@ -22,9 +25,11 @@ NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
 
 
-def verify_workbook(data, payload, expected_rows, logo, *, template_path=None):
+def verify_workbook(data, payload, expected_rows, logo, *, template_path=None, quote_template_path=None):
     """Bind values to their own rows, rather than finding numbers anywhere."""
-    template_path = template_path or Path(__file__).resolve().parents[1] / "templates/quote-layout/quotation-layout.xlsx"
+    root = Path(__file__).resolve().parents[1]
+    template_path = template_path or root / "templates/quote-layout/quotation-layout.xlsx"
+    quote_template_path = quote_template_path or root / "templates/quote-template/standard.json"
     money = lambda value: Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         assert archive.testzip() is None, "Corrupt workbook"
@@ -152,7 +157,39 @@ def verify_workbook(data, payload, expected_rows, logo, *, template_path=None):
         assert "Project No: " + payload["project_number"] in "".join(header.itertext()), "Project number differs in header details"
         assert header.find("xdr:sp/xdr:txBody/a:bodyPr", NS).get("anchor") == "t", "Header text vertical anchor differs"
         assert all(run.get("sz") == "900" for run in header.findall("xdr:sp/xdr:txBody/a:p/a:r/a:rPr", NS)), "Header text run font size differs"
-        assert int(header.findtext("xdr:from/xdr:row", namespaces=NS)) > int(picture.findtext("xdr:to/xdr:row", namespaces=NS)), "Header overlaps logo"
+        marker = lambda anchor, name: tuple(int(anchor.findtext(f"xdr:{name}/xdr:{axis}", namespaces=NS)) for axis in ("col", "colOff", "row", "rowOff"))
+        header_start, header_end = marker(header, "from"), marker(header, "to")
+        if picture.tag == "{" + NS["xdr"] + "}oneCellAnchor":
+            # A quote template places its logo by its top-left cell and size
+            # (a one-cell anchor has no end marker). Bind it to the template's
+            # logo block and box: the block's top-left cell, no larger than the
+            # box. The box may run past the block's rows by design; the header
+            # details must still start below the logo's first row.
+            definition = json.loads(Path(quote_template_path).read_text(encoding="utf-8"))
+            block = next(item for item in definition["blocks"] if item["type"] == "logo")
+            start = marker(picture, "from")
+            extent = picture.find("xdr:ext", NS)
+            width, height = int(extent.get("cx")), int(extent.get("cy"))
+            assert (start[0], start[2]) == (block["col"] - 1, block["row"] - 1), "Logo is not at the template's logo block"
+            assert width <= round(block["logo"]["width_mm"] * 36000) and height <= round(block["logo"]["height_mm"] * 36000), "Logo is larger than the template's logo box"
+            assert header_start[2] > start[2], "Header overlaps logo"
+            # The header details shape lies inside one column at least as wide
+            # as its right edge, so a logo in that column ending left of that
+            # edge ends in the same column.
+            assert header_start[0] == header_end[0] == start[0] and start[1] + width <= header_end[1], "Logo runs past the header column"
+            sheet_format = sheet.find("m:sheetFormatPr", NS)
+            default_height = float(sheet_format.get("defaultRowHeight", "15")) if sheet_format is not None else 15.0
+            heights = {int(row.get("r")) - 1: float(row.get("ht")) for row in sheet.findall("m:sheetData/m:row", NS) if row.get("ht")}
+            end_row, rest = start[2], start[3] + height
+            while rest > round(heights.get(end_row, default_height) * 12700):
+                rest -= round(heights.get(end_row, default_height) * 12700)
+                end_row += 1
+            picture_bounds = (start[0], start[0], start[2], end_row)
+        else:
+            assert header_start[2] > int(picture.findtext("xdr:to/xdr:row", namespaces=NS)), "Header overlaps logo"
+            picture_bounds = (int(picture.findtext("xdr:from/xdr:col", namespaces=NS)), int(picture.findtext("xdr:to/xdr:col", namespaces=NS)),
+                              int(picture.findtext("xdr:from/xdr:row", namespaces=NS)), int(picture.findtext("xdr:to/xdr:row", namespaces=NS)))
+        header_bounds = (header_start[0], header_end[0], header_start[2], header_end[2])
         workbook = ET.fromstring(archive.read("xl/workbook.xml"))
         print_area = workbook.find("m:definedNames/m:definedName[@name='_xlnm.Print_Area']", NS).text
         last_used = max(int(re.search(r"\d+", ref)[0]) for ref, cell in cells.items() if cell["value"] is not None)
@@ -173,22 +210,20 @@ def verify_workbook(data, payload, expected_rows, logo, *, template_path=None):
         with zipfile.ZipFile(template_path) as template:
             template_drawing = ET.fromstring(template.read("xl/drawings/drawing1.xml"))
         template_header = next(anchor for anchor in template_drawing if anchor.find("xdr:sp", NS) is not None)
-        for anchor in (picture, header):
-            start_column = int(anchor.findtext("xdr:from/xdr:col", namespaces=NS))
-            end_column = int(anchor.findtext("xdr:to/xdr:col", namespaces=NS))
-            start_row = int(anchor.findtext("xdr:from/xdr:row", namespaces=NS))
-            end_row = int(anchor.findtext("xdr:to/xdr:row", namespaces=NS))
+        for start_column, end_column, start_row, end_row in (picture_bounds, header_bounds):
             assert first_column <= start_column <= end_column <= last_column, "Header/logo anchor outside print area columns"
             assert first_row <= start_row <= end_row <= last_row, "Header/logo anchor outside print area rows"
-        assert header.findtext("xdr:from/xdr:col", namespaces=NS) == picture.findtext("xdr:from/xdr:col", namespaces=NS), "Header details are not aligned to logo"
+        assert header_bounds[0] == picture_bounds[0], "Header details are not aligned to logo"
         # The template contains the details shape; the logo is inserted above
         # it with image-dependent height. Bind both columns to that source shape
         # and the header rows exactly, retaining the logo/no-overlap check above.
-        for anchor in (picture, header):
-            for marker in ("from", "to"):
-                for axis in (("col", "row") if anchor is header else ("col",)):
-                    coordinate = f"xdr:{marker}/xdr:{axis}"
-                    assert anchor.findtext(coordinate, namespaces=NS) == template_header.findtext(coordinate, namespaces=NS), "Header/logo anchor differs from selected template: " + marker + "/" + axis
+        expected = {name: int(template_header.findtext(f"xdr:{name[0]}/xdr:{name[1]}", namespaces=NS))
+                    for name in (("from", "col"), ("to", "col"), ("from", "row"), ("to", "row"))}
+        for bounds, axes in ((picture_bounds, ("col",)), (header_bounds, ("col", "row"))):
+            actual = {("from", "col"): bounds[0], ("to", "col"): bounds[1], ("from", "row"): bounds[2], ("to", "row"): bounds[3]}
+            for name in actual:
+                if name[1] in axes:
+                    assert actual[name] == expected[name], "Header/logo anchor differs from selected template: " + "/".join(name)
     return {"status": "valid", "rows_bound": len(row_indices), "totals_bound": len(totals), "original_logo": True}
 
 
