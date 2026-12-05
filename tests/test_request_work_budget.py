@@ -360,7 +360,7 @@ class RouteBudget:
     # paid call (no connection open there), then a second connection for the drafted result; no
     # job, spend claim or forensic run. Price: the normalize route's chain without the
     # route's session reads (16 statements against 22). Export: the generate job's checks and render
-    # with no quote-session publication or forensic run (31 statements against the worker's 115).
+    # with no quote-session publication or forensic run (32 statements against the worker's 116).
     SERVICE_EXPECTED = {
         "service draft step": ("ok", 2, 4, 11, 11, 0),
         "service price step": ("ok", 1, 2, 16, 16, 0),
