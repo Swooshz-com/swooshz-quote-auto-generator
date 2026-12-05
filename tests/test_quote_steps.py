@@ -1,0 +1,541 @@
+"""The quote service's feature steps on the real staff cores (#306 slice D2b-2).
+
+A synthetic request walks create, draft, confirm, price and export through the real `QuoteService`
+and `QuoteJobRunner`, with `FeatureSteps` calling the staff app's own cores, on SQLite and (when
+the disposable PostgreSQL 17 service is configured) on PostgreSQL as sqag_runtime. Each row of the
+step outcome table has a case; the provider is a fake that counts calls. Names state the failure
+each test prevents. All data is synthetic.
+"""
+from __future__ import annotations
+
+import ast
+import copy
+import dataclasses
+import hashlib
+import inspect
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+from tests import quote_steps_support as sup
+from tests import test_runtime_privilege_contract as runtime
+from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
+from tests.publication_storage_support import s
+from webapp import quote_service as qs
+from webapp import quote_steps
+from webapp.ai_gateway import OPENROUTER_RESPONSES_URL
+
+
+class Crash(BaseException):
+    """A worker process dying mid-step: not an Exception, so nothing in the runner handles it."""
+
+
+def outcome(world, request_id):
+    record = world.request(request_id)
+    return record.state, world.job(record.active_job_id or last_job(world, request_id)).error_code
+
+
+def timed_out(request):
+    raise TimeoutError("synthetic provider timeout")
+
+
+def http_status(status):
+    def reply(request):
+        raise urllib.error.HTTPError(OPENROUTER_RESPONSES_URL, status, "synthetic", {}, io.BytesIO(b"{}"))
+    return reply
+
+
+def unusable_reply(request):
+    """A complete provider reply whose text is not the draft's JSON."""
+    return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], "Synthetic text, not JSON"))
+
+
+def batches_answer(synthesis):
+    """Each page batch gets one synthetic observation per page; the synthesis send gets `synthesis`."""
+    def reply(request):
+        body = json.loads(request.data)
+        if "Synthesize a single quote basis" in json.dumps(body):
+            return synthesis(request)
+        pages = sum(part.get("type") == "input_image" for message in body["input"] for part in message["content"])
+        return FixtureHttpResponse(responses_envelope(body["model"], json.dumps(
+            {"observations": [f"Synthetic observation {n}" for n in range(pages)]})))
+    return reply
+
+
+def last_job(world, request_id):
+    with world.connections() as connection:
+        rows = connection.execute(world.dialect.sql(
+            "select job_id from public.sqag_quote_jobs where request_id=? order by created_at desc, job_id desc"),
+            (request_id,)).fetchall()
+    return qs._row(rows[0], ("job_id",))["job_id"]
+
+
+def priced(world, **create):
+    accepted = world.create(**create)
+    world.runner.run_once()
+    world.price(accepted.request_id)
+    world.runner.run_once()
+    record = world.request(accepted.request_id)
+    assert (record.state, record.priced_basis_revision) == ("awaiting_confirmation", 1), record
+    return accepted.request_id
+
+
+class StepsCases:
+    database_url = None
+
+    def world(self):
+        return sup.composed_world(self.database_url, self.admin_opener())
+
+    def admin_opener(self):
+        return None
+
+    def test_confirm_first_walk_runs_the_real_cores_and_writes_no_staff_rows(self):
+        with self.world() as world:
+            staff_rows = world.staff_rows()
+            accepted = world.create(notes="Synthetic note: confirm the back wall graphics.")
+            rid = accepted.request_id
+            world.runner.run_once()
+            record = world.request(rid)
+            self.assertEqual(record.state, "awaiting_confirmation")
+            basis = record.json("basis_json")
+            self.assertEqual(basis["status"], "drafted")
+            self.assertFalse([key for key in basis if key.startswith("_")])
+            # One paid call, marked before it ran; the notes reached the analysis as known details.
+            self.assertEqual(world.provider.call_count, 1)
+            self.assertEqual(world.spend.marks, [(rid, 0)])
+            sent = world.provider.call_args.args[0]
+            self.assertEqual(sent["project"]["known_details"], "Synthetic note: confirm the back wall graphics.")
+            self.assertEqual(len(sent["images"]), 1)
+
+            world.price(rid)
+            world.runner.run_once()
+            record = world.request(rid)
+            self.assertEqual((record.state, record.priced_basis_revision), ("awaiting_confirmation", 1))
+            # The priced rows are what the staff normalize route answers for the same basis and reference.
+            body = {**world.steps._payload(record), **quote_steps.confirmed_basis(basis)}
+            status, response = self.normalize(world, body)
+            self.assertEqual(status, 200, response)
+            self.assertEqual(record.json("priced_json")["line_items"], json.loads(response)["line_items"])
+
+            world.export(rid, ("xlsx", "pdf"))
+            world.runner.run_once()
+            record = world.request(rid)
+            self.assertEqual(record.state, "completed")
+            artifacts = record.json("result_json")["artifacts"]
+            for kind, content in (("xlsx", sup.SERVICE_XLSX), ("pdf", sup.SERVICE_PDF)):
+                digest = hashlib.sha256(content).hexdigest()
+                self.assertEqual(world.artifacts.files[(rid, kind)], (content, digest))
+                self.assertEqual((artifacts[kind]["bytes"], artifacts[kind]["sha256"]), (len(content), digest))
+                self.assertEqual(world.service.artifact(world.staff(), rid, kind), artifacts[kind])
+            self.assertEqual(world.briefs[-1]["tax"], {"label": "GST", "rate": 0.09})
+            self.assertEqual(world.provider.call_count, 1)
+            self.assertEqual(world.staff_rows(), staff_rows, "a service step wrote a staff quote, publication or run")
+
+    def normalize(self, world, body):
+        fixture = world.fixture
+        headers = {"Cookie": f"{s.SESSION_COOKIE_NAME}={s.signed_cookie_value(fixture.auth)}",
+                   "Content-Type": "application/json", "Origin": fixture.runner.base_url}
+        headers[s.configured_csrf_header_name()] = s.csrf_token_for_cookie_header(headers["Cookie"])
+        import http.client
+        host, port = fixture.runner.server.server_address[:2]
+        connection = http.client.HTTPConnection(host, port, timeout=60)
+        try:
+            connection.request("POST", "/api/line-items/normalize", body=json.dumps(body), headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def test_straight_through_walk_with_blank_tax_reaches_completed_in_one_run(self):
+        with self.world() as world:
+            world.authority.tax = None
+            rid = world.create(world.straight()).request_id
+            world.runner.run_once()
+            record = world.request(rid)
+            self.assertEqual((record.state, record.tax_rate), ("completed", None))
+            # Blank tax reaches the generator as an explicit blank, never the reference's default rate.
+            self.assertEqual(world.briefs[-1]["tax"], {"blank": True})
+            self.assertEqual(world.renders, 1)
+            self.assertEqual(set(record.json("result_json")["artifacts"]), {"xlsx"})
+
+    def test_unusable_design_files_stop_before_any_spend_or_provider_call(self):
+        with self.world() as world:
+            digest = hashlib.sha256(sup.DESIGN).hexdigest()
+            cases = (
+                ("missing", sup.DESIGN, lambda: world.designs.files.pop(digest)),
+                ("same size, other bytes", sup.DESIGN,
+                 lambda: world.designs.files.__setitem__(digest, b"\x00" + sup.DESIGN[1:])),
+                ("other size", sup.DESIGN, lambda: world.designs.files.__setitem__(digest, sup.DESIGN + b"\x00")),
+                ("not an image", b"synthetic text, not a render", lambda: None),
+            )
+            for name, design, damage in cases:
+                with self.subTest(design=name):
+                    accepted = world.create(design=design)
+                    damage()
+                    world.runner.run_once()
+                    self.assertEqual(outcome(world, accepted.request_id), ("needs_input", "DESIGN_REQUIRED"))
+                    world.designs.add(sup.DESIGN)
+            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+            # A design file gone by export time stops the export before the generator runs.
+            rid = priced(world)
+            world.designs.files.clear()
+            world.export(rid)
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "DESIGN_REQUIRED"))
+            self.assertEqual(world.renders, 0)
+
+    def test_pricing_reference_and_quote_detail_refusals_come_before_the_paid_call(self):
+        with self.world() as world:
+            reference = world.authority.pricing_reference_id
+            world.authority.pricing_reference_id = "synthetic-missing-pricing"
+            rid = world.create().request_id
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
+            world.authority.pricing_reference_id = reference
+            world.details["client"] = {**world.details["client"], "name": ""}
+            rid = world.create().request_id
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
+            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+
+    def test_a_provider_that_gave_no_answer_needs_recovery_and_is_never_called_again(self):
+        # The real analysis, gateway and transport; only the HTTPS opener is fake. No reply (a
+        # timeout) or an error status leaves the paid call's outcome unknown: RECOVERY_REQUIRED, and
+        # the reclaim never sends again. No database connection is open at the send.
+        with self.world() as world:
+            for name, reply in (("timeout", timed_out), ("upstream 503", http_status(503)),
+                                ("upstream 500", http_status(500)), ("rate limited 429", http_status(429))):
+                with self.subTest(provider=name), sup.real_provider_path(world, reply) as opener:
+                    rid = world.create().request_id
+                    world.runner.run_once()
+                    world.now += qs.LEASE_SECONDS
+                    while world.runner.run_once():
+                        pass
+                    self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                                     (("failed", "RECOVERY_REQUIRED"), 1, [0]))
+
+    def test_a_reply_that_cannot_be_used_is_an_analysis_failure(self):
+        with self.world() as world, sup.real_provider_path(world, unusable_reply) as opener:
+            rid = world.create().request_id
+            world.runner.run_once()
+            self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                             (("failed", "ANALYSIS_FAILED"), 1, [0]))
+
+    def test_no_provider_credential_needs_recovery_without_a_send(self):
+        with self.world() as world, sup.real_provider_path(world, timed_out) as opener,                 mock.patch.dict(os.environ):
+            os.environ.pop(s.OPENROUTER_API_KEY_ENV_NAME, None)
+            rid = world.create().request_id
+            world.runner.run_once()
+            self.assertEqual((outcome(world, rid), opener.sends, world.provider.call_count),
+                             (("failed", "RECOVERY_REQUIRED"), 0, 0))
+
+    def test_a_malformed_provider_credential_needs_recovery_without_a_send(self):
+        # The gateway refuses a key holding whitespace or control characters before any send
+        # (AIConfigurationError): no answer, so RECOVERY_REQUIRED, as for no key at all. A batched
+        # draft (13-page render PDF) meets it inside a page batch, wrapped as a batch failure.
+        with self.world() as world,                 mock.patch.dict(os.environ, {s.OPENROUTER_API_KEY_ENV_NAME: "synthetic key with a space"}):
+            for name, design in (("single send", sup.DESIGN), ("page batches", sup.synthetic_pdf(13))):
+                with self.subTest(draft=name), sup.real_provider_path(world, timed_out) as opener:
+                    rid = world.create(design=design).request_id
+                    world.runner.run_once()
+                    self.assertEqual((outcome(world, rid), opener.sends), (("failed", "RECOVERY_REQUIRED"), 0))
+
+    def test_a_batched_draft_whose_provider_gave_no_answer_needs_recovery(self):
+        # A render PDF past 12 pages is drafted in page batches sent from pool threads, then one
+        # synthesis send. A batch or synthesis send with no reply or an error status leaves the
+        # paid outcome unknown, as a single send does: RECOVERY_REQUIRED, the reclaim never sends
+        # again, and no database connection is open at any send. 13 pages: 3 batches, all in flight.
+        pdf = sup.synthetic_pdf(13)
+        with self.world() as world:
+            for name, reply, sends in (("batch timeout", timed_out, 3), ("batch upstream 503", http_status(503), 3),
+                                       ("synthesis timeout", batches_answer(timed_out), 4)):
+                with self.subTest(provider=name), sup.real_provider_path(world, reply) as opener:
+                    rid = world.create(design=pdf).request_id
+                    world.runner.run_once()
+                    world.now += qs.LEASE_SECONDS
+                    while world.runner.run_once():
+                        pass
+                    self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                                     (("failed", "RECOVERY_REQUIRED"), sends, [0] * sends))
+
+    def test_a_batched_reply_that_cannot_be_used_is_an_analysis_failure(self):
+        with self.world() as world, sup.real_provider_path(world, unusable_reply) as opener:
+            rid = world.create(design=sup.synthetic_pdf(13)).request_id
+            world.runner.run_once()
+            self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
+                             (("failed", "ANALYSIS_FAILED"), 3, [0, 0, 0]))
+
+    def test_a_worker_dying_in_the_paid_call_is_never_called_again(self):
+        with self.world() as world:
+            world.provider.side_effect = Crash()
+            rid = world.create().request_id
+            with self.assertRaises(Crash):
+                world.runner.run_once()
+            world.provider.side_effect = lambda *a, **k: self.fail("second paid call")
+            world.now += qs.LEASE_SECONDS
+            while world.runner.run_once():
+                pass
+            self.assertEqual(outcome(world, rid), ("failed", "RECOVERY_REQUIRED"))
+            self.assertEqual((world.provider.call_count, [mark[1] for mark in world.spend.marks]), (1, [0]))
+
+    def test_known_details_past_the_staff_limit_need_input_before_the_paid_call(self):
+        with self.world() as world:
+            rid = world.create(notes="Synthetic booth note. " * 100).request_id
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
+            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+
+    def test_export_outcomes_and_reruns(self):
+        with self.world() as world:
+            # Profile layout gone: the profile no longer resolves.
+            rid = priced(world)
+            with mock.patch.object(s, "write_database_profile_layout_for_generation", return_value=None):
+                world.export(rid)
+                world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
+
+            # Quote details no longer complete at export: the generation guard asks for input.
+            rid = priced(world)
+            details = copy.deepcopy(world.details)
+            world.details["client"] = {**world.details["client"], "name": ""}
+            world.export(rid)
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
+            world.details = details
+
+            # The generator asks for confirmation (exit 2): the request needs input.
+            rid = priced(world)
+            fake = world.fixture.generator.side_effect
+
+            def confirm(command, **kwargs):
+                fake(command, **kwargs)
+                return subprocess.CompletedProcess(command, 2, stdout="Missing / Need Confirmation\n", stderr="")
+            world.fixture.generator.side_effect = confirm
+            world.export(rid)
+            world.runner.run_once()
+            world.fixture.generator.side_effect = fake
+            self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
+
+            # A generator crash and a storage error are reruns; the next claim renders again.
+            for name, patch in (
+                    ("crash", mock.patch.object(s.subprocess, "run", side_effect=OSError("synthetic crash"))),
+                    ("storage", mock.patch.object(s, "resolve_quote_template", side_effect=s.SqagStorageAccessError(
+                        "synthetic storage outage", status=503, reason="quote_template_storage_unavailable")))):
+                with self.subTest(rerun=name):
+                    rid = priced(world)
+                    renders = world.renders
+                    world.export(rid)
+                    with patch:
+                        world.runner.run_once()
+                    self.assertEqual(world.request(rid).state, "generating")
+                    world.runner.run_once()
+                    self.assertEqual(world.request(rid).state, "completed")
+                    self.assertEqual(world.renders, renders + 1)
+
+            # A worker dying in the generator: the reclaim reruns the render.
+            rid = priced(world)
+            world.export(rid)
+            with mock.patch.object(s.subprocess, "run", side_effect=Crash()):
+                with self.assertRaises(Crash):
+                    world.runner.run_once()
+            world.now += qs.LEASE_SECONDS
+            world.runner.run_once()
+            self.assertEqual(world.request(rid).state, "completed")
+
+    def test_price_refusal_is_the_pricing_reference(self):
+        with self.world() as world:
+            rid = world.create().request_id
+            world.runner.run_once()
+            world.price(rid)
+            with mock.patch.object(s, "payload_with_database_pricing_reference_detail", return_value=None):
+                world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
+
+    def test_real_generator_leaves_unconfirmed_catalogue_prices_for_a_person(self):
+        # Staff confirm catalogue prices into a quote session's pricing ledger; a service request has
+        # none yet (slice E), so its rows stay unmatched and the real generator asks for confirmation.
+        with self.world() as world:
+            world.fixture.generator.side_effect = sup.real_generator
+            rid = priced(world)
+            self.assertEqual({row["status"] for row in world.request(rid).json("priced_json")["line_items"]},
+                             {"unmatched"})
+            world.export(rid)
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
+            self.assertNotIn((rid, "xlsx"), world.artifacts.files)
+
+    def test_export_gives_the_generator_what_the_staff_render_core_builds(self):
+        with self.world() as world:
+            rid = priced(world)
+            world.export(rid)
+            world.runner.run_once()
+            self.assertEqual(world.request(rid).state, "completed")
+            service_brief = world.briefs[-1]
+            # The staff generate job's chain on the same request: profile defaults, checks, reference
+            # detail, and the tax the staff render derives itself (the service passes its captured tax).
+            record = world.request(rid)
+            payload = {**world.steps._payload(record), **quote_steps.confirmed_basis(record.json("basis_json")),
+                       "images": world.steps._images(record), "line_items": record.json("priced_json")["line_items"]}
+            payload = s.generation_payload_with_profile_defaults(payload, world.fixture.auth)
+            self.assertEqual(s.validate_generation_payload(payload, world.fixture.auth), [])
+            payload = s.payload_with_database_pricing_reference_detail(payload, world.fixture.auth)
+            root = world.fixture.root / "scratch" / "svc-staff-render"
+            (root / "work").mkdir(parents=True)
+            render = s.render_quote_files(payload, job_id="svc-staff-render", job_tmp=root / "work",
+                                          output_dir=root / "svc-staff-render", auth_session=world.fixture.auth)
+            self.assertIsInstance(render, s.QuoteRender)
+            staff_brief = world.briefs[-1]
+            for brief in (service_brief, staff_brief):
+                brief["_webapp"].pop("job_id")
+                for image in brief["_webapp"]["uploaded_images"]:
+                    image.pop("path", None)
+            self.assertEqual(service_brief, staff_brief)
+
+
+class StepTableTest(unittest.TestCase):
+    """The outcome table itself: every refusal the draft guards can give is mapped, and nothing unmapped is ok."""
+
+    def test_every_draft_guard_category_has_a_row(self):
+        categories = set()
+        for function in (s.quote_job_preflight, s.quote_job_admission):
+            for node in ast.walk(ast.parse(inspect.getsource(function))):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "QuoteJobRefusal":
+                    categories.add(node.args[1].value)
+                if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple) and len(node.value.elts) == 2:
+                    last = node.value.elts[1]
+                    if isinstance(last, ast.Constant) and isinstance(last.value, str):
+                        categories.add(last.value)
+        self.assertTrue(categories)
+        self.assertEqual(categories, set(quote_steps.DRAFT_REFUSALS))
+
+    def steps(self, **cores):
+        designs = sup.Designs()
+        self.inputs = {"designs": [designs.add(sup.DESIGN)]}
+        return quote_steps.FeatureSteps(
+            cores=dataclasses.replace(quote_steps.FeatureCores.from_server(s), **cores), designs=designs,
+            artifacts=sup.Artifacts(), spend=mock.Mock(), session_view=lambda request: None,
+            quote_details=lambda request: {})
+
+    def record(self, **values):
+        fields = {name: None for name in qs.REQUEST_COLUMNS}
+        fields.update(workspace_id="ws", request_id="qr_1", state="drafting", state_revision=1, basis_revision=1,
+                      pricing_reference_id="book", profile_id="profile", inputs_json=json.dumps(self.inputs),
+                      created_at=0, uploads_expire_at=1, expires_at=1, updated_at=0)
+        fields.update(values)
+        return qs.RequestRecord(**fields)
+
+    def test_draft_result_rows(self):
+        drafted = {"status": "drafted", "source": "openai", "line_items": [], "_forensic_pricing_counts": {}}
+        cases = (
+            (drafted, qs.StepOutcome("ok", {"status": "drafted", "source": "openai", "line_items": []})),
+            ({**drafted, "source": "local", "ai_failed": True}, qs.StepOutcome("failed", error_code="ANALYSIS_FAILED")),
+            ({"status": "blocked", "errors": ["Synthetic"], "error_reference": "ERR-0000000A"},
+             qs.StepOutcome("failed", error_code="ANALYSIS_FAILED")),
+            ({"status": "blocked", "errors": [s.PROFILE_SELECTION_ERROR_MESSAGE]},
+             qs.StepOutcome("needs_input", error_code="PRICING_REFERENCE_UNAVAILABLE")),
+            ({"status": "blocked", "errors": ["Synthetic"], "quoteCommercialReview": {}},
+             qs.StepOutcome("needs_input", error_code="PRICING_REFERENCE_UNAVAILABLE")),
+        )
+        for result, expected in cases:
+            with self.subTest(result=result):
+                spend = []
+                steps = self.steps(draft=lambda payload, auth, before_analysis, result=result, **kwargs: (
+                    before_analysis(), s.QuoteDraft(result))[1])
+                steps._spend = mock.Mock(record=spend.append)
+                self.assertEqual(steps.draft(self.record()), expected)
+                self.assertEqual(len(spend), 1)
+
+    def test_design_digest_and_size_are_checked_whatever_the_media_check_says(self):
+        for name, content in (("same size", b"\x00" + sup.DESIGN[1:]), ("other size", sup.DESIGN + b"\x00"),
+                              ("missing", None)):
+            with self.subTest(design=name):
+                steps = self.steps(validate_designs=lambda payload: None,
+                                   draft=lambda *a, **k: self.fail("the core ran on an unchecked design"))
+                steps._designs.files = {digest: content for digest in steps._designs.files} if content else {}
+                self.assertEqual(steps.draft(self.record()), qs.StepOutcome("needs_input", error_code="DESIGN_REQUIRED"))
+
+    def test_each_draft_refusal_gives_its_v1_code_without_spend(self):
+        # The v1 codes, written out here rather than read from the table they check.
+        expected = {
+            "known_details_invalid": "NEEDS_INPUT", "quote_details_missing": "NEEDS_INPUT",
+            "images_missing": "DESIGN_REQUIRED", "image_limit": "DESIGN_REQUIRED",
+            "pricing_reference_unavailable": "PRICING_REFERENCE_UNAVAILABLE",
+            "pricing_reference_invalid": "PRICING_REFERENCE_UNAVAILABLE",
+            "commercial_review_required": "PRICING_REFERENCE_UNAVAILABLE",
+            "exchange_rate_invalid": "PRICING_REFERENCE_UNAVAILABLE",
+            "profile_invalid": "PRICING_REFERENCE_UNAVAILABLE",
+        }
+        self.assertEqual(set(expected), set(quote_steps.DRAFT_REFUSALS))
+        for category, code in expected.items():
+            with self.subTest(refusal=category):
+                steps = self.steps(draft=lambda *a, category=category, **k: s.QuoteDraft(
+                    {"status": "blocked", "errors": ["Synthetic refusal"]}, category))
+                self.assertEqual(steps.draft(self.record()), qs.StepOutcome("needs_input", error_code=code))
+                steps._spend.record.assert_not_called()
+
+    def test_export_pricing_refusals_are_the_pricing_reference_and_other_gaps_need_input(self):
+        basis = json.dumps({"quote_basis_sections": [], "line_items": []})
+        cases = [(message, "PRICING_REFERENCE_UNAVAILABLE", lambda payload, auth: payload)
+                 for message in (s.PRICING_REFERENCE_SELECTION_ERROR_MESSAGE, s.QUOTE_COMMERCIAL_REVIEW_MESSAGE,
+                                 s.PROFILE_SELECTION_ERROR_MESSAGE)]
+        cases.append(("Synthetic missing client name.", "NEEDS_INPUT", lambda payload, auth: payload))
+        cases.append((None, "PRICING_REFERENCE_UNAVAILABLE", lambda payload, auth: None))
+        for message, code, resolve in cases:
+            with self.subTest(error=message or "reference detail did not resolve"):
+                steps = self.steps(generation_defaults=lambda payload, auth: payload,
+                                   generation_errors=lambda payload, auth, message=message: (
+                                       ["Synthetic other gap.", message] if message else []),
+                                   resolve_pricing=resolve,
+                                   render=lambda *a, **k: self.fail("rendered past a refusal"))
+                record = self.record(basis_json=basis, priced_json=json.dumps({"line_items": []}))
+                self.assertEqual(steps.export(record, ("xlsx",), None), qs.StepOutcome("needs_input", error_code=code))
+
+    def test_unmapped_results_raise_never_a_silent_ok(self):
+        draft_cases = (s.QuoteDraft({"status": "blocked", "errors": ["Synthetic new refusal"]}, "synthetic_new"),
+                       s.QuoteDraft({"status": "blocked", "errors": ["Synthetic new refusal"]}),
+                       s.QuoteDraft({"status": "synthetic"}))
+        for drafted in draft_cases:
+            with self.subTest(draft=drafted):
+                steps = self.steps(draft=lambda *a, result=drafted, **k: result)
+                with self.assertRaises(quote_steps.StepFailed):
+                    steps.draft(self.record())
+        stop = s.QuoteRenderStop("synthetic_stop")
+        steps = self.steps(render=lambda *a, **k: stop, generation_defaults=lambda payload, auth: payload,
+                           generation_errors=lambda payload, auth: [], resolve_pricing=lambda payload, auth: payload)
+        basis = json.dumps({"quote_basis_sections": [], "line_items": []})
+        with tempfile.TemporaryDirectory() as root:
+            steps._cores = dataclasses.replace(steps._cores, work_root=lambda: Path(root))
+            with self.assertRaises(quote_steps.StepFailed):
+                steps.export(self.record(basis_json=basis, priced_json=json.dumps({"line_items": []})), ("xlsx",), None)
+            self.assertEqual(list(Path(root).iterdir()), [], "the export left its work folder behind")
+
+
+class SQLiteQuoteStepsTest(StepsCases, unittest.TestCase):
+    pass
+
+
+@unittest.skipUnless(runtime.postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")
+class PostgresQuoteStepsTest(StepsCases, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        runtime.RuntimePrivilegeContractPostgresIntegrationTest.setUpClass()
+
+    def setUp(self):
+        self.runtime = runtime.RuntimePrivilegeContractPostgresIntegrationTest("runTest")
+        self.addCleanup(self.runtime.doCleanups)
+        self.runtime.setUp()
+        self.database_url = runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
+
+    def admin_opener(self):
+        return sup.postgres_admin_opener(
+            runtime.safe_postgres_url(self.runtime.bootstrap_role, self.runtime.database_name))
+
+
+if __name__ == "__main__":
+    unittest.main()
