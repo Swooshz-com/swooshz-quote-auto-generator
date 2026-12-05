@@ -1,6 +1,9 @@
 """Offline regressions for access-log privacy and secondary admission guards."""
 
 from email.message import Message
+import contextlib
+import http.client
+import io
 import json
 import os
 import unittest
@@ -152,6 +155,97 @@ class QuoteApiHardeningTest(unittest.TestCase):
                 self.assertNotIn("job-id-canary", call.args[0])
                 self.assertNotIn(fixtures.TOKEN, call.args[0])
         self.assertNotIn(fixtures.TOKEN, str(fixture.logs.call_args_list))
+
+
+    def test_v1_request_line_parser_never_retains_untrusted_tokens(self):
+        secret = "request-detail-canary"
+        target = f"/api/v1/jobs/{secret}?note={secret}"
+        cases = (
+            (f"GET\t{target}\tHTTP/1.0", "GET /api/v1/poll HTTP/1.0"),
+            (f"GET  \t{target}\t  HTTP/1.1", "GET /api/v1/poll HTTP/1.1"),
+            (f"GET {target}", "GET /api/v1/poll"),
+            (f"GET {target} {secret} HTTP/1.0", "/api/v1/unmatched"),
+            (f"GET extra {target} HTTP/1.0", "/api/v1/unmatched"),
+            (f"GET extra {target}", "/api/v1/unmatched"),
+            (f"GET-{secret} {target} HTTP/1.0", "/api/v1/unmatched"),
+            (f"GET {target} HTTP/{secret}", "/api/v1/unmatched"),
+            (f"GET /%61pi%2fv%31/jobs/{secret} HTTP/1.0", "GET /api/v1/unmatched HTTP/1.0"),
+            (f"GET /api//V1/jobs/{secret} HTTP/1.0", "GET /api/v1/unmatched HTTP/1.0"),
+            (f"GET /api/v1?note={secret} HTTP/1.0", "GET /api/v1/unmatched HTTP/1.0"),
+            (f"GET /api/v1/jobs/%zz-{secret} HTTP/1.0", "GET /api/v1/unmatched HTTP/1.0"),
+            (f"GET http://[{secret}/api/v1/jobs/{secret} HTTP/1.0", "GET /api/v1/unmatched HTTP/1.0"),
+        )
+        for index, (line, expected) in enumerate(cases):
+            with self.subTest(index=index):
+                self.assertEqual(server.redact_request_line_for_log(line), expected)
+
+    def test_v1_http_access_and_parser_error_logs_share_safe_projection(self):
+        fixture = fixtures.QuoteApiHttpTest(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        headers = [(auth.SERVICE_HEADER, fixtures.TOKEN)]
+        secret = "request-detail-canary"
+        target = f"/api/v1/jobs/{secret}"
+        cases = (
+            ("GET\t", f"{target}\t", 503, "poll", "CAPACITY_UNAVAILABLE"),
+            ("GET ", f"\t{target}?note={secret} \t", 400, "poll", "INVALID_REQUEST"),
+            ("GET", f"/%61pi%2fv%31/jobs/{secret}", 401, "unmatched", "AUTH_REQUIRED"),
+            ("GET", f"/api/v1/jobs/%zz-{secret}?note={secret}", 401, "unmatched", "AUTH_REQUIRED"),
+            ("GET", f"{target} {secret}", 400, "unmatched", None),
+            (f"METHOD-{secret}", target, 501, "unmatched", None),
+            ("GET", target + "?note=" + "x" * 65536, 414, "unmatched", None),
+        )
+        with mock.patch.object(server, "safe_stderr") as access:
+            for index, (method, path, expected, label, code) in enumerate(cases):
+                with self.subTest(index=index):
+                    access.reset_mock()
+                    fixture.logs.reset_mock()
+                    status, _, raw = fixture.request(method, path, headers)
+                    self.assertEqual(status, expected)
+                    self.assertTrue(access.call_args_list)
+                    for call in access.call_args_list:
+                        line = call.args[0]
+                        self.assertIn("/api/v1/" + label, line)
+                        self.assertNotIn(secret, line)
+                        self.assertNotIn(fixtures.TOKEN, line)
+                    if code:
+                        error = json.loads(raw)["error"]
+                        self.assertEqual(error["code"], code)
+                        fixture.logs.assert_called_once_with("security_event", {
+                            "reason": "quote_api_admission", "path": "/api/v1/admission",
+                            "status": status, "error_reference": error["reference"],
+                        })
+                    else:
+                        self.assertEqual(len(access.call_args_list), 2)
+                        fixture.logs.assert_not_called()
+
+    def test_v1_invalid_absolute_target_does_not_echo_authority_in_traceback(self):
+        fixture = fixtures.QuoteApiHttpTest(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        authority = "invalid-authority.example.test"
+        target = f"http://[{authority}]/api/v1/jobs/job-id-canary"
+        with contextlib.redirect_stderr(io.StringIO()) as uncaught, mock.patch.object(server, "safe_stderr") as access:
+            with self.assertRaises(http.client.RemoteDisconnected):
+                fixture.request("GET", target)
+        self.assertFalse(bool(uncaught.getvalue()), "Malformed v1 URL reached the server traceback logger")
+        logs = [call.args[0] for call in access.call_args_list]
+        self.assertEqual(len(logs), 1)
+        self.assertIn("/api/v1/unmatched", logs[0])
+        self.assertNotIn(authority, logs[0])
+        self.assertNotIn("job-id-canary", logs[0])
+
+    def test_ordinary_staff_and_platform_log_controls(self):
+        for raw, expected in (
+            ("GET  /api/session?view=ordinary HTTP/1.0", "GET  /api/session?view=ordinary HTTP/1.0"),
+            ("GET /api/session?view=/api/v1/help HTTP/1.0", "GET /api/session?view=/api/v1/help HTTP/1.0"),
+            ("POST /login?note=hidden HTTP/1.0", "POST /login HTTP/1.0"),
+            ("GET\t/callback?code=hidden\tHTTP/1.0", "GET\t/callback?code=redacted\tHTTP/1.0"),
+            ("POST /api/platform/launch?launchToken=hidden HTTP/1.0",
+             "POST /api/platform/launch?launchToken=redacted HTTP/1.0"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(server.redact_request_line_for_log(raw), expected)
 
 
 if __name__ == "__main__":

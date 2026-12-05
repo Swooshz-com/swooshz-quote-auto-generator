@@ -1001,19 +1001,48 @@ def scrub_sensitive_text(text: str) -> str:
     return scrubbed
 
 
+QUOTE_API_LOG_PREFIX = "/api/v1/"
+QUOTE_API_LOG_UNMATCHED = QUOTE_API_LOG_PREFIX + "unmatched"
+
+
+def _quote_api_log_target(target: str) -> str | None:
+    if not any(character in target for character in ("/", "%", "\\")):
+        return None
+    # Match the HTTP handler's leading-slash collapse. The broader namespace
+    # check covers invalid targets for logging only.
+    effective = "/" + target.lstrip("/") if target.startswith("//") else target
+    try:
+        path = urlparse(effective).path
+    except ValueError:
+        # An invalid absolute authority can still carry a private v1 path.
+        authority_and_path = re.split(r"[?#]", effective, maxsplit=1)[0].partition("://")[2]
+        _, slash, suffix = authority_and_path.partition("/")
+        path = slash + suffix
+        operation = None
+    else:
+        operation = quote_operation("GET", path) or quote_operation("POST", path)
+    if operation:
+        return QUOTE_API_LOG_PREFIX + operation
+    decoded = re.sub(r"/+", "/", unquote(path).replace("\\", "/"))
+    if re.match(r"/api(?:;[^/]*)?/v1(?:[/;]|$)", decoded, re.IGNORECASE):
+        return QUOTE_API_LOG_UNMATCHED
+    return None
+
+
 def redact_request_target_for_log(target: str) -> str:
     submitted = str(target or "")
+    api_target = _quote_api_log_target(submitted)
+    if api_target is not None:
+        return api_target
     # BaseHTTPRequestHandler collapses initial double slashes before routing.
     effective = "/" + submitted.lstrip("/") if submitted.startswith("//") else submitted
-    if urlparse(effective).path == "/login":
-        # Preserve no submitted authority, userinfo, query names/values or fragment.
-        return "/login"
-    parsed = urlparse(effective)
-    if parsed.path.startswith("/api/v1/"):
-        # Only operation templates enter access logs, never submitted IDs/query.
-        operation = quote_operation("GET", parsed.path) or quote_operation("POST", parsed.path)
-        return "/api/v1/" + (operation or "unmatched")
-    parsed = urlparse(submitted)
+    try:
+        if urlparse(effective).path == "/login":
+            # Preserve no submitted authority, userinfo, query names/values or fragment.
+            return "/login"
+        parsed = urlparse(submitted)
+    except ValueError:
+        return "[invalid request target]"
     if not parsed.query:
         return submitted
     redact_all_callback_values = parsed.path == "/callback"
@@ -1026,17 +1055,41 @@ def redact_request_target_for_log(target: str) -> str:
         else:
             safe_pairs.append((key, value))
     if not changed:
-        return str(target or "")
+        return submitted
     return parsed._replace(query=urlencode(safe_pairs)).geturl()
+
+
+def _quote_api_log_line(line: str) -> str | None:
+    # Keep tokenisation aligned with BaseHTTPRequestHandler.parse_request.
+    words = line.split()
+    if len(words) in (2, 3):
+        method, target = words[:2]
+        label = _quote_api_log_target(target)
+        if label is not None:
+            if len(words) == 2 and method == "GET":
+                return f"{method} {label}"
+            if (len(words) == 3 and method in {"GET", "POST", "DELETE", "OPTIONS"}
+                    and words[2] in {"HTTP/1.0", "HTTP/1.1"}):
+                return f"{method} {label} {words[2]}"
+            return QUOTE_API_LOG_UNMATCHED
+        if len(words) == 3 and words[2] in {"HTTP/1.0", "HTTP/1.1"}:
+            return None
+    # For rejected syntax, the target may be the only token or misplaced.
+    if any(_quote_api_log_target(word) is not None for word in words):
+        return QUOTE_API_LOG_UNMATCHED
+    return None
 
 
 def redact_request_line_for_log(value: Any) -> Any:
     if not isinstance(value, str):
         return value
-    parts = value.split(" ")
-    if len(parts) >= 3:
-        parts[1] = redact_request_target_for_log(parts[1])
-        return " ".join(parts)
+    api_line = _quote_api_log_line(value)
+    if api_line is not None:
+        return api_line
+    target = re.match(r"\s*\S+\s+(\S+)", value)
+    if target is not None:
+        start, end = target.span(1)
+        return value[:start] + redact_request_target_for_log(value[start:end]) + value[end:]
     return redact_request_target_for_log(value)
 
 
@@ -35834,6 +35887,21 @@ def run_quote_job(
 class QuoteRunnerHandler(BaseHTTPRequestHandler):
     server_version = "SwooshzQuoteGenerator/0.1"
 
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except ValueError:
+            target = getattr(self, "path", "")
+            try:
+                urlparse(target)
+            except ValueError:
+                if _quote_api_log_target(target) is not None:
+                    # Preserve the connection close without echoing the bad authority in a traceback.
+                    self.close_connection = True
+                    self.log_error("Invalid quote API request target")
+                    return
+            raise
+
     def do_GET(self) -> None:
         with RequestWork.scope():
             self.handle_get_request()
@@ -38334,7 +38402,23 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         body = pricing_reference_template_xlsx_bytes()
         self.send_xlsx_download(filename, body)
 
+    def log_error(self, format: str, *args: Any) -> None:
+        # The standard parser can put the raw line, method or version in its
+        # error message. Project the original line even before it sets self.path.
+        line = getattr(self, "raw_requestline", b"").decode("iso-8859-1")
+        if _quote_api_log_line(line) is None:
+            super().log_error(format, *args)
+        elif format == "code %d, message %s":
+            self.log_message("code %d, quote API request rejected: %s", args[0], QUOTE_API_LOG_UNMATCHED)
+        else:
+            self.log_message("quote API request error: %s", QUOTE_API_LOG_UNMATCHED)
+
     def log_message(self, format: str, *args: Any) -> None:
+        if format == '"%s" %s %s' and args[0] == "":
+            # The standard server clears requestline for oversized requests.
+            raw_line = getattr(self, "raw_requestline", b"").decode("iso-8859-1")
+            if _quote_api_log_line(raw_line) is not None:
+                args = (QUOTE_API_LOG_UNMATCHED, *args[1:])
         safe_args = tuple(redact_request_line_for_log(arg) for arg in args)
         safe_stderr("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % safe_args))
 

@@ -142,8 +142,10 @@ Future repositories must query those keys together with resource ID and recheck
 current resource authority, expiry and proof. Synthetic ownership tests do not
 establish implemented resource isolation. Service contexts can select only
 CustomerEstimateView. No token or verifier belongs in a context, response or log;
-v1 access logs keep operation templates only. All v1 errors carry a safe support
-reference matched to a content-free server event and private, no-store caching.
+v1 access logs keep the operation name or a generic v1 label. The same generic
+label replaces parser error details that could contain parts of the request line.
+Admission errors carry a safe support reference matched to a content-free server
+event and private, no-store caching.
 
 ## Design and confirmation
 
