@@ -1094,6 +1094,38 @@ class RuntimeSessionIdentityBindingTest(unittest.TestCase):
                 self.assertEqual(raw.statements, [identity_query])
                 self.assertTrue(raw.closed)
 
+    def test_exact_postgres_role_binding_with_dict_and_tuple_rows(self):
+        identity_query = "select session_user as session_role, current_user as active_role"
+        for role in (
+            webapp.SQAG_RUNTIME_DATABASE_ROLE,
+            webapp.SQAG_MIGRATOR_DATABASE_ROLE,
+            webapp.SQAG_MAINTENANCE_DATABASE_ROLE,
+        ):
+            for identity, allowed in (
+                ((role, role), True),
+                ((" " + role, role), False),
+                ((role, role + " "), False),
+            ):
+                for row in (identity, dict(zip(("session_role", "active_role"), identity))):
+                    with self.subTest(role=role, row_type=type(row), allowed=allowed):
+                        raw = mock.Mock()
+                        raw.execute.return_value.fetchone.return_value = row
+                        with mock.patch.object(
+                            webapp, "postgres_driver_connection_factory", return_value=lambda url: raw,
+                        ):
+                            if allowed:
+                                with webapp.postgres_storage_connection(self.DATABASE_URL, expected_role=role) as connection:
+                                    connection.execute("select protected_sql")
+                            else:
+                                with self.assertRaises(webapp.SqagStorageAccessError) as raised:
+                                    with webapp.postgres_storage_connection(self.DATABASE_URL, expected_role=role):
+                                        self.fail("A different role must not yield a connection")
+                                self.assertEqual(raised.exception.reason, "storage_postgres_session_role_mismatch")
+                                self.assertNotIn(role, str(raised.exception))
+                        expected = [identity_query, "select protected_sql"] if allowed else [identity_query]
+                        self.assertEqual([call.args[0] for call in raw.execute.call_args_list], expected)
+                        raw.close.assert_called_once()
+
     def test_maintenance_preflight_accepts_only_exact_maintenance_identity(self):
         result, raw = self._preflight(
             webapp.SQAG_MAINTENANCE_DATABASE_ROLE,

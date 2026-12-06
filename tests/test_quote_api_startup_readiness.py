@@ -39,11 +39,13 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
         )).return_value
         self.connect.return_value = self.raw
 
-    def assert_refused(self):
+    def assert_refused(self, reason=None):
         self.startup["ThreadingHTTPServer"].assert_not_called()
         self.startup["reconcile_forensic_runs_on_startup"].assert_not_called()
         self.startup["write_local_log"].assert_called_once()
         _, details = self.startup["write_local_log"].call_args.args
+        if reason:
+            self.assertEqual(details["reason"], reason)
         self.assertIn(details["error_reference"], self.startup["safe_stderr"].call_args.args[0])
         self.assertNotIn("private-canary", str(self.startup["write_local_log"].call_args))
         self.assertNotIn("private-canary", str(self.startup["safe_stderr"].call_args))
@@ -77,6 +79,8 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
             (("private-canary", "private-canary"), None),
             (("private-canary", "sqag_runtime"), None),
             (("sqag_runtime", "private-canary"), None),
+            ((" sqag_runtime", "sqag_runtime"), None),
+            (("sqag_runtime", "sqag_runtime "), None),
             (("sqag_runtime", "sqag_runtime"), TimeoutError("private-canary")),
             (("sqag_runtime", "sqag_runtime"), PermissionError("private-canary")),
         ):
@@ -94,7 +98,7 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
                 ) as catalog:
                     self.assertEqual(server.main(), 2)
                     self.assertEqual(catalog.call_count, int(error is not None))
-                self.assert_refused()
+                self.assert_refused("runtime_check_failed")
                 self.raw.close.assert_called_once()
 
     def test_exact_proof_shape_and_close_before_reconciliation_and_listener(self):

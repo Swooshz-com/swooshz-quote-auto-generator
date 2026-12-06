@@ -11995,20 +11995,14 @@ def require_postgres_session_role(connection: PostgresConnectionAdapter, expecte
             reason="storage_postgres_session_identity_unverified",
         ) from exc
     if isinstance(row, dict):
-        session_role = clean_text(row.get("session_role"))
-        active_role = clean_text(row.get("active_role"))
+        session_role = row.get("session_role")
+        active_role = row.get("active_role")
     else:
         try:
-            session_role = clean_text(row[0])
-            active_role = clean_text(row[1])
+            session_role, active_role = row[0], row[1]
         except (IndexError, KeyError, TypeError):
-            session_role = ""
-            active_role = ""
-    if (
-        session_role != expected_role
-        or active_role != expected_role
-        or session_role != active_role
-    ):
+            session_role = active_role = None
+    if session_role != expected_role or active_role != expected_role:
         raise SqagStorageAccessError(
             "SQAG Postgres database session is not authorised for this operation.",
             status=503,
