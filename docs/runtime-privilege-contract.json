@@ -195,6 +195,30 @@
         "default_public_execute": false,
         "grant_options": false,
         "fail_closed": true
+      },
+      {
+        "name": "sqag_quote_api_startup_ready",
+        "identity_arguments": "text",
+        "argument_types": ["text"],
+        "result_type": "boolean",
+        "language": "sql",
+        "owner": "sqag_migrator",
+        "security_mode": "definer",
+        "volatility": "stable",
+        "parallel": "unsafe",
+        "leakproof": false,
+        "direct_execute": true,
+        "trigger_only": false,
+        "function_search_path": ["pg_catalog", "pg_temp"],
+        "schema_qualified_relations": true,
+        "referenced_relations": ["sqag_schema_migrations"],
+        "explicit_execute_roles": ["sqag_runtime"],
+        "owner_execute": true,
+        "public_execute": false,
+        "maintenance_execute": false,
+        "default_public_execute": false,
+        "grant_options": false,
+        "fail_closed": true
       }
     ],
     "sequences": [],
@@ -380,6 +404,12 @@
         "sqag_quote_requests",
         "sqag_quote_workspaces"
       ]
+    },
+    {
+      "path": "migrations/015_quote_api_startup_readiness_postgres.sql",
+      "sequence_no": 14,
+      "sha256": "4e34bd6a609c9a5765afc3ee218d9fd9218f725ead5121ec224ce835146258d4",
+      "tables": []
     }
   ],
   "database_privileges": {
@@ -526,6 +556,11 @@
           "sqag_quote_sessions",
           "sqag_telemetry_events"
         ]
+      },
+      {
+        "path": "migrations/015_quote_api_startup_readiness_postgres.sql",
+        "routine": "public.sqag_quote_api_startup_ready(text)",
+        "allowed_relations": ["sqag_schema_migrations"]
       }
     ]
   },

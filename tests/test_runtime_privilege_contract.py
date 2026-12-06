@@ -215,7 +215,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         self.assertEqual(index_matches.call_count, len(telemetry.indexes))
         self.assertEqual(trigger_matches.call_count, len(telemetry.triggers))
 
-    def test_callable_session_hold_authority_contract_is_exact(self):
+    def test_callable_routine_contract_is_exact(self):
         manifest = contract.validate_manifest()
         self.assertEqual(
             manifest["namespace"]["callable_routines"],
@@ -230,6 +230,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
                 "public.sqag_quote_api_admission_lookup(text)",
                 "public.sqag_quote_session_deletion_hold_blocked(text, text)",
                 "public.sqag_quote_session_deletion_hold_blocked_v2(text, text)",
+                "public.sqag_quote_api_startup_ready(text)",
             ],
         )
         self.assertEqual(contract.validate_source_bindings(manifest), [])
@@ -1713,8 +1714,12 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                         )
                     )
             connection.execute("revoke all privileges on all sequences in schema public from PUBLIC, sqag_runtime, sqag_maintenance")
+            canonical_api_acl = {
+                "sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change",
+                migration_contract.QUOTE_API_READINESS_ROUTINE,
+            }
             for schema, routine, identity_arguments in sorted(routine_keys):
-                if routine in {"sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change"}:
+                if routine in canonical_api_acl:
                     continue  # Preserve the migration's ACL, including missing/extra grants.
                 connection.execute(
                     self.sql.SQL("revoke all privileges on function {}.{}({}) from PUBLIC, sqag_runtime, sqag_maintenance").format(
@@ -1735,7 +1740,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                     )
                 )
             for routine, identity_arguments in contract.EXPECTED_CALLABLE_ROUTINE_KEYS:
-                if routine in {"sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change"}:
+                if routine in canonical_api_acl:
                     continue  # Assert source ACLs, never fixture-repair admission grants.
                 if not include_callable or ("public", routine, identity_arguments) not in routine_keys:
                     continue
@@ -2452,7 +2457,7 @@ order by object_kind, object_schema, object_name, object_type
         self.assertEqual(report["blockers"], [])
         self.assertEqual(report["pendingMigrationIds"],
                          ["012_quote_api_admission_postgres.sql", "013_quote_templates_postgres.sql",
-                          "014_quote_service_postgres.sql"])
+                          "014_quote_service_postgres.sql", migration_contract.QUOTE_API_READINESS_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
         assert_runtime_surfaces(self, url)
         # Forward application is explicit and confined to this disposable fixture.

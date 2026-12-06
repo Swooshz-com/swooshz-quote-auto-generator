@@ -273,4 +273,20 @@ usable by current code and old runtime checks remain usable after 012. Runtime
 has no ledger privilege. The migrator inspection uses the exact applied prefix
 to check 012 objects only after 012 is applied, rejects premature pending objects,
 and rejects drift after application. The full privilege verifier remains a
-final-head operator check, not an application-startup dependency.
+final-head operator check.
+
+### Quotation API startup proof (015)
+
+`public.sqag_quote_api_startup_ready(text)` is a SQL security-definer
+function owned by `sqag_migrator`. Its fixed search path and schema-qualified
+ledger reference limit it to checking the ID, sequence and checksum of one row.
+The function returns one boolean. Runtime has execute permission without a grant
+option. The ledger remains migrator-only and PUBLIC and maintenance have no
+execute permission.
+
+When `SQAG_QUOTE_API_SERVICE_ENABLED` is exactly `true`, startup verifies the
+function's definition and ACL, the API schema and effective runtime privileges,
+and the proof of migration 014. It uses a fresh, time-bounded read-only
+transaction with both PostgreSQL roles checked as `sqag_runtime`. A failed check
+exits with status 2 and a support reference before reconciliation or listener
+creation. Flag-off and staff-only startup skip this proof.

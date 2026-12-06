@@ -576,8 +576,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
     def test_admission_011_to_012_is_additive_unseeded_and_repeatable(self):
         self.apply(self.manifest[:10])
         before=self.inspect()
-        self.assertEqual(before['pendingMigrationIds'],['012_quote_api_admission_postgres.sql','013_quote_templates_postgres.sql',
-                                                       '014_quote_service_postgres.sql'])
+        self.assertEqual(before['pendingMigrationIds'], [item.migration_id for item in self.manifest[10:]])
         result=self.apply(self.manifest[:11])
         self.assertEqual(result['appliedNow'],['012_quote_api_admission_postgres.sql'])
         self.assertEqual(self.apply(self.manifest[:11])['appliedNow'],[])
@@ -587,14 +586,14 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 self.assertEqual(c.execute('select count(*) as count from public.'+table).fetchone()['count'],0)
         finally:
             c.rollback(); c.close()
-        self.assertEqual(self.inspect()['pendingMigrationIds'],['013_quote_templates_postgres.sql','014_quote_service_postgres.sql'])
+        self.assertEqual(self.inspect()['pendingMigrationIds'], [item.migration_id for item in self.manifest[11:]])
 
     def test_quote_templates_012_to_013_is_additive_empty_runtime_only_and_repeatable(self):
         self.apply(self.manifest[:11])
-        self.assertEqual(self.inspect()['pendingMigrationIds'],['013_quote_templates_postgres.sql','014_quote_service_postgres.sql'])
+        self.assertEqual(self.inspect()['pendingMigrationIds'], [item.migration_id for item in self.manifest[11:]])
         self.assertEqual(self.apply(self.manifest[:12])['appliedNow'],['013_quote_templates_postgres.sql'])
         self.assertEqual(self.apply(self.manifest[:12])['appliedNow'],[])
-        self.assertEqual(self.inspect()['pendingMigrationIds'],['014_quote_service_postgres.sql'])
+        self.assertEqual(self.inspect()['pendingMigrationIds'], [item.migration_id for item in self.manifest[12:]])
         c=self.connect()
         try:
             self.assertEqual(c.execute('select count(*) as count from public.sqag_quote_templates').fetchone()['count'],0)
@@ -630,10 +629,11 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
 
     def test_quote_service_013_to_014_is_additive_empty_runtime_scoped_and_repeatable(self):
         self.apply(self.manifest[:12])
-        self.assertEqual(self.inspect()['pendingMigrationIds'], ['014_quote_service_postgres.sql'])
-        self.assertEqual(self.apply()['appliedNow'], ['014_quote_service_postgres.sql'])
-        self.assertEqual(self.apply()['appliedNow'], [])
-        report = self.inspect()
+        self.assertEqual(self.inspect()['pendingMigrationIds'], [item.migration_id for item in self.manifest[12:]])
+        prefix = self.manifest[:13]
+        self.assertEqual(self.apply(prefix)['appliedNow'], ['014_quote_service_postgres.sql'])
+        self.assertEqual(self.apply(prefix)['appliedNow'], [])
+        report = self.inspect(prefix)
         self.assertEqual((report['pendingMigrationIds'], report['blockers']), ([], []))
         self.assertEqual(self.quote_service_grants(), [
             ('sqag_quote_api_caller_grants', 'sqag_runtime', 'SELECT'),
@@ -679,10 +679,52 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
         self.assertEqual(self.quote_service_grants(), [])
         report = self.inspect()
         self.assertTrue(report['safeToApply'], report)
-        self.assertEqual(report['pendingMigrationIds'], ['014_quote_service_postgres.sql'])
+        self.assertEqual(report['pendingMigrationIds'], [item.migration_id for item in self.manifest[12:]])
         self.assertEqual(report['appliedMigrationIds'][-1], '013_quote_templates_postgres.sql')
-        self.assertEqual(self.apply()['appliedNow'], ['014_quote_service_postgres.sql'])
+        self.assertEqual(self.apply(self.manifest[:13])['appliedNow'], ['014_quote_service_postgres.sql'])
         self.assertEqual(self.inspect()['blockers'], [])
+
+    def test_failed_proof_rolls_back_the_ordered_suffix_then_retries_with_canonical_grants(self):
+        service, proof = self.manifest[-2:]
+        for prefix in (self.manifest[:-2], self.manifest[:-1]):
+            with self.subTest(head=prefix[-1].migration_id), tempfile.TemporaryDirectory() as directory:
+                database = self.create_database()
+                self.apply(prefix, database)
+                previous = self.inspect(database_name=database)
+                path = Path(directory) / proof.migration_id
+                payload = canonical_migration_payload(proof.path) + b"\nselect from invalid syntax;\n"
+                path.write_bytes(payload)
+                failing = replace(proof, path=path, checksum_sha256=sha256(payload).hexdigest())
+                with self.assertRaises(self.psycopg.errors.SyntaxError):
+                    self.apply((*self.manifest[:-1], failing), database)
+                self.assertEqual(self.inspect(database_name=database), previous)
+                self.assertEqual(self.apply(database_name=database)["appliedNow"], previous["pendingMigrationIds"])
+                self.assertEqual(self.apply(database_name=database)["appliedNow"], [])
+
+                with self.psycopg.connect(postgres_test_conninfo(database), autocommit=True) as bootstrap:
+                    bootstrap.execute(self.sql.SQL("grant connect on database {} to sqag_runtime, sqag_maintenance")
+                                      .format(self.sql.Identifier(database)))
+                    bootstrap.execute("grant usage on schema public to sqag_runtime, sqag_maintenance")
+                    acl = bootstrap.execute(
+                        "select acl.grantee, roles.rolname, acl.privilege_type, acl.is_grantable "
+                        "from pg_catalog.pg_proc p cross join lateral pg_catalog.aclexplode(p.proacl) acl "
+                        "left join pg_catalog.pg_roles roles on roles.oid = acl.grantee "
+                        "where p.oid = 'public.sqag_quote_api_startup_ready(text)'::regprocedure "
+                        "and acl.grantee <> p.proowner"
+                    ).fetchall()
+                    self.assertEqual([(row[1], row[2], row[3]) for row in acl], [("sqag_runtime", "EXECUTE", False)])
+
+                query = "select public.sqag_quote_api_startup_ready(%s)"
+                with self.psycopg.connect(safe_postgres_url("sqag_runtime", database), autocommit=True) as runtime:
+                    self.assertEqual(runtime.execute("select session_user, current_user").fetchone(),
+                                     ("sqag_runtime", "sqag_runtime"))
+                    self.assertEqual(runtime.execute(query, (service.checksum_sha256,)).fetchone(), (True,))
+                    self.assertEqual(runtime.execute(query, ("0" * 64,)).fetchone(), (False,))
+                    with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):
+                        runtime.execute("select 1 from public.sqag_schema_migrations")
+                with self.psycopg.connect(safe_postgres_url("sqag_maintenance", database), autocommit=True) as maintenance:
+                    with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):
+                        maintenance.execute(query, (service.checksum_sha256,))
 
     @classmethod
     def setUpClass(cls):

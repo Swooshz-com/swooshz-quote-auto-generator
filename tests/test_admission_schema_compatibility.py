@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from webapp import postgres_migrations as migrations
+from webapp import quote_api_readiness as readiness
 from webapp import server
 from scripts import validate_runtime_privilege_contract as contract
 
@@ -17,6 +18,7 @@ DEDICATED = "sqag_quote_api_reject_binding_change"
 MIGRATION_012 = "012_quote_api_admission_postgres.sql"
 MIGRATION_013 = "013_quote_templates_postgres.sql"
 MIGRATION_014 = "014_quote_service_postgres.sql"
+MIGRATION_015 = migrations.QUOTE_API_READINESS_MIGRATION_ID
 LEGACY_ROUTINES = {"sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"}
 # Frozen pre-012 dependencies, independent of the current manifest.
 LEGACY_LINKS = {
@@ -167,7 +169,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         self.assertTrue(report["safeToApply"], report)
         self.assertEqual(report["blockers"], [])
         self.assertEqual(report["appliedMigrationIds"], [m.migration_id for m in catalog.manifest[:10]])
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_012, MIGRATION_013, MIGRATION_014])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_012, MIGRATION_013, MIGRATION_014, MIGRATION_015])
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
             assert_runtime_surfaces(self, "postgresql://sqag_runtime@localhost/synthetic")
         self.assertFalse(any("sqag_schema_migrations" in sql for sql in catalog.calls[1:]))
@@ -208,7 +210,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
 
     def test_applied_012_objects_are_fully_checked_and_each_missing_object_or_routine_drift_fails(self):
         self.assertEqual(Catalog(11).inspect()["blockers"], [])
-        self.assertEqual(Catalog(11).check_routines(), [])
+        self.assertEqual(Catalog(len(migrations.MIGRATION_FILE_NAMES)).check_routines(), [])
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(Catalog(11))):
             assert_runtime_surfaces(self, "postgresql://sqag_runtime@localhost/synthetic")
         for kind in ("table", "index", "trigger", "routine", "body", "owner"):
@@ -233,12 +235,12 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
                              ("volatility", "s"), ("parallel", "s"), ("leakproof", True),
                              ("proconfig", ("search_path=public",)), ("owner", "sqag_runtime"),
                              ("security_definer", True)):
-            catalog = Catalog(11)
+            catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
             catalog.routines[("public", DEDICATED, "")][0][field] = value
             with self.subTest(field=field):
                 self.assertIn("routine_properties_mismatch:" + DEDICATED, catalog.check_routines())
         for role in ("PUBLIC", "sqag_runtime", "sqag_maintenance"):
-            catalog = Catalog(11)
+            catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
             catalog.acls[("public", DEDICATED, "")] = [dict(grantee=role, privilege="EXECUTE", grantable=False)]
             with self.subTest(role=role):
                 self.assertIn("routine_escalation:" + DEDICATED, catalog.check_routines())
@@ -254,7 +256,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(11)
         report = catalog.inspect()
         self.assertTrue(report["safeToApply"], report)
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_013, MIGRATION_014])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_013, MIGRATION_014, MIGRATION_015])
         self.assertNotIn("sqag_quote_templates", catalog.tables)
         # Quote templates are optional until 013 is applied: admission must not require the table.
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
@@ -264,7 +266,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(12)
         report = catalog.inspect()
         self.assertEqual(report["blockers"], [])
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014, MIGRATION_015])
         self.assertEqual(report["appliedMigrationIds"][-1], MIGRATION_013)
         spec = next(item for item in migrations.MIGRATION_OBJECTS if item.migration_id == MIGRATION_013)
         for kind in ("table", "index"):
@@ -280,16 +282,16 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(12)
         report = catalog.inspect()
         self.assertTrue(report["safeToApply"], report)
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014, MIGRATION_015])
         self.assertNotIn("sqag_quote_requests", catalog.tables)
-        # Nothing composes the quote service into startup: runtime surfaces must not require 014.
+        # The ordinary runtime surfaces remain compatible before the service transport is enabled.
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog)):
             assert_runtime_surfaces(self, "postgresql://sqag_runtime@localhost/synthetic")
 
     def test_applied_014_objects_are_checked_and_each_missing_object_fails(self):
         catalog = Catalog(13)
         report = catalog.inspect()
-        self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], []))
+        self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], [MIGRATION_015]))
         self.assertEqual(report["appliedMigrationIds"][-1], MIGRATION_014)
         spec = next(item for item in migrations.MIGRATION_OBJECTS if item.migration_id == MIGRATION_014)
         self.assertEqual(len(spec.tables), 5)
@@ -304,6 +306,59 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
             del catalog.indexes[index.name]
             with self.subTest(index=index.name):
                 self.assertFalse(catalog.inspect()["safeToApply"])
+
+    def test_015_proof_inventory_and_definition_drift(self):
+        key = ("public", migrations.QUOTE_API_READINESS_ROUTINE, "text")
+        for mutation in ("absent", "body", "owner", "acl", "premature"):
+            with self.subTest(mutation=mutation):
+                catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
+                self.assertTrue(catalog.inspect()["safeToApply"])
+                if mutation == "absent":
+                    del catalog.routines[key]
+                elif mutation == "body":
+                    catalog.routines[key][0]["function_body"] = "select true"
+                elif mutation == "owner":
+                    catalog.routines[key][0]["owner"] = "sqag_runtime"
+                elif mutation == "acl":
+                    catalog.acls[key].append(dict(grantee="PUBLIC", privilege="EXECUTE", grantable=False))
+                else:
+                    catalog.ledger.pop()
+                self.assertFalse(catalog.inspect()["safeToApply"])
+                if mutation != "premature":
+                    self.assertTrue(catalog.check_routines())
+
+    def test_startup_checks_the_catalog_before_trying_the_readiness_function(self):
+        key = ("public", migrations.QUOTE_API_READINESS_ROUTINE, "text")
+        for mutation in (None, "body", "owner", "acl", "table", "index", "trigger"):
+            with self.subTest(mutation=mutation), contextlib.ExitStack() as stack:
+                catalog = Catalog(len(migrations.MIGRATION_FILE_NAMES))
+                if mutation == "body":
+                    catalog.routines[key][0]["function_body"] = "select true"
+                elif mutation == "owner":
+                    catalog.routines[key][0]["owner"] = "sqag_runtime"
+                elif mutation == "acl":
+                    catalog.acls[key][0]["grantable"] = True
+                elif mutation == "table":
+                    del catalog.tables["sqag_quote_requests"]
+                elif mutation == "index":
+                    del catalog.indexes["sqag_quote_jobs_claim_idx"]
+                elif mutation == "trigger":
+                    catalog.triggers = [row for row in catalog.triggers if row["table_name"] != "sqag_quote_api_tenants"]
+                allowed_routine_names = {key[1], DEDICATED, "sqag_quote_api_admission_lookup"}
+
+                def project_routines(connection, names):
+                    self.assertEqual(set(names), allowed_routine_names)
+                    return ({k: v for k, v in catalog.routines.items() if k[1] in names},
+                            {k: v for k, v in catalog.acls.items() if k[1] in names})
+
+                stack.enter_context(mock.patch.object(migrations, "_fetch_public_routines", side_effect=project_routines))
+                for name, value in (("_fetch_public_tables", catalog.tables), ("_fetch_public_indexes", catalog.indexes),
+                                    ("_fetch_public_triggers", catalog.triggers)):
+                    stack.enter_context(mock.patch.object(migrations, name, return_value=value))
+                connection = mock.Mock()
+                connection.execute.return_value.fetchall.return_value = [{"ready": True}]
+                self.assertEqual(readiness.verify_quote_api_readiness(connection, ROOT / "migrations"), mutation is None)
+                self.assertEqual(connection.execute.call_count, 2 if mutation is None else 0)
 
 
 if __name__ == "__main__":
