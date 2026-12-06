@@ -31,8 +31,14 @@ from webapp.postgres_migrations import (  # noqa: E402
     LEDGER_TABLE,
     MIGRATION_TABLES,
     MigrationSafetyError,
+    QUOTE_API_READINESS_MIGRATION_ID,
+    QUOTE_API_READINESS_ROUTINE,
     canonical_migration_payload,
     migration_manifest,
+)
+from webapp.quote_api_readiness import (  # noqa: E402
+    API_RUNTIME_COLUMN_PRIVILEGES as RUNTIME_COLUMN_PRIVILEGES,
+    API_RUNTIME_TABLE_PRIVILEGES,
 )
 
 
@@ -62,18 +68,12 @@ TABLE_PRIVILEGES = (
     "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN",
 )
 RUNTIME_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
-    "sqag_quote_api_tenants": (),
-    "sqag_quote_api_callers": (),
+    **API_RUNTIME_TABLE_PRIVILEGES,
     "sqag_profiles": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_pricing_references": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_quote_sessions": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_quote_ai_spend": ("SELECT", "INSERT", "UPDATE"),
     "sqag_quote_templates": ("SELECT", "INSERT", "UPDATE", "DELETE"),
-    "sqag_quote_workspaces": ("SELECT",),
-    "sqag_quote_api_caller_grants": ("SELECT",),
-    "sqag_quote_requests": ("SELECT", "INSERT", "UPDATE"),
-    "sqag_quote_jobs": ("SELECT", "INSERT", "UPDATE"),
-    "sqag_quote_receipts": ("SELECT", "INSERT"),
     "sqag_generation_runs": ("SELECT", "INSERT", "UPDATE"),
     "sqag_generation_evidence": ("SELECT", "INSERT"),
     "sqag_audit_events": ("SELECT", "INSERT"),
@@ -108,43 +108,6 @@ RUNTIME_FORBIDDEN_TABLES = frozenset({
     "sqag_legal_holds", "sqag_retention_delete_authorizations", "sqag_deletion_receipts",
     "sqag_retention_scan_cursors", LEDGER_TABLE,
 })
-RUNTIME_COLUMN_PRIVILEGES = {'sqag_quote_api_tenants': {'SELECT': ['tenant_id',
-                                       'workspace_id',
-                                       'state',
-                                       'authority_revision',
-                                       'policy_json',
-                                       'created_at',
-                                       'expires_at',
-                                       'revoked_at',
-                                       'create_minute_start',
-                                       'create_minute_count',
-                                       'create_day_start',
-                                       'create_day_count',
-                                       'active_jobs',
-                                       'counter_revision'],
-                            'UPDATE': ['create_minute_start',
-                                       'create_minute_count',
-                                       'create_day_start',
-                                       'create_day_count',
-                                       'active_jobs',
-                                       'counter_revision']},
- 'sqag_quote_api_callers': {'SELECT': ['tenant_id',
-                                       'caller_id',
-                                       'owner_subject',
-                                       'credential_id',
-                                       'state',
-                                       'credential_revision',
-                                       'authority_revision',
-                                       'operations_mask',
-                                       'created_at',
-                                       'expires_at',
-                                       'revoked_at',
-                                       'poll_minute_start',
-                                       'poll_minute_count',
-                                       'counter_revision'],
-                            'UPDATE': ['poll_minute_start',
-                                       'poll_minute_count',
-                                       'counter_revision']}}
 
 DECLARED_ROLES = ("sqag_runtime", "sqag_migrator", "sqag_maintenance")
 PROVIDER_CONTROLLED_MEMBERSHIP_EDGE_KEYS = frozenset({
@@ -237,6 +200,12 @@ CALLABLE_ROUTINE_DEFINITIONS = (
         "migration_path": CALLABLE_ROUTINE_V2_MIGRATION_PATH,
         "referenced_relations": CALLABLE_ROUTINE_V2_REFERENCED_RELATIONS,
     },
+    {
+        "name": QUOTE_API_READINESS_ROUTINE,
+        "identity_arguments": "text",
+        "migration_path": f"migrations/{QUOTE_API_READINESS_MIGRATION_ID}",
+        "referenced_relations": (LEDGER_TABLE,),
+    },
 )
 CALLABLE_ROUTINE_DEFINITIONS_BY_KEY = {
     (item["name"], item["identity_arguments"]): item
@@ -300,6 +269,14 @@ EXPECTED_CALLABLE_ROUTINE_DOCUMENTS = (
     EXPECTED_ADMISSION_ROUTINE_DOCUMENT,
     EXPECTED_CALLABLE_ROUTINE_DOCUMENT,
     EXPECTED_CALLABLE_ROUTINE_DOCUMENT_V2,
+    {
+        **EXPECTED_CALLABLE_ROUTINE_DOCUMENT,
+        "name": QUOTE_API_READINESS_ROUTINE,
+        "identity_arguments": "text",
+        "argument_types": ["text"],
+        "referenced_relations": [LEDGER_TABLE],
+        "function_search_path": ["pg_catalog", "pg_temp"],
+    },
 )
 PRODUCTION_POSTGRES_CALLER_SPECS = {
     "scripts/verify_production_database_provider.py": {
@@ -1464,6 +1441,7 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
             continue
         row = candidates[0]
         callable_definition = CALLABLE_ROUTINE_DEFINITIONS_BY_KEY[key]
+        spec = ROUTINE_SPECS_BY_KEY[("public", *key)]
         if (
             _clean(_row_value(row, "schema_name")) != "public"
             or _clean(_row_value(row, "prokind")) != "f"
@@ -1475,7 +1453,7 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
             or _clean(_row_value(row, "provolatile")) != "s"
             or _clean(_row_value(row, "proparallel")) != "u"
             or bool(_row_value(row, "proleakproof"))
-            or _routine_proconfig(_row_value(row, "proconfig")) != ["search_path=pg_catalog, public"]
+            or _routine_proconfig(_row_value(row, "proconfig")) != list(spec.proconfig)
         ):
             errors.append(f"callable_routine_properties_mismatch:{key[0]}")
         _check_callable_routine_definition(row, errors, callable_definition)

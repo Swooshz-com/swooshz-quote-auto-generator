@@ -128,6 +128,7 @@ from webapp.quote_api_auth import (
     AdmissionError, QuoteApiAdmission, RETRY_AFTER_STATUSES, SERVICE_HEADER, SERVICE_FLAG, STAFF_FLAG,
     flag_enabled, quote_operation,
 )
+from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake
 from webapp.quote_engine import (
@@ -667,6 +668,7 @@ ALLOWED_LOG_EVENTS = {
     "feedback_submission_failed",
     "forensic_persistence_failed",
     "forensic_reconciliation_failed",
+    "quote_api_startup_refused",
     "generate_failed",
     "generate_needs_review",
     "legacy_job_route_blocked",
@@ -11993,20 +11995,14 @@ def require_postgres_session_role(connection: PostgresConnectionAdapter, expecte
             reason="storage_postgres_session_identity_unverified",
         ) from exc
     if isinstance(row, dict):
-        session_role = clean_text(row.get("session_role"))
-        active_role = clean_text(row.get("active_role"))
+        session_role = row.get("session_role")
+        active_role = row.get("active_role")
     else:
         try:
-            session_role = clean_text(row[0])
-            active_role = clean_text(row[1])
+            session_role, active_role = row[0], row[1]
         except (IndexError, KeyError, TypeError):
-            session_role = ""
-            active_role = ""
-    if (
-        session_role != expected_role
-        or active_role != expected_role
-        or session_role != active_role
-    ):
+            session_role = active_role = None
+    if session_role != expected_role or active_role != expected_role:
         raise SqagStorageAccessError(
             "SQAG Postgres database session is not authorised for this operation.",
             status=503,
@@ -38460,6 +38456,38 @@ def reconcile_forensic_runs_on_startup(*, batch_size: int = 100) -> int:
         return store.reconcile_non_terminal_runs(active_job_ids=JOBS.keys(), batch_size=batch_size)
 
 
+def check_quote_api_startup_readiness() -> bool:
+    reason = "postgres_configuration_required"
+    operator_message = "Configure PostgreSQL runtime storage."
+    try:
+        database_url = configured_database_url()
+        if configured_storage_mode() == "database" and postgres_database_url_is_supported(database_url):
+            connect = postgres_runtime_warm_connection_factory()
+            connection = PostgresConnectionAdapter(connect(database_url))
+            try:
+                connection.execute("begin isolation level repeatable read read only")
+                connection.execute("set local transaction_timeout = '10s'")
+                connection.execute("set local search_path = pg_catalog, public")
+                require_postgres_session_role(connection, SQAG_RUNTIME_DATABASE_ROLE)
+                ready = verify_quote_api_readiness(connection, PROJECT_ROOT / "migrations")
+            finally:
+                connection.close()
+            if ready:
+                return True
+            reason = "schema_unverified"
+            operator_message = "Verify the ordered migrations and runtime privileges."
+    except Exception:
+        reason = "runtime_check_failed"
+        operator_message = "Verify the runtime database connection, role and ordered migrations."
+    reference = new_error_reference()
+    write_local_log("quote_api_startup_refused", {"reason": reason, "error_reference": reference})
+    safe_stderr(
+        "Refusing to start the Quotation API because PostgreSQL readiness could not be verified. "
+        f"{operator_message} Reference {reference}.\n"
+    )
+    return False
+
+
 def main() -> int:
     args = parse_args()
     if args.check_deploy_uat_env:
@@ -38496,6 +38524,8 @@ def main() -> int:
             "SQAG_DATABASE_URL, set SQAG_ARTIFACT_STORAGE_MODE=object, and configure secure SQAG_OBJECT_STORAGE_* "
             "provider settings before starting APP_MODE=deploy.\n"
         )
+        return 2
+    if flag_enabled(os.environ.get(SERVICE_FLAG)) and not check_quote_api_startup_readiness():
         return 2
     if configured_app_mode() == "deploy" and health_status(force_dependency_probe=True).get("status") != "ok":
         safe_stderr(

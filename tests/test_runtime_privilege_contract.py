@@ -215,7 +215,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         self.assertEqual(index_matches.call_count, len(telemetry.indexes))
         self.assertEqual(trigger_matches.call_count, len(telemetry.triggers))
 
-    def test_callable_session_hold_authority_contract_is_exact(self):
+    def test_callable_routine_contract_is_exact(self):
         manifest = contract.validate_manifest()
         self.assertEqual(
             manifest["namespace"]["callable_routines"],
@@ -230,6 +230,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
                 "public.sqag_quote_api_admission_lookup(text)",
                 "public.sqag_quote_session_deletion_hold_blocked(text, text)",
                 "public.sqag_quote_session_deletion_hold_blocked_v2(text, text)",
+                "public.sqag_quote_api_startup_ready(text)",
             ],
         )
         self.assertEqual(contract.validate_source_bindings(manifest), [])
@@ -1093,6 +1094,38 @@ class RuntimeSessionIdentityBindingTest(unittest.TestCase):
                 self.assertEqual(raw.statements, [identity_query])
                 self.assertTrue(raw.closed)
 
+    def test_exact_postgres_role_binding_with_dict_and_tuple_rows(self):
+        identity_query = "select session_user as session_role, current_user as active_role"
+        for role in (
+            webapp.SQAG_RUNTIME_DATABASE_ROLE,
+            webapp.SQAG_MIGRATOR_DATABASE_ROLE,
+            webapp.SQAG_MAINTENANCE_DATABASE_ROLE,
+        ):
+            for identity, allowed in (
+                ((role, role), True),
+                ((" " + role, role), False),
+                ((role, role + " "), False),
+            ):
+                for row in (identity, dict(zip(("session_role", "active_role"), identity))):
+                    with self.subTest(role=role, row_type=type(row), allowed=allowed):
+                        raw = mock.Mock()
+                        raw.execute.return_value.fetchone.return_value = row
+                        with mock.patch.object(
+                            webapp, "postgres_driver_connection_factory", return_value=lambda url: raw,
+                        ):
+                            if allowed:
+                                with webapp.postgres_storage_connection(self.DATABASE_URL, expected_role=role) as connection:
+                                    connection.execute("select protected_sql")
+                            else:
+                                with self.assertRaises(webapp.SqagStorageAccessError) as raised:
+                                    with webapp.postgres_storage_connection(self.DATABASE_URL, expected_role=role):
+                                        self.fail("A different role must not yield a connection")
+                                self.assertEqual(raised.exception.reason, "storage_postgres_session_role_mismatch")
+                                self.assertNotIn(role, str(raised.exception))
+                        expected = [identity_query, "select protected_sql"] if allowed else [identity_query]
+                        self.assertEqual([call.args[0] for call in raw.execute.call_args_list], expected)
+                        raw.close.assert_called_once()
+
     def test_maintenance_preflight_accepts_only_exact_maintenance_identity(self):
         result, raw = self._preflight(
             webapp.SQAG_MAINTENANCE_DATABASE_ROLE,
@@ -1713,8 +1746,12 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                         )
                     )
             connection.execute("revoke all privileges on all sequences in schema public from PUBLIC, sqag_runtime, sqag_maintenance")
+            canonical_api_acl = {
+                "sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change",
+                migration_contract.QUOTE_API_READINESS_ROUTINE,
+            }
             for schema, routine, identity_arguments in sorted(routine_keys):
-                if routine in {"sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change"}:
+                if routine in canonical_api_acl:
                     continue  # Preserve the migration's ACL, including missing/extra grants.
                 connection.execute(
                     self.sql.SQL("revoke all privileges on function {}.{}({}) from PUBLIC, sqag_runtime, sqag_maintenance").format(
@@ -1735,7 +1772,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                     )
                 )
             for routine, identity_arguments in contract.EXPECTED_CALLABLE_ROUTINE_KEYS:
-                if routine in {"sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change"}:
+                if routine in canonical_api_acl:
                     continue  # Assert source ACLs, never fixture-repair admission grants.
                 if not include_callable or ("public", routine, identity_arguments) not in routine_keys:
                     continue
@@ -2452,7 +2489,7 @@ order by object_kind, object_schema, object_name, object_type
         self.assertEqual(report["blockers"], [])
         self.assertEqual(report["pendingMigrationIds"],
                          ["012_quote_api_admission_postgres.sql", "013_quote_templates_postgres.sql",
-                          "014_quote_service_postgres.sql"])
+                          "014_quote_service_postgres.sql", migration_contract.QUOTE_API_READINESS_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
         assert_runtime_surfaces(self, url)
         # Forward application is explicit and confined to this disposable fixture.

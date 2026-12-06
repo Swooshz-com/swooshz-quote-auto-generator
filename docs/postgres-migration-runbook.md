@@ -25,6 +25,7 @@ chat, logs, screenshots, and command history.
 11. `012_quote_api_admission_postgres.sql`
 12. `013_quote_templates_postgres.sql`
 13. `014_quote_service_postgres.sql`
+14. `015_quote_api_startup_readiness_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -101,9 +102,8 @@ hold the closed request and job states, a lease on every running job, an error
 code on every failed job and no confirmation state for a straight-through
 caller. Runtime can select, insert and update requests and jobs, select and
 insert receipts, and only select workspaces and caller grants; maintenance and PUBLIC have no grant.
-It changes no existing table or row and seeds nothing. The API stays off and
-nothing composes these tables into startup; the SQLite file is a synthetic test
-fixture loaded after 012's, never a runtime SQLite migration.
+It adds empty tables. The SQLite file is a synthetic test fixture loaded after
+012's.
 
 For rollout, 014 follows 013, so a database at 012 applies 013 then 014.
 Applying 014 to the rehearsal or live database needs the owner's own OK naming
@@ -114,6 +114,22 @@ application rollback keeps the additive tables and ledger entry; the previous
 image does not read them, though its strict preflight reports the extra ledger
 entry, so inspect with current tooling. No DROP, down migration or ledger edit
 is a rollback.
+
+Migration 015 adds a read-only function owned by `sqag_migrator`. It gives
+`sqag_runtime` one boolean proving that ledger sequence 13 is the committed
+migration 014 with the checksum expected by the application image. The runtime
+role has function execute permission without a grant option. Ledger access
+stays with the migrator.
+
+Keep `SQAG_QUOTE_API_SERVICE_ENABLED` off and defer 014 and 015 on live before
+the Quotation API go-live slice. At go-live, follow the release runbook's
+rehearsal, live-data copy and acceptance order. Get the owner's approval for
+the named migration target and checksums. Run PRE, apply the approved ordered
+suffix, then verify POST and runtime readiness before deploying or enabling the
+service under their respective approvals. On an application rollback after
+commit, keep the schema and ledger entries, restore the previous image and
+flag-off configuration under the rollback approval, and use current tooling
+for preflight.
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete

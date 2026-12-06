@@ -17,6 +17,10 @@ from typing import Any, Mapping, Sequence
 
 LEDGER_TABLE = "sqag_schema_migrations"
 MIGRATION_LOCK_KEY = 728_802_465_115_198_728
+QUOTE_API_ADMISSION_MIGRATION_ID = "012_quote_api_admission_postgres.sql"
+QUOTE_SERVICE_MIGRATION_ID = "014_quote_service_postgres.sql"
+QUOTE_API_READINESS_MIGRATION_ID = "015_quote_api_startup_readiness_postgres.sql"
+QUOTE_API_READINESS_ROUTINE = "sqag_quote_api_startup_ready"
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
     "003_object_artifact_metadata.sql",
@@ -28,9 +32,10 @@ MIGRATION_FILE_NAMES = (
     "009_telemetry_events_postgres.sql",
     "010_telemetry_attempt_semantics_postgres.sql",
     "011_quote_ai_spend_postgres.sql",
-    "012_quote_api_admission_postgres.sql",
+    QUOTE_API_ADMISSION_MIGRATION_ID,
     "013_quote_templates_postgres.sql",
-    "014_quote_service_postgres.sql",
+    QUOTE_SERVICE_MIGRATION_ID,
+    QUOTE_API_READINESS_MIGRATION_ID,
 )
 
 EXPECTED_TABLES = frozenset(
@@ -139,6 +144,7 @@ EXPECTED_ROUTINES = frozenset(
         "sqag_require_retention_delete_authorization",
         "sqag_quote_session_deletion_hold_blocked",
         "sqag_quote_session_deletion_hold_blocked_v2",
+        QUOTE_API_READINESS_ROUTINE,
     }
 )
 EXPECTED_TRIGGER_ROUTINE_KEYS = frozenset(
@@ -151,6 +157,7 @@ EXPECTED_TRIGGER_ROUTINE_KEYS = frozenset(
 EXPECTED_CALLABLE_ROUTINE_KEYS = frozenset(
     {
         ("sqag_quote_api_admission_lookup", "text"),
+        (QUOTE_API_READINESS_ROUTINE, "text"),
         ("sqag_quote_session_deletion_hold_blocked", "text, text"),
         ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
     }
@@ -1044,6 +1051,11 @@ ROUTINE_SPECS = (
     ),
     RoutineSpec("public", "sqag_quote_api_admission_lookup", "text", 'TABLE(credential_id text, verifier bytea, tenant_id text, workspace_id text, caller_id text, owner_subject text, credential_revision bigint, tenant_revision bigint, caller_revision bigint, operations_mask smallint, expires_at bigint, caller_state text, tenant_state text, policy_json text)', "sql", "sqag_migrator", True, "s", "u", False, ("search_path=pg_catalog, public",), "012_quote_api_admission_postgres.sql", ("sqag_quote_api_callers", "sqag_quote_api_tenants"), (("sqag_runtime", "EXECUTE", False),)),
     _trigger_routine("sqag_quote_api_reject_binding_change", "012_quote_api_admission_postgres.sql"),
+    RoutineSpec(
+        "public", QUOTE_API_READINESS_ROUTINE, "text", "boolean", "sql", "sqag_migrator",
+        True, "s", "u", False, ("search_path=pg_catalog, pg_temp",),
+        QUOTE_API_READINESS_MIGRATION_ID, (LEDGER_TABLE,), (("sqag_runtime", "EXECUTE", False),),
+    ),
 )
 ROUTINE_SPECS_BY_KEY = MappingProxyType({item.key: item for item in ROUTINE_SPECS})
 
@@ -1135,6 +1147,10 @@ MIGRATION_OBJECTS = (
             "sqag_quote_jobs", "sqag_quote_receipts")),
         indexes=tuple(INDEX_SPECS_BY_NAME[name] for name in (
             "sqag_quote_jobs_active_uidx", "sqag_quote_jobs_claim_idx", "sqag_quote_requests_expiry_idx")),
+    ),
+    MigrationObjectSpec(
+        QUOTE_API_READINESS_MIGRATION_ID,
+        routines=(ROUTINE_SPECS_BY_KEY[("public", QUOTE_API_READINESS_ROUTINE, "text")],),
     ),
 )
 
@@ -2081,9 +2097,12 @@ order by table_namespace.nspname, table_class.relname, t.tgname, t.oid
 
 def _fetch_public_routines(
     connection: Any,
+    names: Sequence[str] | None = None,
 ) -> tuple[dict[tuple[str, str, str], list[dict[str, Any]]], dict[tuple[str, str, str], list[dict[str, Any]]]]:
+    name_filter = "and p.proname = any(?)" if names is not None else ""
+    params = (list(names),) if names is not None else ()
     rows = connection.execute(
-        """
+        f"""
 select p.oid as function_oid, n.nspname as schema_name, p.proname,
        p.prokind, pg_catalog.pg_get_function_identity_arguments(p.oid) as identity_arguments,
        pg_catalog.pg_get_function_result(p.oid) as result_type, p.prosecdef,
@@ -2095,8 +2114,9 @@ join pg_catalog.pg_namespace n on n.oid = p.pronamespace
 join pg_catalog.pg_language language_row on language_row.oid = p.prolang
 join pg_catalog.pg_roles owner on owner.oid = p.proowner
 where n.nspname = 'public' and pg_catalog.left(p.proname, 5) = 'sqag_'
+{name_filter}
 order by p.proname, identity_arguments, p.oid
-"""
+""", params,
     ).fetchall()
     fields = (
         "function_oid", "schema_name", "proname", "prokind", "identity_arguments",
@@ -2150,7 +2170,7 @@ order by p.proname, identity_arguments, p.oid
         )
 
     acl_rows = connection.execute(
-        """
+        f"""
 select n.nspname as schema_name, p.proname,
        pg_catalog.pg_get_function_identity_arguments(p.oid) as identity_arguments,
        case when acl.grantee = 0 then 'PUBLIC'
@@ -2162,8 +2182,9 @@ left join lateral pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault
 left join pg_catalog.pg_roles grantee_role
   on grantee_role.oid = acl.grantee and acl.grantee <> 0
 where n.nspname = 'public' and pg_catalog.left(p.proname, 5) = 'sqag_'
+{name_filter}
 order by p.proname, identity_arguments, grantee, acl.privilege_type
-"""
+""", params,
     ).fetchall()
     acl_fields = ("schema_name", "proname", "identity_arguments", "grantee", "privilege_type", "is_grantable")
     acl_grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
