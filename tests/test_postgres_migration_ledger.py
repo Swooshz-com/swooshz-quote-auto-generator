@@ -692,10 +692,10 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 self.apply(prefix, database)
                 previous = self.inspect(database_name=database)
                 path = Path(directory) / proof.migration_id
-                payload = canonical_migration_payload(proof.path) + b"\nselect from invalid syntax;\n"
+                payload = canonical_migration_payload(proof.path) + b"\nselect 1 / 0;\n"
                 path.write_bytes(payload)
                 failing = replace(proof, path=path, checksum_sha256=sha256(payload).hexdigest())
-                with self.assertRaises(self.psycopg.errors.SyntaxError):
+                with self.assertRaises(self.psycopg.errors.DivisionByZero):
                     self.apply((*self.manifest[:-1], failing), database)
                 self.assertEqual(self.inspect(database_name=database), previous)
                 self.assertEqual(self.apply(database_name=database)["appliedNow"], previous["pendingMigrationIds"])
@@ -1215,6 +1215,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             EXPECTED_CALLABLE_ROUTINE_KEYS,
             {
                 ("sqag_quote_api_admission_lookup", "text"),
+                ("sqag_quote_api_startup_ready", "text"),
                 ("sqag_quote_session_deletion_hold_blocked", "text, text"),
                 ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
             },
