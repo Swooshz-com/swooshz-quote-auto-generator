@@ -1481,8 +1481,9 @@ HTTP admission and legacy staff/Platform/proxy checks in the protected preview.
 
 Run `tests.test_quote_api_hardening` for v1 logging. Raw loopback HTTP and
 direct request-line cases check that mixed separators, unknown operations,
-encoded targets and parser errors log only an operation name or a generic v1
-label. The assertions also cover unchanged staff and Platform log controls,
+encoded targets, misplaced targets and parser errors log only an operation
+name or a generic v1 label. A synthetic HTTP rejection covers both log entries
+and connection close. The assertions also cover staff and Platform log controls,
 generic admission references and the 503 response after valid synthetic
 admission.
 

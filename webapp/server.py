@@ -1072,9 +1072,10 @@ def _quote_api_log_line(line: str) -> str | None:
                     and words[2] in {"HTTP/1.0", "HTTP/1.1"}):
                 return f"{method} {label} {words[2]}"
             return QUOTE_API_LOG_UNMATCHED
-        if len(words) == 3 and words[2] in {"HTTP/1.0", "HTTP/1.1"}:
-            return None
-    # For rejected syntax, the target may be the only token or misplaced.
+        # The target field was checked. Inspect the remaining fields even
+        # when the HTTP version is valid.
+        del words[1]
+    # A rejected request can carry the target in any field.
     if any(_quote_api_log_target(word) is not None for word in words):
         return QUOTE_API_LOG_UNMATCHED
     return None

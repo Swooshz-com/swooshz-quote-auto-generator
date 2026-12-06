@@ -219,6 +219,36 @@ class QuoteApiHardeningTest(unittest.TestCase):
                         self.assertEqual(len(access.call_args_list), 2)
                         fixture.logs.assert_not_called()
 
+    def test_v1_rejection_projects_both_logs_when_recognition_is_outside_target(self):
+        fixture = fixtures.QuoteApiHttpTest(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        extension_method = "UNSUPPORTED"
+        target_label = server._quote_api_log_target
+
+        def recognise_fixture_word(word):
+            # Stub namespace recognition so the request uses ordinary HTTP fields.
+            if word == extension_method:
+                return server.QUOTE_API_LOG_UNMATCHED
+            return target_label(word)
+
+        with (
+            mock.patch.object(server, "_quote_api_log_target", side_effect=recognise_fixture_word),
+            mock.patch.object(server, "safe_stderr") as stderr,
+            contextlib.redirect_stderr(io.StringIO()) as uncaught,
+        ):
+            status, headers, _ = fixture.request(extension_method, "/api/health")
+
+        messages = [call.args[0] for call in stderr.call_args_list]
+        self.assertEqual(status, 501)
+        self.assertTrue(headers.get("Connection", "").lower() == "close")
+        self.assertEqual(fixture.logs.call_count, 0)
+        self.assertFalse(bool(uncaught.getvalue()))
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("code 501, quote API request rejected:" in line for line in messages))
+        self.assertTrue(any(f'"{server.QUOTE_API_LOG_UNMATCHED}" 501 ' in line for line in messages))
+        self.assertTrue(all(extension_method not in line for line in messages))
+
     def test_v1_invalid_absolute_target_does_not_echo_authority_in_traceback(self):
         fixture = fixtures.QuoteApiHttpTest(methodName="runTest")
         fixture.setUp()
