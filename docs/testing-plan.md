@@ -1476,12 +1476,15 @@ pending even when the provider reports absence.
 | Hold requested during a possible DELETE | Report pending and retain the hold decision. Reconcile confirmed absence without repeating the DELETE. |
 | Old claim resumes after a replacement | Its token cannot authorise a mutation or settle the new claim. |
 
-The draft tests cross the upload and lease deadlines during the final
-manifest read and across the paid-marker commit. An expired upload cannot
-begin analysis. A claim that expires before analysis can be reclaimed without
-repeating a paid call. Intake accepts a PDF at the 48 MiB per-file boundary,
-rejects larger PDFs before any PUT, and applies the 12 MiB image cap and
-aggregate limits independently.
+The draft tests reach the exact upload and job lease deadlines after manifest
+selection for the first or second private file. The rejected read makes zero
+new GETs, spend marks or analysis calls. A current claim can read both files
+before expiry. Separate cases cross a deadline during an in-flight GET, during
+the final manifest read, and across the paid-marker commit. An expired upload
+cannot begin analysis. A claim that expires before analysis can be reclaimed
+without repeating a paid call. Intake accepts a PDF at the 48 MiB per-file
+boundary, rejects larger PDFs before any PUT, and applies the 12 MiB image cap
+and aggregate limits independently.
 
 ## Quote admission registry source
 

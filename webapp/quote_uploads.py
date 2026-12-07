@@ -160,6 +160,13 @@ class StagedUpload:
         ]}
 
 
+@dataclass(frozen=True)
+class _UploadManifest:
+    files: tuple[ObjectArtifactMetadata, ...]
+    lease_expires_at: int
+    retain_until: int
+
+
 class PrivateUploads:
     """Own staging, verified storage I/O and request-bound reads. The service owns publication."""
 
@@ -271,7 +278,7 @@ class PrivateUploads:
             return ()
         return tuple(_file_metadata(row, attempt["staged_at"]) for row in files)
 
-    def manifest(self, connection, request, claim, now):
+    def manifest(self, connection, request, claim, now) -> _UploadManifest:
         current = self._store.request(connection, claim.workspace_id, claim.request_id)
         job = self._store.job(connection, claim.workspace_id, claim.job_id)
         if (current != request or current is None or job is None or job.state != "running"
@@ -294,7 +301,7 @@ class PrivateUploads:
         files = self._matches(connection, attempt, request.json("inputs_json"))
         if not files:
             raise ServiceError("DESIGN_REQUIRED")
-        return files
+        return _UploadManifest(files, job.lease_expires_at, attempt["retain_until"])
 
     def _fetch(self, item):
         try:
@@ -311,10 +318,19 @@ class PrivateUploads:
         def selection(connection):
             return self.manifest(connection, request, claim, int(self._clock()))
 
-        manifest = self._tx.run(selection)
+        manifest = self._tx.run(selection).files
         contents = []
         for item in manifest:
-            if self._tx.run(selection) != manifest:
+            selected = self._tx.run(selection)
+            if selected.files != manifest:
+                raise ServiceError("DESIGN_REQUIRED")
+            # Selection and its transaction may have crossed a deadline.
+            now = int(self._clock())
+            if now >= selected.lease_expires_at:
+                raise ServiceError("STATE_CONFLICT")
+            if now >= request.uploads_expire_at or request.expired(now):
+                raise ServiceError("RESULT_EXPIRED")
+            if now >= selected.retain_until:
                 raise ServiceError("DESIGN_REQUIRED")
             contents.append(self._fetch(item))
         return manifest, tuple(contents)

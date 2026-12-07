@@ -932,7 +932,7 @@ class QuoteJobRunner:
             now = check_deadlines(job.lease_expires_at)
             selected = self._uploads.manifest(connection, record, claim, now)
             now = check_deadlines(job.lease_expires_at)
-            if selected != manifest:
+            if selected.files != manifest:
                 raise ServiceError("DESIGN_REQUIRED")
             if mark:
                 self._store.update_job(connection, job, now, paid_step="draft")

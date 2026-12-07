@@ -305,6 +305,66 @@ class UploadCases:
         self.assertEqual(self.spend_marks, [])
         self.assertEqual(self.provider_calls, [])
 
+    def test_deadlines_crossing_manifest_selection_stop_each_new_storage_read(self):
+        renders = [("front.png", "image/png", png()), ("side.png", "image/png", png())]
+        for deadline in ("upload", "lease"):
+            for reads_before_expiry in (0, 1):
+                with self.subTest(deadline=deadline, reads_before_expiry=reads_before_expiry):
+                    accepted = self.create(create_body(renders), key=f"pre-read-{deadline}-{reads_before_expiry}")
+                    record = self.request(accepted.request_id)
+                    if deadline == "upload":
+                        self.now = record.uploads_expire_at - 1
+                    claim = self.runner.claim()
+                    boundary = (record.uploads_expire_at if deadline == "upload"
+                                else self.job(accepted.job_id).lease_expires_at)
+                    self.now = boundary - 1
+                    seen = []
+                    keys = [row["storage_key"] for row in self.stored_files()
+                            if row["attached_request_id"] == accepted.request_id]
+                    prior_analysis = len(self.provider_calls)
+                    prior_spend = len(self.spend_marks)
+                    selections = 0
+
+                    @contextmanager
+                    def advance_after_selection():
+                        nonlocal selections
+                        with self.runtime() as connection:
+                            yield connection
+                        selections += 1
+                        # The first selection establishes the manifest. Each file then gets its own.
+                        if selections == 2 + reads_before_expiry:
+                            self.now = boundary
+
+                    with (mock.patch.object(self.uploads._tx, "_connections", advance_after_selection),
+                          mock.patch.dict(self.provider.hooks, GET=lambda key: seen.append((key, self.now)))):
+                        self.runner.run(claim)
+                    self.assertEqual(self.now, boundary)
+                    self.assertEqual(len(self.provider_calls), prior_analysis)
+                    self.assertEqual(len(self.spend_marks), prior_spend)
+                    job = self.job(accepted.job_id)
+                    self.assertIsNone(job.paid_step)
+                    if deadline == "upload":
+                        self.assertEqual((job.state, job.error_code), ("failed", "RESULT_EXPIRED"))
+                    else:
+                        self.assertEqual((job.state, job.error_code), ("running", None))
+                        self.assertTrue(self.runner.run_once())
+                        self.assertEqual(len(self.provider_calls), prior_analysis + 1)
+                        self.assertEqual(self.job(accepted.job_id).state, "completed")
+                    self.assertEqual(seen, [(key, boundary - 1) for key in keys[:reads_before_expiry]])
+
+    def test_each_storage_read_can_start_just_before_upload_expiry(self):
+        renders = [("front.png", "image/png", png()), ("side.png", "image/png", png())]
+        accepted = self.create(create_body(renders))
+        record = self.request(accepted.request_id)
+        self.now = record.uploads_expire_at - 1
+        seen = []
+        self.provider.hooks["GET"] = lambda key: seen.append((key, self.now))
+        keys = [row["storage_key"] for row in self.stored_files()]
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual(seen, [(key, record.uploads_expire_at - 1) for key in keys])
+        self.assertEqual(self.spend_marks, [record.request_id])
+        self.assertEqual(self.provider_calls, [1])
+
     def test_deadlines_crossing_inside_the_final_manifest_read_stop_analysis(self):
         for deadline in ("upload", "lease"):
             with self.subTest(deadline=deadline):
