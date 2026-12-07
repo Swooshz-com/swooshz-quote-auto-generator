@@ -29,7 +29,7 @@ create table sqag_quote_upload_files (
   attempt_id text not null,
   slot integer not null check (slot between 0 and 8),
   version_id text not null unique,
-  display_name text not null check (length(display_name) between 1 and 255),
+  display_name text not null check (length(display_name) >= 1 and length(display_name) <= 255),
   media_type text not null,
   size_bytes integer not null check (size_bytes between 1 and 67108864),
   checksum_sha256 text not null check (length(checksum_sha256) = 64 and checksum_sha256 not glob '*[^0-9a-f]*'),

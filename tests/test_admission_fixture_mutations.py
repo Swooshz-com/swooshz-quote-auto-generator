@@ -7,7 +7,7 @@ import re
 import unittest
 from unittest import mock
 
-from tests.test_admission_source_acl import ROOT, SOURCE, parse_acl
+from tests.test_admission_source_acl import ROOT, SOURCE, source_grants
 from scripts import validate_runtime_privilege_contract as contract
 
 
@@ -177,9 +177,7 @@ class AdmissionFixtureMutationTest(unittest.TestCase):
     def test_acl_negative_probes_rollback_without_erasing_source_column_grants(self):
         from tests.test_runtime_privilege_contract import RuntimePrivilegeContractPostgresIntegrationTest
 
-        rows = {(target[7:], column, role, privilege)
-                for action, kind, target, role, privilege, columns in parse_acl(SOURCE.read_text(encoding="utf-8"))
-                if action == "grant" and kind == "table" for column in columns}
+        table_grants, rows = source_grants()
 
         class Cursor:
             def __init__(self, values):
@@ -194,7 +192,7 @@ class AdmissionFixtureMutationTest(unittest.TestCase):
         class Connection:
             def __init__(self):
                 self.columns = set(rows)
-                self.tables = set()
+                self.tables = set(table_grants)
                 self.saved = None
                 self.probes = 0
                 self.restored = 0
@@ -244,7 +242,7 @@ class AdmissionFixtureMutationTest(unittest.TestCase):
         def verify(conn, manifest=None):
             errors = []
             contract._check_columns(conn, errors)
-            if connection.tables:
+            if connection.tables != table_grants:
                 errors.append("table_acl")
             if errors:
                 raise contract.RuntimePrivilegeContractError(";".join(errors))
@@ -257,7 +255,7 @@ class AdmissionFixtureMutationTest(unittest.TestCase):
               mock.patch.object(contract, "verify_postgres_privilege_contract", side_effect=verify)):
             subject.test_admission_source_acl_denies_verifier_authority_and_table_grants_without_fixture_repair()
         self.assertEqual(connection.columns, rows)
-        self.assertEqual(connection.tables, set())
+        self.assertEqual(connection.tables, table_grants)
         self.assertIsNone(connection.saved)
         self.assertEqual((connection.probes, connection.restored), (3, 3))
         # Original cleanup reproduces precisely the 14 missing caller SELECTs,

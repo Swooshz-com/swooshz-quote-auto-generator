@@ -14,10 +14,12 @@ from scripts import validate_runtime_privilege_contract as privilege_contract
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "migrations/012_quote_api_admission_postgres.sql"
+UPLOAD_SOURCE = ROOT / "migrations" / migrations.QUOTE_API_UPLOADS_MIGRATION_ID
+ADMISSION_TABLES = migrations.MIGRATION_TABLES[migrations.QUOTE_API_ADMISSION_MIGRATION_ID]
 LOOKUP = "public.sqag_quote_api_admission_lookup(text)"
 
 
-def parse_acl(source):
+def parse_acl(source, *, upload=False):
     """Accept only the approved ACL syntax; retain order and reject extra effects."""
     statements = []
 
@@ -34,7 +36,11 @@ def parse_acl(source):
             continue
         revoke = re.fullmatch(r"revoke all privileges on (table|function) (.+) from (.+)", statement)
         execute = re.fullmatch(r"grant execute on function (public\.\w+\(text\)) to (\w+)", statement)
-        columns = re.fullmatch(r"grant (select|update) \(([\w, ]+)\) on (public\.\w+) to (\w+)", statement)
+        column_target = "table " if upload else ""
+        columns = re.fullmatch(r"grant (select|update) \(([\w, ]+)\) on " + column_target +
+                               r"(public\.\w+) to (\w+)", statement)
+        tables = (re.fullmatch(r"grant (select(?:, insert(?:, update)?)?) on table (.+) to (\w+)", statement)
+                  if upload else None)
         if revoke:
             kind, targets, roles = revoke.groups()
             for target in targets.split(", "):
@@ -46,9 +52,30 @@ def parse_acl(source):
         elif columns:
             privilege, names, target, role = columns.groups()
             effects.append(("grant", "table", target, role, privilege.upper(), tuple(names.split(", "))))
+        elif tables:
+            privileges, names, role = tables.groups()
+            for target in names.split(", "):
+                for privilege in privileges.split(", "):
+                    effects.append(("grant", "table", target, role, privilege.upper(), ()))
         else:
             raise AssertionError("Unapproved admission ACL statement: " + statement)
     return effects
+
+
+def source_grants():
+    """Project the separately scoped migration grants into explicit columns and table grants."""
+    effects = parse_acl(SOURCE.read_text(encoding="utf-8"))
+    effects += parse_acl(UPLOAD_SOURCE.read_text(encoding="utf-8"), upload=True)
+    table_grants, column_grants = set(), set()
+    for action, kind, target, role, privilege, columns in effects:
+        if action != "grant" or kind != "table":
+            continue
+        table = target.removeprefix("public.")
+        if columns:
+            column_grants.update((table, column, role, privilege) for column in columns)
+        else:
+            table_grants.add((table, role, privilege))
+    return table_grants, column_grants
 
 
 def assert_source_acl(source, contract):
@@ -57,13 +84,14 @@ def assert_source_acl(source, contract):
     target = "public." + routine["name"] + "(" + routine["identity_arguments"] + ")"
     expected = []
     for kind, name in [("function", target), ("function", "public.sqag_quote_api_reject_binding_change()")] + [
-        ("table", "public." + name) for name in contract["runtime_column_privileges"]
+        ("table", "public." + name) for name in ADMISSION_TABLES
     ]:
         for role in ("public", "sqag_runtime", "sqag_maintenance"):
             expected.append(("revoke", kind, name, role, "ALL", ()))
     for role in routine["explicit_execute_roles"]:
         expected.append(("grant", "function", target, role, "EXECUTE", ()))
-    for table, grants in contract["runtime_column_privileges"].items():
+    for table in ADMISSION_TABLES:
+        grants = contract["runtime_column_privileges"][table]
         for privilege, columns in grants.items():
             expected.append(("grant", "table", "public." + table, "sqag_runtime", privilege, tuple(columns)))
     observed = parse_acl(source)
@@ -108,12 +136,11 @@ class AdmissionSourceAclTest(unittest.TestCase):
 
     def test_both_source_column_maps_drive_real_validator_inventory_and_effective_checks(self):
         # Build observations from SQL, independently of the validator's closed map.
-        rows = [dict(table_name=target[7:], column_name=column, grantee=role,
+        table_grants, column_grants = source_grants()
+        rows = [dict(table_name=table, column_name=column, grantee=role,
                      privilege_type=privilege, is_grantable=False)
-                for action, kind, target, role, privilege, columns in parse_acl(self.source)
-                if action == "grant" and kind == "table" for column in columns]
-        self.assertEqual(set(self.contract["runtime_column_privileges"]),
-                         {"sqag_quote_api_tenants", "sqag_quote_api_callers"})
+                for table, column, role, privilege in column_grants]
+        self.assertEqual(ADMISSION_TABLES, {"sqag_quote_api_tenants", "sqag_quote_api_callers"})
         privilege_contract.validate_manifest(self.contract)
 
         class Cursor:
@@ -138,6 +165,7 @@ class AdmissionSourceAclTest(unittest.TestCase):
                 allowed = any((row["table_name"], row["column_name"], row["grantee"],
                                row["privilege_type"]) == (table[7:], column, role, privilege)
                               for row in self.inventory)
+                allowed |= (table[7:], role, privilege) in table_grants
                 allowed |= (self.table_select and table == "public.sqag_quote_api_callers"
                             and role == "sqag_runtime" and privilege == "SELECT")
                 return Cursor([dict(effective=allowed, grantable=False)])
@@ -146,7 +174,8 @@ class AdmissionSourceAclTest(unittest.TestCase):
         errors = []
         privilege_contract._check_columns(connection, errors)
         self.assertEqual(errors, [])
-        for table, grants in self.contract["runtime_column_privileges"].items():
+        for table in ADMISSION_TABLES:
+            grants = self.contract["runtime_column_privileges"][table]
             columns = {column.name for column in migrations.TABLE_SPECS_BY_NAME[table].columns}
             self.assertEqual(set(grants["SELECT"]), columns - {"verifier"})
             for column in columns:
@@ -173,7 +202,7 @@ class AdmissionSourceAclTest(unittest.TestCase):
     def test_each_json_select_and_update_list_is_bound_to_source_with_mutation_controls(self):
         import copy
 
-        for table, grants in self.contract["runtime_column_privileges"].items():
+        for table in ADMISSION_TABLES:
             for privilege in ("SELECT", "UPDATE"):
                 for change in ("missing", "extra", "duplicate"):
                     candidate = copy.deepcopy(self.contract)

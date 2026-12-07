@@ -1387,7 +1387,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         for role in ("sqag_runtime", "sqag_maintenance"):
             with self._role_connection(role) as raw:
                 c=webapp.PostgresConnectionAdapter(raw)
-                for table, grants in contract.RUNTIME_COLUMN_PRIVILEGES.items():
+                for table, grants in contract.API_RUNTIME_COLUMN_PRIVILEGES.items():
                     for column in migration_contract.TABLE_SPECS_BY_NAME[table].columns:
                         for privilege in ("SELECT","INSERT","UPDATE","REFERENCES"):
                             row=c.execute("select has_column_privilege(?, ?, ?, ?) as effective, has_column_privilege(?, ?, ?, ?) as grantable",

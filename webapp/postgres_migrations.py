@@ -680,7 +680,7 @@ TABLE_SPECS = (
         _c("f", "workspace_id,attempt_id", referenced_table="sqag_quote_upload_attempts",
            referenced_columns="workspace_id,attempt_id", on_delete="r", on_update="r"),
         _c("c", expression="slot between 0 and 8"),
-        _c("c", expression="length(display_name) between 1 and 255"),
+        _c("c", expression="length(display_name) >= 1 and length(display_name) <= 255"),
         _c("c", expression="size_bytes between 1 and 67108864"),
         _c("c", expression="checksum_sha256 ~ '^[0-9a-f]{64}$'"),
         _c("c", expression="write_state in ('reserved','writing','written')"),
