@@ -1,0 +1,427 @@
+"""Private original uploads for the dormant Quotation API service."""
+from __future__ import annotations
+
+import base64
+import binascii
+from dataclasses import dataclass, replace
+import json
+import secrets
+import time
+from typing import Protocol
+
+from webapp import api_schema, model_intake
+from webapp.api_catalogue import API_LIMITS, CATALOGUE
+from webapp.api_projection import field_schema
+from webapp.object_storage import (
+    ObjectArtifactMetadata, ObjectStorageBackend, ObjectStorageContractError,
+    ObjectStorageIntegrityError, ObjectStorageNotFoundError, artifact_checksum, object_artifact_key,
+)
+from webapp.quote_service import ServiceError, UPLOAD_SECONDS, _Store, _Transactions, _row
+
+
+STAGING_SECONDS = 900
+OWNER_TYPE = "quote_api_upload"
+FILE_KIND = "original"
+STORAGE_FILENAME = "input.bin"
+_ATTEMPT_COLUMNS = (
+    "workspace_id", "attempt_id", "candidate_request_id", "tenant_id", "auth_mode",
+    "owner_subject", "caller_id", "scope_digest", "body_digest", "backend_id",
+    "staged_at", "lease_until", "retain_until", "abandoned_at", "attached_request_id",
+)
+_FILE_COLUMNS = (
+    "workspace_id", "attempt_id", "slot", "version_id", "display_name", "media_type",
+    "size_bytes", "checksum_sha256", "storage_key", "write_state",
+)
+_RENDER_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "application/pdf"})
+_MODEL_TYPES = {media: (kind, limit) for kind, (media, limit) in model_intake.DESIGN_FORMATS.items()}
+
+
+@dataclass(frozen=True)
+class SourceFile:
+    name: str
+    media_type: str
+    data: bytes
+    sha256: str
+
+    def descriptor(self):
+        return {"name": self.name, "media_type": self.media_type, "bytes": len(self.data), "sha256": self.sha256}
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Repeated field")
+    return result
+
+
+def _decode(encoded, limit):
+    if not encoded or len(encoded) > 4 * ((limit + 2) // 3):
+        raise ServiceError("DESIGN_REQUIRED")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        if data and len(data) <= limit and base64.b64encode(data).decode("ascii") == encoded:
+            return data
+    except (ValueError, binascii.Error):
+        pass
+    raise ServiceError("DESIGN_REQUIRED")
+
+
+def decode_upload_body(raw_body):
+    """Validate the wire body, returning ordered originals and optional request text."""
+    from webapp import server
+
+    if type(raw_body) is not bytes or len(raw_body) > server.MAX_JOB_REQUEST_BYTES:
+        raise ServiceError("INVALID_REQUEST")
+    try:
+        body = json.loads(raw_body.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError):
+        raise ServiceError("INVALID_REQUEST") from None
+    field = CATALOGUE.get("create").request
+    schema = field_schema(replace(field, require_any=()),
+                          (("anyOf", [{"required": list(group)} for group in field.require_any]),))
+    try:
+        api_schema.check(schema, body, root=schema)
+    except api_schema.SchemaViolation:
+        raise ServiceError("INVALID_REQUEST") from None
+    renders, model = body.get("design_files", []), body.get("design_model")
+    if len(renders) > server.MAX_REFERENCE_IMAGES or ("design_files" in body and not renders):
+        raise ServiceError("DESIGN_REQUIRED")
+    files = []
+    remaining = server.MAX_DRAFT_SOURCE_BYTES
+    pdf_pages = []
+    for entry in renders + ([model] if model else []):
+        name = entry["name"]
+        if (len(name) > 128 or not name.strip() or any(ord(char) < 32 or ord(char) == 127
+                                                     or 0xD800 <= ord(char) <= 0xDFFF for char in name)):
+            raise ServiceError("INVALID_REQUEST")
+        if entry is model:
+            media = entry["media_type"]
+            kind, model_limit = _MODEL_TYPES[media]
+            data = _decode(entry["data_base64"], min(remaining, model_intake.LIMITS[model_limit]))
+            try:
+                if model_intake.sniff(data) != kind:
+                    raise ServiceError("DESIGN_REQUIRED")
+                model_intake.read_design(data, name=name)
+            except model_intake.IntakeRefused:
+                raise ServiceError("DESIGN_REQUIRED") from None
+        else:
+            url = entry["data_url"]
+            comma = url.find(",", 0, 40)
+            if comma < 0:
+                raise ServiceError("DESIGN_REQUIRED")
+            prefix, encoded = url[:comma], url[comma + 1:]
+            media = prefix.removeprefix("data:").removesuffix(";base64")
+            if prefix != f"data:{media};base64" or media not in _RENDER_TYPES:
+                raise ServiceError("DESIGN_REQUIRED")
+            limit = min(remaining, server.MAX_PDF_BYTES if media == "application/pd" else API_LIMITS["image_bytes"])
+            data = _decode(encoded, limit)
+            try:
+                server.validate_draft_media(url, limit, pdf_page_counts=pdf_pages)
+            except server.OpenAIAnalysisError:
+                raise ServiceError("DESIGN_REQUIRED") from None
+            if sum(pdf_pages) > server.MAX_DRAFT_PDF_PAGES:
+                raise ServiceError("DESIGN_REQUIRED")
+        remaining -= len(data)
+        files.append(SourceFile(name, media, data, artifact_checksum(data)))
+    return tuple(files), body.get("notes"), body.get("client_reference")
+
+
+def _metadata(workspace, version, media, size, digest, timestamp):
+    key = object_artifact_key(workspace_id=workspace, owner_type=OWNER_TYPE, owner_id=version,
+                              artifact_kind=FILE_KIND, filename=STORAGE_FILENAME, checksum_sha256=digest)
+    return ObjectArtifactMetadata(workspace, OWNER_TYPE, version, FILE_KIND, STORAGE_FILENAME,
+                                  media, size, digest, key, str(timestamp), str(timestamp))
+
+
+def _file_metadata(row, staged_at):
+    metadata = _metadata(row["workspace_id"], row["version_id"], row["media_type"],
+                         row["size_bytes"], row["checksum_sha256"], staged_at)
+    if metadata.storage_key != row["storage_key"]:
+        raise ServiceError("DESIGN_REQUIRED")
+    return metadata
+
+
+def _one(cursor, columns):
+    value = cursor.fetchone()
+    return _row(value, columns) if value is not None else None
+
+
+@dataclass(frozen=True)
+class StagedUpload:
+    workspace_id: str
+    attempt_id: str
+    request_id: str
+    admitted_at: int
+    files: tuple[ObjectArtifactMetadata, ...]
+
+    def inputs(self, sources):
+        return {"private_uploads": True, "designs": [
+            {**source.descriptor(), "version": item.owner_id} for source, item in zip(sources, self.files, strict=True)
+        ]}
+
+
+class PrivateUploads:
+    """Own staging, verified storage I/O and request-bound reads. The service owns publication."""
+
+    def __init__(self, *, connections, dialect, backend: ObjectStorageBackend, backend_id: str, clock=time.time):
+        if not backend_id:
+            raise ValueError("Missing private upload backend identity")
+        self._tx = _Transactions(connections, dialect)
+        self._store = _Store(dialect)
+        self._backend = backend
+        self._backend_id = backend_id
+        self._clock = clock
+
+    def _attempt(self, connection, workspace, attempt_id):
+        return _one(self._store.x(connection, f"select {', '.join(_ATTEMPT_COLUMNS)} from public.sqag_quote_upload_attempts "
+                                  "where workspace_id=? and attempt_id=? for update", (workspace, attempt_id)),
+                    _ATTEMPT_COLUMNS)
+
+    def reserve(self, connection, context, scope_digest, body_digest, request_id, sources, now):
+        current = _one(self._store.x(connection, f"select {', '.join(_ATTEMPT_COLUMNS)} from public.sqag_quote_upload_attempts "
+                                     "where workspace_id=? and scope_digest=? and abandoned_at is null "
+                                     "and attached_request_id is null for update", (context.workspace_id, scope_digest)),
+                       _ATTEMPT_COLUMNS)
+        if current is not None:
+            if current["body_digest"] != body_digest and now < current["lease_until"]:
+                raise ServiceError("IDEMPOTENCY_CONFLICT")
+            if now < current["lease_until"]:
+                raise ServiceError("CAPACITY_UNAVAILABLE")
+            self._store.x(connection, "update public.sqag_quote_upload_attempts set abandoned_at=? where workspace_id=? and attempt_id=?",
+                          (now, current["workspace_id"], current["attempt_id"]))
+        attempt_id = secrets.token_hex(16)
+        self._store.x(connection, f"insert into public.sqag_quote_upload_attempts ({', '.join(_ATTEMPT_COLUMNS[:-2])}) "
+                      "values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (context.workspace_id, attempt_id, request_id, context.tenant_id, context.auth_mode,
+                       context.owner_subject, context.caller_id, scope_digest, body_digest, self._backend_id,
+                       now, now + STAGING_SECONDS, now + UPLOAD_SECONDS))
+        metadata = []
+        for slot, source in enumerate(sources):
+            entry = _metadata(context.workspace_id, secrets.token_hex(16), source.media_type,
+                              len(source.data), source.sha256, now)
+            self._store.x(connection, f"insert into public.sqag_quote_upload_files ({', '.join(_FILE_COLUMNS[:-1])}) "
+                          "values (?,?,?,?,?,?,?,?,?)",
+                          (context.workspace_id, attempt_id, slot, entry.owner_id, source.name, source.media_type,
+                           entry.size_bytes, entry.checksum_sha256, entry.storage_key))
+            metadata.append(entry)
+        return StagedUpload(context.workspace_id, attempt_id, request_id, now, tuple(metadata))
+
+    def _current(self, connection, staged):
+        attempt = self._attempt(connection, staged.workspace_id, staged.attempt_id)
+        if (attempt is None or attempt["abandoned_at"] is not None or attempt["attached_request_id"] is not None
+                or int(self._clock()) >= attempt["lease_until"] or attempt["backend_id"] != self._backend_id
+                or attempt["candidate_request_id"] != staged.request_id):
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        return attempt
+
+    def _write_state(self, connection, staged, item, before, after):
+        if before == "reserved":
+            self._current(connection, staged)
+        else:
+            # A fenced writer may record that its already-issued PUT returned successfully.
+            self._attempt(connection, staged.workspace_id, staged.attempt_id)
+        changed = self._store.x(connection, "update public.sqag_quote_upload_files set write_state=? where workspace_id=? "
+                                "and attempt_id=? and version_id=? and write_state=?",
+                                (after, staged.workspace_id, staged.attempt_id, item.owner_id, before))
+        if changed.rowcount != 1:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def transfer(self, staged, sources):
+        try:
+            for item, source in zip(staged.files, sources, strict=True):
+                self._tx.run(lambda connection: self._write_state(connection, staged, item, "reserved", "writing"))
+                stored = self._backend.store_artifact(
+                    workspace_id=item.workspace_id, owner_type=item.owner_type, owner_id=item.owner_id,
+                    artifact_kind=item.artifact_kind, filename=item.filename, content_type=item.content_type,
+                    content=source.data,
+                )
+                if stored.storage_key != item.storage_key:
+                    raise ObjectStorageIntegrityError("Upload key mismatch.")
+                self._tx.run(lambda connection: self._write_state(connection, staged, item, "writing", "written"))
+                self._fetch(item)
+        except (ServiceError, ObjectStorageContractError):
+            self._tx.run(lambda connection: self._abandon(connection, staged))
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+
+    def _abandon(self, connection, staged):
+        now = int(self._clock())
+        self._store.x(connection, "update public.sqag_quote_upload_attempts set abandoned_at=? where workspace_id=? and attempt_id=? "
+                      "and abandoned_at is null and attached_request_id is null",
+                      (now, staged.workspace_id, staged.attempt_id))
+
+    def attach(self, connection, context, staged, inputs):
+        attempt = self._current(connection, staged)
+        if not context.owns(**{name: attempt[name] for name in
+                               ("workspace_id", "auth_mode", "tenant_id", "owner_subject", "caller_id")}):
+            raise ServiceError("AUTH_REQUIRED")
+        if not self._matches(connection, attempt, inputs):
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        self._store.x(connection, "update public.sqag_quote_upload_attempts set attached_request_id=? where workspace_id=? and attempt_id=?",
+                      (staged.request_id, staged.workspace_id, staged.attempt_id))
+
+    def _matches(self, connection, attempt, inputs):
+        rows = self._store.x(connection, f"select {', '.join(_FILE_COLUMNS)} from public.sqag_quote_upload_files "
+                             "where workspace_id=? and attempt_id=? order by slot",
+                             (attempt["workspace_id"], attempt["attempt_id"])).fetchall()
+        files = [_row(row, _FILE_COLUMNS) for row in rows]
+        descriptors = [{"version": row["version_id"], "name": row["display_name"], "media_type": row["media_type"],
+                        "bytes": row["size_bytes"], "sha256": row["checksum_sha256"]} for row in files]
+        if (not files or descriptors != inputs.get("designs")
+                or any(row["slot"] != slot or row["write_state"] != "written" for slot, row in enumerate(files))):
+            return ()
+        return tuple(_file_metadata(row, attempt["staged_at"]) for row in files)
+
+    def manifest(self, connection, request, claim, now):
+        current = self._store.request(connection, claim.workspace_id, claim.request_id)
+        job = self._store.job(connection, claim.workspace_id, claim.job_id)
+        if (current != request or current is None or job is None or job.state != "running"
+                or job.request_id != request.request_id or current.active_job_id != job.job_id
+                or job.kind not in ("draft", "straight_through") or current.state != "drafting"
+                or job.basis_revision != current.basis_revision or job.lease_token != claim.lease_token
+                or now >= job.lease_expires_at or job.paid_step is not None):
+            raise ServiceError("STATE_CONFLICT")
+        if now >= request.uploads_expire_at or request.expired(now):
+            raise ServiceError("RESULT_EXPIRED")
+        attempt = _one(self._store.x(connection, f"select {', '.join(_ATTEMPT_COLUMNS)} from public.sqag_quote_upload_attempts "
+                                     "where workspace_id=? and attached_request_id=? and tenant_id=? "
+                                     "and auth_mode='service' and owner_subject=? and caller_id=?",
+                                     (request.workspace_id, request.request_id, request.tenant_id,
+                                      request.owner_subject, request.caller_id)), _ATTEMPT_COLUMNS)
+        if attempt is None or request.auth_mode != "service" or now >= attempt["retain_until"]:
+            raise ServiceError("DESIGN_REQUIRED")
+        if attempt["backend_id"] != self._backend_id:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        files = self._matches(connection, attempt, request.json("inputs_json"))
+        if not files:
+            raise ServiceError("DESIGN_REQUIRED")
+        return files
+
+    def _fetch(self, item):
+        try:
+            data = self._backend.retrieve_artifact(item, workspace_id=item.workspace_id)
+            if type(data) is not bytes or len(data) != item.size_bytes or artifact_checksum(data) != item.checksum_sha256:
+                raise ObjectStorageIntegrityError("Upload integrity check failed.")
+            return data
+        except (ObjectStorageNotFoundError, ObjectStorageIntegrityError):
+            raise ServiceError("DESIGN_REQUIRED") from None
+        except ObjectStorageContractError:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+
+    def load(self, request, claim):
+        def selection(connection):
+            return self.manifest(connection, request, claim, int(self._clock()))
+
+        manifest = self._tx.run(selection)
+        contents = []
+        for item in manifest:
+            if self._tx.run(selection) != manifest:
+                raise ServiceError("DESIGN_REQUIRED")
+            contents.append(self._fetch(item))
+        return manifest, tuple(contents)
+
+
+class CleanupBackend(Protocol):
+    def private_upload_exists(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool: ...
+
+    def delete_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool: ...
+
+
+class AbandonedUploadCleanup:
+    """Maintenance-only exact-version cleanup. No scheduler or live transport composes it."""
+
+    def __init__(self, *, connections, dialect, backend: CleanupBackend, backend_id: str, clock=time.time):
+        if not backend_id:
+            raise ValueError("Missing private upload backend identity")
+        self._tx = _Transactions(connections, dialect, role="sqag_maintenance")
+        self._store = _Store(dialect)
+        self._backend = backend
+        self._backend_id = backend_id
+        self._clock = clock
+
+    def _target(self, connection, workspace, attempt_id, version):
+        # All abandonment, attachment, hold and delete decisions serialize on the attempt.
+        attempt = _one(self._store.x(connection, f"select {', '.join(_ATTEMPT_COLUMNS)} from public.sqag_quote_upload_attempts "
+                                     "where workspace_id=? and attempt_id=? for update", (workspace, attempt_id)),
+                       _ATTEMPT_COLUMNS)
+        if attempt is None or attempt["backend_id"] != self._backend_id:
+            raise ServiceError("NOT_FOUND")
+        file = _one(self._store.x(connection, f"select {', '.join(_FILE_COLUMNS)} from public.sqag_quote_upload_files "
+                                  "where workspace_id=? and attempt_id=? and version_id=?",
+                                  (workspace, attempt_id, version)), _FILE_COLUMNS)
+        if file is None:
+            raise ServiceError("NOT_FOUND")
+        return attempt, file
+
+    def _decision(self, connection, version):
+        return _one(self._store.x(connection, "select hold_state, phase from public.sqag_quote_upload_cleanup where version_id=?",
+                                  (version,)), ("hold_state", "phase"))
+
+    def set_hold(self, workspace, attempt_id, version, *, held: bool):
+        if type(held) is not bool:
+            raise ValueError("A hold decision is required")
+
+        def apply(connection):
+            self._target(connection, workspace, attempt_id, version)
+            decision = self._decision(connection, version)
+            if decision is not None and decision["phase"] == "reconciled":
+                return "reconciled"
+            self._store.x(connection, "insert into public.sqag_quote_upload_cleanup (version_id, hold_state) values (?,?) "
+                          "on conflict (version_id) do update set hold_state=excluded.hold_state",
+                          (version, "held" if held else "clear"))
+            if decision is not None and decision["phase"] in ("deleting", "pending"):
+                return "pending"
+            return "held" if held else "clear"
+
+        return self._tx.run(apply)
+
+    def reconcile(self, workspace, attempt_id, version):
+        token = secrets.token_hex(16)
+
+        def claim(connection):
+            attempt, file = self._target(connection, workspace, attempt_id, version)
+            if attempt["attached_request_id"] is not None:
+                return "committed"
+            now = int(self._clock())
+            if attempt["abandoned_at"] is None:
+                if now < attempt["lease_until"]:
+                    return "staging"
+                self._store.x(connection, "update public.sqag_quote_upload_attempts set abandoned_at=? where workspace_id=? and attempt_id=?",
+                              (now, workspace, attempt_id))
+            decision = self._decision(connection, version)
+            if decision is None:
+                return "unknown_hold"
+            if decision["phase"] == "reconciled":
+                return "reconciled"
+            if decision["phase"] == "deleting":
+                return "pending"
+            may_delete = decision["hold_state"] == "clear"
+            if not may_delete and decision["phase"] == "idle":
+                return "held"
+            # A crash or unknown PUT outcome can leave a late write. A 404 proves nothing here.
+            if file["write_state"] == "writing":
+                return "pending"
+            item = _file_metadata(file, attempt["staged_at"])
+            self._store.x(connection, "update public.sqag_quote_upload_cleanup set phase='deleting', delete_token=? where version_id=?",
+                          (token, version))
+            return item, may_delete
+
+        decision = self._tx.run(claim)
+        if isinstance(decision, str):
+            return decision
+        item, may_delete = decision
+        try:
+            exists = self._backend.private_upload_exists(item, workspace_id=workspace)
+            confirmed = (exists is False or (may_delete and exists is True and
+                         self._backend.delete_artifact(item, workspace_id=workspace) is True))
+        except ObjectStorageContractError:
+            confirmed = False
+
+        def finish(connection):
+            self._target(connection, workspace, attempt_id, version)
+            phase = "reconciled" if confirmed else "pending"
+            result = self._store.x(connection, "update public.sqag_quote_upload_cleanup set phase=?, delete_token=null "
+                                   "where version_id=? and phase='deleting' and delete_token=?",
+                                   (phase, version, token))
+            return phase if result.rowcount == 1 else "pending"
+
+        return self._tx.run(finish)

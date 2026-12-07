@@ -1450,6 +1450,17 @@ connection rules: reuse, rollback on return, a failed commit or dropped socket,
 nested blocks, other threads, the role check, idle age, the stage boundary
 before the generator and failed schema checks.
 
+## Quotation API private uploads
+
+Private upload custody is exercised by `tests/test_quote_upload_storage.py`
+on SQLite and on the existing disposable PostgreSQL 17 service in CI. The
+matrix drives the service and runner with a recording object backend. It checks
+validation before PUT, scoped reads, replay, atomic publication, writer
+takeover, expiry before analysis, cleanup ordering and ambiguous storage
+outcomes. PostgreSQL additionally proves migration 016's runtime and maintenance
+privileges. The admission compatibility and migration ledger tests verify the
+older database prefixes.
+
 ## Quote admission registry source
 
 Run `tests.test_postgres_migration_placeholders` offline to parse every runner

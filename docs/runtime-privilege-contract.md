@@ -290,3 +290,27 @@ and the proof of migration 014. It uses a fresh, time-bounded read-only
 transaction with both PostgreSQL roles checked as `sqag_runtime`. A failed check
 exits with status 2 and a support reference before reconciliation or listener
 creation. Flag-off and staff-only startup skip this proof.
+
+### Quotation API private uploads (016)
+
+`sqag_quote_upload_attempts` records the workspace, service owner, scope,
+backend identity and deadline before any object write. Each immutable file
+version lives in `sqag_quote_upload_files`. Runtime reserves versions, advances
+their write state and attaches the complete attempt in the transaction that
+creates the quote request, job and receipt. The workspace-bound foreign keys
+restrict deletion of attached requests and referenced custody rows. Runtime
+has no delete or truncate grant for these tables.
+
+Maintenance can fence an expired attempt and record an exact-version hold
+decision or deletion outcome in `sqag_quote_upload_cleanup`. It cannot attach
+attempts or change file metadata. Runtime cannot read or change cleanup or
+hold state. Cleanup is exercised with a synthetic backend. An unknown hold,
+potentially late PUT or indeterminate DELETE keeps the exact version available
+for reconciliation. Committed objects remain outside physical cleanup.
+
+The later storage composition must supply a stable backend identity bound to
+the actual provider namespace. It must also require the 016 schema and privilege
+inventory and the new `sqag_quote_api_uploads_ready(text)` proof. That function
+exposes only the existence of the exact ID and checksum at ledger sequence 15.
+Runtime has execute permission without a grant option. The ledger stays
+migrator-only.

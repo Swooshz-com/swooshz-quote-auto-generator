@@ -685,8 +685,9 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
         self.assertEqual(self.inspect()['blockers'], [])
 
     def test_failed_proof_rolls_back_the_ordered_suffix_then_retries_with_canonical_grants(self):
-        service, proof = self.manifest[-2:]
-        for prefix in (self.manifest[:-2], self.manifest[:-1]):
+        readiness_manifest = self.manifest[:14]
+        service, proof = readiness_manifest[-2:]
+        for prefix in (readiness_manifest[:-2], readiness_manifest[:-1]):
             with self.subTest(head=prefix[-1].migration_id), tempfile.TemporaryDirectory() as directory:
                 database = self.create_database()
                 self.apply(prefix, database)
@@ -696,7 +697,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 path.write_bytes(payload)
                 failing = replace(proof, path=path, checksum_sha256=sha256(payload).hexdigest())
                 with self.assertRaises(self.psycopg.errors.DivisionByZero):
-                    self.apply((*self.manifest[:-1], failing), database)
+                    self.apply((*readiness_manifest[:-1], failing), database)
                 self.assertEqual(self.inspect(database_name=database), previous)
                 self.assertEqual(self.apply(database_name=database)["appliedNow"], previous["pendingMigrationIds"])
                 self.assertEqual(self.apply(database_name=database)["appliedNow"], [])
@@ -1216,6 +1217,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             {
                 ("sqag_quote_api_admission_lookup", "text"),
                 ("sqag_quote_api_startup_ready", "text"),
+                ("sqag_quote_api_uploads_ready", "text"),
                 ("sqag_quote_session_deletion_hold_blocked", "text, text"),
                 ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
             },

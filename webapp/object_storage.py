@@ -12,7 +12,7 @@ import hashlib
 import importlib.util
 import ipaddress
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Mapping, Protocol
 from urllib.parse import urlparse
 
@@ -24,6 +24,7 @@ ALLOWED_OWNER_TYPES = {
     "generated_quote",
     "generated_quote_version",
     "uploaded_reference",
+    "quote_api_upload",
     "profile",
     "pricing_reference",
 }
@@ -54,14 +55,20 @@ class ObjectStorageNotFoundError(ObjectStorageContractError):
     """Raised only when the provider authoritatively reports a missing object."""
 
 
-def _provider_object_missing_error(exc: Exception) -> bool:
+class ObjectStorageIntegrityError(ObjectStorageContractError):
+    """The provider returned data that does not match the expected object."""
+
+
+def _provider_object_missing_error(exc: Exception, *, private=False) -> bool:
     if isinstance(exc, KeyError):
-        return True
+        return not private
     response = getattr(exc, "response", None)
     if not isinstance(response, Mapping):
         return False
     error = response.get("Error")
     code = str(error.get("Code") or "").strip().lower() if isinstance(error, Mapping) else ""
+    if private:
+        return code in {"nosuchkey", "nosuchobject"}
     metadata = response.get("ResponseMetadata")
     status = metadata.get("HTTPStatusCode") if isinstance(metadata, Mapping) else None
     return code in {"404", "nosuchkey", "notfound"} or status == 404
@@ -355,7 +362,11 @@ class S3CompatibleObjectStorageBackend:
         )
         for key, value in expected.items():
             if normalized_remote.get(key) != value:
-                raise ObjectStorageContractError("Artifact metadata verification failed.")
+                raise ObjectStorageIntegrityError("Artifact metadata verification failed.")
+        if metadata.owner_type == "quote_api_upload" and (
+                response.get("ContentType") != metadata.content_type
+                or response.get("ContentLength") != metadata.size_bytes):
+            raise ObjectStorageIntegrityError("Artifact metadata verification failed.")
 
     def store_artifact(
         self,
@@ -399,6 +410,7 @@ class S3CompatibleObjectStorageBackend:
                 Key=key,
                 Body=bytes(content),
                 ContentType=metadata.content_type,
+                **({"IfNoneMatch": "*"} if metadata.owner_type == "quote_api_upload" else {}),
                 Metadata=self._object_metadata(
                     workspace_id=metadata.workspace_id,
                     owner_type=metadata.owner_type,
@@ -413,25 +425,47 @@ class S3CompatibleObjectStorageBackend:
 
     def retrieve_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes:
         self._require_workspace(metadata, workspace_id)
+        private = metadata.owner_type == "quote_api_upload"
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=metadata.storage_key)
-            self._validate_remote_metadata(metadata, response)
             body = response.get("Body")
-            content = body.read() if hasattr(body, "read") else body
-            content_bytes = bytes(content or b"")
+            try:
+                self._validate_remote_metadata(metadata, response)
+                if hasattr(body, "read"):
+                    content = body.read(metadata.size_bytes + 1) if private else body.read()
+                else:
+                    content = body
+                content_bytes = bytes(content or b"")
+            finally:
+                if hasattr(body, "close"):
+                    body.close()
         except ObjectStorageContractError:
             raise
         except Exception as exc:
-            if _provider_object_missing_error(exc):
+            if _provider_object_missing_error(exc, private=private):
                 raise ObjectStorageNotFoundError("Artifact is not available.") from exc
             raise ObjectStorageContractError("Artifact is not available.") from exc
         if len(content_bytes) != metadata.size_bytes or artifact_checksum(content_bytes) != metadata.checksum_sha256:
-            raise ObjectStorageContractError("Artifact integrity check failed.")
+            raise ObjectStorageIntegrityError("Artifact integrity check failed.")
         return content_bytes
+
+    def private_upload_exists(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
+        self._require_workspace(metadata, workspace_id)
+        try:
+            response = self.client.head_object(Bucket=self.bucket, Key=metadata.storage_key)
+        except Exception as exc:
+            if _provider_object_missing_error(exc, private=True):
+                return False
+            raise ObjectStorageContractError("Artifact is not available.") from exc
+        self._validate_remote_metadata(metadata, response)
+        return True
 
     def delete_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
         self._require_workspace(metadata, workspace_id)
-        if not self.verify_metadata(metadata, workspace_id=workspace_id):
+        if metadata.owner_type == "quote_api_upload":
+            if not self.private_upload_exists(metadata, workspace_id=workspace_id):
+                return False
+        elif not self.verify_metadata(metadata, workspace_id=workspace_id):
             raise ObjectStorageContractError("Artifact metadata verification failed.")
         try:
             self.client.delete_object(Bucket=self.bucket, Key=metadata.storage_key)
@@ -527,6 +561,8 @@ class InMemoryObjectStorageBackend:
             created_at=now,
             updated_at=now,
         )
+        if metadata.owner_type == "quote_api_upload" and key in self._objects:
+            raise ObjectStorageContractError("Artifact could not be stored.")
         self._objects[key] = bytes(content)
         self._metadata[key] = metadata
         return metadata
@@ -540,12 +576,27 @@ class InMemoryObjectStorageBackend:
         content = self._objects.get(metadata.storage_key)
         if content is None:
             raise ObjectStorageNotFoundError("Artifact is not available.")
+        if metadata.owner_type == "quote_api_upload":
+            self.private_upload_exists(metadata, workspace_id=workspace_id)
         if len(content) != metadata.size_bytes or artifact_checksum(content) != metadata.checksum_sha256:
-            raise ObjectStorageContractError("Artifact integrity check failed.")
+            raise ObjectStorageIntegrityError("Artifact integrity check failed.")
         return bytes(content)
+
+    def private_upload_exists(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
+        self._require_workspace(metadata, workspace_id)
+        observed = self._metadata.get(metadata.storage_key)
+        if observed is None and metadata.storage_key not in self._objects:
+            return False
+        if observed is None or replace(observed, created_at=metadata.created_at,
+                                       updated_at=metadata.updated_at) != metadata:
+            raise ObjectStorageIntegrityError("Artifact metadata verification failed.")
+        return True
 
     def delete_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
         self._require_workspace(metadata, workspace_id)
+        if metadata.owner_type == "quote_api_upload" and not self.private_upload_exists(
+                metadata, workspace_id=workspace_id):
+            return False
         existed = metadata.storage_key in self._objects
         self._objects.pop(metadata.storage_key, None)
         self._metadata.pop(metadata.storage_key, None)

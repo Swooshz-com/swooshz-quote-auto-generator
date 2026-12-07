@@ -33,12 +33,16 @@ from webapp.postgres_migrations import (  # noqa: E402
     MigrationSafetyError,
     QUOTE_API_READINESS_MIGRATION_ID,
     QUOTE_API_READINESS_ROUTINE,
+    QUOTE_API_UPLOADS_MIGRATION_ID,
+    QUOTE_API_UPLOADS_ROUTINE,
     canonical_migration_payload,
     migration_manifest,
 )
 from webapp.quote_api_readiness import (  # noqa: E402
-    API_RUNTIME_COLUMN_PRIVILEGES as RUNTIME_COLUMN_PRIVILEGES,
+    API_RUNTIME_COLUMN_PRIVILEGES,
     API_RUNTIME_TABLE_PRIVILEGES,
+    API_UPLOAD_RUNTIME_COLUMN_PRIVILEGES,
+    API_UPLOAD_RUNTIME_TABLE_PRIVILEGES,
 )
 
 
@@ -48,6 +52,7 @@ SOURCE_SQL_FILES = (
     "webapp/forensics.py",
     "webapp/quote_api_registry.py",
     "scripts/enforce_forensic_retention.py",
+    "webapp/quote_uploads.py",
 )
 UNSUPPORTED_SOURCE_RELATIONS = frozenset({"sqag_file_artifacts", "sqag_quote_artifacts"})
 SQL_RELATION_RE = re.compile(
@@ -69,6 +74,7 @@ TABLE_PRIVILEGES = (
 )
 RUNTIME_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     **API_RUNTIME_TABLE_PRIVILEGES,
+    **API_UPLOAD_RUNTIME_TABLE_PRIVILEGES,
     "sqag_profiles": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_pricing_references": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_quote_sessions": ("SELECT", "INSERT", "UPDATE", "DELETE"),
@@ -88,6 +94,9 @@ RUNTIME_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
 MAINTENANCE_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "sqag_quote_api_tenants": (),
     "sqag_quote_api_callers": (),
+    "sqag_quote_upload_attempts": ("SELECT",),
+    "sqag_quote_upload_files": ("SELECT",),
+    "sqag_quote_upload_cleanup": ("SELECT", "INSERT", "UPDATE"),
     "sqag_quote_sessions": ("SELECT", "DELETE"),
     "sqag_object_artifacts": ("SELECT", "UPDATE"),
     "sqag_generation_runs": ("SELECT", "UPDATE", "DELETE"),
@@ -104,9 +113,12 @@ MAINTENANCE_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "sqag_telemetry_events": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_telemetry_source_state": ("SELECT", "UPDATE"),
 }
+RUNTIME_COLUMN_PRIVILEGES = {**API_RUNTIME_COLUMN_PRIVILEGES, **API_UPLOAD_RUNTIME_COLUMN_PRIVILEGES}
+MAINTENANCE_COLUMN_PRIVILEGES = {"sqag_quote_upload_attempts": {"UPDATE": ["abandoned_at"]}}
 RUNTIME_FORBIDDEN_TABLES = frozenset({
     "sqag_legal_holds", "sqag_retention_delete_authorizations", "sqag_deletion_receipts",
     "sqag_retention_scan_cursors", LEDGER_TABLE,
+    "sqag_quote_upload_cleanup",
 })
 
 DECLARED_ROLES = ("sqag_runtime", "sqag_migrator", "sqag_maintenance")
@@ -206,6 +218,12 @@ CALLABLE_ROUTINE_DEFINITIONS = (
         "migration_path": f"migrations/{QUOTE_API_READINESS_MIGRATION_ID}",
         "referenced_relations": (LEDGER_TABLE,),
     },
+    {
+        "name": QUOTE_API_UPLOADS_ROUTINE,
+        "identity_arguments": "text",
+        "migration_path": f"migrations/{QUOTE_API_UPLOADS_MIGRATION_ID}",
+        "referenced_relations": (LEDGER_TABLE,),
+    },
 )
 CALLABLE_ROUTINE_DEFINITIONS_BY_KEY = {
     (item["name"], item["identity_arguments"]): item
@@ -269,14 +287,14 @@ EXPECTED_CALLABLE_ROUTINE_DOCUMENTS = (
     EXPECTED_ADMISSION_ROUTINE_DOCUMENT,
     EXPECTED_CALLABLE_ROUTINE_DOCUMENT,
     EXPECTED_CALLABLE_ROUTINE_DOCUMENT_V2,
-    {
+    *({
         **EXPECTED_CALLABLE_ROUTINE_DOCUMENT,
-        "name": QUOTE_API_READINESS_ROUTINE,
+        "name": name,
         "identity_arguments": "text",
         "argument_types": ["text"],
         "referenced_relations": [LEDGER_TABLE],
         "function_search_path": ["pg_catalog", "pg_temp"],
-    },
+    } for name in (QUOTE_API_READINESS_ROUTINE, QUOTE_API_UPLOADS_ROUTINE)),
 )
 PRODUCTION_POSTGRES_CALLER_SPECS = {
     "scripts/verify_production_database_provider.py": {
@@ -830,7 +848,8 @@ def _validate_manifest_document(manifest: Mapping[str, Any]) -> None:
     top = {
         "$schema", "schema_version", "contract_type", "repository", "namespace", "session_authority", "roles", "provider_controlled_memberships", "ownership",
         "production_migrations", "database_privileges", "schema_privileges", "runtime_tables",
-        "maintenance_tables", "runtime_column_privileges", "runtime_forbidden_tables", "source_binding", "observation", "policy",
+        "maintenance_tables", "runtime_column_privileges", "maintenance_column_privileges",
+        "runtime_forbidden_tables", "source_binding", "observation", "policy",
     }
     _exact_keys(manifest, top, "contract", errors)
     if {"canonical_source_revision", "canonical_source_tree", "implementation_registry", "source_digest", "source_sha256"}.intersection(manifest):
@@ -907,8 +926,10 @@ def _validate_manifest_document(manifest: Mapping[str, Any]) -> None:
     _validate_privilege_maps(manifest, errors)
     _validate_table_map(manifest.get("runtime_tables"), RUNTIME_TABLE_PRIVILEGES, "runtime_tables", errors)
     _validate_table_map(manifest.get("maintenance_tables"), MAINTENANCE_TABLE_PRIVILEGES, "maintenance_tables", errors)
-    if json.dumps(manifest.get("runtime_column_privileges"), sort_keys=True) != json.dumps(RUNTIME_COLUMN_PRIVILEGES, sort_keys=True):
-        errors.append("runtime_column_privileges:unexpected")
+    for field, grants in (("runtime_column_privileges", RUNTIME_COLUMN_PRIVILEGES),
+                          ("maintenance_column_privileges", MAINTENANCE_COLUMN_PRIVILEGES)):
+        if manifest.get(field) != grants:
+            errors.append(f"{field}:unexpected")
     forbidden = manifest.get("runtime_forbidden_tables")
     _exact_keys(forbidden, set(RUNTIME_FORBIDDEN_TABLES), "runtime_forbidden_tables", errors)
     if isinstance(forbidden, Mapping):
@@ -1640,8 +1661,10 @@ def _check_default_acls(connection: Any, errors: list[str]) -> None:
 def _check_columns(connection: Any, errors: list[str]) -> None:
     rows = _rows(connection, "select n.nspname as schema_name, c.relname as table_name, a.attname as column_name, case when acl.grantee = 0 then 'PUBLIC' else coalesce(grantee_role.rolname, 'UNKNOWN') end as grantee, acl.privilege_type, acl.is_grantable from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid = a.attrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace left join lateral pg_catalog.aclexplode(a.attacl) acl on true left join pg_catalog.pg_roles grantee_role on grantee_role.oid = acl.grantee and acl.grantee <> 0 where n.nspname = 'public' and c.relkind = 'r' and c.relname like 'sqag_' || chr(37) and a.attnum > 0 and not a.attisdropped and a.attacl is not null order by c.relname, a.attname, grantee, acl.privilege_type")
     observed = set()
-    expected = {(table, column, "sqag_runtime", privilege)
-                for table, grants in RUNTIME_COLUMN_PRIVILEGES.items()
+    column_grants = {"sqag_runtime": RUNTIME_COLUMN_PRIVILEGES, "sqag_maintenance": MAINTENANCE_COLUMN_PRIVILEGES}
+    table_grants = {"sqag_runtime": RUNTIME_TABLE_PRIVILEGES, "sqag_maintenance": MAINTENANCE_TABLE_PRIVILEGES}
+    expected = {(table, column, role, privilege)
+                for role, tables in column_grants.items() for table, grants in tables.items()
                 for privilege, columns in grants.items() for column in columns}
     for row in rows:
         table = _clean(_row_value(row, "table_name"))
@@ -1662,7 +1685,7 @@ def _check_columns(connection: Any, errors: list[str]) -> None:
     if observed != expected:
         errors.append("column_privilege_inventory_mismatch")
     from webapp.postgres_migrations import TABLE_SPECS_BY_NAME
-    for table, grants in RUNTIME_COLUMN_PRIVILEGES.items():
+    for table in sorted(set(RUNTIME_COLUMN_PRIVILEGES) | set(MAINTENANCE_COLUMN_PRIVILEGES)):
         for column in TABLE_SPECS_BY_NAME[table].columns:
             for role in RUNTIME_ROLES:
                 for privilege in ("SELECT", "INSERT", "UPDATE", "REFERENCES"):
@@ -1671,7 +1694,8 @@ def _check_columns(connection: Any, errors: list[str]) -> None:
                         "has_column_privilege(?, ?, ?, ?) as grantable",
                         (role, "public." + table, column.name, privilege,
                          role, "public." + table, column.name, privilege + " WITH GRANT OPTION"))[0]
-                    allowed = role == "sqag_runtime" and column.name in grants.get(privilege, ())
+                    allowed = (privilege in table_grants[role].get(table, ())
+                               or column.name in column_grants[role].get(table, {}).get(privilege, ()))
                     if (type(_row_value(row, "effective")) is not bool
                             or type(_row_value(row, "grantable")) is not bool
                             or _row_value(row, "effective") != allowed or _row_value(row, "grantable")):

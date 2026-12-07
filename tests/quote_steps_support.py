@@ -31,7 +31,9 @@ from webapp.api_catalogue import CATALOGUE
 from webapp.quote_context import QuoteContext
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_TABLES = (ROOT / "migrations" / "012_quote_api_admission.sql", ROOT / "migrations" / "014_quote_service.sql")
+SERVICE_TABLES = tuple(ROOT / "migrations" / name for name in (
+    "012_quote_api_admission.sql", "014_quote_service.sql", "016_quote_api_private_uploads.sql",
+))
 DETAIL_KEYS = ("client", "project", "company", "quote_text", "signature", "quote_date", "project_number")
 START = 1_800_000_000
 SERVICE_SUBJECT = "service:" + "F" * 21 + "A"
@@ -139,7 +141,11 @@ class World:
 
     def create(self, context=None, design=DESIGN, notes=None):
         inputs = {"designs": [self.designs.add(design)]}
-        return self.service.create(context or self.staff(), idempotency_key=self.key(), inputs=inputs, notes=notes)
+        owner = context or self.staff()
+        if owner.auth_mode == "service":
+            # This fixture still exercises the installed effect-free 014 feature composition.
+            return self.service._create_with_stored_inputs(owner, self.key(), inputs, notes, None)
+        return self.service.create(owner, idempotency_key=self.key(), inputs=inputs, notes=notes)
 
     def request(self, request_id):
         with self.connections() as connection:

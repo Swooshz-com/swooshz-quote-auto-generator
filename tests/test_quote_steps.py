@@ -95,6 +95,29 @@ class StepsCases:
     def admin_opener(self):
         return None
 
+    def test_private_upload_runs_through_the_real_draft_core_before_synthetic_analysis(self):
+        from tests.test_quote_upload_storage import RecordingProvider, create_body
+        from webapp.object_storage import S3CompatibleObjectStorageBackend
+        from webapp.quote_uploads import PrivateUploads
+
+        with self.world() as world:
+            provider = RecordingProvider(lambda: None)
+            backend = S3CompatibleObjectStorageBackend(bucket="synthetic-uploads", client=provider)
+            config = {"connections": world.connections, "dialect": world.dialect, "clock": lambda: world.now}
+            uploads = PrivateUploads(**config, backend=backend, backend_id="synthetic-uploads")
+            service = qs.QuoteService(**config, authority=world.authority, new_id=world.new_id, uploads=uploads)
+            runner = qs.QuoteJobRunner(**config, steps=world.steps, uploads=uploads)
+            context = dataclasses.replace(world.straight(), caller_policy="confirm_first")
+            receipt = service.create_from_uploads(
+                context, idempotency_key="synthetic-accept", raw_body=create_body(notes="Synthetic booth notes."),
+            )
+            self.assertTrue(runner.run_once())
+            self.assertEqual(world.request(receipt.request_id).state, "awaiting_confirmation")
+            self.assertEqual(world.provider.call_count, 1)
+            self.assertEqual(world.spend.marks, [(receipt.request_id, 0)])
+            self.assertEqual(world.provider.call_args.args[0]["project"]["known_details"], "Synthetic booth notes.")
+            self.assertEqual(world.designs.reads, 0)
+
     def test_confirm_first_walk_runs_the_real_cores_and_writes_no_staff_rows(self):
         with self.world() as world:
             staff_rows = world.staff_rows()

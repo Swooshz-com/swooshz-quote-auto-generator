@@ -1,0 +1,609 @@
+"""Closure matrix for private input custody, on SQLite and disposable PostgreSQL 17."""
+import base64
+from contextlib import closing, contextmanager, nullcontext
+from dataclasses import replace
+import io
+import json
+import sqlite3
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from tests import quote_steps_support as support, test_quote_service as fixture
+from tests.test_model_intake import booth_glb_document, full_package, glb, package, png
+from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
+from webapp.object_storage import S3CompatibleObjectStorageBackend
+from webapp.quote_steps import FeatureCores, FeatureSteps
+from webapp.quote_uploads import AbandonedUploadCleanup, PrivateUploads, STAGING_SECONDS
+
+
+def wire(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def create_body(renders=None, model=None, **fields):
+    if renders is None:
+        renders = [("front.png", "image/png", png())]
+    body = dict(fields)
+    if renders:
+        body["design_files"] = [{"name": name, "data_url": f"data:{media};base64,{wire(content)}"}
+                                for name, media, content in renders]
+    if model is not None:
+        name, media, content = model
+        body["design_model"] = {"name": name, "media_type": media, "data_base64": wire(content)}
+    return json.dumps(body).encode()
+
+
+class MissingObject(Exception):
+    response = {"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}
+
+
+class UnavailableNamespace(Exception):
+    response = {"Error": {"Code": "NoSuchBucket"}, "ResponseMetadata": {"HTTPStatusCode": 404}}
+
+
+class RecordingBody(io.BytesIO):
+    def __init__(self, data, reads):
+        super().__init__(data)
+        self.reads = reads
+
+    def read(self, size=-1):
+        self.reads.append(size)
+        return super().read(size)
+
+
+class RecordingProvider:
+    """Synthetic S3 only. The real object adapter makes and verifies every request."""
+
+    def __init__(self, assert_no_tx):
+        self.assert_no_tx = assert_no_tx
+        self.objects = {}
+        self.calls, self.read_sizes, self.streams = [], [], []
+        self.hooks = {}
+
+    def event(self, operation, key):
+        self.assert_no_tx()
+        self.calls.append((operation, key))
+        if operation in self.hooks:
+            self.hooks[operation](key)
+
+    def put_object(self, *, Bucket, Key, Body, Metadata, ContentType, IfNoneMatch):
+        self.event("PUT", Key)
+        if IfNoneMatch != "*" or Key in self.objects:
+            raise ValueError("Immutable object already exists")
+        self.objects[Key] = (Body, {"Metadata": Metadata, "ContentType": ContentType, "ContentLength": len(Body)})
+
+    def _object(self, key):
+        if key not in self.objects:
+            raise MissingObject()
+        return self.objects[key]
+
+    def get_object(self, *, Bucket, Key):
+        self.event("GET", Key)
+        content, headers = self._object(Key)
+        stream = RecordingBody(content, self.read_sizes)
+        self.streams.append(stream)
+        return {**headers, "Body": stream}
+
+    def head_object(self, *, Bucket, Key):
+        self.event("HEAD", Key)
+        return self._object(Key)[1]
+
+    def delete_object(self, *, Bucket, Key):
+        self.event("DELETE", Key)
+        self.objects.pop(Key, None)
+
+
+class UploadCases:
+    new_id = fixture.ServiceCases.new_id
+    ctx = fixture.ServiceCases.ctx
+    request = fixture.ServiceCases.request
+    job = fixture.ServiceCases.job
+
+    def build(self):
+        if self.dialect.__class__ is qs.SQLiteDialect:
+            with closing(sqlite3.connect(self.path)) as connection:
+                connection.executescript((fixture.ROOT / "migrations/016_quote_api_private_uploads.sql")
+                                         .read_text(encoding="utf-8"))
+        self.now, self.ids = fixture.START, 0
+        self.scope = threading.local()
+        self.provider = RecordingProvider(lambda: self.assertFalse(getattr(self.scope, "inside", False)))
+        self.backend = S3CompatibleObjectStorageBackend(bucket="synthetic-uploads", client=self.provider)
+        self.authority = qs.RegistryAuthority(registry=self.registry, dialect=self.dialect)
+        self.provider_calls, self.spend_marks, self.step_payloads = [], [], []
+
+        def analysis(payload, _session, *, before_analysis, raise_provider_unavailable):
+            self.step_payloads.append(payload)
+            before_analysis()
+            self.provider_calls.append(len(self.spend_marks))
+            return SimpleNamespace(refusal=None, result={"status": "drafted"})
+
+        self.steps = FeatureSteps(cores=replace(FeatureCores.from_server(server), draft=analysis),
+                                  designs=support.Designs(), artifacts=support.Artifacts(),
+                                  spend=SimpleNamespace(record=lambda record: self.spend_marks.append(record.request_id)),
+                                  session_view=lambda record: {}, quote_details=lambda record: {})
+        self.reopen()
+
+    @contextmanager
+    def tracked(self, factory):
+        self.assertFalse(getattr(self.scope, "inside", False))
+        self.scope.inside = True
+        try:
+            with factory() as connection:
+                yield connection
+        finally:
+            self.scope.inside = False
+
+    def runtime(self):
+        return self.tracked(self.transaction)
+
+    def maintenance(self):
+        return self.tracked(self.maintenance_transaction)
+
+    def reopen(self, *, service_connections=None, backend_id="synthetic-storage-v1"):
+        config = {"connections": self.runtime, "dialect": self.dialect, "clock": lambda: self.now}
+        storage = {"backend": self.backend, "backend_id": backend_id}
+        self.uploads = PrivateUploads(**config, **storage)
+        self.cleanup = AbandonedUploadCleanup(**{**config, "connections": self.maintenance}, **storage)
+        self.service = qs.QuoteService(**{**config, "connections": service_connections or self.runtime},
+                                       authority=self.authority, new_id=self.new_id, uploads=self.uploads)
+        self.runner = qs.QuoteJobRunner(**config, steps=self.steps, uploads=self.uploads)
+
+    def create(self, raw=None, key="upload", owner="confirm"):
+        return self.service.create_from_uploads(self.ctx(owner), idempotency_key=key,
+                                                raw_body=create_body() if raw is None else raw)
+
+    def assert_error(self, code, function, *args, **kwargs):
+        with self.assertRaises(qs.ServiceError) as caught:
+            function(*args, **kwargs)
+        self.assertEqual(str(caught.exception), code)
+
+    def stored_files(self):
+        with self.admin() as connection:
+            return connection.execute(
+                "select f.workspace_id, f.attempt_id, f.slot, f.version_id, f.storage_key, f.write_state, "
+                "a.attached_request_id, a.abandoned_at, a.lease_until from sqag_quote_upload_files f "
+                "join sqag_quote_upload_attempts a on a.workspace_id=f.workspace_id and a.attempt_id=f.attempt_id "
+                "order by a.staged_at, f.attempt_id, f.slot").fetchall()
+
+    @staticmethod
+    def target(row):
+        return tuple(row[key] for key in ("workspace_id", "attempt_id", "version_id"))
+
+    def counts(self):
+        with self.admin() as connection:
+            return tuple(connection.execute(f"select count(*) as n from {table}").fetchone()["n"] for table in
+                         ("sqag_quote_requests", "sqag_quote_jobs", "sqag_quote_receipts"))
+
+    def test_completion_isolation_and_exact_bytes_survive_reopen(self):
+        renders = [("front.png", "image/png", png()), ("plans.pdf", "application/pdf", support.synthetic_pdf(2))]
+        for number, model in enumerate((("design.zip", "application/zip", full_package()),
+                                        ("design.glb", "model/gltf-binary", glb(booth_glb_document())))):
+            with self.subTest(media=model[1]):
+                accepted = self.create(create_body(renders, model), key=f"media-{number}")
+                self.reopen()
+                claim = self.runner.claim()
+                record = self.request(accepted.request_id)
+                original = list(self.provider.calls)
+                for bad_record, bad_claim in (
+                    (replace(record, workspace_id="ws_b"), claim),
+                    (replace(record, owner_subject="service:foreign"), claim),
+                    (replace(record, tenant_id="tenant.b"), claim),
+                    (replace(record, caller_id="caller.foreign"), claim),
+                    (replace(record, auth_mode="staff"), claim),
+                    (replace(record, request_id="qr_foreign"), replace(claim, request_id="qr_foreign")),
+                    (record, replace(claim, lease_token="0" * 32)),
+                ):
+                    self.assert_error("STATE_CONFLICT", self.uploads.load, bad_record, bad_claim)
+                self.assertEqual(self.provider.calls, original)
+                inputs = record.json("inputs_json")
+                inputs["designs"].reverse()
+                with self.admin() as connection:
+                    connection.execute("update sqag_quote_requests set inputs_json=? where request_id=?",
+                                       (json.dumps(inputs), record.request_id))
+                self.assert_error("DESIGN_REQUIRED", self.uploads.load, self.request(record.request_id), claim)
+                self.assertEqual(self.provider.calls, original)
+                with self.admin() as connection:
+                    connection.execute("update sqag_quote_requests set inputs_json=? where request_id=?",
+                                       (record.inputs_json, record.request_id))
+                metadata, content = self.uploads.load(record, claim)
+                self.assertEqual(content, tuple(entry[2] for entry in [*renders, model]))
+                self.assertEqual(self.provider.read_sizes[-3:], [entry.size_bytes + 1 for entry in metadata])
+                self.assertTrue(all(stream.closed for stream in self.provider.streams))
+                self.assertTrue(all(item.storage_key.endswith("-input.bin") for item in metadata))
+                self.runner.run(claim)
+                self.assertEqual(self.request(record.request_id).state, "awaiting_confirmation")
+                self.assertEqual(self.provider_calls, list(range(1, number + 2)))
+                self.assertIn("_design_evidence", self.step_payloads[-1])
+
+    def test_invalid_inputs_are_refused_before_any_put_or_custody_row(self):
+        unsafe_zip = package({"../escape.png": png()})
+        cases = (
+            (b'{"design_files":[{"name":"render.png","data_url":"https://example.test/render.png"}]}',
+             "DESIGN_REQUIRED", {}),
+            (b'{"design_files":[{"name":"render.png","data_url":"data:image/png;base64,@@@@"}]}',
+             "DESIGN_REQUIRED", {}),
+            (b'{"design_files":[],"notes":"a","notes":"b"}', "INVALID_REQUEST", {}),
+            (create_body([("front.png", "image/jpeg", png())]), "DESIGN_REQUIRED", {}),
+            (create_body([("cut.png", "image/png", png()[:40])]), "DESIGN_REQUIRED", {}),
+            (create_body([("front.png", "image/png", png())] * 9), "DESIGN_REQUIRED", {}),
+            (create_body([("plans.pdf", "application/pdf", b"%PDF-1.4\n%%EOF")]), "DESIGN_REQUIRED", {}),
+            (create_body([("plans.pdf", "application/pdf", support.synthetic_pdf(49))] * 2), "DESIGN_REQUIRED", {}),
+            (create_body(model=("design.zip", "application/zip", unsafe_zip)), "DESIGN_REQUIRED", {}),
+            (create_body(model=("design.zip", "application/zip", glb(booth_glb_document()))), "DESIGN_REQUIRED", {}),
+            (create_body(model=("model.fbx", "application/octet-stream", b"synthetic")), "INVALID_REQUEST", {}),
+            (create_body(notes="\ud800"), "INVALID_REQUEST", {}),
+            (create_body(), "INVALID_REQUEST", {"MAX_JOB_REQUEST_BYTES": 32}),
+            (create_body(model=("design.glb", "model/gltf-binary", glb(booth_glb_document()))),
+             "DESIGN_REQUIRED", {"MAX_DRAFT_SOURCE_BYTES": 1024}),
+        )
+        for index, (raw, code, overrides) in enumerate(cases):
+            with self.subTest(case=index), mock.patch.multiple(server, **overrides) if overrides else nullcontext():
+                self.assert_error(code, self.create, raw=raw)
+        self.assert_error("DESIGN_REQUIRED", self.create,
+                          raw=create_body([("front.png", "image/png", png() + b"\0" * (12 * 1024 * 1024))]))
+        self.assert_error("SCOPE_DENIED", self.create, owner="readonly")
+        self.assert_error("DESIGN_REQUIRED", self.service.create, self.ctx("confirm"), idempotency_key="meta",
+                          inputs=fixture.INPUTS)
+        self.assertEqual(self.provider.calls, [])
+        self.assertEqual(list(self.stored_files()), [])
+        self.assertEqual(self.counts(), (0, 0, 0))
+
+    def test_replay_never_touches_storage_and_retains_the_first_request_and_timers(self):
+        first_upload = create_body(notes="Check the booth walls.", client_reference="demo-1")
+        accepted = self.create(first_upload)
+        self.now += 1
+        original = list(self.provider.calls)
+        self.reopen()
+        replay = self.create(json.dumps(json.loads(first_upload), sort_keys=True, indent=1).encode())
+        self.assertEqual(replace(replay, replayed=False), accepted)
+        self.assertTrue(replay.replayed)
+        self.assertEqual(self.provider.calls, original)
+        self.assert_error("IDEMPOTENCY_CONFLICT", self.create,
+                          raw=create_body(notes="Check the floor.", client_reference="demo-1"))
+        record = self.request(accepted.request_id)
+        self.assertEqual((record.created_at, record.uploads_expire_at, record.expires_at),
+                         (fixture.START, fixture.START + qs.UPLOAD_SECONDS, fixture.START + qs.RESULT_SECONDS))
+        self.now = fixture.START + qs.RECEIPT_SECONDS
+        self.assert_error("RESULT_EXPIRED", self.create, raw=first_upload)
+        self.assertEqual(self.counts(), (1, 1, 1))
+        self.assertEqual(self.provider.calls, original)
+
+    def test_authority_is_revalidated_after_upload_and_before_publication(self):
+        owner = self.ctx("confirm")
+
+        def revoke(_):
+            with self.admin() as connection:
+                connection.execute("update sqag_quote_api_callers set state='revoked', revoked_at=? "
+                                   "where tenant_id=? and caller_id=?", (self.now, owner.tenant_id, owner.caller_id))
+
+        self.provider.hooks["PUT"] = revoke
+        self.assert_error("AUTH_REQUIRED", self.service.create_from_uploads, owner, idempotency_key="revoked",
+                          raw_body=create_body())
+        self.assertEqual(self.counts(), (0, 0, 0))
+        staged, = self.stored_files()
+        self.assertIsNone(staged["attached_request_id"])
+        self.assertEqual(staged["write_state"], "written")
+
+    def test_expiry_at_analysis_boundary_refuses_after_successful_preflight(self):
+        accepted = self.create()
+        record = self.request(accepted.request_id)
+        self.now = record.uploads_expire_at - 1
+        draft = self.steps.draft_private
+
+        def enter_analysis(request, contents, *, before_analysis):
+            def advance():
+                self.now += 1
+                before_analysis()
+            return draft(request, contents, before_analysis=advance)
+
+        with mock.patch.object(self.steps, "draft_private", side_effect=enter_analysis):
+            self.runner.run_once()
+        self.assertEqual(self.job(accepted.job_id).error_code, "RESULT_EXPIRED")
+        self.assertEqual(self.spend_marks, [])
+        self.assertEqual(self.provider_calls, [])
+
+    def test_commit_failure_rolls_back_and_lost_reply_reads_the_durable_receipt(self):
+        for outcome in ("rollback", "lost_reply"):
+            with self.subTest(outcome=outcome):
+                transactions = 0
+
+                @contextmanager
+                def fault():
+                    nonlocal transactions
+                    transactions += 1
+                    target = transactions == 2
+                    with self.runtime() as connection:
+                        yield connection
+                        if target and outcome == "rollback":
+                            raise TimeoutError("synthetic commit failure")
+                    if target and outcome == "lost_reply":
+                        raise TimeoutError("synthetic acknowledgement loss")
+
+                self.reopen(service_connections=fault)
+                if outcome == "rollback":
+                    self.assert_error("CAPACITY_UNAVAILABLE", self.create, key=outcome)
+                    self.assertEqual(self.counts(), (0, 0, 0))
+                    self.assertTrue(all(row["attached_request_id"] is None for row in self.stored_files()))
+                    self.now += STAGING_SECONDS
+                    self.reopen()
+                    self.create(key=outcome)
+                else:
+                    accepted = self.create(key=outcome)
+                    self.assertTrue(accepted.replayed)
+                    before = list(self.provider.calls)
+                    self.assertEqual(self.create(key=outcome), accepted)
+                    self.assertEqual(self.provider.calls, before)
+        self.assertEqual(self.counts(), (2, 2, 2))
+        self.assertEqual(sum(row["attached_request_id"] is not None for row in self.stored_files()), 2)
+
+    def test_expiry_boundaries_and_corrupt_or_unavailable_gets_precede_spend(self):
+        def outage(key):
+            raise TimeoutError("synthetic GET outage")
+
+        for index, (operation, expected, state) in enumerate((
+                ("missing", "DESIGN_REQUIRED", "needs_input"),
+                ("wrong_metadata", "DESIGN_REQUIRED", "needs_input"),
+                ("wrong_bytes", "DESIGN_REQUIRED", "needs_input"),
+                ("outage", "CAPACITY_UNAVAILABLE", "failed"),
+                ("expires_during_get", "RESULT_EXPIRED", "failed"),
+                ("exactly_expired", "RESULT_EXPIRED", "failed"),
+                ("one_tick_left", None, "awaiting_confirmation"),
+        )):
+            with self.subTest(operation=operation):
+                accepted = self.create(key=f"input-{index}")
+                record = self.request(accepted.request_id)
+                key = next(row["storage_key"] for row in self.stored_files() if row["attached_request_id"] == record.request_id)
+                data, metadata = self.provider.objects[key]
+                before = len(self.provider.calls)
+                if operation == "missing":
+                    del self.provider.objects[key]
+                elif operation == "wrong_metadata":
+                    metadata["ContentType"] = "image/webp"
+                elif operation == "wrong_bytes":
+                    self.provider.objects[key] = (b"\0" + data[1:], metadata)
+                elif operation == "outage":
+                    self.provider.hooks["GET"] = outage
+                elif operation == "expires_during_get":
+                    self.now = record.uploads_expire_at - 1
+                    self.provider.hooks["GET"] = lambda _: setattr(self, "now", record.uploads_expire_at)
+                elif operation == "exactly_expired":
+                    self.now = record.uploads_expire_at
+                else:
+                    self.now = record.uploads_expire_at - 1
+                self.runner.run_once()
+                self.provider.hooks.clear()
+                self.assertEqual((self.request(record.request_id).state, self.job(accepted.job_id).error_code),
+                                 (state, expected))
+                if expected is not None:
+                    self.assertEqual(self.spend_marks, [])
+                if operation == "exactly_expired":
+                    self.assertEqual(len(self.provider.calls), before)
+                    self.assert_error("RESULT_EXPIRED", self.service.draft, self.ctx("confirm"), record.request_id,
+                                      idempotency_key="at-deadline")
+                    self.assertEqual(self.cleanup.reconcile(*self.target(next(
+                        row for row in self.stored_files() if row["attached_request_id"] == record.request_id))),
+                        "committed")
+        self.assertEqual(len(self.spend_marks), 1)
+        self.assertEqual(self.provider_calls, [1])
+
+    def test_restart_stages_are_durable_and_cleanup_requires_a_clear_exact_hold(self):
+        renders = [("front.png", "image/png", png()), ("back.png", "image/png", png(shade=50))]
+        for index, crash_after in enumerate((0, 1, 2)):
+            with self.subTest(crash_after=crash_after):
+                key = f"crash-{index}"
+                current = self.uploads.transfer
+
+                def crash_before(staged, sources):
+                    if crash_after == 0:
+                        raise fixture.Crash()
+                    current(staged, sources)
+                    raise fixture.Crash()
+
+                gets = 0
+
+                def crash_during(key):
+                    nonlocal gets
+                    gets += 1
+                    if crash_after == 1 and gets == 1:
+                        raise fixture.Crash()
+
+                self.provider.hooks["GET"] = crash_during
+                with mock.patch.object(self.uploads, "transfer", side_effect=crash_before), self.assertRaises(fixture.Crash):
+                    self.create(create_body(renders), key=key)
+                self.provider.hooks.clear()
+                self.reopen()
+                self.assertEqual(self.counts(), (0, 0, 0))
+                files = [row for row in self.stored_files() if row["lease_until"] == self.now + STAGING_SECONDS]
+                self.assertEqual(len(files), 2)
+                target, unrelated = map(self.target, files)
+                self.now += STAGING_SECONDS - 1
+                self.assertEqual(self.cleanup.reconcile(*target), "staging")
+                self.now += 1
+                self.assertEqual(self.cleanup.reconcile(*target), "unknown_hold")
+                self.assertEqual(self.cleanup.set_hold(*target, held=True), "held")
+                self.assertEqual(self.cleanup.reconcile(*target), "held")
+                self.cleanup.set_hold(*unrelated, held=False)
+                self.assertEqual(self.cleanup.reconcile(*unrelated), "reconciled")
+                self.cleanup.set_hold(*target, held=False)
+                self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
+                self.assertEqual(self.cleanup.set_hold(*target, held=True), "reconciled")
+
+    def test_takeover_fences_late_writer_and_orders_hold_during_delete(self):
+        ready, release = threading.Event(), threading.Event()
+        first_key = []
+        errors = []
+
+        def block_first(key):
+            if not first_key:
+                first_key.append(key)
+                ready.set()
+                if not release.wait(15):
+                    raise TimeoutError("synthetic PUT did not resume")
+
+        def writer():
+            try:
+                self.create()
+            except BaseException as error:
+                errors.append(error)
+
+        self.provider.hooks["PUT"] = block_first
+        thread = threading.Thread(target=writer)
+        thread.start()
+        try:
+            self.assertTrue(ready.wait(15))
+            self.assert_error("CAPACITY_UNAVAILABLE", self.create)
+            self.assert_error("IDEMPOTENCY_CONFLICT", self.create, raw=create_body(notes="Other booth details."))
+            old, = self.stored_files()
+            target = self.target(old)
+            self.now += STAGING_SECONDS
+            self.cleanup.set_hold(*target, held=False)
+            self.assertEqual(self.cleanup.reconcile(*target), "pending")
+            self.assertNotIn(("HEAD", old["storage_key"]), self.provider.calls)
+            accepted = self.create()
+        finally:
+            release.set()
+            thread.join(15)
+        self.assertFalse(thread.is_alive())
+        # A same-body late finaliser either sees the winning receipt or abandons its own lease.
+        self.assertTrue(not errors or len(errors) == 1 and getattr(errors[0], "code", None) == "CAPACITY_UNAVAILABLE")
+        self.assertEqual(self.counts(), (1, 1, 1))
+        new = next(row for row in self.stored_files() if row["attached_request_id"] == accepted.request_id)
+        self.assertNotEqual(old["storage_key"], new["storage_key"])
+        self.assertIn(old["storage_key"], self.provider.objects)
+        hold_results = []
+        self.provider.hooks["DELETE"] = lambda _: hold_results.append(self.cleanup.set_hold(*target, held=True))
+        self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
+        self.assertEqual(hold_results, ["pending"])
+        self.assertIn(new["storage_key"], self.provider.objects)
+        self.assertEqual(self.cleanup.reconcile(*self.target(new)), "committed")
+
+    def test_provider_outages_retain_exact_unknown_put_and_delete_records(self):
+        def outage(key):
+            raise TimeoutError("synthetic outage with an uncertain result")
+
+        self.provider.hooks["PUT"] = outage
+        self.assert_error("CAPACITY_UNAVAILABLE", self.create, key="uncertain-put")
+        put, = self.stored_files()
+        self.assertEqual(put["write_state"], "writing")
+        self.cleanup.set_hold(*self.target(put), held=False)
+        self.assertEqual(self.cleanup.reconcile(*self.target(put)), "pending")
+        self.assertNotIn(("HEAD", put["storage_key"]), self.provider.calls)
+        self.assertEqual(self.counts(), (0, 0, 0))
+        self.provider.hooks.clear()
+
+        self.provider.hooks["GET"] = outage
+        self.assert_error("CAPACITY_UNAVAILABLE", self.create, key="verify-outage")
+        stored = next(row for row in self.stored_files() if row["write_state"] == "written")
+        target = self.target(stored)
+        self.cleanup.set_hold(*target, held=False)
+        self.provider.hooks["HEAD"] = outage
+        self.assertEqual(self.cleanup.reconcile(*target), "pending")
+        self.assertNotIn(("DELETE", stored["storage_key"]), self.provider.calls)
+        self.provider.hooks.clear()
+
+        def missing_bucket(key):
+            raise UnavailableNamespace()
+
+        self.provider.hooks["HEAD"] = missing_bucket
+        self.assertEqual(self.cleanup.reconcile(*target), "pending")
+        self.assertNotIn(("DELETE", stored["storage_key"]), self.provider.calls)
+        self.provider.hooks.clear()
+        _, metadata = self.provider.objects[stored["storage_key"]]
+        metadata["ContentType"] = "image/webp"
+        self.assertEqual(self.cleanup.reconcile(*target), "pending")
+        self.assertNotIn(("DELETE", stored["storage_key"]), self.provider.calls)
+        metadata["ContentType"] = "image/png"
+
+        def lost_delete_reply(key):
+            self.provider.objects.pop(key)
+            outage(key)
+
+        self.provider.hooks["DELETE"] = lost_delete_reply
+        self.assertEqual(self.cleanup.reconcile(*target), "pending")
+        self.provider.hooks.clear()
+        self.reopen()
+        self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
+        self.assertEqual(self.provider.calls.count(("DELETE", stored["storage_key"])), 1)
+        self.assertEqual(self.counts(), (0, 0, 0))
+        self.assertEqual(self.spend_marks, [])
+
+
+class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
+    setUp = fixture.SQLiteQuoteServiceTest.setUp
+    transaction = fixture.SQLiteQuoteServiceTest.transaction
+    admin = fixture.SQLiteQuoteServiceTest.admin
+    maintenance_transaction = transaction
+
+
+@unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
+class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
+    migration_head = migrations.QUOTE_API_UPLOADS_MIGRATION_ID
+    setUp = fixture.PostgresQuoteServiceTest.setUp
+    transaction = fixture.PostgresQuoteServiceTest.transaction
+    admin = fixture.PostgresQuoteServiceTest.admin
+
+    @contextmanager
+    def maintenance_transaction(self):
+        from tests.disposable_database_mode import bootstrap_settings, role_url
+
+        url = role_url(bootstrap_settings(), "sqag_maintenance", self.database.name)
+        with self.psycopg.connect(url, row_factory=self.dict_row) as connection:
+            yield self.adapter(connection)
+
+    def test_migration_016_runtime_and_maintenance_privileges_and_readiness(self):
+        accepted = self.create()
+        self.assertEqual(self.counts(), (1, 1, 1))
+        with self.runtime() as connection:
+            self.assertTrue(quote_api_readiness.verify_quote_api_readiness(
+                connection, fixture.ROOT / "migrations", require_uploads=True))
+            self.assertEqual(connection.execute(
+                "select public.sqag_quote_api_uploads_ready(?) as ready", ("0" * 64,)).fetchone(), {"ready": False})
+        for statement in (
+            "select * from public.sqag_quote_upload_cleanup",
+            "select * from public.sqag_schema_migrations",
+            "delete from public.sqag_quote_upload_files",
+            "update public.sqag_quote_upload_files set storage_key='wrong'",
+        ):
+            with self.subTest(statement=statement), self.assertRaises(self.psycopg.errors.InsufficientPrivilege):
+                with self.runtime() as connection:
+                    connection.execute(statement)
+        for statement in (
+            "update public.sqag_quote_upload_attempts set attached_request_id=null",
+            "update public.sqag_quote_upload_files set write_state='written'",
+            "select public.sqag_quote_api_uploads_ready('unverified')",
+        ):
+            with self.subTest(statement=statement), self.assertRaises(self.psycopg.errors.InsufficientPrivilege):
+                with self.maintenance() as connection:
+                    connection.execute(statement)
+        self.assertEqual(self.request(accepted.request_id).state, "drafting")
+
+    def test_015_to_016_prefix_allows_existing_startup_and_requires_new_proof_before_composition(self):
+        from tests.disposable_database_mode import DisposableDatabase, role_url
+
+        prefix = DisposableDatabase(self.database.settings, migration_head=migrations.QUOTE_API_READINESS_MIGRATION_ID)
+        self.addCleanup(prefix.drop)
+        prefix.create()
+        source = fixture.ROOT / "migrations"
+        manifest = migrations.migration_manifest(source)
+        with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
+            runtime = self.adapter(connection)
+            self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source))
+            self.assertFalse(quote_api_readiness.verify_quote_api_readiness(runtime, source, require_uploads=True))
+        migrator_url = role_url(prefix.settings, "sqag_migrator", prefix.name)
+        with self.psycopg.connect(migrator_url, row_factory=self.dict_row) as connection:
+            migrator = self.adapter(connection)
+            pending = migrations.inspect_postgres_migrations(migrator, manifest)
+            self.assertEqual(pending["blockers"], [])
+            self.assertEqual(pending["pendingMigrationIds"], [self.migration_head])
+            self.assertEqual(migrations.apply_postgres_migrations(migrator, manifest)["appliedNow"],
+                             [self.migration_head])
+        with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
+            runtime = self.adapter(connection)
+            self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source))
+            self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source, require_uploads=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

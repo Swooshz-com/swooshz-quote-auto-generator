@@ -32,6 +32,15 @@ API_RUNTIME_COLUMN_PRIVILEGES = {
         "UPDATE": list(_CALLER_COUNTER_COLUMNS),
     },
 }
+API_UPLOAD_RUNTIME_TABLE_PRIVILEGES = {
+    "sqag_quote_upload_attempts": ("SELECT", "INSERT"),
+    "sqag_quote_upload_files": ("SELECT", "INSERT"),
+    "sqag_quote_upload_cleanup": (),
+}
+API_UPLOAD_RUNTIME_COLUMN_PRIVILEGES = {
+    "sqag_quote_upload_attempts": {"UPDATE": ["abandoned_at", "attached_request_id"]},
+    "sqag_quote_upload_files": {"UPDATE": ["write_state"]},
+}
 _TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
 _COLUMN_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
 _PROOF_NAME = migrations.QUOTE_API_READINESS_ROUTINE
@@ -49,8 +58,8 @@ def _one_true(rows):
             and rows[0].keys() == {"ready"} and rows[0]["ready"] is True)
 
 
-def _required_catalog_matches(connection, manifest):
-    routine_specs = [routine for spec in _REQUIRED_OBJECTS for routine in spec.routines]
+def _required_catalog_matches(connection, manifest, required_objects, proof_names):
+    routine_specs = [routine for spec in required_objects for routine in spec.routines]
     routines, acls = migrations._fetch_public_routines(connection, [spec.name for spec in routine_specs])
     if routines.keys() != {spec.key for spec in routine_specs}:
         return False
@@ -60,7 +69,7 @@ def _required_catalog_matches(connection, manifest):
             candidates[0], spec, acls.get(spec.key, ()), manifest,
         ):
             return False
-        if (spec.name == _PROOF_NAME
+        if (spec.name in proof_names
                 and candidates[0]["function_body"] != migrations._canonical_routine_body(spec, manifest)):
             return False
 
@@ -71,7 +80,7 @@ def _required_catalog_matches(connection, manifest):
     triggers = {
         migrations._trigger_identity(row): row for row in migrations._fetch_public_triggers(connection)
     }
-    for spec in _REQUIRED_OBJECTS:
+    for spec in required_objects:
         if any(table.name not in tables or not migrations._table_matches(tables[table.name], table)
                for table in spec.tables):
             return False
@@ -85,16 +94,20 @@ def _required_catalog_matches(connection, manifest):
     return True
 
 
-def _runtime_privileges_match(connection):
+def _runtime_privileges_match(connection, required_objects, *, require_uploads):
     table_grants = {**API_RUNTIME_TABLE_PRIVILEGES, migrations.LEDGER_TABLE: ()}
+    column_grants = dict(API_RUNTIME_COLUMN_PRIVILEGES)
+    if require_uploads:
+        table_grants.update(API_UPLOAD_RUNTIME_TABLE_PRIVILEGES)
+        column_grants.update(API_UPLOAD_RUNTIME_COLUMN_PRIVILEGES)
     table_checks = [
         ("public." + name, privilege, privilege in granted)
         for name, granted in table_grants.items() for privilege in _TABLE_PRIVILEGES
     ]
     column_checks = [
         ("public." + table.name, column.name, privilege, privilege in table_grants[table.name]
-         or column.name in API_RUNTIME_COLUMN_PRIVILEGES.get(table.name, {}).get(privilege, ()))
-        for spec in _REQUIRED_OBJECTS for table in spec.tables
+         or column.name in column_grants.get(table.name, {}).get(privilege, ()))
+        for spec in required_objects for table in spec.tables
         for column in table.columns for privilege in _COLUMN_PRIVILEGES
     ]
     table_names, table_privileges, table_expected = map(list, zip(*table_checks))
@@ -138,14 +151,24 @@ select
     return _one_true(rows)
 
 
-def verify_quote_api_readiness(connection, migrations_dir):
+def verify_quote_api_readiness(connection, migrations_dir, *, require_uploads=False):
     """Check the bounded runtime snapshot without reading ledger or business rows directly."""
     manifest = migrations.migration_manifest(migrations_dir)
-    service = next(item for item in manifest if item.migration_id == migrations.QUOTE_SERVICE_MIGRATION_ID)
-    if not _required_catalog_matches(connection, manifest) or not _runtime_privileges_match(connection):
+    checks = {migrations.QUOTE_SERVICE_MIGRATION_ID: _PROOF_NAME}
+    required = _REQUIRED_OBJECTS
+    if require_uploads:
+        checks[migrations.QUOTE_API_UPLOADS_MIGRATION_ID] = migrations.QUOTE_API_UPLOADS_ROUTINE
+        required += tuple(spec for spec in migrations.MIGRATION_OBJECTS
+                          if spec.migration_id == migrations.QUOTE_API_UPLOADS_MIGRATION_ID)
+    if not _required_catalog_matches(connection, manifest, required, checks.values()) or not _runtime_privileges_match(
+            connection, required, require_uploads=require_uploads):
         return False
-    rows = connection.execute(
-        "select public.sqag_quote_api_startup_ready(cast(? as text)) as ready",
-        (service.checksum_sha256,),
-    ).fetchall()
-    return _one_true(rows)
+    for item in manifest:
+        if item.migration_id not in checks:
+            continue
+        routine = checks[item.migration_id]
+        rows = connection.execute(f"select public.{routine}(cast(? as text)) as ready",
+                                  (item.checksum_sha256,)).fetchall()
+        if not _one_true(rows):
+            return False
+    return True

@@ -27325,7 +27325,7 @@ def draft_request_invalid(stage: str = "request_envelope", reason: str = "invali
 def validate_draft_media(
     data_url: Any, max_bytes: int | None = None, *, stage: str = "reference_media",
     max_long_edge: int | None = None, upload: bool = False, header_only: bool = False,
-    catalog: bool = False,
+    catalog: bool = False, pdf_page_counts: list[int] | None = None,
 ) -> str:
     """Validate in memory; never retain supplied media or parser errors.
 
@@ -27384,6 +27384,8 @@ def validate_draft_media(
                             draft_request_invalid(stage, "invalid_media_format")
                     finally:
                         page.close()
+                if pdf_page_counts is not None:
+                    pdf_page_counts.append(len(document))
             finally:
                 document.close()
         else:
