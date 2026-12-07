@@ -113,7 +113,7 @@ def decode_upload_body(raw_body):
             media = prefix.removeprefix("data:").removesuffix(";base64")
             if prefix != f"data:{media};base64" or media not in _RENDER_TYPES:
                 raise ServiceError("DESIGN_REQUIRED")
-            limit = min(remaining, server.MAX_PDF_BYTES if media == "application/pd" else API_LIMITS["image_bytes"])
+            limit = min(remaining, server.MAX_PDF_BYTES if media == "application/pdf" else API_LIMITS["image_bytes"])
             data = _decode(encoded, limit)
             try:
                 server.validate_draft_media(url, limit, pdf_page_counts=pdf_pages)
@@ -353,8 +353,9 @@ class AbandonedUploadCleanup:
         return attempt, file
 
     def _decision(self, connection, version):
-        return _one(self._store.x(connection, "select hold_state, phase from public.sqag_quote_upload_cleanup where version_id=?",
-                                  (version,)), ("hold_state", "phase"))
+        return _one(self._store.x(connection, "select hold_state, phase, delete_token "
+                                  "from public.sqag_quote_upload_cleanup where version_id=?", (version,)),
+                    ("hold_state", "phase", "delete_token"))
 
     def set_hold(self, workspace, attempt_id, version, *, held: bool):
         if type(held) is not bool:
@@ -368,7 +369,7 @@ class AbandonedUploadCleanup:
             self._store.x(connection, "insert into public.sqag_quote_upload_cleanup (version_id, hold_state) values (?,?) "
                           "on conflict (version_id) do update set hold_state=excluded.hold_state",
                           (version, "held" if held else "clear"))
-            if decision is not None and decision["phase"] in ("deleting", "pending"):
+            if decision is not None and decision["phase"] == "deleting":
                 return "pending"
             return "held" if held else "clear"
 
@@ -387,41 +388,82 @@ class AbandonedUploadCleanup:
                     return "staging"
                 self._store.x(connection, "update public.sqag_quote_upload_attempts set abandoned_at=? where workspace_id=? and attempt_id=?",
                               (now, workspace, attempt_id))
+                attempt["abandoned_at"] = now
             decision = self._decision(connection, version)
             if decision is None:
                 return "unknown_hold"
             if decision["phase"] == "reconciled":
                 return "reconciled"
-            if decision["phase"] == "deleting":
-                return "pending"
-            may_delete = decision["hold_state"] == "clear"
-            if not may_delete and decision["phase"] == "idle":
-                return "held"
-            # A crash or unknown PUT outcome can leave a late write. A 404 proves nothing here.
-            if file["write_state"] == "writing":
+            if not self._writer_fenced(attempt, file):
                 return "pending"
             item = _file_metadata(file, attempt["staged_at"])
-            self._store.x(connection, "update public.sqag_quote_upload_cleanup set phase='deleting', delete_token=? where version_id=?",
-                          (token, version))
-            return item, may_delete
+            if decision["phase"] == "deleting":
+                # The previous operation may have reached the backend. Recover by observation only.
+                return item, "deleting", decision["delete_token"]
+            if decision["hold_state"] == "held":
+                return "held"
+            self._store.x(connection, "update public.sqag_quote_upload_cleanup set phase='claimed', delete_token=? "
+                          "where version_id=?", (token, version))
+            return item, "claimed", token
 
         decision = self._tx.run(claim)
         if isinstance(decision, str):
             return decision
-        item, may_delete = decision
+        item, phase, claim_token = decision
+
+        def current(connection):
+            attempt, file = self._target(connection, workspace, attempt_id, version)
+            state = self._decision(connection, version)
+            if state is not None and state["phase"] == "reconciled":
+                return "reconciled"
+            if (not self._writer_fenced(attempt, file) or _file_metadata(file, attempt["staged_at"]) != item
+                    or state is None or state["phase"] != phase or state["delete_token"] != claim_token):
+                return "pending"
+            return state
+
+        def authorise_delete(connection):
+            state = current(connection)
+            if isinstance(state, str):
+                return state
+            if state["hold_state"] != "clear":
+                return "held"
+            result = self._store.x(connection, "update public.sqag_quote_upload_cleanup set phase='deleting' "
+                                   "where version_id=? and phase='claimed' and delete_token=?",
+                                   (version, claim_token))
+            return "deleting" if result.rowcount == 1 else "pending"
+
+        def settle_absence(connection):
+            state = current(connection)
+            if isinstance(state, str):
+                return state
+            result = self._store.x(connection, "update public.sqag_quote_upload_cleanup "
+                                   "set phase='reconciled', delete_token=null "
+                                   "where version_id=? and phase=? and delete_token=?",
+                                   (version, phase, claim_token))
+            return "reconciled" if result.rowcount == 1 else "pending"
+
         try:
             exists = self._backend.private_upload_exists(item, workspace_id=workspace)
-            confirmed = (exists is False or (may_delete and exists is True and
-                         self._backend.delete_artifact(item, workspace_id=workspace) is True))
         except ObjectStorageContractError:
-            confirmed = False
+            return "pending"
+        if exists is False:
+            return self._tx.run(settle_absence)
+        if exists is not True or phase == "deleting":
+            return "pending"
 
-        def finish(connection):
-            self._target(connection, workspace, attempt_id, version)
-            phase = "reconciled" if confirmed else "pending"
-            result = self._store.x(connection, "update public.sqag_quote_upload_cleanup set phase=?, delete_token=null "
-                                   "where version_id=? and phase='deleting' and delete_token=?",
-                                   (phase, version, token))
-            return phase if result.rowcount == 1 else "pending"
+        outcome = self._tx.run(authorise_delete)
+        if outcome != "deleting":
+            return outcome
+        phase = "deleting"
+        try:
+            if self._backend.delete_artifact(item, workspace_id=workspace) is not True:
+                return "pending"
+        except ObjectStorageContractError:
+            return "pending"
+        return self._tx.run(settle_absence)
 
-        return self._tx.run(finish)
+    @staticmethod
+    def _writer_fenced(attempt, file):
+        # Abandonment blocks new PUTs. A 'writing' file may still receive an old PUT.
+        return (attempt["abandoned_at"] is not None and attempt["attached_request_id"] is None
+                and file["write_state"] in ("reserved", "written"))

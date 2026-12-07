@@ -42,9 +42,9 @@ create table public.sqag_quote_upload_files (
 create table public.sqag_quote_upload_cleanup (
   version_id text primary key references public.sqag_quote_upload_files (version_id) on update restrict on delete restrict,
   hold_state text not null check (hold_state in ('clear','held')),
-  phase text not null default 'idle' check (phase in ('idle','deleting','pending','reconciled')),
+  phase text not null default 'idle' check (phase in ('idle','claimed','deleting','reconciled')),
   delete_token text,
-  check ((phase = 'deleting') = (delete_token is not null))
+  check ((phase in ('claimed','deleting')) = (delete_token is not null))
 );
 
 -- Expose only a proof of the fixed migration 016 ledger row, never ledger access.

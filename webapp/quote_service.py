@@ -916,21 +916,40 @@ class QuoteJobRunner:
     def _run_private_draft(self, claim, record):
         marked = False
 
-        def fence(connection, manifest, *, mark=False):
+        def check_deadlines(lease_expires_at):
             now = self._now()
-            held = self._held(connection, claim, now)
-            latest = self._now()
-            if held is None or held[1] != record or held[0].paid_step is not None or latest >= held[0].lease_expires_at:
+            if now >= record.uploads_expire_at:
+                raise ServiceError("RESULT_EXPIRED")
+            if now >= lease_expires_at:
                 raise ServiceError("STATE_CONFLICT")
-            if self._uploads.manifest(connection, record, claim, latest) != manifest:
+            return now
+
+        def fence(connection, manifest, *, mark=False):
+            held = self._held(connection, claim, self._now())
+            if held is None or held[1] != record or held[0].paid_step is not None:
+                raise ServiceError("STATE_CONFLICT")
+            job, _ = held
+            now = check_deadlines(job.lease_expires_at)
+            selected = self._uploads.manifest(connection, record, claim, now)
+            now = check_deadlines(job.lease_expires_at)
+            if selected != manifest:
                 raise ServiceError("DESIGN_REQUIRED")
             if mark:
-                self._store.update_job(connection, held[0], latest, paid_step="draft")
+                self._store.update_job(connection, job, now, paid_step="draft")
+            return job.lease_expires_at
 
         def before_analysis():
             nonlocal marked
-            self._tx.run(lambda connection: fence(connection, manifest, mark=True))
+            lease_expires_at = self._tx.run(lambda connection: fence(connection, manifest, mark=True))
             marked = True
+            try:
+                # The marker's commit may itself have taken us past a deadline.
+                check_deadlines(lease_expires_at)
+            except ServiceError:
+                # This callback has not let analysis begin. Release only its own unused marker.
+                self._tx.run(lambda connection: self._release_unspent_draft(connection, claim))
+                marked = False
+                raise
 
         try:
             if self._uploads is None:
@@ -949,6 +968,12 @@ class QuoteJobRunner:
             return False
         return self._tx.run(lambda connection: self._finish(connection, claim, "draft", outcome,
                                                              private_mark=marked))
+
+    def _release_unspent_draft(self, connection, claim):
+        now = self._now()
+        held = self._held(connection, claim, now)
+        if held is not None and held[0].paid_step == "draft":
+            self._store.update_job(connection, held[0], now, paid_step=None)
 
     def _private_draft_failed(self, connection, claim, code):
         now = self._now()

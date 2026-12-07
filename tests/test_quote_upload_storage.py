@@ -12,6 +12,7 @@ from unittest import mock
 
 from tests import quote_steps_support as support, test_quote_service as fixture
 from tests.test_model_intake import booth_glb_document, full_package, glb, package, png
+from tests.test_pdf_reference_limits import padded_pdf
 from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
 from webapp.object_storage import S3CompatibleObjectStorageBackend
 from webapp.quote_steps import FeatureCores, FeatureSteps
@@ -304,6 +305,128 @@ class UploadCases:
         self.assertEqual(self.spend_marks, [])
         self.assertEqual(self.provider_calls, [])
 
+    def test_deadlines_crossing_inside_the_final_manifest_read_stop_analysis(self):
+        for deadline in ("upload", "lease"):
+            with self.subTest(deadline=deadline):
+                accepted = self.create(key=f"manifest-{deadline}")
+                record = self.request(accepted.request_id)
+                if deadline == "upload":
+                    self.now = record.uploads_expire_at - 1
+                claim = self.runner.claim()
+                job = self.job(accepted.job_id)
+                boundary = record.uploads_expire_at if deadline == "upload" else job.lease_expires_at
+                self.now = boundary - 1
+                read_manifest = self.uploads.manifest
+                prior_drafts = len(self.step_payloads)
+
+                def advance_after_read(*args):
+                    manifest = read_manifest(*args)
+                    if len(self.step_payloads) > prior_drafts:
+                        self.now = boundary
+                    return manifest
+
+                with mock.patch.object(self.uploads, "manifest", side_effect=advance_after_read):
+                    self.runner.run(claim)
+                self.assertEqual(self.spend_marks, [])
+                self.assertEqual(self.provider_calls, [])
+                rejected = self.job(accepted.job_id)
+                self.assertIsNone(rejected.paid_step)
+                if deadline == "upload":
+                    self.assertEqual(rejected.error_code, "RESULT_EXPIRED")
+                else:
+                    self.assertIsNone(rejected.error_code)
+                    self.assertTrue(self.runner.run_once())
+                    self.assertEqual(self.provider_calls, [1])
+                    self.assertEqual(self.job(accepted.job_id).state, "completed")
+
+    def test_deadlines_crossing_the_paid_marker_commit_prevent_handoff(self):
+        for deadline in ("upload", "lease"):
+            with self.subTest(deadline=deadline):
+                accepted = self.create(key=f"commit-{deadline}")
+                record = self.request(accepted.request_id)
+                if deadline == "upload":
+                    self.now = record.uploads_expire_at - 1
+                claim = self.runner.claim()
+                boundary = (record.uploads_expire_at if deadline == "upload"
+                            else self.job(accepted.job_id).lease_expires_at)
+                saw_marker = False
+                original_update = self.runner._store.update_job
+
+                def update(*args, **changes):
+                    nonlocal saw_marker
+                    result = original_update(*args, **changes)
+                    saw_marker |= changes.get("paid_step") == "draft"
+                    return result
+
+                @contextmanager
+                def advance_at_commit():
+                    with self.runtime() as connection:
+                        yield connection
+                    if saw_marker:
+                        self.now = boundary
+
+                with (mock.patch.object(self.runner._store, "update_job", side_effect=update),
+                      mock.patch.object(self.runner._tx, "_connections", advance_at_commit)):
+                    self.runner.run(claim)
+                self.assertTrue(saw_marker)
+                self.assertEqual(self.spend_marks, [])
+                self.assertEqual(self.provider_calls, [])
+                job = self.job(accepted.job_id)
+                self.assertIsNone(job.paid_step)
+                if deadline == "upload":
+                    self.assertEqual(job.error_code, "RESULT_EXPIRED")
+                else:
+                    self.assertIsNone(job.error_code)
+                    self.assertTrue(self.runner.run_once())
+                    self.assertEqual(self.provider_calls, [1])
+
+    def test_pdf_at_48_mib_is_admitted_and_oversized_pdf_is_refused_before_put(self):
+        maximum = 48 * 1024 * 1024
+        for size in (maximum, maximum + 1):
+            with self.subTest(size=size):
+                raw = json.dumps({"design_files": [{"name": "plans.pdf", "data_url": padded_pdf(size)}]}).encode()
+                calls = len(self.provider.calls)
+                if size == maximum:
+                    self.create(raw)
+                    (stored, headers), = self.provider.objects.values()
+                    self.assertEqual((len(stored), headers["ContentType"]), (maximum, "application/pdf"))
+                    self.assertEqual(self.counts(), (1, 1, 1))
+                    self.provider.objects.clear()
+                else:
+                    self.assert_error("DESIGN_REQUIRED", self.create, raw=raw, key="large-pdf")
+                    self.assertEqual(len(self.provider.calls), calls)
+                    self.assertEqual(self.counts(), (1, 1, 1))
+                del raw
+
+    def test_mixed_pdf_and_image_share_the_decoded_byte_budget(self):
+        pdf, image = support.synthetic_pdf(1), png()
+        raw = create_body([("plans.pdf", "application/pdf", pdf), ("front.png", "image/png", image)])
+        total = len(pdf) + len(image)
+        with mock.patch.object(server, "MAX_DRAFT_SOURCE_BYTES", total - 1):
+            self.assert_error("DESIGN_REQUIRED", self.create, raw=raw)
+        self.assertEqual(self.provider.calls, [])
+        with mock.patch.object(server, "MAX_DRAFT_SOURCE_BYTES", total):
+            self.create(raw)
+        self.assertEqual([action for action, _ in self.provider.calls], ["PUT", "GET", "PUT", "GET"])
+
+    def test_private_draft_reclaimed_after_provider_entry_requires_recovery(self):
+        accepted = self.create()
+        analyse = self.steps._cores.draft
+
+        def interrupt(*args, **kwargs):
+            analyse(*args, **kwargs)
+            raise fixture.Crash()
+
+        with (mock.patch.object(self.steps, "_cores", replace(self.steps._cores, draft=interrupt)),
+              self.assertRaises(fixture.Crash)):
+            self.runner.run_once()
+        self.assertEqual(self.job(accepted.job_id).paid_step, "draft")
+        self.now = self.job(accepted.job_id).lease_expires_at
+        self.reopen()
+        self.assertFalse(self.runner.run_once())
+        self.assertEqual(self.job(accepted.job_id).error_code, "RECOVERY_REQUIRED")
+        self.assertEqual(self.provider_calls, [1])
+
     def test_commit_failure_rolls_back_and_lost_reply_reads_the_durable_receipt(self):
         for outcome in ("rollback", "lost_reply"):
             with self.subTest(outcome=outcome):
@@ -528,6 +651,111 @@ class UploadCases:
         self.assertEqual(self.provider.calls.count(("DELETE", stored["storage_key"])), 1)
         self.assertEqual(self.counts(), (0, 0, 0))
         self.assertEqual(self.spend_marks, [])
+
+    def abandoned_version(self, key):
+        def offline(_):
+            raise TimeoutError("synthetic verification outage")
+
+        self.provider.hooks["GET"] = offline
+        try:
+            self.assert_error("CAPACITY_UNAVAILABLE", self.create, key=key)
+        finally:
+            self.provider.hooks.clear()
+        entry = next(row for row in self.stored_files() if row["storage_key"] == self.provider.calls[-1][1])
+        return self.target(entry), entry["storage_key"]
+
+    def test_interrupted_cleanup_reconciles_the_same_version_using_current_hold_and_evidence(self):
+        for loss, held in (("before_io", True), ("after_dispatch", True), ("after_delete", True),
+                           ("finalise_rollback", False), ("finalise_reply", False)):
+            with self.subTest(loss=loss, held=held):
+                target, key = self.abandoned_version(loss)
+                self.cleanup.set_hold(*target, held=False)
+                transactions = 0
+
+                @contextmanager
+                def interrupt():
+                    nonlocal transactions
+                    transactions += 1
+                    with self.maintenance() as connection:
+                        yield connection
+                        if loss == "finalise_rollback" and transactions == 3:
+                            raise fixture.Crash()
+                    after_commit = {"before_io": 1, "after_dispatch": 2, "finalise_reply": 3}
+                    if after_commit.get(loss) == transactions:
+                        raise fixture.Crash()
+
+                def lose_worker_after_delete(storage_key):
+                    self.provider.objects.pop(storage_key)
+                    raise fixture.Crash()
+
+                if loss == "after_delete":
+                    self.provider.hooks["DELETE"] = lose_worker_after_delete
+                with mock.patch.object(self.cleanup._tx, "_connections", interrupt), self.assertRaises(fixture.Crash):
+                    self.cleanup.reconcile(*target)
+                self.provider.hooks.clear()
+                self.reopen()
+                if held:
+                    status = self.cleanup.set_hold(*target, held=True)
+                    self.assertEqual(status, "held" if loss == "before_io" else "pending")
+                if loss == "after_dispatch":
+                    before = len(self.provider.calls)
+                    self.assertIn(key, self.provider.objects)
+                    self.assertEqual(self.cleanup.reconcile(*target), "pending")
+                    self.assertEqual(self.provider.calls[before:], [("HEAD", key)])
+                    self.assertNotIn(("DELETE", key), self.provider.calls)
+                    continue
+                if loss == "before_io":
+                    self.assertIn(key, self.provider.objects)
+                    self.assertEqual(self.cleanup.reconcile(*target), "held")
+                    self.assertNotIn(("DELETE", key), self.provider.calls)
+                    self.cleanup.set_hold(*target, held=False)
+                before = len(self.provider.calls)
+                self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
+                self.assertEqual(self.provider.calls.count(("DELETE", key)), 1)
+                self.assertNotIn(key, self.provider.objects)
+                if loss == "finalise_reply":
+                    self.assertEqual(len(self.provider.calls), before)
+                elif loss != "before_io":
+                    self.assertEqual(self.provider.calls[before:], [("HEAD", key)])
+                self.assertEqual(self.cleanup.set_hold(*target, held=True), "reconciled")
+
+    def test_replaced_claim_and_hold_before_dispatch_fence_the_original_worker(self):
+        for interleave in ("replace", "hold"):
+            with self.subTest(interleave=interleave):
+                target, key = self.abandoned_version(interleave)
+                self.cleanup.set_hold(*target, held=False)
+
+                def race(_):
+                    self.provider.hooks.clear()
+                    if interleave == "replace":
+                        self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
+                    else:
+                        self.assertEqual(self.cleanup.set_hold(*target, held=True), "held")
+
+                self.provider.hooks["HEAD"] = race
+                result = self.cleanup.reconcile(*target)
+                if interleave == "replace":
+                    self.assertEqual(result, "reconciled")
+                    self.assertEqual(self.provider.calls.count(("DELETE", key)), 1)
+                else:
+                    self.assertEqual(result, "held")
+                    self.assertNotIn(("DELETE", key), self.provider.calls)
+
+    def test_unknown_delete_with_present_object_only_observes_even_after_restart(self):
+        target, key = self.abandoned_version("unknown-delete")
+        self.cleanup.set_hold(*target, held=False)
+
+        def timeout(_):
+            raise TimeoutError("synthetic uncertain deletion")
+
+        self.provider.hooks["DELETE"] = timeout
+        self.assertEqual(self.cleanup.reconcile(*target), "pending")
+        self.provider.hooks.clear()
+        self.reopen()
+        before = len(self.provider.calls)
+        self.assertEqual(self.cleanup.reconcile(*target), "pending")
+        self.assertEqual(self.provider.calls[before:], [("HEAD", key)])
+        self.assertEqual(self.provider.calls.count(("DELETE", key)), 1)
 
 
 class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):

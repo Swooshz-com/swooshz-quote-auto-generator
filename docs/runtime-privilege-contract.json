@@ -442,7 +442,7 @@
     {
       "path": "migrations/016_quote_api_private_uploads_postgres.sql",
       "sequence_no": 15,
-      "sha256": "b20ce13e8e519f493c5142300da8031cab0826f2f436e03ad6936cc045838a53",
+      "sha256": "a747b9cf54b4cc1aff56c140dd23096c01b457269ac67df16f1a96daf1bcb497",
       "tables": [
         "sqag_quote_upload_attempts",
         "sqag_quote_upload_cleanup",

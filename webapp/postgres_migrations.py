@@ -692,8 +692,8 @@ TABLE_SPECS = (
         _c("f", "version_id", referenced_table="sqag_quote_upload_files", referenced_columns="version_id",
            on_delete="r", on_update="r"),
         _c("c", expression="hold_state in ('clear','held')"),
-        _c("c", expression="phase in ('idle','deleting','pending','reconciled')"),
-        _c("c", expression="(phase = 'deleting') = (delete_token is not null)"),
+        _c("c", expression="phase in ('idle','claimed','deleting','reconciled')"),
+        _c("c", expression="(phase in ('claimed','deleting')) = (delete_token is not null)"),
     )),
     TableSpec(
         "sqag_profiles",

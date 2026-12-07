@@ -1461,6 +1461,28 @@ outcomes. PostgreSQL additionally proves migration 016's runtime and maintenance
 privileges. The admission compatibility and migration ledger tests verify the
 older database prefixes.
 
+The cleanup cases use the same matrix on SQLite and PostgreSQL. Maintenance
+must bind the exact version and backend, establish abandonment, and prove that
+the writer cannot issue or complete another PUT. A reserved file is fenced by
+abandonment. A file whose PUT returned is quiescent. An uncertain PUT stays
+pending even when the provider reports absence.
+
+| Interruption or interleaving | Expected next reconciliation |
+| --- | --- |
+| Worker lost after the claim and before object I/O | A new claim replaces the old token. Only its holder can authorise a DELETE. |
+| Hold accepted while the claim is still before dispatch | The hold blocks dispatch, including by a worker returning from a HEAD. |
+| Worker lost after dispatch with the outcome still unknown | Exact-version observation only. A present object, ambiguous absence or outage stays pending. |
+| Worker lost after provider deletion or while committing the result | Authoritative absence settles the same token without a second DELETE. A committed settlement is already complete on retry. |
+| Hold requested during a possible DELETE | Report pending and retain the hold decision. Reconcile confirmed absence without repeating the DELETE. |
+| Old claim resumes after a replacement | Its token cannot authorise a mutation or settle the new claim. |
+
+The draft tests cross the upload and lease deadlines during the final
+manifest read and across the paid-marker commit. An expired upload cannot
+begin analysis. A claim that expires before analysis can be reclaimed without
+repeating a paid call. Intake accepts a PDF at the 48 MiB per-file boundary,
+rejects larger PDFs before any PUT, and applies the 12 MiB image cap and
+aggregate limits independently.
+
 ## Quote admission registry source
 
 Run `tests.test_postgres_migration_placeholders` offline to parse every runner

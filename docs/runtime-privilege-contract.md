@@ -308,6 +308,13 @@ hold state. Cleanup is exercised with a synthetic backend. An unknown hold,
 potentially late PUT or indeterminate DELETE keeps the exact version available
 for reconciliation. Committed objects remain outside physical cleanup.
 
+An interrupted claim can be replaced before it authorises a DELETE. The new
+token prevents the previous worker from issuing the mutation. Once the claim
+authorises the DELETE, a restart can settle it only from authoritative absence
+of that exact file version and a fenced writer. It makes no second DELETE.
+A hold requested during a possible DELETE stays pending until the claim is
+settled.
+
 The later storage composition must supply a stable backend identity bound to
 the actual provider namespace. It must also require the 016 schema and privilege
 inventory and the new `sqag_quote_api_uploads_ready(text)` proof. That function

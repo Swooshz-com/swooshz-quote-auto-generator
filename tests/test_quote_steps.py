@@ -118,6 +118,37 @@ class StepsCases:
             self.assertEqual(world.provider.call_args.args[0]["project"]["known_details"], "Synthetic booth notes.")
             self.assertEqual(world.designs.reads, 0)
 
+            expired = service.create_from_uploads(
+                context, idempotency_key="synthetic-expiry", raw_body=create_body(),
+            )
+            deadline = world.request(expired.request_id).uploads_expire_at
+            world.now = deadline - 1
+            read_manifest = uploads.manifest
+            real_draft = world.steps.draft_private
+            entering_analysis = False
+
+            def read_at_deadline(*args):
+                files = read_manifest(*args)
+                if entering_analysis:
+                    world.now = deadline
+                return files
+
+            def draft_with_clock(request, contents, *, before_analysis):
+                def analyse():
+                    nonlocal entering_analysis
+                    entering_analysis = True
+                    before_analysis()
+
+                return real_draft(request, contents, before_analysis=analyse)
+
+            with (mock.patch.object(uploads, "manifest", side_effect=read_at_deadline),
+                  mock.patch.object(world.steps, "draft_private", side_effect=draft_with_clock)):
+                self.assertTrue(runner.run_once())
+            self.assertEqual(world.job(expired.job_id).error_code, "RESULT_EXPIRED")
+            self.assertIsNone(world.job(expired.job_id).paid_step)
+            self.assertEqual(world.provider.call_count, 1)
+            self.assertEqual(world.spend.marks, [(receipt.request_id, 0)])
+
     def test_confirm_first_walk_runs_the_real_cores_and_writes_no_staff_rows(self):
         with self.world() as world:
             staff_rows = world.staff_rows()
