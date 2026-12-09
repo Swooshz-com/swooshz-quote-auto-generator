@@ -1486,6 +1486,17 @@ without repeating a paid call. Intake accepts a PDF at the 48 MiB per-file
 boundary, rejects larger PDFs before any PUT, and applies the 12 MiB image cap
 and aggregate limits independently.
 
+Private upload composition uses
+`configured_object_storage_backend(private_reads=True)` for one transport
+attempt per deadline-bound GET. The SDK transport matrix returns a retryable
+503 for either file with a current claim, at exact upload expiry, or at exact
+lease expiry. It also returns a region redirect, an explicit missing key,
+a timeout and a clean response. No failure sends a second GET or starts
+analysis. Upload expiry is terminal, lease expiry leaves the job unpaid for
+a fresh claim, and a storage outage with a current claim reports capacity
+unavailable. Staging verification, staff reads and cleanup keep their
+ordinary SDK retry policy.
+
 ## Quote admission registry source
 
 Run `tests.test_postgres_migration_placeholders` offline to parse every runner

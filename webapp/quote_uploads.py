@@ -167,10 +167,14 @@ class _UploadManifest:
     retain_until: int
 
 
+class PrivateUploadBackend(ObjectStorageBackend, Protocol):
+    def retrieve_private_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes: ...
+
+
 class PrivateUploads:
     """Own staging, verified storage I/O and request-bound reads. The service owns publication."""
 
-    def __init__(self, *, connections, dialect, backend: ObjectStorageBackend, backend_id: str, clock=time.time):
+    def __init__(self, *, connections, dialect, backend: PrivateUploadBackend, backend_id: str, clock=time.time):
         if not backend_id:
             raise ValueError("Missing private upload backend identity")
         self._tx = _Transactions(connections, dialect)
@@ -245,7 +249,7 @@ class PrivateUploads:
                 if stored.storage_key != item.storage_key:
                     raise ObjectStorageIntegrityError("Upload key mismatch.")
                 self._tx.run(lambda connection: self._write_state(connection, staged, item, "writing", "written"))
-                self._fetch(item)
+                self._fetch(item, self._backend.retrieve_artifact)
         except (ServiceError, ObjectStorageContractError):
             self._tx.run(lambda connection: self._abandon(connection, staged))
             raise ServiceError("CAPACITY_UNAVAILABLE") from None
@@ -303,9 +307,9 @@ class PrivateUploads:
             raise ServiceError("DESIGN_REQUIRED")
         return _UploadManifest(files, job.lease_expires_at, attempt["retain_until"])
 
-    def _fetch(self, item):
+    def _fetch(self, item, retrieve):
         try:
-            data = self._backend.retrieve_artifact(item, workspace_id=item.workspace_id)
+            data = retrieve(item, workspace_id=item.workspace_id)
             if type(data) is not bytes or len(data) != item.size_bytes or artifact_checksum(data) != item.checksum_sha256:
                 raise ObjectStorageIntegrityError("Upload integrity check failed.")
             return data
@@ -332,7 +336,7 @@ class PrivateUploads:
                 raise ServiceError("RESULT_EXPIRED")
             if now >= selected.retain_until:
                 raise ServiceError("DESIGN_REQUIRED")
-            contents.append(self._fetch(item))
+            contents.append(self._fetch(item, self._backend.retrieve_private_artifact))
         return manifest, tuple(contents)
 
 

@@ -13,7 +13,7 @@ import importlib.util
 import ipaddress
 import re
 from dataclasses import asdict, dataclass, replace
-from typing import Mapping, Protocol
+from typing import Callable, Mapping, Protocol
 from urllib.parse import urlparse
 
 
@@ -185,16 +185,32 @@ def _configured_provider(env: Mapping[str, str] | None) -> str:
 
 
 # botocore 1.44.0 changed the SDK's default retry mode from "legacy" (5 attempts,
-# seconds-scale backoff) to "standard" (3 attempts, 50 ms base backoff). Every S3
-# client is built with this pinned policy so a dependency bump or an AWS_* env
-# value cannot silently change how hard artifact saves and reads retry.
+# seconds-scale backoff) to "standard" (3 attempts, 50 ms base backoff).
+# Keep ordinary storage retries pinned regardless of SDK or AWS_* defaults.
 S3_CLIENT_RETRIES: Mapping[str, str] = {"mode": "legacy"}
 
 
-def s3_client_config() -> object:
-    """Return the botocore Config every SQAG S3 client is built with."""
+def s3_client_config(*, single_attempt: bool = False) -> object:
+    """Pin the default retry policy and limit the private-read client to one attempt."""
     botocore_config = importlib.import_module("botocore.config")
-    return botocore_config.Config(retries=dict(S3_CLIENT_RETRIES))
+    retries: dict[str, int | str] = dict(S3_CLIENT_RETRIES)
+    if single_attempt:
+        retries["total_max_attempts"] = 1
+    return botocore_config.Config(retries=retries)
+
+
+def make_single_attempt_s3_get_object(make_client, **options) -> Callable[..., Mapping[str, object]]:
+    """Create a private-read client with no retries or S3 redirects."""
+    from botocore.exceptions import ClientError
+
+    def refuse_retry(response, **_):
+        # S3's region handler can resend independently of the configured retry limit.
+        if response is not None and response[0].status_code >= 300:
+            raise ClientError(response[1], "GetObject")
+
+    client = make_client("s3", **options, config=s3_client_config(single_attempt=True))
+    client.meta.events.register_first("needs-retry.s3.GetObject", refuse_retry)
+    return client.get_object
 
 
 def _optional_s3_sdk_available() -> bool:
@@ -315,10 +331,12 @@ class S3CompatibleObjectStorageBackend:
 
     backend_name = "s3-compatible"
 
-    def __init__(self, *, bucket: str, client: object, status: Mapping[str, object] | None = None) -> None:
+    def __init__(self, *, bucket: str, client: object, status: Mapping[str, object] | None = None,
+                 private_get_object: Callable[..., Mapping[str, object]] | None = None) -> None:
         self.bucket = str(bucket or "").strip()
         self.client = client
         self.status = dict(status or {})
+        self._private_get_object = private_get_object
         if not self.bucket or self.client is None:
             raise ObjectStorageConfigurationError("Object storage backend is not available.")
 
@@ -424,10 +442,19 @@ class S3CompatibleObjectStorageBackend:
         return metadata
 
     def retrieve_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes:
+        return self._retrieve_artifact(metadata, workspace_id, self.client.get_object)
+
+    def retrieve_private_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes:
+        if self._private_get_object is None or metadata.owner_type != "quote_api_upload":
+            raise ObjectStorageContractError("Private artifact retrieval is not available.")
+        return self._retrieve_artifact(metadata, workspace_id, self._private_get_object)
+
+    def _retrieve_artifact(self, metadata: ObjectArtifactMetadata, workspace_id: str,
+                           get_object: Callable[..., Mapping[str, object]]) -> bytes:
         self._require_workspace(metadata, workspace_id)
         private = metadata.owner_type == "quote_api_upload"
         try:
-            response = self.client.get_object(Bucket=self.bucket, Key=metadata.storage_key)
+            response = get_object(Bucket=self.bucket, Key=metadata.storage_key)
             body = response.get("Body")
             try:
                 self._validate_remote_metadata(metadata, response)

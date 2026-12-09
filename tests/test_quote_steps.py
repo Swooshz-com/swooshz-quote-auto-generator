@@ -102,7 +102,9 @@ class StepsCases:
 
         with self.world() as world:
             provider = RecordingProvider(lambda: None)
-            backend = S3CompatibleObjectStorageBackend(bucket="synthetic-uploads", client=provider)
+            backend = S3CompatibleObjectStorageBackend(
+                bucket="synthetic-uploads", client=provider, private_get_object=provider.get_object,
+            )
             config = {"connections": world.connections, "dialect": world.dialect, "clock": lambda: world.now}
             uploads = PrivateUploads(**config, backend=backend, backend_id="synthetic-uploads")
             service = qs.QuoteService(**config, authority=world.authority, new_id=world.new_id, uploads=uploads)

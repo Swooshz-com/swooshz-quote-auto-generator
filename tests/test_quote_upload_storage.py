@@ -9,10 +9,16 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+from urllib.parse import unquote, urlsplit
+
+from botocore.awsrequest import AWSResponse
+from botocore.exceptions import ReadTimeoutError
+from urllib3.response import HTTPResponse
 
 from tests import quote_steps_support as support, test_quote_service as fixture
 from tests.test_model_intake import booth_glb_document, full_package, glb, package, png
 from tests.test_pdf_reference_limits import padded_pdf
+from tests.test_s3_client_retry_config import isolated_aws_environment, server_backend, synthetic_env
 from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
 from webapp.object_storage import S3CompatibleObjectStorageBackend
 from webapp.quote_steps import FeatureCores, FeatureSteps
@@ -110,7 +116,9 @@ class UploadCases:
         self.now, self.ids = fixture.START, 0
         self.scope = threading.local()
         self.provider = RecordingProvider(lambda: self.assertFalse(getattr(self.scope, "inside", False)))
-        self.backend = S3CompatibleObjectStorageBackend(bucket="synthetic-uploads", client=self.provider)
+        self.backend = S3CompatibleObjectStorageBackend(
+            bucket="synthetic-uploads", client=self.provider, private_get_object=self.provider.get_object,
+        )
         self.authority = qs.RegistryAuthority(registry=self.registry, dialect=self.dialect)
         self.provider_calls, self.spend_marks, self.step_payloads = [], [], []
 
@@ -364,6 +372,88 @@ class UploadCases:
         self.assertEqual(seen, [(key, record.uploads_expire_at - 1) for key in keys])
         self.assertEqual(self.spend_marks, [record.request_id])
         self.assertEqual(self.provider_calls, [1])
+
+    def test_configured_sdk_never_retries_deadline_bound_gets(self):
+        renders = [("front.png", "image/png", png()), ("side.png", "image/png", png())]
+        cases = [(deadline, position, 503) for deadline in ("upload", "lease", "current") for position in (0, 1)]
+        cases.extend([("current", 0, 301), ("current", 0, 404), ("current", 1, None), ("current", None, 200)])
+        errors = {301: "PermanentRedirect", 404: "NoSuchKey", 503: "ServiceUnavailable"}
+        staging_backend = self.backend
+        env = synthetic_env()
+        with isolated_aws_environment():
+            read_backend = server_backend(env, private_reads=True)
+        bucket = env["SQAG_OBJECT_STORAGE_BUCKET"]
+
+        for index, (deadline, position, status) in enumerate(cases):
+            with self.subTest(deadline=deadline, position=position, status=status):
+                self.backend = staging_backend
+                self.reopen()
+                accepted = self.create(create_body(renders), key=f"sdk-read-{index}")
+                record = self.request(accepted.request_id)
+                if deadline == "upload":
+                    self.now = record.uploads_expire_at - 1
+                claim = self.runner.claim()
+                self.assertEqual(claim.job_id, accepted.job_id)
+                boundary = (record.uploads_expire_at if deadline == "upload"
+                            else self.job(accepted.job_id).lease_expires_at)
+                self.now = boundary - 1
+                keys = [row["storage_key"] for row in self.stored_files()
+                        if row["attached_request_id"] == accepted.request_id]
+                failing_key = keys[position] if position is not None else None
+                sends = []
+
+                def send(request):
+                    self.provider.assert_no_tx()
+                    prefix = f"/{bucket}/"
+                    path = unquote(urlsplit(request.url).path)
+                    self.assertEqual(request.method, "GET")
+                    self.assertTrue(path.startswith(prefix))
+                    key = path.removeprefix(prefix)
+                    sends.append((key, self.now))
+                    if key == failing_key and sum(sent_key == key for sent_key, _ in sends) == 1:
+                        if status is None:
+                            raise ReadTimeoutError(endpoint_url=request.url)
+                        body = f"<Error><Code>{errors[status]}</Code></Error>".encode()
+                        headers = {"content-length": str(len(body)), "x-amz-bucket-region": "us-east-2"}
+                        if deadline != "current":
+                            self.now = boundary
+                        return AWSResponse(request.url, status, headers,
+                                           HTTPResponse(body=io.BytesIO(body), preload_content=False))
+                    body, metadata = self.provider.objects[key]
+                    headers = {"content-type": metadata["ContentType"], "content-length": str(len(body)),
+                               **{f"x-amz-meta-{name}": value for name, value in metadata["Metadata"].items()}}
+                    return AWSResponse(request.url, 200, headers,
+                                       HTTPResponse(body=io.BytesIO(body), preload_content=False))
+
+                self.backend = read_backend
+                self.reopen()
+                prior_spend, prior_analysis = len(self.spend_marks), len(self.provider_calls)
+                with (mock.patch("botocore.httpsession.URLLib3Session.send", side_effect=send),
+                      mock.patch("botocore.endpoint.time.sleep") as backoff):
+                    self.runner.run(claim)
+                    rejected_sends = list(sends)
+                    spend = len(self.spend_marks) - prior_spend
+                    analyses = len(self.provider_calls) - prior_analysis
+                    job = self.job(accepted.job_id)
+                    if deadline == "lease":
+                        self.assertTrue(self.runner.run_once())
+                        self.assertEqual(self.job(accepted.job_id).state, "completed")
+                        self.assertEqual(len(self.spend_marks), prior_spend + 1)
+                        self.assertEqual(len(self.provider_calls), prior_analysis + 1)
+                        self.assertEqual(sends[len(rejected_sends):], [(key, boundary) for key in keys])
+                expected_keys = keys if position is None else keys[:position + 1]
+                self.assertEqual(rejected_sends, [(key, boundary - 1) for key in expected_keys])
+                backoff.assert_not_called()
+                self.assertEqual((spend, analyses), (int(position is None), int(position is None)))
+                self.assertIsNone(job.paid_step)
+                if deadline == "upload":
+                    expected = ("failed", "RESULT_EXPIRED")
+                elif deadline == "lease":
+                    expected = ("running", None)
+                else:
+                    expected = {200: ("completed", None), 404: ("failed", "DESIGN_REQUIRED")}.get(
+                        status, ("failed", "CAPACITY_UNAVAILABLE"))
+                self.assertEqual((job.state, job.error_code), expected)
 
     def test_deadlines_crossing_inside_the_final_manifest_read_stop_analysis(self):
         for deadline in ("upload", "lease"):
