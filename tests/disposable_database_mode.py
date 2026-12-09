@@ -137,7 +137,7 @@ class DisposableDatabase:
                 tables.update(table.name for table in item.tables)
                 routines.update(routine.key for routine in item.routines)
         with self._connect(self.name) as connection:
-            for table in sorted(tables):
+            for table in sorted(tables - set(migration_contract.QUOTE_API_UPLOAD_TABLES)):
                 for role, grants in (
                     ("sqag_runtime", contract.RUNTIME_TABLE_PRIVILEGES),
                     ("sqag_maintenance", contract.MAINTENANCE_TABLE_PRIVILEGES),
@@ -159,7 +159,8 @@ class DisposableDatabase:
                         )
                     )
             for routine, arguments in sorted(contract.EXPECTED_CALLABLE_ROUTINE_KEYS):
-                if ("public", routine, arguments) in routines:
+                if (("public", routine, arguments) in routines
+                        and routine != migration_contract.QUOTE_API_UPLOADS_ROUTINE):
                     connection.execute(
                         sql.SQL("grant execute on function public.{}({}) to sqag_runtime").format(
                             sql.Identifier(routine), sql.SQL(arguments)

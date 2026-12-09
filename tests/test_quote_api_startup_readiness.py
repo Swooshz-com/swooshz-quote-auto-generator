@@ -142,7 +142,8 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
                 self.assertEqual(len(executed), 5)
                 self.assertIn("public.sqag_quote_api_startup_ready", executed[-1])
                 self.assertEqual(self.raw.execute.call_args.args[1], (
-                    migrations.migration_manifest(server.PROJECT_ROOT / "migrations")[-2].checksum_sha256,
+                    next(item.checksum_sha256 for item in migrations.migration_manifest(server.PROJECT_ROOT / "migrations")
+                         if item.migration_id == migrations.QUOTE_SERVICE_MIGRATION_ID),
                 ))
                 if expected:
                     self.assert_refused()
@@ -157,7 +158,8 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
         self.database = DisposableDatabase(self.settings, migration_head="013_quote_templates_postgres.sql")
         self.addCleanup(self.database.drop)
         self.database.create()
-        self.manifest = migrations.migration_manifest(server.PROJECT_ROOT / "migrations")
+        self.manifest = tuple(item for item in migrations.migration_manifest(server.PROJECT_ROOT / "migrations")
+                              if item.sequence_no <= 14)
         self.environment = {
             "APP_MODE": "local", "SQAG_DISABLE_DOTENV": "1", "SQAG_STORAGE_MODE": "database",
             "SQAG_DATABASE_URL": self.database.runtime_url,

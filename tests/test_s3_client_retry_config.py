@@ -1,4 +1,4 @@
-"""Every S3 client SQAG builds pins the botocore retry policy.
+"""SQAG's ordinary storage clients pin the botocore retry policy.
 
 botocore 1.44.0 changed the SDK default retry mode from "legacy" (5 attempts,
 seconds-scale backoff) to "standard" (3 attempts). These tests build the real
@@ -26,6 +26,7 @@ import scripts.verify_live_object_storage_provider as provider_script  # noqa: E
 import scripts.verify_live_retention_delete as retention_script  # noqa: E402
 from webapp import server as webapp  # noqa: E402
 from webapp.object_storage import (  # noqa: E402
+    ObjectStorageContractError,
     S3_CLIENT_RETRIES,
     object_storage_provider_status,
     s3_client_config,
@@ -60,9 +61,9 @@ def isolated_aws_environment() -> mock._patch_dict:
     return mock.patch.dict(os.environ, clean, clear=True)
 
 
-def server_backend(env: dict[str, str]):
+def server_backend(env: dict[str, str], *, private_reads: bool = False):
     with mock.patch.object(webapp, "read_dotenv_value", side_effect=lambda name, *args, **kwargs: env.get(name, "")):
-        return webapp.configured_object_storage_backend()
+        return webapp.configured_object_storage_backend(private_reads=private_reads)
 
 
 class FlakyS3Handler(BaseHTTPRequestHandler):
@@ -99,7 +100,20 @@ class S3ClientRetryConfigTests(unittest.TestCase):
         self.assertEqual(s3_client_config().retries, EXPECTED_RETRIES)
 
     def test_live_app_client_is_pinned(self) -> None:
-        self.assert_pinned(server_backend(synthetic_env()).client)
+        for private_reads in (False, True):
+            with self.subTest(private_reads=private_reads):
+                self.assert_pinned(server_backend(synthetic_env(), private_reads=private_reads).client)
+
+    def test_deadline_bound_read_cannot_fall_back_to_ordinary_retries(self) -> None:
+        backend = server_backend(synthetic_env())
+        with mock.patch.object(backend.client, "put_object", return_value={}):
+            item = backend.store_artifact(workspace_id="ws_synthetic", owner_type="quote_api_upload",
+                                          owner_id="version", artifact_kind="original", filename="input.bin",
+                                          content_type="application/octet-stream", content=b"synthetic object")
+        with (mock.patch.object(backend.client, "get_object") as ordinary_get,
+              self.assertRaises(ObjectStorageContractError)):
+            backend.retrieve_private_artifact(item, workspace_id=item.workspace_id)
+        ordinary_get.assert_not_called()
 
     def test_operator_script_clients_are_pinned(self) -> None:
         env = synthetic_env()
@@ -122,7 +136,7 @@ class S3ClientRetryConfigTests(unittest.TestCase):
         self.addCleanup(thread.join, 5)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
-        backend = server_backend(synthetic_env(f"http://127.0.0.1:{httpd.server_address[1]}"))
+        backend = server_backend(synthetic_env(f"http://127.0.0.1:{httpd.server_address[1]}"), private_reads=True)
         with mock.patch("botocore.endpoint.time.sleep") as sleep:
             ok = backend.readiness_probe()
         self.assertEqual(sleep.call_count, max(0, min(failures, LEGACY_TOTAL_ATTEMPTS - 1)))

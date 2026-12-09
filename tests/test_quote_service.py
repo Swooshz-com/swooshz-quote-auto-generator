@@ -114,6 +114,13 @@ class Crash(BaseException):
     """A worker process dying mid-step: not an Exception, so nothing in the runner handles it."""
 
 
+class StoredFixtureQuoteService(qs.QuoteService):
+    """Exercise historical stored-metadata requests on the 014 fixture."""
+
+    def create(self, context, *, idempotency_key, inputs, notes=None, client_reference=None):
+        return self._create_with_stored_inputs(context, idempotency_key, inputs, notes, client_reference)
+
+
 class ServiceCases:
     """Shared cases; subclasses supply transaction(), dialect, registry and seeding."""
 
@@ -124,7 +131,7 @@ class ServiceCases:
         self.staff_authority = StaffAuthority()
         authority = qs.AuthorityByMode(service=qs.RegistryAuthority(registry=self.registry, dialect=self.dialect),
                                        staff=self.staff_authority)
-        self.service = qs.QuoteService(connections=self.transaction, dialect=self.dialect, authority=authority,
+        self.service = StoredFixtureQuoteService(connections=self.transaction, dialect=self.dialect, authority=authority,
                                        clock=lambda: self.now, new_id=self.new_id)
         self.runner = self.make_runner()
 
@@ -698,6 +705,8 @@ def postgres_enabled():
 class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
     """Runs as sqag_runtime with only the grants migration 014 and the privilege contract give."""
 
+    migration_head = "014_quote_service_postgres.sql"
+
     def setUp(self):
         import psycopg
         from psycopg.rows import dict_row
@@ -706,7 +715,7 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
 
         self.psycopg, self.dict_row, self.adapter = psycopg, dict_row, PostgresConnectionAdapter
         settings = bootstrap_settings()
-        self.database = DisposableDatabase(settings, migration_head="014_quote_service_postgres.sql")
+        self.database = DisposableDatabase(settings, migration_head=self.migration_head)
         self.addCleanup(self.database.drop)
         self.database.create()
         self.id_lock = threading.Lock()

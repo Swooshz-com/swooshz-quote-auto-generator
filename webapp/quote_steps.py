@@ -8,15 +8,15 @@ pricing-reference and quote-detail guards; a refusal ends `needs_input` without 
 provider or marking spend. When the provider gives no answer to any send (no connection or reply,
 an HTTP error status, no or a malformed credential), single or batched (a render PDF past 12 pages
 is sent in page batches, then one synthesis send), the core raises `ProviderUnavailableError`; a
-reply that arrived but was unusable is `ANALYSIS_FAILED`. A provider, storage or generator error is
-raised: the runner ends a draft with it as `RECOVERY_REQUIRED` (never a second paid call) and reruns
-price and export. No database connection stays open through a paid call: the draft step ends its
+reply that arrived but was unusable is `ANALYSIS_FAILED`. The private draft preflights its uploads
+before the paid marker. After that mark, an uncertain draft ends as `RECOVERY_REQUIRED` (never a
+second paid call). Unpaid price and export exceptions can retry. No database connection stays open
+through a paid call: the draft step ends its
 database stage right before the analysis, before the page batches (sent from pool threads) and
 before each send on its own thread.
 
-Nothing in the app composes this yet. Slice E supplies the durable design-file reader, the
-artifact store, the spend recorder, the workspace auth-session view and the quote details source;
-tests supply plain fakes. Export renders files only: it never writes a staff quote session,
+The app does not compose this yet. The private upload store supplies originals to the private draft.
+Export renders files only: it never writes a staff quote session,
 publication or forensic run.
 """
 from __future__ import annotations
@@ -29,7 +29,8 @@ from pathlib import Path
 from typing import Any, Callable, ContextManager, Protocol
 import uuid
 
-from webapp.quote_service import RequestRecord, StepOutcome
+from webapp import model_intake
+from webapp.quote_service import RequestRecord, ServiceError, StepOutcome
 
 
 ARTIFACT_FILES = {"xlsx": ("quotation.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
@@ -153,6 +154,8 @@ class FeatureSteps:
     def _images(self, request: RequestRecord) -> list[dict[str, str]] | None:
         """Every design file the request lists, read and checked again; None when any is unusable."""
         inputs = request.json("inputs_json") or {}
+        if isinstance(inputs, dict) and inputs.get("private_uploads") is True:
+            return None
         designs = inputs.get("designs") if isinstance(inputs, dict) else None
         if not isinstance(designs, list) or not designs:
             return None
@@ -178,6 +181,33 @@ class FeatureSteps:
         with self._cores.work_scope(), self._cores.no_connection_through_ai():
             return self._draft(request)
 
+    def draft_private(self, request: RequestRecord, contents: tuple[bytes, ...], *, before_analysis) -> StepOutcome:
+        """Use originals preflighted by the current job's private manifest."""
+        from webapp.server import MAX_REFERENCE_IMAGES
+
+        with self._cores.work_scope(), self._cores.no_connection_through_ai():
+            payload = {**self._payload(request), "images": []}
+            evidence = None
+            model_types = {media for media, _ in model_intake.DESIGN_FORMATS.values()}
+            for design, content in zip(request.json("inputs_json")["designs"], contents, strict=True):
+                media, name = design["media_type"], design["name"]
+                if media in model_types:
+                    try:
+                        evidence = model_intake.read_design(content, name=name)
+                    except model_intake.IntakeRefused:
+                        raise ServiceError("DESIGN_REQUIRED") from None
+                else:
+                    payload["images"].append({"name": name, "type": media, "data_url":
+                                              f"data:{media};base64," + base64.b64encode(content).decode("ascii")})
+            if evidence is not None:
+                payload = model_intake.apply_design_evidence(payload, evidence, max_images=MAX_REFERENCE_IMAGES)
+
+            def admit_analysis():
+                before_analysis()
+                self._spend.record(request)
+
+            return self._draft_payload(request, payload, admit_analysis)
+
     def price(self, request: RequestRecord) -> StepOutcome:
         with self._cores.work_scope():
             return self._price(request)
@@ -191,6 +221,9 @@ class FeatureSteps:
         if images is None:
             return _needs("DESIGN_REQUIRED")
         payload = {**self._payload(request), "images": images}
+        return self._draft_payload(request, payload, lambda: self._spend.record(request))
+
+    def _draft_payload(self, request, payload, before_analysis):
         try:
             # The draft's own media check (type, size, decode, count), run before the spend mark.
             self._cores.validate_designs(payload)
@@ -198,7 +231,7 @@ class FeatureSteps:
             return _needs("DESIGN_REQUIRED")
         # Spend is marked once every guard passed, before the analysis.
         drafted = self._cores.draft(payload, self._session_view(request),
-                                    before_analysis=lambda: self._spend.record(request),
+                                    before_analysis=before_analysis,
                                     raise_provider_unavailable=True)
         if drafted.refusal:
             code = DRAFT_REFUSALS.get(drafted.refusal)

@@ -1450,6 +1450,53 @@ connection rules: reuse, rollback on return, a failed commit or dropped socket,
 nested blocks, other threads, the role check, idle age, the stage boundary
 before the generator and failed schema checks.
 
+## Quotation API private uploads
+
+Private upload custody is exercised by `tests/test_quote_upload_storage.py`
+on SQLite and on the existing disposable PostgreSQL 17 service in CI. The
+matrix drives the service and runner with a recording object backend. It checks
+validation before PUT, scoped reads, replay, atomic publication, writer
+takeover, expiry before analysis, cleanup ordering and ambiguous storage
+outcomes. PostgreSQL additionally proves migration 016's runtime and maintenance
+privileges. The admission compatibility and migration ledger tests verify the
+older database prefixes.
+
+The cleanup cases use the same matrix on SQLite and PostgreSQL. Maintenance
+must bind the exact version and backend, establish abandonment, and prove that
+the writer cannot issue or complete another PUT. A reserved file is fenced by
+abandonment. A file whose PUT returned is quiescent. An uncertain PUT stays
+pending even when the provider reports absence.
+
+| Interruption or interleaving | Expected next reconciliation |
+| --- | --- |
+| Worker lost after the claim and before object I/O | A new claim replaces the old token. Only its holder can authorise a DELETE. |
+| Hold accepted while the claim is still before dispatch | The hold blocks dispatch, including by a worker returning from a HEAD. |
+| Worker lost after dispatch with the outcome still unknown | Exact-version observation only. A present object, ambiguous absence or outage stays pending. |
+| Worker lost after provider deletion or while committing the result | Authoritative absence settles the same token without a second DELETE. A committed settlement is already complete on retry. |
+| Hold requested during a possible DELETE | Report pending and retain the hold decision. Reconcile confirmed absence without repeating the DELETE. |
+| Old claim resumes after a replacement | Its token cannot authorise a mutation or settle the new claim. |
+
+The draft tests reach the exact upload and job lease deadlines after manifest
+selection for the first or second private file. The rejected read makes zero
+new GETs, spend marks or analysis calls. A current claim can read both files
+before expiry. Separate cases cross a deadline during an in-flight GET, during
+the final manifest read, and across the paid-marker commit. An expired upload
+cannot begin analysis. A claim that expires before analysis can be reclaimed
+without repeating a paid call. Intake accepts a PDF at the 48 MiB per-file
+boundary, rejects larger PDFs before any PUT, and applies the 12 MiB image cap
+and aggregate limits independently.
+
+Private upload composition uses
+`configured_object_storage_backend(private_reads=True)` for one transport
+attempt per deadline-bound GET. The SDK transport matrix returns a retryable
+503 for either file with a current claim, at exact upload expiry, or at exact
+lease expiry. It also returns a region redirect, an explicit missing key,
+a timeout and a clean response. No failure sends a second GET or starts
+analysis. Upload expiry is terminal, lease expiry leaves the job unpaid for
+a fresh claim, and a storage outage with a current claim reports capacity
+unavailable. Staging verification, staff reads and cleanup keep their
+ordinary SDK retry policy.
+
 ## Quote admission registry source
 
 Run `tests.test_postgres_migration_placeholders` offline to parse every runner

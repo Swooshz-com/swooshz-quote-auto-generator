@@ -105,6 +105,7 @@ from webapp.object_storage import (
     artifact_checksum,
     object_artifact_key,
     object_storage_provider_status,
+    make_single_attempt_s3_get_object,
     s3_client_config,
 )
 from webapp.postgres_migrations import EXPECTED_TRIGGER_ROUTINE_LINKS
@@ -2099,7 +2100,8 @@ def configured_object_storage_status() -> dict[str, Any]:
     return object_storage_provider_status({name: read_dotenv_value(name) for name in env_names})
 
 
-def configured_object_storage_backend() -> ObjectStorageBackend:
+def configured_object_storage_backend(*, private_reads: bool = False) -> S3CompatibleObjectStorageBackend:
+    """Use the same provider settings for the optional deadline-bound read client."""
     status = configured_object_storage_status()
     if status.get("provider") != "s3_compatible" or not status.get("configured"):
         raise ObjectStorageConfigurationError("Object storage backend is not available.")
@@ -2108,18 +2110,21 @@ def configured_object_storage_backend() -> ObjectStorageBackend:
     except Exception as exc:
         raise ObjectStorageConfigurationError("Object storage backend is not available.") from exc
     try:
-        client = boto3.client(
-            "s3",
+        options = dict(
             endpoint_url=read_dotenv_value(OBJECT_STORAGE_ENDPOINT_URL_ENV_NAME),
             region_name=read_dotenv_value(OBJECT_STORAGE_REGION_ENV_NAME),
             aws_access_key_id=read_dotenv_value(OBJECT_STORAGE_ACCESS_KEY_ID_ENV_NAME),
             aws_secret_access_key=read_dotenv_value(OBJECT_STORAGE_SECRET_ACCESS_KEY_ENV_NAME),
-            config=s3_client_config(),
         )
+        client = boto3.client("s3", **options, config=s3_client_config())
+        private_get_object = None
+        if private_reads:
+            private_get_object = make_single_attempt_s3_get_object(boto3.client, **options)
         return S3CompatibleObjectStorageBackend(
             bucket=read_dotenv_value(OBJECT_STORAGE_BUCKET_ENV_NAME),
             client=client,
             status=status,
+            private_get_object=private_get_object,
         )
     except Exception as exc:
         raise ObjectStorageConfigurationError("Object storage backend is not available.") from exc
@@ -27325,7 +27330,7 @@ def draft_request_invalid(stage: str = "request_envelope", reason: str = "invali
 def validate_draft_media(
     data_url: Any, max_bytes: int | None = None, *, stage: str = "reference_media",
     max_long_edge: int | None = None, upload: bool = False, header_only: bool = False,
-    catalog: bool = False,
+    catalog: bool = False, pdf_page_counts: list[int] | None = None,
 ) -> str:
     """Validate in memory; never retain supplied media or parser errors.
 
@@ -27384,6 +27389,8 @@ def validate_draft_media(
                             draft_request_invalid(stage, "invalid_media_format")
                     finally:
                         page.close()
+                if pdf_page_counts is not None:
+                    pdf_page_counts.append(len(document))
             finally:
                 document.close()
         else:
