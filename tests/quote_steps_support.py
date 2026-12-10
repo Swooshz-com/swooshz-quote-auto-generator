@@ -33,6 +33,7 @@ from webapp.quote_context import QuoteContext
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_TABLES = tuple(ROOT / "migrations" / name for name in (
     "012_quote_api_admission.sql", "014_quote_service.sql", "016_quote_api_private_uploads.sql",
+    "017_quote_api_staged_results.sql",
 ))
 DETAIL_KEYS = ("client", "project", "company", "quote_text", "signature", "quote_date", "project_number")
 START = 1_800_000_000
@@ -171,6 +172,18 @@ class World:
         with self.fixture.reopen().connection() as connection:
             return tuple(connection.execute(f"select count(*) as n from {table}").fetchone()["n"] for table in
                          ("sqag_quote_sessions", "sqag_quote_publication_versions", "sqag_generation_runs"))
+
+    def share_profile_with_workspace(self):
+        # The service can read the captured shared profile without using a staff account.
+        with self.connections() as connection:
+            where = " where workspace_id=? and profile_id=?"
+            keys = (self.workspace_id, self.authority.profile_id)
+            row = connection.execute(self.dialect.sql("select payload_json from public.sqag_profiles" + where),
+                                     keys).fetchone()
+            profile = json.loads(row["payload_json"])
+            profile["_access"]["visibility"] = "shared"
+            connection.execute(self.dialect.sql("update public.sqag_profiles set payload_json=?" + where),
+                               (json.dumps(profile), *keys))
 
 
 @contextlib.contextmanager

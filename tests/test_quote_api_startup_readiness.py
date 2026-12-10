@@ -255,5 +255,22 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
                     self.assertEqual(self.run_startup(), 0)
 
 
+    def test_result_readiness_requires_upload_schema_and_checks_017_proof(self):
+        connection = mock.Mock()
+        connection.execute.return_value.fetchall.return_value = [{"ready": True}]
+        with mock.patch.object(readiness, "_required_catalog_matches", return_value=True) as catalog, \
+             mock.patch.object(readiness, "_runtime_privileges_match", return_value=True) as privileges:
+            self.assertTrue(readiness.verify_quote_api_readiness(
+                connection, server.PROJECT_ROOT / "migrations", require_results=True,
+            ))
+        required = catalog.call_args.args[2]
+        self.assertIn(migrations.QUOTE_API_UPLOADS_MIGRATION_ID, {item.migration_id for item in required})
+        self.assertIn(migrations.QUOTE_API_RESULTS_MIGRATION_ID, {item.migration_id for item in required})
+        self.assertTrue(privileges.call_args.kwargs["require_uploads"])
+        self.assertTrue(privileges.call_args.kwargs["require_results"])
+        proof_names = [call.args[0] for call in connection.execute.call_args_list]
+        self.assertTrue(any(migrations.QUOTE_API_RESULTS_ROUTINE in sql for sql in proof_names))
+
+
 if __name__ == "__main__":
     unittest.main()

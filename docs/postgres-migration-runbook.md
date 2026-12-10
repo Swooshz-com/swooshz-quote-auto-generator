@@ -27,6 +27,7 @@ chat, logs, screenshots, and command history.
 13. `014_quote_service_postgres.sql`
 14. `015_quote_api_startup_readiness_postgres.sql`
 15. `016_quote_api_private_uploads_postgres.sql`
+16. `017_quote_api_staged_results_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -128,7 +129,15 @@ existing startup proof remain supported while the API dispatch is disabled.
 Before composing private uploads, require the 016 schema, privilege and ledger
 proof with `verify_quote_api_readiness(..., require_uploads=True)`.
 
-Keep `SQAG_QUOTE_API_SERVICE_ENABLED` off and defer 014 through 016 on live before
+Migration 017 adds private result attempts, verified file manifests and
+abandoned-version cleanup decisions. Result composition explicitly invokes
+`verify_quote_api_readiness(..., require_results=True)`, which requires both
+private custody proofs. The ordinary app startup continues to support the
+earlier prefixes. An interrupted apply rolls back the 017 objects, privileges
+and ledger row together. Application rollback after commit leaves these
+additive objects private and preserves historical staff and service rows.
+
+Keep `SQAG_QUOTE_API_SERVICE_ENABLED` off and defer 014 through 017 on live before
 the Quotation API go-live slice. At go-live, follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
 the named migration target and checksums. Run PRE, apply the approved ordered

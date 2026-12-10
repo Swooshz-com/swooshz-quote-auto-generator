@@ -265,7 +265,8 @@ class ServiceCases:
             return {"priced": "ok", "awaiting_confirmation": "BASIS_STALE"}.get(state, "STATE_CONFLICT")
         if command in ("poll", "basis"):
             return "ok"
-        return "ok" if state == "completed" else "RESULT_NOT_READY"
+        # Historical service completions in this 014 fixture have no verified result manifest.
+        return "ok" if state == "completed" and not service else "RESULT_NOT_READY"
 
     COMMANDS = ("draft", "price", "export", "poll", "basis", "result", "artifact")
     STATES = {

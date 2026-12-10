@@ -974,8 +974,9 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
             migrator = self.adapter(connection)
             pending = migrations.inspect_postgres_migrations(migrator, manifest)
             self.assertEqual(pending["blockers"], [])
-            self.assertEqual(pending["pendingMigrationIds"], [self.migration_head])
-            self.assertEqual(migrations.apply_postgres_migrations(migrator, manifest)["appliedNow"],
+            self.assertEqual(pending["pendingMigrationIds"], [self.migration_head, migrations.QUOTE_API_RESULTS_MIGRATION_ID])
+            through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
+            self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],
                              [self.migration_head])
         with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
             runtime = self.adapter(connection)

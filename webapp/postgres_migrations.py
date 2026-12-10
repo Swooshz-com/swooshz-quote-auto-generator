@@ -24,6 +24,9 @@ QUOTE_API_READINESS_ROUTINE = "sqag_quote_api_startup_ready"
 QUOTE_API_UPLOADS_MIGRATION_ID = "016_quote_api_private_uploads_postgres.sql"
 QUOTE_API_UPLOADS_ROUTINE = "sqag_quote_api_uploads_ready"
 QUOTE_API_UPLOAD_TABLES = ("sqag_quote_upload_attempts", "sqag_quote_upload_files", "sqag_quote_upload_cleanup")
+QUOTE_API_RESULTS_MIGRATION_ID = "017_quote_api_staged_results_postgres.sql"
+QUOTE_API_RESULTS_ROUTINE = "sqag_quote_api_results_ready"
+QUOTE_API_RESULT_TABLES = ("sqag_quote_result_attempts", "sqag_quote_result_files", "sqag_quote_result_cleanup")
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
     "003_object_artifact_metadata.sql",
@@ -40,6 +43,7 @@ MIGRATION_FILE_NAMES = (
     QUOTE_SERVICE_MIGRATION_ID,
     QUOTE_API_READINESS_MIGRATION_ID,
     QUOTE_API_UPLOADS_MIGRATION_ID,
+    QUOTE_API_RESULTS_MIGRATION_ID,
 )
 
 EXPECTED_TABLES = frozenset(
@@ -52,6 +56,7 @@ EXPECTED_TABLES = frozenset(
         "sqag_quote_jobs",
         "sqag_quote_receipts",
         *QUOTE_API_UPLOAD_TABLES,
+        *QUOTE_API_RESULT_TABLES,
         "sqag_profiles",
         "sqag_pricing_references",
         "sqag_quote_sessions",
@@ -112,6 +117,8 @@ EXPECTED_INDEXES = frozenset(
         "sqag_quote_jobs_claim_idx",
         "sqag_quote_requests_expiry_idx",
         "sqag_quote_upload_current_uidx",
+        "sqag_quote_result_staged_request_uidx",
+        "sqag_quote_result_committed_request_uidx",
     }
 )
 EXPECTED_TRIGGERS = frozenset(
@@ -152,6 +159,7 @@ EXPECTED_ROUTINES = frozenset(
         "sqag_quote_session_deletion_hold_blocked_v2",
         QUOTE_API_READINESS_ROUTINE,
         QUOTE_API_UPLOADS_ROUTINE,
+        QUOTE_API_RESULTS_ROUTINE,
     }
 )
 EXPECTED_TRIGGER_ROUTINE_KEYS = frozenset(
@@ -166,6 +174,7 @@ EXPECTED_CALLABLE_ROUTINE_KEYS = frozenset(
         ("sqag_quote_api_admission_lookup", "text"),
         (QUOTE_API_READINESS_ROUTINE, "text"),
         (QUOTE_API_UPLOADS_ROUTINE, "text"),
+        (QUOTE_API_RESULTS_ROUTINE, "text"),
         ("sqag_quote_session_deletion_hold_blocked", "text, text"),
         ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
     }
@@ -695,6 +704,60 @@ TABLE_SPECS = (
         _c("c", expression="phase in ('idle','claimed','deleting','reconciled')"),
         _c("c", expression="(phase in ('claimed','deleting')) = (delete_token is not null)"),
     )),
+    TableSpec("sqag_quote_result_attempts", _cols(
+        "workspace_id:text", "attempt_id:text", "request_id:text", "job_id:text", "tenant_id:text", "auth_mode:text",
+        "owner_subject:text", "caller_id:text", "policy:text", "basis_revision:bigint", "priced_revision:bigint",
+        "authority_revision:text", "claim_token:text", "claim_generation:integer", "priced_digest:text", "source_attempt_id:text",
+        "source_versions:text", "reference_id:text", "profile_id:text", "tax_rate:text?", "render_provenance:text?",
+        "formats:text", "backend_id:text", "staged_at:bigint", "lease_until:bigint", "committed_at:bigint?",
+        "abandoned_at:bigint?",
+    ), (
+        _c("p", "workspace_id,attempt_id"),
+        _c("f", "workspace_id,request_id", referenced_table="sqag_quote_requests", referenced_columns="workspace_id,request_id", on_delete="r", on_update="r"),
+        _c("f", "workspace_id,job_id", referenced_table="sqag_quote_jobs", referenced_columns="workspace_id,job_id", on_delete="r", on_update="r"),
+        _c("f", "workspace_id,source_attempt_id", referenced_table="sqag_quote_upload_attempts", referenced_columns="workspace_id,attempt_id", on_delete="r", on_update="r"),
+        _c("c", expression="attempt_id ~ '^[0-9a-f]{32}$'"),
+        _c("c", expression="auth_mode = 'service'"),
+        _c("c", expression="policy in ('straight_through','confirm_first')"),
+        _c("c", expression="basis_revision between 1 and 9223372036854775806"),
+        _c("c", expression="priced_revision = basis_revision"),
+        _c("c", expression="length(claim_token) >= 1 and length(claim_token) <= 128"),
+        _c("c", expression="claim_generation between 1 and 3"),
+        _c("c", expression="priced_digest ~ '^[0-9a-f]{64}$'"),
+        _c("c", expression="length(source_versions) >= 2 and length(source_versions) <= 512"),
+        _c("c", expression="length(render_provenance) <= 1024"),
+        _c("c", expression='formats in (\'["xlsx"]\',\'["pdf"]\',\'["xlsx","pdf"]\')'),
+        _c("c", expression="length(backend_id) >= 1 and length(backend_id) <= 128"),
+        _c("c", expression="lease_until > staged_at"),
+        _c("c", expression="committed_at is null or abandoned_at is null"),
+        _c("c", expression="committed_at >= staged_at and committed_at < lease_until"),
+        _c("c", expression="abandoned_at >= staged_at"),
+    )),
+    TableSpec("sqag_quote_result_files", _cols(
+        "workspace_id:text", "attempt_id:text", "kind:text", "version_id:text", "filename:text", "media_type:text",
+        "size_bytes:integer", "checksum_sha256:text", "storage_key:text", "write_state:text='reserved'",
+    ), (
+        _c("p", "workspace_id,attempt_id,kind"),
+        _c("u", "version_id"), _c("u", "storage_key"),
+        _c("f", "workspace_id,attempt_id", referenced_table="sqag_quote_result_attempts", referenced_columns="workspace_id,attempt_id", on_delete="r", on_update="r"),
+        _c("c", expression="kind in ('xlsx','pdf')"),
+        _c("c", expression="version_id ~ '^[0-9a-f]{32}$'"),
+        _c("c", expression="length(filename) >= 1 and length(filename) <= 255"),
+        _c("c", expression="size_bytes between 1 and 50331648"),
+        _c("c", expression="checksum_sha256 ~ '^[0-9a-f]{64}$'"),
+        _c("c", expression="write_state in ('reserved','writing','verified')"),
+    )),
+    TableSpec("sqag_quote_result_cleanup", _cols(
+        "version_id:text", "hold_state:text", "phase:text='idle'", "delete_token:text?", "writer_quiesced:integer=0",
+    ), (
+        _c("p", "version_id"),
+        _c("f", "version_id", referenced_table="sqag_quote_result_files", referenced_columns="version_id", on_delete="r", on_update="r"),
+        _c("c", expression="hold_state in ('clear','held')"),
+        _c("c", expression="phase in ('idle','claimed','deleting','reconciled')"),
+        _c("c", expression="delete_token ~ '^[0-9a-f]{32}$'"),
+        _c("c", expression="writer_quiesced in (0,1)"),
+        _c("c", expression="(phase in ('claimed','deleting')) = (delete_token is not null)"),
+    )),
     TableSpec(
         "sqag_profiles",
         _cols("workspace_id:text", "profile_id:text", "payload_json:text", "created_at:text", "updated_at:text"),
@@ -1001,6 +1064,10 @@ INDEX_SPECS = (
     _index("sqag_quote_requests_expiry_idx", "sqag_quote_requests", "expires_at"),
     _index("sqag_quote_upload_current_uidx", "sqag_quote_upload_attempts", "workspace_id,scope_digest", unique=True,
            predicate="(attached_request_id is null) and (abandoned_at is null)"),
+    _index("sqag_quote_result_staged_request_uidx", "sqag_quote_result_attempts", "workspace_id,request_id,basis_revision", unique=True,
+           predicate="(committed_at is null) and (abandoned_at is null)"),
+    _index("sqag_quote_result_committed_request_uidx", "sqag_quote_result_attempts", "workspace_id,request_id,basis_revision", unique=True,
+           predicate="committed_at is not null"),
 )
 INDEX_SPECS_BY_NAME = MappingProxyType({item.name: item for item in INDEX_SPECS})
 
@@ -1114,6 +1181,11 @@ ROUTINE_SPECS = (
         True, "s", "u", False, ("search_path=pg_catalog, pg_temp",),
         QUOTE_API_UPLOADS_MIGRATION_ID, (LEDGER_TABLE,), (("sqag_runtime", "EXECUTE", False),),
     ),
+    RoutineSpec(
+        "public", QUOTE_API_RESULTS_ROUTINE, "text", "boolean", "sql", "sqag_migrator",
+        True, "s", "u", False, ("search_path=pg_catalog, pg_temp",),
+        QUOTE_API_RESULTS_MIGRATION_ID, (LEDGER_TABLE,), (("sqag_runtime", "EXECUTE", False),),
+    ),
 )
 ROUTINE_SPECS_BY_KEY = MappingProxyType({item.key: item for item in ROUTINE_SPECS})
 
@@ -1215,6 +1287,12 @@ MIGRATION_OBJECTS = (
         tables=tuple(TABLE_SPECS_BY_NAME[name] for name in QUOTE_API_UPLOAD_TABLES),
         indexes=(INDEX_SPECS_BY_NAME["sqag_quote_upload_current_uidx"],),
         routines=(ROUTINE_SPECS_BY_KEY[("public", QUOTE_API_UPLOADS_ROUTINE, "text")],),
+    ),
+    MigrationObjectSpec(
+        QUOTE_API_RESULTS_MIGRATION_ID,
+        tables=tuple(TABLE_SPECS_BY_NAME[name] for name in QUOTE_API_RESULT_TABLES),
+        indexes=tuple(INDEX_SPECS_BY_NAME[name] for name in ("sqag_quote_result_staged_request_uidx", "sqag_quote_result_committed_request_uidx")),
+        routines=(ROUTINE_SPECS_BY_KEY[("public", QUOTE_API_RESULTS_ROUTINE, "text")],),
     ),
 )
 

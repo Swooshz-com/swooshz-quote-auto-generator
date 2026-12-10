@@ -101,6 +101,7 @@ class StepsCases:
         from webapp.quote_uploads import PrivateUploads
 
         with self.world() as world:
+            world.share_profile_with_workspace()
             provider = RecordingProvider(lambda: None)
             backend = S3CompatibleObjectStorageBackend(
                 bucket="synthetic-uploads", client=provider, private_get_object=provider.get_object,

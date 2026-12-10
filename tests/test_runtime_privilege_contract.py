@@ -271,6 +271,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
                 "public.sqag_quote_session_deletion_hold_blocked_v2(text, text)",
                 "public.sqag_quote_api_startup_ready(text)",
                 "public.sqag_quote_api_uploads_ready(text)",
+                "public.sqag_quote_api_results_ready(text)",
             ],
         )
         self.assertEqual(contract.validate_source_bindings(manifest), [])
@@ -2530,7 +2531,8 @@ order by object_kind, object_schema, object_name, object_type
         self.assertEqual(report["pendingMigrationIds"],
                          ["012_quote_api_admission_postgres.sql", "013_quote_templates_postgres.sql",
                           "014_quote_service_postgres.sql", migration_contract.QUOTE_API_READINESS_MIGRATION_ID,
-                          migration_contract.QUOTE_API_UPLOADS_MIGRATION_ID])
+                          migration_contract.QUOTE_API_UPLOADS_MIGRATION_ID,
+                          migration_contract.QUOTE_API_RESULTS_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
         assert_runtime_surfaces(self, url)
         # Forward application is explicit and confined to this disposable fixture.
