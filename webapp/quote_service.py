@@ -218,6 +218,11 @@ class PostgresDialect:
     def unique_violation(self, exc: BaseException) -> bool:
         return getattr(exc, "sqlstate", None) == "23505"
 
+    def lock_active_result_workspace(self, connection, workspace_id):
+        row = connection.execute("select public.sqag_quote_api_lock_active_workspace(?) as active",
+                                 (workspace_id,)).fetchone()
+        return _row(row, ("active",))["active"] is True
+
     def require_result_custody(self, connection):
         from webapp.quote_api_readiness import verify_quote_api_readiness
 
@@ -240,6 +245,13 @@ class SQLiteDialect(PostgresDialect):
     def unique_violation(self, exc: BaseException) -> bool:
         import sqlite3
         return isinstance(exc, sqlite3.IntegrityError) and "UNIQUE" in str(exc)
+
+    def lock_active_result_workspace(self, connection, workspace_id):
+        # BEGIN IMMEDIATE already serialises the test transaction with workspace changes.
+        return connection.execute(
+            "select 1 from sqag_quote_workspaces where workspace_id=? and state='active' and sandbox=1",
+            (workspace_id,),
+        ).fetchone() is not None
 
     def require_result_custody(self, connection):
         from webapp.postgres_migrations import QUOTE_API_RESULT_TABLES, QUOTE_API_UPLOAD_TABLES
@@ -287,6 +299,10 @@ class _Store:
             raise ServiceError("AUTH_REQUIRED")
         row = _row(rows[0], ("state", "sandbox"))
         if row["state"] != "active" or (context.auth_mode == "service" and row["sandbox"] != 1):
+            raise ServiceError("AUTH_REQUIRED")
+
+    def lock_result_workspace(self, connection, workspace_id):
+        if not self.d.lock_active_result_workspace(connection, workspace_id):
             raise ServiceError("AUTH_REQUIRED")
 
     def request(self, connection, workspace_id, request_id, *, lock=False) -> RequestRecord | None:
@@ -686,8 +702,11 @@ class QuoteService:
         return (context.workspace_id, context.tenant_id, context.auth_mode, context.owner_subject,
                 context.caller_id, "POST", path, idempotency_key)
 
-    def _authorise_mutation(self, connection, context, operation):
-        self._store.workspace_open(connection, context)
+    def _authorise_mutation(self, connection, context, operation, *, lock_result_workspace=False):
+        if lock_result_workspace:
+            self._store.lock_result_workspace(connection, context.workspace_id)
+        else:
+            self._store.workspace_open(connection, context)
         self._authority.fence(connection, context, operation)
 
     def _existing_receipt(self, connection, scope, digest, operation, now):
@@ -796,7 +815,7 @@ class QuoteService:
         self._admit(context, operation)
 
         def work(connection):
-            self._authorise_mutation(connection, context, operation)
+            self._authorise_mutation(connection, context, operation, lock_result_workspace=self._results is not None)
             if type(request_id) is not str or not _ID.fullmatch(request_id):
                 raise ServiceError("NOT_FOUND")
             record = self._store.owned_request(connection, context, request_id, lock=True)
@@ -1024,11 +1043,15 @@ class QuoteJobRunner:
 
         attempt = None
 
-        def locked(connection):
+        def locked(connection, *, terminal=False):
+            if terminal:
+                # Order with suspension before locking the request, job and attempt.
+                self._store.lock_result_workspace(connection, record.workspace_id)
             held = self._held(connection, claim, self._now())
             if held is None or held[1] != record or held[0].paid_step is not None or record.state != "generating":
                 raise ServiceError("STATE_CONFLICT")
-            self._store.workspace_open(connection, record)
+            if not terminal:
+                self._store.workspace_open(connection, record)
             return held[0]
 
         def source_admission(connection):
@@ -1043,8 +1066,8 @@ class QuoteJobRunner:
             now = source_admission(connection)
             return self._results.reserve(connection, record, job, source, now)
 
-        def staged_fence(connection):
-            job = locked(connection)
+        def staged_fence(connection, *, terminal=False):
+            job = locked(connection, terminal=terminal)
             lineage, files = self._uploads.attached_source(connection, record)
             if lineage["attempt_id"] != source.attempt_id or files != source.files:
                 raise ServiceError("DESIGN_REQUIRED")
@@ -1064,7 +1087,7 @@ class QuoteJobRunner:
                 raise ServiceError("STATE_CONFLICT")
 
         def publish(connection):
-            job = staged_fence(connection)
+            job = staged_fence(connection, terminal=True)
             marker, now = self._results.publish(connection, attempt, files, self._now())
             current = self._store.update_request(connection, record, now, result_json=_dump(marker))
             self._store.close(connection, current, job, now, request_state="completed", error_code=None)

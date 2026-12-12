@@ -77,6 +77,18 @@ as $results$
   );
 $results$;
 
+-- Serialise final result access with suspension without granting workspace writes.
+create function public.sqag_quote_api_lock_active_workspace(text)
+returns boolean language sql volatile security definer
+set search_path to pg_catalog, pg_temp
+as $workspace$
+  select exists (
+    select 1 from public.sqag_quote_workspaces
+    where workspace_id = $1 and state = 'active' and sandbox = 1
+    for share
+  );
+$workspace$;
+
 revoke all privileges on table public.sqag_quote_result_attempts, public.sqag_quote_result_files, public.sqag_quote_result_cleanup from public, sqag_runtime, sqag_maintenance;
 grant select, insert on table public.sqag_quote_result_attempts, public.sqag_quote_result_files to sqag_runtime;
 grant update (abandoned_at, committed_at, render_provenance) on table public.sqag_quote_result_attempts to sqag_runtime;
@@ -86,3 +98,5 @@ grant update (abandoned_at) on table public.sqag_quote_result_attempts to sqag_m
 grant select, insert, update on table public.sqag_quote_result_cleanup to sqag_maintenance;
 revoke all privileges on function public.sqag_quote_api_results_ready(text) from public, sqag_runtime, sqag_maintenance;
 grant execute on function public.sqag_quote_api_results_ready(text) to sqag_runtime;
+revoke all privileges on function public.sqag_quote_api_lock_active_workspace(text) from public, sqag_runtime, sqag_maintenance;
+grant execute on function public.sqag_quote_api_lock_active_workspace(text) to sqag_runtime;

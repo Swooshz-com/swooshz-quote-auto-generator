@@ -1,4 +1,5 @@
 """Synthetic service, renderer, storage and maintenance journeys for migration 017."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import dataclasses
 import hashlib
@@ -6,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -361,6 +363,62 @@ class ResultJourneyCases:
                         self.assertFalse(h.result_events())
             self.assertEqual(len(h.result_events("PUT")), 1)
 
+    def test_upload_expiry_at_export_read_wins_even_when_storage_fails(self):
+        with self.result_world() as h:
+            start = h.world.now
+            for failure, pre_expiry in (
+                (None, ("completed", None)),
+                ("missing", ("needs_input", "DESIGN_REQUIRED")),
+                ("corrupt", ("needs_input", "DESIGN_REQUIRED")),
+                ("unavailable", ("generating", None)),
+            ):
+                # The pre-cutoff unavailable case leaves a retryable job, so run it last.
+                for at_cutoff in (True, False):
+                    with self.subTest(storage=failure, at_cutoff=at_cutoff):
+                        h.world.now = start
+                        accepted = h.create()
+                        deadline = h.world.request(accepted.request_id).uploads_expire_at
+                        h.world.now = deadline - 1
+                        seen = []
+                        renders, result_io = len(h.opens), len(h.result_events())
+                        analyses = h.world.provider.call_count
+
+                        def source_read(key):
+                            if "/quote_api_upload/" not in key:
+                                return
+                            seen.append(key)
+                            if len(seen) != 2:
+                                return
+                            if at_cutoff:
+                                h.world.now = deadline
+                            if failure == "missing":
+                                del h.provider.objects[key]
+                            elif failure == "corrupt":
+                                original, headers = h.provider.objects[key]
+                                h.provider.objects[key] = (bytes([original[0] ^ 1]) + original[1:], headers)
+                            elif failure == "unavailable":
+                                raise upload_test.UnavailableNamespace()
+
+                        h.provider.hooks["GET"] = source_read
+                        self.assertTrue(h.runner.run_once())
+                        del h.provider.hooks["GET"]
+                        self.assertEqual(len(seen), 2)
+                        self.assertEqual(h.world.provider.call_count, analyses + 1)
+                        record = h.world.request(accepted.request_id)
+                        job = h.world.job(accepted.job_id)
+                        expected = ("failed", "RESULT_EXPIRED") if at_cutoff else pre_expiry
+                        self.assertEqual((record.state, job.error_code), expected)
+                        self.assertEqual(bool(job.active), expected[0] == "generating")
+                        if job.active:
+                            self.assertEqual(job.lease_expires_at, h.world.now)
+                        if expected[0] != "completed":
+                            self.assertEqual(len(h.opens), renders)
+                            self.assertEqual(len(h.result_events()), result_io)
+                            self.assertIsNone(record.result_json)
+                        else:
+                            self.assertEqual(len(h.opens), renders + 1)
+                            self.assertEqual(len(h.result_events()), result_io + 2)
+
     def test_commit_failure_and_lost_acknowledgement_have_distinct_recovery(self):
         with self.result_world() as h:
             for committed in (False, True):
@@ -437,6 +495,13 @@ class ResultJourneyCases:
                 h.provider.hooks["GET"] = lambda _: setattr(fence, "side_effect", revoke_registry)
                 self.assert_code("AUTH_REQUIRED", h.service.artifact, h.context, rid, "xlsx")
             self.assertEqual(len(h.result_events("GET")), before + 1)
+            h.provider.hooks["GET"] = lambda _: h.set_workspace_state("suspended")
+            self.assert_code("AUTH_REQUIRED", h.service.artifact, h.context, rid, "xlsx")
+            self.assertEqual(len(h.result_events("GET")), before + 2)
+            self.assert_code("AUTH_REQUIRED", h.service.result, h.context, rid)
+            self.assert_code("AUTH_REQUIRED", h.service.artifact, h.context, rid, "xlsx")
+            self.assertEqual(len(h.result_events("GET")), before + 2)
+            h.set_workspace_state("active")
             h.provider.hooks["GET"] = lambda _: setattr(h.world, "now", h.world.request(rid).expires_at)
             self.assert_code("RESULT_EXPIRED", h.service.artifact, h.context, rid, "xlsx")
 
@@ -542,6 +607,103 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
                 yield support.s.PostgresConnectionAdapter(connection)
         return connect
 
+    def assert_waiting_on_workspace_writer(self, admin_opener, waiter, blocker, waiter_future):
+        timeout = time.monotonic() + 8
+        with admin_opener() as observer:
+            while time.monotonic() < timeout:
+                if waiter_future.done():
+                    waiter_future.result()
+                    self.fail("Workspace operation completed while the other transaction was still held")
+                blockers = observer.execute("select pg_blocking_pids(%s) as blockers", (waiter,)).fetchone()
+                if blocker in blockers["blockers"]:
+                    return
+                time.sleep(0.02)
+        self.fail("Workspace lock wait was not observed")
+
+    def test_publication_first_blocks_workspace_suspension_until_commit(self):
+        with self.result_world() as h, ThreadPoolExecutor(max_workers=2) as workers:
+            accepted = h.create()
+            publishing, suspending, finish = threading.Event(), threading.Event(), threading.Event()
+            pids = {}
+            publish = h.results.publish
+
+            def hold_publication(connection, *args):
+                answer = publish(connection, *args)
+                pids["publisher"] = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+                publishing.set()
+                self.assertTrue(finish.wait(15))
+                return answer
+
+            def suspend_workspace():
+                with h.admin() as admin:
+                    pids["admin"] = admin.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+                    suspending.set()
+                    admin.execute("update public.sqag_quote_workspaces set state='suspended' where workspace_id=%s",
+                                  (h.world.workspace_id,))
+
+            with mock.patch.object(h.results, "publish", side_effect=hold_publication):
+                publication = workers.submit(h.runner.run_once)
+                try:
+                    self.assertTrue(publishing.wait(8))
+                    suspension = workers.submit(suspend_workspace)
+                    self.assertTrue(suspending.wait(8))
+                    self.assert_waiting_on_workspace_writer(h.admin, pids["admin"], pids["publisher"], suspension)
+                finally:
+                    finish.set()
+                self.assertTrue(publication.result(timeout=8))
+                suspension.result(timeout=8)
+
+            rid = accepted.request_id
+            self.assertEqual(h.world.request(rid).state, "completed")
+            self.assertEqual(h.world.job(accepted.job_id).state, "completed")
+            self.assertIsNotNone(h.rows("attempts")[0]["committed_at"])
+            self.assert_code("AUTH_REQUIRED", h.service.result, h.context, rid)
+            self.assert_code("AUTH_REQUIRED", h.service.artifact, h.context, rid, "xlsx")
+            h.set_workspace_state("active")
+            self.assertEqual(h.service.result(h.context, rid)["artifacts"]["xlsx"],
+                             h.service.artifact(h.context, rid, "xlsx"))
+
+    def test_suspension_first_blocks_publication_and_discards_the_batch(self):
+        with self.result_world() as h, ThreadPoolExecutor(max_workers=1) as workers:
+            accepted = h.create()
+            verified, finish = threading.Event(), threading.Event()
+            pids = {}
+            stage = h.results.stage
+
+            def hold_verified_batch(*args, **kwargs):
+                answer = stage(*args, **kwargs)
+                with h.connection() as connection:
+                    pids["publisher"] = connection.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+                verified.set()
+                self.assertTrue(finish.wait(15))
+                return answer
+
+            with mock.patch.object(h.results, "stage", side_effect=hold_verified_batch), h.admin() as admin:
+                publication = workers.submit(h.runner.run_once)
+                try:
+                    self.assertTrue(verified.wait(8))
+                    with admin.transaction():
+                        pid = admin.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+                        admin.execute("update public.sqag_quote_workspaces set state='suspended' where workspace_id=%s",
+                                      (h.world.workspace_id,))
+                        finish.set()
+                        self.assert_waiting_on_workspace_writer(h.admin, pids["publisher"], pid, publication)
+                finally:
+                    finish.set()
+                self.assertTrue(publication.result(timeout=8))
+
+            rid = accepted.request_id
+            record = h.world.request(rid)
+            job = h.world.job(accepted.job_id)
+            self.assertEqual((record.state, job.state, job.error_code), ("failed", "failed", "AUTH_REQUIRED"))
+            self.assertFalse(job.active)
+            self.assertIsNone(record.result_json)
+            self.assertIsNone(h.rows("attempts")[0]["committed_at"])
+            self.assert_code("AUTH_REQUIRED", h.service.result, h.context, rid)
+            h.set_workspace_state("active")
+            self.assert_code("RESULT_NOT_READY", h.service.result, h.context, rid)
+            self.assert_code("RESULT_NOT_READY", h.service.artifact, h.context, rid, "xlsx")
+
     def test_017_runtime_and_maintenance_have_disjoint_effective_grants(self):
         psycopg = self.runtime.psycopg
         with self.result_world() as h:
@@ -558,6 +720,7 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
                 (h.connection, "delete from public.sqag_quote_result_files"),
                 (h.connection, "update public.sqag_quote_result_files set storage_key='wrong'"),
                 (h.connection, "update public.sqag_quote_result_attempts set request_id='wrong'"),
+                (h.connection, "update public.sqag_quote_workspaces set state='suspended'"),
                 (h.connection, "select * from public.sqag_schema_migrations"),
                 (h.maintenance, "update public.sqag_quote_result_files set write_state='verified'"),
                 (h.maintenance, "update public.sqag_quote_result_attempts set committed_at=null"),
@@ -565,6 +728,7 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
                 (h.maintenance, "delete from public.sqag_quote_result_cleanup"),
                 (h.maintenance, "select * from public.sqag_schema_migrations"),
                 (h.maintenance, "select public.sqag_quote_api_results_ready('invalid')"),
+                (h.maintenance, "select public.sqag_quote_api_lock_active_workspace('invalid')"),
             )
             for factory, sql in denied:
                 with self.subTest(sql=sql), self.assertRaises(psycopg.errors.InsufficientPrivilege), factory() as connection:
@@ -622,7 +786,14 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
         with connect("sqag_runtime") as connection:
             self.assertTrue(readiness.verify_quote_api_readiness(connection, source, require_results=True))
             self.assertEqual(connection.execute("select * from public.sqag_quote_requests").fetchone(), original)
+        routine = "public.sqag_quote_api_lock_active_workspace(text)"
         with connect("sqag_migrator") as connection:
+            connection.execute(f"alter function {routine} stable")
+        with connect("sqag_runtime") as connection:
+            self.assertFalse(readiness.verify_quote_api_readiness(connection, source, require_results=True))
+            self.assertTrue(readiness.verify_quote_api_readiness(connection, source, require_uploads=True))
+        with connect("sqag_migrator") as connection:
+            connection.execute(f"alter function {routine} volatile")
             connection.execute("grant update on table public.sqag_quote_result_files to sqag_runtime")
         with connect("sqag_runtime") as connection:
             self.assertFalse(readiness.verify_quote_api_readiness(connection, source, require_results=True))

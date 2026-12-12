@@ -26,6 +26,7 @@ QUOTE_API_UPLOADS_ROUTINE = "sqag_quote_api_uploads_ready"
 QUOTE_API_UPLOAD_TABLES = ("sqag_quote_upload_attempts", "sqag_quote_upload_files", "sqag_quote_upload_cleanup")
 QUOTE_API_RESULTS_MIGRATION_ID = "017_quote_api_staged_results_postgres.sql"
 QUOTE_API_RESULTS_ROUTINE = "sqag_quote_api_results_ready"
+QUOTE_API_RESULT_WORKSPACE_ROUTINE = "sqag_quote_api_lock_active_workspace"
 QUOTE_API_RESULT_TABLES = ("sqag_quote_result_attempts", "sqag_quote_result_files", "sqag_quote_result_cleanup")
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
@@ -160,6 +161,7 @@ EXPECTED_ROUTINES = frozenset(
         QUOTE_API_READINESS_ROUTINE,
         QUOTE_API_UPLOADS_ROUTINE,
         QUOTE_API_RESULTS_ROUTINE,
+        QUOTE_API_RESULT_WORKSPACE_ROUTINE,
     }
 )
 EXPECTED_TRIGGER_ROUTINE_KEYS = frozenset(
@@ -175,6 +177,7 @@ EXPECTED_CALLABLE_ROUTINE_KEYS = frozenset(
         (QUOTE_API_READINESS_ROUTINE, "text"),
         (QUOTE_API_UPLOADS_ROUTINE, "text"),
         (QUOTE_API_RESULTS_ROUTINE, "text"),
+        (QUOTE_API_RESULT_WORKSPACE_ROUTINE, "text"),
         ("sqag_quote_session_deletion_hold_blocked", "text, text"),
         ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
     }
@@ -1186,6 +1189,11 @@ ROUTINE_SPECS = (
         True, "s", "u", False, ("search_path=pg_catalog, pg_temp",),
         QUOTE_API_RESULTS_MIGRATION_ID, (LEDGER_TABLE,), (("sqag_runtime", "EXECUTE", False),),
     ),
+    RoutineSpec(
+        "public", QUOTE_API_RESULT_WORKSPACE_ROUTINE, "text", "boolean", "sql", "sqag_migrator",
+        True, "v", "u", False, ("search_path=pg_catalog, pg_temp",),
+        QUOTE_API_RESULTS_MIGRATION_ID, ("sqag_quote_workspaces",), (("sqag_runtime", "EXECUTE", False),),
+    ),
 )
 ROUTINE_SPECS_BY_KEY = MappingProxyType({item.key: item for item in ROUTINE_SPECS})
 
@@ -1292,7 +1300,8 @@ MIGRATION_OBJECTS = (
         QUOTE_API_RESULTS_MIGRATION_ID,
         tables=tuple(TABLE_SPECS_BY_NAME[name] for name in QUOTE_API_RESULT_TABLES),
         indexes=tuple(INDEX_SPECS_BY_NAME[name] for name in ("sqag_quote_result_staged_request_uidx", "sqag_quote_result_committed_request_uidx")),
-        routines=(ROUTINE_SPECS_BY_KEY[("public", QUOTE_API_RESULTS_ROUTINE, "text")],),
+        routines=tuple(ROUTINE_SPECS_BY_KEY[("public", name, "text")]
+                       for name in (QUOTE_API_RESULTS_ROUTINE, QUOTE_API_RESULT_WORKSPACE_ROUTINE)),
     ),
 )
 

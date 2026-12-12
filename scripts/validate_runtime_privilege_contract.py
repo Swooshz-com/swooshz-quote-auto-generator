@@ -37,6 +37,7 @@ from webapp.postgres_migrations import (  # noqa: E402
     QUOTE_API_UPLOADS_ROUTINE,
     QUOTE_API_RESULTS_MIGRATION_ID,
     QUOTE_API_RESULTS_ROUTINE,
+    QUOTE_API_RESULT_WORKSPACE_ROUTINE,
     canonical_migration_payload,
     migration_manifest,
 )
@@ -239,6 +240,12 @@ CALLABLE_ROUTINE_DEFINITIONS = (
         "migration_path": f"migrations/{QUOTE_API_RESULTS_MIGRATION_ID}",
         "referenced_relations": (LEDGER_TABLE,),
     },
+    {
+        "name": QUOTE_API_RESULT_WORKSPACE_ROUTINE,
+        "identity_arguments": "text",
+        "migration_path": f"migrations/{QUOTE_API_RESULTS_MIGRATION_ID}",
+        "referenced_relations": ("sqag_quote_workspaces",),
+    },
 )
 CALLABLE_ROUTINE_DEFINITIONS_BY_KEY = {
     (item["name"], item["identity_arguments"]): item
@@ -310,6 +317,15 @@ EXPECTED_CALLABLE_ROUTINE_DOCUMENTS = (
         "referenced_relations": [LEDGER_TABLE],
         "function_search_path": ["pg_catalog", "pg_temp"],
     } for name in (QUOTE_API_READINESS_ROUTINE, QUOTE_API_UPLOADS_ROUTINE, QUOTE_API_RESULTS_ROUTINE)),
+    {
+        **EXPECTED_CALLABLE_ROUTINE_DOCUMENT,
+        "name": QUOTE_API_RESULT_WORKSPACE_ROUTINE,
+        "identity_arguments": "text",
+        "argument_types": ["text"],
+        "volatility": "volatile",
+        "referenced_relations": ["sqag_quote_workspaces"],
+        "function_search_path": ["pg_catalog", "pg_temp"],
+    },
 )
 PRODUCTION_POSTGRES_CALLER_SPECS = {
     "scripts/verify_production_database_provider.py": {

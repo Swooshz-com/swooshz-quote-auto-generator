@@ -368,8 +368,11 @@ class PrivateUploads:
             if selected != manifest:
                 raise ServiceError("DESIGN_REQUIRED")
             check_deadlines(selected)
-            contents.append(self._fetch(item, self._backend.retrieve_private_artifact))
-            check_deadlines(selected)
+            try:
+                contents.append(self._fetch(item, self._backend.retrieve_private_artifact))
+            finally:
+                # Classify a read that crossed a deadline before reporting its storage outcome.
+                check_deadlines(selected)
         if purpose and self._tx.run(selection) != manifest:
             raise ServiceError("DESIGN_REQUIRED")
         return manifest, tuple(contents)

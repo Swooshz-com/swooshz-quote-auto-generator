@@ -267,9 +267,7 @@ class PrivateResults:
         now = max(now, int(self._clock()))
         cursor = self._store.x(connection, f"update {_ATTEMPTS} set committed_at=? "
                                "where workspace_id=? and attempt_id=? and abandoned_at is null "
-                               "and committed_at is null and lease_until>? "
-                               "and exists (select 1 from public.sqag_quote_workspaces w "
-                               f"where w.workspace_id={_ATTEMPTS}.workspace_id and w.state='active' and w.sandbox=1)",
+                               "and committed_at is null and lease_until>?",
                                (now, attempt.workspace_id, attempt.attempt_id, now))
         if cursor.rowcount != 1:
             raise ServiceError("STATE_CONFLICT")

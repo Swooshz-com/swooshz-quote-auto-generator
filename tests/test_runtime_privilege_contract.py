@@ -272,6 +272,7 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
                 "public.sqag_quote_api_startup_ready(text)",
                 "public.sqag_quote_api_uploads_ready(text)",
                 "public.sqag_quote_api_results_ready(text)",
+                "public.sqag_quote_api_lock_active_workspace(text)",
             ],
         )
         self.assertEqual(contract.validate_source_bindings(manifest), [])
