@@ -117,8 +117,12 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
             {"name": "table right", "ops": [["setCol", TABLE, 2]]},
             {"name": "narrow table", "ops": [["setSpan", TABLE, 3]]},
         ])
+        # The label would land on the amount column (E), so it takes the free column F; the currency would
+        # land on hidden column G and there is no other free column, so Totals cannot sit there and says why.
         totals = next(b for b in results["totals right"]["definition"]["blocks"] if b["type"] == "totals")
-        self.assertEqual((totals["col"], totals["label_col"], totals["currency_col"]), (5, 5, 7))
+        self.assertEqual((totals["col"], totals["label_col"], totals["currency_col"]), (5, 6, 7))
+        self.assertIn("The totals label or currency is on a hidden column. Show that column or move Totals.",
+                      [p["text"] for p in results["totals right"]["problems"]])
         table = next(b for b in results["table right"]["definition"]["blocks"] if b["type"] == "item_table")
         self.assertEqual([(c["key"], c["col"]) for c in table["columns"]],
                          [("position", 2), ("quantity", 3), ("description", 4), ("amount", 6)])
@@ -126,6 +130,37 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         self.assertTrue(all(c["col"] + c["span"] - 1 <= 3 for c in narrow["columns"]))
         # Each of these is either fine or reported; the harness already checked the reader agrees.
         self.assertTrue(results["narrow table"]["problems"])
+
+    def test_totals_move_wherever_its_label_currency_and_amount_fit(self):
+        """Owner UAT (#167, 26 Nov): Totals could not be moved even where it looked right. Moving it used to
+        carry the label and currency by the same distance, so one landed on the amount column. Now each keeps
+        or takes a free printing column inside Totals."""
+        results = self.run_scenarios([
+            {"name": "left", "ops": [["setCol", TOTALS, 3]]},
+            {"name": "left and back", "ops": [["setCol", TOTALS, 3], ["setCol", TOTALS, 4]]},
+            {"name": "wider then right", "ops": [["setColumnHidden", 6, False], ["setSpan", TOTALS, 4], ["setCol", TOTALS, 5]]},
+            {"name": "narrow", "ops": [["setSpan", TOTALS, 2]]},
+            {"name": "amount moved under the currency", "ops": [["setSpan", TABLE, 6],
+                                                                ["setTableColumnCol", TABLE, {"type": "item_table", "column": "amount"}, 6]]},
+        ])
+
+        def place(name):
+            totals = next(b for b in results[name]["definition"]["blocks"] if b["type"] == "totals")
+            return totals["col"], totals["span"], totals["label_col"], totals["currency_col"]
+
+        # C to E: label C, currency D (it would have been on the amount column E), amount E.
+        self.assertEqual(place("left"), (3, 3, 3, 4))
+        self.assertEqual(results["left"]["problems"], [])
+        self.assertEqual(results["left and back"]["definition"], self.standard)
+        # With G shown, Totals E to H moves its label off the amount column E; the currency stays on G.
+        self.assertEqual(place("wider then right"), (5, 4, 6, 7))
+        self.assertEqual(results["wider then right"]["problems"], [])
+        # Two columns hold the amount and the label only: nothing moves, and the list says why.
+        self.assertEqual(place("narrow"), (4, 2, 4, 6))
+        self.assertIn("Totals is too narrow for its label and currency. Make it span more columns.",
+                      [p["text"] for p in results["narrow"]["problems"]])
+        # The amount moved onto the currency's column (F): the currency takes the free column E.
+        self.assertEqual(place("amount moved under the currency"), (4, 3, 4, 5))
 
     def test_page_column_edits_and_their_problems(self):
         results = self.run_scenarios([

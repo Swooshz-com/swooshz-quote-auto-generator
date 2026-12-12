@@ -180,6 +180,50 @@ try {
   assert.ok(await page.locator("#settingsPricingFooter").isHidden());
   await shot(page, "list-empty", ".pricing-reference-settings-panel");
 
+  step("a block moved past the edge of the visible page brings the page with it, by arrow keys and by drag");
+  await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+  await page.locator("#qtEditorView").waitFor({ state: "visible" });
+  for (let i = 0; i < 12; i += 1) await page.locator("#qtZoomIn").click();
+  assert.equal(await page.locator("#qtZoomValue").innerText(), "150%");
+  const stage = page.locator("#qtStage");
+  assert.ok(await stage.evaluate((node) => node.scrollWidth > node.clientWidth + 200), "the zoomed page is wider than its view");
+  const seen = (type) => page.evaluate((selector) => {
+    const view = document.querySelector("#qtStage");
+    const box = document.querySelector(selector).getBoundingClientRect();
+    const edges = view.getBoundingClientRect();
+    return { scrolled: view.scrollLeft, inside: box.left >= edges.left - 1 && box.right <= edges.right + 1 };
+  }, `#qtPaperWrap [data-block-type="${type}"]`);
+  const colOf = (type) => page.evaluate((name) => quoteTemplatesSettings.editor.draft.firstOfType(name).col, type);
+  await page.locator('#qtPaperWrap [data-block-type="client_details"]').click({ position: { x: 24, y: 24 } });
+  for (let i = 0; i < 6; i += 1) await page.keyboard.press("ArrowRight");
+  assert.equal(await colOf("client_details"), 7);
+  let view = await seen("client_details");
+  assert.ok(view.inside && view.scrolled > 0, `moved right by keys, the block stays in view: ${JSON.stringify(view)}`);
+  for (let i = 0; i < 6; i += 1) await page.keyboard.press("ArrowLeft");
+  view = await seen("client_details");
+  assert.ok(view.inside && (await colOf("client_details")) === 1, `moved back by keys, the block is in view: ${JSON.stringify(view)}`);
+  await page.locator('#qtPaperWrap [data-block-type="quote_details"]').evaluate((node) => node.scrollIntoView({ block: "center", inline: "start" }));
+  await stage.evaluate((node) => { node.scrollLeft = 0; });
+  const startRow = await page.evaluate(() => quoteTemplatesSettings.editor.draft.firstOfType("quote_details").row);
+  const start = await page.locator('#qtPaperWrap [data-block-type="quote_details"]').boundingBox();
+  const edge = await stage.boundingBox();
+  await page.mouse.move(start.x + 24, start.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + edge.width - 10, start.y + 12, { steps: 8 });
+  await stage.evaluate((node) => new Promise((resolve, reject) => {
+    const started = Date.now();
+    const check = () => (node.scrollLeft + node.clientWidth >= node.scrollWidth - 1 ? resolve()
+      : Date.now() - started > 5000 ? reject(new Error(`the page did not scroll while the block was held at its edge (${node.scrollLeft})`))
+        : setTimeout(check, 50));
+    check();
+  }));
+  await page.mouse.up();
+  assert.equal(await colOf("quote_details"), 7, "the block followed the page to the last columns");
+  assert.equal(await page.evaluate(() => quoteTemplatesSettings.editor.draft.firstOfType("quote_details").row), startRow, "a sideways drag keeps its row");
+  view = await seen("quote_details");
+  assert.ok(view.inside, `after the drag the block is in view: ${JSON.stringify(view)}`);
+  await discard(page);
+
   step("copy Standard, move Terms above Totals, add and rename a column, change the heading colour");
   await page.getByRole("button", { name: "Make a copy", exact: true }).click();
   await page.locator("#qtEditorView").waitFor({ state: "visible" });
@@ -616,11 +660,47 @@ try {
   assert.equal(await tagSelect.inputValue(), "default");
   await shot(page, "manage-template-deleted", ".pricing-reference-settings-panel");
 
+  step("a template open in the editor never stops a pricing reference save, on its own tab or after Settings closes");
+  // Standard's column widths (6.125) are off the width fields' 0.5 step. Those fields used to sit in the
+  // pricing reference form, so the browser refused every pack save, with no request and no message.
+  const editRowAndSave = async (when) => {
+    await tagStatus.locator("[data-pricing-reference-table-open]").click();
+    const description = page.locator("#pricingReferenceTableBody [data-preview-field='description']").first();
+    await description.fill(`${await description.inputValue()} edited`);
+    await page.locator("#pricingReferenceTableCloseButton").click();
+    await tagStatus.getByText("1 pricing row amended in Review Rows.").waitFor();
+    const saved = page.waitForResponse((response) => response.request().method() === "POST"
+      && new URL(response.url()).pathname === "/api/settings/pricing-references", { timeout: 5000 }).catch(() => null);
+    await page.locator("#pricingReferenceSaveButton").click();
+    assert.equal((await saved)?.status(), 200, `the pack save is sent ${when}`);
+    await tagStatus.getByText("Saved successfully.").waitFor();
+  };
+  await openManage("company::synthetic-tag-a");
+  await page.locator("#settingsTemplatesTab").click();
+  await page.locator("#qtList .qt-row").first().waitFor();
+  await page.getByRole("button", { name: "Make a copy", exact: true }).first().click();
+  const fields = () => page.evaluate(() => {
+    const own = [...document.querySelectorAll("#settingsTemplatesSection :is(input, select, textarea)")];
+    return {
+      offStep: own.filter((field) => field.validity.stepMismatch).length,
+      inPricingForm: own.filter((field) => field.form?.id === "pricingReferenceForm").length,
+      pricingFormValid: document.querySelector("#pricingReferenceForm").checkValidity(),
+    };
+  });
+  const open = await fields();
+  assert.ok(open.offStep > 0, "Standard's widths are off the width fields' step, so this step tests something");
+  assert.deepEqual([open.inPricingForm, open.pricingFormValid], [0, true]);
+  await page.locator("#settingsPricingTab").click();
+  assert.equal((await editorState(page)).editing, true, "the template stays open on its own tab");
+  await editRowAndSave("with the template open on its own tab");
+  await page.locator("#settingsTemplatesTab").click();
+  await page.locator("#qtCancelButton").click();
+  await page.getByRole("button", { name: "Make a copy", exact: true }).first().click();
+  await openManage("company::synthetic-tag-a"); // closes Settings with the editor open
+  assert.deepEqual(await page.evaluate(() => [document.querySelectorAll("#qtPaperWrap *, #qtSide *").length, document.querySelector("#pricingReferenceForm").checkValidity()]), [0, true]);
+  await editRowAndSave("after Settings closed with the template open");
+
   step("the pricing reference's own edits, save error and saved notice show over the template warning");
-  // A fresh page: the template editor used above leaves its width fields in the Settings form, and their
-  // browser check blocks a pricing reference save until the page reloads (a known fault, reported apart).
-  await page.reload();
-  await page.waitForLoadState("networkidle"); // the page may restore Settings as it was
   await openManage("company::synthetic-tag-b");
   await tagStatus.getByText('The template tagged to "Synthetic Tag B" was deleted.').waitFor();
   await tagStatus.locator("[data-pricing-reference-table-open]").click();

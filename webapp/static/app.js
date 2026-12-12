@@ -9231,8 +9231,6 @@ async function editSelectedPricingReference(options = {}) {
 
 async function savePricingReferenceFromModal(event) {
   event.preventDefault();
-  // Enter in a Quote Templates field submits this form too; only Save Reference saves a reference.
-  if (quoteTemplatesSettings.sectionActive()) return;
   if (!canManagePricingReferences()) {
     setPricingReferenceSaveButtonState({
       canSave: false,
@@ -21085,17 +21083,42 @@ class QuoteTemplateDraft {
       if (block.currency_col > 0) block.currency_col += delta;
     }
     block.col = next;
+    this.fitTotals();
   }
 
   // Spans: a narrower table pulls its columns in so none runs past its last column.
   setSpan(block, span) {
     block.span = qtClamp(span, 1, this.t.grid.columns.length - block.col + 1);
-    if (block.type !== "item_table") return;
-    const last = block.col + block.span - 1;
-    block.columns.forEach((column) => {
-      if (column.col > last) column.col = last;
-      if (column.col + column.span - 1 > last) column.span = last - column.col + 1;
-    });
+    if (block.type === "item_table") {
+      const last = block.col + block.span - 1;
+      block.columns.forEach((column) => {
+        if (column.col > last) column.col = last;
+        if (column.col + column.span - 1 > last) column.span = last - column.col + 1;
+      });
+    }
+    this.fitTotals();
+  }
+
+  // The totals' label and currency need page columns of their own inside the totals block: columns that
+  // print and are not the amount column. After a move, one that no longer has such a column goes to the
+  // nearest one that is free, so Totals moves wherever its label, currency and amount all still fit. Where
+  // they cannot fit, nothing moves and the problem list says why.
+  fitTotals() {
+    const totals = this.firstOfType("totals");
+    const amount = this.firstOfType("item_table")?.columns.find((column) => column.key === "amount");
+    if (!totals) return;
+    const amountCells = amount ? qtRange(amount.col, amount.col + amount.span - 1) : [];
+    const usable = qtRange(totals.col, totals.col + totals.span - 1)
+      .filter((index) => !this.t.grid.columns[index - 1]?.hidden && !amountCells.includes(index));
+    const nearest = (from, taken) => usable.filter((index) => index !== taken)
+      .sort((a, b) => Math.abs(a - from) - Math.abs(b - from) || a - b)[0];
+    const hasCurrency = totals.currency_col > 0;
+    if (!usable.includes(totals.label_col)) {
+      totals.label_col = nearest(totals.label_col, hasCurrency && usable.includes(totals.currency_col) ? totals.currency_col : 0) ?? totals.label_col;
+    }
+    if (hasCurrency && (!usable.includes(totals.currency_col) || totals.currency_col === totals.label_col)) {
+      totals.currency_col = nearest(totals.currency_col, totals.label_col) ?? totals.currency_col;
+    }
   }
 
   setRow(block, row) { block.row = qtClamp(row, 1, this.t.header.rows - block.rows + 1); }
@@ -21180,9 +21203,13 @@ class QuoteTemplateDraft {
     const last = table.col + table.span - 1;
     column.col = qtClamp(col, table.col, last);
     if (column.col + column.span - 1 > last) column.span = last - column.col + 1;
+    this.fitTotals();
   }
 
-  setTableColumnSpan(table, column, span) { column.span = qtClamp(span, 1, table.col + table.span - column.col); }
+  setTableColumnSpan(table, column, span) {
+    column.span = qtClamp(span, 1, table.col + table.span - column.col);
+    this.fitTotals();
+  }
 
   // Heading and item rows share the alignment unless the item rows were set apart (as item numbers are).
   setTableColumnAlign(column, align) {
@@ -21339,7 +21366,15 @@ const QT_ICONS = {
 };
 const QT_MINUS = "−";
 const QT_HIDDEN_TRACK_PX = 16;
+// A block dragged within this distance of an edge of the visible page (or past it) scrolls the page that
+// way, faster the closer it gets, up to the step per frame.
+const QT_EDGE_PX = 40;
+const QT_EDGE_STEP_PX = 16;
 const QT_API = "/api/settings/quote-templates";
+// Quote Templates sits inside the Settings window's pricing reference form. Its fields belong to this
+// separate hidden form instead, so their browser checks (a width of 6.125 against a 0.5 step) and the
+// Enter key never touch a pricing reference save.
+const QT_FIELDS_FORM = "qtFieldsForm";
 // Made-up content drawn on the page preview; nothing here comes from a real company or customer.
 const QT_SAMPLE = {
   company: ["Synthetic Exhibits Pte Ltd", "Sample Street, Sample City"],
@@ -21355,6 +21390,7 @@ const QT_SAMPLE_ROWS = [
 
 function qtNode(tag, attrs, kids) {
   const node = document.createElement(tag);
+  if (tag === "input" || tag === "select" || tag === "textarea") node.setAttribute("form", QT_FIELDS_FORM);
   Object.entries(attrs || {}).forEach(([key, value]) => {
     if (value === null || value === undefined || value === false) return;
     if (key === "text") { node.textContent = value; return; }
@@ -21449,6 +21485,15 @@ class QuoteTemplatesSettings {
   el(id) { return document.getElementById(id); }
 
   bind() {
+    if (!this.el(QT_FIELDS_FORM)) {
+      const form = document.createElement("form");
+      form.id = QT_FIELDS_FORM;
+      form.hidden = true;
+      form.noValidate = true;
+      form.addEventListener("submit", (event) => event.preventDefault());
+      document.body.appendChild(form);
+    }
+    document.querySelectorAll("#settingsTemplatesSection :is(input, select, textarea)").forEach((field) => field.setAttribute("form", QT_FIELDS_FORM));
     document.querySelectorAll("[data-settings-section]").forEach((button) => {
       button.addEventListener("click", () => this.setSection(button.getAttribute("data-settings-section"), { focusTab: false }));
       button.addEventListener("keydown", (event) => this.sectionTabKey(event));
@@ -21506,9 +21551,7 @@ class QuoteTemplatesSettings {
     }
     this.closeDeleteModal();
     this.menuOpen = null;
-    this.editor = null;
-    this.selectedKey = null;
-    this.selectedCol = null;
+    this.dropEditor();
     this.showView("list");
     this.setSection("pricing", { focusTab: false });
     return true;
@@ -21940,11 +21983,19 @@ class QuoteTemplatesSettings {
     }
   }
 
-  closeEditor() {
-    const rowId = this.editor?.rowId;
+  // Forgets the open template and removes its page and side panel, so no field of a closed editor stays
+  // in the Settings window.
+  dropEditor() {
     this.editor = null;
     this.selectedKey = null;
     this.selectedCol = null;
+    this.el("qtPaperWrap")?.replaceChildren();
+    this.el("qtSide")?.replaceChildren();
+  }
+
+  closeEditor() {
+    const rowId = this.editor?.rowId;
+    this.dropEditor();
     this.setNotice(this.el("qtNameError"), "");
     this.resetCancel();
     this.showView("list");
@@ -22348,36 +22399,78 @@ class QuoteTemplatesSettings {
     const startRow = block.row;
     const zoom = this.currentZoom();
     const rowPx = qtRowPx(draft.t);
+    const scroller = this.el("pricingReferenceEditorBody");
+    const startTop = scroller?.scrollTop || 0;
+    const pointer = { x: startX, y: startY };
     this.dragMoved = false;
     this.zoomLock = zoom;
     if (mode === "span") event.preventDefault();
+    const follow = () => {
+      const index = this.colIndexAt(pointer.x);
+      if (mode === "span") {
+        draft.setSpan(block, index - block.col + 1);
+      } else {
+        draft.setCol(block, startCol + index - startIdx);
+        // Rows count from where the drag started on the page, so a scroll during the drag moves the block too.
+        const moved = pointer.y - startY + (scroller?.scrollTop || 0) - startTop;
+        if (block.area === "header") draft.setRow(block, startRow + Math.round(moved / (rowPx * zoom)));
+      }
+      this.renderPaper();
+      this.renderStatus();
+    };
+    let stopEdge = null;
     const stop = this.onPointerEnd((moveEvent) => {
+      pointer.x = moveEvent.clientX;
+      pointer.y = moveEvent.clientY;
       if (!this.dragMoved && Math.abs(moveEvent.clientX - startX) + Math.abs(moveEvent.clientY - startY) < 5) return;
       if (!this.dragMoved) {
         this.dragMoved = true;
         this.selectedKey = key;
         this.selectedCol = null;
         document.body.classList.add(mode === "span" ? "qt-resizing" : "qt-dragging");
+        stopEdge = this.edgeScroll(pointer, follow, mode === "move" && block.area === "header");
       }
-      const index = this.colIndexAt(moveEvent.clientX);
-      if (mode === "span") {
-        draft.setSpan(block, index - block.col + 1);
-      } else {
-        draft.setCol(block, startCol + index - startIdx);
-        if (block.area === "header") draft.setRow(block, startRow + Math.round((moveEvent.clientY - startY) / (rowPx * zoom)));
-      }
-      this.renderPaper();
-      this.renderStatus();
+      follow();
     }, () => {
       stop();
+      stopEdge?.();
       this.zoomLock = null;
       document.body.classList.remove("qt-resizing", "qt-dragging");
       if (this.dragMoved) {
         this.renderAll();
         this.focusBlock(key);
+        this.keepInView(key);
         setTimeout(() => { this.dragMoved = false; }, 0);
       }
     });
+  }
+
+  // While a dragged block's pointer is near or past an edge of the visible page, scrolls the page that way
+  // (sideways in the page area; up and down in the Settings window when the block moves by rows) and calls
+  // onScroll so the block follows. Returns the function that stops it.
+  edgeScroll(pointer, onScroll, vertical) {
+    const stage = this.el("qtStage");
+    const scroller = this.el("pricingReferenceEditorBody");
+    const step = (inside) => (inside < QT_EDGE_PX ? Math.ceil(QT_EDGE_STEP_PX * Math.min(1, (QT_EDGE_PX - inside) / QT_EDGE_PX)) : 0);
+    const push = (low, high, at) => (step(at - low) ? -step(at - low) : step(high - at));
+    let frame = 0;
+    const tick = () => {
+      const view = stage.getBoundingClientRect();
+      const box = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      const left = stage.scrollLeft;
+      const top = scroller ? scroller.scrollTop : 0;
+      stage.scrollLeft += push(view.left, view.right, pointer.x);
+      if (scroller && vertical) scroller.scrollTop += push(Math.max(box.top, 0), Math.min(box.bottom, window.innerHeight), pointer.y);
+      if (stage.scrollLeft !== left || (scroller && scroller.scrollTop !== top)) onScroll();
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }
+
+  // Scrolls just enough to show the whole block, sideways too.
+  keepInView(key) {
+    document.querySelector(`#qtPaperWrap [data-block="${key}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   startWidthDrag(event, index) {
@@ -22435,6 +22528,7 @@ class QuoteTemplatesSettings {
     this.selectedCol = null;
     this.renderAll();
     this.focusBlock(key);
+    this.keepInView(key);
   }
 
   /* ---------- Side panel ---------- */

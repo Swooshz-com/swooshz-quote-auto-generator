@@ -323,7 +323,8 @@ class QuoteTemplateViewerHttpTest(unittest.TestCase):
             store = s.QuoteTemplateStore(seed_storage)
             seed = store.create(definition("Seed"))
             viewer_cookie, viewer_headers = headers(self.platform_auth_session(workspace, "viewer", "template-viewer"))
-            owner_cookie, owner_headers = headers(self.platform_auth_session(workspace, "owner", "template-owner"))
+            owner_session = self.platform_auth_session(workspace, "owner", "template-owner")
+            owner_cookie, owner_headers = headers(owner_session)
             base = "/api/settings/quote-templates"
             routes = (
                 ("list", "GET", base, None),
@@ -363,21 +364,35 @@ class QuoteTemplateViewerHttpTest(unittest.TestCase):
                 listed = self.http_json(runner, "GET", base, cookie=owner_cookie, headers=owner_headers)
                 self.assertEqual(listed["status"], 200, listed["text"])
                 self.assertEqual([item["name"] for item in listed["body"]["templates"]], ["Standard", "Seed"])
-            # An owner whose membership the platform no longer confirms (blocked) is refused everywhere too.
-            # The real validator runs: a membership the platform does not confirm answers 401, as on every
-            # other route, so the session has to sign in again.
-            blocked = {"valid": True, "currentRole": "blocked"}
-            with mock.patch.object(s, "platform_service_request", return_value=blocked) as platform, \
+            # An owner whose membership the platform no longer confirms (blocked, or no role) is refused
+            # everywhere too. The real validator runs on an answer that matches this session's grant, user,
+            # workspace and app, so only the role differs: such a membership answers 401, as on every other
+            # route, so the session has to sign in again.
+            platform_context = s.platform_context_from_auth_session(owner_session)
+
+            def answer(role):
+                return {"valid": True, "validationGrantId": platform_context["validationGrantId"],
+                        "userId": platform_context["user"]["userId"],
+                        "workspaceId": platform_context["workspace"]["workspaceId"],
+                        "appKey": s.PLATFORM_APP_KEY, "currentRole": role}
+
+            # The same answer with the owner role lets the session in, so the 401s below come from the role.
+            with mock.patch.object(s, "platform_service_request", return_value=answer("owner")), \
                     tw.LocalRunnerServer() as runner:
-                for action, method, route, body in routes:
-                    with self.subTest(action=action, who="blocked"):
-                        response = self.http_json(runner, method, route, cookie=owner_cookie, body=body,
-                                                  headers=owner_headers)
-                        self.assertEqual(response["status"], 401, response["text"])
-                        self.assertNotIn("Seed", response["text"])
-                        self.assertEqual(store.list(), [seed])
-                        self.assertEqual(pack(), before_pack)
-                        self.assertTrue(platform.called, "the platform was asked")
+                listed = self.http_json(runner, "GET", base, cookie=owner_cookie, headers=owner_headers)
+                self.assertEqual(listed["status"], 200, listed["text"])
+            for role in ("blocked", ""):
+                with mock.patch.object(s, "platform_service_request", return_value=answer(role)) as platform, \
+                        tw.LocalRunnerServer() as runner:
+                    for action, method, route, body in routes:
+                        with self.subTest(action=action, role=role or "none"):
+                            response = self.http_json(runner, method, route, cookie=owner_cookie, body=body,
+                                                      headers=owner_headers)
+                            self.assertEqual(response["status"], 401, response["text"])
+                            self.assertNotIn("Seed", response["text"])
+                            self.assertEqual(store.list(), [seed])
+                            self.assertEqual(pack(), before_pack)
+                            self.assertTrue(platform.called, "the platform was asked")
 
 
 if __name__ == "__main__":

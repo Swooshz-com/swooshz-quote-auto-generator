@@ -982,6 +982,25 @@ class PrintedRowFitTest(unittest.TestCase):
                 with self.assertRaises(qt.QuoteTemplateError):
                     qt.read_quote_template(with_rows(compact_template(font, size), 46))
 
+    def test_standard_pages_hold_their_rows_at_excels_normal_and_wide_margins(self):
+        # Owner UAT, 26 Nov (#167): with Excel margins other than Normal, a page of the quote held a single
+        # row. The page breaks are written into the file, and Excel keeps fitting the sheet to one page wide
+        # when someone picks another margin preset, so Standard's rows must still fit at those margins:
+        # Normal 62 and Wide 65 rows at the 61 a page needs (Narrow, 0.25 in at the sides, prints larger
+        # and holds 55; not covered).
+        standard = qt.load_standard_quote_template()
+        inch = 25.4
+        presets = {
+            "Normal": {"top": 0.75, "bottom": 0.75, "left": 0.7, "right": 0.7, "header": 0.3, "footer": 0.3},
+            "Wide": {"top": 1, "bottom": 1, "left": 1, "right": 1, "header": 0.5, "footer": 0.5},
+        }
+        needed = max(standard["page"]["first_page_rows"], standard["page"]["page_rows"])
+        for name, margins in presets.items():
+            page = {**standard["page"], "margins_mm": {key: value * inch for key, value in margins.items()}}
+            with self.subTest(margins=name):
+                self.assertGreaterEqual(qt.printable_rows_per_page(page, standard["grid"], standard["theme"]), needed)
+                qt.read_quote_template({**standard, "page": page})
+
     def test_a_small_font_at_full_size_keeps_a_row_spare(self):
         # Calibri 7 prints the custom layout's 104 units at 100 %: 44 rows of 16 pt; with 19 mm margins
         # (734.2 pt) and 18.7 pt rows, 36 rows (37.75 counted).
