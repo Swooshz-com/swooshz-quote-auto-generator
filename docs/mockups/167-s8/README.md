@@ -1,4 +1,4 @@
-# Quote template editor: proposed visible changes (#167 S8)
+# Quote template editor: proposed visible changes (template editor fixes, slice S8)
 
 Screenshots of the real Settings > Quote Templates editor on synthetic data (a copy of Standard,
 1440 px wide). The "after" pictures apply the proposed change in the browser only; nothing here
