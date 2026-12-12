@@ -34967,6 +34967,7 @@ def render_quote_files(
     pdf_mode: str = "none",
     auth_session: dict[str, Any] | None = None,
     brief_tax: dict[str, Any] | None = None,
+    private_result: bool = False,
 ) -> QuoteRender | QuoteRenderStop:
     """Build one quote's files from a validated, resolved payload; publishes nothing.
 
@@ -34976,6 +34977,7 @@ def render_quote_files(
     `output_dir`. Quote-session publication and generation forensics stay with the caller.
     `brief_tax` (the service's captured tax; `{"blank": True}` for no tax line) replaces the tax
     the payload gives; the staff job never passes it.
+    A private result carries only render status and provenance into the service's own file verifier.
     """
     normalized_pdf_mode = clean_text(pdf_mode).lower()
     if normalized_pdf_mode not in {"none", "workbook"}:
@@ -35055,7 +35057,11 @@ def render_quote_files(
         )
     except Exception as exc:
         error_reference = new_error_reference()
-        write_local_log("generate_failed", unexpected_error_log_details(error_reference, exc, job_id=job_id))
+        if private_result:
+            write_local_log("quote_service_render_failed", {"error_reference": error_reference,
+                                                            "reason": "generator_execution_failed"})
+        else:
+            write_local_log("generate_failed", unexpected_error_log_details(error_reference, exc, job_id=job_id))
         return QuoteRenderStop("generator_execution_failed", error_reference=error_reference)
 
     status = "completed"
@@ -35063,6 +35069,14 @@ def render_quote_files(
         status = "needs_confirmation"
     elif completed.returncode != 0:
         status = "failed"
+    if private_result:
+        error_reference = ""
+        if status == "failed":
+            error_reference = new_error_reference()
+            write_local_log("quote_service_render_failed", {"error_reference": error_reference,
+                                                            "reason": "generator_failed"})
+        return QuoteRender({"status": status}, error_reference, profile, profile_layout_path, pricing_catalog_path,
+                           quote_template_resolution, uploaded_images, brief, brief_path, completed, normalized_pdf_mode)
     generator_error_lines = [] if status == "completed" else safe_error_messages(subprocess_error_lines(completed))
     error_reference = new_error_reference() if status == "failed" else ""
     errors_for_response = generic_referenced_errors(error_reference) if status == "failed" else generator_error_lines

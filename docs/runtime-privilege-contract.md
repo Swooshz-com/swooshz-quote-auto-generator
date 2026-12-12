@@ -321,3 +321,18 @@ inventory and the new `sqag_quote_api_uploads_ready(text)` proof. That function
 exposes only the existence of the exact ID and checksum at ledger sequence 15.
 Runtime has execute permission without a grant option. The ledger stays
 migrator-only.
+
+### Quotation API staged results (017)
+
+`sqag_quote_result_attempts` binds a staged batch to the workspace, request, job,
+source upload attempt, pricing revisions, claim generation and backend identity.
+`sqag_quote_result_files` reserves each output version and its expected size and
+digest before the write. Runtime may update only the attempt's abandonment,
+commit and render-provenance fields and each file's write state. Its readiness
+proof requires the complete 017 schema and exact runtime privilege inventory;
+requiring results also requires the 016 upload schema.
+
+Maintenance reads attempts and files, may mark attempts abandoned, and owns the
+cleanup state. Neither role can delete result rows or read the migration ledger.
+The 017 readiness function exposes only the existence of its exact ID and
+checksum at ledger sequence 16.

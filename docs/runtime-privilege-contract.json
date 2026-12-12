@@ -36,7 +36,10 @@
       "sqag_quote_receipts",
       "sqag_quote_upload_attempts",
       "sqag_quote_upload_files",
-      "sqag_quote_upload_cleanup"
+      "sqag_quote_upload_cleanup",
+      "sqag_quote_result_attempts",
+      "sqag_quote_result_files",
+      "sqag_quote_result_cleanup"
     ],
     "indexes": [
       "sqag_audit_events_actor_idx",
@@ -75,7 +78,9 @@
       "sqag_quote_jobs_active_uidx",
       "sqag_quote_jobs_claim_idx",
       "sqag_quote_requests_expiry_idx",
-      "sqag_quote_upload_current_uidx"
+      "sqag_quote_upload_current_uidx",
+      "sqag_quote_result_staged_request_uidx",
+      "sqag_quote_result_committed_request_uidx"
     ],
     "routines": [
       {
@@ -226,6 +231,30 @@
       },
       {
         "name": "sqag_quote_api_uploads_ready",
+        "identity_arguments": "text",
+        "argument_types": ["text"],
+        "result_type": "boolean",
+        "language": "sql",
+        "owner": "sqag_migrator",
+        "security_mode": "definer",
+        "volatility": "stable",
+        "parallel": "unsafe",
+        "leakproof": false,
+        "direct_execute": true,
+        "trigger_only": false,
+        "function_search_path": ["pg_catalog", "pg_temp"],
+        "schema_qualified_relations": true,
+        "referenced_relations": ["sqag_schema_migrations"],
+        "explicit_execute_roles": ["sqag_runtime"],
+        "owner_execute": true,
+        "public_execute": false,
+        "maintenance_execute": false,
+        "default_public_execute": false,
+        "grant_options": false,
+        "fail_closed": true
+      },
+      {
+        "name": "sqag_quote_api_results_ready",
         "identity_arguments": "text",
         "argument_types": ["text"],
         "result_type": "boolean",
@@ -448,6 +477,16 @@
         "sqag_quote_upload_cleanup",
         "sqag_quote_upload_files"
       ]
+    },
+    {
+      "path": "migrations/017_quote_api_staged_results_postgres.sql",
+      "sequence_no": 16,
+      "sha256": "5a478a55d2dda634f629f53fb8e7c928740b1dd556e49fb02c29fb66a15b45f0",
+      "tables": [
+        "sqag_quote_result_attempts",
+        "sqag_quote_result_cleanup",
+        "sqag_quote_result_files"
+      ]
     }
   ],
   "database_privileges": {
@@ -491,7 +530,22 @@
     "sqag_quote_api_caller_grants": {"privileges": ["SELECT"]},
     "sqag_quote_requests": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
     "sqag_quote_jobs": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
-    "sqag_quote_receipts": {"privileges": ["SELECT", "INSERT"]}
+    "sqag_quote_receipts": {"privileges": ["SELECT", "INSERT"]},
+    "sqag_quote_result_attempts": {
+      "privileges": [
+        "SELECT",
+        "INSERT"
+      ]
+    },
+    "sqag_quote_result_files": {
+      "privileges": [
+        "SELECT",
+        "INSERT"
+      ]
+    },
+    "sqag_quote_result_cleanup": {
+      "privileges": []
+    }
   },
   "maintenance_tables": {
     "sqag_quote_upload_attempts": {"privileges": ["SELECT"]},
@@ -517,6 +571,23 @@
     },
     "sqag_quote_api_callers": {
       "privileges": []
+    },
+    "sqag_quote_result_attempts": {
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    "sqag_quote_result_files": {
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    "sqag_quote_result_cleanup": {
+      "privileges": [
+        "SELECT",
+        "INSERT",
+        "UPDATE"
+      ]
     }
   },
   "runtime_forbidden_tables": {
@@ -525,7 +596,10 @@
     "sqag_retention_delete_authorizations": {"reason": "maintenance-only delete guard input"},
     "sqag_deletion_receipts": {"reason": "maintenance-only deletion receipts"},
     "sqag_retention_scan_cursors": {"reason": "maintenance-only retention cursor"},
-    "sqag_schema_migrations": {"reason": "migrator-only schema ledger"}
+    "sqag_schema_migrations": {"reason": "migrator-only schema ledger"},
+    "sqag_quote_result_cleanup": {
+      "reason": "maintenance-only staged result hold and deletion state"
+    }
   },
   "source_binding": {
     "files": [
@@ -564,7 +638,10 @@
       "sqag_quote_api_caller_grants",
       "sqag_quote_requests",
       "sqag_quote_jobs",
-      "sqag_quote_receipts"
+      "sqag_quote_receipts",
+      "sqag_quote_result_attempts",
+      "sqag_quote_result_files",
+      "sqag_quote_result_cleanup"
     ],
     "unsupported_sql_relations": ["sqag_file_artifacts", "sqag_quote_artifacts"],
     "dynamic_sql_variables": {"webapp/server.py": ["table"], "webapp/forensics.py": ["table"], "scripts/enforce_forensic_retention.py": []},
@@ -614,6 +691,11 @@
       {
         "path": "migrations/016_quote_api_private_uploads_postgres.sql",
         "routine": "public.sqag_quote_api_uploads_ready(text)",
+        "allowed_relations": ["sqag_schema_migrations"]
+      },
+      {
+        "path": "migrations/017_quote_api_staged_results_postgres.sql",
+        "routine": "public.sqag_quote_api_results_ready(text)",
         "allowed_relations": ["sqag_schema_migrations"]
       }
     ]
@@ -680,9 +762,26 @@
         "poll_minute_count",
         "counter_revision"
       ]
+    },
+    "sqag_quote_result_attempts": {
+      "UPDATE": [
+        "abandoned_at",
+        "committed_at",
+        "render_provenance"
+      ]
+    },
+    "sqag_quote_result_files": {
+      "UPDATE": [
+        "write_state"
+      ]
     }
   },
   "maintenance_column_privileges": {
-    "sqag_quote_upload_attempts": {"UPDATE": ["abandoned_at"]}
+    "sqag_quote_upload_attempts": {"UPDATE": ["abandoned_at"]},
+    "sqag_quote_result_attempts": {
+      "UPDATE": [
+        "abandoned_at"
+      ]
+    }
   }
 }

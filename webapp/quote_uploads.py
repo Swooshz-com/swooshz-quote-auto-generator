@@ -162,6 +162,7 @@ class StagedUpload:
 
 @dataclass(frozen=True)
 class _UploadManifest:
+    attempt_id: str
     files: tuple[ObjectArtifactMetadata, ...]
     lease_expires_at: int
     retain_until: int
@@ -282,30 +283,51 @@ class PrivateUploads:
             return ()
         return tuple(_file_metadata(row, attempt["staged_at"]) for row in files)
 
-    def manifest(self, connection, request, claim, now) -> _UploadManifest:
+    def manifest(self, connection, request, claim, now, *, purpose="draft") -> _UploadManifest:
         current = self._store.request(connection, claim.workspace_id, claim.request_id)
         job = self._store.job(connection, claim.workspace_id, claim.job_id)
         if (current != request or current is None or job is None or job.state != "running"
+                or not job.active or job.kind != claim.kind
                 or job.request_id != request.request_id or current.active_job_id != job.job_id
-                or job.kind not in ("draft", "straight_through") or current.state != "drafting"
                 or job.basis_revision != current.basis_revision or job.lease_token != claim.lease_token
+                or job.attempts != claim.generation
                 or now >= job.lease_expires_at or job.paid_step is not None):
+            raise ServiceError("STATE_CONFLICT")
+        if purpose == "draft":
+            eligible = job.kind in ("draft", "straight_through") and current.state == "drafting"
+        elif purpose == "export":
+            eligible = (job.kind in ("export", "straight_through") and current.state == "generating"
+                        and current.priced_json is not None
+                        and current.priced_basis_revision == current.basis_revision
+                        and (current.caller_policy == "straight_through"
+                             or current.confirmed_basis_revision == current.basis_revision))
+            self._store.workspace_open(connection, current)
+        else:
+            eligible = False
+        if not eligible:
             raise ServiceError("STATE_CONFLICT")
         if now >= request.uploads_expire_at or request.expired(now):
             raise ServiceError("RESULT_EXPIRED")
+        attempt, files = self.attached_source(connection, request)
+        if now >= attempt["retain_until"]:
+            raise ServiceError("DESIGN_REQUIRED")
+        return _UploadManifest(attempt["attempt_id"], files, job.lease_expires_at, attempt["retain_until"])
+
+    def attached_source(self, connection, request):
+        """Recheck lineage without reading files or renewing source-read eligibility."""
         attempt = _one(self._store.x(connection, f"select {', '.join(_ATTEMPT_COLUMNS)} from public.sqag_quote_upload_attempts "
                                      "where workspace_id=? and attached_request_id=? and tenant_id=? "
                                      "and auth_mode='service' and owner_subject=? and caller_id=?",
                                      (request.workspace_id, request.request_id, request.tenant_id,
                                       request.owner_subject, request.caller_id)), _ATTEMPT_COLUMNS)
-        if attempt is None or request.auth_mode != "service" or now >= attempt["retain_until"]:
+        if attempt is None or request.auth_mode != "service" or attempt["abandoned_at"] is not None:
             raise ServiceError("DESIGN_REQUIRED")
         if attempt["backend_id"] != self._backend_id:
             raise ServiceError("CAPACITY_UNAVAILABLE")
         files = self._matches(connection, attempt, request.json("inputs_json"))
         if not files:
             raise ServiceError("DESIGN_REQUIRED")
-        return _UploadManifest(files, job.lease_expires_at, attempt["retain_until"])
+        return attempt, files
 
     def _fetch(self, item, retrieve):
         try:
@@ -319,15 +341,17 @@ class PrivateUploads:
             raise ServiceError("CAPACITY_UNAVAILABLE") from None
 
     def load(self, request, claim):
-        def selection(connection):
-            return self.manifest(connection, request, claim, int(self._clock()))
+        manifest, contents = self._load(request, claim, {})
+        return manifest.files, contents
 
-        manifest = self._tx.run(selection).files
-        contents = []
-        for item in manifest:
-            selected = self._tx.run(selection)
-            if selected.files != manifest:
-                raise ServiceError("DESIGN_REQUIRED")
+    def load_for_export(self, request, claim):
+        return self._load(request, claim, {"purpose": "export"})
+
+    def _load(self, request, claim, purpose):
+        def selection(connection):
+            return self.manifest(connection, request, claim, int(self._clock()), **purpose)
+
+        def check_deadlines(selected):
             # Selection and its transaction may have crossed a deadline.
             now = int(self._clock())
             if now >= selected.lease_expires_at:
@@ -336,7 +360,18 @@ class PrivateUploads:
                 raise ServiceError("RESULT_EXPIRED")
             if now >= selected.retain_until:
                 raise ServiceError("DESIGN_REQUIRED")
+
+        manifest = self._tx.run(selection)
+        contents = []
+        for item in manifest.files:
+            selected = self._tx.run(selection)
+            if selected != manifest:
+                raise ServiceError("DESIGN_REQUIRED")
+            check_deadlines(selected)
             contents.append(self._fetch(item, self._backend.retrieve_private_artifact))
+            check_deadlines(selected)
+        if purpose and self._tx.run(selection) != manifest:
+            raise ServiceError("DESIGN_REQUIRED")
         return manifest, tuple(contents)
 
 
