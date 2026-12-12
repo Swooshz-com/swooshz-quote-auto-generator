@@ -1502,7 +1502,7 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
             or _clean(_row_value(row, "language")) != "sql"
             or not bool(_row_value(row, "prosecdef"))
             or _clean(_row_value(row, "owner")) != "sqag_migrator"
-            or _clean(_row_value(row, "provolatile")) != "s"
+            or _clean(_row_value(row, "provolatile")) != spec.volatility
             or _clean(_row_value(row, "proparallel")) != "u"
             or bool(_row_value(row, "proleakproof"))
             or _routine_proconfig(_row_value(row, "proconfig")) != list(spec.proconfig)
