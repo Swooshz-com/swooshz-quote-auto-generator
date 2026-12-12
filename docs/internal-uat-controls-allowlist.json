@@ -2,13 +2,17 @@
   "unlisted": {},
   "stale": {},
   "unnamed": {
+    "<button> named only by its form #clarificationForm in webapp/static/app.js": {
+      "count": 1,
+      "reason": "Generate final Quote Basis, the clarification form's submit button; it has no id, data attribute or own class. AN-06 uses it."
+    },
     "<input> with no name in webapp/static/app.js": {
       "count": 2,
-      "reason": "The Output table's quantity and price editors: their attributes are joined from a string variable, so the scan cannot read them. They open from the cells named [data-output-edit-field]; OUT-03, OUT-07 and OUT-08 use them."
+      "reason": "The Output table's cell editors: the unit price box and the box for Section, Quantity and Unit. Their attributes are joined from a string variable, so the scan cannot read them. They open from the cells named [data-output-edit-field]; OUT-03, OUT-07 and OUT-08 use them."
     },
     "<textarea> with no name in webapp/static/app.js": {
       "count": 1,
-      "reason": "The Output table's description editor, built the same way as the quantity and price editors; OUT-03 uses it."
+      "reason": "The Output table's Description editor, built the same way as the other cell editors; OUT-03 uses it."
     },
     "document.createElement(\"a\") in webapp/static/app.js": {
       "count": 6,
