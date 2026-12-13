@@ -226,10 +226,12 @@ class EndToEndTest(unittest.TestCase):
             BUDGETS, seconds={"tests/test_alpha.py": 5, "tests/test_beta.py": 4})), encoding="utf-8")
         self.git("init", "-q")
         self.git("add", "-A")
-        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "fixture")
+        self.git("commit", "-q", "-m", "fixture")
 
     def git(self, *args):
-        subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        # A fixed identity: CI runners have no git user, and commits need one.
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       cwd=self.repo, check=True, capture_output=True)
 
     def run_script(self, *args):
         environment = {key: value for key, value in os.environ.items() if key != "GITHUB_STEP_SUMMARY"}
