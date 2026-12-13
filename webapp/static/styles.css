@@ -9376,7 +9376,8 @@ body.privacy-page {
 .qt-zoom button:hover { background: var(--bg); }
 .qt-scope .qt-zoom button:focus-visible { outline-offset: -2px; }
 .qt-zoom-value { display: grid; place-items: center; min-width: 56px; border-right: 1px solid var(--line); border-left: 1px solid var(--line); color: var(--ink-secondary); font-size: 13px; font-weight: 750; font-variant-numeric: tabular-nums; }
-.qt-stage { overflow-x: auto; overflow-y: hidden; }
+/* The page area scrolls on its own; QuoteTemplatesSettings.fitStage sets its height to what the Settings window has left. */
+.qt-stage { overflow: auto; }
 .qt-paper-wrap { --qt-z: 1; width: max-content; margin: 0 auto; padding-top: calc(4px / var(--qt-z)); }
 
 /* Ruler: one cell per page column, lettered like Excel. Edges are drag handles for the width. Sizes divide by the zoom so they stay screen-constant. */

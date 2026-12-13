@@ -31196,6 +31196,37 @@ renderPricingReferenceManageStatus();
 assert.ok(!status.innerHTML.includes("ERR-SYNTH-0500"), status.innerHTML);
 state.pendingPricingReference = null;
 
+// Each of these ends the failed save's message on its own, with no row edit: another draft (here one with
+// the very same rows) and leaving edit mode.
+const failedThen = (change) => {
+  state.editingPricingReferenceId = "synthetic-pack";
+  state.pendingPricingReference = pack();
+  rememberPricingReferenceSaveFailure(failed);
+  renderPricingReferenceManageStatus();
+  assert.ok(status.innerHTML.includes("ERR-SYNTH-0500"), status.innerHTML);
+  change();
+  renderPricingReferenceManageStatus();
+  assert.ok(!status.innerHTML.includes("ERR-SYNTH-0500"), status.innerHTML);
+};
+failedThen(() => { state.pendingPricingReference = pack({ items: state.pendingPricingReference.items }); });
+failedThen(() => { state.editingPricingReferenceId = ""; });
+state.editingPricingReferenceId = "synthetic-pack";
+state.pricingReferenceSaveFailure = null;
+state.pendingPricingReference = null;
+
+// With no unsaved change, flagged rows alone and an edit notice alone each keep the box from the template notice.
+pendingChanges = false;
+state.pricingReferenceEditNotice = "";
+renderPricingReferenceManageStatus(pack({ canSave: false, items: [{ warning: "OK" }, { warning: "duplicate pricing row" }] }));
+assert.ok(status.innerHTML.includes("Editing reference"), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Template deleted"), status.innerHTML);
+state.pricingReferenceEditNotice = "Undid previous row edit.";
+renderPricingReferenceManageStatus(pack());
+assert.ok(status.innerHTML.includes("Undid previous row edit."), status.innerHTML);
+assert.ok(!status.innerHTML.includes("Template deleted"), status.innerHTML);
+state.pricingReferenceEditNotice = "Added 1 editable pricing row.";
+pendingChanges = true;
+
 // Row issues and unsaved edits keep the box too.
 state.pricingReferenceEditNotice = "";
 renderPricingReferenceManageStatus(pack({ canSave: false, items: [{ warning: "OK" }, { warning: "duplicate pricing row" }] }));

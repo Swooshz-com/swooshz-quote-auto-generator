@@ -2,8 +2,9 @@
 // Only the block between the "quote template model" markers runs: it is plain data code with no screen,
 // DOM or network use, so nothing is stubbed. Input (stdin): { definition, scenarios: [{ name, ops }] },
 // where each op is [method, ...args] and an argument { type } means that block, { type, column } that
-// table column. Output (stdout): one result per scenario, with each op's return value, the edited
-// definition, the model's problems and its page-fit numbers.
+// table column and { type, field } the block showing that field. Output (stdout): one result per
+// scenario, with each op's return value, the edited definition, the model's problems and its page-fit
+// numbers.
 const fs = require("node:fs"), vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8").replace(/\r\n/g, "\n");
 const model = source.match(/\/\/ --- quote template model: start ---\n([^]*?)\/\/ --- quote template model: end ---/);
@@ -16,8 +17,9 @@ const results = input.scenarios.map((scenario) => {
   const draft = new QuoteTemplateDraft(input.definition);
   const resolve = (arg) => {
     if (!arg || typeof arg !== "object" || Array.isArray(arg) || !arg.type) return arg;
-    const block = draft.firstOfType(arg.type);
-    if (!block) throw new Error(scenario.name + ": no " + arg.type + " block");
+    const block = arg.field ? draft.t.blocks.find((item) => item.type === arg.type && item.fields.includes(arg.field))
+      : draft.firstOfType(arg.type);
+    if (!block) throw new Error(scenario.name + ": no " + arg.type + " block" + (arg.field ? " with " + arg.field : ""));
     if (!arg.column) return block;
     const column = block.columns.find((item) => item.key === arg.column);
     if (!column) throw new Error(scenario.name + ": no " + arg.column + " column");
