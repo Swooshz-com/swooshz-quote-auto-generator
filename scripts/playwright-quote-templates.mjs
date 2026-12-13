@@ -202,10 +202,10 @@ try {
   for (let i = 0; i < 6; i += 1) await page.keyboard.press("ArrowLeft");
   view = await seen("client_details");
   assert.ok(view.inside && (await colOf("client_details")) === 1, `moved back by keys, the block is in view: ${JSON.stringify(view)}`);
-  await page.locator('#qtPaperWrap [data-block-type="quote_details"]').evaluate((node) => node.scrollIntoView({ block: "center", inline: "start" }));
+  await page.locator('#qtPaperWrap [data-block-type="quote_details"]').first().evaluate((node) => node.scrollIntoView({ block: "center", inline: "start" }));
   await stage.evaluate((node) => { node.scrollLeft = 0; });
   const startRow = await page.evaluate(() => quoteTemplatesSettings.editor.draft.firstOfType("quote_details").row);
-  const start = await page.locator('#qtPaperWrap [data-block-type="quote_details"]').boundingBox();
+  const start = await page.locator('#qtPaperWrap [data-block-type="quote_details"]').first().boundingBox();
   const edge = await stage.boundingBox();
   await page.mouse.move(start.x + 24, start.y + 12);
   await page.mouse.down();
@@ -222,6 +222,48 @@ try {
   assert.equal(await page.evaluate(() => quoteTemplatesSettings.editor.draft.firstOfType("quote_details").row), startRow, "a sideways drag keeps its row");
   view = await seen("quote_details");
   assert.ok(view.inside, `after the drag the block is in view: ${JSON.stringify(view)}`);
+  await discard(page);
+
+  step("the page area has its own scroll bars in view; the date and the title move apart; a block below the top section drags up and down");
+  await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+  await page.locator("#qtEditorView").waitFor({ state: "visible" });
+  const area = await page.evaluate(() => {
+    const view = document.querySelector("#qtStage");
+    const box = view.getBoundingClientRect();
+    const body = document.querySelector("#pricingReferenceEditorBody").getBoundingClientRect();
+    return { overflow: getComputedStyle(view).overflowY, taller: view.scrollHeight > view.clientHeight + 100,
+      bottom: box.bottom, limit: Math.min(body.bottom, window.innerHeight) };
+  });
+  assert.equal(area.overflow, "auto", "the page area scrolls up and down on its own");
+  assert.ok(area.taller, "the page is taller than its area, so the area's own up-down scroll bar shows");
+  assert.ok(area.bottom <= area.limit + 1, `the page area ends inside the Settings window, its scroll bars in view: ${JSON.stringify(area)}`);
+  const quoteBlocks = () => page.evaluate(() => quoteTemplatesSettings.editor.draft.t.blocks
+    .filter((block) => block.type === "quote_details").map((block) => [block.fields.join(), block.row, block.col]));
+  assert.deepEqual(await quoteBlocks(), [["quote_date", 16, 1], ["project_title", 18, 1]]);
+  assert.deepEqual(await page.locator('#qtPaperWrap [data-block-type="quote_details"] .qt-tag').allInnerTexts(), ["Quote date", "Project title"]);
+  await page.getByRole("button", { name: /^Project title, columns/ }).click();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowDown");
+  assert.deepEqual(await quoteBlocks(), [["quote_date", 16, 1], ["project_title", 19, 2]], "only the title moved");
+  assert.equal(await page.locator("#qtSide h5").innerText(), "Project title");
+  const bodyOrder = async () => (await draftState(page)).body;
+  const notes = page.locator('#qtPaperWrap [data-block-type="notes"]');
+  // Free text sits well inside the page area, away from the edge where holding a block scrolls the page.
+  await page.evaluate(() => {
+    const view = document.querySelector("#qtStage");
+    const top = document.querySelector('#qtPaperWrap [data-block-type="free_text"]').getBoundingClientRect().top;
+    view.scrollTop += top - view.getBoundingClientRect().top - 90;
+  });
+  const from = await notes.boundingBox();
+  const target = await page.locator('#qtPaperWrap [data-block-type="free_text"]').boundingBox();
+  await page.mouse.move(from.x + 40, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 40, target.y + 2, { steps: 10 });
+  await page.mouse.up();
+  assert.deepEqual(await bodyOrder(), ["item_table", "totals", "notes", "free_text", "terms", "signature", "acceptance"],
+    "Notes dragged up above the free text");
+  assert.equal(await page.evaluate(() => quoteTemplatesSettings.editor.draft.firstOfType("notes").col), 1, "an up-down drag keeps its column");
+  assert.match(await page.locator("#qtSide .qt-help").first().innerText(), /^Drag it on the page, or use the arrow keys\./);
   await discard(page);
 
   step("copy Standard, move Terms above Totals, add and rename a column, change the heading colour");
@@ -241,12 +283,13 @@ try {
   assert.equal(await page.locator("#qtStatus").innerText(), "Ready to save");
   const table = page.locator('#qtPaperWrap [data-block-type="item_table"]');
   await table.click();
-  await page.keyboard.press("Shift+ArrowRight");
   await page.locator("#qtSide").getByRole("button", { name: "Add column" }).click();
   draft = await draftState(page);
+  // The unit column goes in beside the quantity on a new page column C; the rest of the page moves right.
   assert.equal(draft.table.span, 6);
   const unit = draft.table.columns.find((column) => column.key === "unit");
-  assert.deepEqual([unit.col, unit.label], [6, "Unit"]);
+  assert.deepEqual([unit.col, unit.label], [3, "Unit"]);
+  assert.equal(await page.locator("#qtPaperWrap .qt-ruler-cell").count(), 10);
   await page.getByLabel("Heading for the unit column").fill("Units");
   draft = await draftState(page);
   assert.equal(draft.table.columns.find((column) => column.key === "unit").label, "Units");
@@ -258,7 +301,7 @@ try {
   assert.equal((await draftState(page)).heading, "#1D4ED8");
 
   step("a problem is marked and blocks Save until fixed");
-  await page.getByRole("button", { name: "Select column C" }).click();
+  await page.getByRole("button", { name: "Select column D" }).click();
   await page.locator("#qtSide").getByLabel("Width", { exact: true }).fill("20");
   await page.locator("#qtSide").getByLabel("Width", { exact: true }).press("Tab");
   assert.match(await page.locator("#qtStatus").innerText(), /thing.? to fix/);
@@ -276,7 +319,7 @@ try {
   assert.deepEqual(sent, [], "nothing is sent while something is marked to fix");
   assert.equal((await editorState(page)).editing, true);
   await shot(page, "editor-problem", ".pricing-reference-settings-panel");
-  await page.getByRole("button", { name: "Select column C" }).click();
+  await page.getByRole("button", { name: "Select column D" }).click();
   await page.locator("#qtSide").getByLabel("Width", { exact: true }).fill("49.375");
   await page.locator("#qtSide").getByLabel("Width", { exact: true }).press("Tab");
   assert.equal(await page.locator("#qtStatus").innerText(), "Ready to save");

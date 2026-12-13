@@ -415,6 +415,25 @@ class StandardTemplateEquivalenceTest(unittest.TestCase):
                 for key, legacy_value in self.legacy[name].items():
                     self.assertEqual(template[key], legacy_value, key)
 
+    def test_the_date_and_title_as_two_blocks_print_where_one_block_put_them(self):
+        """The editor opens Standard's quote details as two blocks (#167): saved that way, every quote prints
+        the same until one of them moves; moved, the title prints at its new place."""
+        split = copy.deepcopy(self.standard)
+        details = next(item for item in split["blocks"] if item["type"] == "quote_details")
+        at = split["blocks"].index(details)
+        split["blocks"][at:at + 1] = [
+            {**copy.deepcopy(details), "rows": 1, "fields": ["quote_date"]},
+            {**copy.deepcopy(details), "row": details["row"] + 2, "rows": 1, "fields": ["project_title"]},
+        ]
+        split = qt.read_quote_template(split)
+        self.assertEqual(self.template_summaries(split), self.template_summaries(self.standard))
+        split["blocks"][at + 1].update({"row": 15, "col": 2})
+        moved = self.template_summaries(qt.read_quote_template(split))
+        same = self.template_summaries(self.standard)
+        for name in moved:
+            with self.subTest(case=name):
+                self.assertNotEqual(moved[name]["cells"], same[name]["cells"])
+
     def test_standard_matches_the_bundled_alignment_row_heights_and_text_box(self):
         for name, template in self.template_details(self.standard).items():
             legacy = self.legacy_details[name]

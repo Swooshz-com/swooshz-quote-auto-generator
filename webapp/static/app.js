@@ -20949,6 +20949,7 @@ const QT_RULES = Object.freeze({
   logoMin: 5,
   logoMax: 120,
   maxTableColumns: 8, // MAX_TABLE_COLUMNS
+  indentMax: 3, // client details indent_cols
   labelMax: 40,
   nameMax: 60,
   columnKeys: ["position", "quantity", "unit", "description", "unit_price", "amount"], // TABLE_COLUMN_KEYS
@@ -20963,6 +20964,8 @@ const QT_BLOCK_LABELS = Object.freeze({
   item_table: "Item table", totals: "Totals", free_text: "Free text", terms: "Terms", notes: "Notes",
   signature: "Signature", acceptance: "Acceptance",
 });
+// Width of a page column the editor adds (about 9 characters).
+const QT_INSERTED_COLUMN_WIDTH = 10;
 const QT_COLUMN_KINDS = Object.freeze({
   position: "Item number", quantity: "Quantity", unit: "Unit", description: "Description", unit_price: "Unit price", amount: "Amount",
 });
@@ -20984,7 +20987,19 @@ function qtPyRound(value) {
 }
 function qtSpansOverlap(a, b) { return a.col <= b.col + b.span - 1 && b.col <= a.col + a.span - 1; }
 function qtRectsOverlap(a, b) { return a.row <= b.row + b.rows - 1 && b.row <= a.row + a.rows - 1 && qtSpansOverlap(a, b); }
-function qtBlockLabel(block) { return QT_BLOCK_LABELS[block.type] || "Block"; }
+const QT_QUOTE_FIELD_LABELS = Object.freeze({ quote_date: "Quote date", project_title: "Project title", project_number: "Project number" });
+// A quote details block that shows one field is named after that field.
+function qtBlockLabel(block) {
+  const shown = block.type === "quote_details" ? block.fields.filter((field) => field !== "blank") : [];
+  return (shown.length === 1 && QT_QUOTE_FIELD_LABELS[shown[0]]) || QT_BLOCK_LABELS[block.type] || "Block";
+}
+// Quote details showing several fields become one block per field, each on the row it printed on, so the
+// date and the title move apart; the quote prints exactly as before until one of them moves.
+function qtSplitQuoteDetails(block) {
+  if (block.type !== "quote_details" || block.fields.filter((field) => field !== "blank").length < 2) return [block];
+  return block.fields.flatMap((field, offset) => (field === "blank" ? []
+    : [{ ...qtClone(block), row: block.row + offset, rows: 1, fields: [field] }]));
+}
 
 // Checked display text, as the reader's _text: "" when fine, else "empty", "hidden" or "long".
 function qtTextProblem(value, maxLength, allowEmpty = true) {
@@ -21053,6 +21068,7 @@ function qtFieldRows(block) { // _field_rows
 class QuoteTemplateDraft {
   constructor(definition) {
     this.t = qtClone(definition);
+    this.t.blocks = this.t.blocks.flatMap(qtSplitQuoteDetails);
     this.keys = this.t.blocks.map((_, index) => `b${index}`);
   }
 
@@ -21152,7 +21168,7 @@ class QuoteTemplateDraft {
 
   addGridColumn() {
     if (this.t.grid.columns.length >= QT_RULES.gridMax) return `A page can have at most ${QT_RULES.gridMax} columns.`;
-    this.t.grid.columns.push({ width: 10, hidden: false });
+    this.t.grid.columns.push({ width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
     return "";
   }
 
@@ -21179,14 +21195,54 @@ class QuoteTemplateDraft {
     return qtRange(table.col, table.col + table.span - 1).filter((index) => !covered.has(index));
   }
 
-  // Adds the next kind of column the table lacks, on its first free page column; a note says why when it cannot.
+  // Puts a new page column at position `at` (1-based). Everything from there on moves one column right, and a
+  // block, table column or totals part that runs across `at` widens by one, so every block keeps its columns.
+  insertGridColumn(at) {
+    this.t.grid.columns.splice(at - 1, 0, { width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
+    const shift = (part) => {
+      if (part.col >= at) part.col += 1;
+      else if (part.col + part.span - 1 >= at) part.span += 1;
+    };
+    this.t.blocks.forEach((block) => {
+      // Indented client lines keep their page column.
+      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols && block.indent_cols < QT_RULES.indentMax) block.indent_cols += 1;
+      shift(block);
+      if (block.type === "item_table") block.columns.forEach(shift);
+      if (block.type === "totals") {
+        if (block.label_col >= at) block.label_col += 1;
+        if (block.currency_col >= at) block.currency_col += 1;
+      }
+    });
+  }
+
+  // Adds the next kind of column the table lacks beside its neighbour in the usual order (a unit column after
+  // the quantity). When the page column there is taken, a new page column goes in and the rest of the page
+  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot.
   addTableColumn(table) {
     const key = this.nextTableKey(table);
     if (!key || table.columns.length >= QT_RULES.maxTableColumns) return "Every kind of column is already in the table.";
+    const order = QT_RULES.columnKeys;
+    const before = table.columns.filter((column) => order.indexOf(column.key) < order.indexOf(key))
+      .sort((a, b) => order.indexOf(b.key) - order.indexOf(a.key))[0];
+    const after = table.columns.filter((column) => order.indexOf(column.key) > order.indexOf(key))
+      .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))[0];
+    const beside = before ? before.col + before.span : after.col - 1;
+    const at = before ? beside : after.col;
     const free = this.freeTableCells(table);
-    if (!free.length) return "No free page column inside the table. Widen the table or remove a column first.";
+    let col = free.includes(beside) && !this.t.grid.columns[beside - 1].hidden ? beside : 0;
+    if (!col && this.t.grid.columns.length < QT_RULES.gridMax) {
+      const tableEnd = table.col + table.span;
+      this.insertGridColumn(at);
+      // The table takes in the new page column also when it lands just before its first or after its last column.
+      if (table.col === at + 1) { table.col = at; table.span += 1; } else if (at === tableEnd) table.span += 1;
+      col = at;
+    }
+    if (!col) col = free[0] || 0;
+    if (!col) return `No free page column inside the table, and the page already has ${QT_RULES.gridMax} columns. Widen the table or remove a column first.`;
     const align = QT_RULES.defaultAlign[key];
-    table.columns.push({ key, label: QT_RULES.defaultLabel[key], col: free[0], span: 1, align, item_align: align });
+    const next = table.columns.findIndex((column) => column.col > col);
+    table.columns.splice(next < 0 ? table.columns.length : next, 0, { key, label: QT_RULES.defaultLabel[key], col, span: 1, align, item_align: align });
+    this.fitTotals();
     return "";
   }
 
@@ -21370,6 +21426,8 @@ const QT_HIDDEN_TRACK_PX = 16;
 // way, faster the closer it gets, up to the step per frame.
 const QT_EDGE_PX = 40;
 const QT_EDGE_STEP_PX = 16;
+// The page area is never shorter than this, even in a very short window.
+const QT_STAGE_MIN_PX = 280;
 const QT_API = "/api/settings/quote-templates";
 // Quote Templates sits inside the Settings window's pricing reference form. Its fields belong to this
 // separate hidden form instead, so their browser checks (a width of 6.125 against a 0.5 step) and the
@@ -21516,7 +21574,11 @@ class QuoteTemplatesSettings {
     this.el("qtDeleteCancel")?.addEventListener("click", () => this.closeDelete());
     this.el("qtDeleteConfirm")?.addEventListener("click", () => this.confirmDelete());
     document.querySelectorAll("[data-qt-delete-close]").forEach((node) => node.addEventListener("click", () => this.closeDelete()));
-    if (window.ResizeObserver && this.el("qtStage")) new ResizeObserver(() => this.applyZoom()).observe(this.el("qtStage"));
+    if (window.ResizeObserver && this.el("qtStage")) {
+      const observer = new ResizeObserver(() => this.applyZoom());
+      observer.observe(this.el("qtStage"));
+      if (this.el("pricingReferenceEditorBody")) observer.observe(this.el("pricingReferenceEditorBody"));
+    }
     document.addEventListener("click", (event) => {
       if (this.menuOpen && !event.target.closest(".qt-more")) this.closeRowMenu(false);
     });
@@ -22323,8 +22385,22 @@ class QuoteTemplatesSettings {
     return this.zoom;
   }
 
+  // The page area takes the height left in the Settings window below its top, so both of its scroll bars stay
+  // in view while the page scrolls inside it.
+  fitStage() {
+    const stage = this.el("qtStage");
+    const body = this.el("pricingReferenceEditorBody");
+    if (!stage || !body || !body.clientHeight) return;
+    const space = (node, ...names) => names.reduce((sum, name) => sum + (parseFloat(getComputedStyle(node)[name]) || 0), 0);
+    const below = space(stage.parentElement, "paddingBottom", "borderBottomWidth") + space(body, "paddingBottom");
+    const top = stage.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientTop + body.scrollTop;
+    const height = `${Math.max(QT_STAGE_MIN_PX, Math.floor(body.clientHeight - top - below))}px`;
+    if (stage.style.maxHeight !== height) stage.style.maxHeight = height;
+  }
+
   applyZoom() {
     if (!this.editor) return;
+    this.fitStage();
     const zoom = this.currentZoom();
     const wrap = this.el("qtPaperWrap");
     if (wrap.style.zoom !== String(zoom)) {
@@ -22400,7 +22476,9 @@ class QuoteTemplatesSettings {
     const zoom = this.currentZoom();
     const rowPx = qtRowPx(draft.t);
     const scroller = this.el("pricingReferenceEditorBody");
-    const startTop = scroller?.scrollTop || 0;
+    const stage = this.el("qtStage");
+    const scrolled = () => (scroller?.scrollTop || 0) + (stage?.scrollTop || 0);
+    const startTop = scrolled();
     const pointer = { x: startX, y: startY };
     this.dragMoved = false;
     this.zoomLock = zoom;
@@ -22411,9 +22489,13 @@ class QuoteTemplatesSettings {
         draft.setSpan(block, index - block.col + 1);
       } else {
         draft.setCol(block, startCol + index - startIdx);
-        // Rows count from where the drag started on the page, so a scroll during the drag moves the block too.
-        const moved = pointer.y - startY + (scroller?.scrollTop || 0) - startTop;
-        if (block.area === "header") draft.setRow(block, startRow + Math.round(moved / (rowPx * zoom)));
+        if (block.area === "header") {
+          // Rows count from where the drag started on the page, so a scroll during the drag moves the block too.
+          const moved = pointer.y - startY + scrolled() - startTop;
+          draft.setRow(block, startRow + Math.round(moved / (rowPx * zoom)));
+        } else {
+          this.reorderAt(draft, block, pointer.y);
+        }
       }
       this.renderPaper();
       this.renderStatus();
@@ -22428,7 +22510,7 @@ class QuoteTemplatesSettings {
         this.selectedKey = key;
         this.selectedCol = null;
         document.body.classList.add(mode === "span" ? "qt-resizing" : "qt-dragging");
-        stopEdge = this.edgeScroll(pointer, follow, mode === "move" && block.area === "header");
+        stopEdge = this.edgeScroll(pointer, follow, mode === "move");
       }
       follow();
     }, () => {
@@ -22445,9 +22527,29 @@ class QuoteTemplatesSettings {
     });
   }
 
+  // Moves a block below the top section up or down the order while the pointer is past the middle of the block
+  // before or after it and outside the block itself (so a block beside another cannot flip back and forth).
+  reorderAt(draft, block, y) {
+    const middle = (other) => {
+      const box = other && document.querySelector(`#qtPaperWrap [data-block="${draft.keyOf(other)}"]`)?.getBoundingClientRect();
+      return box ? box.top + box.height / 2 : null;
+    };
+    for (let tries = draft.bodyBlocks().length; tries > 0; tries -= 1) {
+      const body = draft.bodyBlocks();
+      const at = body.indexOf(block);
+      const own = document.querySelector(`#qtPaperWrap [data-block="${draft.keyOf(block)}"]`)?.getBoundingClientRect();
+      if (!own) return;
+      const above = middle(body[at - 1]);
+      const below = middle(body[at + 1]);
+      const direction = above !== null && y < own.top && y < above ? -1 : below !== null && y > own.bottom && y > below ? 1 : 0;
+      if (!direction || !draft.moveInOrder(block, direction)) return;
+      this.renderPaper();
+    }
+  }
+
   // While a dragged block's pointer is near or past an edge of the visible page, scrolls the page that way
-  // (sideways in the page area; up and down in the Settings window when the block moves by rows) and calls
-  // onScroll so the block follows. Returns the function that stops it.
+  // (in the page area, and up and down in the Settings window when it reaches its edge) and calls onScroll so
+  // the block follows. Returns the function that stops it.
   edgeScroll(pointer, onScroll, vertical) {
     const stage = this.el("qtStage");
     const scroller = this.el("pricingReferenceEditorBody");
@@ -22457,11 +22559,13 @@ class QuoteTemplatesSettings {
     const tick = () => {
       const view = stage.getBoundingClientRect();
       const box = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
-      const left = stage.scrollLeft;
-      const top = scroller ? scroller.scrollTop : 0;
+      const before = [stage.scrollLeft, stage.scrollTop, scroller ? scroller.scrollTop : 0];
       stage.scrollLeft += push(view.left, view.right, pointer.x);
-      if (scroller && vertical) scroller.scrollTop += push(Math.max(box.top, 0), Math.min(box.bottom, window.innerHeight), pointer.y);
-      if (stage.scrollLeft !== left || (scroller && scroller.scrollTop !== top)) onScroll();
+      if (vertical) {
+        stage.scrollTop += push(view.top, view.bottom, pointer.y);
+        if (scroller) scroller.scrollTop += push(Math.max(box.top, 0), Math.min(box.bottom, window.innerHeight), pointer.y);
+      }
+      if (stage.scrollLeft !== before[0] || stage.scrollTop !== before[1] || (scroller && scroller.scrollTop !== before[2])) onScroll();
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -22683,7 +22787,7 @@ class QuoteTemplatesSettings {
     }
     position.appendChild(qtNode("p", { class: "qt-help", text: header
       ? "Drag it on the page, or use the arrow keys. Shift and arrow keys change its size."
-      : "Drag it sideways on the page, or use the arrow keys. Up and down change its order." }));
+      : "Drag it on the page, or use the arrow keys. Up and down change its order." }));
     side.appendChild(position);
 
     if (block.type === "logo") {

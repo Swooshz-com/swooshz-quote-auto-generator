@@ -99,6 +99,24 @@ class StandardTemplateTest(unittest.TestCase):
         self.assertEqual(standard["theme"]["size_pt"], float(body_font.find(f"{NS_MAIN}sz").get("val")))
 
 
+    def test_quote_date_and_project_title_may_be_separate_blocks(self):
+        def split(definition):
+            details = block(definition, "quote_details")
+            at = definition["blocks"].index(details)
+            definition["blocks"][at:at + 1] = [
+                {**details, "rows": 1, "fields": ["quote_date"]},
+                {**details, "row": details["row"] + 2, "rows": 1, "fields": ["project_title"]},
+            ]
+
+        separate = qt.read_quote_template(mutated(split))
+        self.assertEqual(
+            [(b["row"], b["fields"]) for b in separate["blocks"] if b["type"] == "quote_details"],
+            [(16, ["quote_date"]), (18, ["project_title"])],
+        )
+        self.assertEqual(qt.read_quote_template(mutated(lambda d: (split(d), block(d, "quote_details").update({"col": 4})))
+                                                )["blocks"][3]["col"], 4)
+
+
 class HostileDefinitionTest(unittest.TestCase):
     def assert_refused(self, definition, path_prefix):
         with self.assertRaises(qt.QuoteTemplateError) as caught:
@@ -247,6 +265,13 @@ class HostileDefinitionTest(unittest.TestCase):
             "indent fills block": (lambda d: block(d, "client_details").update({"indent_cols": 3}), "blocks[2].indent_cols"),
             "only blank fields": (lambda d: block(d, "quote_details").update({"fields": ["blank"]}), "blocks[3].fields"),
             "unknown field": (lambda d: block(d, "quote_details").update({"fields": ["customer_bank_account"]}), "blocks[3].fields[0]"),
+            "a quote field in two blocks": (lambda d: d["blocks"].insert(4, {
+                "type": "quote_details", "area": "header", "row": 1, "rows": 1, "col": 1, "span": 3, "fields": ["quote_date"],
+            }), "blocks[4].fields"),
+            "four quote details blocks": (lambda d: d["blocks"].__setitem__(slice(3, 4), [
+                {"type": "quote_details", "area": "header", "row": 15 + i, "rows": 1, "col": 1, "span": 3, "fields": [field]}
+                for i, field in enumerate(("quote_date", "blank", "project_title", "project_number"))
+            ]), "blocks"),
             "header crowds first page": (lambda d: (d["header"].update({"rows": 40}), d["page"].update({"first_page_rows": 40})), "header.rows"),
             "every column hidden": (lambda d: [c.update({"hidden": True}) for c in d["grid"]["columns"]], "grid.columns"),
         }
