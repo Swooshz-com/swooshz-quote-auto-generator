@@ -9,8 +9,11 @@ Reads the N leg reports `scripts/ci_test_shard.py` wrote and fails, with a plain
 reason per problem, unless: there is exactly one report per leg 1..N; every leg
 saw the same head, the same discovered tests and the same plan; each leg ran
 exactly its planned files; the legs together started (or skipped in a class or
-module fixture) every discovered test id exactly once; no test failed, errored
-or passed unexpectedly; every file ran at least one test; and every leg and file
+module fixture) every discovered test id exactly once; each file ran only tests
+whose class it defines (a TestCase class one test file imports from another runs
+again there under the import's module name, so its ids differ and only the
+module part shows the repeat); no test failed, errored or passed unexpectedly;
+every file ran at least one test; and every leg and file
 stayed within the time budgets in `tests/test-times.json`. Writes a summary to
 `$GITHUB_STEP_SUMMARY` when set.
 
@@ -23,11 +26,20 @@ import argparse
 from collections import Counter
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_test_shard import REPORT_SCHEMA, ShardError, TestTimes, git_head, ids_digest  # noqa: E402
+from ci_test_shard import REPORT_SCHEMA, START_DIR, ShardError, TestTimes, git_head, ids_digest  # noqa: E402
+
+
+def module_prefix(path):
+    """How discovery from tests/ names a test file's module, as a test id prefix, or None."""
+    try:
+        relative = PurePosixPath(str(path)).relative_to(START_DIR)
+    except ValueError:
+        return None
+    return ".".join(relative.with_suffix("").parts) + "."
 
 
 def load_reports(folder) -> list:
@@ -110,6 +122,11 @@ def check(reports, of: int, times: TestTimes, head: str | None = None):
             leg_tests += len(ids)
             if not ids:
                 problems.append(f"leg {shard}: {path} ran no tests")
+            prefix = module_prefix(path)
+            foreign = [test for test in ids if prefix is None or not test.startswith(prefix)]
+            if foreign:
+                count = f"{len(foreign)} test{'s' if len(foreign) > 1 else ''}"
+                problems.append(f"leg {shard}: {path} ran {count} defined in another module, first: {foreign[0]}")
             if record.get("not_run"):
                 problems.append(f"leg {shard}: {path}: {len(record['not_run'])} tests did not start")
             for key in ("failures", "errors", "unexpectedSuccesses"):
