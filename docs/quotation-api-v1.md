@@ -542,12 +542,25 @@ bound), client references 128 characters and basis/results 500 rows.
 
 Owner-approved provisional sandbox limits are 15 creates/minute/tenant, 2 active
 jobs/tenant, 100 accepted requests per UTC day/tenant and 120 polls/minute/caller.
-Use shared atomic counters, retain effective-IP abuse limits and a bounded global
-worker cap. Replays consume no second work quota. Return 429 with Retry-After for
-rate/quota rejection; 503 for unavailable capacity. Wait at least 2 seconds between
-polls, then use capped backoff/jitter up to 60 seconds. These are policy limits, not
-measured throughput. A global worker count and encoded-body cap need qualification
-before implementation; this spec does not invent measured capacity.
+The quote service enforces them for service callers (the HTTP adapter is still off):
+- A new draft of an existing request counts toward the 100 per UTC day, as a create does;
+  only creates count toward the 15 per minute.
+- Every read counts toward the caller's 120 per minute: job status, basis, result and
+  file download (the published limit keeps its `polls_per_minute_per_caller` name).
+- Active jobs are counted from the tenant's queued and running service jobs, so a slot
+  returns as soon as its job ends, on any path, and only once.
+- A refusal changes nothing. Replays charge nothing. A read refused for a missing,
+  expired or unfinished resource after the authority check is still charged.
+- 429 `RATE_LIMITED` (a minute bucket) or `QUOTA_EXCEEDED` (the day or the active-job
+  cap) carries Retry-After: seconds to the next minute or UTC day by the database
+  clock, or 60 for the active-job cap. Lost or stale authority stays 401; an audit,
+  counter or database failure is 503 `CAPACITY_UNAVAILABLE`, never 429.
+- The job runner runs at most a configured number of jobs at once across every
+  runner (default 1); the hosted number is measured at release rehearsal.
+Effective-IP abuse limits remain. Wait at least 2 seconds between polls, then use
+capped backoff/jitter up to 60 seconds. These are policy limits, not measured
+throughput. The encoded-body cap needs qualification before enablement; this spec
+does not invent measured capacity.
 
 ## Stable errors
 
@@ -630,16 +643,21 @@ The immutable context contains neither verifier nor policy body.
 
 Counter transactions lock tenant then caller, recheck exact current authority,
 scope, active state and inclusive expiry, and use the PostgreSQL database clock.
-Fixed UTC buckets cap creates at 15/minute and 100/day, jobs at 2 and caller
-polls at 120/minute. Future/regressing buckets and exhausted revisions fail
-closed; active jobs never reset on bucket rollover or credential changes.
-Writes use revision CAS and a savepoint; an injected audit-stage failure rolls
-back both counter rows even if the outer owner catches the error and commits.
-The trusted audit sink must enlist in that same transaction. No production sink
-or retention policy is selected. No release primitive is exposed without a
-future unique durable terminal transition. Durable receipt/outbox acceptance,
-replay charging, resource ownership resolution and dispatch/publication/delivery
-fences remain enablement blockers. Counters alone cannot supply those guarantees.
+Fixed UTC buckets cap creates at 15/minute, creates and redrafts at 100/day and
+caller reads at 120/minute. The active-job cap of 2 is not a stored counter: the
+quote service counts the tenant's active service jobs after the tenant lock, in the
+same transaction that inserts the new job, so a finished job frees its slot through
+its own terminal state change and no release step can be missed or repeated.
+Migration 012's `active_jobs` column is no longer read or written (a later migration
+may drop it). Future/regressing buckets and exhausted revisions fail closed; active
+jobs never reset on bucket rollover or credential changes. Writes use revision CAS
+and a savepoint; an injected audit-stage failure rolls back both counter rows even
+if the outer owner catches the error and commits. The trusted audit sink must
+enlist in that same transaction; without one every charge is refused as 503. No
+production sink or retention policy is selected yet. The quote service charges
+after authority and replay checks and in the same transaction as its receipt, so
+a replay is never charged. Resource ownership resolution and dispatch/publication/
+delivery fences beyond the quote service remain enablement blockers.
 
 Separately approved operator transactions must lock tenant then caller and bind
 the expected revision. Rotation updates only verifier and credential revision;

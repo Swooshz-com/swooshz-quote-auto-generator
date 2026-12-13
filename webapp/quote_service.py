@@ -10,12 +10,22 @@ Admission order for a command: catalogue scope, audience and caller policy (SCOP
 before any lookup) -> workspace open (AUTH_REQUIRED) -> authority fence (AUTH_REQUIRED) ->
 receipt replay (same body: the original receipt, no work; other body: IDEMPOTENCY_CONFLICT;
 expired receipt: RESULT_EXPIRED) -> owner lookup (NOT_FOUND) -> expiry (RESULT_EXPIRED) ->
-state rule (STATE_CONFLICT, BASIS_STALE) -> compare-and-swap on state_revision, with the
-receipt written in the same transaction.
+state rule (STATE_CONFLICT, BASIS_STALE) -> quota charge (service callers: QUOTA_EXCEEDED or
+RATE_LIMITED with a retry delay) -> compare-and-swap on state_revision, with the quota counters,
+job and receipt written in the same transaction. A replay charges nothing.
+
+Admission order for a read: catalogue scope -> workspace -> authority fence (AUTH_REQUIRED) ->
+one unit of the caller's read quota (RATE_LIMITED) -> owner, expiry and payload. A NOT_FOUND,
+RESULT_EXPIRED or RESULT_NOT_READY after the charge keeps the charge.
+
+Lock order, every transaction that takes more than one: claim lock (claims only) -> workspace ->
+tenant -> caller -> request -> job -> upload or result attempt. Runner transactions take no
+registry row.
 
 Paid step rule: the runner records the paid draft step and commits before calling the
 drafter. A job reclaimed while that mark is set, or a drafter that raised, ends
 RECOVERY_REQUIRED and never makes a second paid call. Unpaid steps rerun, three claims at most.
+At most max_running jobs run at once under an unexpired lease, across every runner.
 """
 from __future__ import annotations
 
@@ -30,7 +40,8 @@ from typing import Any, Callable, Protocol
 
 from webapp.api_catalogue import CATALOGUE, PATH_ID, API_LIMITS
 from webapp.quote_api_auth import ERROR_STATUS
-from webapp.quote_api_registry import RegistryDenied, RegistryError, validate_policy
+from webapp.quote_api_registry import (JOB_OPERATIONS, RegistryDenied, RegistryError, RegistryLimited,
+                                       validate_policy)
 from webapp.quote_context import QuoteContext
 from webapp.quote_states import JOB_TRANSITIONS, POLICY_TRANSITIONS
 
@@ -43,6 +54,10 @@ MAX_ATTEMPTS = 3
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_INPUTS_BYTES = 65536
 ACTIVE_STATES = ("drafting", "pricing", "generating")
+# Jobs running at once across every runner: the qualified hosted number is measured at release.
+DEFAULT_MAX_RUNNING = 1
+CLAIM_LOCK_KEY = int.from_bytes(hashlib.sha256(b"sqag_quote_jobs\x1frunning_claims").digest()[:8],
+                                byteorder="big", signed=True)
 FORMATS = ("xlsx", "pdf")
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
 _ID = re.compile(PATH_ID, re.ASCII)
@@ -66,18 +81,33 @@ RECEIPT_COLUMNS = ("body_digest", "operation", "request_id", "job_id", "expires_
 
 
 class ServiceError(Exception):
-    """A published v1 error code; the adapter maps it to its HTTP status."""
+    """A published v1 error code; the adapter maps it to its HTTP status. retry_after: whole
+    seconds for a 429 cap (1 to 86400), computed from the database clock; None otherwise."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, retry_after: int | None = None):
         if code not in ERROR_STATUS:
             raise ValueError("Unknown error code")
+        if retry_after is not None and (type(retry_after) is not int or not 1 <= retry_after <= 86400
+                                        or ERROR_STATUS[code] != 429):
+            raise ValueError("Invalid retry delay")
         self.code = code
         self.status = ERROR_STATUS[code]
+        self.retry_after = retry_after
         super().__init__(code)
 
 
 class _Conflict(Exception):
     """A compare-and-swap lost a race; the transaction rolls back."""
+
+
+# A read that passed the authority fence and was charged ends with one of these after its
+# transaction commits, so the charge stands (it bounds id guessing). Other errors roll back.
+_CHARGED_READ_REFUSALS = frozenset({"NOT_FOUND", "RESULT_EXPIRED", "RESULT_NOT_READY"})
+
+
+@dataclass(frozen=True)
+class _Refused:
+    error: ServiceError
 
 
 @dataclass(frozen=True)
@@ -199,6 +229,9 @@ class Authority(Protocol):
 
     def capture(self, connection, context: QuoteContext) -> CapturedAuthority: ...
 
+    def charge(self, connection, context: QuoteContext, operation: str, *, check_only: bool = False) -> None:
+        """Charge an admitted call to its quotas in this transaction, or raise. check_only: no writes."""
+
 
 class PostgresDialect:
     """PostgreSQL through an adapter that takes `?` placeholders; sessions run as sqag_runtime."""
@@ -222,6 +255,10 @@ class PostgresDialect:
         row = connection.execute("select public.sqag_quote_api_lock_active_workspace(?) as active",
                                  (workspace_id,)).fetchone()
         return _row(row, ("active",))["active"] is True
+
+    def lock_claims(self, connection) -> None:
+        """Serialise job claims until commit. Only claims take this key, before any row lock."""
+        connection.execute("select pg_catalog.pg_advisory_xact_lock(?)", (CLAIM_LOCK_KEY,))
 
     def require_result_custody(self, connection):
         from webapp.quote_api_readiness import verify_quote_api_readiness
@@ -252,6 +289,11 @@ class SQLiteDialect(PostgresDialect):
             "select 1 from sqag_quote_workspaces where workspace_id=? and state='active' and sandbox=1",
             (workspace_id,),
         ).fetchone() is not None
+
+    def lock_claims(self, connection) -> None:
+        # BEGIN IMMEDIATE already serialises claim transactions.
+        if not connection.in_transaction:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
 
     def require_result_custody(self, connection):
         from webapp.postgres_migrations import QUOTE_API_RESULT_TABLES, QUOTE_API_UPLOAD_TABLES
@@ -359,6 +401,22 @@ class _Store:
             raise _Conflict()
         return JobRecord(**{**job.__dict__, **changes})
 
+    def active_service_jobs(self, connection, context: QuoteContext) -> int:
+        """The tenant's active service jobs. Callers hold the tenant row lock first, so every job
+        an earlier admission inserted has committed; a stale read over-counts, never under-counts."""
+        row = self.x(connection, "select count(*) as n from public.sqag_quote_jobs j "
+                     "join public.sqag_quote_requests r on r.workspace_id=j.workspace_id "
+                     "and r.request_id=j.request_id where j.workspace_id=? and j.active=1 "
+                     "and r.auth_mode='service' and r.tenant_id=?",
+                     (context.workspace_id, context.tenant_id)).fetchone()
+        return int(_row(row, ("n",))["n"])
+
+    def running_jobs(self, connection, now: int) -> int:
+        """Jobs running under an unexpired lease, in every workspace. An elapsed lease is reclaimable."""
+        row = self.x(connection, "select count(*) as n from public.sqag_quote_jobs "
+                     "where state='running' and lease_expires_at > ?", (now,)).fetchone()
+        return int(_row(row, ("n",))["n"])
+
     def insert_job(self, connection, record: RequestRecord, job_id: str, kind: str, formats: str | None,
                    now: int) -> None:
         self.x(connection, "insert into public.sqag_quote_jobs (workspace_id, job_id, request_id, kind, "
@@ -421,6 +479,23 @@ class RegistryAuthority:
         except RegistryError:
             raise ServiceError("CAPACITY_UNAVAILABLE") from None
 
+    def charge(self, connection, context, operation, *, check_only=False):
+        """Sandbox quotas: the registry locks tenant then caller, rechecks authority, counts this
+        tenant's active jobs from durable job rows under that lock, then charges or refuses."""
+        if context.auth_mode != "service":
+            raise ServiceError("AUTH_REQUIRED")
+        try:
+            self._registry.reserve(connection, context, operation, check_only=check_only,
+                                   active_jobs=(lambda c: self._store.active_service_jobs(c, context))
+                                   if operation in JOB_OPERATIONS else None)
+        except RegistryLimited as limited:
+            raise ServiceError(limited.code, retry_after=limited.retry_after) from None
+        except RegistryDenied:
+            raise ServiceError("AUTH_REQUIRED") from None
+        except RegistryError:
+            # A database or audit failure is unknown capacity, never a 429.
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+
     def capture(self, connection, context):
         rows = self._store.x(connection, "select policy_json from public.sqag_quote_api_tenants where tenant_id=?",
                              (context.tenant_id,)).fetchall()
@@ -451,6 +526,9 @@ class AuthorityByMode:
 
     def capture(self, connection, context):
         return self._pick(context).capture(connection, context)
+
+    def charge(self, connection, context, operation, *, check_only=False):
+        self._pick(context).charge(connection, context, operation, check_only=check_only)
 
 
 class QuoteService:
@@ -518,13 +596,17 @@ class QuoteService:
         digest = body_digest(body)
 
         def readback(connection):
-            self._authorise_mutation(connection, context, "create")
+            self._authorise(connection, context, "create")
             return self._existing_receipt(connection, scope, digest, "create", self._now())
 
         def reserve(connection):
             receipt = readback(connection)
             if receipt is not None:
                 return receipt
+            # A capped tenant is refused before any upload reservation or storage write. The
+            # binding charge is the second transaction's; a cap reached in between refuses there
+            # and leaves this attempt unattached for the abandoned-upload cleanup.
+            self._authority.charge(connection, context, "create", check_only=True)
             return self._uploads.reserve(connection, context, body_digest({"scope": scope}), digest,
                                          self._new_id("qr_"), sources, self._now())
 
@@ -576,6 +658,7 @@ class QuoteService:
         if len(inputs_json.encode("utf-8")) > MAX_INPUTS_BYTES:
             raise ServiceError("INVALID_REQUEST")
         captured = self._authority.capture(connection, context)
+        self._authority.charge(connection, context, "create")
         job_id = self._new_id("qj_")
         straight = context.caller_policy == "straight_through"
         self._store.x(connection, "insert into public.sqag_quote_requests (workspace_id, request_id, auth_mode, "
@@ -605,6 +688,8 @@ class QuoteService:
             transitions = POLICY_TRANSITIONS[record.caller_policy][record.state]
             if record.state not in CATALOGUE.get("draft").from_states or "drafting" not in transitions:
                 raise ServiceError("STATE_CONFLICT")
+            # A redraft reruns the paid analysis, so it counts toward the day's accepted requests.
+            self._authority.charge(connection, context, "draft")
             job_id = self._new_id("qj_")
             straight = record.caller_policy == "straight_through"
             changes = {"state": "drafting", "active_job_id": job_id, "basis_revision": record.basis_revision + 1,
@@ -633,6 +718,7 @@ class QuoteService:
                 raise ServiceError("STATE_CONFLICT")
             if not revisions[0] == revisions[1] == record.basis_revision or record.basis_json is None:
                 raise ServiceError("BASIS_STALE")
+            self._authority.charge(connection, context, "price")
             job_id = self._new_id("qj_")
             record = self._store.update_request(connection, record, now, state="pricing", active_job_id=job_id,
                                                 confirmed_basis_revision=record.basis_revision,
@@ -661,6 +747,7 @@ class QuoteService:
             if not (revisions[0] == revisions[1] == record.basis_revision == record.confirmed_basis_revision
                     == record.priced_basis_revision) or record.priced_json is None:
                 raise ServiceError("BASIS_STALE")
+            self._authority.charge(connection, context, "export")
             job_id = self._new_id("qj_")
             record = self._store.update_request(connection, record, now, state="generating", active_job_id=job_id)
             self._store.insert_job(connection, record, job_id, "export", " ".join(canonical), now)
@@ -702,7 +789,7 @@ class QuoteService:
         return (context.workspace_id, context.tenant_id, context.auth_mode, context.owner_subject,
                 context.caller_id, "POST", path, idempotency_key)
 
-    def _authorise_mutation(self, connection, context, operation, *, lock_result_workspace=False):
+    def _authorise(self, connection, context, operation, *, lock_result_workspace=False):
         if lock_result_workspace:
             self._store.lock_result_workspace(connection, context.workspace_id)
         else:
@@ -729,7 +816,7 @@ class QuoteService:
         digest = body_digest(body)
 
         def work(connection):
-            self._authorise_mutation(connection, context, operation)
+            self._authorise(connection, context, operation)
             now = self._now()
             receipt = self._existing_receipt(connection, scope, digest, operation, now)
             if receipt is not None:
@@ -748,19 +835,37 @@ class QuoteService:
 
     # Reads -----------------------------------------------------------------------------
 
+    def _charged_read(self, context, operation, work, *, lock_result_workspace=False, charge=True):
+        """Every read: workspace, fresh authority, one unit of the caller's read quota, then the
+        read. A refusal after the charge commits with it; any other failure rolls it back."""
+        def run(connection):
+            self._authorise(connection, context, operation, lock_result_workspace=lock_result_workspace)
+            if charge:
+                self._authority.charge(connection, context, operation)
+            try:
+                return work(connection)
+            except ServiceError as error:
+                if error.code in _CHARGED_READ_REFUSALS:
+                    return _Refused(error)
+                raise
+
+        outcome = self._tx.run(run)
+        if isinstance(outcome, _Refused):
+            raise outcome.error
+        return outcome
+
     def _read(self, context, operation, request_id, work):
         self._admit(context, operation)
         if type(request_id) is not str or not _ID.fullmatch(request_id):
             raise ServiceError("NOT_FOUND")
 
         def run(connection):
-            self._store.workspace_open(connection, context)
             record = self._store.owned_request(connection, context, request_id)
             if record.expired(self._now()):
                 raise ServiceError("RESULT_EXPIRED")
             return work(connection, record)
 
-        return self._tx.run(run)
+        return self._charged_read(context, operation, run)
 
     def poll(self, context, job_id) -> dict[str, Any]:
         self._admit(context, "poll")
@@ -768,7 +873,6 @@ class QuoteService:
             raise ServiceError("NOT_FOUND")
 
         def run(connection):
-            self._store.workspace_open(connection, context)
             job = self._store.job(connection, context.workspace_id, job_id)
             if job is None:
                 raise ServiceError("NOT_FOUND")
@@ -778,7 +882,7 @@ class QuoteService:
             return {"job_id": job.job_id, "quote_request_id": job.request_id, "kind": job.kind,
                     "state": job.state, "error_code": job.error_code, "request_state": record.state}
 
-        return self._tx.run(run)
+        return self._charged_read(context, "poll", run)
 
     def basis(self, context, request_id) -> RequestRecord:
         return self._read(context, "basis", request_id, lambda connection, record: record)
@@ -811,11 +915,10 @@ class QuoteService:
 
         return self._read(context, "artifact", request_id, work)
 
-    def _read_private_result(self, context, request_id, operation):
+    def _read_private_result(self, context, request_id, operation, *, charge=True):
         self._admit(context, operation)
 
         def work(connection):
-            self._authorise_mutation(connection, context, operation, lock_result_workspace=self._results is not None)
             if type(request_id) is not str or not _ID.fullmatch(request_id):
                 raise ServiceError("NOT_FOUND")
             record = self._store.owned_request(connection, context, request_id, lock=True)
@@ -829,13 +932,15 @@ class QuoteService:
             return result
 
         try:
-            return self._tx.run(work)
+            return self._charged_read(context, operation, work, charge=charge,
+                                      lock_result_workspace=self._results is not None)
         except Exception as exc:
             if isinstance(exc, ServiceError) and exc.code != "CAPACITY_UNAVAILABLE":
                 raise
             raise self._result_unavailable(operation) from None
 
     def _read_private_artifact(self, context, request_id, kind):
+        # One file read is one unit: the recheck after storage verification is not charged again.
         published = self._read_private_result(context, request_id, "artifact")
         if self._now() >= published.expires_at:
             raise ServiceError("RESULT_EXPIRED")
@@ -849,7 +954,7 @@ class QuoteService:
             failure = exc.code
         except Exception:
             failure = "CAPACITY_UNAVAILABLE"
-        if self._read_private_result(context, request_id, "artifact") != published:
+        if self._read_private_result(context, request_id, "artifact", charge=False) != published:
             raise ServiceError("RESULT_NOT_READY")
         if failure == "CAPACITY_UNAVAILABLE":
             raise self._result_unavailable("artifact")
@@ -893,9 +998,12 @@ class QuoteJobRunner:
 
     def __init__(self, *, connections, dialect, steps: QuoteSteps, clock=time.time,
                  new_token: Callable[[], str] | None = None, lease_seconds: int = LEASE_SECONDS, uploads=None,
-                 results=None):
+                 results=None, max_running: int = DEFAULT_MAX_RUNNING):
         if results is not None and uploads is None:
             raise ValueError("Private result custody requires private inputs")
+        if type(max_running) is not int or max_running < 1:
+            raise ValueError("A positive running-job bound is required")
+        self._max_running = max_running
         self._tx = _Transactions(connections, dialect)
         self._store = _Store(dialect)
         self._steps = steps
@@ -923,7 +1031,12 @@ class QuoteJobRunner:
                 return outcome
 
     def _claim_one(self, connection):
+        # The claim lock comes before any row lock and is held to commit, so two runners cannot
+        # both see room under the bound. A job under an unexpired lease holds a running slot.
+        self._store.d.lock_claims(connection)
         now = self._now()
+        if self._store.running_jobs(connection, now) >= self._max_running:
+            return None
         rows = self._store.x(connection, "select j.workspace_id, j.job_id from public.sqag_quote_jobs j "
                              "join public.sqag_quote_requests r on r.workspace_id=j.workspace_id "
                              "and r.request_id=j.request_id "

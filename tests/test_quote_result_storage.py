@@ -96,6 +96,11 @@ class ResultHarness:
                     (" ".join(formats), self.world.workspace_id, result.job_id))
         return result
 
+    def active_jobs(self):
+        """The tenant's active service jobs, as the quota counts them (#306 E3)."""
+        with self.connection() as connection:
+            return service._Store(self.world.dialect).active_service_jobs(connection, self.context)
+
     def rows(self, table):
         with self.connection() as connection:
             rows = connection.execute(self.world.dialect.sql(f"select * from public.sqag_quote_result_{table}")).fetchall()
@@ -148,11 +153,13 @@ class ResultJourneyCases:
                     held_gets.append(key)
 
             h.provider.hooks["GET"] = still_hidden
+            self.assertEqual(h.active_jobs(), 1)
             with mock.patch.object(h.world.steps, "_session_view", side_effect=AssertionError("staff session used")):
                 self.assertTrue(h.runner.run_once())
             del h.provider.hooks["GET"]
             record = h.world.request(rid)
             self.assertEqual(record.state, "completed")
+            self.assertEqual(h.active_jobs(), 0)  # Publication returns the job's quota slot.
             attempt, = h.rows("attempts")
             file, = h.rows("files")
             self.assertEqual(record.json("result_json"), {"result_attempt": attempt["attempt_id"]})
@@ -323,6 +330,7 @@ class ResultJourneyCases:
                     for _ in range(attempts):
                         h.runner.run_once()
                     self.assertEqual(h.world.request(accepted.request_id).state, end)
+                    self.assertEqual(h.active_jobs(), 0)  # A failed private export returns its slot.
                     self.assert_code("RESULT_NOT_READY", h.service.result, h.context, accepted.request_id)
             self.assertFalse(h.result_events("PUT"))
             self.assertFalse(h.rows("files"))

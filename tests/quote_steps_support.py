@@ -64,6 +64,10 @@ class StandInAuthority:
     def capture(self, connection, context):
         return qs.CapturedAuthority(self.pricing_reference_id, self.profile_id, self.tax, context.authority_revision)
 
+    def charge(self, connection, context, operation, *, check_only=False):
+        # No quotas in this composition fixture; the quota cases run on the real registry.
+        return None
+
 
 class Designs:
     def __init__(self):
