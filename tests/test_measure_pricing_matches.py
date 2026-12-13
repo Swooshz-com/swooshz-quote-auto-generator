@@ -35,7 +35,8 @@ from webapp.forensics import ForensicStore  # noqa: E402
 CANARY = "CANARY-7f3a91"
 WORKSPACE = "workspace-synthetic-446"
 ACTOR = "pid-v1-synthetic-446"
-REFERENCE_ID = "ref-synthetic-446"
+# A new price list's id is a slug of the name an admin typed: it must never reach the report.
+REFERENCE_ID = f"acme-expo-holdings-price-list-{CANARY}"
 REGION = "c-0.fake-region-1.aws.neon.tech"
 PRODUCTION_ENDPOINT = "ep-fake-production-000001"
 COPY_ENDPOINT = "ep-fake-copy-000001"
@@ -255,11 +256,11 @@ class StoreTests(unittest.TestCase):
         for key, value in EXPECTED_A.items():
             with self.subTest(key):
                 self.assertEqual(a[key], value)
-        self.assertEqual((a["reference_id"], a["reference_found"], a["reference_row_count"], a["reference_digest"]),
-                         (REFERENCE_ID, True, 250, reference_digest()))
+        self.assertEqual((a["reference_number"], a["reference_found"], a["reference_row_count"], a["reference_digest"]),
+                         (1, True, 250, reference_digest()))
         self.assertEqual((report["sessions_read"], report["sessions_measured"], report["sessions_before_since"],
                           report["sessions_without_draft"], report["sessions_undated"]), (4, 2, 1, 1, 0))
-        self.assertEqual(report["references"], [{"reference_id": REFERENCE_ID, "row_count": 250, "digest": reference_digest()}])
+        self.assertEqual(report["references"], [{"reference_number": 1, "found": True, "row_count": 250, "digest": reference_digest()}])
 
     def test_a_changed_reference_is_not_counted_as_past_the_prompt_cap(self) -> None:
         d = {entry["session_id"]: entry for entry in self.measure()["sessions"]}[SESSION_D]
@@ -292,6 +293,49 @@ class StoreTests(unittest.TestCase):
         a = {entry["session_id"]: entry for entry in self.measure()["sessions"]}[SESSION_A]
         self.assertEqual((a["ai_matched_rows"], a["staff_replaced"], a["staff_added"]), (7, 1, 4))
 
+    def test_cap_boundary_legacy_same_pick_and_missing_item_are_each_counted(self) -> None:
+        rows = [
+            # Position 180 (item 181) is the first row the prompt did not carry; position 179 was carried.
+            Row("d1", "synthetic gadget 181", row_grant=grant("operator", 181)),
+            Row("d2", "synthetic gadget 180", row_grant=grant("operator", 180)),
+            # A price kept from before the ledger existed.
+            Row("d3", "synthetic gadget 005", row_grant=grant("legacy", 5)),
+            # Staff picked the same row the analysis chose (after its grant ended).
+            Row("d4", "synthetic gadget 006", ai_item=6, row_grant=grant("operator", 6)),
+            # Staff picked a row the stored reference no longer has.
+            Row("d5", "synthetic gadget 999", row_grant=grant("operator", 999)),
+        ]
+        connection = sqlite3.connect(self.db)
+        metadata = session_metadata(SESSION_D, "2026-12-03T03:00:00.000000Z", rows)
+        connection.execute("update sqag_quote_sessions set metadata_json = ? where session_id = ?", (json.dumps(metadata), SESSION_D))
+        connection.commit()
+        connection.close()
+        d = {entry["session_id"]: entry for entry in self.measure()["sessions"]}[SESSION_D]
+        self.assertEqual(
+            {key: d[key] for key in ("rows", "ai_kept", "ai_legacy", "staff_added", "staff_replaced", "staff_same",
+                                     "ai_dropped", "unpriced", "excluded")},
+            {"rows": 5, "ai_kept": 0, "ai_legacy": 1, "staff_added": 3, "staff_replaced": 0, "staff_same": 1,
+             "ai_dropped": 0, "unpriced": 0, "excluded": 0},
+        )
+        self.assertEqual(d["miss_reasons"], {"past_prompt_cap": 1, "unit_mismatch": 0, "attribute_variant": 0,
+                                             "low_word_overlap": 0, "reference_changed": 0, "item_not_in_reference": 1,
+                                             "unexplained": 1, "no_row": 0})
+
+    def test_a_reference_that_is_gone_is_numbered_and_its_picks_are_counted_as_missing_items(self) -> None:
+        connection = sqlite3.connect(self.db)
+        metadata = session_metadata(SESSION_D, "2026-12-03T03:00:00.000000Z", ROWS_D)
+        metadata["pricing_reference"]["id"] = metadata["draft_state"]["pricingReferenceId"] = "gone-price-list"
+        connection.execute("update sqag_quote_sessions set metadata_json = ? where session_id = ?", (json.dumps(metadata), SESSION_D))
+        connection.commit()
+        connection.close()
+        report = self.measure()
+        d = {entry["session_id"]: entry for entry in report["sessions"]}[SESSION_D]
+        self.assertEqual((d["reference_number"], d["reference_found"], d["reference_row_count"], d["reference_digest"]),
+                         (2, False, 0, None))
+        self.assertEqual(d["miss_reasons"]["item_not_in_reference"], 1)
+        self.assertEqual(report["references"][1], {"reference_number": 2, "found": False, "row_count": 0, "digest": None})
+        self.assertNotIn("gone-price-list", json.dumps(report))
+
     def test_a_damaged_ledger_is_counted_apart_not_silently_unpriced(self) -> None:
         connection = sqlite3.connect(self.db)
         metadata = session_metadata(SESSION_D, "2026-12-03T03:00:00.000000Z", ROWS_D)
@@ -311,7 +355,7 @@ class StoreTests(unittest.TestCase):
         text = json.dumps(report)
         for planted in PLANTED:
             self.assertNotIn(planted, text)
-        for word in ("gadget", "carpet", "sculpture", "Customer", "Project", "Terms", "Synthetic price list"):
+        for word in ("gadget", "carpet", "sculpture", "Customer", "Project", "Terms", "Synthetic price list", "acme-expo", REFERENCE_ID):
             self.assertNotIn(word, text)
         measure.check_report(report)
 
@@ -324,6 +368,10 @@ class StoreTests(unittest.TestCase):
             "a negative count": lambda r: r["totals"].__setitem__("rows", -1),
             "an unknown reason": lambda r: r["totals"]["miss_reasons"].__setitem__("free_text", 1),
             "a non-hex digest": lambda r: r["references"][0].__setitem__("digest", CANARY),
+            "a raw reference id": lambda r: r["sessions"][0].__setitem__("reference_number", "acme-expo-holdings-price-list"),
+            "a raw reference id in the list": lambda r: r["references"][0].__setitem__("reference_id", "acme-expo-holdings"),
+            "a slug as a session id": lambda r: r["sessions"][0].__setitem__("session_id", "acme-expo-holdings"),
+            "a slug as a branch name": lambda r: r["source"].__setitem__("branch_name", "acme-expo-holdings"),
         }
         for label, plant in cases.items():
             with self.subTest(label):
@@ -451,6 +499,22 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.out.read_text(encoding="utf-8"), "earlier run")
         self.assertEqual(self.connects, [])
 
+    def test_text_in_a_count_is_refused_and_nothing_is_written(self) -> None:
+        original = measure.SessionMeasure.counts
+
+        def planted(session: measure.SessionMeasure) -> dict:
+            counts = original(session)
+            # Totals skip keys they do not hold, so only the report check stands between this and the file.
+            counts["line_text"] = f"line text {CANARY}"
+            return counts
+
+        with mock.patch.object(measure.SessionMeasure, "counts", planted):
+            code, out, err = self.run_main(url(COPY_ENDPOINT))
+        self.assertEqual(code, 1)
+        self.assertIn("ReportRefused", err)
+        self.assertFalse(self.out.exists())
+        self.assert_clean(out, err)
+
     def test_a_failure_while_reading_prints_the_error_type_only(self) -> None:
         def failing(_value: str) -> measure.SqliteSource:
             raise RuntimeError(f"connection failed for {url(COPY_ENDPOINT)} {CANARY}")
@@ -465,6 +529,50 @@ class CommandTests(unittest.TestCase):
         self.assertIn("RuntimeError", err.getvalue())
         self.assertFalse(self.out.exists())
         self.assert_clean(out.getvalue(), err.getvalue())
+
+
+class FakeCursor:
+    def __init__(self, connection: "FakeConnection") -> None:
+        self.connection = connection
+
+    def __enter__(self) -> "FakeCursor":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def execute(self, sql: str) -> None:
+        self.connection.events.append(("execute", sql, self.connection.read_only, self.connection.autocommit))
+
+
+class FakeConnection:
+    def __init__(self, autocommit: bool) -> None:
+        self.events: list[tuple] = []
+        self.autocommit = autocommit
+        self.read_only = None
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self)
+
+
+class PostgresConnectionTests(unittest.TestCase):
+    def test_the_connection_is_read_only_and_in_a_transaction_before_its_first_statement(self) -> None:
+        calls: list[dict] = []
+
+        def connect(value: str, **options: object) -> FakeConnection:
+            calls.append({"value": value, **options})
+            return FakeConnection(bool(options.get("autocommit", True)))
+
+        fake = type(sys)("psycopg")
+        fake.connect = connect
+        with mock.patch.dict(sys.modules, {"psycopg": fake}):
+            source = measure.connect_postgres(url(COPY_ENDPOINT))
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0]["autocommit"], False)
+        events = source.connection.events
+        self.assertTrue(events)
+        # Every statement runs with read_only on and autocommit off, so psycopg opens BEGIN READ ONLY first.
+        self.assertTrue(all(read_only is True and autocommit is False for _kind, _sql, read_only, autocommit in events))
 
 
 if __name__ == "__main__":

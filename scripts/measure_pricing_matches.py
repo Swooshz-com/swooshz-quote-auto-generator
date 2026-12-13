@@ -25,8 +25,10 @@ with each row's grant in the quote's pricing ledger, and counts:
   was a real reference id but that code did not trust).
 
 The report is ids, counts, dates and digests only: check_report refuses any key it does not
-list and any string that is not an id, a date or a hex digest, so no customer, line, note or
-reference text can reach it. Text is compared in memory only.
+list and any string that is not a quote id, a Neon endpoint or branch id, the copy branch's name,
+a date or a sha256 digest, so no customer, line, note or reference text can reach it. Pricing
+references are numbered per report (a reference id can be a slug of the name an admin typed);
+each one's row count and digest identify it. Text is compared in memory only.
 
 It reads a guarded copy of live only: the production-branch guard's passing result (at most
 12 hours old, checked with Neon's API), the URL re-checked against it with the guard
@@ -81,11 +83,18 @@ class ReportRefused(Exception):
 
 
 # Default-deny report schema: a key maps to a leaf kind, a nested schema, or a one-item list of one.
-ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+# Each id kind has its own pattern, so no free slug passes: a pricing reference id can be a slug of
+# the name an admin typed, so the report numbers references instead (reference_number, per report).
 DIGEST_RE = re.compile(r"sha256:[a-f0-9]{64}")
-DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-LEAF_PATTERNS = {"id": ID_RE, "digest": DIGEST_RE, "date": DATE_RE, "stamp": STAMP_RE}
+LEAF_PATTERNS = {
+    "session": re.compile(r"quote-[A-Za-z0-9_-]{3,64}"),
+    "endpoint": guard.ENDPOINT_ID_RE,
+    "branch": re.compile(r"br-[a-z0-9]+(?:-[a-z0-9]+)*"),
+    "copy_branch": re.compile(r"rehearsal-copy-[A-Za-z0-9-]{1,64}"),
+    "digest": DIGEST_RE,
+    "date": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}"),
+    "stamp": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"),
+}
 COUNTS_SCHEMA: dict[str, Any] = {
     "rows": "count", "rows_without_source_id": "count", "analysis_rows": "count", "ai_matched_rows": "count",
     **{status: "count" for status in STATUSES},
@@ -100,13 +109,15 @@ COUNTS_SCHEMA: dict[str, Any] = {
 }
 REPORT_SCHEMA_SHAPE: dict[str, Any] = {
     "schema": ("const", REPORT_SCHEMA), "since": "date", "generated_at": "stamp", "prompt_row_cap": "count",
-    "source": {"kind": ("enum", {"postgres", "sqlite"}), "endpoint_id": "id?", "branch_id": "id?", "branch_name": "id?"},
+    "source": {"kind": ("enum", {"postgres", "sqlite"}), "endpoint_id": "endpoint?", "branch_id": "branch?",
+               "branch_name": "copy_branch?"},
     "sessions_read": "count", "sessions_before_since": "count", "sessions_undated": "count",
     "sessions_without_draft": "count", "sessions_measured": "count", "sessions_ledger_unreadable": "count",
     "totals": COUNTS_SCHEMA,
-    "references": [{"reference_id": "id", "row_count": "count", "digest": "digest"}],
+    "references": [{"reference_number": "count", "found": "bool", "row_count": "count", "digest": "digest?"}],
     "sessions": [{
-        "session_id": "id", "created_on": "date", "reference_id": "id?", "reference_found": "bool", "ledger_readable": "bool",
+        "session_id": "session", "created_on": "date", "reference_number": "count?", "reference_found": "bool",
+        "ledger_readable": "bool",
         "reference_row_count": "count", "reference_digest": "digest?", **COUNTS_SCHEMA,
     }],
 }
@@ -234,9 +245,8 @@ def _created_on(value: Any) -> dt.date | None:
 class Reference:
     """One stored pricing reference, ordered as the draft prompt read it."""
 
-    def __init__(self, reference_id: str, payload: dict[str, Any]) -> None:
+    def __init__(self, payload: dict[str, Any]) -> None:
         detail = server.DatabaseSqagStorage._company_pricing_reference_detail(payload)
-        self.reference_id = reference_id
         self.digest = str(detail.get("digest_sha256") or "")
         self.items = [item for item in _list(detail.get("items")) if isinstance(item, dict)]
         self.positions: dict[str, int] = {}
@@ -254,7 +264,7 @@ def load_references(source: Source) -> dict[tuple[str, str], Reference]:
         payload = _json(row.get("payload_json"))
         reference_id = server.safe_resource_id(row.get("reference_id"), "")
         if isinstance(payload, dict) and isinstance(payload.get("items"), list) and reference_id:
-            references[(str(row.get("workspace_id")), reference_id)] = Reference(reference_id, payload)
+            references[(str(row.get("workspace_id")), reference_id)] = Reference(payload)
     return references
 
 
@@ -473,7 +483,7 @@ def measure(source: Source, *, since: dt.date, prompt_row_cap: int, source_facts
         "sessions_without_draft": 0, "sessions_measured": 0, "sessions_ledger_unreadable": 0,
         "totals": empty_counts(), "references": [], "sessions": [],
     }
-    used: dict[tuple[str, str], Reference] = {}
+    numbers: dict[tuple[str, str], int] = {}
     rows = source.rows("select workspace_id, session_id, created_at, metadata_json from {p}sqag_quote_sessions")
     for row in sorted(rows, key=lambda item: (str(item.get("created_at") or ""), str(item.get("session_id") or ""))):
         report["sessions_read"] += 1
@@ -501,19 +511,22 @@ def measure(source: Source, *, since: dt.date, prompt_row_cap: int, source_facts
         ledger_readable = session.ledger["origin"] != "invalid"
         report["sessions_ledger_unreadable"] += 0 if ledger_readable else 1
         add_counts(report["totals"], counts)
-        if reference is not None:
-            used[(workspace, reference_id)] = reference
+        key = (workspace, reference_id)
+        if reference_id and key not in numbers:
+            numbers[key] = len(numbers) + 1
+            report["references"].append({
+                "reference_number": numbers[key], "found": reference is not None,
+                "row_count": len(reference.items) if reference else 0,
+                "digest": reference.digest if reference and DIGEST_RE.fullmatch(reference.digest) else None,
+            })
+        number = numbers.get(key) if reference_id else None
         report["sessions"].append({
             "session_id": session_id, "created_on": created_on.isoformat(),
-            "reference_id": reference_id or None, "reference_found": reference is not None, "ledger_readable": ledger_readable,
+            "reference_number": number, "reference_found": reference is not None, "ledger_readable": ledger_readable,
             "reference_row_count": len(reference.items) if reference else 0,
             "reference_digest": reference.digest if reference and DIGEST_RE.fullmatch(reference.digest) else None,
             **counts,
         })
-    report["references"] = [
-        {"reference_id": reference.reference_id, "row_count": len(reference.items), "digest": reference.digest}
-        for _key, reference in sorted(used.items())
-    ]
     check_report(report)
     return report
 

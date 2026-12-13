@@ -1588,17 +1588,26 @@ or to what it reads: the pricing ledger and analysis seal, saved draft rows,
 stored pricing references and their order, or the forensic
 `pricing_draft_counts`.
 
-- A synthetic SQLite store holds a 250-row reference, analysis, staff and
-  replaced grants, duplicate rows and one forensic draft run. Each outcome,
-  miss reason, duplicate group and the `--since` window has an exact count.
-- A canary planted in customer, project, line, note and reference text never
-  reaches the report, stdout or stderr. The schema check refuses an unlisted
-  key, text in an id or count field, an unknown reason and a malformed digest.
+- A synthetic SQLite store holds a 250-row reference, analysis, staff,
+  replaced, pre-ledger and same-row grants, duplicate rows and one forensic
+  draft run. Each outcome and miss reason has a case with a count above zero,
+  the prompt cap is checked at its boundary (position 179 carried, 180 not),
+  and duplicate groups and the `--since` window have exact counts.
+- A canary planted in customer, project, line, note and reference text, and
+  in a pricing reference id shaped like a price-list name, never reaches the
+  report, stdout or stderr: references are numbered per report. The schema
+  check refuses an unlisted key, text in an id or count field, a slug in a
+  session, branch or reference field, an unknown reason and a malformed
+  digest. Text planted in a quote's counts makes the command exit 1 with no
+  file written.
 - The command refuses, before any database call: live's URL, a URL off the
   guarded branch, a non-Neon host, a guard that refused or is over 12 hours
   old, a run without the Neon key, a schema-only `rehearsal-<run id>` branch
   (from the guard file or Neon's fresh answer), a map without the data copy
   branch, and an existing report file. A read failure prints its type only.
 
-The tests do not open PostgreSQL. The read-only connection
-(`connection.read_only`) is proved only when the controller runs M1 on a copy.
+The tests do not open PostgreSQL. A fake `psycopg` shows the connection is
+opened with autocommit off and `read_only` on before its first statement, so
+psycopg starts each transaction with `BEGIN READ ONLY`. A successful M1 run on
+a copy proves the script connects and reads; it does not prove that writes are
+refused.
