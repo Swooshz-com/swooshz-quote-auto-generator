@@ -1722,8 +1722,9 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
 
 ## Draft pricing id containment
 
-No draft row names a pricing id outside the selected pricing reference (#334
-row 4). `completed_draft_with_pricing_reference_snapshot` in `webapp/server.py`
+No draft row names a pricing id outside the selected pricing reference (the
+price-reference-anchored quoting rule that every line's id comes from the
+selected reference). `completed_draft_with_pricing_reference_snapshot` in `webapp/server.py`
 is the one exit every draft takes (single-pass, batched, Re-analyse, the
 applied staff booth size, local fallback and the Quotation API draft step); it
 clears such an id with `line_items_without_foreign_pricing_ids`. Run
