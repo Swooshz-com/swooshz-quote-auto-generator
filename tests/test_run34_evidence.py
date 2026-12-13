@@ -234,7 +234,8 @@ class RetrospectiveFixtureIntegrityTest(unittest.TestCase):
         retrospective = workflow.split("  secret-scan:", 1)[0]
         self.assertIn("pull_request:", workflow)
         self.assertIn("branches:\n      - main", workflow)
-        self.assertIn("workflow_dispatch:", workflow)
+        # A manual run would give a commit a second run of the required checks in ci.yml.
+        self.assertNotIn("workflow_dispatch:", workflow)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", retrospective)
         self.assertIn("fetch-depth: 1", retrospective)
