@@ -559,7 +559,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      the three `OPENROUTER_BASIS_ANSWER_*` names as must-be-unset: removing
      them from live is an env change for the owner's own OK, and the deploy
      summary asks for it together with putting them back on a rollback
-     (8.5). The first deploy of the draft input size change (#446) reports
+     (8.5). The first deploy of the change that ties the draft's pricing
+     reference size stop to each draft model's input size reports
      `OPENROUTER_DRAFT_INPUT_TOKENS` and
      `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS` as missing: each draft
      model's maximum input tokens, from the owner-approved values recorded in
