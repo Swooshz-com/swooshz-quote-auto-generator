@@ -1215,9 +1215,12 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
                 self.create("confirm")
                 claim = self.runner.claim()
                 second = self.create("straight")
+                # The schema needs created_at < uploads_expire_at <= expires_at, so expire the second
+                # request one second after it was made and move the clock there.
                 with self.admin() as connection:
-                    connection.execute("update public.sqag_quote_requests set expires_at=? where request_id=?",
-                                       (self.now, second.request_id))
+                    connection.execute("update public.sqag_quote_requests set uploads_expire_at=?, expires_at=? "
+                                       "where request_id=?", (self.now + 1, self.now + 1, second.request_id))
+                self.now += 1
                 self.assertEqual(self.active(), 2)
                 context = self.ctx("confirm")
                 counted, go, outcome = threading.Event(), threading.Event(), {}
