@@ -1733,6 +1733,9 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   before any AI call: the failed job carries the fixed staff `limit_message`
   with its support reference, and the log holds the stage, reason and counts
   only (no row text). No rows are ever left out to make it fit.
+- `build_quote_draft_prompt` refuses a call with no prompt catalogue, and runs
+  the same size stop itself when given one that is too large, so no caller can
+  build a draft prompt that skipped it.
 
 ## Draft pricing id containment
 

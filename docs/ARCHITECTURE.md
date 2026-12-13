@@ -10,9 +10,10 @@ prepares the prompt and media. It passes those inputs through
 
 The prompt carries every row of the selected pricing reference, with no row
 limit (owner decision, 13 Dec 2026). `prompt_catalog_for_payload` builds those rows once for the
-single-pass and batched drafts, which share the prompt. A reference whose rows
-are too large for one request stops the draft before any AI call with a fixed
-staff message; rows are never left out to make it fit. The draft's forensic
+single-pass and batched drafts, which share the prompt. `build_quote_draft_prompt`
+takes that catalogue as a required argument and runs its size stop itself: a
+reference whose rows are too large for one request stops the draft before any
+AI call with a fixed staff message; rows are never left out to make it fit. The draft's forensic
 counts record `catalog_rows_sent` and `catalog_rows_omitted`.
 
 Only a row of the selected pricing reference can grant a price, so a draft row
