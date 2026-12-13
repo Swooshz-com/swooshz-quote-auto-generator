@@ -1473,7 +1473,7 @@ The loopback SDK check verifies one attempt on private reads, writes and
 deletes. No hosted provider is used.
 
 Two PostgreSQL-only cases guard the workspace lock that orders suspension with
-publication (#306 PR 501). Terminal publication and private result reads take a
+result publication. Terminal publication and private result reads take a
 shared lock on the active sandbox workspace before the request, job and attempt:
 
 | Ordering | Test | Expected |
