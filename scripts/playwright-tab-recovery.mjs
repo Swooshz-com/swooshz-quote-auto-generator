@@ -1,0 +1,265 @@
+// Tabs in one browser (#209 row 4): each tab keeps its own browser copy of its quote. A new or duplicated tab opens
+// the Dashboard; refreshing a tab brings back only that tab's quote and files; a newer copy on the server replaces an
+// unchanged tab's copy on refresh, while a tab with changes the server never got keeps them and says "Quote not saved";
+// a copy saved by the earlier build is adopted once (a held one opens with the dialog); Logout leaves nothing behind.
+// Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+
+const run = new SyntheticQuoteRun("tab-recovery");
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+const lines = [
+  { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm" },
+  { id: "spotlight", section: "Synthetic Lighting And AV", text: "nos. synthetic spotlight 6 inch", quantity: 8, unit: "nos" },
+].map((line) => ({ ...line, keyword: slug(line.section) + "-" + slug(line.text.replace(/^(?:sqm|nos\.) /, "")) }));
+const scenario = { raw: {
+  analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
+  quote_basis_sections: [...new Set(lines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
+    lines: lines.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
+      { id, tag: "Include", text, quantity, unit, confidence_pct: 95, pricing_keyword: keyword })) })),
+  line_items: lines.map(({ id, section, text, quantity, unit, keyword }) => (
+    { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
+} };
+
+const result = { checks: {} };
+const failed = [];
+const check = (name, ok, detail) => {
+  result.checks[name] = Boolean(ok);
+  if (!ok) failed.push({ name, detail });
+};
+// One scenario's failure (a wait that times out on the old build) is recorded and the next scenario still runs.
+const scenarioStep = async (name, body) => {
+  try { await body(); } catch (error) { check(name, false, String(error?.message || error).slice(0, 600)); }
+};
+
+const booted = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
+  && !state.quoteSessionRestoreBusy, null, { timeout: 60000 });
+const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise,
+  null, { timeout: 60000 });
+const view = (page) => page.evaluate(() => ({
+  view: state.activeAppView, quote: state.quoteSessionId || "", version: state.pricingDraftVersion,
+  files: state.images.length, filePayloads: state.images.filter((image) => referenceFileHasPayload(image)).length,
+  tags: Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || []).map((line) => [line.id, normalizeBasisTag(line.tag)])),
+}));
+const dialogTitle = (page) => page.evaluate(() => {
+  const modal = document.querySelector("#excelGeneratingModal");
+  return modal && !modal.hidden && modal.classList.contains("is-open") ? document.querySelector("#excelGeneratingTitle").innerText.trim() : "";
+});
+const reload = async (page) => {
+  await page.reload();
+  await booted(page);
+};
+const openTab = async (context, { sessionStorageCopy = null } = {}) => {
+  const page = await context.newPage();
+  page.on("pageerror", (error) => run.pageErrors.push(error.message));
+  // A browser's "Duplicate tab" copies the tab's sessionStorage into the new tab before its page runs.
+  if (sessionStorageCopy) {
+    await page.addInitScript((entries) => {
+      if (window.sessionStorage.length) return;
+      for (const [key, value] of entries) window.sessionStorage.setItem(key, value);
+    }, sessionStorageCopy);
+  }
+  await page.goto(run.server.baseUrl + "/");
+  await booted(page);
+  return page;
+};
+const toDashboard = async (page) => {
+  if (await page.evaluate(() => state.activeAppView) === "dashboard") return;
+  await idle(page);
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+};
+const recoveryStorage = (page) => page.evaluate(async () => {
+  const count = (name) => new Promise((resolve) => {
+    const request = indexedDB.open(name);
+    request.onupgradeneeded = () => { request.transaction.abort(); resolve(0); };
+    request.onsuccess = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.length) { db.close(); resolve(0); return; }
+      const counter = db.transaction([...db.objectStoreNames]).objectStore(db.objectStoreNames[0]).count();
+      counter.onsuccess = () => { db.close(); resolve(counter.result); };
+      counter.onerror = () => { db.close(); resolve(-1); };
+    };
+    request.onerror = () => resolve(0);
+  });
+  const databases = indexedDB.databases ? (await indexedDB.databases()).map((db) => db.name).filter((name) => name.startsWith("swooshz_")) : [];
+  const files = {};
+  for (const name of databases) files[name] = await count(name);
+  return {
+    keys: Object.keys(localStorage).filter((key) => key.startsWith("swooshz_")).sort(),
+    files,
+  };
+});
+
+try {
+  await run.start(scenario);
+  const tabA = await run.signedInPage();
+  const browserContext = tabA.context();
+  await run.buildToBasis(tabA, { knownDetails: "Tab A quote" });
+  await idle(tabA);
+  const quoteX = (await view(tabA)).quote;
+  let tabB = null;
+  let quoteY = "";
+
+  await scenarioStep("newTabOpensDashboard", async () => {
+    tabB = await openTab(browserContext);
+    const opened = await view(tabB);
+    result.newTab = opened;
+    check("newTabOpensDashboard", opened.view === "dashboard" && opened.quote !== quoteX, opened);
+  });
+
+  await scenarioStep("refreshKeepsEachTabsOwnQuote", async () => {
+    await toDashboard(tabB);
+    await run.buildToBasis(tabB, { knownDetails: "Tab B quote" });
+    await idle(tabB);
+    quoteY = (await view(tabB)).quote;
+    await reload(tabA);
+    const a = await view(tabA);
+    await reload(tabB);
+    const b = await view(tabB);
+    result.refresh = { quoteX, quoteY, a: a.quote, b: b.quote };
+    check("refreshKeepsEachTabsOwnQuote", quoteY && quoteY !== quoteX && a.view === "quote" && a.quote === quoteX
+      && b.view === "quote" && b.quote === quoteY, result.refresh);
+    check("refreshRestoresOwnFiles", a.files > 0 && a.filePayloads === a.files && b.files > 0 && b.filePayloads === b.files, { a, b });
+  });
+
+  await scenarioStep("otherTabsNewQuoteKeepsFiles", async () => {
+    await toDashboard(tabB);
+    await tabB.locator("#newQuoteButton").click();
+    await tabB.locator("#imageIntake").waitFor({ state: "visible" });
+    await idle(tabB);
+    await reload(tabA);
+    const a = await view(tabA);
+    result.afterOtherNewQuote = a;
+    check("otherTabsNewQuoteKeepsFiles", a.quote === quoteX && a.files > 0 && a.filePayloads === a.files, a);
+  });
+
+  await scenarioStep("duplicateTabOpensDashboard", async () => {
+    const copied = await tabA.evaluate(() => Object.entries(window.sessionStorage));
+    const duplicate = await openTab(browserContext, { sessionStorageCopy: copied });
+    const opened = await view(duplicate);
+    const ids = await duplicate.evaluate(() => Object.entries(window.sessionStorage));
+    await duplicate.close();
+    await reload(tabA);
+    const a = await view(tabA);
+    result.duplicate = { opened, a: a.quote };
+    check("duplicateTabOpensDashboard", opened.view === "dashboard" && opened.quote !== quoteX
+      && JSON.stringify(ids) !== JSON.stringify(copied), { opened, copiedKeys: copied.map(([key]) => key) });
+    check("duplicateLeavesOriginalTab", a.view === "quote" && a.quote === quoteX, a);
+  });
+
+  // The other computer changes a line and saves it: a Quote Basis tick stays on the page until a step tab saves the quote.
+const saveLineChange = async (page, lineId, tag) => {
+  const before = await page.evaluate(() => state.pricingDraftVersion);
+  if (await page.evaluate(() => state.activeSidePanel) !== "basis") await run.openPanel(page, "basis");
+  await run.tag(page, lineId, tag);
+  await run.openPanel(page, "quote_company");
+  await idle(page);
+  const after = await page.evaluate(() => state.pricingDraftVersion);
+  if (!after || after === before) throw new Error(`the other computer's ${lineId} change was not saved`);
+  return after;
+};
+
+// Another computer opens quote X and saves a change; tab A, unchanged since its own last save, then refreshes.
+  const device2 = await run.signedInPage();
+  await scenarioStep("newerServerCopyWinsOnRefresh", async () => {
+    // Tab A opens quote X from its Dashboard first, so this check stands on its own whatever the checks above found.
+    await toDashboard(tabA);
+    await tabA.evaluate(() => loadQuoteDashboard());
+    await tabA.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    await run.openDashboardQuote(tabA, quoteX);
+    await idle(tabA);
+    await device2.evaluate(() => loadQuoteDashboard());
+    await device2.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    await run.openDashboardQuote(device2, quoteX);
+    const serverVersion = await saveLineChange(device2, "spotlight", "Exclude");
+    await reload(tabA);
+    const a = await view(tabA);
+    result.serverWins = { serverVersion, a, dialog: await dialogTitle(tabA) };
+    check("newerServerCopyWinsOnRefresh", a.view === "quote" && a.quote === quoteX && a.version === serverVersion
+      && a.tags.spotlight === "Exclude" && result.serverWins.dialog === "", result.serverWins);
+  });
+
+  // Tab A changes a line that has not reached the server (any save it sends is held back); the other computer saves
+  // again. On refresh tab A keeps its change, holds it ("Quote not saved") and the server copy stays as the other
+  // computer saved it.
+  await scenarioStep("unsavedChangeHeldOnRefresh", async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const held = [];
+    const handler = async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      held.push(route);
+      await gate;
+      await route.abort().catch(() => {});
+    };
+    await tabA.route("**/api/quote-sessions**", handler);
+    await run.tag(tabA, "carpet", "Exclude");
+    await tabA.waitForFunction(() => !quoteSessionDraftSaveTimer, null, { timeout: 30000 });
+    await saveLineChange(device2, "spotlight", "Include");
+    const serverBefore = JSON.stringify((await run.record(quoteX)).draft_state);
+    const navigation = tabA.reload();
+    release();
+    await navigation;
+    await tabA.unroute("**/api/quote-sessions**", handler);
+    await booted(tabA);
+    await tabA.waitForFunction(() => document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 15000 }).catch(() => {});
+    const a = await view(tabA);
+    const dialog = await dialogTitle(tabA);
+    const serverAfter = JSON.stringify((await run.record(quoteX)).draft_state);
+    result.heldOnRefresh = { a, dialog, heldSaves: held.length };
+    check("unsavedChangeHeldOnRefresh", a.view === "quote" && a.quote === quoteX && a.version === false && a.tags.carpet === "Exclude"
+      && dialog === "Quote not saved" && serverAfter === serverBefore, result.heldOnRefresh);
+  });
+
+  // A browser copy saved by the earlier build (one shared record) is adopted once by the first tab that opens; a held
+  // copy that would land on the Dashboard opens with the "Quote not saved" dialog instead of being replaced quietly.
+  await scenarioStep("earlierBuildCopyAdoptedOnce", async () => {
+    const legacy = await device2.evaluate(() => {
+      const key = Object.keys(localStorage).find((name) => name.startsWith("swooshz_quote_session_v2:"));
+      const copy = JSON.parse(localStorage.getItem(key || "swooshz_quote_session_v1") || "null");
+      return copy ? JSON.stringify({ ...copy, pricingDraftVersion: false, activeAppView: "dashboard" }) : "";
+    });
+    const legacyContext = await run.signedInPage();
+    await legacyContext.evaluate((text) => {
+      for (const key of Object.keys(localStorage)) if (key.startsWith("swooshz_quote_session") || key.startsWith("swooshz_workspace_view")) localStorage.removeItem(key);
+      localStorage.setItem("swooshz_quote_session_v1", text);
+    }, legacy);
+    await reload(legacyContext);
+    await legacyContext.waitForFunction(() => document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 15000 }).catch(() => {});
+    const adopted = await view(legacyContext);
+    const dialog = await dialogTitle(legacyContext);
+    const keys = await legacyContext.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("swooshz_quote_session")));
+    const second = await openTab(legacyContext.context());
+    const secondView = await view(second);
+    result.legacy = { adopted, dialog, keys, secondView };
+    check("earlierBuildCopyAdoptedOnce", Boolean(legacy) && adopted.quote === quoteX && !keys.includes("swooshz_quote_session_v1")
+      && secondView.view === "dashboard" && secondView.quote !== quoteX, result.legacy);
+    check("heldEarlierCopyOpensWithDialog", adopted.view === "quote" && adopted.version === false && dialog === "Quote not saved", result.legacy);
+    await legacyContext.context().close();
+  });
+
+  // Logout from any tab clears every tab's copy, files and an unfinished Dashboard action.
+  await scenarioStep("logoutLeavesNothing", async () => {
+    if (!tabB) throw new Error("tab B never opened");
+    await toDashboard(tabB);
+    await tabB.evaluate((id) => saveDashboardOperation({ type: "modify", sourceSessionId: id }), quoteY || quoteX);
+    const before = await recoveryStorage(tabB);
+    await tabB.locator("#topbarLogoutLink").click();
+    await tabB.waitForURL(/signed-out|login/, { timeout: 30000 });
+    const after = await recoveryStorage(tabB);
+    result.logout = { before, after };
+    check("logoutLeavesNothing", before.keys.length > 0 && after.keys.length === 0
+      && Object.values(after.files).every((count) => count === 0), result.logout);
+  });
+
+  await device2.context().close();
+  await browserContext.close();
+  result.failed = failed;
+  if (failed.length) throw new Error("tab recovery checks failed: " + JSON.stringify(failed));
+  run.finish(result);
+} catch (error) {
+  console.log(JSON.stringify(result, null, 2));
+  run.fail(error);
+} finally {
+  await run.close();
+}

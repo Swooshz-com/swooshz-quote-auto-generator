@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+// The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
+const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', key: '' }; function rememberRecoveryAcknowledgedDraft() {}";
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -262,7 +264,7 @@ async function resumedPdfStatusCases() {
     });
     vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages',
       'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement',
-      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n'), context);
+      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB, context);
     await context.resumeSavedJob();
     assert.equal(state.pricingDraftVersion, scenario === 'stale_no_entry' ? anotherVersion
       : scenario === 'postcommit_warning' ? submittedVersion : committedVersion, 'Generation can only acknowledge its submitted draft');
@@ -618,7 +620,7 @@ async function lifecycleCases() {
       "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
       "setDownloadFiles", "clearActiveJob", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
       "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage",
-    ].map(extract).join("\n"), c);
+    ].map(extract).join("\n") + "\n" + RECOVERY_ACK_STUB, c);
     state.activeSidePanel = "output";
     state.basisConfirmed = true;
     state.outputRows = [{ description: "Synthetic row" }];

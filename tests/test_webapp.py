@@ -24190,6 +24190,7 @@ eval([
   "mergeDashboardDraftImagesWithAvailablePayloads",
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
+  "applySavedQuoteSession",
   "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
@@ -24320,6 +24321,7 @@ eval([
   "mergeDashboardDraftImagesWithAvailablePayloads",
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
+  "applySavedQuoteSession",
   "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
@@ -24974,7 +24976,9 @@ function extractFunction(name) {
 }
 
 const QUOTE_SESSION_STATE_VERSION = 5;
-const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v1";
+const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
+function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", key: "" };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
   isBooting: false,
@@ -25051,7 +25055,7 @@ const QUOTE_COMMERCIAL_FIELD_KEYS = ["quoteCurrency", "quoteExchangeRate", "quot
 const window = {
   localStorage: {
     setItem(key, value) {
-      assert.strictEqual(key, QUOTE_SESSION_STORAGE_KEY);
+      assert.strictEqual(key, tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       if (value.includes("base64,")) throw new Error("quota exceeded");
       savedPayload = value;
     },
@@ -25092,6 +25096,9 @@ eval([
   "basisChatBrowserSnapshot",
   "activeJobBrowserSnapshot",
   "currentBrowserRecoveryScope",
+  "forgetRecoveryAcknowledgedDraft",
+  "recoveryCleanDraftVersion",
+  "buildRecoverySnapshot",
   "saveSessionState",
 ].map(extractFunction).join("\n"));
 
@@ -25099,6 +25106,7 @@ saveSessionState();
 
 const saved = JSON.parse(savedPayload);
 assert.strictEqual(saved.browserRecoveryScope, "test-recovery-scope");
+assert.strictEqual(saved.cleanAtDraftVersion, "");
 assert.strictEqual(saved.quoteDetails.project.title, "Persistent project");
 assert.strictEqual(saved.quoteDetails.company.name, "Persistent Company");
 assert.strictEqual(saved.quoteDetails.company.logo_data_url, undefined);
@@ -27859,6 +27867,10 @@ const state = {
 const elements = {};
 const document = { activeElement: null };
 const window = { localStorage: { setItem() {} } };
+function rememberRecoveryAcknowledgedDraft() {}
+function forgetRecoveryAcknowledgedDraft() {}
+function tabRecordKey(key) { return key; }
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -28132,6 +28144,10 @@ const elements = {
   },
 };
 const window = { localStorage: { setItem() {} } };
+function rememberRecoveryAcknowledgedDraft() {}
+function forgetRecoveryAcknowledgedDraft() {}
+function tabRecordKey(key) { return key; }
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -28409,6 +28425,10 @@ const state = {
 };
 const elements = {};
 const window = { localStorage: { setItem() {} } };
+function rememberRecoveryAcknowledgedDraft() {}
+function forgetRecoveryAcknowledgedDraft() {}
+function tabRecordKey(key) { return key; }
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
 function currentBrowserRecoveryScope() { return "scope"; }
 
 function isPlainObject(value) {
@@ -28835,6 +28855,9 @@ const constantSource = constantNames.map(name => {
 }).join("\n");
 const window = { clearTimeout, setTimeout, crypto: { getRandomValues: bytes => bytes.fill(17) } };
 let browserRecoveryEpoch = 0;
+// This page's tab id (#209): its recovery records and stored files carry it.
+const browserTabRecovery = { id: "b".repeat(32), key: name => `${name}:${"b".repeat(32)}` };
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", key: "" };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;
 let quoteSessionDraftSavePromise = null;
@@ -29106,7 +29129,8 @@ if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCu
 if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
-  "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement"]) {
+  "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
+  "tabRecordKey", "sessionFileRecordKey", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29129,7 +29153,7 @@ const openSessionFileDb = async () => ({
       objectStore() { return {
         put(record) {
           fileEffects.push({ mode, key: record.session_file_key });
-          persistedFiles.set(record.session_file_key, structuredClone(record));
+          persistedFiles.set(record.record_key || record.session_file_key, structuredClone(record));
         },
         get(key) {
           const request = { result: structuredClone(persistedFiles.get(key)) };
@@ -29354,7 +29378,7 @@ async function act() {
     const starting = JSON.parse(JSON.stringify(state.activeJob));
     assert(starting && starting.phase === "starting" && starting.id === "job-synthetic-stable");
     assert.deepStrictEqual(normalizeActiveJob(starting, { restoring: true }), starting);
-    const savedBefore = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY));
+    const savedBefore = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY));
     assert.deepStrictEqual(savedBefore.activeJob, starting, "Starting operation was not really serialized");
     const authority = value => JSON.stringify({
       reference: value.pricingReferenceId, source: value.pricingReferenceSource,
@@ -29376,7 +29400,7 @@ async function act() {
     } else state.isPageUnloading = Boolean(scenario.unloading);
     releaseResponse();
     await settle(pending);
-    const savedAfter = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY));
+    const savedAfter = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY));
     assert.strictEqual(authority(savedAfter), authorityBefore, "Commercial/output authority changed on save failure");
     assert.strictEqual(JSON.stringify(sessionFileRecordsFromDraft()), filesBefore);
     assert.strictEqual(calls.filter(call => call.url === "/api/jobs").length, 0);
@@ -29520,14 +29544,16 @@ async function act() {
       await tick();
       assert.strictEqual(result, successfulSave, "Duplicate terminal result mismatch");
       assert.strictEqual(state.dashboardOperation, null, "Duplicate operation not cleaned up");
-      const saved = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY));
+      const saved = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY));
       assert.strictEqual(saved.quoteSessionId, "quote-synthetic-duplicate");
       assert.deepStrictEqual(saved.images, [{ name: duplicateFile.name, type: duplicateFile.type,
         size: duplicateFile.size, content_fingerprint: duplicateFile.content_fingerprint,
         session_file_key: duplicateFile.session_file_key }]);
       assert(!Object.hasOwn(saved.images[0], "data_url"), "Snapshot bypasses real file restoration");
-      const stored = persistedFiles.get(duplicateFile.session_file_key);
-      assert.deepStrictEqual(stored, { ...duplicateFile, browserRecoveryScope: currentBrowserRecoveryScope() });
+      const recordKey = typeof sessionFileRecordKey === "function" ? sessionFileRecordKey(duplicateFile.session_file_key) : duplicateFile.session_file_key;
+      const stored = persistedFiles.get(recordKey);
+      const tabFields = recordKey === duplicateFile.session_file_key ? {} : { browserRecoveryTabId: browserTabRecovery.id, record_key: recordKey };
+      assert.deepStrictEqual(stored, { ...duplicateFile, browserRecoveryScope: currentBrowserRecoveryScope(), ...tabFields });
       assert(fileEffects.some(effect => effect.mode === "readwrite" && effect.key === duplicateFile.session_file_key));
       const restoredImages = await restoreSessionImages(saved.images);
       assert.deepStrictEqual(restoredImages, [{ ...duplicateFile, browserRecoveryScope: currentBrowserRecoveryScope() }]);
@@ -34748,7 +34774,7 @@ async function main() {
     const mismatchReview = await expectReviewError(serverMismatch, "server catalogue mismatch");
     assert.strictEqual(mismatchReview.reason_code, "pricing_reference_digest_mismatch");
     const adoptedMismatch = await page.evaluate(() => {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+      const saved = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY) || "{}");
       return {
         review: state.quoteCommercialReview,
         persistedReview: saved.quoteCommercialReview,

@@ -460,7 +460,7 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
       });
       for (const missingVersion of [undefined, ""]) {
         const previousRequests = saveRequests.length;
-        await page.evaluate((snapshot) => localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(snapshot)),
+        await page.evaluate((snapshot) => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot)),
           { ...legacySnapshot, pricingDraftVersion: missingVersion });
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
