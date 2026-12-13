@@ -2938,6 +2938,8 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
         file_role: "reference",
         data_url: "data:image/png;base64,AA==",
         browserRecoveryScope: "workspace-a-recovery-scope",
+        browserRecoveryTabId: browserTabRecovery.id,
+        record_key: sessionFileRecordKey("workspace-a-private-file"),
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error || new Error("Could not seed foreign session file"));
@@ -2952,18 +2954,22 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
     throw new Error(`Browser recovery test requires distinct current and seeded scopes, found ${JSON.stringify(seeded)}.`);
   }
 
-  const recoveryPage = await page.context().newPage();
+  // The copy belongs to this tab (#209), so this tab's own refresh is where it must not cross sign-ins.
+  const recoveryPage = page;
   const recoveryProblems = [];
-  recoveryPage.on("console", (message) => {
+  const onConsole = (message) => {
     if (["error", "warning"].includes(message.type())) recoveryProblems.push(`${message.type()}: ${message.text()}`);
-  });
-  recoveryPage.on("pageerror", (error) => recoveryProblems.push(`pageerror: ${error.message}`));
-  recoveryPage.on("response", (response) => {
+  };
+  const onPageError = (error) => recoveryProblems.push(`pageerror: ${error.message}`);
+  const onResponse = (response) => {
     if (response.status() >= 400) recoveryProblems.push(`${response.status()} ${response.url()}`);
-  });
+  };
+  recoveryPage.on("console", onConsole);
+  recoveryPage.on("pageerror", onPageError);
+  recoveryPage.on("response", onResponse);
   let result;
   try {
-    await recoveryPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await recoveryPage.reload({ waitUntil: "domcontentloaded" });
     await recoveryPage.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
     await recoveryPage.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
     result = await recoveryPage.evaluate(async () => {
@@ -2983,7 +2989,9 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
       };
     });
   } finally {
-    await recoveryPage.close();
+    recoveryPage.off("console", onConsole);
+    recoveryPage.off("pageerror", onPageError);
+    recoveryPage.off("response", onResponse);
   }
   if (result.currentScope !== seeded.currentScope) {
     throw new Error(`Recovery page booted with an unexpected scope: ${JSON.stringify({ seeded, result })}.`);
