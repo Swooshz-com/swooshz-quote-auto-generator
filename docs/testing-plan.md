@@ -1713,6 +1713,27 @@ PostgreSQL qualification needs zero skips on its disposable target.
 No browser/native UI change is made. Independent security review, production
 audit/retention binding, installed behaviour and later service UAT remain separate.
 
+## Draft prompt pricing catalogue
+
+The draft prompt carries every pricing reference row (owner decision
+INT-SQAG-202612130005, 13 Dec 2026): there is no row limit. `prompt_catalog_for_payload`
+in `webapp/server.py` is the one builder for the single-pass and batched
+drafts, which share one prompt. Run
+`python -m unittest tests.test_pricing_catalog_prompt` after any change to the
+prompt rows, the draft prompt, the draft failure messages or the forensic
+`pricing_draft_counts`.
+
+- A saved 250-row synthetic reference puts all 250 ids in the prompt, read as
+  a file pack and as a captured snapshot.
+- A mocked provider that, like the model, can only choose ids the prompt shows
+  it picks rows 5 and 230 in a full draft (`draft_quote_basis`), single-pass and
+  batched: row 230 is matched, sealed and granted exactly like row 5, and the
+  forensic summary holds `catalog_rows_sent` 250 and `catalog_rows_omitted` 0.
+- A reference whose prompt rows pass `MAX_PROMPT_CATALOG_CHARS` stops the draft
+  before any AI call: the failed job carries the fixed staff `limit_message`
+  with its support reference, and the log holds the stage, reason and counts
+  only (no row text). No rows are ever left out to make it fit.
+
 ## Pricing match measurement
 
 `scripts/measure_pricing_matches.py` reads a guarded copy of live and writes
@@ -1725,7 +1746,8 @@ stored pricing references and their order, or the forensic
 - A synthetic SQLite store holds a 250-row reference, analysis, staff,
   replaced, pre-ledger and same-row grants, duplicate rows and one forensic
   draft run. Each outcome and miss reason has a case with a count above zero,
-  the prompt cap is checked at its boundary (position 179 carried, 180 not),
+  the row limit that quotes drafted before its removal carried is checked
+  at its boundary (position 179 carried, 180 not),
   and duplicate groups and the `--since` window have exact counts.
 - A canary planted in customer, project, line, note and reference text, and
   in a pricing reference id shaped like a price-list name, never reaches the

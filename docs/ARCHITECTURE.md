@@ -8,6 +8,13 @@ authority, captures the selected catalogue and provider configuration, and
 prepares the prompt and media. It passes those inputs through
 `OpenAIDraftRequest` to `webapp/quote_engine.py::QuoteDraftRunner`.
 
+The prompt carries every row of the selected pricing reference, with no row
+limit (owner decision, 13 Dec 2026). `prompt_catalog_for_payload` builds those rows once for the
+single-pass and batched drafts, which share the prompt. A reference whose rows
+are too large for one request stops the draft before any AI call with a fixed
+staff message; rows are never left out to make it fit. The draft's forensic
+counts record `catalog_rows_sent` and `catalog_rows_omitted`.
+
 The runner sends a single prepared draft or coordinates observations and
 synthesis. The server adapter builds and validates the existing provider
 requests and admits their responses. The existing batch runner, send budget

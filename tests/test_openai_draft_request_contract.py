@@ -354,12 +354,13 @@ class DraftRequestContractTest(unittest.TestCase):
             ),
         })
 
-        def prompt_from_snapshot(bound_payload, auth_session=None):
+        def prompt_from_snapshot(bound_payload, auth_session=None, *, pricing_catalog=None, **_options):
             rows = server.pricing_catalog_prompt_rows_for_payload(
                 bound_payload,
                 server.profile_id_from_payload(bound_payload),
                 auth_session=auth_session,
             )
+            self.assertEqual(pricing_catalog, rows)
             self.assertEqual([row["id"] for row in rows], ["synthetic-snapshot-line"])
             self.assertEqual(rows[0]["internal_cost"], 10)
             self.assertEqual(rows[0]["markup_multiplier"], 1.25)
