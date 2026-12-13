@@ -415,6 +415,25 @@ class StandardTemplateEquivalenceTest(unittest.TestCase):
                 for key, legacy_value in self.legacy[name].items():
                     self.assertEqual(template[key], legacy_value, key)
 
+    def test_the_date_and_title_as_two_blocks_print_where_one_block_put_them(self):
+        """The editor opens Standard's quote details as two blocks (#167): saved that way, every quote prints
+        the same until one of them moves; moved, the title prints at its new place."""
+        split = copy.deepcopy(self.standard)
+        details = next(item for item in split["blocks"] if item["type"] == "quote_details")
+        at = split["blocks"].index(details)
+        split["blocks"][at:at + 1] = [
+            {**copy.deepcopy(details), "rows": 1, "fields": ["quote_date"]},
+            {**copy.deepcopy(details), "row": details["row"] + 2, "rows": 1, "fields": ["project_title"]},
+        ]
+        split = qt.read_quote_template(split)
+        self.assertEqual(self.template_summaries(split), self.template_summaries(self.standard))
+        split["blocks"][at + 1].update({"row": 15, "col": 2})
+        moved = self.template_summaries(qt.read_quote_template(split))
+        same = self.template_summaries(self.standard)
+        for name in moved:
+            with self.subTest(case=name):
+                self.assertNotEqual(moved[name]["cells"], same[name]["cells"])
+
     def test_standard_matches_the_bundled_alignment_row_heights_and_text_box(self):
         for name, template in self.template_details(self.standard).items():
             legacy = self.legacy_details[name]
@@ -981,6 +1000,25 @@ class PrintedRowFitTest(unittest.TestCase):
                 self.assert_rows_limit(compact_template(font, size), 44)
                 with self.assertRaises(qt.QuoteTemplateError):
                     qt.read_quote_template(with_rows(compact_template(font, size), 46))
+
+    def test_standard_pages_hold_their_rows_at_excels_normal_and_wide_margins(self):
+        # Owner UAT, 26 Nov (#167): with Excel margins other than Normal, a page of the quote held a single
+        # row. The page breaks are written into the file, and Excel keeps fitting the sheet to one page wide
+        # when someone picks another margin preset, so Standard's rows must still fit at those margins:
+        # Normal 62 and Wide 65 rows at the 61 a page needs (Narrow, 0.25 in at the sides, prints larger
+        # and holds 55; not covered).
+        standard = qt.load_standard_quote_template()
+        inch = 25.4
+        presets = {
+            "Normal": {"top": 0.75, "bottom": 0.75, "left": 0.7, "right": 0.7, "header": 0.3, "footer": 0.3},
+            "Wide": {"top": 1, "bottom": 1, "left": 1, "right": 1, "header": 0.5, "footer": 0.5},
+        }
+        needed = max(standard["page"]["first_page_rows"], standard["page"]["page_rows"])
+        for name, margins in presets.items():
+            page = {**standard["page"], "margins_mm": {key: value * inch for key, value in margins.items()}}
+            with self.subTest(margins=name):
+                self.assertGreaterEqual(qt.printable_rows_per_page(page, standard["grid"], standard["theme"]), needed)
+                qt.read_quote_template({**standard, "page": page})
 
     def test_a_small_font_at_full_size_keeps_a_row_spare(self):
         # Calibri 7 prints the custom layout's 104 units at 100 %: 44 rows of 16 pt; with 19 mm margins

@@ -17,6 +17,22 @@ TABLE = {"type": "item_table"}
 TOTALS = {"type": "totals"}
 
 
+def opened(definition):
+    """The definition as the editor opens it: quote details showing several fields become one block per
+    field, each on the row it printed on (blank rows dropped)."""
+    result = json.loads(json.dumps(definition))
+    blocks = []
+    for block in result["blocks"]:
+        shown = [field for field in block.get("fields", []) if field != "blank"]
+        if block["type"] != "quote_details" or len(shown) < 2:
+            blocks.append(block)
+            continue
+        blocks.extend({**block, "row": block["row"] + offset, "rows": 1, "fields": [field]}
+                      for offset, field in enumerate(block["fields"]) if field != "blank")
+    result["blocks"] = blocks
+    return result
+
+
 def reader_accepts(definition):
     try:
         quote_template.read_quote_template(definition)
@@ -30,6 +46,7 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.standard = quote_template.load_standard_quote_template()
+        cls.opened = opened(cls.standard)
 
     def run_scenarios(self, scenarios, definition=None):
         completed = subprocess.run(
@@ -49,10 +66,32 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
     def test_standard_has_no_problems_and_the_same_page_fit_as_the_reader(self):
         result = self.run_scenarios([{"name": "untouched", "ops": []}])["untouched"]
         self.assertEqual(result["problems"], [])
-        self.assertEqual(result["definition"], self.standard)
+        self.assertEqual(result["definition"], self.opened)
         theme, page, grid = self.standard["theme"], self.standard["page"], self.standard["grid"]
         self.assertEqual(result["printScale"], quote_template.print_scale(page, grid, theme))
         self.assertEqual(result["printableRows"], quote_template.printable_rows_per_page(page, grid, theme))
+
+    def test_the_quote_date_and_project_title_open_as_two_blocks_that_move_apart(self):
+        """Owner decision (#167, 13 Dec): the date and the title are two blocks, each moved on its own."""
+        title = {"type": "quote_details", "field": "project_title"}
+        results = self.run_scenarios([
+            {"name": "opened", "ops": []},
+            {"name": "title moves", "ops": [["setCol", title, 4], ["setRow", title, 1]]},
+            {"name": "title onto the date", "ops": [["setRow", title, 16]]},
+        ])
+
+        def details(name):
+            return [(b["row"], b["rows"], b["col"], b["fields"])
+                    for b in results[name]["definition"]["blocks"] if b["type"] == "quote_details"]
+
+        self.assertEqual(details("opened"), [(16, 1, 1, ["quote_date"]), (18, 1, 1, ["project_title"])])
+        self.assertEqual(details("title moves"), [(16, 1, 1, ["quote_date"]), (1, 1, 4, ["project_title"])])
+        self.assertEqual(results["title moves"]["problems"], [])
+        self.assertEqual([p["text"] for p in results["title onto the date"]["problems"]],
+                         ["Quote date and Project title overlap at the top of the page."])
+        # A block that already shows one field, or a definition saved split, opens unchanged.
+        split = json.loads(json.dumps(results["title moves"]["definition"]))
+        self.assertEqual(self.run_scenarios([{"name": "again", "ops": []}], split)["again"]["definition"], split)
 
     def test_moving_a_block_changes_only_the_order_below_the_top_section(self):
         results = self.run_scenarios([
@@ -67,31 +106,100 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         self.assertEqual(results["terms up twice"]["problems"], [])
         for name in ("first block up", "last block down", "header block"):
             self.assertEqual(results[name]["returned"], [False], name)
-            self.assertEqual(results[name]["definition"], self.standard, name)
+            self.assertEqual(results[name]["definition"], self.opened, name)
         self.assertIn("Totals must come after the item table. Move it down.",
                       [problem["text"] for problem in results["totals above table"]["problems"]])
 
     def test_adding_and_renaming_a_table_column(self):
+        """Owner decision (#167, 13 Dec): a new table column goes beside its neighbour in the usual order. When
+        that page column is taken, a new page column goes in there and the rest of the page moves one right."""
         results = self.run_scenarios([
-            {"name": "widen then add", "ops": [["setSpan", TABLE, 6], ["addTableColumn", TABLE]]},
-            {"name": "add with no room", "ops": [["addTableColumn", TABLE]]},
-            {"name": "add every kind", "ops": [["setSpan", TABLE, 9], ["addTableColumn", TABLE], ["addTableColumn", TABLE],
-                                               ["addTableColumn", TABLE], ["addTableColumn", TABLE]]},
+            {"name": "unit", "ops": [["addTableColumn", TABLE]]},
+            {"name": "unit then unit price", "ops": [["addTableColumn", TABLE], ["addTableColumn", TABLE]]},
+            {"name": "into a free page column", "ops": [["setSpan", TABLE, 6],
+                                                        ["setTableColumnCol", TABLE, {"type": "item_table", "column": "amount"}, 6],
+                                                        ["addTableColumn", TABLE], ["addTableColumn", TABLE]]},
+            {"name": "item number into the free first column", "ops": [["removeTableColumn", TABLE, "position"],
+                                                                       ["addTableColumn", TABLE]]},
+            {"name": "full page", "ops": [["addGridColumn"], ["addGridColumn"], ["addGridColumn"], ["addTableColumn", TABLE]]},
+            {"name": "full page with a free column", "ops": [["addGridColumn"], ["addGridColumn"], ["addGridColumn"],
+                                                             ["setSpan", TABLE, 6], ["addTableColumn", TABLE]]},
+            {"name": "add every kind", "ops": [["addTableColumn", TABLE], ["addTableColumn", TABLE], ["addTableColumn", TABLE]]},
+            {"name": "quantity into column B", "ops": [["removeTableColumn", TABLE, "quantity"],
+                                                       ["setTableColumnCol", TABLE, {"type": "item_table", "column": "description"}, 2],
+                                                       ["addTableColumn", TABLE]]},
         ])
-        added = results["widen then add"]
-        self.assertEqual(added["returned"], [None, ""])
-        table = next(block for block in added["definition"]["blocks"] if block["type"] == "item_table")
-        self.assertEqual(table["span"], 6)
-        new_column = table["columns"][-1]
-        self.assertEqual((new_column["key"], new_column["col"], new_column["span"]), ("unit", 6, 1))
-        self.assertEqual(results["add with no room"]["returned"],
-                         ["No free page column inside the table. Widen the table or remove a column first."])
+
+        def table_of(name):
+            return next(block for block in results[name]["definition"]["blocks"] if block["type"] == "item_table")
+
+        def place(name, block_type):
+            block = next(item for item in results[name]["definition"]["blocks"] if item["type"] == block_type)
+            return block["col"], block["span"]
+
+        unit = results["unit"]
+        self.assertEqual(unit["returned"], [""])
+        self.assertEqual(unit["problems"], [])
+        columns = unit["definition"]["grid"]["columns"]
+        self.assertEqual(len(columns), 10)
+        self.assertEqual(columns[2], {"width": 10, "hidden": False})
+        self.assertEqual(columns[3:], self.standard["grid"]["columns"][2:])
+        self.assertEqual(place("unit", "item_table"), (1, 6))
+        self.assertEqual([(c["key"], c["col"], c["span"]) for c in table_of("unit")["columns"]],
+                         [("position", 1, 1), ("quantity", 2, 1), ("unit", 3, 1), ("description", 4, 2), ("amount", 6, 1)])
+        totals = next(block for block in unit["definition"]["blocks"] if block["type"] == "totals")
+        self.assertEqual((totals["col"], totals["span"], totals["label_col"], totals["currency_col"]), (5, 3, 5, 7))
+        # Blocks across column C widen; blocks right of it move over, so each keeps the same page columns.
+        self.assertEqual(place("unit", "client_details"), (1, 4))
+        self.assertEqual(place("unit", "logo"), (10, 1))
+        self.assertEqual(place("unit", "signature"), (2, 4))
+        self.assertEqual(place("unit", "acceptance"), (6, 5))
+        self.assertEqual(place("unit", "free_text"), (1, 10))
+        # The page is a column wider, so it prints a little smaller (about 7 %).
+        untouched = self.run_scenarios([{"name": "untouched", "ops": []}])["untouched"]
+        self.assertAlmostEqual(unit["printScale"] / untouched["printScale"], 130 / 140, places=6)
+
+        self.assertEqual([(c["key"], c["col"]) for c in table_of("unit then unit price")["columns"]],
+                         [("position", 1), ("quantity", 2), ("unit", 3), ("description", 4), ("unit_price", 6), ("amount", 7)])
+        self.assertEqual(len(results["unit then unit price"]["definition"]["grid"]["columns"]), 11)
+        self.assertEqual(results["unit then unit price"]["problems"], [])
+        # The unit price's place (after the description) is a free page column: no new page column.
+        free = results["into a free page column"]
+        self.assertEqual(len(free["definition"]["grid"]["columns"]), 10)
+        self.assertEqual([(c["key"], c["col"]) for c in table_of("into a free page column")["columns"]],
+                         [("position", 1), ("quantity", 2), ("unit", 3), ("description", 4), ("unit_price", 6), ("amount", 7)])
+        # Item number comes first: into the free page column before the quantity, else a new one the table takes in.
+        self.assertEqual([(c["key"], c["col"]) for c in table_of("item number into the free first column")["columns"]],
+                         [("position", 1), ("quantity", 2), ("description", 3), ("amount", 5)])
+        self.assertEqual(len(results["item number into the free first column"]["definition"]["grid"]["columns"]), 9)
+        starts_at_quantity = json.loads(json.dumps(self.standard))
+        table = next(block for block in starts_at_quantity["blocks"] if block["type"] == "item_table")
+        table.update({"col": 2, "span": 4})
+        table["columns"] = [column for column in table["columns"] if column["key"] != "position"]
+        first = self.run_scenarios([{"name": "first", "ops": [["addTableColumn", TABLE]]}], starts_at_quantity)["first"]
+        self.assertEqual(first["problems"], [])
+        first = next(block for block in first["definition"]["blocks"] if block["type"] == "item_table")
+        self.assertEqual((first["col"], first["span"]), (2, 5))
+        self.assertEqual([(c["key"], c["col"]) for c in first["columns"]],
+                         [("position", 2), ("quantity", 3), ("description", 4), ("amount", 6)])
+        self.assertEqual(results["full page"]["returned"][-1],
+                         "No free page column inside the table, and the page already has 12 columns. "
+                         "Widen the table or remove a column first.")
+        self.assertEqual(len(results["full page"]["definition"]["grid"]["columns"]), 12)
+        self.assertEqual([(c["key"], c["col"]) for c in table_of("full page with a free column")["columns"]],
+                         [("position", 1), ("quantity", 2), ("description", 3), ("amount", 5), ("unit", 6)])
         self.assertEqual(results["add every kind"]["returned"][-1], "Every kind of column is already in the table.")
+        # A new column B: the client details' indented lines stay on their column (now C).
+        client = next(b for b in results["quantity into column B"]["definition"]["blocks"] if b["type"] == "client_details")
+        self.assertEqual((client["col"], client["span"], client["indent_cols"]), (1, 4, 2))
+        self.assertEqual([(c["key"], c["col"]) for c in table_of("quantity into column B")["columns"]],
+                         [("position", 1), ("quantity", 2), ("description", 3), ("amount", 6)])
+        added = results["unit"]
         # A renamed heading is plain text; formula-like or hidden characters are refused by both sides.
         renamed = json.loads(json.dumps(added["definition"]))
-        next(b for b in renamed["blocks"] if b["type"] == "item_table")["columns"][-1]["label"] = "Units"
+        next(c for c in next(b for b in renamed["blocks"] if b["type"] == "item_table")["columns"] if c["key"] == "unit")["label"] = "Units"
         hidden = json.loads(json.dumps(renamed))
-        next(b for b in hidden["blocks"] if b["type"] == "item_table")["columns"][-1]["label"] = "Units​"
+        next(c for c in next(b for b in hidden["blocks"] if b["type"] == "item_table")["columns"] if c["key"] == "unit")["label"] = "Units​"
         self.assertEqual(self.run_scenarios([{"name": "renamed", "ops": []}], renamed)["renamed"]["problems"], [])
         hidden_result = self.run_scenarios([{"name": "hidden", "ops": []}], hidden)["hidden"]
         self.assertEqual([p["text"] for p in hidden_result["problems"]],
@@ -106,7 +214,7 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         ])
         for name in ("description", "amount", "missing"):
             self.assertEqual(results[name]["returned"], [False], name)
-            self.assertEqual(results[name]["definition"], self.standard, name)
+            self.assertEqual(results[name]["definition"], self.opened, name)
         self.assertEqual(results["quantity"]["returned"], [True])
         table = next(block for block in results["quantity"]["definition"]["blocks"] if block["type"] == "item_table")
         self.assertEqual([column["key"] for column in table["columns"]], ["position", "description", "amount"])
@@ -117,8 +225,12 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
             {"name": "table right", "ops": [["setCol", TABLE, 2]]},
             {"name": "narrow table", "ops": [["setSpan", TABLE, 3]]},
         ])
+        # The label would land on the amount column (E), so it takes the free column F; the currency would
+        # land on hidden column G and there is no other free column, so Totals cannot sit there and says why.
         totals = next(b for b in results["totals right"]["definition"]["blocks"] if b["type"] == "totals")
-        self.assertEqual((totals["col"], totals["label_col"], totals["currency_col"]), (5, 5, 7))
+        self.assertEqual((totals["col"], totals["label_col"], totals["currency_col"]), (5, 6, 7))
+        self.assertIn("The totals label or currency is on a hidden column. Show that column or move Totals.",
+                      [p["text"] for p in results["totals right"]["problems"]])
         table = next(b for b in results["table right"]["definition"]["blocks"] if b["type"] == "item_table")
         self.assertEqual([(c["key"], c["col"]) for c in table["columns"]],
                          [("position", 2), ("quantity", 3), ("description", 4), ("amount", 6)])
@@ -126,6 +238,37 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         self.assertTrue(all(c["col"] + c["span"] - 1 <= 3 for c in narrow["columns"]))
         # Each of these is either fine or reported; the harness already checked the reader agrees.
         self.assertTrue(results["narrow table"]["problems"])
+
+    def test_totals_move_wherever_its_label_currency_and_amount_fit(self):
+        """Owner UAT (#167, 26 Nov): Totals could not be moved even where it looked right. Moving it used to
+        carry the label and currency by the same distance, so one landed on the amount column. Now each keeps
+        or takes a free printing column inside Totals."""
+        results = self.run_scenarios([
+            {"name": "left", "ops": [["setCol", TOTALS, 3]]},
+            {"name": "left and back", "ops": [["setCol", TOTALS, 3], ["setCol", TOTALS, 4]]},
+            {"name": "wider then right", "ops": [["setColumnHidden", 6, False], ["setSpan", TOTALS, 4], ["setCol", TOTALS, 5]]},
+            {"name": "narrow", "ops": [["setSpan", TOTALS, 2]]},
+            {"name": "amount moved under the currency", "ops": [["setSpan", TABLE, 6],
+                                                                ["setTableColumnCol", TABLE, {"type": "item_table", "column": "amount"}, 6]]},
+        ])
+
+        def place(name):
+            totals = next(b for b in results[name]["definition"]["blocks"] if b["type"] == "totals")
+            return totals["col"], totals["span"], totals["label_col"], totals["currency_col"]
+
+        # C to E: label C, currency D (it would have been on the amount column E), amount E.
+        self.assertEqual(place("left"), (3, 3, 3, 4))
+        self.assertEqual(results["left"]["problems"], [])
+        self.assertEqual(results["left and back"]["definition"], self.opened)
+        # With G shown, Totals E to H moves its label off the amount column E; the currency stays on G.
+        self.assertEqual(place("wider then right"), (5, 4, 6, 7))
+        self.assertEqual(results["wider then right"]["problems"], [])
+        # Two columns hold the amount and the label only: nothing moves, and the list says why.
+        self.assertEqual(place("narrow"), (4, 2, 4, 6))
+        self.assertIn("Totals is too narrow for its label and currency. Make it span more columns.",
+                      [p["text"] for p in results["narrow"]["problems"]])
+        # The amount moved onto the currency's column (F): the currency takes the free column E.
+        self.assertEqual(place("amount moved under the currency"), (4, 3, 4, 5))
 
     def test_page_column_edits_and_their_problems(self):
         results = self.run_scenarios([
