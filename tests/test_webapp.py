@@ -24978,7 +24978,7 @@ function extractFunction(name) {
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
-let recoveryAcknowledgedDraft = { sessionId: "", version: "", key: "" };
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
   isBooting: false,
@@ -25097,7 +25097,7 @@ eval([
   "activeJobBrowserSnapshot",
   "currentBrowserRecoveryScope",
   "forgetRecoveryAcknowledgedDraft",
-  "recoveryCleanDraftVersion",
+  "recoveryCleanMarker",
   "buildRecoverySnapshot",
   "saveSessionState",
 ].map(extractFunction).join("\n"));
@@ -25106,7 +25106,7 @@ saveSessionState();
 
 const saved = JSON.parse(savedPayload);
 assert.strictEqual(saved.browserRecoveryScope, "test-recovery-scope");
-assert.strictEqual(saved.cleanAtDraftVersion, "");
+assert.strictEqual(saved.cleanAt, null);
 assert.strictEqual(saved.quoteDetails.project.title, "Persistent project");
 assert.strictEqual(saved.quoteDetails.company.name, "Persistent Company");
 assert.strictEqual(saved.quoteDetails.company.logo_data_url, undefined);
@@ -28857,7 +28857,7 @@ const window = { clearTimeout, setTimeout, crypto: { getRandomValues: bytes => b
 let browserRecoveryEpoch = 0;
 // This page's tab id (#209): its recovery records and stored files carry it.
 const browserTabRecovery = { id: "b".repeat(32), key: name => `${name}:${"b".repeat(32)}` };
-let recoveryAcknowledgedDraft = { sessionId: "", version: "", key: "" };
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;
 let quoteSessionDraftSavePromise = null;
@@ -29130,7 +29130,7 @@ if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "res
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanMarker", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.

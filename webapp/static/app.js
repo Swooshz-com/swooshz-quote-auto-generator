@@ -4863,34 +4863,59 @@ function buildSessionSnapshot() {
   };
 }
 
-// What the server holds for this tab's quote, as far as this page knows: its draft (comparison key) at a version. A
-// browser copy still equal to it holds nothing the server lacks, so on refresh a newer server copy replaces it (#209).
-let recoveryAcknowledgedDraft = { sessionId: "", version: "", key: "" };
+// What the server holds for this tab's quote, as far as this page knows: a fingerprint of its draft (comparison key)
+// at a version. A browser copy whose draft still has that fingerprint holds nothing the server lacks, so on refresh a
+// newer server copy replaces it (#209). Only the fingerprint is kept, so writing the copy never serialises the draft.
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+
+// A short fingerprint of a draft comparison key: its length and two 32-bit FNV-1a style hashes.
+function recoveryDraftFingerprint(key) {
+  const text = String(key || "");
+  let first = 0x811c9dc5;
+  let second = 0x9747b28c;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193);
+    second = Math.imul(second ^ code, 0x5bd1e995);
+  }
+  return `${text.length.toString(36)}.${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
+}
+
+function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint) {
+  const safeSessionId = safeQuoteSessionId(sessionId || "");
+  if (!safeSessionId || !validQuoteDraftVersion(version) || typeof fingerprint !== "string" || !fingerprint) {
+    forgetRecoveryAcknowledgedDraft();
+    return;
+  }
+  recoveryAcknowledgedDraft = { sessionId: safeSessionId, version, fingerprint };
+}
 
 function rememberRecoveryAcknowledgedDraft(sessionId, version, key) {
-  const safeSessionId = safeQuoteSessionId(sessionId || "");
-  if (!safeSessionId || !validQuoteDraftVersion(version) || !key) return forgetRecoveryAcknowledgedDraft();
-  recoveryAcknowledgedDraft = { sessionId: safeSessionId, version, key: String(key) };
+  setRecoveryAcknowledgedDraft(sessionId, version, key ? recoveryDraftFingerprint(key) : "");
 }
 
 function forgetRecoveryAcknowledgedDraft() {
-  recoveryAcknowledgedDraft = { sessionId: "", version: "", key: "" };
+  recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 }
 
-// The version this tab's copy matches on the server, or "" when the copy may hold something the server lacks: an
-// edit not yet acknowledged (it stays so until the next acknowledgement), a refused save, or a job still running.
-function recoveryCleanDraftVersion() {
+// The acknowledgement for the quote and version on screen, or null (none, another quote or version, a job running).
+function recoveryCleanMarker() {
   const acknowledged = recoveryAcknowledgedDraft;
-  if (!acknowledged.key || acknowledged.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
-    || acknowledged.version !== state.pricingDraftVersion || state.activeJob) return "";
-  if (quoteSessionDraftComparisonKey() === acknowledged.key) return acknowledged.version;
-  forgetRecoveryAcknowledgedDraft();
-  return "";
+  if (!acknowledged.fingerprint || acknowledged.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
+    || acknowledged.version !== state.pricingDraftVersion || state.activeJob) return null;
+  return { version: acknowledged.version, draft: acknowledged.fingerprint };
 }
 
-// The browser copy written to this tab's record: the snapshot and whether the server already holds all of it.
+// The version this tab's draft matches on the server, or "" when it may hold something the server lacks: an edit not
+// yet acknowledged, a refused save, or a job still running. Serialises the draft once; used after a refresh only.
+function recoveryCleanDraftVersion() {
+  const marker = recoveryCleanMarker();
+  return marker && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === marker.draft ? marker.version : "";
+}
+
+// The browser copy written to this tab's record: the snapshot and what the server last acknowledged for it.
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
-  return { ...snapshot, cleanAtDraftVersion: recoveryCleanDraftVersion() };
+  return { ...snapshot, cleanAt: recoveryCleanMarker() };
 }
 
 // This tab's quote copy and files only: other tabs keep theirs (#209).
@@ -5584,11 +5609,13 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const restoredPanel = restoredQuoteSessionSidePanel(restoredState, { ...options, viewOnly: state.quoteViewOnly });
   setSidePanel(restoredPanel, { force: true });
   renderQuoteCommercialReviewState();
-  // The server's own copy, or this tab's copy that matched the server when it was written, holds nothing unsaved.
+  // The server's own copy holds nothing unsaved. This tab's copy keeps the acknowledgement it was written with; after
+  // the refresh its draft is compared with it (recoveryCleanDraftVersion).
   const restoredVersion = state.pricingDraftVersion;
   const loadedFromServer = Boolean(options.sessionId) && validQuoteDraftVersion(restoredVersion) && restoredVersion === options.serverDraftVersion;
-  const cleanBrowserCopy = isOwnedBrowserSnapshot && validQuoteDraftVersion(restoredVersion) && savedState.cleanAtDraftVersion === restoredVersion;
-  if (loadedFromServer || cleanBrowserCopy) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
+  const savedMarker = isOwnedBrowserSnapshot && isPlainObject(savedState.cleanAt) ? savedState.cleanAt : null;
+  if (loadedFromServer) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
+  else if (savedMarker && savedMarker.version === restoredVersion) setRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, savedMarker.draft);
   else forgetRecoveryAcknowledgedDraft();
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
     window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
@@ -15388,7 +15415,7 @@ function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
   const acknowledged = recoveryAcknowledgedDraft;
   rememberPricingSelectionAcknowledgement({ session }, "");
   if (acknowledged.sessionId === sessionId && acknowledged.version === submittedVersion) {
-    rememberRecoveryAcknowledgedDraft(sessionId, session.draft_version, acknowledged.key);
+    setRecoveryAcknowledgedDraft(sessionId, session.draft_version, acknowledged.fingerprint);
   }
 }
 
@@ -16626,9 +16653,9 @@ async function saveCurrentQuoteSession(options = {}) {
       rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey, payloadDraftFileKey);
     }
     // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
-    const acknowledgedKey = payloadDraftKey || (recoveryAcknowledgedDraft.sessionId === savedSessionId
-      && recoveryAcknowledgedDraft.version === expectedVersion ? recoveryAcknowledgedDraft.key : "");
-    rememberRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, acknowledgedKey);
+    if (payloadDraftKey) rememberRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, payloadDraftKey);
+    else setRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, recoveryAcknowledgedDraft.sessionId === savedSessionId
+      && recoveryAcknowledgedDraft.version === expectedVersion ? recoveryAcknowledgedDraft.fingerprint : "");
     if (currentQuoteSessionIsRestoredFromDashboard()) {
       state.quoteSessionRestoredDraftKey = payloadDraftKey || state.quoteSessionRestoredDraftKey;
     }

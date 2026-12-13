@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', key: '' }; function rememberRecoveryAcknowledgedDraft() {}";
+const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {}";
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
