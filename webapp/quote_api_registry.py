@@ -3,8 +3,12 @@
 PostgreSQL connections must authenticate directly as sqag_runtime and use READ
 COMMITTED. SQLite is a synthetic-fixture adapter only, with explicit fixture DDL.
 Mutation callers own the transaction and must supply a trusted audit sink whose
-stage(connection, event) enlists durable evidence in that same transaction.
-No production audit sink or operator protocol is wired.
+stage(connection, event) enlists durable evidence in that same transaction; the production
+sink is webapp.quote_service_spend.ServiceEvents (a `quota.charged` event with registry ids).
+Neither it nor an operator protocol is composed at startup yet.
+Worker fence (#306 E4): job_binding records the authority a job is admitted under and
+revalidate_job checks it again at claim (no locks) and before paid work (tenant then caller
+FOR SHARE), from the same current-authority check the command fence uses.
 Sandbox quotas: creates use the tenant's minute and UTC-day buckets, redrafts the day
 bucket, every read the caller's minute bucket. The active-job cap is not a stored counter:
 the caller passes a count of the tenant's active jobs, read after the tenant row lock, so
@@ -17,6 +21,8 @@ migration 012 operations_mask and confirms first. Both adapters need migration 0
 """
 
 from contextlib import contextmanager
+from dataclasses import dataclass
+import hashlib
 import json
 import re
 
@@ -159,6 +165,31 @@ def _grant(connection, sql, tenant_id, caller_id):
     return rows[0] if rows else None
 
 
+def _revision(tenant, caller):
+    return f't{tenant["authority_revision"]}:c{caller["authority_revision"]}'
+
+
+def settings_digest(policy_json, operations, caller_policy):
+    """One digest of every client setting a job runs on, so any change shows (owner decision
+    INT-SQAG-202612130013 Q2: a queued job stops on any client settings change)."""
+    _require(type(policy_json) is str and caller_policy in CALLER_POLICIES
+             and all(type(op) is str for op in operations))
+    text = json.dumps({"caller_policy": caller_policy, "operations": sorted(operations), "policy": policy_json},
+                      sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class JobBinding:
+    """The authority a service job was admitted under (sqag_quote_job_authority, migration 018)."""
+    workspace_id: str
+    tenant_id: str
+    caller_id: str
+    operation: str
+    authority_revision: str
+    settings_digest: str
+
+
 def _record(row, grant=None):
     r = _projection(row, LOOKUP_COLUMNS)
     for key, grammar in (("credential_id", CREDENTIAL), ("tenant_id", ID),
@@ -230,16 +261,18 @@ class PostgresCredentialRegistry:
         except Exception:
             raise RegistryError() from None
 
-    def _locked(self, connection, context, operation):
-        _require(type(context) is QuoteContext and operation in OPERATIONS)
-        self._identity(connection)
+    def _current(self, connection, tenant_id, caller_id, lock):
+        """The one check of current authority: tenant then caller (locked as `lock` says), their
+        grant, active state, no revocation and an unexpired pair, by the registry clock.
+        Returns (tenant, caller, now, operations, caller policy) or raises RegistryDenied."""
+        suffix = {"update": " for update", "share": " for share", None: ""}[lock]
         tenant = connection.execute(self._sql(
             "select " + ", ".join(TENANT_COLUMNS) +
-            " from public.sqag_quote_api_tenants where tenant_id=? for update"), (context.tenant_id,)).fetchone()
+            " from public.sqag_quote_api_tenants where tenant_id=?" + suffix), (tenant_id,)).fetchone()
         caller = connection.execute(self._sql(
             "select " + ", ".join(CALLER_COLUMNS) +
-            " from public.sqag_quote_api_callers where tenant_id=? and caller_id=? for update"),
-            (context.tenant_id, context.caller_id)).fetchone()
+            " from public.sqag_quote_api_callers where tenant_id=? and caller_id=?" + suffix),
+            (tenant_id, caller_id)).fetchone()
         if tenant is None or caller is None:
             raise RegistryDenied()
         t, c = _projection(tenant, TENANT_COLUMNS), _projection(caller, CALLER_COLUMNS)
@@ -251,20 +284,70 @@ class PostgresCredentialRegistry:
             _integer(row["created_at"], 0, MAX_TIME)
             _integer(row["expires_at"], row["created_at"] + 1, MAX_TIME)
         _integer(c["credential_revision"], 1, MAX_REVISION)
-        current_ops, current_policy = _authority(
-            c["operations_mask"], _grant(connection, self._sql(GRANT_LOOKUP), context.tenant_id, context.caller_id))
-        if (not context.owns(auth_mode="service", tenant_id=t["tenant_id"], workspace_id=t["workspace_id"],
-                             owner_subject=c["owner_subject"], caller_id=c["caller_id"])
-                or c["tenant_id"] != t["tenant_id"] or context.auth_revision != str(c["credential_revision"])
-                or context.authority_revision != f't{t["authority_revision"]}:c{c["authority_revision"]}'
-                or context.authority_snapshot != (("registry_revision", context.authority_revision),)
-                or context.operations != current_ops or operation not in current_ops
-                or context.caller_policy != current_policy
+        operations, policy = _authority(
+            c["operations_mask"], _grant(connection, self._sql(GRANT_LOOKUP), tenant_id, caller_id))
+        if (c["tenant_id"] != t["tenant_id"] or t["tenant_id"] != tenant_id or c["caller_id"] != caller_id
                 or t["state"] != "active" or c["state"] != "active"
                 or t["revoked_at"] is not None or c["revoked_at"] is not None
                 or now >= min(t["expires_at"], c["expires_at"])):
             raise RegistryDenied()
+        return t, c, now, operations, policy
+
+    def _locked(self, connection, context, operation):
+        _require(type(context) is QuoteContext and operation in OPERATIONS)
+        self._identity(connection)
+        t, c, now, current_ops, current_policy = self._current(
+            connection, context.tenant_id, context.caller_id, "update")
+        if (not context.owns(auth_mode="service", tenant_id=t["tenant_id"], workspace_id=t["workspace_id"],
+                             owner_subject=c["owner_subject"], caller_id=c["caller_id"])
+                or context.auth_revision != str(c["credential_revision"])
+                or context.authority_revision != _revision(t, c)
+                or context.authority_snapshot != (("registry_revision", context.authority_revision),)
+                or context.operations != current_ops or operation not in current_ops
+                or context.caller_policy != current_policy):
+            raise RegistryDenied()
         return t, c, now
+
+    def job_binding(self, connection, context, operation):
+        """The authority a new job is admitted under, read inside the command's locked fence.
+        The settings digest covers every client setting the job runs on: the tenant's policy
+        (pricing references, profiles, tax), the caller's operations and its caller policy."""
+        try:
+            _require(operation in JOB_OPERATIONS)
+            t, c, _ = self._locked(connection, context, operation)
+            operations, policy = context.operations, context.caller_policy
+            return JobBinding(workspace_id=t["workspace_id"], tenant_id=t["tenant_id"], caller_id=c["caller_id"],
+                              operation=operation, authority_revision=_revision(t, c),
+                              settings_digest=settings_digest(t["policy_json"], operations, policy))
+        except RegistryError:
+            raise
+        except Exception:
+            raise RegistryError() from None
+
+    def revalidate_job(self, connection, binding, *, caller_policy, lock):
+        """Worker fence for a queued or running service job. lock "share" holds tenant then caller
+        until the transaction ends, so an operator change (which locks them for update) either
+        commits first and this refuses, or waits until this transaction ends. lock None reads
+        without locks (the claim). Refuses (RegistryDenied) when the current authority is not the
+        authority the job was admitted under, by revision and by settings digest (tenant policy,
+        operations, caller policy), when the job's operation left the caller's operations, or when
+        the request's caller policy is no longer the caller's. The digest is read in the same locked
+        transaction as the request's captured settings, so it covers them. Key rotation alone
+        (credential revision) does not refuse: queued work belongs to the caller, not the key."""
+        try:
+            _require(type(binding) is JobBinding and lock in ("share", None))
+            self._identity(connection)
+            t, c, _, operations, policy = self._current(connection, binding.tenant_id, binding.caller_id, lock)
+            if (t["workspace_id"] != binding.workspace_id
+                    or _revision(t, c) != binding.authority_revision
+                    or binding.operation not in operations
+                    or policy != caller_policy
+                    or settings_digest(t["policy_json"], operations, policy) != binding.settings_digest):
+                raise RegistryDenied()
+        except RegistryError:
+            raise
+        except Exception:
+            raise RegistryError() from None
 
     def revalidate(self, connection, context, operation):
         """Read-only fence. The caller keeps locks until its transaction ends."""
@@ -359,8 +442,10 @@ class PostgresCredentialRegistry:
                 "counter_revision=counter_revision+1 where tenant_id=? and caller_id=? and counter_revision=?"),
                 (*(caller[name] for name in names), c["tenant_id"], c["caller_id"], c["counter_revision"]))
             _require(changed.rowcount == 1)
-            # A closed event carries no policy, verifier or identity content.
-            self._audit.stage(connection, {"operation": operation, "state": "reserved"})
+            # A closed event: registry ids only, never policy, verifier or credential content.
+            self._audit.stage(connection, {"kind": "quota.charged", "outcome": "charged",
+                                           "workspace_id": t["workspace_id"], "tenant_id": t["tenant_id"],
+                                           "caller_id": c["caller_id"], "operation": operation})
 
 
 class SQLiteCredentialRegistry(PostgresCredentialRegistry):
@@ -377,7 +462,7 @@ class SQLiteCredentialRegistry(PostgresCredentialRegistry):
         return _integer(self._clock(), 0, MAX_TIME)
 
     def _sql(self, sql):
-        return sql.replace("public.", "main.").replace(" for update", "")
+        return sql.replace("public.", "main.").replace(" for update", "").replace(" for share", "")
 
     def lookup(self, credential_id):
         if type(credential_id) is not str or not CREDENTIAL.fullmatch(credential_id):

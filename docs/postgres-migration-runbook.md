@@ -28,6 +28,7 @@ chat, logs, screenshots, and command history.
 14. `015_quote_api_startup_readiness_postgres.sql`
 15. `016_quote_api_private_uploads_postgres.sql`
 16. `017_quote_api_staged_results_postgres.sql`
+17. `018_quote_api_service_custody_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -137,7 +138,16 @@ earlier prefixes. An interrupted apply rolls back the 017 objects, privileges
 and ledger row together. Application rollback after commit leaves these
 additive objects private and preserves historical staff and service rows.
 
-Keep `SQAG_QUOTE_API_SERVICE_ENABLED` off and defer 014 through 017 on live before
+Migration 018 adds the service job authority, provider spend attempt and
+service event tables, plus a proof of ledger sequence 17. It is additive and
+forward-only, and there is no down script. The service explicitly invokes
+`verify_quote_api_readiness(..., require_service_custody=True)`, which also
+requires the upload and result proofs; ordinary app startup keeps supporting
+the earlier prefixes. A failed apply rolls back its transaction and ledger row
+together. After commit, an application rollback keeps the additive tables and
+the ledger row. Live 018 waits for its own named owner approval and checksum.
+
+Keep `SQAG_QUOTE_API_SERVICE_ENABLED` off and defer 014 through 018 on live before
 the Quotation API go-live slice. At go-live, follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
 the named migration target and checksums. Run PRE, apply the approved ordered
