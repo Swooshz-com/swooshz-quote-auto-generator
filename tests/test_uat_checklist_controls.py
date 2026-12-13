@@ -110,6 +110,8 @@ class BaselineTests(CheckTestCase):
         result = self.run_check(uat=uat)
         self.assertFailsNaming(result, "Stale control #oldButton on line XX-01")
         self.assertIn("Stale control [data-gone-action] on line XX-01", result.stdout)
+        # A name the app no longer has is stale, not also a listing that names no control.
+        self.assertNotIn("is no control's name", result.stdout)
 
 
 class MostSpecificNameTests(CheckTestCase):
@@ -189,6 +191,69 @@ class SharedNameTests(CheckTestCase):
     def test_n8_qtnode_button_with_no_attributes_fails(self):
         js = SCRIPT_JS + 'function reset() { const button = qtNode("button"); button.textContent = "Reset columns"; return button; }\n'
         self.assertFailsNaming(self.run_check(js=js), 'Control the check cannot name: qtNode("button") with no name in webapp/static/app.js')
+
+
+class NoControlListingTests(CheckTestCase):
+    """PR 503 review L4: a data attribute listing that is no control's name fails, so it cannot cover a new control."""
+
+    def test_valueless_listing_that_names_no_control_fails(self):
+        # Every step button has a fixed value, so `[data-side-panel]` alone names none of them.
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"))
+        result = self.run_check(uat=uat)
+        self.assertFailsNaming(result, "Listing [data-side-panel] on line RO-08 of docs/internal-uat.md is no control's name")
+        self.assertNotIn("Stale control [data-side-panel]", result.stdout)
+
+    def test_listing_on_two_lines_names_both(self):
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"), ("RU-06", "`[data-side-panel]`"))
+        self.assertFailsNaming(self.run_check(uat=uat), "Listing [data-side-panel] on lines RO-08, RU-06 of")
+
+    def test_fixed_value_listing_that_names_no_control_fails(self):
+        # The step button with its own id is named by the id, so its data value names no control.
+        uat = checklist(*LINES, ("RO-08", '`[data-side-panel="customer"]`'))
+        self.assertFailsNaming(self.run_check(uat=uat), 'Listing [data-side-panel="customer"] on line RO-08')
+
+    def test_allow_listed_listing_fails_once_a_control_takes_it(self):
+        html = PAGE + '<div class="backdrop" data-side-panel></div>\n'
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"))
+        allowed = {"no_control": {"[data-side-panel]": "The rail's backdrop; clicking it closes the rail."}}
+        result = self.run_check(html=html, uat=uat, allowlist=allowed)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Review probe: a computed step button would otherwise be covered by the listing without anyone looking.
+        js = SCRIPT_JS + 'const more = `<button type="button" data-side-panel="${extraStep}">More</button>`;\n'
+        self.assertFailsNaming(
+            self.run_check(html=html, js=js, uat=uat, allowlist=allowed),
+            "Allow-list entry no_control [data-side-panel] is no longer needed",
+        )
+
+    def test_no_control_entry_needs_a_reason(self):
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"))
+        result = self.run_check(uat=uat, allowlist={"no_control": {"[data-side-panel]": ""}})
+        self.assertFailsNaming(result, "no_control entry [data-side-panel] has no reason")
+
+
+class EveryTopNameTests(CheckTestCase):
+    """PR 503 review L4: a control with several most specific names needs every one listed."""
+
+    PRICE_CELL = 'const cell = `<td data-output-edit-field="unit_price_override" data-output-price-entry="reference" tabindex="0">0.00</td>`;\n'
+
+    def test_new_value_beside_a_listed_name_fails(self):
+        uat = checklist(*LINES, ("OUT-03", '`[data-output-edit-field="unit_price_override"]`'))
+        self.assertFailsNaming(
+            self.run_check(js=SCRIPT_JS + self.PRICE_CELL, uat=uat),
+            'Unlisted control [data-output-edit-field="unit_price_override"] [data-output-price-entry="reference"] '
+            '(webapp/static/app.js:8): no line lists [data-output-price-entry="reference"]: name it',
+        )
+
+    def test_every_name_listed_passes(self):
+        uat = checklist(*LINES, ("OUT-03", '`[data-output-edit-field="unit_price_override"]`, `[data-output-price-entry="reference"]`'))
+        result = self.run_check(js=SCRIPT_JS + self.PRICE_CELL, uat=uat)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_allow_list_excuses_one_of_the_names(self):
+        uat = checklist(*LINES, ("OUT-03", '`[data-output-edit-field="unit_price_override"]`'))
+        allowed = {"unlisted": {'[data-output-price-entry="reference"]': "Set on every price cell; the edit field names it."}}
+        result = self.run_check(js=SCRIPT_JS + self.PRICE_CELL, uat=uat, allowlist=allowed)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class UnnamedControlTests(CheckTestCase):
