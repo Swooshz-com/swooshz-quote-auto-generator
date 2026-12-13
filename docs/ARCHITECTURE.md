@@ -20,10 +20,31 @@ whose `pricing_keyword` names any other id is already unmatched. The completion
 step every draft leaves through (`completed_draft_with_pricing_reference_snapshot`)
 also clears that id, in the row's pricing authority context too, so no new
 draft holds an id from outside the reference. The row then gets the same
-deferral offer as an unmatched row sent without an id, and a staff Manual or
-Included price on it carries over on Re-analyse whatever id the AI names. Rows
-saved before this rule keep theirs through the normalize route and the
-generator brief (a known gap, left for a later pricing-id slice).
+deferral offer as an unmatched row sent without an id. A staff Manual or
+Included price on it carries over on Re-analyse when the AI repeats the
+invented id, names another id outside the reference or names none. Rows saved
+from drafts made before this rule lose such an id on the normalize route, the
+pricing-selections answer and the generator brief
+(`line_items_within_pricing_reference_lookup`), with their price unchanged; an
+id or legacy alias the reference lookup still resolves is left to
+normalisation.
+
+## Quote outcome
+
+`webapp/quote_outcome.py` turns a draft into its outcome: Detected booth facts,
+then each line in Matched, Review or Unmatched with its price-ref id (from a
+catalogue grant only), size, quantity rule, evidence references (empty until
+the drafts supply them), confidence and price status (`priced`, `included`,
+`deferred` or `unresolved`), and totals over the lines bound for Output:
+the known subtotal of priced lines, the deferred and unresolved line counts and
+a `complete` flag. A price no grant gave is unresolved, never zero, and a line
+in a second currency is never summed. The outcome is built on demand
+(`webapp/server.py::draft_quote_outcome`) and never stored; a draft's forensic
+summary records its lines per bucket and price status as numbers only
+(`quote_outcome_counts`). The Quote Basis keeps its own copy of the bucket rule
+(`basisPricingGroup` in `webapp/static/app.js`); `tests/test_quote_outcome.py`
+runs both copies on the same drafts. API callers may see only a line's bucket
+and price status (`caller_line_view`).
 
 The runner sends a single prepared draft or coordinates observations and
 synthesis. The server adapter builds and validates the existing provider

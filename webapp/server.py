@@ -133,6 +133,7 @@ from webapp.quote_api_auth import (
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake
+from webapp.quote_outcome import QuoteOutcomeBuilder, QuoteOutcomeRules, outcome_counts
 from webapp.quote_engine import (
     PreparedDraftMedia,
     QuoteDraftRunner,
@@ -22143,7 +22144,9 @@ def payload_to_brief(
         "tax": quote_tax_from_payload(payload, auth_session=auth_session),
         "line_items": [
             canonicalize_primary_order_fields(row)
-            for row in normalize_line_items_for_final_brief(payload, auth_session=auth_session)
+            for row in line_items_for_saved_pricing_reference(
+                payload, normalize_line_items_for_final_brief(payload, auth_session=auth_session), auth_session,
+            )
         ],
         "payment_terms": multiline_list(quote_text.get("payment_terms") or payload.get("payment_terms")),
         "terms_heading": clean_text(quote_text.get("terms_heading")),
@@ -26217,6 +26220,7 @@ def apply_pricing_selections(
                 saved["draft_version"] = quote_session_draft_version(persisted, scope)
         view = PricingLedgerView(effective_pricing_ledger(persisted))
         line_items = normalize_line_items_for_quote_basis_review(payload, auth_session=auth_session, ledger_view=view)
+        line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
             "status": "normalized",
@@ -26476,6 +26480,7 @@ def price_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | Non
             payload, [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE], auth_session=auth_session,
         ))
     line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session)
+    line_items = line_items_for_saved_pricing_reference(resolved_payload, line_items, auth_session)
     return LineItemPricing([canonicalize_primary_order_fields(row) for row in line_items])
 
 
@@ -28998,6 +29003,34 @@ def line_items_without_foreign_pricing_ids(
             row["pricing_authority"] = {**authority, "context": {**context, "pricing_keyword": ""}}
         cleaned.append(row)
     return cleaned
+
+
+def line_items_within_pricing_reference_lookup(
+    line_items: list[Any],
+    catalog_lookup: dict[str, Any],
+) -> list[Any]:
+    """Saved rows keep no pricing id the selected reference cannot resolve (#334, PR 516 G2 L1).
+
+    Drafts made before the draft rule saved rows with an invented id. The normalize route and the
+    generator brief clear it the same way; a reference id or a legacy alias the reference lookup
+    still resolves is left to normalisation. A lookup that could not be read judges nothing.
+    """
+    if not catalog_lookup:
+        return line_items
+    return line_items_without_foreign_pricing_ids(line_items, frozenset(catalog_lookup))
+
+
+def line_items_for_saved_pricing_reference(
+    payload: dict[str, Any],
+    line_items: list[Any],
+    auth_session: dict[str, Any] | None = None,
+) -> list[Any]:
+    if not any(isinstance(row, dict) and clean_text(row.get("pricing_keyword")) for row in line_items):
+        return line_items
+    return line_items_within_pricing_reference_lookup(
+        line_items,
+        pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session),
+    )
 
 
 def completed_draft_with_pricing_reference_snapshot(
@@ -33830,6 +33863,22 @@ def minimal_forensic_request_summary(
     }
 
 
+QUOTE_OUTCOME = QuoteOutcomeBuilder(QuoteOutcomeRules(
+    is_booth_fact=is_informational_dimension_basis_line,
+    goes_to_output=basis_line_allows_quote_output,
+    canonical_text=canonical_pricing_authority_text,
+    canonical_unit=canonical_pricing_authority_unit,
+    line_text=clean_customer_quote_line_text,
+    confidence=normalize_confidence_percent,
+    authority_price=pricing_authority_number,
+))
+
+
+def draft_quote_outcome(draft: dict[str, Any], canonical_ids: frozenset[str] | None = None) -> dict[str, Any]:
+    """The quote outcome contract of a draft (`webapp/quote_outcome.py`)."""
+    return QUOTE_OUTCOME.build(draft, canonical_ids)
+
+
 def forensic_request_summary(payload: dict[str, Any]) -> dict[str, Any]:
     approved_basis = canonical_quote_basis_sections(payload)
     output_rows = copy.deepcopy(payload.get("line_items")) if isinstance(payload.get("line_items"), list) else []
@@ -33908,6 +33957,9 @@ def forensic_result_summary(result: dict[str, Any]) -> dict[str, Any]:
                 safe_counts[key] = projected
         if safe_counts:
             summary["pricing_draft_counts"] = safe_counts
+    if isinstance(result.get("quote_basis_sections"), list) and isinstance(result.get("line_items"), list):
+        # A draft's lines per bucket and price status: numbers only.
+        summary["quote_outcome_counts"] = outcome_counts(draft_quote_outcome(result))
     projection_failure = result.get("_post_commit_projection_failure")
     if isinstance(committed_files, list):
         summary.update({

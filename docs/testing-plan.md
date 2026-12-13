@@ -1761,7 +1761,38 @@ unmatched-row deferral offers.
   whether the AI repeats the invented id, names another one or names none
   (`normalize_line_items` carries it as a row without an id); a basis line
   quoting a reference row still never prices that row from the reference.
-- Saved rows from drafts made before this rule are not rewritten.
+- A row saved from a draft made before this rule, with no price, a Manual or
+  an Included price, loses the invented id on the normalize route and in the
+  generator brief with its price unchanged, and a second save is stable. A
+  reference id or a legacy alias the lookup resolves is kept; an unreadable
+  lookup clears nothing.
+
+## Quote outcome
+
+`webapp/quote_outcome.py` builds a draft's outcome (Detected, Matched, Review,
+Unmatched, per-line fields and totals). Run `python -m unittest
+tests.test_quote_outcome` after any change to it, to `basisPricingGroup` or
+the functions it calls in `webapp/static/app.js`, to the server row rules it is
+given in `webapp/server.py` (`QUOTE_OUTCOME`), or to the draft forensic summary.
+
+- A draft with a matched priced line, a review line, a deferred unmatched line,
+  an Included line and a booth fact gives each its bucket and price status; the
+  known subtotal counts the priced line only, with one deferred and one
+  unresolved line.
+- A price no grant gave (stated by the AI, historical, a catalogue grant for an
+  id outside the reference or naming none, a Manual grant without a valid
+  price) is unresolved with no amount, never 0. A priced line needs a size.
+- Only lines bound for Output count in totals; a second currency is never
+  summed; the line rounds half-up to cents from the grant's price in cents.
+- API callers see only bucket and price status; forensic counts hold numbers
+  only (a canary in line text never appears).
+- Parity: a Node harness (`tests/quote_outcome_parity_harness.cjs`) runs
+  app.js's own `basisPricingGroup` on about 35 drafts covering every branch of
+  the rule (size fallbacks, units, variants, receipts, possible matches,
+  section, text and size checks, booth facts); the server's buckets must
+  match line for line and the table must reach all four groups.
+- A real draft through the mocked provider records `quote_outcome_counts` in
+  its forensic summary; a generation result records none.
 
 ## Pricing match measurement
 
