@@ -288,15 +288,20 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
     contract, then `npm run playwright:rehearsal-check`.
   - `Validate app` (`validate`): waits for the three work jobs with
-    `if: ${{ !cancelled() }}`, so it runs even when one failed or was skipped,
-    and its first step fails unless all three succeeded (a skipped job no longer
-    counts as a pass). It then runs `python scripts/check_ci_test_shards.py --of
-    4`, which fails unless every leg reported, all legs ran this commit with the
-    same discovered tests and the same plan, each leg ran exactly its planned
-    files, the legs together started every discovered test exactly once (tests a
-    class or module set-up skipped count once), no test failed, every file ran
-    at least one test, and each file and leg stayed within its time budget. The
-    summary lists the leg times, the slowest files and every skipped test.
+    `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
+    run was cancelled (see Waiting checks below). Right after checkout its wait
+    step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
+    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all three succeeded. It
+    then runs `python scripts/check_ci_test_shards.py --of 4`, which fails unless
+    every leg reported, all legs ran this commit with the same discovered tests
+    and the same plan, each leg ran exactly its planned files, the legs together
+    started every discovered test exactly once (tests a class or module set-up
+    skipped count once), each file ran only tests whose class it defines (a
+    TestCase class one test file imports from another would run again there
+    under another module name, with ids that differ only in that name), no test
+    failed, every file ran at least one test, and each file and leg stayed within
+    its time budget. The summary lists the leg times, the slowest files and every
+    skipped test.
   - Time budgets: `tests/test-times.json` holds the measured seconds per file,
     a 900-second test-time budget per leg and a 300-second budget per file,
     raised for a named file only with a recorded reason. `.github/ci-checkup.json`
@@ -304,37 +309,53 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - `ci.yml` has a concurrency group per pull request (each push to `main` gets
   its own). A new push to a pull request (or reopening
   it) cancels the older run of that pull request: GitHub stops its queued and
-  running jobs, including the three `Validate app` work jobs, and skips their
-  remaining browser steps. The new run starts once that cancel completes (about
-  20 seconds when measured) instead of waiting for the old work to end. This
-  works because no `Validate app` job or step uses `always()` (the coverage guard
-  rejects it): GitHub never cancels a running job or step whose condition is
-  still true, and `always()` always is. They use `!cancelled()` instead, which
-  starts them in the same cases whenever the run is not cancelled. In the
-  cancelled run, every job that had not finished, `Validate app` and
-  `Quote Basis click budget` included, ends as cancelled or skipped on the older
-  commit; the new commit gets its own run and its own results. A title or body edit starts no `ci.yml` run.
-- `Quote Basis click budget`: runs after the retrospective fixture and security
-  gates pass, on `ubuntu-24.04` with a 20-minute timeout and no secrets. It
-  installs the locked Node and Python dependencies and Playwright Chromium, then
-  runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
+  running jobs, including the three `Validate app` work jobs and the click budget
+  test, and skips their remaining browser steps. The new run starts once that
+  cancel completes (about 30 seconds when measured on 13 Dec 2026, 20 before the
+  waiting checks below ran on cancel) instead of waiting for the old work to end.
+  This works because no job or step that does real work uses `always()` (the
+  coverage guard rejects it): GitHub never cancels a running job or step whose
+  condition is still true, and `always()` always is (a click budget test that
+  ran in the same `always()` job as its wait step kept running 1m50s after a
+  cancel). They use `!cancelled()` instead, which starts them in the same cases
+  whenever the run is not cancelled. A title or body edit starts no `ci.yml` run.
+- Waiting checks: `Validate app` and `Quote Basis click budget` are the only
+  jobs with `if: ${{ always() }}`, and they only wait (the click budget's wait
+  is its whole job; `Validate app` adds the short exactly-once check). GitHub
+  counts a skipped job as passed, and `!cancelled()` would skip them when their
+  run is cancelled before they start. With `always()` they start even then, and
+  their wait step fails on the cancelled jobs: in a run cancelled before they
+  started, and in one cancelled while the click budget test ran, both ended as
+  failed on the older commit within about 30 seconds. A cancelled run can no
+  longer report either check as passed; the new commit gets its own run and its
+  own results. The coverage guard requires exactly `if: ${{ always() }}` on both
+  and rejects `always()` in any of their steps.
+- `Quote Basis click budget: test` (`quote-basis-click-budget-test`): runs after
+  the retrospective fixture and security gates pass (the default condition, so a
+  failed gate skips it and a cancel stops it), on `ubuntu-24.04` with a 20-minute
+  timeout and no secrets. It installs the locked Node and Python dependencies and
+  Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
   in `scripts/lib/basis-click-probe.mjs`, shared with Pass A of the live-data test). It
   fails when a Quote Basis tick or X writes the browser copy more than once,
   rewrites unchanged reference files, re-renders or rebuilds the list, saves the
   quote more than once per burst or later than 1.5 s after the click, sends files the server already has, or goes
   over its byte, long-frame or input-to-paint budget. It does the same on that
   quote reopened at the largest real quote's size, where the byte budgets come
-  from the quote's own browser copy. It is a required check on
-  `main` (see Required Checks below). It runs with `if: ${{ !cancelled() }}`,
-  and right after checkout its wait step fails unless the three jobs it waits
-  for succeeded, so a failed one can no longer skip it into a pass. That step
-  runs `node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget`
-  with `TEST_LEGS: ${{ toJSON(needs) }}`: it exits 1 when any job it waits for
-  failed, was skipped or cancelled, or is missing from `needs`, and 2 on
-  unreadable input. This is the one wait command Toolkit's governance check
-  accepts as proof, hence the `repo/scripts/` path; the file runs no tests.
-  `tests/test_ci_coverage_matrix.py` pins the step and runs the command on
-  passing, failing, skipped, cancelled and missing jobs.
+  from the quote's own browser copy.
+- `Quote Basis click budget` (`quote-basis-click-budget`): the required check
+  on `main` (see Required Checks below). It waits for the three gates and the
+  test job with `if: ${{ always() }}` and a 5-minute timeout, checks out, and
+  runs only its wait step, so a failed or cancelled job can never skip it into
+  a pass.
+- Both waiting checks run the same wait step, `node repo/scripts/run-tests.cjs
+  --verify-jobs <job id>` with `TEST_LEGS: ${{ toJSON(needs) }}`: it exits 1 when
+  any job the check waits for failed, was skipped or cancelled, or is missing
+  from `needs`, and 2 on unreadable input. Each set in the script equals its
+  job's `needs`. This is the one wait command Toolkit's governance check accepts
+  as proof, hence the `repo/scripts/` path; the file runs no tests.
+  `tests/test_ci_coverage_matrix.py` pins both steps, checks each set against
+  its job's `needs` and runs the command on passing, failing, skipped,
+  cancelled and missing jobs.
 
 ## Validate App Checks
 
@@ -631,11 +652,11 @@ to both default-branch rulesets once the split `Validate app` job is green on
 
 ## CI Check-up
 
-Last run 2026-12-13 on the split `Validate app` change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs). What stays open:
+Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- GAP `speed.shards`: read from `main`'s past runs, when `Validate app` was one 52 to 65 minute job. The split replaces it; the finding clears once `main` has green runs of the new layout. The job budget (CHECK `speed.budget`) and the `ci.yml` concurrency group (CHECK `speed.concurrency`) are now set.
-- CHECK `speed.concurrency` on `plain-text.yml` and `personal-data-guard.yml`, and CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`: Toolkit-managed copies, fixed upstream in the Toolkit rather than here.
-- CHECK `scripts.untested`: `scripts/playwright-dashboard-auth-recovery.mjs`, `scripts/playwright-forensics-feedback.mjs` and `scripts/playwright-live-seeded-ai-check.mjs` are manual operator tools, not CI tests; kept untested on purpose.
+- CHECK `speed.slots`: a run starts 16 jobs (15 read from past runs, plus the click budget test job), so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+
+The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 
 ## Not Configured
 
