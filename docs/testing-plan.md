@@ -242,29 +242,65 @@ branch-protection setting is changed by this contract.
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
-| Coverage selection and omissions | `tests.test_ci_coverage_matrix` | Discovery rejects command drift, undocumented package browser scripts and unexplained scope-based skips. It does not execute browser journeys or enforce GitHub required checks. |
+| Coverage selection and omissions | `tests.test_ci_coverage_matrix`; `tests.test_ci_test_shard` | Discovery rejects command drift, a changed `Validate app` job or workflow header (against the pinned copy), failure suppression, a broken Python test matrix, a required check that a failed job can skip into a pass, undocumented package browser scripts and unexplained scope-based skips. The shard tests prove the leg split covers every tracked file once and that the exactly-once check fails each blocked case. It does not execute browser journeys or enforce GitHub required checks. |
 
 ### Declared CI test commands
 
-These are the exact test steps in the `validate` job. `prerequisites` means
+These are the exact test steps of the `Validate app` jobs, by job id.
+`Validate app` runs as three work jobs side by side (`validate-checks`: checks
+and the seven browser smokes; `validate-python`: the Python tests in four legs;
+`validate-rehearsal`: the rehearsal check) and the final `validate` job, which
+keeps the `Validate app` name, fails unless all three succeeded and proves the
+legs ran every discovered Python test exactly once (see CI layout and time
+budgets below). `prerequisites` means
 `always() && steps.runtime_prerequisites.outcome == 'success'`; `none` means no
 step-level condition or scope override. Command, condition and scope changes
 require review of this table, including any intentional narrowing. Extra shell
-wrappers or failure suppression in these steps are rejected by the contract.
+wrappers or failure suppression in these steps are rejected by the contract,
+which also compares the workflow header and the four jobs with the pinned copy
+`tests/fixtures/ci-validate-jobs.yml` (an action may move only to a new full
+commit SHA of the same action, so Dependabot updates still pass).
 
 <!-- coverage-ci:start -->
-| Step | Command | Scope | Condition |
-| --- | --- | --- | --- |
-| Run Python tests | `python scripts/ci_test_shard.py --shard 1 --of 1 --report _logs/ci-shards/shard-1.json` | none | none |
-| Run AI basis chat stress smoke | `npm run playwright:ai-stress` | none | prerequisites |
-| Run synthetic internal password auth smoke | `npm run playwright:internal-auth` | none | prerequisites |
-| Run app smoke test | `npm run playwright:smoke` | none | prerequisites |
-| Run isolated app recovery smoke | `npm run playwright:smoke -- --recovery-only` | none | prerequisites |
-| Run isolated live generation terminal smoke | `npm run playwright:smoke -- --terminal-only` | none | prerequisites |
-| Run minimum internal alpha browser smoke | `npm run playwright:alpha-smoke` | none | prerequisites |
-| Run Quote Templates settings browser test | `npm run playwright:quote-templates` | none | prerequisites |
-| Run redeploy rehearsal check against a local synthetic server | `npm run playwright:rehearsal-check` | none | prerequisites |
+| Job | Step | Command | Scope | Condition |
+| --- | --- | --- | --- | --- |
+| validate-python | Run Python tests | `python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 4 --report _logs/ci-shards/shard-${{ matrix.shard }}.json` | none | none |
+| validate | Check every discovered Python test ran exactly once | `python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards` | none | none |
+| validate-checks | Run AI basis chat stress smoke | `npm run playwright:ai-stress` | none | prerequisites |
+| validate-checks | Run synthetic internal password auth smoke | `npm run playwright:internal-auth` | none | prerequisites |
+| validate-checks | Run app smoke test | `npm run playwright:smoke` | none | prerequisites |
+| validate-checks | Run isolated app recovery smoke | `npm run playwright:smoke -- --recovery-only` | none | prerequisites |
+| validate-checks | Run isolated live generation terminal smoke | `npm run playwright:smoke -- --terminal-only` | none | prerequisites |
+| validate-checks | Run minimum internal alpha browser smoke | `npm run playwright:alpha-smoke` | none | prerequisites |
+| validate-checks | Run Quote Templates settings browser test | `npm run playwright:quote-templates` | none | prerequisites |
+| validate-rehearsal | Run redeploy rehearsal check against a local synthetic server | `npm run playwright:rehearsal-check` | none | prerequisites |
 <!-- coverage-ci:end -->
+
+### CI layout and time budgets
+
+- `scripts/ci_test_shard.py --shard N --of 4` discovers exactly as
+  `python -m unittest discover -s tests` does (same loader, start folder,
+  pattern and import path), refuses when the discovered files differ from
+  `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files to
+  the legs by `tests/test-times.json` (measured on CI, longest first into the
+  lightest leg; unmeasured files spread by the median time) and runs its own
+  files one after another in one process, each file as its own suite run so
+  class and module set-ups behave as in one discovery run. Its report lists every
+  test id started, the tests a class or module set-up skipped, and seconds per
+  file.
+- `scripts/check_ci_test_shards.py --of 4` (in the `Validate app` job) fails
+  unless every leg reported, all legs ran this commit with the same discovered
+  tests and plan, each leg ran exactly its planned files, the legs together
+  covered every discovered test exactly once, no test failed, every file ran at
+  least one test, and every file and leg stayed within budget.
+- Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
+  larger budget for a named file only with its reason in `tests/test-times.json`;
+  each `Validate app` work job has a 25-minute timeout.
+- Refresh the times: download the four `python-test-report-N` artifacts of a
+  green run and copy each file's `seconds` into `tests/test-times.json`. A new
+  test file runs without being measured; measure it when a leg nears its budget.
+- Locally, `python scripts/ci_test_shard.py --shard 1 --of 1` runs the whole
+  suite as one leg with the same report.
 
 ### Browser suite inventory
 

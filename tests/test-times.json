@@ -1,8 +1,29 @@
 {
  "schema": "sqag-test-times/v1",
- "source": "Not measured yet: every file is unmeasured, so legs are dealt by name.",
+ "source": "PROVISIONAL: G0 estimates from the CI log progress dots (run 49005112444); replaced by the measured one-leg run before review.",
  "leg_budget_seconds": 900,
  "file_budget_seconds": 300,
- "file_budgets": {},
- "seconds": {}
+ "file_budgets": {
+  "tests/test_webapp.py": {
+   "seconds": 700,
+   "reason": "provisional until the one-leg measurement lands"
+  },
+  "tests/test_runtime_privilege_contract.py": {
+   "seconds": 750,
+   "reason": "provisional until the one-leg measurement lands"
+  }
+ },
+ "seconds": {
+  "tests/test_generate_quote.py": 61,
+  "tests/test_pricing_spatial_context.py": 103,
+  "tests/test_publication_storage_postgres.py": 47,
+  "tests/test_quote_publication_projection.py": 41,
+  "tests/test_quote_steps.py": 28,
+  "tests/test_reference_image_limits.py": 62,
+  "tests/test_rehearsal_map.py": 65,
+  "tests/test_run34_evidence.py": 174,
+  "tests/test_runtime_dependency_health.py": 10,
+  "tests/test_runtime_privilege_contract.py": 450,
+  "tests/test_webapp.py": 391
+ }
 }

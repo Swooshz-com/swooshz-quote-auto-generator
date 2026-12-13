@@ -254,7 +254,46 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   fontconfig resolution for the canonical Arial/Calibri presentation families
   (including the pinned Linux metric-compatible Liberation Sans/Carlito
   providers) before the real rendered-PDF regression runs.
-- `Validate app`: runs after retrospective fixture integrity/result and security gates pass.
+- `Validate app` is split into three work jobs that run side by side, plus a
+  final job that keeps the `Validate app` name. The three work jobs start after
+  the retrospective fixture and security gates pass (`always()` with those three
+  results), each on `ubuntu-24.04` with a 25-minute timeout, the same
+  environment, the same disposable PostgreSQL 17 service and the same setup
+  (Python 3.12.13, Node 22, LibreOffice and fonts with the readiness check,
+  `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
+  assertion). Each has its own service container, so database tests stay one at
+  a time inside a job and never share a database server.
+  - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
+    JavaScript and Python syntax, the three guards, the runtime privilege
+    contract, then the seven browser smokes.
+  - `Validate app: Python tests (N/4)` (`validate-python`): a matrix of four
+    legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
+    N --of 4`, which discovers exactly as `python -m unittest discover -s tests`
+    does, refuses when the discovered files differ from
+    `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
+    to legs by the measured times in `tests/test-times.json` (longest first into
+    the lightest leg; new files spread by the median time) and runs its own files
+    in one process. Each leg uploads a JSON report of every test id it started
+    and the seconds per file (artifact `python-test-report-N`, kept 30 days).
+  - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
+    contract, then `npm run playwright:rehearsal-check`.
+  - `Validate app` (`validate`): waits for the three work jobs with
+    `if: ${{ !cancelled() }}`, so it runs even when one failed or was skipped,
+    and its first step fails unless all three succeeded (a skipped job no longer
+    counts as a pass). It then runs `python scripts/check_ci_test_shards.py --of
+    4`, which fails unless every leg reported, all legs ran this commit with the
+    same discovered tests and the same plan, each leg ran exactly its planned
+    files, the legs together started every discovered test exactly once (tests a
+    class or module set-up skipped count once), no test failed, every file ran
+    at least one test, and each file and leg stayed within its time budget. The
+    summary lists the leg times, the slowest files and every skipped test.
+  - Time budgets: `tests/test-times.json` holds the measured seconds per file,
+    a 900-second test-time budget per leg and a 300-second budget per file,
+    raised for a named file only with a recorded reason. `.github/ci-checkup.json`
+    sets a 20-minute job budget for the CI check-up.
+- `ci.yml` has a concurrency group per pull request (pushes to `main` each get
+  their own): a new push to a pull request cancels its older run, and a title or
+  body edit never cancels a run.
 - `Quote Basis click budget`: runs after the retrospective fixture and security
   gates pass, on `ubuntu-24.04` with a 20-minute timeout and no secrets. It
   installs the locked Node and Python dependencies and Playwright Chromium, then
@@ -266,7 +305,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   over its byte, long-frame or input-to-paint budget. It does the same on that
   quote reopened at the largest real quote's size, where the byte budgets come
   from the quote's own browser copy. It is a required check on
-  `main` (see Required Checks below).
+  `main` (see Required Checks below). It runs with `if: ${{ !cancelled() }}`
+  and its first step fails unless the three jobs it waits for succeeded, so a
+  failed one can no longer skip it into a pass.
 
 ## Validate App Checks
 
@@ -306,8 +347,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Disposable PostgreSQL 17 runtime privilege-contract tests exercise the fourteen canonical query keys, exact result shapes, the automatic creator-admin control edge with ADMIN true, INHERIT false, and SET false, creator REVOKE non-removability, absence of inherited/SET/effective runtime authority, the real publication checksum-backfill path and its prescribed legacy `sqag_quote_artifacts` view read, the exact Boundary B owner authority split for database/schema ACL and PUBLIC TEMPORARY operations, complete table/column privilege matrices, complete default-ACL object classes, and database/schema grant-option semantics with disposable service databases and roles only. The hosted exact-head evidence must report zero skips.
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
-- Runs `python -m unittest discover -s tests` without validation-scope overrides,
-  including fresh and saved Modify/restoration browser pricing checks.
+- Runs the whole `python -m unittest discover -s tests` set without
+  validation-scope overrides, split into the four Python test legs and proved
+  complete by the `Validate app` job, including fresh and saved
+  Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
   geometry regression, including canonical workbook styles, dimensions, bold
   headers, merges/header placement, logo aspect/no-overlap, print area,
@@ -327,8 +370,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   database on the job's disposable PostgreSQL 17 service, migrations through 011 as on live, the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
   created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All eight browser steps remain gated by the successful
-  `runtime_prerequisites` privilege-contract validation, including after a
-  Python test failure.
+  `runtime_prerequisites` privilege-contract validation in their own job (the
+  seven smokes in the checks job, the rehearsal check in its own job).
 - The default app smoke covers reload, saved reopen and generation recovery,
   then runs the isolated mocked-provider pricing/current-XLSX checks. The separate
   recovery step also checks expired jobs do not resume and pricing-reference
@@ -359,17 +402,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Last CI check-up: 2026-11-25, against e8af155 with job times and required
   checks read from GitHub. It found 13 unpinned action references in `ci.yml`,
   now pinned. Left as they are, each with its reason:
-  - No job-time budget: `Validate app` took 38 minutes on average and 46 at most
-    over the last ten green runs on `main`, every other job at most about three. A
-    budget set to fit that would hide it; splitting the job comes first.
   - Three browser scripts no test reaches (`playwright-dashboard-auth-recovery`,
     `playwright-forensics-feedback`, `playwright-live-seeded-ai-check`): run by hand,
     not package scripts, and too large to test or retire in passing.
-  - No concurrency group on `ci.yml`: `Validate app` and its browser steps keep
-    `always()`, so GitHub does not cancel that job while it runs. A group would
-    make a new push wait for the old job instead of replacing it. Dropping
-    `always()` for speed alone would loosen the gate: a cancelled run could skip
-    `Validate app`.
   - No concurrency group on the plain-text check: the workflow follows Toolkit's
     template, which has none, and it takes seconds.
   - `continue-on-error` on the sweep's two token steps: Toolkit-managed workflow.
@@ -560,11 +595,15 @@ other check is required by GitHub; the remaining CI jobs are checked green on
 the exact pull request head before every merge but are not enforced by the
 rulesets.
 
+`Validate app` is not required yet. The owner decided on 13 Dec 2026 to add it
+to both default-branch rulesets once the split `Validate app` job is green on
+`main` twice; that ruleset change is its own owner-approved action.
+
 ## CI Check-up
 
-Last run 2026-12-13 at `d571b3b` (`ci-checkup.cjs`, no `.github/ci-checkup.json`). After this document listed every workflow, what stays open:
+Last run 2026-12-13 on the split `Validate app` change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs). What stays open:
 
-- GAP `speed.shards`: `Validate app` is one unsharded job (52 to 65 minutes on `main`). Planned as its own CI workflow change (the test-stack task's CI speed-up child), which also sets job-time budgets (CHECK `speed.budget`) and a concurrency group for `ci.yml` (CHECK `speed.concurrency`).
+- GAP `speed.shards`: read from `main`'s past runs, when `Validate app` was one 52 to 65 minute job. The split replaces it; the finding clears once `main` has green runs of the new layout. The job budget (CHECK `speed.budget`) and the `ci.yml` concurrency group (CHECK `speed.concurrency`) are now set.
 - CHECK `speed.concurrency` on `plain-text.yml` and `personal-data-guard.yml`, and CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`: Toolkit-managed copies, fixed upstream in the Toolkit rather than here.
 - CHECK `scripts.untested`: `scripts/playwright-dashboard-auth-recovery.mjs`, `scripts/playwright-forensics-feedback.mjs` and `scripts/playwright-live-seeded-ai-check.mjs` are manual operator tools, not CI tests; kept untested on purpose.
 
