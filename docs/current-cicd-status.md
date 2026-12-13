@@ -11,7 +11,9 @@ the three personal-data workflows (`personal-data-guard.yml`,
 Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
 `toolkit-programme-sweep.yml`).
 
-The cloud programme sweep runs on pushes to `main` or by dispatch. The hourly
+The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
+night on its own schedule (cron `23 19 * * *` UTC, 03:23 SGT) as the drift
+audit, a full pass (`refresh --full`) that rereads every task. The hourly
 gate also starts it on `main` after eligible repository activity or CI.
 When no sweep is running, most activity waits an hour after the latest sweep
 run. Closing an issue can start a sweep immediately unless one is already queued
@@ -146,8 +148,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 ## Dependency Auto-Merge
 
 - Workflow: `.github/workflows/dependency-auto-merge.yml` (a Toolkit copy; change the Toolkit template, not this file).
+- Current setting (since 2026-12-04): `.github/toolkit-programme.json` sets `dependency_updates` to `{"auto_merge": "patch-minor", "github_actions": "owner"}` with no held packages, and the repository allows auto-merge. So pip, npm and Docker patch and minor updates merge on their own once the required checks pass (the botocore update on 2026-12-07 and the grouped pip update on 2026-12-13 merged this way), and GitHub Actions updates wait for the owner.
 - Triggers: pull requests (opened, reopened, synchronize, edited). Both jobs run only on pull requests Dependabot opened, and never check out the pull request's code; they use only the built-in token, with contents and pull-request write rights for these jobs alone.
-- `Dependency auto-merge`: when Dependabot itself pushed, turns on GitHub auto-merge (merge commit, pinned to the head it checked) for a patch or minor update only when the pull request targets the default branch, the programme binding there sets `dependency_updates.auto_merge` to `patch-minor`, an active ruleset requires a status check, every commit is Dependabot's and signed, and the package is not held. Otherwise it leaves one comment naming why and keeps the pull request for the owner. Major updates, updates from a 0.x or 0.0.x version, updates whose maintainers changed and GitHub Actions updates (unless the binding sets `github_actions` to `auto-merge`) always wait for the owner. GitHub then merges only after every required check passes. Five-minute timeout.
+- `Dependency auto-merge`: when Dependabot itself pushed, turns on GitHub auto-merge (merge commit, pinned to the head it checked) for a patch or minor update only when the pull request targets the default branch, the programme binding there sets `dependency_updates.auto_merge` to `patch-minor`, an active ruleset requires a status check, every commit is Dependabot's and signed, and the package is not held. Otherwise it leaves one comment naming why and keeps the pull request for the owner. Major updates, minor updates from a 0.x version, any update from a 0.0.x version, updates whose maintainers changed and GitHub Actions updates (unless the binding sets `github_actions` to `auto-merge`) always wait for the owner; a patch update from a 0.x version (for example 0.4.1 to 0.4.2) can auto-merge. GitHub then merges only after every required check passes. Five-minute timeout.
 - `Dependency auto-merge off after a change by someone else`: when anyone but Dependabot pushes to or re-runs the pull request, or its base branch changes, turns auto-merge off again, confirms it is off (or fails) and comments once. Five-minute timeout.
 - Not a required check.
 
@@ -215,14 +218,18 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `docs/internal-uat.md`, when a line names an id, data attribute or class the
   app no longer has or a name the check cannot read, or when
   `docs/internal-uat-controls-allowlist.json` is out of date. A data attribute
-  with a fixed value is named with it, and a listing covers only the same name,
-  so a new value of a listed attribute fails. Controls it cannot name (made with
+  with a fixed value is named with it, a listing covers only the same name, so
+  a new value of a listed attribute fails, and a control with several most
+  specific names needs every one listed. A listed data attribute that is no
+  control's name fails unless the allow-list gives a reason. Controls it cannot name (made with
   `document.createElement`, with attributes joined from a string variable, named
   only by the form they sit in, or with no id, data attribute or own class) are
   listed there by kind with their exact count and a reason, so a new one fails.
-  It does not catch a new control whose best name is a computed data attribute a
-  line already lists, a control that replaces another of the same counted kind,
-  or a helper called again with new arguments. Messages and the testing plan are
+  It does not catch a new control whose names a line already lists for another
+  control (a second button with the same fixed value, or the same data attribute
+  with a computed value), a listed id, class or link path that names a screen or
+  panel and is later taken by a new control, a control that replaces another of
+  the same counted kind, or a helper called again with new arguments. Messages and the testing plan are
   not read. Not a required check. Its unit tests
   (`tests.test_uat_checklist_controls`, synthetic pages only) run in
   `Validate app`'s unit step; the repository itself is checked only here.
@@ -430,10 +437,13 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - GitHub repository settings (free on a public repository): Dependabot security
   updates, secret scanning with push protection, CodeQL default setup and private
   vulnerability reporting are on.
-- Dependabot opens weekly version updates for pip, npm and GitHub Actions. npm
-  and GitHub Actions group patch and minor updates after a short cooldown (three
-  days for npm, seven for GitHub Actions); pip has neither. Nothing merges on its own: every update PR waits
-  for review.
+- Dependabot opens weekly version updates for pip, npm, GitHub Actions and the
+  `blender_helper` Docker image. pip, npm and GitHub Actions group patch and
+  minor updates; npm, GitHub Actions and Docker wait a short cooldown first
+  (three days for npm, seven for GitHub Actions and Docker); pip has no
+  cooldown. pip, npm and Docker patch and minor updates merge on their own once
+  the required checks pass; GitHub Actions, major, early-version (see Dependency
+  Auto-Merge) and held updates wait for the owner's review.
 
 ## Deploy Runtime Gate
 
