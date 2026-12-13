@@ -139,9 +139,14 @@ def _load_json(raw: bytes) -> Any:
         raise WhatsNewError("The file is not UTF-8 text.") from None
     try:
         return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+    except WhatsNewError:
+        raise  # The hooks' own refusals; WhatsNewError is a ValueError, so it must pass the catch below.
     except json.JSONDecodeError as exc:
         # Only the line number: the parser's own message can quote the input.
         raise WhatsNewError(f"The file is not valid JSON (line {exc.lineno}).") from None
+    except ValueError:
+        # Other parser refusals, such as an integer past Python's digit limit; no line number is given.
+        raise WhatsNewError("The file is not valid JSON.") from None
     except RecursionError:
         raise WhatsNewError("The file nests lists or objects too deeply.") from None
 

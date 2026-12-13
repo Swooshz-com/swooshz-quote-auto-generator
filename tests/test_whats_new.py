@@ -22,11 +22,14 @@ from unittest import mock
 from webapp import server as webapp
 from webapp import whats_new
 from webapp.whats_new import WhatsNewError, WhatsNewSource, parse_whats_new
-from tests.test_internal_password_auth_webapp import InternalPasswordAuthWebappTest, internal_env
+# Imported as a module, never by class name: a TestCase class in this namespace would run its tests here again.
+import tests.test_internal_password_auth_webapp as auth_webapp
 
 ROOT = Path(__file__).resolve().parents[1]
 TODAY = dt.date(2026, 12, 13)
 MARKER = "Zebracake"  # appears in every bad value; a refusal must never repeat it
+# Python's json parser raises a plain ValueError (not JSONDecodeError) for an integer past its digit limit.
+HUGE_NUMBER_FILE = b'{"schema": "sqag-whats-new/v1", "entries": [' + b"7" * 5000 + b"]}"
 
 
 def document(*entries, schema=whats_new.SCHEMA):
@@ -159,6 +162,7 @@ class ReaderRulesTest(unittest.TestCase):
             "nan": (b'{"schema": "sqag-whats-new/v1", "entries": [NaN]}', "NaN or Infinity"),
             "deep nesting": (b'{"schema": "sqag-whats-new/v1", "entries": ' + b"[" * 50000 + b"]" * 50000 + b"}",
                              "too deeply"),
+            "number past the digit limit": (HUGE_NUMBER_FILE, "The file is not valid JSON."),
         }
         for name, (raw, expected) in raw_cases.items():
             with self.subTest(name):
@@ -208,6 +212,15 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "Release notes refused: Entry 1: point 2 contains an internal name.")
         self.assertNotIn(MARKER, result.stdout + result.stderr)
 
+    def test_number_past_the_digit_limit_gives_one_refusal_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "notes.json"
+            path.write_bytes(HUGE_NUMBER_FILE)
+            result = self.run_checker("--file", str(path))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.strip(), "Release notes refused: The file is not valid JSON.")
+        self.assertEqual(result.stderr, "")
+
 
 PLATFORM_ENV = {
     "SQAG_DISABLE_DOTENV": "1", "SQAG_TRUSTED_PROXY_CIDRS": "127.0.0.1/32", "APP_MODE": "deploy",
@@ -222,11 +235,11 @@ PLATFORM_ENV = {
 class WhatsNewRouteTest(unittest.TestCase):
     """A1, A2, A7, A9 and the rate limit over real HTTP."""
 
-    http = InternalPasswordAuthWebappTest.http
-    cookie = InternalPasswordAuthWebappTest.cookie
-    start = InternalPasswordAuthWebappTest.start
-    login = InternalPasswordAuthWebappTest.login
-    stop = InternalPasswordAuthWebappTest.stop
+    http = auth_webapp.InternalPasswordAuthWebappTest.http
+    cookie = auth_webapp.InternalPasswordAuthWebappTest.cookie
+    start = auth_webapp.InternalPasswordAuthWebappTest.start
+    login = auth_webapp.InternalPasswordAuthWebappTest.login
+    stop = auth_webapp.InternalPasswordAuthWebappTest.stop
 
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -237,7 +250,7 @@ class WhatsNewRouteTest(unittest.TestCase):
         )))
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(mock.patch.dict(os.environ, internal_env(), clear=True))
+        self.stack.enter_context(mock.patch.dict(os.environ, auth_webapp.internal_env(), clear=True))
         self.logs = self.stack.enter_context(mock.patch.object(webapp, "write_local_log"))
         webapp.RATE_LIMIT_BUCKETS.clear()
         webapp.RATE_LIMIT_OVERFLOW_BUCKETS.clear()
@@ -277,7 +290,7 @@ class WhatsNewRouteTest(unittest.TestCase):
     def test_A2_signed_out_gets_the_same_refusal_as_other_api_routes_in_each_auth_mode(self):
         # name: (settings, status). Signed out answers 401; a deploy with no sign-in setup refuses every host first.
         modes = {
-            "internal password": (internal_env(), 401),
+            "internal password": (auth_webapp.internal_env(), 401),
             "platform launch": (PLATFORM_ENV, 401),
             "local with sign-in required": ({"SQAG_DISABLE_DOTENV": "1", "APP_MODE": "local", "AUTH_REQUIRED": "true",
                                              "SESSION_SECRET": "synthetic-session-secret-with-enough-entropy"}, 401),
