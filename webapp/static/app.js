@@ -20964,6 +20964,7 @@ const QT_BLOCK_LABELS = Object.freeze({
   item_table: "Item table", totals: "Totals", free_text: "Free text", terms: "Terms", notes: "Notes",
   signature: "Signature", acceptance: "Acceptance",
 });
+const QT_QUOTE_FIELD_LABELS = Object.freeze({ quote_date: "Quote date", project_title: "Project title", project_number: "Project number" });
 // Width of a page column the editor adds (about 9 characters).
 const QT_INSERTED_COLUMN_WIDTH = 10;
 const QT_COLUMN_KINDS = Object.freeze({
@@ -20987,7 +20988,6 @@ function qtPyRound(value) {
 }
 function qtSpansOverlap(a, b) { return a.col <= b.col + b.span - 1 && b.col <= a.col + a.span - 1; }
 function qtRectsOverlap(a, b) { return a.row <= b.row + b.rows - 1 && b.row <= a.row + a.rows - 1 && qtSpansOverlap(a, b); }
-const QT_QUOTE_FIELD_LABELS = Object.freeze({ quote_date: "Quote date", project_title: "Project title", project_number: "Project number" });
 // A quote details block that shows one field is named after that field.
 function qtBlockLabel(block) {
   const shown = block.type === "quote_details" ? block.fields.filter((field) => field !== "blank") : [];
