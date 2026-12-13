@@ -115,10 +115,13 @@ or deployment behaviour changes accompany this test.
 ## Active Workflow
 
 - Workflow name: `CI`
-- Triggers: pull requests, pushes to `main`, and manual `workflow_dispatch`
+- Triggers: pull requests and pushes to `main` only, so each commit gets one run
+  of its required check (`Quote Basis click budget`). There is no manual start:
+  a manual run could give a pull request's commit a second run whose result hides
+  the first. To rerun CI, use "Re-run jobs" on the pull request's own run.
 - Permissions: read-only repository contents
 - Every checkout binds to the pull request's exact `pull_request.head.sha`, or
-  to `github.sha` for push/manual runs; hosted results therefore identify the
+  to `github.sha` for pushes to `main`; hosted results therefore identify the
   tested source head instead of relying on a synthetic pull-request merge ref.
 - Every action is pinned to the full commit SHA of its release, with the version
   in a comment; Dependabot's GitHub Actions updates move both together.
@@ -129,7 +132,7 @@ or deployment behaviour changes accompany this test.
 
 ## Plain-Text Check
 
-- Workflow: `.github/workflows/plain-text.yml`; runs on pull requests and pushes to every branch.
+- Workflow: `.github/workflows/plain-text.yml`; runs on pull requests and pushes to `main` only, so each commit gets one run of this required check.
 - Uses read-only repository contents, pinned checkout and Node actions, no persisted checkout credentials, and a ten-minute timeout.
 - Checks the exact pull-request head or pushed commit with Node 22 and no additional dependencies or secrets.
 - Runs `.github/scripts/plain-text-check.cjs` using `.github/plain-text.json` with the default reference rules and no custom banned terms.
@@ -298,8 +301,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     a 900-second test-time budget per leg and a 300-second budget per file,
     raised for a named file only with a recorded reason. `.github/ci-checkup.json`
     sets a 20-minute job budget for the CI check-up.
-- `ci.yml` has a concurrency group per pull request (pushes to `main` and runs
-  started by hand each get their own). A new push to a pull request (or reopening
+- `ci.yml` has a concurrency group per pull request (each push to `main` gets
+  its own). A new push to a pull request (or reopening
   it) cancels the older run of that pull request: GitHub stops its queued and
   running jobs, including the three `Validate app` work jobs, and skips their
   remaining browser steps. The new run starts once that cancel completes (about
@@ -322,9 +325,16 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   over its byte, long-frame or input-to-paint budget. It does the same on that
   quote reopened at the largest real quote's size, where the byte budgets come
   from the quote's own browser copy. It is a required check on
-  `main` (see Required Checks below). It runs with `if: ${{ !cancelled() }}`
-  and its first step fails unless the three jobs it waits for succeeded, so a
-  failed one can no longer skip it into a pass.
+  `main` (see Required Checks below). It runs with `if: ${{ !cancelled() }}`,
+  and right after checkout its wait step fails unless the three jobs it waits
+  for succeeded, so a failed one can no longer skip it into a pass. That step
+  runs `node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget`
+  with `TEST_LEGS: ${{ toJSON(needs) }}`: it exits 1 when any job it waits for
+  failed, was skipped or cancelled, or is missing from `needs`, and 2 on
+  unreadable input. This is the one wait command Toolkit's governance check
+  accepts as proof, hence the `repo/scripts/` path; the file runs no tests.
+  `tests/test_ci_coverage_matrix.py` pins the step and runs the command on
+  passing, failing, skipped, cancelled and missing jobs.
 
 ## Validate App Checks
 
