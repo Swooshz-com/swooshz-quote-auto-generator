@@ -38,6 +38,11 @@ FAMILY = WORK_JOBS + (GATE_JOB,)
 # no step of a waiting check may use always(), so a cancel still stops its running steps.
 CLICK_BUDGET = 'quote-basis-click-budget'
 WAITERS = (CLICK_BUDGET, GATE_JOB)
+# The click budget check only waits, so a cancel never leaves its test running (an always()
+# job is not cancelled): its test job runs the click budget under the default condition.
+CLICK_BUDGET_TEST = 'quote-basis-click-budget-test'
+CLICK_BUDGET_NEEDS = ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit', CLICK_BUDGET_TEST]
+CLICK_BUDGET_RUN = '      - name: Run Quote Basis click budget\n        run: npm run playwright:click-budget\n'
 WAITER_CONDITION = '${{ always() }}'
 WAIT_STEP = 'Require every job this check waits for to pass'
 # Each waiting check's wait step is the one command Toolkit's governance check confirms:
@@ -159,14 +164,14 @@ def check_wait_command(job, job_set):
 def validate_commands(document, workflow, package, pinned=None):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     header, jobs = split_workflow(workflow)
-    for name in FAMILY + WAITERS:
+    for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
         if name not in jobs:
             raise ValueError(f'Missing job: {name}')
     pinned = PINNED.read_text(encoding='utf-8') if pinned is None else pinned
     actual = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
     if unpinned(actual) != unpinned(pinned):
         raise ValueError('Workflow header or Validate app jobs differ from the pinned copy')
-    for name in FAMILY + WAITERS:
+    for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
         if FORBIDDEN.search(jobs[name]):
             raise ValueError(f'Failure suppression or execution override in {name}')
         # A waiting check's own job condition is always() (checked below); nothing else may be.
@@ -178,7 +183,13 @@ def validate_commands(document, workflow, package, pinned=None):
     # environment, service and setup.
     if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
         raise ValueError('Validate app must wait for exactly its three work jobs')
-    check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET)
+    if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
+        raise ValueError('Quote Basis click budget must wait for its test job and the three gates')
+    if list(job_parts(jobs[CLICK_BUDGET])[1]) != ['Check out repository', WAIT_STEP]:
+        raise ValueError('Quote Basis click budget may only check out and wait')
+    test_header, test_blocks = job_parts(jobs[CLICK_BUDGET_TEST])
+    if re.search(r'^    if:', test_header, re.M) or test_blocks.get('Run Quote Basis click budget') != CLICK_BUDGET_RUN:
+        raise ValueError('The click budget test job must run the click budget under the default condition')
     shared = None
     common = None
     for name in WORK_JOBS:
@@ -457,8 +468,7 @@ class CoverageMatrixTests(unittest.TestCase):
             validate_commands(self.document, changed, self.package, pinned=pinned)
 
     def test_waiting_checks_cannot_be_skipped_into_a_pass(self):
-        self.assertEqual(check_wait_command(self.job(CLICK_BUDGET), CLICK_BUDGET),
-                         ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit'])
+        self.assertEqual(check_wait_command(self.job(CLICK_BUDGET), CLICK_BUDGET), CLICK_BUDGET_NEEDS)
         self.assertEqual(check_wait_command(self.job(GATE_JOB), GATE_JOB), list(WORK_JOBS))
         header = f'    if: {WAITER_CONDITION}\n'
         for name in WAITERS:
@@ -479,6 +489,21 @@ class CoverageMatrixTests(unittest.TestCase):
                               '      - name: Report the jobs this check waits for\n')):
                 with self.subTest(job=name, change=new.strip()):
                     self.assertRejected(self.with_job(name, old, new))
+        # The click budget check only waits, for its test job too; the test runs unsuppressed.
+        for name, old, new in (
+                (CLICK_BUDGET, '      - quote-basis-click-budget-test\n', ''),
+                (CLICK_BUDGET, '        run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget\n',
+                 '        run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget\n\n'
+                 '      - name: Run Quote Basis click budget\n        run: npm run playwright:click-budget\n'),
+                (CLICK_BUDGET_TEST, '    timeout-minutes: 20\n', '    if: ${{ !cancelled() }}\n    timeout-minutes: 20\n'),
+                (CLICK_BUDGET_TEST, '    timeout-minutes: 20\n', '    if: ${{ always() }}\n    timeout-minutes: 20\n'),
+                (CLICK_BUDGET_TEST, '    timeout-minutes: 20\n', '    continue-on-error: true\n    timeout-minutes: 20\n'),
+                (CLICK_BUDGET_TEST, 'run: npm run playwright:click-budget\n', 'run: npm run playwright:click-budget || true\n'),
+                (CLICK_BUDGET_TEST, 'run: npm run playwright:click-budget\n', 'run: node --version\n'),
+                (CLICK_BUDGET_TEST, '      - name: Run Quote Basis click budget\n',
+                 '      - name: Run Quote Basis click budget\n        if: ${{ always() }}\n')):
+            with self.subTest(job=name, change=new.strip()[:80]):
+                self.assertRejected(self.with_job(name, old, new))
 
     def wait(self, legs, job_set=CLICK_BUDGET):
         """Run the declared wait command as the step does; legs is the TEST_LEGS text or None."""

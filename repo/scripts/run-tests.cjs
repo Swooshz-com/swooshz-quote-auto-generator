@@ -24,6 +24,7 @@ const JOB_SETS = Object.freeze({
     'retrospective_exact_starting_head_red',
     'secret-scan',
     'dependency-audit',
+    'quote-basis-click-budget-test',
   ]),
   validate: Object.freeze([
     'validate-checks',
