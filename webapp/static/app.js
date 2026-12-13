@@ -4244,6 +4244,24 @@ class BrowserTabRecovery {
     }
   }
 
+  // True when any tab's record, or the earlier build's copy, was saved under another sign-in's scope.
+  holdsOtherScope(scope) {
+    const storage = this.window.localStorage;
+    const legacy = new Set(Object.values(this.legacyKeys));
+    try {
+      for (const key of BrowserTabRecovery.storageKeys(storage)) {
+        if (!legacy.has(key) && !this.tabIdOfKey(key)) continue;
+        let record = null;
+        try { record = JSON.parse(storage.getItem(key)); } catch { continue; }
+        const recordScope = record && typeof record === "object" ? record.browserRecoveryScope : "";
+        if (typeof recordScope === "string" && recordScope && recordScope !== scope) return true;
+      }
+    } catch {
+      // Unreadable storage restores nothing either; each read still checks its own scope.
+    }
+    return false;
+  }
+
   tabIdOfKey(key) {
     for (const name of [...this.recordKeys, TAB_SEEN_STORAGE_KEY]) {
       if (key.startsWith(`${name}:`)) return BrowserTabRecovery.validId(key.slice(name.length + 1));
@@ -4478,6 +4496,25 @@ function clearSessionFiles(tabIds = [browserTabRecovery.id]) {
     transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
     transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
   }));
+}
+
+// True when any tab's stored file was saved under another sign-in's scope.
+function sessionFilesHoldOtherScope(scope) {
+  return openSessionFileDb().then((db) => new Promise((resolve) => {
+    let found = false;
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+    const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const recordScope = cursor.value?.browserRecoveryScope;
+      if (typeof recordScope === "string" && recordScope && recordScope !== scope) found = true;
+      else cursor.continue();
+    };
+    transaction.oncomplete = () => resolve(found);
+    transaction.onerror = () => resolve(found);
+    transaction.onabort = () => resolve(found);
+  })).catch(() => false);
 }
 
 // Every tab's stored files and the earlier build's file store: Logout and a change of signed-in user.
@@ -4868,17 +4905,41 @@ function buildSessionSnapshot() {
 // newer server copy replaces it (#209). Only the fingerprint is kept, so writing the copy never serialises the draft.
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 
-// A short fingerprint of a draft comparison key: its length and two 32-bit FNV-1a style hashes.
+// A short fingerprint of a draft comparison key (JSON): the length of what it hashed and two 32-bit FNV-1a style
+// hashes. Object fields are taken in sorted order, so a draft gives the same fingerprint whatever order its fields
+// were set in (a quote restored after a refresh can list a row's fields in another order than the page that saved it).
 function recoveryDraftFingerprint(key) {
-  const text = String(key || "");
+  let value;
+  try { value = JSON.parse(String(key || "")); } catch { value = String(key || ""); }
+  let length = 0;
   let first = 0x811c9dc5;
   let second = 0x9747b28c;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    first = Math.imul(first ^ code, 0x01000193);
-    second = Math.imul(second ^ code, 0x5bd1e995);
-  }
-  return `${text.length.toString(36)}.${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
+  const feed = (text) => {
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      first = Math.imul(first ^ code, 0x01000193);
+      second = Math.imul(second ^ code, 0x5bd1e995);
+    }
+    length += text.length;
+  };
+  const visit = (item) => {
+    if (Array.isArray(item)) {
+      feed("[");
+      item.forEach((entry) => { visit(entry); feed(","); });
+      feed("]");
+    } else if (item && typeof item === "object") {
+      feed("{");
+      Object.keys(item).sort().forEach((name) => { feed(`${name.length}:${name}=`); visit(item[name]); feed(","); });
+      feed("}");
+    } else if (typeof item === "string") {
+      feed(`s${item.length}:`);
+      feed(item);
+    } else {
+      feed(`${typeof item}:${String(item)}`);
+    }
+  };
+  visit(value);
+  return `${length.toString(36)}.${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
 }
 
 function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint) {
@@ -21249,11 +21310,17 @@ async function boot() {
   clearLegacyLocalCompanyPresets();
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
   const { duplicate } = await browserTabRecovery.start();
-  const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  let adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
   clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});
   try {
     sessionReady = await initializeSession();
     if (!sessionReady) return;
+    // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
+    const recoveryScope = currentBrowserRecoveryScope();
+    if (recoveryScope && (browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFilesHoldOtherScope(recoveryScope))) {
+      await purgeBrowserRecoveryState();
+      adoptedLegacyCopy = false;
+    }
     if (adoptedLegacyCopy) await adoptLegacySessionFiles();
     workspaceView = restoredWorkspaceViewState();
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);

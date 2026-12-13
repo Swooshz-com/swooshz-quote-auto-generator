@@ -37,7 +37,9 @@ async function check(mode) {
     browserTabRecovery: {
       start: async () => { calls.push(['tab-id']); return { duplicate: false }; },
       adoptLegacyRecords: () => false, removeIdleTabRecords: () => [],
+      holdsOtherScope: (scope) => { calls.push(['scope-check', scope]); return false; },
     },
+    sessionFilesHoldOtherScope: async () => false, purgeBrowserRecoveryState: async () => calls.push(['purge']),
     clearSessionFiles: async () => {}, adoptLegacySessionFiles: async () => calls.push(['adopt-files']),
     reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
     initializeSession: async () => mode !== 'session-failed',
@@ -79,8 +81,10 @@ async function check(mode) {
       assert.strictEqual(calls.filter(x => x[0] === event).length, 1, event);
     }
     assert.deepStrictEqual(calls.find(x => x[0] === 'held-notice'), ['held-notice', true], 'boot did not say a held quote once');
-    const order = ['tab-id', 'profiles', 'restore', 'reconcile', 'persist'].map(event => calls.findIndex(x => x[0] === event));
-    assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'tab id, restore, server check and first write out of order');
+    const order = ['tab-id', 'scope-check', 'profiles', 'restore', 'reconcile', 'persist'].map(event => calls.findIndex(x => x[0] === event));
+    assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'tab id, sign-in check, restore, server check and first write out of order');
+    assert.deepStrictEqual(calls.find(x => x[0] === 'scope-check'), ['scope-check', 'current'], 'other sign-ins not checked against this one');
+    assert.strictEqual(calls.filter(x => x[0] === 'purge').length, 0, 'purged with no other sign-in stored');
     assert.strictEqual(calls.filter(x => x[0] === 'adopt-files').length, 0, 'adopted files without an adopted copy');
     assert.ok(calls.findIndex(x => x[0] === 'held-notice') > calls.findIndex(x => x[0] === 'older-copy-notice'), 'held notice before the older-copy notice');
   } else {

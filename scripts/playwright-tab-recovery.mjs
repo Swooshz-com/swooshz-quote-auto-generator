@@ -1,6 +1,7 @@
 // Tabs in one browser (#209 row 4): each tab keeps its own browser copy of its quote. A new or duplicated tab opens
 // the Dashboard; refreshing a tab brings back only that tab's quote and files; a newer copy on the server replaces an
-// unchanged tab's copy on refresh, while a tab with changes the server never got keeps them and says "Quote not saved";
+// unchanged tab's copy on refresh (also after the tab's own save), while a tab with changes the server never got keeps
+// them and says "Quote not saved";
 // a copy saved by the earlier build is adopted once (a held one opens with the dialog); Logout leaves nothing behind.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
@@ -236,6 +237,29 @@ const saveLineChange = async (page, lineId, tag) => {
       && secondView.view === "dashboard" && secondView.quote !== quoteX, result.legacy);
     check("heldEarlierCopyOpensWithDialog", adopted.view === "quote" && adopted.version === false && dialog === "Quote not saved", result.legacy);
     await legacyContext.context().close();
+  });
+
+  // A tab builds its own quote and saves a change (moving to the next step saves the whole quote), then the other
+  // computer saves another. The tab holds nothing the server lacks, so on refresh the newer server copy replaces it
+  // with no dialog. A quote built in the tab, not loaded from the server, is what this needs.
+  await scenarioStep("serverCopyWinsAfterOwnSave", async () => {
+    const tabC = await openTab(browserContext);
+    await run.buildToBasis(tabC, { knownDetails: "Tab C quote" });
+    await idle(tabC);
+    const quoteZ = (await view(tabC)).quote;
+    const ownVersion = await saveLineChange(tabC, "carpet", "Exclude");
+    await toDashboard(device2);
+    await device2.evaluate(() => loadQuoteDashboard());
+    await device2.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    await run.openDashboardQuote(device2, quoteZ);
+    const serverVersion = await saveLineChange(device2, "spotlight", "Exclude");
+    await reload(tabC);
+    const c = await view(tabC);
+    result.serverWinsAfterOwnSave = { ownVersion, serverVersion, c, dialog: await dialogTitle(tabC) };
+    await tabC.close();
+    check("serverCopyWinsAfterOwnSave", c.view === "quote" && c.quote === quoteZ && c.version === serverVersion
+      && c.tags.carpet === "Exclude" && c.tags.spotlight === "Exclude" && result.serverWinsAfterOwnSave.dialog === "",
+      result.serverWinsAfterOwnSave);
   });
 
   // Logout from any tab clears every tab's copy, files and an unfinished Dashboard action.

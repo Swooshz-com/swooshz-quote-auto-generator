@@ -2906,7 +2906,8 @@ async function currentQuoteSessionId(page) {
   });
 }
 
-async function verifyBrowserRecoveryScopeIsolation(page) {
+// Another sign-in's copy and files, seeded into this tab's records (#209: each tab keeps its own).
+async function seedForeignBrowserRecovery(page) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
   await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
@@ -2948,62 +2949,72 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
     return {
       currentScope: state.browserRecoveryScope || "",
       seededScope: snapshot.browserRecoveryScope,
+      tabId: browserTabRecovery.id,
     };
   });
   if (!seeded.currentScope || seeded.currentScope === seeded.seededScope) {
     throw new Error(`Browser recovery test requires distinct current and seeded scopes, found ${JSON.stringify(seeded)}.`);
   }
+  return seeded;
+}
 
-  // The copy belongs to this tab (#209), so this tab's own refresh is where it must not cross sign-ins.
-  const recoveryPage = page;
-  const recoveryProblems = [];
-  const onConsole = (message) => {
-    if (["error", "warning"].includes(message.type())) recoveryProblems.push(`${message.type()}: ${message.text()}`);
-  };
-  const onPageError = (error) => recoveryProblems.push(`pageerror: ${error.message}`);
-  const onResponse = (response) => {
-    if (response.status() >= 400) recoveryProblems.push(`${response.status()} ${response.url()}`);
-  };
-  recoveryPage.on("console", onConsole);
-  recoveryPage.on("pageerror", onPageError);
-  recoveryPage.on("response", onResponse);
-  let result;
-  try {
-    await recoveryPage.reload({ waitUntil: "domcontentloaded" });
-    await recoveryPage.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
-    await recoveryPage.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-    result = await recoveryPage.evaluate(async () => {
-      const db = await openSessionFileDb();
-      const indexedDbCount = await new Promise((resolve, reject) => {
-        const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
-        const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).count();
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error || new Error("Could not count session files"));
-      });
-      return {
-        currentScope: state.browserRecoveryScope || "",
-        clientName: elements.clientName.value,
-        quoteSessionId: state.quoteSessionId,
-        storedSnapshot: window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
-        indexedDbCount,
-      };
-    });
-  } finally {
-    recoveryPage.off("console", onConsole);
-    recoveryPage.off("pageerror", onPageError);
-    recoveryPage.off("response", onResponse);
-  }
-  if (result.currentScope !== seeded.currentScope) {
-    throw new Error(`Recovery page booted with an unexpected scope: ${JSON.stringify({ seeded, result })}.`);
-  }
-  if (recoveryProblems.length) {
-    throw new Error(`Recovery page reported failures: ${JSON.stringify(recoveryProblems)}.`);
-  }
-  if (result.clientName.includes("Workspace A") || result.quoteSessionId === "quote-workspace-a-private") {
-    throw new Error(`Mismatched browser recovery state crossed scope: ${JSON.stringify(result)}.`);
-  }
-  if (result.storedSnapshot !== null || result.indexedDbCount !== 0) {
-    throw new Error(`Mismatched browser recovery state was not purged: ${JSON.stringify(result)}.`);
+// Another sign-in's copy must neither restore nor stay stored, whether the tab that held it refreshes or a fresh tab
+// opens: either boot removes every tab's copies and files.
+async function verifyBrowserRecoveryScopeIsolation(page) {
+  for (const mode of ["fresh tab", "same tab refresh"]) {
+    const seeded = await seedForeignBrowserRecovery(page);
+    const recoveryPage = mode === "fresh tab" ? await page.context().newPage() : page;
+    const recoveryProblems = [];
+    const onConsole = (message) => {
+      if (["error", "warning"].includes(message.type())) recoveryProblems.push(`${message.type()}: ${message.text()}`);
+    };
+    const onPageError = (error) => recoveryProblems.push(`pageerror: ${error.message}`);
+    const onResponse = (response) => {
+      if (response.status() >= 400) recoveryProblems.push(`${response.status()} ${response.url()}`);
+    };
+    recoveryPage.on("console", onConsole);
+    recoveryPage.on("pageerror", onPageError);
+    recoveryPage.on("response", onResponse);
+    let result;
+    try {
+      if (recoveryPage === page) await recoveryPage.reload({ waitUntil: "domcontentloaded" });
+      else await recoveryPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+      await recoveryPage.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
+      await recoveryPage.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
+      result = await recoveryPage.evaluate(async (seededTabId) => {
+        const db = await openSessionFileDb();
+        const indexedDbCount = await new Promise((resolve, reject) => {
+          const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+          const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).count();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error || new Error("Could not count session files"));
+        });
+        return {
+          currentScope: state.browserRecoveryScope || "",
+          clientName: elements.clientName.value,
+          quoteSessionId: state.quoteSessionId,
+          storedSnapshot: window.localStorage.getItem(`${QUOTE_SESSION_STORAGE_KEY}:${seededTabId}`),
+          indexedDbCount,
+        };
+      }, seeded.tabId);
+    } finally {
+      recoveryPage.off("console", onConsole);
+      recoveryPage.off("pageerror", onPageError);
+      recoveryPage.off("response", onResponse);
+      if (recoveryPage !== page) await recoveryPage.close();
+    }
+    if (result.currentScope !== seeded.currentScope) {
+      throw new Error(`Recovery ${mode} booted with an unexpected scope: ${JSON.stringify({ seeded, result })}.`);
+    }
+    if (recoveryProblems.length) {
+      throw new Error(`Recovery ${mode} reported failures: ${JSON.stringify(recoveryProblems)}.`);
+    }
+    if (result.clientName.includes("Workspace A") || result.quoteSessionId === "quote-workspace-a-private") {
+      throw new Error(`Mismatched browser recovery state crossed scope on a ${mode}: ${JSON.stringify(result)}.`);
+    }
+    if (result.storedSnapshot !== null || result.indexedDbCount !== 0) {
+      throw new Error(`Mismatched browser recovery state was not purged on a ${mode}: ${JSON.stringify(result)}.`);
+    }
   }
 }
 
