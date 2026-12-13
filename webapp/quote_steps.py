@@ -15,19 +15,22 @@ through a paid call: the draft step ends its
 database stage right before the analysis, before the page batches (sent from pool threads) and
 before each send on its own thread.
 
-The app does not compose this yet. The private upload store supplies originals to the private draft.
-Export renders files only: it never writes a staff quote session,
-publication or forensic run.
+The app does not compose this yet. The private upload store supplies originals to the draft
+and export. Private export hands a bounded, verified render batch to the runner. Export never
+writes a staff quote session, publication or forensic run.
 """
 from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
 import hashlib
+import os
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, Callable, ContextManager, Protocol
 import uuid
+import zipfile
 
 from webapp import model_intake
 from webapp.quote_service import RequestRecord, ServiceError, StepOutcome
@@ -64,6 +67,14 @@ class SpendRecorder(Protocol):
 
 class StepFailed(RuntimeError):
     """A core result no table row covers; raised so the runner never records a silent ok."""
+
+
+@dataclass(frozen=True)
+class RenderedBatch:
+    """Private rendered bytes and the template identity the shared renderer used."""
+
+    files: dict[str, bytes]
+    provenance: dict[str, str | int]
 
 
 @dataclass(frozen=True)
@@ -174,6 +185,15 @@ class FeatureSteps:
                            "data_url": f"data:{media_type};base64," + base64.b64encode(content).decode("ascii")})
         return images
 
+    def _workspace_view(self, request):
+        if request.auth_mode == "service" and request.has_private_uploads():
+            # The shared cores use this view for workspace storage selection only.
+            # The request is already scoped by the service and runner.
+            return {"auth_mode": "service", "user": {"subject": request.owner_subject, "platform": {
+                "workspace": {"workspaceId": request.workspace_id},
+            }}}
+        return self._session_view(request)
+
     # Steps --------------------------------------------------------------------------------
     # Each step shares its database connections across its reads, as a staff request or job stage does.
 
@@ -183,30 +203,34 @@ class FeatureSteps:
 
     def draft_private(self, request: RequestRecord, contents: tuple[bytes, ...], *, before_analysis) -> StepOutcome:
         """Use originals preflighted by the current job's private manifest."""
-        from webapp.server import MAX_REFERENCE_IMAGES
-
         with self._cores.work_scope(), self._cores.no_connection_through_ai():
-            payload = {**self._payload(request), "images": []}
-            evidence = None
-            model_types = {media for media, _ in model_intake.DESIGN_FORMATS.values()}
-            for design, content in zip(request.json("inputs_json")["designs"], contents, strict=True):
-                media, name = design["media_type"], design["name"]
-                if media in model_types:
-                    try:
-                        evidence = model_intake.read_design(content, name=name)
-                    except model_intake.IntakeRefused:
-                        raise ServiceError("DESIGN_REQUIRED") from None
-                else:
-                    payload["images"].append({"name": name, "type": media, "data_url":
-                                              f"data:{media};base64," + base64.b64encode(content).decode("ascii")})
-            if evidence is not None:
-                payload = model_intake.apply_design_evidence(payload, evidence, max_images=MAX_REFERENCE_IMAGES)
+            payload = self._private_payload(request, contents)
 
             def admit_analysis():
                 before_analysis()
                 self._spend.record(request)
 
             return self._draft_payload(request, payload, admit_analysis)
+
+    def _private_payload(self, request, contents):
+        from webapp.server import MAX_REFERENCE_IMAGES
+
+        payload = {**self._payload(request), "images": []}
+        evidence = None
+        model_types = {media for media, _ in model_intake.DESIGN_FORMATS.values()}
+        for design, content in zip(request.json("inputs_json")["designs"], contents, strict=True):
+            media, name = design["media_type"], design["name"]
+            if media in model_types:
+                try:
+                    evidence = model_intake.read_design(content, name=name)
+                except model_intake.IntakeRefused:
+                    raise ServiceError("DESIGN_REQUIRED") from None
+            else:
+                payload["images"].append({"name": name, "type": media, "data_url":
+                                          f"data:{media};base64," + base64.b64encode(content).decode("ascii")})
+        if evidence is not None:
+            payload = model_intake.apply_design_evidence(payload, evidence, max_images=MAX_REFERENCE_IMAGES)
+        return payload
 
     def price(self, request: RequestRecord) -> StepOutcome:
         with self._cores.work_scope():
@@ -215,6 +239,19 @@ class FeatureSteps:
     def export(self, request: RequestRecord, formats: tuple[str, ...], tax_rate: str | None) -> StepOutcome:
         with self._cores.work_scope():
             return self._export(request, formats, tax_rate)
+
+    def export_private(self, request, formats, contents, *, attempt_id, before_render):
+        """Render the leased private batch, leaving publication to the runner."""
+        with self._cores.work_scope():
+            payload = self._private_payload(request, contents)
+            if not payload.get("images"):
+                return _needs("DESIGN_REQUIRED")
+            try:
+                self._cores.validate_designs(payload)
+            except self._cores.design_error:
+                return _needs("DESIGN_REQUIRED")
+            return self._export(request, formats, request.tax_rate, payload=payload,
+                                attempt_id=attempt_id, before_render=before_render)
 
     def _draft(self, request: RequestRecord) -> StepOutcome:
         images = self._images(request)
@@ -230,7 +267,7 @@ class FeatureSteps:
         except self._cores.design_error:
             return _needs("DESIGN_REQUIRED")
         # Spend is marked once every guard passed, before the analysis.
-        drafted = self._cores.draft(payload, self._session_view(request),
+        drafted = self._cores.draft(payload, self._workspace_view(request),
                                     before_analysis=before_analysis,
                                     raise_provider_unavailable=True)
         if drafted.refusal:
@@ -258,24 +295,26 @@ class FeatureSteps:
         if not isinstance(basis, dict):
             raise StepFailed("request has no basis to price")
         payload = {**self._payload(request), **confirmed_basis(basis)}
-        pricing = self._cores.price(payload, self._session_view(request))
+        pricing = self._cores.price(payload, self._workspace_view(request))
         if pricing.blocked is not None:
             # Every refusal of the pricing chain is the reference's: review, exchange rate or authority.
             return _needs("PRICING_REFERENCE_UNAVAILABLE")
         return StepOutcome("ok", {"line_items": pricing.line_items})
 
-    def _export(self, request: RequestRecord, formats: tuple[str, ...], tax_rate: str | None) -> StepOutcome:
+    def _export(self, request, formats, tax_rate, *, payload=None, attempt_id=None, before_render=None):
         priced = request.json("priced_json")
         basis = request.json("basis_json")
         if not isinstance(priced, dict) or not isinstance(basis, dict):
             raise StepFailed("request has no priced rows to export")
         if not formats or any(kind not in ARTIFACT_FILES for kind in formats):
             raise StepFailed("unknown export format")
-        images = self._images(request)
-        if images is None:
-            return _needs("DESIGN_REQUIRED")
-        auth_session = self._session_view(request)
-        payload = {**self._payload(request), **confirmed_basis(basis), "images": images,
+        if payload is None:
+            images = self._images(request)
+            if images is None:
+                return _needs("DESIGN_REQUIRED")
+            payload = {**self._payload(request), "images": images}
+        auth_session = self._workspace_view(request)
+        payload = {**payload, **confirmed_basis(basis),
                    "line_items": priced.get("line_items") or []}
         payload = self._cores.generation_defaults(payload, auth_session)
         errors = self._cores.generation_errors(payload, auth_session)
@@ -291,14 +330,25 @@ class FeatureSteps:
         label = reference_tax.get("label", "") if isinstance(reference_tax, dict) else ""
         brief_tax = {"blank": True} if tax_rate is None else {"label": label, "rate": float(tax_rate)}
 
-        job_id = f"svc-{request.request_id}-r{request.basis_revision}-{uuid.uuid4().hex[:12]}"
-        root = self._cores.work_root() / job_id
+        scratch = None
+        if attempt_id is None:
+            job_id = f"svc-{request.request_id}-r{request.basis_revision}-{uuid.uuid4().hex[:12]}"
+            root = self._cores.work_root().resolve() / job_id
+        else:
+            before_render()
+            job_id = private_render_name(attempt_id)
+            scratch = PrivateRenderScratch(self._cores.work_root())
+            root, identity = scratch.create(attempt_id)
         job_tmp, output_dir = root / "work", root / job_id
-        job_tmp.mkdir(parents=True)
+        if attempt_id is None:
+            job_tmp.mkdir(parents=True)
         try:
+            if attempt_id is not None:
+                job_tmp.mkdir(mode=0o700)
             render = self._cores.render(resolved, job_id=job_id, job_tmp=job_tmp, output_dir=output_dir,
                                         pdf_mode="workbook" if "pdf" in formats else "none",
-                                        auth_session=auth_session, brief_tax=brief_tax)
+                                        auth_session=auth_session, brief_tax=brief_tax,
+                                        **({"private_result": True} if attempt_id is not None else {}))
             if not isinstance(render, self._cores.render_type):
                 if render.category == "profile_layout_unavailable":
                     return _needs("PRICING_REFERENCE_UNAVAILABLE")
@@ -308,6 +358,15 @@ class FeatureSteps:
                 return _needs("NEEDS_INPUT")
             if status != "completed":
                 raise StepFailed("generator failed")
+            if attempt_id is not None:
+                template = render.quote_template_resolution.record
+                provenance = {key: template[key] for key in ("id", "source", "save_number", "sha256")
+                              if type(template.get(key)) in (str, int)}
+                reference = resolved.get("pricing_reference")
+                digest = reference.get("digest_sha256") if isinstance(reference, dict) else None
+                if type(digest) is str and len(digest) == 64 and all(char in "0123456789abcdef" for char in digest):
+                    provenance["reference_sha256"] = digest
+                return RenderedBatch(private_render_files(root, output_dir, formats), provenance)
             artifacts = {}
             for kind in formats:
                 name, media_type = ARTIFACT_FILES[kind]
@@ -320,11 +379,106 @@ class FeatureSteps:
                 artifacts[kind] = {"name": name, "media_type": media_type, "bytes": len(content), "sha256": digest}
             return StepOutcome("ok", {"artifacts": artifacts})
         finally:
-            shutil.rmtree(root, ignore_errors=True)
+            if scratch is None:
+                shutil.rmtree(root, ignore_errors=True)
+            else:
+                scratch.remove(attempt_id, identity)
 
     def _pricing_unavailable(self, result: dict[str, Any]) -> bool:
         errors = result.get("errors") if isinstance(result.get("errors"), list) else []
         return "quoteCommercialReview" in result or bool(self._cores.pricing_unavailable_messages.intersection(errors))
+
+
+def private_render_name(attempt_id):
+    if len(attempt_id) != 32 or any(char not in "0123456789abcdef" for char in attempt_id):
+        raise StepFailed("Invalid private render identity")
+    return "private-result-" + attempt_id
+
+
+class PrivateRenderScratch:
+    """Own one opaque directory under the configured private work root."""
+
+    def __init__(self, work_root):
+        self._root = work_root.resolve() / "quote-api-results"
+
+    @staticmethod
+    def _identity(path):
+        properties = path.lstat()
+        if path.resolve() != path or not stat.S_ISDIR(properties.st_mode):
+            raise StepFailed("Invalid private scratch directory")
+        return properties.st_dev, properties.st_ino
+
+    def create(self, attempt_id):
+        self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        root_identity = self._identity(self._root)
+        path = self._root / private_render_name(attempt_id)
+        path.mkdir(mode=0o700)
+        return path, (root_identity, self._identity(path))
+
+    def remove(self, attempt_id, identity):
+        path = self._root / private_render_name(attempt_id)
+        if self._identity(self._root) != identity[0] or self._identity(path) != identity[1]:
+            raise StepFailed("Private scratch ownership changed")
+        shutil.rmtree(path)
+
+    def reconcile(self, attempt_id, *, identity, disposition):
+        """Recovery requires positive custodian evidence of ownership, no hold and writer exit."""
+        try:
+            if identity is None or disposition(attempt_id, identity) is not True:
+                return "pending"
+            self.remove(attempt_id, identity)
+        except (OSError, StepFailed):
+            return "pending"
+        return "reconciled"
+
+
+def private_render_files(root, output_dir, formats):
+    from webapp.server import MAX_QUOTE_ARTIFACT_BYTES
+
+    if root.resolve() != root or output_dir.resolve() != output_dir or not output_dir.is_dir():
+        raise StepFailed("Invalid render directory")
+    expected = {ARTIFACT_FILES[kind][0] for kind in formats}
+    sidecars = {"pricing_matches.csv", "export_status.txt"}
+    if formats == ("pdf",):
+        # The workbook renderer uses XLSX as its PDF conversion input.
+        sidecars.add("quotation.xlsx")
+    if {path.name for path in output_dir.iterdir()} - sidecars != expected:
+        raise StepFailed("Render output does not match requested formats")
+    files = {}
+    for kind in formats:
+        path = output_dir / ARTIFACT_FILES[kind][0]
+        properties = path.lstat()
+        if (not stat.S_ISREG(properties.st_mode) or properties.st_nlink != 1
+                or not 0 < properties.st_size <= MAX_QUOTE_ARTIFACT_BYTES):
+            raise StepFailed("Invalid render file")
+        with path.open("rb") as stream:
+            if not os.path.samestat(properties, os.fstat(stream.fileno())):
+                raise StepFailed("Render file identity changed")
+            content = stream.read(MAX_QUOTE_ARTIFACT_BYTES + 1)
+        if len(content) != properties.st_size:
+            raise StepFailed("Render file changed during read")
+        if kind == "xlsx":
+            _verify_workbook(content, MAX_QUOTE_ARTIFACT_BYTES)
+        elif not (content.startswith(b"%PDF-") and content.rstrip().endswith(b"%%EOF")):
+            raise StepFailed("Invalid rendered PDF")
+        files[kind] = content
+    return files
+
+
+def _verify_workbook(content, limit):
+    from io import BytesIO
+
+    try:
+        with zipfile.ZipFile(BytesIO(content)) as workbook:
+            names = workbook.namelist()
+            required = {"[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"}
+            if (not required.issubset(names) or not any(name.startswith("xl/worksheets/sheet") for name in names)
+                    or len(set(names)) != len(names)
+                    or sum(entry.file_size for entry in workbook.infolist()) > 4 * limit
+                    or workbook.testzip() is not None):
+                raise StepFailed("Invalid rendered workbook")
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
+        raise StepFailed("Invalid rendered workbook") from exc
 
 
 def confirmed_basis(basis: dict[str, Any]) -> dict[str, Any]:

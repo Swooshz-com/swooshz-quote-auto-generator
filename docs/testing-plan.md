@@ -1461,6 +1461,28 @@ outcomes. PostgreSQL additionally proves migration 016's runtime and maintenance
 privileges. The admission compatibility and migration ledger tests verify the
 older database prefixes.
 
+## Quotation API staged results
+
+Run `python -m unittest tests.test_quote_result_storage tests.test_quote_steps
+tests.test_quote_upload_storage tests.test_s3_client_retry_config`. The result
+journeys exercise SQLite and disposable PostgreSQL 17 with a recording S3
+adapter and synthetic render data. They cover default XLSX, whole-batch
+verification, upload and result expiry, claim recovery, a failed terminal
+commit and a lost acknowledgement, scoped metadata, and hold-aware cleanup.
+The loopback SDK check verifies one attempt on private reads, writes and
+deletes. No hosted provider is used.
+
+Migration and role controls also run in `tests.test_admission_schema_compatibility`,
+`tests.test_quote_api_startup_readiness`, `tests.test_postgres_migration_ledger`,
+`tests.test_admission_source_acl` and `tests.test_runtime_privilege_contract`.
+The 016-to-017 fixture checks atomic rollback, repeat apply, historical rows
+and effective privileges as separate runtime and maintenance logins.
+The API contract, staff publication and workbook tests cover the disabled
+HTTP route and the existing staff workflow. The source slice has no owner
+UAT action.
+
+## Quotation API upload cleanup
+
 The cleanup cases use the same matrix on SQLite and PostgreSQL. Maintenance
 must bind the exact version and backend, establish abandonment, and prove that
 the writer cannot issue or complete another PUT. A reserved file is fenced by
