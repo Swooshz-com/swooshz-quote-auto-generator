@@ -256,10 +256,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   providers) before the real rendered-PDF regression runs.
 - `Validate app` is split into three work jobs that run side by side, plus a
   final job that keeps the `Validate app` name. The three work jobs start after
-  the retrospective fixture and security gates pass (`always()` with those three
-  results), each on `ubuntu-24.04` with a 25-minute timeout, the same
-  environment, the same disposable PostgreSQL 17 service and the same setup
-  (Python 3.12.13, Node 22, LibreOffice and fonts with the readiness check,
+  the retrospective fixture and security gates pass (`!cancelled()` with those
+  three results, so they also start when `nixpacks-contract` failed), each on
+  `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
+  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, LibreOffice and fonts with the readiness check,
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
   assertion). Each has its own service container, so database tests stay one at
   a time inside a job and never share a database server.
@@ -291,9 +291,18 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     a 900-second test-time budget per leg and a 300-second budget per file,
     raised for a named file only with a recorded reason. `.github/ci-checkup.json`
     sets a 20-minute job budget for the CI check-up.
-- `ci.yml` has a concurrency group per pull request (pushes to `main` each get
-  their own): a new push to a pull request cancels its older run, and a title or
-  body edit never cancels a run.
+- `ci.yml` has a concurrency group per pull request (pushes to `main` and runs
+  started by hand each get their own). A new push to a pull request (or reopening
+  it) cancels the older run of that pull request: GitHub stops its queued and
+  running jobs, including the three `Validate app` work jobs, and skips their
+  remaining browser steps, so the new run starts at once instead of waiting. This
+  works because no `Validate app` job or step uses `always()` (the coverage guard
+  rejects it): GitHub never cancels a running job or step whose condition is
+  still true, and `always()` always is. They use `!cancelled()` instead, which
+  starts them in the same cases whenever the run is not cancelled. In the
+  cancelled run, every job that had not finished, `Validate app` and
+  `Quote Basis click budget` included, ends as cancelled or skipped on the older
+  commit; the new commit gets its own run and its own results. A title or body edit starts no `ci.yml` run.
 - `Quote Basis click budget`: runs after the retrospective fixture and security
   gates pass, on `ubuntu-24.04` with a 20-minute timeout and no secrets. It
   installs the locked Node and Python dependencies and Playwright Chromium, then

@@ -20,11 +20,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PINNED = ROOT / 'tests/fixtures/ci-validate-jobs.yml'
-PREREQUISITES = "always() && steps.runtime_prerequisites.outcome == 'success'"
+PREREQUISITES = "${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}"
 JOB_CONDITION = (
-    "always() && needs.retrospective_exact_starting_head_red.result == 'success' "
+    "${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' "
     "&& needs.secret-scan.result == 'success' "
-    "&& needs.dependency-audit.result == 'success'"
+    "&& needs.dependency-audit.result == 'success' }}"
 )
 WORK_JOBS = ('validate-checks', 'validate-python', 'validate-rehearsal')
 GATE_JOB = 'validate'
@@ -46,6 +46,10 @@ PIN = re.compile(r'^(\s+(?:- )?uses: [\w.-]+/[\w./-]+)@[0-9a-f]{40} # v\d+(?:\.\
 FORBIDDEN = re.compile(
     r'continue-on-error|\|\|\s*(?:true|echo|:)|set \+e|\bexit 0\b|^\s*if: false\s*$|^\s*shell:|'
     r'^\s*defaults:|working-directory:|^\s*(?:include|exclude):', re.M)
+# GitHub never cancels a running job or step whose condition is still true on cancel, and
+# always() is always true: a new push would leave the older run's work running (and, with
+# the concurrency group, make the new run wait for it). Function names are case-insensitive.
+ALWAYS = re.compile(r'\balways\s*\(', re.I)
 TEST_STEP = re.compile(r'\b(?:npm run playwright:|python -m unittest\b|python scripts/(?:ci_test_shard|check_ci_test_shards)\.py\b)')
 
 
@@ -156,6 +160,8 @@ def validate_commands(document, workflow, package, pinned=None):
     for name in FAMILY + WAITERS:
         if FORBIDDEN.search(jobs[name]):
             raise ValueError(f'Failure suppression or execution override in {name}')
+        if ALWAYS.search(jobs[name]):
+            raise ValueError(f'always() keeps {name} running after its run is cancelled; use !cancelled()')
 
     # The gate waits for exactly the three work jobs; the work jobs share one start condition,
     # environment, service and setup.
@@ -391,6 +397,14 @@ class CoverageMatrixTests(unittest.TestCase):
             ('      - name: Run Python tests\n        run:', '      - name: Run Python tests\n        run: set +e;'),
             ('permissions:\n  contents: read\n', 'permissions:\n  contents: read\ndefaults:\n  run:\n    shell: bash {0}\n'),
             (leg, leg + ' || true'),
+            # A job or step that keeps running after its run is cancelled.
+            ('${{ !cancelled() && needs.', '${{ always() && needs.'),
+            ('${{ !cancelled() && steps.', '${{ always() && steps.'),
+            ('${{ !cancelled() && needs.', '${{ Always () && needs.'),
+            (f'if: {PREREQUISITES}\n        run: npm run playwright:rehearsal-check',
+             'if: always()\n        run: npm run playwright:rehearsal-check'),
+            ('        if: ${{ !cancelled() }}\n', '        if: ${{ always() }}\n'),
+            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: ${{ always() }}\n    timeout-minutes: 10\n'),
         )
         for old, new in mutations:
             with self.subTest(change=new[:120]):
@@ -400,6 +414,27 @@ class CoverageMatrixTests(unittest.TestCase):
                     header, jobs = split_workflow(changed)
                     pinned = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
                     validate_commands(self.document, changed, self.package, pinned=pinned)
+
+    def test_no_validate_app_job_or_step_keeps_running_when_cancelled(self):
+        """A new push cancels the older run: no Validate app job or step may use always()."""
+        _, jobs = split_workflow(self.workflow)
+        for name in FAMILY:
+            conditions = re.findall(r'^\s+if: (.+)$', jobs[name], re.M)
+            with self.subTest(job=name):
+                self.assertTrue(conditions)
+                self.assertFalse([c for c in conditions if ALWAYS.search(c)])
+                self.assertTrue(all(c.startswith('${{ !cancelled()') for c in conditions), conditions)
+        for name in WORK_JOBS:
+            with self.subTest(job=name):
+                self.assertEqual(re.findall(r'^    if: (.+)$', job_parts(jobs[name])[0], re.M), [JOB_CONDITION])
+        # The artifact upload step is outside the coverage table, so this rule alone stops it,
+        # even with the pinned copy refreshed to match.
+        changed = self.workflow.replace('        if: ${{ !cancelled() }}\n', '        if: ${{ always() }}\n')
+        self.assertNotEqual(changed, self.workflow)
+        header, changed_jobs = split_workflow(changed)
+        pinned = header + '\njobs:\n' + '\n'.join(changed_jobs[name] for name in FAMILY)
+        with self.assertRaisesRegex(ValueError, r'always\(\) keeps validate-python running'):
+            validate_commands(self.document, changed, self.package, pinned=pinned)
 
     def test_click_budget_check_cannot_be_skipped_into_a_pass(self):
         job = self.job('quote-basis-click-budget')

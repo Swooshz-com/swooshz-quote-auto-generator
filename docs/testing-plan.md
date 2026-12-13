@@ -253,9 +253,11 @@ and the seven browser smokes; `validate-python`: the Python tests in four legs;
 keeps the `Validate app` name, fails unless all three succeeded and proves the
 legs ran every discovered Python test exactly once (see CI layout and time
 budgets below). `prerequisites` means
-`always() && steps.runtime_prerequisites.outcome == 'success'`; `none` means no
-step-level condition or scope override. Command, condition and scope changes
-require review of this table, including any intentional narrowing. Extra shell
+`${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}`; `none`
+means no step-level condition or scope override. No `Validate app` job or step
+may use `always()`: GitHub never cancels a running job or step whose condition
+stays true, so a new push could not cancel the older run's work. Command,
+condition and scope changes require review of this table, including any intentional narrowing. Extra shell
 wrappers or failure suppression in these steps are rejected by the contract,
 which also compares the workflow header and the four jobs with the pinned copy
 `tests/fixtures/ci-validate-jobs.yml` (an action may move only to a new full
