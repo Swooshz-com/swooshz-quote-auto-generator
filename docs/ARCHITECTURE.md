@@ -23,7 +23,7 @@ draft holds an id from outside the reference. The row then gets the same
 deferral offer as an unmatched row sent without an id, and a staff Manual or
 Included price on it carries over on Re-analyse whatever id the AI names. Rows
 saved before this rule keep theirs through the normalize route and the
-generator brief (a known gap, #334 row L1).
+generator brief (a known gap, left for a later pricing-id slice).
 
 The runner sends a single prepared draft or coordinates observations and
 synthesis. The server adapter builds and validates the existing provider
