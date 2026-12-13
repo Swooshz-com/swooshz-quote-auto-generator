@@ -1,4 +1,13 @@
-"""Read-only coverage declarations and command selection, using only stdlib."""
+"""Read-only coverage declarations and command selection, using only stdlib.
+
+`Validate app` is split into three work jobs (checks and browser smokes, Python
+tests in legs, rehearsal check) and one gate job that keeps the `Validate app`
+name. This contract pins that layout: the workflow header and the four jobs must
+equal `tests/fixtures/ci-validate-jobs.yml` (action pins may move to a new full
+commit SHA of the same action), every test step must match the coverage tables
+in `docs/testing-plan.md`, and the structural rules below hold, so a narrowed,
+skipped or suppressed test step cannot pass review unnoticed.
+"""
 
 from __future__ import annotations
 
@@ -10,15 +19,41 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PREREQUISITES = "always() && steps.runtime_prerequisites.outcome == 'success'"
+PINNED = ROOT / 'tests/fixtures/ci-validate-jobs.yml'
+PREREQUISITES = "${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}"
 JOB_CONDITION = (
-    "always() && needs.retrospective_exact_starting_head_red.result == 'success' "
+    "${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' "
     "&& needs.secret-scan.result == 'success' "
-    "&& needs.dependency-audit.result == 'success'"
+    "&& needs.dependency-audit.result == 'success' }}"
 )
+WORK_JOBS = ('validate-checks', 'validate-python', 'validate-rehearsal')
+GATE_JOB = 'validate'
+FAMILY = WORK_JOBS + (GATE_JOB,)
+# Required checks (or ones about to be) that wait for other jobs: each must run even when
+# a job it waits for failed, and then fail, since GitHub counts a skipped job as passed.
+WAITERS = ('quote-basis-click-budget', GATE_JOB)
+WAIT_STEP = 'Require every job this check waits for to pass'
+NOT_CANCELLED = '${{ !cancelled() }}'
+LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} --of {legs} '
+               '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
+GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
+COMMON_STEPS = (
+    'Check out repository', 'Set up Python', 'Set up Node.js', 'Provision hosted LibreOffice and fonts',
+    'Verify hosted LibreOffice and font readiness', 'Install Node dependencies',
+    'Install Playwright Chromium', 'Assert disposable PostgreSQL service is major version 17',
+)
+PIN = re.compile(r'^(\s+(?:- )?uses: [\w.-]+/[\w./-]+)@[0-9a-f]{40} # v\d+(?:\.\d+)*$')
+FORBIDDEN = re.compile(
+    r'continue-on-error|\|\|\s*(?:true|echo|:)|set \+e|\bexit 0\b|^\s*if: false\s*$|^\s*shell:|'
+    r'^\s*defaults:|working-directory:|^\s*(?:include|exclude):', re.M)
+# GitHub never cancels a running job or step whose condition is still true on cancel, and
+# always() is always true: a new push would leave the older run's work running (and, with
+# the concurrency group, make the new run wait for it). Function names are case-insensitive.
+ALWAYS = re.compile(r'\balways\s*\(', re.I)
+TEST_STEP = re.compile(r'\b(?:npm run playwright:|python -m unittest\b|python scripts/(?:ci_test_shard|check_ci_test_shards)\.py\b)')
 
 
-def table(document, name, columns):
+def table(document, name, columns, key=1):
     """Read the deliberately small Markdown table format, not arbitrary YAML."""
     start, end = f"<!-- coverage-{name}:start -->", f"<!-- coverage-{name}:end -->"
     if document.count(start) != 1 or document.count(end) != 1:
@@ -31,63 +66,186 @@ def table(document, name, columns):
     rows = cells[2:]
     if any(len(row) != len(columns) or not all(row) for row in rows):
         raise ValueError(f"Incomplete coverage row: {name}")
-    if len({row[0] for row in rows}) != len(rows):
+    if len({row[:key] for row in rows}) != len(rows):
         raise ValueError(f"Duplicate coverage row: {name}")
     return rows
 
 
-def validate_commands(document, workflow, package):
-    """Reject unsupported test-step syntax rather than guessing shell meaning."""
-    declarations = table(document, 'ci', ('Step', 'Command', 'Scope', 'Condition'))
-    if 'python -m unittest discover -s tests' not in {row[1] for row in declarations}:
-        raise ValueError('Missing complete unittest discovery, including this contract')
-    jobs = re.split(r'^  ([\w-]+):\s*$', workflow, flags=re.M)
-    if jobs[1::2].count('validate') != 1:
-        raise ValueError('Expected one validate job')
-    job = jobs[2 + jobs[1::2].index('validate') * 2]
+def split_workflow(workflow):
+    """Header text and {job id: job text}; refuses keys a line-based reader could miss."""
+    if workflow.count('\njobs:\n') != 1:
+        raise ValueError('Expected one top-level jobs key')
+    header, body = workflow.split('\njobs:\n')
+    if re.search(r'^(?:defaults|env):', header, re.M):
+        raise ValueError('Unexpected workflow-wide defaults or environment')
+    for line in body.splitlines():
+        if re.match(r'^ {0,2}\S', line) and not re.match(r'^  [A-Za-z_][\w-]*:$', line):
+            raise ValueError(f'Unsupported top-level jobs line: {line.strip()[:60]}')
+    parts = re.split(r'^  ([A-Za-z_][\w-]*):$\n', body, flags=re.M)
+    if parts[0].strip():
+        raise ValueError('Unsupported text before the first job')
+    names = parts[1::2]
+    if len(names) != len(set(names)):
+        raise ValueError('Duplicate job id')
+    return header + '\n', {name: f'  {name}:\n' + text.rstrip() + '\n'
+                           for name, text in zip(names, parts[2::2])}
+
+
+def unpinned(text):
+    """Replace each full-SHA action pin with a marker; refuse any other `uses:` form."""
+    lines = []
+    for line in text.splitlines():
+        if re.match(r'^\s+(?:- )?uses:', line):
+            match = PIN.match(line)
+            if not match:
+                raise ValueError(f'Action not pinned to a full commit SHA: {line.strip()[:80]}')
+            line = match.group(1) + '@<pinned>'
+        lines.append(line)
+    return '\n'.join(lines) + '\n'
+
+
+def job_parts(job):
     if job.count('    steps:\n') != 1:
-        raise ValueError('Expected one validate steps list')
+        raise ValueError('Expected one steps list per job')
     header, steps = job.split('    steps:\n')
-    if re.findall(r'^    if: (.+)$', header, re.M) != [JOB_CONDITION]:
-        raise ValueError('Validate job condition changed')
-    if re.search(r'^\s+(?:defaults|continue-on-error|SQAG_VALIDATION_SCOPE):', header, re.M):
-        raise ValueError('Unexpected job-wide execution or scope override')
     chunks = re.split(r'^      - name: ', steps, flags=re.M)
     if chunks[0].strip():
-        raise ValueError('Unsupported validate step structure')
+        raise ValueError('Unsupported step structure')
     blocks = {}
     for chunk in chunks[1:]:
         name = chunk.splitlines()[0]
         if name in blocks:
-            raise ValueError('Duplicate validate step')
+            raise ValueError(f'Duplicate step: {name}')
         blocks[name] = '      - name: ' + chunk.rstrip() + '\n'
-    selected = {name for name, block in blocks.items()
-                if re.search(r'\b(?:npm run playwright:|python -m unittest\b)', block)}
-    if selected != {row[0] for row in declarations}:
-        raise ValueError('CI test step inventory differs from the coverage matrix')
+    return header, blocks
+
+
+def needs_of(header):
+    match = re.search(r'^    needs:\n((?:      - [\w-]+\n)+)', header, re.M)
+    return re.findall(r'- ([\w-]+)', match.group(1)) if match else []
+
+
+def check_waiter(job):
+    """The job runs unless cancelled, and its first step fails on any need that did not succeed."""
+    header, blocks = job_parts(job)
+    if re.findall(r'^    if: (.+)$', header, re.M) != [NOT_CANCELLED]:
+        raise ValueError('A waiting required check must run with if: ${{ !cancelled() }}')
+    needs = needs_of(header)
+    if not needs or not blocks or next(iter(blocks)) != WAIT_STEP:
+        raise ValueError('A waiting required check must first check every job it waits for')
+    block = blocks[WAIT_STEP]
+    pairs = re.findall(r'^          ([A-Z_]+): \$\{\{ needs\.([\w-]+)\.result \}\}$', block, re.M)
+    if sorted(need for _, need in pairs) != sorted(needs) or len({var for var, _ in pairs}) != len(pairs):
+        raise ValueError('The wait check must read the result of every job it waits for')
+    tests = re.findall(r'^          test "\$([A-Z_]+)" = success$', block, re.M)
+    if sorted(tests) != sorted(var for var, _ in pairs):
+        raise ValueError('The wait check must require success from every job it waits for')
+    run = block.split('        run: |\n', 1)
+    if len(run) != 2 or any(not (line.startswith('          echo "') or line.startswith('          test "'))
+                            for line in run[1].splitlines()):
+        raise ValueError('The wait check may only print and test the results')
+    return needs
+
+
+def validate_commands(document, workflow, package, pinned=None):
+    """Reject unsupported test-step syntax rather than guessing shell meaning."""
+    header, jobs = split_workflow(workflow)
+    for name in FAMILY + WAITERS:
+        if name not in jobs:
+            raise ValueError(f'Missing job: {name}')
+    pinned = PINNED.read_text(encoding='utf-8') if pinned is None else pinned
+    actual = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
+    if unpinned(actual) != unpinned(pinned):
+        raise ValueError('Workflow header or Validate app jobs differ from the pinned copy')
+    for name in FAMILY + WAITERS:
+        if FORBIDDEN.search(jobs[name]):
+            raise ValueError(f'Failure suppression or execution override in {name}')
+        if ALWAYS.search(jobs[name]):
+            raise ValueError(f'always() keeps {name} running after its run is cancelled; use !cancelled()')
+
+    # The gate waits for exactly the three work jobs; the work jobs share one start condition,
+    # environment, service and setup.
+    if check_waiter(jobs[GATE_JOB]) != list(WORK_JOBS):
+        raise ValueError('Validate app must wait for exactly its three work jobs')
+    check_waiter(jobs['quote-basis-click-budget'])
+    shared = None
+    common = None
+    for name in WORK_JOBS:
+        job_header, blocks = job_parts(jobs[name])
+        if re.findall(r'^    if: (.+)$', job_header, re.M) != [JOB_CONDITION]:
+            raise ValueError(f'Validate job condition changed: {name}')
+        if re.search(r'^\s+(?:defaults|continue-on-error|SQAG_VALIDATION_SCOPE):', job_header, re.M):
+            raise ValueError('Unexpected job-wide execution or scope override')
+        timeout = re.findall(r'^    timeout-minutes: (\d+)$', job_header, re.M)
+        if len(timeout) != 1 or not 1 <= int(timeout[0]) <= 25:
+            raise ValueError(f'Each Validate app work job needs a timeout of at most 25 minutes: {name}')
+        environment = job_header[job_header.index('    env:\n'):] if '    env:\n' in job_header else ''
+        if 'SQAG_TEST_POSTGRES_HOST' not in environment or '    services:\n' not in environment:
+            raise ValueError(f'Missing test database environment or service: {name}')
+        if shared is None:
+            shared = environment
+        elif environment != shared:
+            raise ValueError(f'Validate app work jobs must share one environment and service: {name}')
+        if list(blocks)[:6] != list(COMMON_STEPS[:6]) or not set(COMMON_STEPS) <= set(blocks):
+            raise ValueError(f'Validate app work job setup differs: {name}')
+        texts = [blocks[step] for step in COMMON_STEPS]
+        if common is None:
+            common = texts
+        elif texts != common:
+            raise ValueError(f'Validate app work job setup differs: {name}')
+        if '          python -m pip install --only-binary=:all: -r requirements.txt\n' not in blocks.get(
+                'Install Python dependencies', ''):
+            raise ValueError(f'Missing application dependencies: {name}')
+
+    # Python tests: one matrix of legs 1..N, the leg command and the gate's check agree on N.
+    matrix = re.findall(r'^    strategy:\n      fail-fast: false\n      matrix:\n        shard: \[([\d, ]+)\]\n',
+                        jobs['validate-python'], re.M)
+    if len(matrix) != 1 or any('strategy:' in jobs[name] for name in FAMILY if name != 'validate-python'):
+        raise ValueError('Expected exactly one Python test matrix with fail-fast off')
+    legs = [int(value) for value in matrix[0].split(',')]
+    if len(legs) < 2 or legs != list(range(1, len(legs) + 1)):
+        raise ValueError('Python test legs must be numbered 1 to N')
+
+    declarations = table(document, 'ci', ('Job', 'Step', 'Command', 'Scope', 'Condition'), key=2)
+    required = {('validate-python', 'Run Python tests', LEG_COMMAND.format(legs=len(legs))),
+                (GATE_JOB, 'Check every discovered Python test ran exactly once', GATE_COMMAND.format(legs=len(legs))),
+                ('validate-rehearsal', 'Run redeploy rehearsal check against a local synthetic server',
+                 'npm run playwright:rehearsal-check')}
+    if not required <= {row[:3] for row in declarations}:
+        raise ValueError('Missing complete Python leg, exactly-once check or rehearsal check')
+    if {row[0] for row in declarations} - set(FAMILY):
+        raise ValueError('A declared test step names a job outside Validate app')
+    commands = []
     prerequisite = '        id: runtime_prerequisites\n'
-    if steps.count(prerequisite) != 1:
-        raise ValueError('Missing or ambiguous browser prerequisite step')
-    commands = set()
-    for name, command, scope, condition in declarations:
-        expected = f'      - name: {name}\n'
-        if condition == 'prerequisites':
-            if steps.index(prerequisite) > steps.index(f'      - name: {name}\n'):
-                raise ValueError('Browser prerequisite must run before the browser suite')
-            expected += f'        if: {PREREQUISITES}\n'
-        elif condition != 'none':
-            raise ValueError('Unknown step condition')
-        if scope != 'none':
-            expected += f'        env:\n          SQAG_VALIDATION_SCOPE: {scope}\n'
-        expected += f'        run: {command}\n'
-        if blocks.get(name) != expected:
-            raise ValueError(f'CI command/scope/condition differs: {name}')
-        commands.add(command)
+    for name in FAMILY:
+        _, blocks = job_parts(jobs[name])
+        rows = [row for row in declarations if row[0] == name]
+        selected = {step for step, block in blocks.items() if TEST_STEP.search(block)}
+        if selected != {row[1] for row in rows}:
+            raise ValueError(f'CI test step inventory differs from the coverage matrix: {name}')
+        order = list(blocks)
+        for _, step, command, scope, condition in rows:
+            expected = f'      - name: {step}\n'
+            if condition == 'prerequisites':
+                owners = [other for other, block in blocks.items() if prerequisite in block]
+                if len(owners) != 1 or order.index(owners[0]) > order.index(step):
+                    raise ValueError('Browser prerequisite must run once, before the browser suite')
+                expected += f'        if: {PREREQUISITES}\n'
+            elif condition != 'none':
+                raise ValueError('Unknown step condition')
+            if scope != 'none':
+                expected += f'        env:\n          SQAG_VALIDATION_SCOPE: {scope}\n'
+            expected += f'        run: {command}\n'
+            if blocks.get(step) != expected:
+                raise ValueError(f'CI command/scope/condition differs: {step}')
+            commands.append(command)
+    if commands.count('npm run playwright:rehearsal-check') != 1:
+        raise ValueError('The rehearsal check must run exactly once')
 
     suites = table(document, 'browser', (
         'Suite', 'Package script', 'Script definition', 'CI command', 'Reason or limit'))
-    required = {'app-full', 'app-recovery', 'app-terminal', 'alpha-full', 'pricing-startup'}
-    if not required <= {row[0] for row in suites}:
+    required_suites = {'app-full', 'app-recovery', 'app-terminal', 'alpha-full', 'pricing-startup'}
+    if not required_suites <= {row[0] for row in suites}:
         raise ValueError('Missing critical browser lifecycle declaration')
     scripts = {key: value for key, value in package['scripts'].items()
                if key.startswith('playwright:')}
@@ -151,6 +309,18 @@ class CoverageMatrixTests(unittest.TestCase):
         cls.workflow = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
         cls.package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
 
+    def assertRejected(self, workflow=None, document=None, package=None):
+        with self.assertRaises(ValueError):
+            validate_commands(document or self.document, workflow or self.workflow, package or self.package)
+
+    def job(self, name, workflow=None):
+        return split_workflow(workflow or self.workflow)[1][name]
+
+    def with_job(self, name, old, new, count=1):
+        job = self.job(name)
+        self.assertEqual(job.count(old), count, old)
+        return self.workflow.replace(job, job.replace(old, new))
+
     def test_declared_commands_match_workflow_and_package(self):
         validate_commands(self.document, self.workflow, self.package)
 
@@ -161,9 +331,12 @@ class CoverageMatrixTests(unittest.TestCase):
         self.assertEqual(scope_skips(sources), declared)
 
     def test_workflow_mutations_cannot_silently_narrow_or_suppress_coverage(self):
+        leg = LEG_COMMAND.format(legs=4)
+        gate = GATE_COMMAND.format(legs=4)
         mutations = (
-            ('python -m unittest discover -s tests', 'python -m unittest tests.test_generate_quote'),
-            ('python -m unittest discover -s tests', 'python -m unittest discover -s tests -k fresh'),
+            # Each case the guard blocked before the split, on its new step.
+            (leg, 'python -m unittest tests.test_generate_quote'),
+            (leg, leg + ' -k fresh'),
             ('run: npm run playwright:smoke\n', 'run: npm run playwright:smoke -- --pricing-startup\n'),
             ('run: npm run playwright:alpha-smoke\n', 'run: npm run playwright:alpha-smoke -- --pricing-startup\n'),
             ('--recovery-only', '--pricing-startup'),
@@ -175,47 +348,173 @@ class CoverageMatrixTests(unittest.TestCase):
             (f'if: {JOB_CONDITION}', 'if: false'),
             ('      - name: Run Python tests', '      - name: Run Python tests\n        continue-on-error: true'),
             ('      - name: Run app smoke test', '      - name: Run app smoke test\n        shell: custom'),
+            # The split: legs, the matrix and the gate.
+            ('shard: [1, 2, 3, 4]', 'shard: [1, 2, 3]'),
+            ('shard: [1, 2, 3, 4]', 'shard: [1, 2, 3, 4, 5]'),
+            ('--of 4 --report', '--of 5 --report'),
+            ('--shard ${{ matrix.shard }}', '--shard 1'),
+            ('fail-fast: false', 'fail-fast: true'),
+            ('        shard: [1, 2, 3, 4]\n', '        shard: [1, 2, 3, 4]\n        include:\n          - shard: 1\n'),
+            (gate, gate.replace('--of 4', '--of 3')),
+            (gate, 'python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards || true'),
+            ('          test "$REHEARSAL" = success\n', ''),
+            ('      - validate-rehearsal\n    if', '    if'),
+            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    timeout-minutes: 10\n'),
+            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: always()\n    timeout-minutes: 10\n'),
+            ('      - name: Run Python tests\n        run:', '      - name: Run Python tests\n        run: set +e;'),
+            ('          if-no-files-found: error\n', '          if-no-files-found: ignore\n'),
+            ('permissions:\n  contents: read\n', 'permissions:\n  contents: read\ndefaults:\n  run:\n    shell: bash {0}\n'),
+            ("  cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') && github.event.action != 'edited' }}\n",
+             '  cancel-in-progress: true\n'),
+            # Issue 462: the click budget check runs and fails when a job it waits for failed.
+            ('          test "$SECRET_SCAN" = success\n', ''),
+            ('          test "$DEPENDENCY_AUDIT" = success\n', '          test "$DEPENDENCY_AUDIT" = success || true\n'),
         )
         for old, new in mutations:
-            with self.subTest(change=new):
+            with self.subTest(change=new[:120]):
                 self.assertIn(old, self.workflow)
+                self.assertRejected(self.workflow.replace(old, new))
+
+    def test_invariants_hold_even_when_the_pinned_copy_is_updated_to_match(self):
+        """A pinned-copy refresh is reviewable, but these rules cannot be waved through with it."""
+        leg = LEG_COMMAND.format(legs=4)
+        mutations = (
+            ('npm run playwright:ai-stress', 'npm run playwright:ai-stress || true'),
+            ('      - name: Run Python tests\n', '      - name: Run Python tests\n        continue-on-error: true\n'),
+            ('      - name: Run app smoke test\n', '      - name: Run app smoke test\n        shell: custom\n'),
+            (f'if: {JOB_CONDITION}', 'if: false'),
+            ('shard: [1, 2, 3, 4]', 'shard: [1, 2, 4]'),
+            ('--of 4 --report', '--of 5 --report'),
+            ('fail-fast: false', 'fail-fast: true'),
+            ('        shard: [1, 2, 3, 4]\n', '        shard: [1, 2, 3, 4]\n        include:\n          - shard: 1\n'),
+            ('--of 4 --reports', '--of 3 --reports'),
+            ('          test "$REHEARSAL" = success\n', ''),
+            ('      - validate-rehearsal\n    if', '    if'),
+            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: always()\n    timeout-minutes: 10\n'),
+            ('          test "$SECRET_SCAN" = success\n', ''),
+            ('      SQAG_TEST_POSTGRES_HOST: 127.0.0.1\n', ''),
+            ('    timeout-minutes: 25\n', '    timeout-minutes: 360\n'),
+            ('      - name: Run Python tests\n        run:', '      - name: Run Python tests\n        run: set +e;'),
+            ('permissions:\n  contents: read\n', 'permissions:\n  contents: read\ndefaults:\n  run:\n    shell: bash {0}\n'),
+            (leg, leg + ' || true'),
+            # A job or step that keeps running after its run is cancelled.
+            ('${{ !cancelled() && needs.', '${{ always() && needs.'),
+            ('${{ !cancelled() && steps.', '${{ always() && steps.'),
+            ('${{ !cancelled() && needs.', '${{ Always () && needs.'),
+            (f'if: {PREREQUISITES}\n        run: npm run playwright:rehearsal-check',
+             'if: always()\n        run: npm run playwright:rehearsal-check'),
+            ('        if: ${{ !cancelled() }}\n', '        if: ${{ always() }}\n'),
+            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: ${{ always() }}\n    timeout-minutes: 10\n'),
+        )
+        for old, new in mutations:
+            with self.subTest(change=new[:120]):
+                self.assertIn(old, self.workflow)
+                changed = self.workflow.replace(old, new)
                 with self.assertRaises(ValueError):
-                    validate_commands(self.document, self.workflow.replace(old, new), self.package)
+                    header, jobs = split_workflow(changed)
+                    pinned = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
+                    validate_commands(self.document, changed, self.package, pinned=pinned)
+
+    def test_no_validate_app_job_or_step_keeps_running_when_cancelled(self):
+        """A new push cancels the older run: no Validate app job or step may use always()."""
+        _, jobs = split_workflow(self.workflow)
+        for name in FAMILY:
+            conditions = re.findall(r'^\s+if: (.+)$', jobs[name], re.M)
+            with self.subTest(job=name):
+                self.assertTrue(conditions)
+                self.assertFalse([c for c in conditions if ALWAYS.search(c)])
+                self.assertTrue(all(c.startswith('${{ !cancelled()') for c in conditions), conditions)
+        for name in WORK_JOBS:
+            with self.subTest(job=name):
+                self.assertEqual(re.findall(r'^    if: (.+)$', job_parts(jobs[name])[0], re.M), [JOB_CONDITION])
+        # The artifact upload step is outside the coverage table, so this rule alone stops it,
+        # even with the pinned copy refreshed to match.
+        changed = self.workflow.replace('        if: ${{ !cancelled() }}\n', '        if: ${{ always() }}\n')
+        self.assertNotEqual(changed, self.workflow)
+        header, changed_jobs = split_workflow(changed)
+        pinned = header + '\njobs:\n' + '\n'.join(changed_jobs[name] for name in FAMILY)
+        with self.assertRaisesRegex(ValueError, r'always\(\) keeps validate-python running'):
+            validate_commands(self.document, changed, self.package, pinned=pinned)
+
+    def test_click_budget_check_cannot_be_skipped_into_a_pass(self):
+        job = self.job('quote-basis-click-budget')
+        self.assertEqual(check_waiter(job), ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit'])
+        for old, new in (('    if: ${{ !cancelled() }}\n', ''),
+                         ('    if: ${{ !cancelled() }}\n', "    if: needs.secret-scan.result == 'success'\n"),
+                         ('          SECRET_SCAN: ${{ needs.secret-scan.result }}\n', ''),
+                         ('      - name: Require every job this check waits for to pass\n',
+                          '      - name: Report the jobs this check waits for\n')):
+            with self.subTest(change=old.strip()):
+                self.assertRejected(self.with_job('quote-basis-click-budget', old, new))
+
+    def test_work_jobs_keep_one_environment_service_and_setup(self):
+        changes = (
+            ('validate-python', '      SQAG_TEST_POSTGRES_HOST: 127.0.0.1\n', ''),
+            ('validate-rehearsal', '          POSTGRES_HOST_AUTH_METHOD: trust\n', '          POSTGRES_HOST_AUTH_METHOD: md5\n'),
+            ('validate-python', '    timeout-minutes: 25\n', '    timeout-minutes: 360\n'),
+            ('validate-python', '    timeout-minutes: 25\n', ''),
+            ('validate-checks', 'libreoffice-calc', 'libreoffice-writer'),
+            ('validate-rehearsal', '        run: python scripts/assert_postgres17.py\n', '        run: python --version\n'),
+        )
+        for name, old, new in changes:
+            with self.subTest(job=name, change=old.strip()):
+                self.assertRejected(self.with_job(name, old, new))
 
     def test_valid_multiline_job_overrides_reject_at_header_guard(self):
-        for override in ('    defaults:\n      run:\n        shell: bash\n',
-                         '    continue-on-error: true\n',
-                         '    env:\n      SQAG_VALIDATION_SCOPE: narrowed\n'):
-            with self.subTest(override=override):
-                jobs = self.workflow.split('  validate:\n')
-                self.assertEqual(len(jobs), 2)
-                changed = jobs[0] + '  validate:\n' + jobs[1].replace('    steps:\n', override + '    steps:\n', 1)
-                with self.assertRaisesRegex(ValueError, 'Unexpected job-wide execution or scope override'):
-                    validate_commands(self.document, changed, self.package)
+        for name in WORK_JOBS:
+            for override in ('    defaults:\n      run:\n        shell: bash\n',
+                             '    continue-on-error: true\n',
+                             '    env:\n      SQAG_VALIDATION_SCOPE: narrowed\n'):
+                with self.subTest(job=name, override=override):
+                    self.assertRejected(self.with_job(name, '    steps:\n', override + '    steps:\n'))
+
+    def test_keys_outside_a_line_reader_are_rejected(self):
+        cases = (
+            self.workflow + '  "validate":\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n',
+            self.workflow + '  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - name: x\n        run: echo\n',
+            self.workflow.replace('\njobs:\n', '\nenv:\n  SQAG_VALIDATION_SCOPE: narrowed\n\njobs:\n'),
+            self.workflow.replace('      - name: Run app smoke test\n', '#      - name: Run app smoke test\n'),
+        )
+        for changed in cases:
+            with self.subTest(change=changed[-80:]):
+                self.assertNotEqual(changed, self.workflow)
+                self.assertRejected(changed)
+
+    def test_action_pins_may_move_to_a_new_full_sha_of_the_same_action_only(self):
+        pins = re.findall(r'(uses: ([\w.-]+/[\w./-]+)@([0-9a-f]{40}) # (v[\d.]+))', self.workflow)
+        family = '\n'.join(split_workflow(self.workflow)[1][name] for name in FAMILY)
+        self.assertTrue(any(pin[0] in family for pin in pins))
+        for line, action, sha, version in {pin for pin in pins if pin[0] in family}:
+            with self.subTest(action=action):
+                moved = self.workflow.replace(line, f'uses: {action}@{"f" * 40} # v99.1.0')
+                validate_commands(self.document, moved, self.package)
+                self.assertRejected(self.workflow.replace(line, f'uses: {action}@v99'))
+                self.assertRejected(self.workflow.replace(line, f'uses: someone-else/fork@{sha} # {version}'))
 
     def test_missing_ci_step_is_detected(self):
-        changed = re.sub(r'      - name: Run minimum internal alpha browser smoke\n.*', '',
+        changed = re.sub(r'      - name: Run minimum internal alpha browser smoke\n.*?(?=\n      - name: |\n\n  \w)', '',
                          self.workflow, flags=re.S)
-        with self.assertRaises(ValueError):
-            validate_commands(self.document, changed, self.package)
+        self.assertNotEqual(changed, self.workflow)
+        self.assertRejected(changed)
 
     def test_undocumented_and_retargeted_browser_scripts_are_detected(self):
         for key, definition in (('playwright:new', 'node scripts/new.mjs'),
                                 ('playwright:smoke', 'node scripts/playwright-smoke.mjs --pricing-startup')):
             package = json.loads(json.dumps(self.package))
             package['scripts'][key] = definition
-            with self.subTest(script=key), self.assertRaises(ValueError):
-                validate_commands(self.document, self.workflow, package)
+            with self.subTest(script=key):
+                self.assertRejected(package=package)
 
     def test_missing_full_lifecycle_row_or_omission_reason_is_detected(self):
         changes = (
             re.sub(r'^\| app-full .*\n', '', self.document, flags=re.M),
             re.sub(r'^(\| alpha-full .*\|) [^|]+ \|$', r'\1 \|', self.document, flags=re.M),
+            re.sub(r'^\| validate-python \| Run Python tests .*\n', '', self.document, flags=re.M),
+            self.document.replace('| validate-checks | Run app smoke test |', '| validate-rehearsal | Run app smoke test |'),
         )
         for changed in changes:
             self.assertNotEqual(changed, self.document)
-            with self.assertRaises(ValueError):
-                validate_commands(changed, self.workflow, self.package)
+            self.assertRejected(document=changed)
 
     def test_scope_skip_addition_reason_change_and_unexplained_scope_are_detected(self):
         original = (
