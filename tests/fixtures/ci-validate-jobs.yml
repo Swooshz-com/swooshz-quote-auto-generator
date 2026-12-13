@@ -1,0 +1,436 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') && github.event.action != 'edited' }}
+
+
+jobs:
+  validate-checks:
+    name: "Validate app: checks and browser smokes"
+    runs-on: ubuntu-24.04
+    needs:
+      - retrospective_exact_starting_head_red
+      - secret-scan
+      - dependency-audit
+      - nixpacks-contract
+    if: ${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
+    timeout-minutes: 25
+    env:
+      APP_MODE: local
+      LOCAL_USER_ROLE: admin
+      CI: "true"
+      SQAG_TEST_POSTGRES_HOST: 127.0.0.1
+      SQAG_TEST_POSTGRES_PORT: "5432"
+      SQAG_TEST_POSTGRES_USER: cloud_admin
+      SQAG_TEST_POSTGRES_DB: postgres
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cloud_admin
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloud_admin -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Provision hosted LibreOffice and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libreoffice-calc \
+            fontconfig \
+            fonts-liberation \
+            fonts-crosextra-carlito
+
+      - name: Verify hosted LibreOffice and font readiness
+        run: |
+          set -eu
+          command -v soffice
+          soffice --version
+          command -v fc-match
+          python - <<'PY'
+          import subprocess
+
+          accepted = {
+              "Arial": {"Arial", "Liberation Sans"},
+              "Calibri": {"Calibri", "Carlito"},
+          }
+          for requested, allowed in accepted.items():
+              result = subprocess.run(
+                  ["fc-match", "-f", "%{family}\\n", requested],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+                  timeout=10,
+              )
+              resolved = result.stdout.strip().splitlines()[0].split(",", 1)[0].strip() if result.stdout.strip() else ""
+              if result.returncode != 0 or resolved not in allowed:
+                  raise SystemExit(f"Font readiness failed for {requested}: {resolved or '[none]'}")
+              print(f"{requested} -> {resolved}")
+          PY
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python -m pip install --only-binary=:all: pip-audit==2.9.0
+
+      - name: Audit Python dependencies
+        run: python -m pip_audit -r requirements.txt --strict
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Assert disposable PostgreSQL service is major version 17
+        run: python scripts/assert_postgres17.py
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check webapp/static/app.js
+          node --check scripts/playwright-smoke.mjs
+          node --check scripts/playwright-ai-basis-chat-stress.mjs
+          node --check scripts/playwright-internal-password-auth.mjs
+          node --check scripts/playwright-alpha-smoke.mjs
+          node --check scripts/playwright-quote-templates.mjs
+          node --check scripts/lib/artifact-checks.mjs
+          node --check scripts/rehearsal-check.mjs
+
+      - name: Check Python syntax
+        run: |
+          python -m py_compile webapp/server.py webapp/internal_password_auth.py webapp/ai_gateway.py webapp/postgres_migrations.py tests/internal_password_browser_harness.py tests/test_runtime_privilege_contract.py scripts/migrate_sqag_storage.py scripts/preflight_sqag_migrations.py scripts/generate_quote.py scripts/live_ai_basis_chat_smoke.py scripts/build_pricing_catalog.py scripts/pricing_reference_cleanup.py scripts/pricing_reference_enrichment.py scripts/validate_dynamic_pricing_reference_rules.py scripts/validate_local_pdf_dependency_usage.py scripts/validate_runtime_privilege_contract.py scripts/assert_postgres17.py
+
+      - name: Guard local PDF dependency usage
+        run: python scripts/validate_local_pdf_dependency_usage.py
+
+      - name: Guard dynamic pricing reference rules
+        run: python scripts/validate_dynamic_pricing_reference_rules.py
+
+      - name: Guard sensitive fixtures
+        run: python scripts/scan_sensitive_fixtures.py --fail-on-review
+
+      - name: Validate runtime privilege contract
+        id: runtime_prerequisites
+        run: python scripts/validate_runtime_privilege_contract.py
+
+      - name: Run AI basis chat stress smoke
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:ai-stress
+
+      - name: Run synthetic internal password auth smoke
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:internal-auth
+
+      - name: Run app smoke test
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:smoke
+
+      - name: Run isolated app recovery smoke
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:smoke -- --recovery-only
+
+      - name: Run isolated live generation terminal smoke
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:smoke -- --terminal-only
+
+      - name: Run minimum internal alpha browser smoke
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:alpha-smoke
+
+      - name: Run Quote Templates settings browser test
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:quote-templates
+
+  validate-python:
+    name: "Validate app: Python tests (${{ matrix.shard }}/4)"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    needs:
+      - retrospective_exact_starting_head_red
+      - secret-scan
+      - dependency-audit
+      - nixpacks-contract
+    if: ${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
+    timeout-minutes: 25
+    env:
+      APP_MODE: local
+      LOCAL_USER_ROLE: admin
+      CI: "true"
+      SQAG_TEST_POSTGRES_HOST: 127.0.0.1
+      SQAG_TEST_POSTGRES_PORT: "5432"
+      SQAG_TEST_POSTGRES_USER: cloud_admin
+      SQAG_TEST_POSTGRES_DB: postgres
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cloud_admin
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloud_admin -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Provision hosted LibreOffice and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libreoffice-calc \
+            fontconfig \
+            fonts-liberation \
+            fonts-crosextra-carlito
+
+      - name: Verify hosted LibreOffice and font readiness
+        run: |
+          set -eu
+          command -v soffice
+          soffice --version
+          command -v fc-match
+          python - <<'PY'
+          import subprocess
+
+          accepted = {
+              "Arial": {"Arial", "Liberation Sans"},
+              "Calibri": {"Calibri", "Carlito"},
+          }
+          for requested, allowed in accepted.items():
+              result = subprocess.run(
+                  ["fc-match", "-f", "%{family}\\n", requested],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+                  timeout=10,
+              )
+              resolved = result.stdout.strip().splitlines()[0].split(",", 1)[0].strip() if result.stdout.strip() else ""
+              if result.returncode != 0 or resolved not in allowed:
+                  raise SystemExit(f"Font readiness failed for {requested}: {resolved or '[none]'}")
+              print(f"{requested} -> {resolved}")
+          PY
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Assert disposable PostgreSQL service is major version 17
+        run: python scripts/assert_postgres17.py
+
+      - name: Run Python tests
+        run: python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 4 --report _logs/ci-shards/shard-${{ matrix.shard }}.json
+
+      - name: Upload Python test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-test-report-${{ matrix.shard }}
+          path: _logs/ci-shards/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  validate-rehearsal:
+    name: "Validate app: rehearsal check"
+    runs-on: ubuntu-24.04
+    needs:
+      - retrospective_exact_starting_head_red
+      - secret-scan
+      - dependency-audit
+      - nixpacks-contract
+    if: ${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
+    timeout-minutes: 25
+    env:
+      APP_MODE: local
+      LOCAL_USER_ROLE: admin
+      CI: "true"
+      SQAG_TEST_POSTGRES_HOST: 127.0.0.1
+      SQAG_TEST_POSTGRES_PORT: "5432"
+      SQAG_TEST_POSTGRES_USER: cloud_admin
+      SQAG_TEST_POSTGRES_DB: postgres
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cloud_admin
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloud_admin -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Provision hosted LibreOffice and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libreoffice-calc \
+            fontconfig \
+            fonts-liberation \
+            fonts-crosextra-carlito
+
+      - name: Verify hosted LibreOffice and font readiness
+        run: |
+          set -eu
+          command -v soffice
+          soffice --version
+          command -v fc-match
+          python - <<'PY'
+          import subprocess
+
+          accepted = {
+              "Arial": {"Arial", "Liberation Sans"},
+              "Calibri": {"Calibri", "Carlito"},
+          }
+          for requested, allowed in accepted.items():
+              result = subprocess.run(
+                  ["fc-match", "-f", "%{family}\\n", requested],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+                  timeout=10,
+              )
+              resolved = result.stdout.strip().splitlines()[0].split(",", 1)[0].strip() if result.stdout.strip() else ""
+              if result.returncode != 0 or resolved not in allowed:
+                  raise SystemExit(f"Font readiness failed for {requested}: {resolved or '[none]'}")
+              print(f"{requested} -> {resolved}")
+          PY
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Assert disposable PostgreSQL service is major version 17
+        run: python scripts/assert_postgres17.py
+
+      - name: Validate runtime privilege contract
+        id: runtime_prerequisites
+        run: python scripts/validate_runtime_privilege_contract.py
+
+      - name: Run redeploy rehearsal check against a local synthetic server
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:rehearsal-check
+
+  validate:
+    name: Validate app
+    runs-on: ubuntu-24.04
+    needs:
+      - validate-checks
+      - validate-python
+      - validate-rehearsal
+    if: ${{ !cancelled() }}
+    timeout-minutes: 10
+    steps:
+      - name: Require every job this check waits for to pass
+        env:
+          CHECKS: ${{ needs.validate-checks.result }}
+          PYTHON_TESTS: ${{ needs.validate-python.result }}
+          REHEARSAL: ${{ needs.validate-rehearsal.result }}
+        run: |
+          echo "checks=$CHECKS python-tests=$PYTHON_TESTS rehearsal=$REHEARSAL"
+          test "$CHECKS" = success
+          test "$PYTHON_TESTS" = success
+          test "$REHEARSAL" = success
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+
+      - name: Download Python test reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-test-report-*
+          path: _logs/ci-shards
+
+      - name: Check every discovered Python test ran exactly once
+        run: python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards

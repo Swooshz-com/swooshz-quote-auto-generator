@@ -243,29 +243,67 @@ branch-protection setting is changed by this contract.
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
-| Coverage selection and omissions | `tests.test_ci_coverage_matrix` | Discovery rejects command drift, undocumented package browser scripts and unexplained scope-based skips. It does not execute browser journeys or enforce GitHub required checks. |
+| Coverage selection and omissions | `tests.test_ci_coverage_matrix`; `tests.test_ci_test_shard` | Discovery rejects command drift, a changed `Validate app` job or workflow header (against the pinned copy), failure suppression, a broken Python test matrix, a required check that a failed job can skip into a pass, undocumented package browser scripts and unexplained scope-based skips. The shard tests prove the leg split covers every tracked file once and that the exactly-once check fails each blocked case. It does not execute browser journeys or enforce GitHub required checks. |
 
 ### Declared CI test commands
 
-These are the exact test steps in the `validate` job. `prerequisites` means
-`always() && steps.runtime_prerequisites.outcome == 'success'`; `none` means no
-step-level condition or scope override. Command, condition and scope changes
-require review of this table, including any intentional narrowing. Extra shell
-wrappers or failure suppression in these steps are rejected by the contract.
+These are the exact test steps of the `Validate app` jobs, by job id.
+`Validate app` runs as three work jobs side by side (`validate-checks`: checks
+and the seven browser smokes; `validate-python`: the Python tests in four legs;
+`validate-rehearsal`: the rehearsal check) and the final `validate` job, which
+keeps the `Validate app` name, fails unless all three succeeded and proves the
+legs ran every discovered Python test exactly once (see CI layout and time
+budgets below). `prerequisites` means
+`${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}`; `none`
+means no step-level condition or scope override. No `Validate app` job or step
+may use `always()`: GitHub never cancels a running job or step whose condition
+stays true, so a new push could not cancel the older run's work. Command,
+condition and scope changes require review of this table, including any intentional narrowing. Extra shell
+wrappers or failure suppression in these steps are rejected by the contract,
+which also compares the workflow header and the four jobs with the pinned copy
+`tests/fixtures/ci-validate-jobs.yml` (an action may move only to a new full
+commit SHA of the same action, so Dependabot updates still pass).
 
 <!-- coverage-ci:start -->
-| Step | Command | Scope | Condition |
-| --- | --- | --- | --- |
-| Run Python tests | `python -m unittest discover -s tests` | none | none |
-| Run AI basis chat stress smoke | `npm run playwright:ai-stress` | none | prerequisites |
-| Run synthetic internal password auth smoke | `npm run playwright:internal-auth` | none | prerequisites |
-| Run app smoke test | `npm run playwright:smoke` | none | prerequisites |
-| Run isolated app recovery smoke | `npm run playwright:smoke -- --recovery-only` | none | prerequisites |
-| Run isolated live generation terminal smoke | `npm run playwright:smoke -- --terminal-only` | none | prerequisites |
-| Run minimum internal alpha browser smoke | `npm run playwright:alpha-smoke` | none | prerequisites |
-| Run Quote Templates settings browser test | `npm run playwright:quote-templates` | none | prerequisites |
-| Run redeploy rehearsal check against a local synthetic server | `npm run playwright:rehearsal-check` | none | prerequisites |
+| Job | Step | Command | Scope | Condition |
+| --- | --- | --- | --- | --- |
+| validate-python | Run Python tests | `python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 4 --report _logs/ci-shards/shard-${{ matrix.shard }}.json` | none | none |
+| validate | Check every discovered Python test ran exactly once | `python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards` | none | none |
+| validate-checks | Run AI basis chat stress smoke | `npm run playwright:ai-stress` | none | prerequisites |
+| validate-checks | Run synthetic internal password auth smoke | `npm run playwright:internal-auth` | none | prerequisites |
+| validate-checks | Run app smoke test | `npm run playwright:smoke` | none | prerequisites |
+| validate-checks | Run isolated app recovery smoke | `npm run playwright:smoke -- --recovery-only` | none | prerequisites |
+| validate-checks | Run isolated live generation terminal smoke | `npm run playwright:smoke -- --terminal-only` | none | prerequisites |
+| validate-checks | Run minimum internal alpha browser smoke | `npm run playwright:alpha-smoke` | none | prerequisites |
+| validate-checks | Run Quote Templates settings browser test | `npm run playwright:quote-templates` | none | prerequisites |
+| validate-rehearsal | Run redeploy rehearsal check against a local synthetic server | `npm run playwright:rehearsal-check` | none | prerequisites |
 <!-- coverage-ci:end -->
+
+### CI layout and time budgets
+
+- `scripts/ci_test_shard.py --shard N --of 4` discovers exactly as
+  `python -m unittest discover -s tests` does (same loader, start folder,
+  pattern and import path), refuses when the discovered files differ from
+  `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files to
+  the legs by `tests/test-times.json` (measured on CI, longest first into the
+  lightest leg; unmeasured files spread by the median time) and runs its own
+  files one after another in one process, each file as its own suite run so
+  class and module set-ups behave as in one discovery run. Its report lists every
+  test id started, the tests a class or module set-up skipped, and seconds per
+  file.
+- `scripts/check_ci_test_shards.py --of 4` (in the `Validate app` job) fails
+  unless every leg reported, all legs ran this commit with the same discovered
+  tests and plan, each leg ran exactly its planned files, the legs together
+  covered every discovered test exactly once, no test failed, every file ran at
+  least one test, and every file and leg stayed within budget.
+- Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
+  larger budget for a named file only with its reason in `tests/test-times.json`;
+  each `Validate app` work job has a 25-minute timeout.
+- Refresh the times: download the four `python-test-report-N` artifacts of a
+  green run and copy each file's `seconds` into `tests/test-times.json`. A new
+  test file runs without being measured; measure it when a leg nears its budget.
+- Locally, `python scripts/ci_test_shard.py --shard 1 --of 1` runs the whole
+  suite as one leg with the same report.
 
 ### Browser suite inventory
 
@@ -1486,6 +1524,30 @@ commit and a lost acknowledgement, scoped metadata, and hold-aware cleanup.
 The loopback SDK check verifies one attempt on private reads, writes and
 deletes. No hosted provider is used.
 
+Two PostgreSQL-only cases guard the workspace lock that orders suspension with
+result publication. Terminal publication and private result reads take a
+shared lock on the active sandbox workspace before the request, job and attempt:
+
+| Ordering | Test | Expected |
+| --- | --- | --- |
+| Publication holds the lock first | `test_publication_first_blocks_workspace_suspension_until_commit` | Suspension waits for the commit, the result is published, then reads are refused while suspended |
+| Suspension holds the lock first | `test_suspension_first_blocks_publication_and_discards_the_batch` | Publication waits, sees the suspended workspace and publishes nothing |
+
+`test_upload_expiry_at_export_read_wins_even_when_storage_fails` is the
+failed-read cutoff matrix: the second private source read is intact, missing,
+corrupt or unavailable, and the clock is either one second before or exactly at
+the upload cutoff when that read ends.
+
+| Source read | Before the cutoff | At the cutoff |
+| --- | --- | --- |
+| Intact | Completed | Failed, `RESULT_EXPIRED` |
+| Missing | Needs input, `DESIGN_REQUIRED` | Failed, `RESULT_EXPIRED` |
+| Corrupt | Needs input, `DESIGN_REQUIRED` | Failed, `RESULT_EXPIRED` |
+| Unavailable | Still generating, lease released for a retry | Failed, `RESULT_EXPIRED` |
+
+The deadline check runs after every source read, including a failed one, so an
+expired upload always wins over a storage error.
+
 Migration and role controls also run in `tests.test_admission_schema_compatibility`,
 `tests.test_quote_api_startup_readiness`, `tests.test_postgres_migration_ledger`,
 `tests.test_admission_source_acl` and `tests.test_runtime_privilege_contract`.
@@ -1532,6 +1594,64 @@ analysis. Upload expiry is terminal, lease expiry leaves the job unpaid for
 a fresh claim, and a storage outage with a current claim reports capacity
 unavailable. Staging verification, staff reads and cleanup keep their
 ordinary SDK retry policy.
+
+## Quotation API quotas and scheduling
+
+Run `python -m unittest tests.test_quote_service tests.test_quote_api_registry
+tests.test_quote_api_tenancy tests.test_quote_upload_storage
+tests.test_quote_result_storage tests.test_runtime_privilege_contract`. The
+service cases run on SQLite and on the disposable PostgreSQL 17 service in CI,
+with the real registry and a content-free audit sink staged in the same
+transaction. They cover, for service callers:
+
+- The 16th create in a tenant minute (`RATE_LIMITED`), the 101st create or
+  redraft in a UTC day (`QUOTA_EXCEEDED`) and a third active job of a tenant
+  (`QUOTA_EXCEEDED`), each with its Retry-After and with nothing written.
+- The 121st read in a caller minute (`RATE_LIMITED`) for that caller only, and a
+  read that passed the authority check still charged when it finds nothing.
+- Every read and command after revoke, disable, scope loss, expiry or an authority
+  revision change: `AUTH_REQUIRED`, nothing charged.
+- Replays at every cap: the original receipt, nothing charged.
+- A missing or failing audit sink, a failing active-job count and a lost counter
+  compare-and-swap: `CAPACITY_UNAVAILABLE` (503), never 429, nothing written.
+- Every terminal job path returns its slot exactly once: completed, needs input,
+  failed step, recovery required, claims used up, expiry while held, the expiry
+  sweep, claim and prepare state conflicts, and a late worker after the sweep.
+  The result journeys check publication and a failed private export.
+- Create-from-uploads at the cap is refused before any upload reservation or PUT;
+  a cap reached during the upload refuses with no request, job or receipt and
+  leaves the staged attempt for the abandoned-upload cleanup.
+- Two racing creates at one active job accept exactly one.
+- Runners never run more jobs at once than their bound (default 1); an elapsed
+  lease holds no slot and is reclaimable.
+- Staff are not charged and still get the fresh authority check on reads.
+
+The registry unit cases cover each bucket's cap and edge, Retry-After at the
+start, middle and end of a minute and day, the longest wait winning when several
+caps are reached, and lost authority refused before any cap.
+
+PostgreSQL-only cases: `test_create_at_the_cap_neither_waits_on_nor_blocks_the_runner_and_expiry_sweep`
+holds a create's tenant and caller locks while the runner finishes a job and the
+expiry sweep closes another; both finish without waiting, and the create sees
+either the old count (refused) or the new one (accepted). The privilege-contract
+case races two runtime workers for the last create of a minute: one is admitted.
+
+Lock order, in every transaction that takes more than one:
+
+| Path | Locks, in order |
+| --- | --- |
+| Create, draft, price, export | workspace read, tenant, caller, receipt, request, new job, upload attempt (create from uploads) |
+| Create from uploads, first transaction | workspace read, tenant, caller, receipt, upload attempt (quota precheck writes nothing) |
+| Status and basis read | workspace read, tenant, caller (read charge), job and request reads |
+| Private result and file read | workspace shared lock, tenant, caller (read charge), request |
+| Job claim | claim lock, request (skip locked), job |
+| Runner step and finish | request, job |
+| Terminal private publication | workspace shared lock, request, job, result attempt |
+| Expiry sweep | request (skip locked), job |
+
+The claim lock is a transaction advisory lock that only claims take. Runner
+transactions never lock a registry row, so no path waits on a tenant or caller
+lock while holding a request or job.
 
 ## Quote admission registry source
 

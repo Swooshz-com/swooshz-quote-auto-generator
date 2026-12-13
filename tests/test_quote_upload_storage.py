@@ -105,6 +105,7 @@ class RecordingProvider:
 class UploadCases:
     new_id = fixture.ServiceCases.new_id
     ctx = fixture.ServiceCases.ctx
+    fill = fixture.ServiceCases.fill
     request = fixture.ServiceCases.request
     job = fixture.ServiceCases.job
 
@@ -278,6 +279,37 @@ class UploadCases:
         self.assert_error("RESULT_EXPIRED", self.create, raw=first_upload)
         self.assertEqual(self.counts(), (1, 1, 1))
         self.assertEqual(self.provider.calls, original)
+
+    def test_a_capped_tenant_is_refused_before_any_reservation_or_put(self):
+        first = self.create(key="one")
+        self.create(key="two")
+        before = (list(self.provider.calls), list(self.stored_files()), self.counts())
+        self.assert_error("QUOTA_EXCEEDED", self.create, key="three")  # Two active jobs: the cap.
+        self.assertEqual(self.create(key="one"), replace(first, replayed=True))  # A replay is not charged.
+        self.assertEqual((list(self.provider.calls), list(self.stored_files()), self.counts()), before)
+        while self.runner.run_once():
+            pass
+        self.steady()
+        self.fill(daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        before = (list(self.provider.calls), list(self.stored_files()), self.counts())
+        self.assert_error("QUOTA_EXCEEDED", self.create, key="four")
+        self.assertEqual((list(self.provider.calls), list(self.stored_files()), self.counts()), before)
+
+    def test_a_cap_reached_after_upload_refuses_and_leaves_the_attempt_for_cleanup(self):
+        # The precheck passed; the binding charge in the second transaction sees the cap.
+        self.steady()
+        self.provider.hooks["PUT"] = lambda _: self.fill(
+            daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        self.assert_error("QUOTA_EXCEEDED", self.create, key="raced")
+        self.provider.hooks.clear()
+        self.assertEqual(self.counts(), (0, 0, 0))
+        staged, = self.stored_files()
+        self.assertEqual((staged["attached_request_id"], staged["write_state"]), (None, "written"))
+        target = self.target(staged)
+        self.now += STAGING_SECONDS
+        self.assertEqual(self.cleanup.reconcile(*target), "unknown_hold")
+        self.cleanup.set_hold(*target, held=False)
+        self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
 
     def test_authority_is_revalidated_after_upload_and_before_publication(self):
         owner = self.ctx("confirm")
@@ -912,6 +944,8 @@ class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
     setUp = fixture.SQLiteQuoteServiceTest.setUp
     transaction = fixture.SQLiteQuoteServiceTest.transaction
     admin = fixture.SQLiteQuoteServiceTest.admin
+    registry_now = fixture.SQLiteQuoteServiceTest.registry_now
+    steady = fixture.SQLiteQuoteServiceTest.steady
     maintenance_transaction = transaction
 
 
@@ -921,6 +955,8 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin
+    registry_now = fixture.PostgresQuoteServiceTest.registry_now
+    steady = fixture.PostgresQuoteServiceTest.steady
 
     @contextmanager
     def maintenance_transaction(self):
