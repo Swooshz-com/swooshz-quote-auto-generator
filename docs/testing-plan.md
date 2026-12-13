@@ -239,6 +239,7 @@ branch-protection setting is changed by this contract.
 | Quotation API startup readiness | `tests.test_quote_api_startup_readiness`; `tests.test_admission_schema_compatibility`; `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract`; `tests.test_quote_api_auth` | Discovery checks flag-off and staff-only compatibility, pre-listener refusal, support-safe diagnostics, exact proof shape, PostgreSQL roles, ordered migration rollback and retry, and missing or drifted schema. The disposable PostgreSQL 17 service runs the real database controls. |
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
+| Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. The top-bar panel that shows them is not built yet. |
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
@@ -1437,7 +1438,7 @@ projection-read warning branch.
 
 `RequestWork` (see [architecture](ARCHITECTURE.md)) gives each request or job
 stage one database connection where blocks run one after another, and one check
-per schema. `tests.test_request_work_budget` drives the list, profiles, reopen,
+per schema. `tests.test_request_work_budget` drives the list, profiles, What's new, reopen,
 downloads, save, Confirm, normalize, job start, the job worker and the job poll
 over HTTP, and fails when any count moves: connections, connections still open
 when the request ends, schema checks, statements, transaction ends (a commit or
@@ -1449,6 +1450,19 @@ must not add a connection to the list. `tests.test_request_work` covers the
 connection rules: reuse, rollback on return, a failed commit or dropped socket,
 nested blocks, other threads, the role check, idle age, the stage boundary
 before the generator and failed schema checks.
+
+## Staff release notes (What's new)
+
+`webapp/whats_new.json` holds the dated release notes staff will see, newest
+first; `webapp/whats_new.py` reads it and refuses anything it does not know.
+`GET /api/whats-new` serves the entries only after the sign-in guard (60 reads
+a minute per client), opens no database, and answers a broken file with a
+generic error whose reference is in the server log. Before merging a change to
+the file, run `python scripts/check_whats_new.py`; it prints the first rule an
+entry breaks by entry and point number, never the entry's text. Run
+`python -m unittest tests.test_whats_new` for the reader, checker and route
+(the same test runs the checker on the repository's file, so CI refuses a bad
+entry), and `tests.test_request_work_budget` for the route's zero database work.
 
 ## Quotation API private uploads
 

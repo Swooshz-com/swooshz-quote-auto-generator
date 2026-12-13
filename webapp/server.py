@@ -65,6 +65,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from webapp.profile_access import ProfilePolicy, content_profile, access_state, historical_profile_authority
 from webapp.forensics import EVIDENCE_SCHEMA_VERSION
+from webapp.whats_new import WhatsNewError, WhatsNewSource
 
 from scripts import pricing_reference_cleanup, pricing_reference_enrichment
 from scripts import quote_template
@@ -628,6 +629,8 @@ POST_RATE_LIMITS = {
     "/api/support/feedback/:id/status": 30,
     "/api/support/feedback/:id/evidence": 6,
     "/api/log": 180,
+    # A signed-in read of the staff release notes; the page asks once per load.
+    "/api/whats-new": 60,
 }
 MAX_RATE_LIMIT_OVERFLOW_BUCKETS = len(POST_RATE_LIMITS)
 RATE_LIMIT_BUCKETS: dict[tuple[str, str], list[float]] = {}
@@ -638,8 +641,9 @@ RATE_LIMIT_LAST_PRUNE_AT = 0.0
 RATE_LIMIT_LOCK = threading.Lock()
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     """Own authentication state for exactly this running HTTP instance."""
-    def __init__(self, *args, internal_auth=None, quote_api_admission=None, **kwargs):
+    def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, **kwargs):
         self.quote_api_admission = quote_api_admission if quote_api_admission is not None else QuoteApiAdmission()
+        self.whats_new = whats_new if whats_new is not None else WhatsNewSource()
         self.internal_auth = internal_auth if internal_auth is not None else InternalAuthState()
         self.internal_policy = (
             internal_auth_policy() if internal_password_config_complete() else None
@@ -691,6 +695,7 @@ ALLOWED_LOG_EVENTS = {
     "security_event",
     "server_pricing_reference_import_timing",
     "server_error",
+    "whats_new_failed",
 }
 LOG_OMIT_KEYS = {
     "address",
@@ -35994,6 +35999,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "browser_recovery_scope": browser_recovery_scope(session),
             })
             return
+        if path == "/api/whats-new":
+            self.handle_whats_new()
+            return
         if path == "/api/support/feedback":
             try:
                 query = (parse_qs(parsed.query).get("q") or [""])[0]
@@ -37500,6 +37508,34 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             },
             status=429,
         )
+        return True
+
+    def handle_whats_new(self) -> None:
+        """Staff release notes, newest first; reached only after the sign-in guard, opens no database."""
+        if self.block_read_rate_limit("/api/whats-new"):
+            return
+        try:
+            payload = self.server.whats_new.public_payload()
+        except Exception as exc:
+            # Never a partial list: one generic answer whose reference matches the server log line.
+            error_reference = new_error_reference()
+            details = {"error_reference": error_reference, "error_type": type(exc).__name__}
+            if isinstance(exc, WhatsNewError):
+                details["reason"] = str(exc)  # names the entry and rule only, never its text
+            write_local_log("whats_new_failed", details)
+            self.send_json(failed_result_payload(error_reference), status=500)
+            return
+        self.send_json(payload)
+
+    def block_read_rate_limit(self, path: str) -> bool:
+        client_id = self.client_address[0] if self.client_address else "unknown"
+        if not is_rate_limited(
+            effective_rate_limit_client_id(client_id, single_forwarded_for_header_value(self.headers)),
+            path,
+        ):
+            return False
+        write_local_log("abuse_signal", {"reason": "rate_limit", "path": rate_limit_path_key(path), "status": 429})
+        self.send_json({"status": "blocked", "errors": ["Too many local runner requests. Wait a moment and retry."]}, status=429)
         return True
 
     def handle_telemetry_feed(self, raw_query: str) -> None:
