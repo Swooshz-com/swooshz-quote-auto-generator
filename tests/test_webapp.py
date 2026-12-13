@@ -11477,7 +11477,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     "pricing_reference_id": "custom-visuals",
                     "pricing_reference": {"id": "custom-visuals", "source": "company"},
                 }
-                prompt_items = webapp.local_pricing_reference_items(payload, limit=None)
+                prompt_items = webapp.local_pricing_reference_items(payload)
                 saved_file_exists = (data_root / webapp.DEFAULT_COMPANY_ID / saved["items"][0]["visual_references"][0]["path"]).is_file()
 
         visual_refs = saved["items"][0]["visual_references"]
@@ -41316,7 +41316,7 @@ main().catch((error) => {
                 "source": "local",
                 "items": reference["items"],
             },
-        }, limit=None)
+        })
         self.assertEqual(items[0]["visual_references"][0]["source"], "xl/media/image4.png")
         self.assertNotIn("data_url", items[0]["visual_references"][0])
 
