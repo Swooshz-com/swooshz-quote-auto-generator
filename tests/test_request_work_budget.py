@@ -191,6 +191,8 @@ class RouteBudget:
         # version check and saves it as "save draft" does, with the same database work.
         "save tick or X lines": (200, 2, 3, 20, 13, 1),
         "list that fails after reading": (500, 1, 2, 67, 51, 4),
+        # The staff release notes come from a repository file (#198): no database or object read.
+        "what's new": (200, 0, 0, 0, 0, 0),
     }
 
     def setUp(self):
@@ -252,6 +254,7 @@ class RouteBudget:
 
             self.measure(meter, "list signed out", get("/api/quote-sessions", auth=False))
             self.measure(meter, "profiles", get("/api/profiles"))
+            self.measure(meter, "what's new", get("/api/whats-new"))
             self.measure(meter, "list, 2 exported and 1 draft", get("/api/quote-sessions"))
             meter.settled()
             self.add_quote(fixture, "d", exported=True)
