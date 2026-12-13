@@ -90,9 +90,9 @@ class PromptCatalogTest(unittest.TestCase):
         self.assertIsNotNone(snapshot_payload["_pricing_reference_snapshot"])
         for source, payload in (("file", self.payload()), ("snapshot", snapshot_payload)):
             with self.subTest(source=source):
-                self.assertEqual(prompt_catalog_ids(webapp.build_quote_draft_prompt(payload)), expected)
-                self.assertEqual([row["id"] for row in webapp.pricing_catalog_prompt_rows_for_payload(payload)], expected)
                 catalog = webapp.prompt_catalog_for_payload(payload)
+                self.assertEqual(prompt_catalog_ids(webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog)), expected)
+                self.assertEqual([row["id"] for row in catalog.rows], expected)
                 self.assertEqual(catalog.forensic_counts(), {"catalog_rows_sent": ROW_COUNT, "catalog_rows_omitted": 0})
 
     def test_batched_synthesis_prompt_carries_every_row(self):
@@ -136,6 +136,20 @@ class PromptCatalogTest(unittest.TestCase):
         summary = webapp.forensic_result_summary(result)
         self.assertEqual(summary["pricing_draft_counts"]["catalog_rows_sent"], ROW_COUNT)
         self.assertEqual(summary["pricing_draft_counts"]["catalog_rows_omitted"], 0)
+
+    def test_prompt_builder_never_builds_its_own_rows(self):
+        # PR 514 G2 L5: a caller that passes no prompt catalogue cannot get a prompt that skipped the size stop.
+        with self.assertRaises(TypeError):
+            webapp.build_quote_draft_prompt(self.payload())
+
+    def test_prompt_builder_runs_the_size_stop_itself(self):
+        payload = self.payload()
+        catalog = webapp.prompt_catalog_for_payload(payload)
+        with mock.patch.object(webapp, "MAX_PROMPT_CATALOG_CHARS", 20_000):
+            with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
+                webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog)
+        self.assertEqual(stopped.exception.diagnostics["request_validation_stage"], "pricing_catalog")
+        self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "pricing_reference_too_large")
 
     def test_reference_too_large_for_one_request_stops_before_any_ai_call(self):
         with (mock.patch.object(webapp, "MAX_PROMPT_CATALOG_CHARS", 20_000),

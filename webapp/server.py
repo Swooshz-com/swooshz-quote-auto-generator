@@ -22812,14 +22812,6 @@ def prompt_catalog_for_payload(
     return PromptCatalog(rows, len(rows))
 
 
-def pricing_catalog_prompt_rows_for_payload(
-    payload: dict[str, Any],
-    profile_id: str | None = None,
-    auth_session: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    return prompt_catalog_for_payload(payload, auth_session=auth_session).rows
-
-
 def visual_reference_prompt_metadata(value: Any) -> list[dict[str, Any]]:
     refs = sanitize_visual_references(value)
     metadata: list[dict[str, Any]] = []
@@ -22979,8 +22971,10 @@ STAFF_BOOTH_SIZE_RULE = (
 def build_quote_draft_prompt(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
-    *, response_contract=None, pricing_catalog: list[dict[str, Any]] | None = None,
+    *, prompt_catalog: PromptCatalog, response_contract=None,
 ) -> str:
+    # The caller passes the catalogue it built once; the size stop runs here, so no prompt skips it (#446).
+    prompt_catalog.require_fits()
     project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
     client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
     profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
@@ -23011,11 +23005,7 @@ def build_quote_draft_prompt(
         "analysis_findings": normalize_analysis_findings(payload.get("analysis_findings")),
         "clarification_answers": normalize_blocking_clarification_questions(payload.get("blocking_clarification_questions")),
         "pricing_reference_sections": pricing_reference_sections,
-        "pricing_catalog": pricing_catalog if pricing_catalog is not None else pricing_catalog_prompt_rows_for_payload(
-            payload,
-            profile.id if isinstance(profile, ProfilePack) else profile_id_from_payload(payload),
-            auth_session=auth_session,
-        ),
+        "pricing_catalog": prompt_catalog.rows,
         "line_items": [
             {
                 "section": clean_text(item.get("section")),
@@ -28483,8 +28473,7 @@ def request_openai_quote_basis(
     references = validate_draft_references(payload)
     # Every pricing reference row reaches the prompt, which the single-pass and batched sends share (#446).
     prompt_catalog = prompt_catalog_for_payload(payload, auth_session=auth_session)
-    prompt_catalog.require_fits()
-    prompt = build_quote_draft_prompt(payload, auth_session=auth_session, pricing_catalog=prompt_catalog.rows,
+    prompt = build_quote_draft_prompt(payload, auth_session=auth_session, prompt_catalog=prompt_catalog,
         **({"response_contract": configuration.response_contract} if configuration.response_contract else {}))
     prepared = prepare_draft_media(references)
     catalog_parts = []
