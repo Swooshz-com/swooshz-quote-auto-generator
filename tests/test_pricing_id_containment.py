@@ -221,6 +221,71 @@ class PricingIdContainmentTest(unittest.TestCase):
         self.assertEqual(briefed["sofa"]["pricing_keyword"], "")
         self.assertEqual(briefed["panel"]["pricing_keyword"], PANEL)
 
+    def staff_priced_draft(self, first_reply, variant, object_line_id="sofa"):
+        """A saved draft where staff set a Manual or Included price on the object row."""
+        first = self.draft(first_reply)
+        saved = self.payload()
+        saved["quote_basis_sections"] = copy.deepcopy(first["quote_basis_sections"])
+        saved["line_items"] = copy.deepcopy(first["line_items"])
+        saved["pricing_analysis_seal"] = first["pricing_analysis_seal"]
+        row = rows_by_line(saved)[object_line_id]
+        row.pop("unmatched_pricing_offer", None)
+        if variant == "manual":
+            row["unit_price_override"] = 500
+            row["price_mode"] = "Priced"
+        else:
+            row["price_mode"] = "Included"
+            row["display_price"] = "Included"
+        row["pricing_authority"] = webapp.build_pricing_authority(
+            variant, row, price=500, reference_authority=webapp.exact_pricing_reference_authority(saved))
+        return saved
+
+    def assert_staff_price_kept(self, row, variant):
+        self.assertEqual(row["pricing_keyword"], "")
+        self.assertEqual(row["pricing_authority"]["variant"], variant)
+        self.assertEqual(row["pricing_authority"]["context"]["pricing_keyword"], "")
+        if variant == "manual":
+            self.assertEqual(row["pricing_authority"]["price"], 500)
+            self.assertEqual(row["effective_unit_price"], 500)
+        else:
+            self.assertEqual(row["price_mode"], "Included")
+            self.assertEqual(row["approved_quote_amount"], 0)
+        self.assertNotIn("catalog_unit_price", row)
+
+    def test_re_analyse_keeps_a_staff_price_on_a_row_whose_invented_id_was_cleared(self):
+        # G2 M1 on PR 516: the first draft cleared the invented id, staff priced the row, and
+        # Re-analyse must keep that price whatever id the AI names for the row this time.
+        for variant in ("manual", "included"):
+            saved = self.staff_priced_draft(sofa_reply(), variant)
+            self.assertEqual(rows_by_line(saved)["sofa"]["pricing_keyword"], "")
+            for name, row_keyword in (
+                ("AI repeats the invented id", FOREIGN_ID),
+                ("AI names a different invented id", "syn-made-up-42"),
+                ("AI names no id", ""),
+            ):
+                with self.subTest(variant=variant, case=name):
+                    result = self.draft(sofa_reply(row_keyword=row_keyword), copy.deepcopy(saved))
+                    self.assertEqual(foreign_id_paths(result), [])
+                    self.assertNotIn("syn-made-up-42", json.dumps(result))
+                    self.assert_staff_price_kept(rows_by_line(result)["sofa"], variant)
+                    self.assert_catalogue_row_priced(result)
+
+    def test_a_carried_staff_price_never_lets_the_row_take_its_basis_line_id(self):
+        # The basis line quotes a reference row by id while the row names an invented one: the
+        # row keeps the staff price and never takes the line's id or its catalogue price. The
+        # draft is the one the AI would get by naming no id for the row.
+        reply = provider_reply("stool", STOOL_TEXT, 2, "nos", line_keyword=STOOL, row_keyword=FOREIGN_ID)
+        saved = self.staff_priced_draft(reply, "manual", "stool")
+        result = self.draft(reply, copy.deepcopy(saved))
+        self.assertEqual(foreign_id_paths(result), [])
+        stool = rows_by_line(result)["stool"]
+        self.assert_staff_price_kept(stool, "manual")
+        self.assertNotIn("catalog_item_id", stool["pricing_authority"])
+        self.assert_catalogue_row_priced(result)
+        no_id = self.draft(provider_reply("stool", STOOL_TEXT, 2, "nos", line_keyword=STOOL, row_keyword=""), saved)
+        self.assertEqual(result["line_items"], no_id["line_items"])
+        self.assertEqual(result["quote_basis_sections"], no_id["quote_basis_sections"])
+
     def test_basis_chat_revise_reply_cannot_carry_a_pricing_id(self):
         # The revise contract has no id field, and the revised line keeps the server's own id.
         payload = self.payload()

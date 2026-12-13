@@ -18,9 +18,12 @@ counts record `catalog_rows_sent` and `catalog_rows_omitted`.
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion
 step every draft leaves through (`completed_draft_with_pricing_reference_snapshot`)
-also clears that id, in the row's pricing authority context too, so no id from
-outside the reference reaches the draft, saved state or generator brief. The
-row then gets the same deferral offer as an unmatched row sent without an id.
+also clears that id, in the row's pricing authority context too, so no new
+draft holds an id from outside the reference. The row then gets the same
+deferral offer as an unmatched row sent without an id, and a staff Manual or
+Included price on it carries over on Re-analyse whatever id the AI names. Rows
+saved before this rule keep theirs through the normalize route and the
+generator brief (a known gap, #334 row L1).
 
 The runner sends a single prepared draft or coordinates observations and
 synthesis. The server adapter builds and validates the existing provider

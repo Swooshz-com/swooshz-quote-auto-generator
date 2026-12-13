@@ -1757,6 +1757,10 @@ unmatched-row deferral offers.
   and the deferral holds through the normalize route and the generator brief,
   neither of which holds the invented id.
 - A basis chat (Re) reply that plants a pricing id is refused by its contract.
+- A staff Manual or Included price on the cleared row survives Re-analyse
+  whether the AI repeats the invented id, names another one or names none
+  (`normalize_line_items` carries it as a row without an id); a basis line
+  quoting a reference row still never prices that row from the reference.
 - Saved rows from drafts made before this rule are not rewritten.
 
 ## Pricing match measurement

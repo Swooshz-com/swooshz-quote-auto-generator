@@ -21498,6 +21498,7 @@ def normalize_line_items(
         else {}
     )
     catalog_items = list(catalog_lookup.values())
+    reference_ids = pricing_reference_canonical_ids(catalog_lookup)
     items: list[dict[str, Any]] = []
     for raw in raw_items:
         if not isinstance(raw, dict):
@@ -21550,28 +21551,41 @@ def normalize_line_items(
         incoming_description = clean_customer_quote_line_text(quantity_parts["text"])
         if provider_result:
             source_line_id = safe_resource_id(raw.get("source_basis_line_id"), "")
-            saved_row_key = {
-                "source_basis_line_id": source_line_id,
-                "section": raw.get("section"),
-                "description": incoming_description,
-                "unit": incoming_unit,
-                "pricing_keyword": pricing_keyword,
-                "quantity": quantity,
-            }
-            saved = (trusted_input_authorities or {}).get(trusted_input_authority_lookup_key(saved_row_key))
-            saved_authority = saved.get("pricing_authority") if isinstance(saved, dict) and isinstance(saved.get("pricing_authority"), dict) else {}
-            saved_variant = clean_text(saved_authority.get("variant")).lower()
-            saved_context = {
-                "source_basis_line_id": canonical_pricing_authority_text(raw.get("source_basis_line_id")),
-                "section": canonical_pricing_authority_text(raw.get("section")) or "General",
-                "description": incoming_description,
-                "unit": incoming_unit,
-                "pricing_keyword": pricing_keyword,
-            }
-            if (
-                saved_variant in {"manual", "included"}
-                and pricing_authority_context_matches(saved_authority, saved_context)
-            ):
+            # Drafts save a row whose id is outside the reference without it (#334 row 4), so a
+            # staff Manual or Included price on that row carries over as if the AI named none.
+            # Only such a carried row loses the id here: on every other row it still stops the
+            # basis line's id from pricing the row, and the completion step clears it.
+            carry_keywords = [pricing_keyword]
+            if pricing_keyword and pricing_keyword not in reference_ids:
+                carry_keywords.append("")
+            saved_variant = ""
+            for carry_keyword in carry_keywords:
+                saved_row_key = {
+                    "source_basis_line_id": source_line_id,
+                    "section": raw.get("section"),
+                    "description": incoming_description,
+                    "unit": incoming_unit,
+                    "pricing_keyword": carry_keyword,
+                    "quantity": quantity,
+                }
+                saved = (trusted_input_authorities or {}).get(trusted_input_authority_lookup_key(saved_row_key))
+                saved_authority = saved.get("pricing_authority") if isinstance(saved, dict) and isinstance(saved.get("pricing_authority"), dict) else {}
+                saved_context = {
+                    "source_basis_line_id": canonical_pricing_authority_text(raw.get("source_basis_line_id")),
+                    "section": canonical_pricing_authority_text(raw.get("section")) or "General",
+                    "description": incoming_description,
+                    "unit": incoming_unit,
+                    "pricing_keyword": carry_keyword,
+                }
+                if (
+                    clean_text(saved_authority.get("variant")).lower() in {"manual", "included"}
+                    and pricing_authority_context_matches(saved_authority, saved_context)
+                ):
+                    saved_variant = clean_text(saved_authority.get("variant")).lower()
+                    pricing_keyword = carry_keyword
+                    raw["pricing_keyword"] = carry_keyword
+                    break
+            if saved_variant:
                 authority_supplied = True
                 authority_hint = copy.deepcopy(saved_authority)
                 authority_variant_hint = saved_variant
