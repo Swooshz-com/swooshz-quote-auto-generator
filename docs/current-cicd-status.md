@@ -295,7 +295,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   started by hand each get their own). A new push to a pull request (or reopening
   it) cancels the older run of that pull request: GitHub stops its queued and
   running jobs, including the three `Validate app` work jobs, and skips their
-  remaining browser steps, so the new run starts at once instead of waiting. This
+  remaining browser steps. The new run starts once that cancel completes (about
+  20 seconds when measured) instead of waiting for the old work to end. This
   works because no `Validate app` job or step uses `always()` (the coverage guard
   rejects it): GitHub never cancels a running job or step whose condition is
   still true, and `always()` always is. They use `!cancelled()` instead, which
