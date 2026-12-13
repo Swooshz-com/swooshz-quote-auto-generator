@@ -366,7 +366,16 @@ jobs:
         run: python scripts/validate_runtime_privilege_contract.py
 
       - name: Run Python tests
-        run: python -m unittest discover -s tests
+        run: python scripts/ci_test_shard.py --shard 1 --of 1 --report _logs/ci-shards/shard-1.json
+
+      - name: Upload Python test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-test-report-1
+          path: _logs/ci-shards/shard-1.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Run AI basis chat stress smoke
         if: always() && steps.runtime_prerequisites.outcome == 'success'

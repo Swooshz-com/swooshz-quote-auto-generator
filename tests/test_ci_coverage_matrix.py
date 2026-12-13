@@ -39,7 +39,7 @@ def table(document, name, columns):
 def validate_commands(document, workflow, package):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     declarations = table(document, 'ci', ('Step', 'Command', 'Scope', 'Condition'))
-    if 'python -m unittest discover -s tests' not in {row[1] for row in declarations}:
+    if 'python scripts/ci_test_shard.py --shard 1 --of 1 --report _logs/ci-shards/shard-1.json' not in {row[1] for row in declarations}:
         raise ValueError('Missing complete unittest discovery, including this contract')
     jobs = re.split(r'^  ([\w-]+):\s*$', workflow, flags=re.M)
     if jobs[1::2].count('validate') != 1:
@@ -62,7 +62,7 @@ def validate_commands(document, workflow, package):
             raise ValueError('Duplicate validate step')
         blocks[name] = '      - name: ' + chunk.rstrip() + '\n'
     selected = {name for name, block in blocks.items()
-                if re.search(r'\b(?:npm run playwright:|python -m unittest\b)', block)}
+                if re.search(r'\b(?:npm run playwright:|python -m unittest\b|python scripts/ci_test_shard\.py\b)', block)}
     if selected != {row[0] for row in declarations}:
         raise ValueError('CI test step inventory differs from the coverage matrix')
     prerequisite = '        id: runtime_prerequisites\n'
@@ -162,8 +162,8 @@ class CoverageMatrixTests(unittest.TestCase):
 
     def test_workflow_mutations_cannot_silently_narrow_or_suppress_coverage(self):
         mutations = (
-            ('python -m unittest discover -s tests', 'python -m unittest tests.test_generate_quote'),
-            ('python -m unittest discover -s tests', 'python -m unittest discover -s tests -k fresh'),
+            ('--shard 1 --of 1', '--shard 1 --of 2'),
+            ('--report _logs/ci-shards/shard-1.json', '--report _logs/ci-shards/shard-1.json -k fresh'),
             ('run: npm run playwright:smoke\n', 'run: npm run playwright:smoke -- --pricing-startup\n'),
             ('run: npm run playwright:alpha-smoke\n', 'run: npm run playwright:alpha-smoke -- --pricing-startup\n'),
             ('--recovery-only', '--pricing-startup'),

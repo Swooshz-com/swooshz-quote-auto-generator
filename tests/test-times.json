@@ -1,0 +1,8 @@
+{
+ "schema": "sqag-test-times/v1",
+ "source": "Not measured yet: every file is unmeasured, so legs are dealt by name.",
+ "leg_budget_seconds": 900,
+ "file_budget_seconds": 300,
+ "file_budgets": {},
+ "seconds": {}
+}

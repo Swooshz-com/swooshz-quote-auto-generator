@@ -255,7 +255,7 @@ wrappers or failure suppression in these steps are rejected by the contract.
 <!-- coverage-ci:start -->
 | Step | Command | Scope | Condition |
 | --- | --- | --- | --- |
-| Run Python tests | `python -m unittest discover -s tests` | none | none |
+| Run Python tests | `python scripts/ci_test_shard.py --shard 1 --of 1 --report _logs/ci-shards/shard-1.json` | none | none |
 | Run AI basis chat stress smoke | `npm run playwright:ai-stress` | none | prerequisites |
 | Run synthetic internal password auth smoke | `npm run playwright:internal-auth` | none | prerequisites |
 | Run app smoke test | `npm run playwright:smoke` | none | prerequisites |
