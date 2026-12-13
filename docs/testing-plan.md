@@ -1578,3 +1578,27 @@ and static SQL splitting are not syntax/catalog/ACL/row-lock proof. Required
 PostgreSQL qualification needs zero skips on its disposable target.
 No browser/native UI change is made. Independent security review, production
 audit/retention binding, installed behaviour and later service UAT remain separate.
+
+## Pricing match measurement
+
+`scripts/measure_pricing_matches.py` reads a guarded copy of live and writes
+ids, counts, dates and digests only. Run
+`python -m unittest tests.test_measure_pricing_matches` after any change to it
+or to what it reads: the pricing ledger and analysis seal, saved draft rows,
+stored pricing references and their order, or the forensic
+`pricing_draft_counts`.
+
+- A synthetic SQLite store holds a 250-row reference, analysis, staff and
+  replaced grants, duplicate rows and one forensic draft run. Each outcome,
+  miss reason, duplicate group and the `--since` window has an exact count.
+- A canary planted in customer, project, line, note and reference text never
+  reaches the report, stdout or stderr. The schema check refuses an unlisted
+  key, text in an id or count field, an unknown reason and a malformed digest.
+- The command refuses, before any database call: live's URL, a URL off the
+  guarded branch, a non-Neon host, a guard that refused or is over 12 hours
+  old, a run without the Neon key, a schema-only `rehearsal-<run id>` branch
+  (from the guard file or Neon's fresh answer), a map without the data copy
+  branch, and an existing report file. A read failure prints its type only.
+
+The tests do not open PostgreSQL. The read-only connection
+(`connection.read_only`) is proved only when the controller runs M1 on a copy.
