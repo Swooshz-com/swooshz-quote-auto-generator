@@ -15,6 +15,7 @@ from scripts import validate_runtime_privilege_contract as privilege_contract
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "migrations/012_quote_api_admission_postgres.sql"
 UPLOAD_SOURCE = ROOT / "migrations" / migrations.QUOTE_API_UPLOADS_MIGRATION_ID
+RESULT_SOURCE = ROOT / "migrations" / migrations.QUOTE_API_RESULTS_MIGRATION_ID
 ADMISSION_TABLES = migrations.MIGRATION_TABLES[migrations.QUOTE_API_ADMISSION_MIGRATION_ID]
 LOOKUP = "public.sqag_quote_api_admission_lookup(text)"
 
@@ -66,6 +67,7 @@ def source_grants():
     """Project the separately scoped migration grants into explicit columns and table grants."""
     effects = parse_acl(SOURCE.read_text(encoding="utf-8"))
     effects += parse_acl(UPLOAD_SOURCE.read_text(encoding="utf-8"), upload=True)
+    effects += parse_acl(RESULT_SOURCE.read_text(encoding="utf-8"), upload=True)
     table_grants, column_grants = set(), set()
     for action, kind, target, role, privilege, columns in effects:
         if action != "grant" or kind != "table":

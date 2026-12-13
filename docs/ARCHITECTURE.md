@@ -90,10 +90,26 @@ a malformed credential), the draft core raises
 `ProviderUnavailableError` and the runner ends the request
 `RECOVERY_REQUIRED`, never calling again; a reply that arrived but cannot be
 used is `ANALYSIS_FAILED`. Each step runs in one `RequestWork` scope. Export writes no
-staff quote session, publication or forensic run. Nothing in the app composes
-the service or the steps yet: slice E supplies the durable design-file reader,
-artifact store, spend recorder, workspace auth-session view and quote details,
-and the v1 adapter. Until a service request can carry confirmed catalogue
+staff quote session, publication or forensic run. The dormant private worker
+loads its own verified originals before the seven-day upload deadline. It uses
+the captured workspace and a shared, readable profile. After the renderer
+starts, the job lease and the 30-day request deadline govern staging and
+finalisation. The worker registers the whole batch, writes immutable objects
+and verifies them before a single transaction selects the manifest and
+completes the request and job.
+
+`webapp/quote_results.py` owns the manifests and the exact-version
+maintenance primitive. A staged or superseded result offers no metadata.
+Only an owned current committed result yields scoped internal descriptors.
+An artifact lookup verifies the bytes privately and rechecks read authority
+before returning metadata. An uncertain write needs positive evidence that
+the writer can no longer finish. After a possible deletion, maintenance only
+observes the exact version until authoritative absence. Interrupted render
+scratch requires positive custody and writer-exit evidence before the exact
+directory can be removed. There is no automatic cleanup scheduler.
+
+The HTTP adapter remains disabled and the app does not compose the worker.
+Until a service request can carry confirmed catalogue
 prices (staff keep them in a quote session's pricing ledger), its rows price as
 unmatched and the real generator asks for confirmation (`NEEDS_INPUT`). Staff
 jobs stay on the in-memory `JOBS` dict until the staff screens move onto the
