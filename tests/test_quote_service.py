@@ -7,12 +7,15 @@ prevents. All data is synthetic.
 """
 import contextlib
 import importlib.util
+import itertools
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 from webapp import quote_api_registry as registry
 from webapp.api_catalogue import CATALOGUE
@@ -76,6 +79,23 @@ class StaffAuthority:
     def capture(self, connection, context):
         return qs.CapturedAuthority("book_test", "profile_test", "0.09", context.authority_revision)
 
+    def charge(self, connection, context, operation, *, check_only=False):
+        # Staff keep their own limits; the sandbox quotas are for service callers.
+        return None
+
+
+class QuotaAudit:
+    """Content-free quota evidence staged in the caller's transaction (E4 supplies the real sink)."""
+
+    def __init__(self):
+        self.events, self.fail = [], False
+
+    def stage(self, connection, event):
+        connection.execute("select 1")
+        if self.fail:
+            raise RuntimeError("synthetic-audit-canary")
+        self.events.append(dict(event))
+
 
 class Steps:
     """Counts calls. Each step's behaviour is a callable (request) -> StepOutcome, or raises."""
@@ -135,9 +155,9 @@ class ServiceCases:
                                        clock=lambda: self.now, new_id=self.new_id)
         self.runner = self.make_runner()
 
-    def make_runner(self, lease_seconds=qs.LEASE_SECONDS):
+    def make_runner(self, lease_seconds=qs.LEASE_SECONDS, **options):
         return qs.QuoteJobRunner(connections=self.transaction, dialect=self.dialect, steps=self.steps,
-                                 clock=lambda: self.now, lease_seconds=lease_seconds)
+                                 clock=lambda: self.now, lease_seconds=lease_seconds, **options)
 
     def new_id(self, prefix):
         with self.id_lock:
@@ -172,6 +192,15 @@ class ServiceCases:
     def job(self, job_id, workspace="ws_a"):
         with self.transaction() as connection:
             return qs._Store(self.dialect).job(connection, workspace, job_id)
+
+    def reset_quotas(self):
+        """Operator test reset of the stored minute and day buckets (active jobs are derived, not reset)."""
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql(
+                "update public.sqag_quote_api_tenants set create_minute_start=0, create_minute_count=0, "
+                "create_day_start=0, create_day_count=0"))
+            connection.execute(self.dialect.sql(
+                "update public.sqag_quote_api_callers set poll_minute_start=0, poll_minute_count=0"))
 
     def set_workspace(self, state, workspace="ws_a"):
         with self.admin() as connection:
@@ -291,6 +320,7 @@ class ServiceCases:
                 for command in self.COMMANDS:
                     with self.subTest(owner=owner, state=state, command=command):
                         self.steps.reset()
+                        self.reset_quotas()  # The matrix makes far more than 15 requests a minute.
                         rid = self.make(owner, state)
                         before = self.request(rid)
                         got = self.command(command, owner, rid)
@@ -627,6 +657,395 @@ class ServiceCases:
                              ("expired", None, None, None, None, None, None, None))
         self.assertEqual(self.job(self.last_job(queued)).error_code, "RESULT_EXPIRED")
 
+    # Sandbox quotas and the running-job bound (#306 slice E3) --------------------------------
+
+    def fill(self, *, creates=None, daily=None, reads=None, tenant="tenant.a", caller="caller.confirm"):
+        """Set stored buckets as already used this minute/day, by the registry's own clock."""
+        now = self.registry_now()
+        with self.admin() as connection:
+            for column, value, size in (("create_minute", creates, 60), ("create_day", daily, 86400)):
+                if value is not None:
+                    connection.execute(self.dialect.sql(
+                        f"update public.sqag_quote_api_tenants set {column}_start=?, {column}_count=? "
+                        "where tenant_id=?"), (now // size * size, value, tenant))
+            if reads is not None:
+                connection.execute(self.dialect.sql(
+                    "update public.sqag_quote_api_callers set poll_minute_start=?, poll_minute_count=? "
+                    "where caller_id=?"), (now // 60 * 60, reads, caller))
+
+    def quota_state(self):
+        """Stored counters, the service rows and the staged audit events: what a refusal must not change."""
+        with self.admin() as connection:
+            tenants = [tuple(qs._row(row, ("tenant_id", "create_minute_count", "create_day_count", "active_jobs",
+                                           "counter_revision")).values()) for row in connection.execute(
+                self.dialect.sql("select tenant_id, create_minute_count, create_day_count, active_jobs, "
+                                 "counter_revision from public.sqag_quote_api_tenants order by tenant_id")).fetchall()]
+            callers = [tuple(qs._row(row, ("caller_id", "poll_minute_count", "counter_revision")).values())
+                       for row in connection.execute(self.dialect.sql(
+                           "select caller_id, poll_minute_count, counter_revision "
+                           "from public.sqag_quote_api_callers order by caller_id")).fetchall()]
+        return (tenants, callers, self.count("sqag_quote_requests"), self.count("sqag_quote_jobs"),
+                self.count("sqag_quote_receipts"), len(self.audit.events))
+
+    def reads_charged(self, caller="caller.confirm"):
+        with self.admin() as connection:
+            row = connection.execute(self.dialect.sql(
+                "select poll_minute_count from public.sqag_quote_api_callers where caller_id=?"), (caller,)).fetchone()
+        return qs._row(row, ("poll_minute_count",))["poll_minute_count"]
+
+    def active(self, name="confirm"):
+        context = self.ctx(name)
+        with self.transaction() as connection:
+            return qs._Store(self.dialect).active_service_jobs(connection, context)
+
+    def refused(self, call, code, retry=None):
+        """Assert the call is refused with `code`. retry: "minute" or "day" (seconds to the next bucket
+        by the registry clock) or an exact number of seconds; None: no Retry-After."""
+        with self.assertRaises(qs.ServiceError) as caught:
+            call()
+        error = caught.exception
+        self.assertEqual(error.code, code)
+        if retry is None:
+            self.assertIsNone(error.retry_after)
+        elif type(retry) is int:
+            self.assertEqual((error.status, error.retry_after), (429, retry))
+        else:
+            size = {"minute": 60, "day": 86400}[retry]
+            self.assertEqual(error.status, 429)
+            self.assertLessEqual(abs(error.retry_after - (size - self.registry_now() % size)), self.clock_slack)
+        return error
+
+    def test_sixteenth_create_in_a_tenant_minute_is_rate_limited_and_writes_nothing(self):
+        self.steady()
+        for _ in range(registry.CREATES_PER_MINUTE_PER_TENANT):
+            self.create("confirm")
+            self.drain()
+        self.assertEqual(self.active(), 0)
+        before = self.quota_state()
+        self.refused(lambda: self.create("confirm"), "RATE_LIMITED", "minute")
+        self.refused(lambda: self.create("straight"), "RATE_LIMITED", "minute")  # The minute is the tenant's.
+        self.assertEqual(self.quota_state(), before)
+        self.assertIsInstance(self.service.create(self.ctx("other_tenant"), idempotency_key=self.key(), inputs=INPUTS),
+                              qs.Accepted)
+
+    def test_a_create_or_redraft_past_100_accepted_in_a_utc_day_is_refused_for_the_whole_tenant(self):
+        self.steady()
+        ready = self.make("straight", "completed")
+        self.reset_quotas()
+        self.fill(daily=registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT - 1)
+        self.create("confirm")  # The 100th.
+        self.drain()
+        before = self.quota_state()
+        self.refused(lambda: self.create("straight"), "QUOTA_EXCEEDED", "day")
+        self.refused(lambda: self.service.draft(self.ctx("straight"), ready, idempotency_key=self.key()),
+                     "QUOTA_EXCEEDED", "day")
+        self.assertEqual(self.quota_state(), before)
+        self.assertEqual(self.request(ready).state, "completed")
+        self.assertIsInstance(self.service.create(self.ctx("other_tenant"), idempotency_key=self.key(), inputs=INPUTS),
+                              qs.Accepted)
+
+    def test_a_redraft_counts_toward_the_day_and_not_the_create_minute(self):
+        rid = self.make("confirm", "awaiting_confirmation")
+        self.reset_quotas()
+        self.service.draft(self.ctx("confirm"), rid, idempotency_key=self.key())
+        tenant = next(row for row in self.quota_state()[0] if row[0] == "tenant.a")
+        self.assertEqual(tenant[1:4], (0, 1, 0))  # minute, day, and 012's stored active_jobs never written
+
+    def test_third_active_service_job_of_a_tenant_is_refused_until_one_ends(self):
+        ready = self.make("confirm", "awaiting_confirmation")
+        self.create("confirm")
+        self.create("straight")  # Another caller of the same tenant: the cap is the tenant's.
+        self.assertEqual(self.active(), 2)
+        before = self.quota_state()
+        self.refused(lambda: self.create("confirm"), "QUOTA_EXCEEDED", registry.ACTIVE_JOB_RETRY_SECONDS)
+        self.refused(lambda: self.service.draft(self.ctx("confirm"), ready, idempotency_key=self.key()),
+                     "QUOTA_EXCEEDED", registry.ACTIVE_JOB_RETRY_SECONDS)
+        self.assertEqual(self.quota_state(), before)
+        self.assertEqual(self.request(ready).state, "awaiting_confirmation")
+        # Staff jobs and another tenant's jobs are not this tenant's.
+        self.assertIsInstance(self.create("staff"), qs.Accepted)
+        self.assertIsInstance(self.service.create(self.ctx("other_tenant"), idempotency_key=self.key(), inputs=INPUTS),
+                              qs.Accepted)
+        self.assertEqual(self.active(), 2)
+        self.runner.run_once()  # The oldest service job ends: one slot returns.
+        self.assertEqual(self.active(), 1)
+        self.assertIsInstance(self.create("confirm"), qs.Accepted)
+        self.refused(lambda: self.create("confirm"), "QUOTA_EXCEEDED", registry.ACTIVE_JOB_RETRY_SECONDS)
+
+    def test_every_terminal_path_returns_exactly_one_slot_and_a_late_finisher_returns_none(self):
+        def outcome(state, code):
+            return lambda r: qs.StepOutcome(state, error_code=code)
+
+        def run(rid):
+            self.runner.run_once()
+            return rid
+
+        def admin(sql, rid):
+            with self.admin() as connection:
+                connection.execute(self.dialect.sql(sql), (rid,))
+
+        def slow_expiry(request):
+            self.now += qs.RESULT_SECONDS
+            return qs.StepOutcome("ok", {"lines": []})
+
+        def drive(name):
+            owner = "straight" if name in ("completed", "claims_used_up") else "confirm"
+            rid = self.create(owner).request_id
+            if name in ("completed", "awaiting_confirmation"):
+                return run(rid)
+            if name in ("needs_input", "failed_step", "recovery_required", "expired_while_held"):
+                self.steps.on["draft"] = {"needs_input": outcome("needs_input", "NEEDS_INPUT"),
+                                          "failed_step": outcome("failed", "ANALYSIS_FAILED"),
+                                          "recovery_required": raises(),
+                                          "expired_while_held": slow_expiry}[name]
+                return run(rid)
+            if name == "claims_used_up":
+                self.steps.on["price"] = raises()
+                for _ in range(qs.MAX_ATTEMPTS + 1):
+                    self.runner.run_once()
+                return rid
+            if name == "expiry_sweep":
+                self.now += qs.RESULT_SECONDS
+                self.service.expire_due()
+                return rid
+            if name == "claim_state_conflict":
+                admin("update public.sqag_quote_requests set state='failed', active_job_id=null where request_id=?", rid)
+                return run(rid)
+            if name == "prepare_state_conflict":
+                admin("update public.sqag_quote_requests set state='pricing' where request_id=?", rid)
+                return run(rid)
+            # late_finisher: the sweep ends the job while a worker holds its claim.
+            claim = self.runner.claim()
+            self.now += qs.RESULT_SECONDS
+            self.service.expire_due()
+            self.runner.run(claim)
+            return rid
+
+        paths = ("completed", "awaiting_confirmation", "needs_input", "failed_step", "recovery_required",
+                 "claims_used_up", "expired_while_held", "expiry_sweep", "claim_state_conflict",
+                 "prepare_state_conflict", "late_finisher")
+        for name in paths:
+            with self.subTest(path=name):
+                self.steps.reset()
+                self.reset_quotas()
+                self.assertEqual(self.active(), 0)
+                rid = drive(name)
+                job = self.job(self.last_job(rid))
+                self.assertEqual((job.state, job.active), ("failed" if job.error_code else "completed", 0))
+                self.assertEqual(self.active(), 0)
+                self.reset_quotas()
+                self.create("confirm")
+                self.create("confirm")
+                self.refused(lambda: self.create("confirm"), "QUOTA_EXCEEDED", registry.ACTIVE_JOB_RETRY_SECONDS)
+                self.drain()
+                self.assertEqual(self.active(), 0)
+
+    def test_replay_at_every_cap_returns_the_receipt_and_charges_nothing(self):
+        ready = self.make("confirm", "awaiting_confirmation")
+        self.steady()
+        self.reset_quotas()
+        context = self.ctx("confirm")
+        first = self.service.create(context, idempotency_key="same", inputs=INPUTS)
+        redraft = self.service.draft(context, ready, idempotency_key="redraft")
+        self.fill(creates=registry.CREATES_PER_MINUTE_PER_TENANT,
+                  daily=registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        before = self.quota_state()
+        again = self.service.create(context, idempotency_key="same", inputs=INPUTS)
+        self.assertEqual((again.request_id, again.job_id, again.replayed), (first.request_id, first.job_id, True))
+        again = self.service.draft(context, ready, idempotency_key="redraft")
+        self.assertEqual((again.job_id, again.replayed), (redraft.job_id, True))
+        self.assertEqual(self.quota_state(), before)
+
+    def test_reads_past_120_a_minute_are_rate_limited_for_that_caller_only(self):
+        mine = self.make("confirm", "awaiting_confirmation")
+        theirs = self.make("straight", "completed")
+        self.steady()
+        self.reset_quotas()
+        self.fill(reads=registry.POLLS_PER_MINUTE_PER_CALLER - 2)
+        self.assertEqual(self.command("poll", "confirm", mine), "ok")
+        self.assertEqual(self.command("basis", "confirm", mine), "ok")
+        before = self.quota_state()
+        for command in ("poll", "basis", "result", "artifact"):
+            self.assertEqual(self.command(command, "confirm", mine), "RATE_LIMITED", command)
+        self.refused(lambda: self.service.basis(self.ctx("confirm"), mine), "RATE_LIMITED", "minute")
+        self.assertEqual(self.quota_state(), before)
+        self.assertEqual(self.reads_charged(), registry.POLLS_PER_MINUTE_PER_CALLER)
+        self.assertEqual(self.command("basis", "straight", theirs), "ok")  # Same tenant, its own bucket.
+        self.assertEqual(self.reads_charged("caller.straight"), 1)
+
+    def test_every_read_and_command_rechecks_authority_and_a_refusal_charges_nothing(self):
+        rid = self.make("confirm", "awaiting_confirmation")
+        tenant = "update public.sqag_quote_api_tenants set {} where tenant_id='tenant.a'"
+        caller = "update public.sqag_quote_api_callers set {} where caller_id='caller.confirm'"
+        grant = "update public.sqag_quote_api_caller_grants set {} where caller_id='caller.confirm'"
+        changes = (
+            (tenant.format("state='revoked', revoked_at=1"), tenant.format("state='active', revoked_at=null")),
+            (caller.format("state='revoked', revoked_at=1"), caller.format("state='active', revoked_at=null")),
+            (tenant.format("state='disabled'"), tenant.format("state='active'")),
+            (caller.format("state='disabled'"), caller.format("state='active'")),
+            (grant.format("scopes='quote.write'"), grant.format("scopes='quote.read quote.write'")),
+            (tenant.format(f"expires_at=1"), tenant.format(f"expires_at={FAR}")),
+            (caller.format(f"expires_at=1"), caller.format(f"expires_at={FAR}")),
+            (tenant.format("authority_revision=authority_revision+1"), None),
+            (caller.format("authority_revision=authority_revision+1"), None),
+        )
+        for change, undo in changes:
+            context = self.ctx("confirm")
+            job = self.last_job(rid)
+            with self.admin() as connection:
+                connection.execute(self.dialect.sql(change))
+            before = self.quota_state()
+            calls = {"poll": lambda: self.service.poll(context, job),
+                     "basis": lambda: self.service.basis(context, rid),
+                     "result": lambda: self.service.result(context, rid),
+                     "artifact": lambda: self.service.artifact(context, rid, "xlsx"),
+                     "draft": lambda: self.service.draft(context, rid, idempotency_key=self.key()),
+                     "create": lambda: self.service.create(context, idempotency_key=self.key(), inputs=INPUTS)}
+            for name, call in calls.items():
+                with self.subTest(change=change, call=name):
+                    self.refused(call, "AUTH_REQUIRED")
+            self.assertEqual(self.quota_state(), before)
+            if undo:
+                with self.admin() as connection:
+                    connection.execute(self.dialect.sql(undo))
+
+    def test_a_read_that_passed_the_fence_is_charged_even_when_it_finds_nothing(self):
+        expired = self.make("confirm", "expired")
+        mine = self.make("confirm", "awaiting_confirmation")
+        theirs = self.make("straight", "completed")
+        self.reset_quotas()
+        context = self.ctx("confirm")
+        charged = (
+            (lambda: self.service.poll(context, "qj_missing"), "NOT_FOUND"),
+            (lambda: self.service.poll(context, self.last_job(theirs)), "NOT_FOUND"),
+            (lambda: self.service.basis(context, "qr_missing"), "NOT_FOUND"),
+            (lambda: self.service.basis(context, theirs), "NOT_FOUND"),
+            (lambda: self.service.result(context, theirs), "NOT_FOUND"),
+            (lambda: self.service.artifact(context, theirs, "xlsx"), "NOT_FOUND"),
+            (lambda: self.service.basis(context, expired), "RESULT_EXPIRED"),
+            (lambda: self.service.result(context, mine), "RESULT_NOT_READY"),
+        )
+        for number, (call, code) in enumerate(charged, start=1):
+            with self.subTest(case=number):
+                self.refused(call, code)
+                self.assertEqual(self.reads_charged(), number)
+        # Ids outside the path grammar are refused before the fence and cost nothing.
+        for call in (lambda: self.service.poll(context, "../x"), lambda: self.service.basis(context, "../x")):
+            self.refused(call, "NOT_FOUND")
+        self.assertEqual(self.reads_charged(), len(charged))
+
+    def test_quota_faults_are_capacity_unavailable_never_429_and_write_nothing(self):
+        rid = self.make("confirm", "awaiting_confirmation")
+        job = self.last_job(rid)
+        original_sql = self.registry._sql
+        faults = {
+            "no_audit_sink": lambda: mock.patch.object(self.registry, "_audit", None),
+            "audit_raises": lambda: mock.patch.object(self.audit, "fail", True),
+            "count_fails": lambda: mock.patch.object(qs._Store, "active_service_jobs",
+                                                     side_effect=RuntimeError("synthetic-count-canary")),
+            # Another writer moved the counter between the locked read and the compare-and-swap.
+            "counter_cas_lost": lambda: mock.patch.object(self.registry, "_sql", lambda sql: original_sql(sql).replace(
+                "counter_revision=?", "counter_revision=-1")),
+        }
+        for fault, patch in faults.items():
+            context = self.ctx("confirm")
+            calls = {"create": lambda: self.service.create(context, idempotency_key=self.key(), inputs=INPUTS),
+                     "draft": lambda: self.service.draft(context, rid, idempotency_key=self.key()),
+                     "poll": lambda: self.service.poll(context, job),
+                     "basis": lambda: self.service.basis(context, rid)}
+            for name, call in calls.items():
+                with self.subTest(fault=fault, call=name):
+                    self.reset_quotas()
+                    before = self.quota_state()
+                    with patch():
+                        if fault == "count_fails" and name in ("poll", "basis"):
+                            call()  # Reads never count jobs.
+                            continue
+                        error = self.refused(call, "CAPACITY_UNAVAILABLE")
+                    self.assertEqual(error.status, 503)
+                    self.assertEqual(self.quota_state(), before)
+                    self.assertEqual(self.request(rid).state, "awaiting_confirmation")
+
+    def test_two_racing_creates_at_one_active_job_accept_exactly_one(self):
+        self.create("confirm")
+        keys = itertools.count()
+        contexts = {"confirm": self.ctx("confirm"), "straight": self.ctx("straight")}
+        names = iter(("confirm", "straight"))
+        lock = threading.Lock()
+
+        def create():
+            with lock:
+                context = contexts[next(names)]
+            return self.service.create(context, idempotency_key=f"race-{next(keys)}", inputs=INPUTS)
+        results = self.race(create)
+        codes = sorted("ok" if isinstance(result, qs.Accepted) else result.code for result in results)
+        self.assertEqual(codes, ["QUOTA_EXCEEDED", "ok"], results)
+        self.assertEqual(self.active(), 2)
+
+    def test_running_jobs_never_exceed_the_runner_bound(self):
+        first_job = self.create("staff").job_id
+        second_job = self.create("staff").job_id
+        first, second = self.make_runner(), self.make_runner()
+        claim = first.claim()
+        self.assertEqual(claim.job_id, first_job)
+        self.assertIsNone(second.claim())  # One job already runs under a live lease.
+        self.now += qs.LEASE_SECONDS  # An elapsed lease holds no slot and is reclaimable.
+        reclaim = second.claim()
+        self.assertEqual((reclaim.job_id, reclaim.generation), (first_job, 2))
+        self.assertIsNone(first.claim())
+        second.run(reclaim)
+        claim = first.claim()
+        self.assertEqual(claim.job_id, second_job)
+        first.run(claim)
+        # Two runners racing over two queued jobs: exactly one claim.
+        self.create("staff")
+        self.create("staff")
+        claims = [c for c in self.race(self.make_runner().claim) if isinstance(c, qs.JobClaim)]
+        self.assertEqual(len(claims), 1, claims)
+        self.runner.run(claims[0])
+        self.drain()
+        self.assertEqual(self.count("sqag_quote_jobs") - self.finished_jobs(), 0)
+        # A bound of two lets two run at once, never three.
+        self.create("staff"), self.create("staff"), self.create("staff")
+        wide = self.make_runner(max_running=2)
+        self.assertIsNotNone(wide.claim())
+        self.assertIsNotNone(wide.claim())
+        self.assertIsNone(wide.claim())
+        for bound in (0, -1, True, 1.5, None, "1"):
+            with self.subTest(bound=bound), self.assertRaises(ValueError):
+                self.make_runner(max_running=bound)
+
+    def test_staff_are_not_charged_and_still_get_the_fresh_fence_on_reads(self):
+        rid = self.make("staff", "awaiting_confirmation")
+        self.create("confirm")
+        self.create("straight")
+        self.fill(creates=15, daily=100, reads=120)
+        before = len(self.audit.events)
+        self.assertIsInstance(self.service.draft(staff(), rid, idempotency_key=self.key()), qs.Accepted)
+        for _ in range(registry.POLLS_PER_MINUTE_PER_CALLER + 5):
+            self.service.basis(staff(), rid)
+        self.service.poll(staff(), self.last_job(rid))
+        self.assertEqual(len(self.audit.events), before)
+        self.staff_authority.revoked = True
+        for call in (lambda: self.service.basis(staff(), rid), lambda: self.service.poll(staff(), self.last_job(rid)),
+                     lambda: self.service.result(staff(), rid), lambda: self.service.artifact(staff(), rid, "xlsx")):
+            self.refused(call, "AUTH_REQUIRED")
+
+    def test_service_error_retry_after_is_bounded_and_only_for_429(self):
+        self.assertEqual(qs.ServiceError("RATE_LIMITED", retry_after=1).retry_after, 1)
+        self.assertEqual(qs.ServiceError("QUOTA_EXCEEDED", retry_after=86400).retry_after, 86400)
+        self.assertIsNone(qs.ServiceError("NOT_FOUND").retry_after)
+        for code, value in (("RATE_LIMITED", 0), ("RATE_LIMITED", 86401), ("RATE_LIMITED", True),
+                            ("RATE_LIMITED", 1.0), ("AUTH_REQUIRED", 60), ("CAPACITY_UNAVAILABLE", 60)):
+            with self.subTest(code=code, value=value), self.assertRaises(ValueError):
+                qs.ServiceError(code, retry_after=value)
+
+    def finished_jobs(self):
+        with self.transaction() as connection:
+            row = connection.execute(self.dialect.sql(
+                "select count(*) as n from public.sqag_quote_jobs where active=0")).fetchone()
+        return qs._row(row, ("n",))["n"]
+
     def count(self, table):
         with self.transaction() as connection:
             row = connection.execute(self.dialect.sql(f"select count(*) as n from public.{table}")).fetchone()
@@ -651,6 +1070,14 @@ class ServiceCases:
 
 
 class SQLiteQuoteServiceTest(ServiceCases, unittest.TestCase):
+    clock_slack = 0
+
+    def registry_now(self):
+        return self.now
+
+    def steady(self):
+        """The fixture clock only moves when a test moves it."""
+
     def admin(self):
         """Test-only changes to registry, workspace and job rows (an operator's, not the app's)."""
         return self.transaction()
@@ -669,7 +1096,9 @@ class SQLiteQuoteServiceTest(ServiceCases, unittest.TestCase):
             seed_sql(connection.execute)
             connection.commit()
         self.dialect = qs.SQLiteDialect()
-        self.registry = registry.SQLiteCredentialRegistry(connection_factory=self.transaction, clock=lambda: self.now)
+        self.audit = QuotaAudit()
+        self.registry = registry.SQLiteCredentialRegistry(connection_factory=self.transaction, clock=lambda: self.now,
+                                                          audit_sink=self.audit)
         self.build()
 
     @contextlib.contextmanager
@@ -707,6 +1136,21 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
     """Runs as sqag_runtime with only the grants migration 014 and the privilege contract give."""
 
     migration_head = "014_quote_service_postgres.sql"
+    clock_slack = 2  # The registry's buckets follow the database clock, which keeps moving.
+
+    def registry_now(self):
+        with self.admin() as connection:
+            row = connection.execute("select floor(extract(epoch from clock_timestamp()))::bigint as now").fetchone()
+        return int(row["now"])
+
+    def steady(self):
+        """Start a bucket-sensitive case well inside a minute (and a UTC day), so no edge passes mid-case."""
+        now = self.registry_now()
+        wait = max(0, now % 60 - 44) and 61 - now % 60
+        if now % 86400 >= 86400 - 60:
+            wait = 86401 - now % 86400
+        if wait:
+            time.sleep(wait)
 
     def setUp(self):
         import psycopg
@@ -727,7 +1171,8 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
             seed_sql(lambda sql, params: connection.execute(sql.replace("?", "%s"), params))
             connection.commit()
         self.dialect = qs.PostgresDialect()
-        self.registry = registry.PostgresCredentialRegistry(connection_factory=self.transaction)
+        self.audit = QuotaAudit()
+        self.registry = registry.PostgresCredentialRegistry(connection_factory=self.transaction, audit_sink=self.audit)
         self.build()
 
     def test_receipt_a_racing_staff_twin_committed_first_is_replayed_after_the_unique_retry(self):
@@ -758,6 +1203,67 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
                          (first.request_id, first.job_id, True, False))
         self.assertEqual((self.count("sqag_quote_requests"), self.count("sqag_quote_jobs"),
                           self.count("sqag_quote_receipts")), (1, 1, 1))
+
+    def test_create_at_the_cap_neither_waits_on_nor_blocks_the_runner_and_expiry_sweep(self):
+        # Lock order (#306 D1 L4): the create holds tenant then caller while it counts active jobs; the
+        # runner (request then job) and the sweep (request then job) take no registry row, so both
+        # finish while the create still holds its locks, with no deadlock, whichever way the count lands.
+        for order, expected in (("counted_before", "QUOTA_EXCEEDED"), ("counted_after", "ok")):
+            with self.subTest(order=order):
+                self.drain()
+                self.reset_quotas()
+                self.create("confirm")
+                claim = self.runner.claim()
+                second = self.create("straight")
+                # The schema needs created_at < uploads_expire_at <= expires_at, so expire the second
+                # request one second after it was made and move the clock there.
+                with self.admin() as connection:
+                    connection.execute("update public.sqag_quote_requests set uploads_expire_at=?, expires_at=? "
+                                       "where request_id=?", (self.now + 1, self.now + 1, second.request_id))
+                self.now += 1
+                self.assertEqual(self.active(), 2)
+                context = self.ctx("confirm")
+                counted, go, outcome = threading.Event(), threading.Event(), {}
+                original = qs._Store.active_service_jobs
+
+                def paused(store, connection, ctx):
+                    if order == "counted_before":
+                        number = original(store, connection, ctx)
+                        counted.set()
+                        go.wait(30)
+                        return number
+                    counted.set()
+                    go.wait(30)
+                    return original(store, connection, ctx)
+
+                def run(name, call):
+                    try:
+                        outcome[name] = call()
+                    except qs.ServiceError as error:
+                        outcome[name] = error.code
+                    except BaseException as error:  # A deadlock (40P01) or lock timeout lands here.
+                        outcome[name] = error
+
+                with mock.patch.object(qs._Store, "active_service_jobs", paused):
+                    create = threading.Thread(target=run, args=("create", lambda: self.service.create(
+                        context, idempotency_key=f"cap-{order}", inputs=INPUTS)))
+                    create.start()
+                    self.assertTrue(counted.wait(30))
+                    others = [threading.Thread(target=run, args=("runner", lambda: self.runner.run(claim))),
+                              threading.Thread(target=run, args=("sweep", self.service.expire_due))]
+                    for worker in others:
+                        worker.start()
+                    for worker in others:
+                        worker.join(30)
+                    self.assertFalse(any(worker.is_alive() for worker in others), "waited on the create's locks")
+                    go.set()
+                    create.join(30)
+                    self.assertFalse(create.is_alive())
+                self.assertEqual((outcome["runner"], outcome["sweep"]), (None, 1), outcome)
+                got = "ok" if isinstance(outcome["create"], qs.Accepted) else outcome["create"]
+                self.assertEqual(got, expected, outcome)
+                self.assertEqual(self.request(second.request_id).state, "expired")
+                self.assertLessEqual(self.active(), registry.ACTIVE_JOBS_PER_TENANT)
 
     @contextlib.contextmanager
     def admin(self):

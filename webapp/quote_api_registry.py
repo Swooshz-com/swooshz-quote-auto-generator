@@ -4,7 +4,13 @@ PostgreSQL connections must authenticate directly as sqag_runtime and use READ
 COMMITTED. SQLite is a synthetic-fixture adapter only, with explicit fixture DDL.
 Mutation callers own the transaction and must supply a trusted audit sink whose
 stage(connection, event) enlists durable evidence in that same transaction.
-No production audit sink, operator protocol or exactly-once job release is wired.
+No production audit sink or operator protocol is wired.
+Sandbox quotas: creates use the tenant's minute and UTC-day buckets, redrafts the day
+bucket, every read the caller's minute bucket. The active-job cap is not a stored counter:
+the caller passes a count of the tenant's active jobs, read after the tenant row lock, so
+a job's slot returns when its durable job row leaves the active state (migration 012's
+active_jobs column is no longer read or written). A real cap raises RegistryLimited,
+never RegistryDenied, so a cap is never mistaken for lost authority.
 A caller's operations come from its named scopes and its caller policy from
 sqag_quote_api_caller_grants (migration 014); a caller without a grant row keeps its
 migration 012 operations_mask and confirms first. Both adapters need migration 014.
@@ -24,9 +30,14 @@ MAX_REVISION = 9223372036854775806
 CREATES_PER_MINUTE_PER_TENANT = 15
 ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT = 100
 ACTIVE_JOBS_PER_TENANT = 2
+# Every read counts (status, basis, result, file); the published limit keeps its v1 name.
 POLLS_PER_MINUTE_PER_CALLER = 120
 MAX_TIME = 253402300799
 OPERATIONS = CATALOGUE.stored_operations()
+JOB_OPERATIONS = CATALOGUE.names(scope="quote.write")
+READ_OPERATIONS = CATALOGUE.names(scope="quote.read")
+# Retry-After for the active-job cap: no clock edge frees a slot, so ask again in a minute.
+ACTIVE_JOB_RETRY_SECONDS = 60
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", re.ASCII)
 RESOURCE = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 CREDENTIAL = re.compile(r"[A-Za-z0-9_-]{21}[AQgw]", re.ASCII)
@@ -58,7 +69,21 @@ class RegistryError(RuntimeError):
 
 
 class RegistryDenied(RegistryError):
-    """Missing, foreign, stale, expired or exhausted authority; no writes."""
+    """Missing, foreign, stale or expired authority; no writes."""
+
+
+class RegistryLimited(Exception):
+    """A real sandbox cap; no writes. Not a RegistryError: a cap is neither lost authority nor
+    a fault. code: RATE_LIMITED (a minute bucket) or QUOTA_EXCEEDED (the day bucket or the
+    active-job cap). retry_after: whole seconds, from the database clock."""
+
+    def __init__(self, code, retry_after):
+        if code not in ("RATE_LIMITED", "QUOTA_EXCEEDED") or type(retry_after) is not int \
+                or not 1 <= retry_after <= 86400:
+            raise RegistryError()
+        super().__init__(code)
+        self.code = code
+        self.retry_after = retry_after
 
 
 def _require(condition):
@@ -256,9 +281,11 @@ class PostgresCredentialRegistry:
         try:
             yield
             connection.execute("release savepoint sqag_registry_counter")
-        except Exception:
+        except Exception as exc:
             connection.execute("rollback to savepoint sqag_registry_counter")
             connection.execute("release savepoint sqag_registry_counter")
+            if isinstance(exc, (RegistryDenied, RegistryLimited)):
+                raise
             raise RegistryError() from None
 
     @staticmethod
@@ -269,17 +296,24 @@ class PostgresCredentialRegistry:
         current = now // size * size
         return current, count if start == current else 0
 
-    def reserve(self, connection, context, operation):
-        """Counter primitive only; durable receipt/outbox admission is not supplied."""
+    def reserve(self, connection, context, operation, *, active_jobs=None, check_only=False):
+        """Charge one admitted call to the sandbox quotas inside the caller's transaction.
+
+        Locks tenant then caller and rechecks authority first, so a cap never hides lost authority.
+        active_jobs(connection) counts the tenant's active jobs: job-creating operations need it, and
+        it runs only after the tenant row lock, so it sees every committed earlier job. check_only
+        runs the same checks and writes nothing (a precheck before costly work; the binding charge
+        runs later). Durable receipt/outbox admission is not supplied here."""
         try:
-            self._reserve(connection, context, operation)
-        except RegistryError:
+            self._reserve(connection, context, operation, active_jobs, check_only)
+        except (RegistryError, RegistryLimited):
             raise
         except Exception:
             raise RegistryError() from None
 
-    def _reserve(self, connection, context, operation):
-        _require(operation in ("create", "poll") and self._audit is not None)
+    def _reserve(self, connection, context, operation, active_jobs, check_only):
+        _require(operation in JOB_OPERATIONS | READ_OPERATIONS and self._audit is not None
+                 and type(check_only) is bool and (active_jobs is not None) == (operation in JOB_OPERATIONS))
         self._identity(connection)
         with self._atomic(connection):
             t, c, now = self._locked(connection, context, operation)
@@ -288,30 +322,42 @@ class PostgresCredentialRegistry:
                                            CREATES_PER_MINUTE_PER_TENANT)
             day, daily = self._bucket(t["create_day_start"], t["create_day_count"], now, 86400,
                                       ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
-            poll_minute, polls = self._bucket(c["poll_minute_start"], c["poll_minute_count"], now, 60,
+            read_minute, reads = self._bucket(c["poll_minute_start"], c["poll_minute_count"], now, 60,
                                               POLLS_PER_MINUTE_PER_CALLER)
-            _integer(t["active_jobs"], 0, ACTIVE_JOBS_PER_TENANT)
-            if operation == "create":
-                if (creates >= CREATES_PER_MINUTE_PER_TENANT or daily >= ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT
-                        or t["active_jobs"] >= ACTIVE_JOBS_PER_TENANT):
-                    raise RegistryDenied()
-                changed = connection.execute(self._sql(
-                    "update public.sqag_quote_api_tenants set create_minute_start=?, create_minute_count=?, "
-                    "create_day_start=?, create_day_count=?, active_jobs=?, counter_revision=counter_revision+1 "
-                    "where tenant_id=? and counter_revision=?"),
-                    (minute, creates + 1, day, daily + 1, t["active_jobs"] + 1, t["tenant_id"], t["counter_revision"]))
-                _require(changed.rowcount == 1)
-                changed = connection.execute(self._sql(
-                    "update public.sqag_quote_api_callers set counter_revision=counter_revision+1 "
-                    "where tenant_id=? and caller_id=? and counter_revision=?"),
-                    (c["tenant_id"], c["caller_id"], c["counter_revision"]))
+            tenant, caller = {}, {}
+            if operation in READ_OPERATIONS:
+                if reads >= POLLS_PER_MINUTE_PER_CALLER:
+                    raise RegistryLimited("RATE_LIMITED", read_minute + 60 - now)
+                caller.update(poll_minute_start=read_minute, poll_minute_count=reads + 1)
             else:
-                if polls >= POLLS_PER_MINUTE_PER_CALLER:
-                    raise RegistryDenied()
+                active = active_jobs(connection)
+                _require(type(active) is int and active >= 0)
+                # The longest wait first: a caller told to retry sooner would only be refused again.
+                if operation in ("create", "draft"):
+                    if daily >= ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT:
+                        raise RegistryLimited("QUOTA_EXCEEDED", day + 86400 - now)
+                    tenant.update(create_day_start=day, create_day_count=daily + 1)
+                if active >= ACTIVE_JOBS_PER_TENANT:
+                    raise RegistryLimited("QUOTA_EXCEEDED", ACTIVE_JOB_RETRY_SECONDS)
+                if operation == "create":
+                    if creates >= CREATES_PER_MINUTE_PER_TENANT:
+                        raise RegistryLimited("RATE_LIMITED", minute + 60 - now)
+                    tenant.update(create_minute_start=minute, create_minute_count=creates + 1)
+            if check_only:
+                return
+            # Each charged row moves by revision CAS; the caller row always does, as the charge's record.
+            if tenant:
+                names = sorted(tenant)
                 changed = connection.execute(self._sql(
-                    "update public.sqag_quote_api_callers set poll_minute_start=?, poll_minute_count=?, "
-                    "counter_revision=counter_revision+1 where tenant_id=? and caller_id=? and counter_revision=?"),
-                    (poll_minute, polls + 1, c["tenant_id"], c["caller_id"], c["counter_revision"]))
+                    "update public.sqag_quote_api_tenants set " + "".join(f"{name}=?, " for name in names) +
+                    "counter_revision=counter_revision+1 where tenant_id=? and counter_revision=?"),
+                    (*(tenant[name] for name in names), t["tenant_id"], t["counter_revision"]))
+                _require(changed.rowcount == 1)
+            names = sorted(caller)
+            changed = connection.execute(self._sql(
+                "update public.sqag_quote_api_callers set " + "".join(f"{name}=?, " for name in names) +
+                "counter_revision=counter_revision+1 where tenant_id=? and caller_id=? and counter_revision=?"),
+                (*(caller[name] for name in names), c["tenant_id"], c["caller_id"], c["counter_revision"]))
             _require(changed.rowcount == 1)
             # A closed event carries no policy, verifier or identity content.
             self._audit.stage(connection, {"operation": operation, "state": "reserved"})
