@@ -1720,6 +1720,30 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   with its support reference, and the log holds the stage, reason and counts
   only (no row text). No rows are ever left out to make it fit.
 
+## Draft pricing id containment
+
+No draft row names a pricing id outside the selected pricing reference (#334
+row 4). `completed_draft_with_pricing_reference_snapshot` in `webapp/server.py`
+is the one exit every draft takes (single-pass, batched, Re-analyse, the
+applied staff booth size, local fallback and the Quotation API draft step); it
+clears such an id with `line_items_without_foreign_pricing_ids`. Run
+`python -m unittest tests.test_pricing_id_containment` after any change to
+draft normalisation, the completion step, pricing authority context or
+unmatched-row deferral offers.
+
+- A mocked provider row naming an invented id comes back with no id, in its
+  pricing authority context too, unmatched and unpriced; the catalogue row
+  next to it still matches and prices at the reference price.
+- Every basis line and row pairing (no id, a valid id for another object, the
+  same invented id, a line quoting a reference row) leaves no invented id and
+  grants no price; so do Re-analyse over a saved draft, a batched large-PDF
+  draft and the applied staff booth size.
+- The cleared row gets the same deferral offer as a row sent without an id,
+  and the deferral holds through the normalize route and the generator brief,
+  neither of which holds the invented id.
+- A basis chat (Re) reply that plants a pricing id is refused by its contract.
+- Saved rows from drafts made before this rule are not rewritten.
+
 ## Pricing match measurement
 
 `scripts/measure_pricing_matches.py` reads a guarded copy of live and writes

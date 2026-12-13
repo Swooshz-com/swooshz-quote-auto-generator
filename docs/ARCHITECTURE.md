@@ -15,6 +15,13 @@ are too large for one request stops the draft before any AI call with a fixed
 staff message; rows are never left out to make it fit. The draft's forensic
 counts record `catalog_rows_sent` and `catalog_rows_omitted`.
 
+Only a row of the selected pricing reference can grant a price, so a draft row
+whose `pricing_keyword` names any other id is already unmatched. The completion
+step every draft leaves through (`completed_draft_with_pricing_reference_snapshot`)
+also clears that id, in the row's pricing authority context too, so no id from
+outside the reference reaches the draft, saved state or generator brief. The
+row then gets the same deferral offer as an unmatched row sent without an id.
+
 The runner sends a single prepared draft or coordinates observations and
 synthesis. The server adapter builds and validates the existing provider
 requests and admits their responses. The existing batch runner, send budget

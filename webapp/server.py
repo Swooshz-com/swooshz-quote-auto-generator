@@ -27307,20 +27307,17 @@ def normalize_ai_draft(
         # Later stages see these rows re-unit to their catalogue items; only this stage still
         # holds the unit the provider measured each row in, so it is carried forward internally.
         result["_pricing_analysis_source_units"] = source_units
+        actual_ids = pricing_reference_canonical_ids(catalog_lookup)
+        # A row naming an id outside the reference is an unmatched row without one (#334 row 4).
         result["_unmatched_source_measurements"] = {
             row["source_basis_line_id"]: [pricing_ledger_quantity(row.get("quantity")), canonical_pricing_authority_unit(row.get("unit"))]
             for row in raw_line_items
-            if isinstance(row, dict) and row.get("source_basis_line_id") and not clean_text(row.get("pricing_keyword"))
+            if isinstance(row, dict) and row.get("source_basis_line_id") and clean_text(row.get("pricing_keyword")) not in actual_ids
         }
         seal = issue_pricing_analysis_seal(payload, line_items, auth_session=auth_session, source_units=source_units)
         if seal is not None:
             result["pricing_analysis_seal"] = seal
         snapshot = pricing_reference_snapshot_for_payload(payload)
-        actual_ids = {
-            clean_text(item.get("id"))
-            for item in catalog_lookup.values()
-            if isinstance(item, dict) and clean_text(item.get("id"))
-        }
         raw_authorities = [raw for raw in raw_line_items if isinstance(raw, dict)]
         result["_forensic_pricing_counts"] = {
             "raw_provider_row_count": len(raw_line_items),
@@ -28948,6 +28945,42 @@ def log_protected_ai_draft_block(
     write_local_log("ai_draft_protected_mode_blocked", details)
 
 
+def pricing_reference_canonical_ids(catalog_lookup: dict[str, Any]) -> frozenset[str]:
+    """The row ids of the selected pricing reference; a runtime lookup's other keys are aliases."""
+    return frozenset(
+        clean_text(item.get("id"))
+        for item in catalog_lookup.values()
+        if isinstance(item, dict) and clean_text(item.get("id"))
+    )
+
+
+def line_items_without_foreign_pricing_ids(
+    line_items: list[Any],
+    canonical_ids: frozenset[str],
+) -> list[Any]:
+    """No draft row names a pricing id outside the selected pricing reference (#334 row 4).
+
+    Only a reference row can grant a catalogue price, so normalisation never priced such a row
+    from the reference. Its id is cleared here, in its pricing authority's row context too, so
+    the row reads like one the AI sent without an id; nothing about its price changes.
+    """
+    cleaned: list[Any] = []
+    for row in line_items:
+        keyword = clean_text(row.get("pricing_keyword")) if isinstance(row, dict) else ""
+        if not keyword or keyword in canonical_ids:
+            cleaned.append(row)
+            continue
+        row = {**row, "pricing_keyword": ""}
+        authority = row.get("pricing_authority")
+        context = authority.get("context") if isinstance(authority, dict) else None
+        if isinstance(context, dict) and (
+            canonical_pricing_authority_text(context.get("pricing_keyword")) == canonical_pricing_authority_text(keyword)
+        ):
+            row["pricing_authority"] = {**authority, "context": {**context, "pricing_keyword": ""}}
+        cleaned.append(row)
+    return cleaned
+
+
 def completed_draft_with_pricing_reference_snapshot(
     payload: dict[str, Any],
     result: dict[str, Any],
@@ -28972,6 +29005,13 @@ def completed_draft_with_pricing_reference_snapshot(
     completed = dict(result)
     completed["pricing_reference_basis"] = pricing_reference_snapshot_basis(snapshot)
     measurements = completed.pop("_unmatched_source_measurements", {})
+    if isinstance(completed.get("line_items"), list):
+        completed["line_items"] = line_items_without_foreign_pricing_ids(
+            completed["line_items"],
+            pricing_reference_canonical_ids(
+                pricing_catalog_runtime_lookup(pricing_reference_catalog_payload(snapshot.detail()))
+            ),
+        )
     if completed.get("source") != "local" and completed.get("line_items"):
         completed["line_items"] = project_deferred_pricing(
             {**payload, "quote_basis_sections": completed.get("quote_basis_sections", [])},
