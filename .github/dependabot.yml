@@ -5,6 +5,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      pip-patch-and-minor:
+        update-types: ["patch", "minor"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -23,3 +26,9 @@ updates:
     groups:
       npm-patch-and-minor:
         update-types: ["patch", "minor"]
+  - package-ecosystem: "docker"
+    directory: "/blender_helper"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
