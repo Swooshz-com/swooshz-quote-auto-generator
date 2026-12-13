@@ -25,6 +25,8 @@ SCHEMA_ID = "sqag.quote-template.v1"
 MAX_DEFINITION_BYTES = 64 * 1024
 MAX_BLOCKS = 30
 MAX_FREE_TEXT_BLOCKS = 10
+# One quote details block per field it can show (QUOTE_FIELDS other than blank).
+MAX_QUOTE_DETAILS_BLOCKS = 3
 MAX_TABLE_COLUMNS = 8
 MIN_GRID_COLUMNS = 4
 MAX_GRID_COLUMNS = 12
@@ -568,9 +570,18 @@ def _check_layout(blocks: list[dict[str, Any]], grid: dict[str, Any]) -> None:
     for block in blocks:
         counts[block["type"]] = counts.get(block["type"], 0) + 1
     for block_type in BLOCK_TYPES:
-        limit = MAX_FREE_TEXT_BLOCKS if block_type == "free_text" else 1
+        limit = MAX_FREE_TEXT_BLOCKS if block_type == "free_text" else MAX_QUOTE_DETAILS_BLOCKS if block_type == "quote_details" else 1
         if counts.get(block_type, 0) > limit:
             _refuse("blocks", f"may have at most {limit} {block_type} block(s)")
+    # Quote details may be split so the date and the title move apart; each field still prints once.
+    quote_fields: set[str] = set()
+    for index, block in enumerate(blocks):
+        if block["type"] != "quote_details":
+            continue
+        for field in block["fields"]:
+            if field != "blank" and field in quote_fields:
+                _refuse(f"blocks[{index}].fields", f"{field} is already in another quote details block")
+            quote_fields.add(field)
     for required in ("item_table", "totals"):
         if not counts.get(required):
             _refuse("blocks", f"needs a {required} block")
