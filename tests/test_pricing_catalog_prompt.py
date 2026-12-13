@@ -91,7 +91,7 @@ class PromptCatalogTest(unittest.TestCase):
         for source, payload in (("file", self.payload()), ("snapshot", snapshot_payload)):
             with self.subTest(source=source):
                 catalog = webapp.prompt_catalog_for_payload(payload)
-                self.assertEqual(prompt_catalog_ids(webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog)), expected)
+                self.assertEqual(prompt_catalog_ids(existing.draft_prompt(payload)), expected)
                 self.assertEqual([row["id"] for row in catalog.rows], expected)
                 self.assertEqual(catalog.forensic_counts(), {"catalog_rows_sent": ROW_COUNT, "catalog_rows_omitted": 0})
 
@@ -144,19 +144,77 @@ class PromptCatalogTest(unittest.TestCase):
 
     def test_prompt_builder_runs_the_size_stop_itself(self):
         payload = self.payload()
+        payload["_pricing_reference_snapshot"] = webapp.capture_pricing_reference_snapshot(payload)
         catalog = webapp.prompt_catalog_for_payload(payload)
-        with mock.patch.object(webapp, "MAX_PROMPT_CATALOG_CHARS", 20_000):
-            with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
-                webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog)
+        fits = self.fitting_input_tokens(payload)
+        self.assertEqual(prompt_catalog_ids(webapp.build_quote_draft_prompt(
+            payload, prompt_catalog=catalog, input_tokens=fits)), [row["id"] for row in catalog.rows])
+        with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
+            webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog, input_tokens=fits - 1)
         self.assertEqual(stopped.exception.diagnostics["request_validation_stage"], "pricing_catalog")
         self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "pricing_reference_too_large")
 
+    # PR 514 G2 L2 (owner INT-SQAG-202612140001): the stop follows the draft route's own input size.
+    def fitting_input_tokens(self, payload):
+        """The smallest route input size whose stop lets this payload's catalogue through, read as a draft
+        reads it: from the captured pricing reference snapshot."""
+        captured = {**payload, "_pricing_reference_snapshot": webapp.capture_pricing_reference_snapshot(payload)}
+        prompt_chars = len(json.dumps(webapp.prompt_catalog_for_payload(captured).rows, ensure_ascii=True))
+        return webapp.DRAFT_INPUT_RESERVE_TOKENS + -(-prompt_chars // webapp.DRAFT_CHARS_PER_TOKEN)
+
+    def with_input_tokens(self, standard, high_quality):
+        values = {"OPENROUTER_DRAFT_INPUT_TOKENS": str(standard),
+                  "OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS": str(high_quality)}
+        return mock.patch.object(webapp, "read_dotenv_value",
+                                 side_effect=lambda name: values.get(name, existing.synthetic_draft_dotenv_value(name)))
+
+    def finish_job(self, payload):
+        with mock.patch.object(webapp, "set_job_state") as state:
+            webapp.finish_draft_job("synthetic-job", payload)
+        return state.call_args.kwargs["result"]
+
+    def test_each_draft_mode_stops_on_its_own_route_input_size(self):
+        # The other mode's route is set too small, so a pass proves each mode reads only its own key.
+        for mode, other_mode in (("standard", "high_quality"), ("high_quality", "standard")):
+            payload = {**self.payload(), "analysis_mode": mode}
+            fits = self.fitting_input_tokens(payload)
+            for case, size in (("fits", fits), ("short", fits - 1)):
+                with self.subTest(mode=mode, case=case):
+                    self.send.reset_mock()
+                    routes = {mode: size, other_mode: fits - 1 if case == "fits" else fits}
+                    with self.with_input_tokens(routes["standard"], routes["high_quality"]):
+                        if case == "fits":
+                            result = webapp.draft_quote_basis(payload)
+                            self.assertEqual(result["status"], "drafted")
+                            self.assertEqual(self.send.call_count, 1)
+                            continue
+                        result = self.finish_job(payload)
+                    self.send.assert_not_called()
+                    self.assertEqual(result["status"], "failed")
+                    self.assertEqual(result["limit_message"], webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE)
+
+    def test_draft_route_with_no_room_beyond_the_reserve_is_a_configuration_error(self):
+        # A route too small for the rest of a draft request fails as configuration, never as a too-large reference.
+        for size in (1000, None):
+            size = size or webapp.DRAFT_INPUT_RESERVE_TOKENS
+            with self.subTest(size=size):
+                self.send.reset_mock()
+                webapp.write_local_log.reset_mock()
+                with self.with_input_tokens(size, size):
+                    result = self.finish_job(self.payload())
+                self.send.assert_not_called()
+                self.assertEqual(result["status"], "failed")
+                self.assertNotEqual(result.get("limit_message"), webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE)
+                failure = next(call.args[1] for call in webapp.write_local_log.call_args_list
+                               if call.args[0] == "draft_failed")
+                self.assertNotEqual(failure.get("request_validation_reason"), "pricing_reference_too_large")
+
     def test_reference_too_large_for_one_request_stops_before_any_ai_call(self):
-        with (mock.patch.object(webapp, "MAX_PROMPT_CATALOG_CHARS", 20_000),
-              mock.patch.object(webapp, "set_job_state") as state):
-            webapp.finish_draft_job("synthetic-job", self.payload())
+        payload = self.payload()
+        size = self.fitting_input_tokens(payload) - 1
+        with self.with_input_tokens(size, size):
+            result = self.finish_job(payload)
         self.send.assert_not_called()
-        result = state.call_args.kwargs["result"]
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["limit_message"], webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE)
         self.assertIn(webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE, result["errors"][0])
@@ -165,10 +223,11 @@ class PromptCatalogTest(unittest.TestCase):
         self.assertEqual(failure["request_validation_stage"], "pricing_catalog")
         self.assertEqual(failure["request_validation_reason"], "pricing_reference_too_large")
         self.assertEqual(failure["catalog_rows_total"], ROW_COUNT)
-        self.assertEqual(failure["catalog_prompt_char_limit"], 20_000)
-        self.assertGreater(failure["catalog_prompt_chars"], 20_000)
+        self.assertEqual(failure["draft_input_tokens"], size)
+        limit = (size - webapp.DRAFT_INPUT_RESERVE_TOKENS) * webapp.DRAFT_CHARS_PER_TOKEN
+        self.assertEqual(failure["catalog_prompt_char_limit"], limit)
+        self.assertGreater(failure["catalog_prompt_chars"], limit)
         self.assertNotIn("synthetic module", json.dumps(failure))
-
 
 if __name__ == "__main__":
     unittest.main()

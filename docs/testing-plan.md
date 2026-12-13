@@ -1729,7 +1729,16 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   it picks rows 5 and 230 in a full draft (`draft_quote_basis`), single-pass and
   batched: row 230 is matched, sealed and granted exactly like row 5, and the
   forensic summary holds `catalog_rows_sent` 250 and `catalog_rows_omitted` 0.
-- A reference whose prompt rows pass `MAX_PROMPT_CATALOG_CHARS` stops the draft
+- The stop follows each draft route's own input size
+  (`OPENROUTER_DRAFT_INPUT_TOKENS`, `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`,
+  owner decision INT-SQAG-202612140001): the catalogue may use
+  `(input tokens - DRAFT_INPUT_RESERVE_TOKENS) x DRAFT_CHARS_PER_TOKEN`
+  characters. At the smallest fitting input size the draft is sent; one token
+  less stops it, for each mode on its own key. A route at or below the reserve
+  is a configuration error, never the too-large message.
+  `tests.test_openrouter_gateway` checks both keys are required whole numbers
+  on the draft routes only.
+- A reference whose prompt rows pass that limit stops the draft
   before any AI call: the failed job carries the fixed staff `limit_message`
   with its support reference, and the log holds the stage, reason and counts
   only (no row text). No rows are ever left out to make it fit.
