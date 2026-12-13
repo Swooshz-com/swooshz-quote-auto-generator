@@ -813,8 +813,10 @@ SENSITIVE_LOG_QUERY_KEYS = {
     "token",
 }
 TRANSIENT_OPENAI_HTTP_CODES = {408, 500, 502, 503, 504}
-MAX_PROMPT_CATALOG_ROWS = 180
-MAX_PROMPT_CATALOG_CHARS = 120000
+# Owner (13 Dec 2026, INT-SQAG-202612130005 Q4): the draft prompt carries every pricing reference row,
+# with no row limit. This is not a cut: a reference whose prompt rows pass it stops the draft before any
+# AI call, with a staff message (PromptCatalog.require_fits), so no row is ever left out silently.
+MAX_PROMPT_CATALOG_CHARS = 400_000
 MAX_PROMPT_CATALOG_DESCRIPTION_CHARS = 180
 MAX_PROMPT_CATALOG_ALIASES = 2
 MAX_PROMPT_CATALOG_MATCH_TERMS = 6
@@ -10099,7 +10101,7 @@ def pricing_reference_sections_and_catalogue_for_payload(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     runtime_reference = runtime_pricing_reference_from_payload(payload, auth_session=auth_session)
     if runtime_reference:
-        priced_items = local_pricing_reference_items(payload, limit=None, auth_session=auth_session, reference=runtime_reference)
+        priced_items = local_pricing_reference_items(payload, auth_session=auth_session, reference=runtime_reference)
         return pricing_reference_section_names_from_items(
             priced_items, use_reference_titles=True,
         ), runtime_reference.get("items") or []
@@ -22418,11 +22420,14 @@ SAFE_AI_OUTPUT_DIAGNOSTIC_KEYS = {
 
 
 DRAFT_REQUEST_VALIDATION_STAGES = frozenset({
-    "reference_media", "catalog_media", "rendered_pdf_media", "request_envelope",
+    "reference_media", "catalog_media", "rendered_pdf_media", "request_envelope", "pricing_catalog",
 })
 DRAFT_REQUEST_VALIDATION_REASONS = frozenset({
     "invalid_input", "invalid_media_format", "media_byte_limit", "media_dimension_limit", "media_decode_failed",
+    "pricing_reference_too_large",
 })
+# Counts only, for a pricing reference too large for one draft request.
+PROMPT_CATALOG_DIAGNOSTIC_KEYS = frozenset({"catalog_rows_total", "catalog_prompt_chars", "catalog_prompt_char_limit"})
 
 SAFE_AI_FAILURE_DIAGNOSTIC_KEYS = {
     # The rule (or error class) that refused an answer in normalisation: a plain name, never model text.
@@ -22459,6 +22464,7 @@ SAFE_AI_FAILURE_DIAGNOSTIC_KEYS = {
     "pdf_byte_limit",
     "source_byte_limit",
     "pdf_page_count_complete",
+    *PROMPT_CATALOG_DIAGNOSTIC_KEYS,
 }
 
 
@@ -22481,7 +22487,7 @@ def safe_ai_output_diagnostics(value: Any) -> dict[str, Any]:
                 diagnostics[key] = list(item)
             continue
         if key in {"pdf_total_pages", "pdf_total_bytes", "pdf_page_limit", "pdf_byte_limit",
-                   "source_byte_limit", "pdf_page_count_complete"}:
+                   "source_byte_limit", "pdf_page_count_complete"} | PROMPT_CATALOG_DIAGNOSTIC_KEYS:
             if type(item) is int and 0 <= item <= (1 << 63) - 1:
                 diagnostics[key] = item
             continue
@@ -22624,7 +22630,6 @@ def pricing_catalog_prompt_rows(reference_id: str | None = None, source: str = "
 
 def pricing_catalog_prompt_rows_from_reference(reference: dict[str, Any]) -> list[dict[str, Any]]:
     rows = []
-    total_chars = 0
     for item in reference.get("items") or []:
         if not isinstance(item, dict):
             continue
@@ -22664,17 +22669,12 @@ def pricing_catalog_prompt_rows_from_reference(reference: dict[str, Any]) -> lis
         visual_metadata = visual_reference_prompt_metadata(item.get("visual_references"))
         if visual_metadata:
             row["visual_references"] = visual_metadata
-        row_chars = len(json.dumps(row, ensure_ascii=True))
-        if rows and (len(rows) >= MAX_PROMPT_CATALOG_ROWS or total_chars + row_chars > MAX_PROMPT_CATALOG_CHARS):
-            break
         rows.append(row)
-        total_chars += row_chars
     return rows
 
 
 def local_pricing_reference_items(
     payload: dict[str, Any],
-    limit: int | None = MAX_PROMPT_CATALOG_ROWS,
     auth_session: dict[str, Any] | None = None,
     *,
     include_unpriced: bool = False,
@@ -22686,9 +22686,8 @@ def local_pricing_reference_items(
         return []
     visual_base_dir = runtime_pricing_reference_visual_base_dir(payload, auth_session=auth_session)
     raw_items = reference.get("items") if isinstance(reference.get("items"), list) else []
-    source_items = raw_items if limit is None else raw_items[:limit]
     items: list[dict[str, Any]] = []
-    for raw in source_items:
+    for raw in raw_items:
         if not isinstance(raw, dict):
             continue
         description = clean_text(raw.get("description"))[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS]
@@ -22743,26 +22742,63 @@ def local_pricing_reference_items(
     return items
 
 
+@dataclass(frozen=True)
+class PromptCatalog:
+    """The pricing reference rows one draft prompt carries: every row, never a cut (#446).
+
+    `reference_rows` counts the rows the reference holds; `omitted` is those not sent: rows with no
+    description, or unpriced rows of a reference read without a captured snapshot. Never a size cut.
+    """
+
+    rows: list[dict[str, Any]]
+    reference_rows: int
+
+    @property
+    def omitted(self) -> int:
+        return max(0, self.reference_rows - len(self.rows))
+
+    def forensic_counts(self) -> dict[str, int]:
+        return {"catalog_rows_sent": len(self.rows), "catalog_rows_omitted": self.omitted}
+
+    def require_fits(self) -> None:
+        """Stop the draft before any AI call when the rows cannot fit one request; never drop rows."""
+        prompt_chars = len(json.dumps(self.rows, ensure_ascii=True))
+        if prompt_chars > MAX_PROMPT_CATALOG_CHARS:
+            draft_request_invalid("pricing_catalog", "pricing_reference_too_large", diagnostics={
+                "catalog_rows_total": len(self.rows), "catalog_prompt_chars": prompt_chars,
+                "catalog_prompt_char_limit": MAX_PROMPT_CATALOG_CHARS,
+            })
+
+
+def prompt_catalog_for_payload(
+    payload: dict[str, Any],
+    auth_session: dict[str, Any] | None = None,
+) -> PromptCatalog:
+    """The one builder of the draft prompt's catalogue, for single-pass and batched drafts alike."""
+    if pricing_reference_authority_error(payload, auth_session=auth_session):
+        return PromptCatalog([], 0)
+    snapshot = pricing_reference_snapshot_for_payload(payload)
+    reference = runtime_pricing_reference_from_payload(payload, auth_session=auth_session)
+    if snapshot is not None or reference:
+        rows = local_pricing_reference_items(
+            payload, auth_session=auth_session, include_unpriced=snapshot is not None, reference=reference,
+        ) if reference else []
+        items = reference.get("items") if reference and isinstance(reference.get("items"), list) else []
+        return PromptCatalog(rows, sum(1 for item in items if isinstance(item, dict)))
+    # A file pack sends every row it holds (the builder skips only entries that are not rows).
+    rows = pricing_catalog_prompt_rows(
+        pricing_reference_id_from_payload(payload),
+        source=pricing_reference_source_from_payload(payload),
+    )
+    return PromptCatalog(rows, len(rows))
+
+
 def pricing_catalog_prompt_rows_for_payload(
     payload: dict[str, Any],
     profile_id: str | None = None,
     auth_session: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    if pricing_reference_authority_error(payload, auth_session=auth_session):
-        return []
-    snapshot = pricing_reference_snapshot_for_payload(payload)
-    if snapshot is not None:
-        return local_pricing_reference_items(
-            payload,
-            auth_session=auth_session,
-            include_unpriced=True,
-        )
-    if runtime_pricing_reference_from_payload(payload, auth_session=auth_session):
-        return local_pricing_reference_items(payload, auth_session=auth_session)
-    return pricing_catalog_prompt_rows(
-        pricing_reference_id_from_payload(payload),
-        source=pricing_reference_source_from_payload(payload),
-    )
+    return prompt_catalog_for_payload(payload, auth_session=auth_session).rows
 
 
 def visual_reference_prompt_metadata(value: Any) -> list[dict[str, Any]]:
@@ -22924,7 +22960,7 @@ STAFF_BOOTH_SIZE_RULE = (
 def build_quote_draft_prompt(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
-    *, response_contract=None,
+    *, response_contract=None, pricing_catalog: list[dict[str, Any]] | None = None,
 ) -> str:
     project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
     client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
@@ -22956,7 +22992,7 @@ def build_quote_draft_prompt(
         "analysis_findings": normalize_analysis_findings(payload.get("analysis_findings")),
         "clarification_answers": normalize_blocking_clarification_questions(payload.get("blocking_clarification_questions")),
         "pricing_reference_sections": pricing_reference_sections,
-        "pricing_catalog": pricing_catalog_prompt_rows_for_payload(
+        "pricing_catalog": pricing_catalog if pricing_catalog is not None else pricing_catalog_prompt_rows_for_payload(
             payload,
             profile.id if isinstance(profile, ProfilePack) else profile_id_from_payload(payload),
             auth_session=auth_session,
@@ -27576,6 +27612,12 @@ REFERENCE_IMAGE_DIMENSION_MESSAGE = (
 )
 
 
+PRICING_REFERENCE_TOO_LARGE_MESSAGE = (
+    "This pricing reference is too large for one AI analysis, so the analysis did not run and no rows were left out. "
+    "Ask an admin to shorten it (fewer rows or shorter row text), then run analysis again."
+)
+
+
 def draft_failure_message(diagnostics: dict[str, Any]) -> str:
     """Staff-safe message for a known reference limit; empty for anything else."""
     message = draft_limit_message(diagnostics.get("batch_failure_reason", ""))
@@ -27584,6 +27626,9 @@ def draft_failure_message(diagnostics: dict[str, Any]) -> str:
     if (diagnostics.get("request_validation_stage") == "reference_media"
             and diagnostics.get("request_validation_reason") == "media_dimension_limit"):
         return REFERENCE_IMAGE_DIMENSION_MESSAGE
+    if (diagnostics.get("request_validation_stage") == "pricing_catalog"
+            and diagnostics.get("request_validation_reason") == "pricing_reference_too_large"):
+        return PRICING_REFERENCE_TOO_LARGE_MESSAGE
     return ""
 
 
@@ -28420,7 +28465,10 @@ def request_openai_quote_basis(
     model = configuration.model
     begin_ai_transport_operation("draft_quote_basis", AI_PROVIDER_OPENROUTER, model)
     references = validate_draft_references(payload)
-    prompt = build_quote_draft_prompt(payload, auth_session=auth_session,
+    # Every pricing reference row reaches the prompt, which the single-pass and batched sends share (#446).
+    prompt_catalog = prompt_catalog_for_payload(payload, auth_session=auth_session)
+    prompt_catalog.require_fits()
+    prompt = build_quote_draft_prompt(payload, auth_session=auth_session, pricing_catalog=prompt_catalog.rows,
         **({"response_contract": configuration.response_contract} if configuration.response_contract else {}))
     prepared = prepare_draft_media(references)
     catalog_parts = []
@@ -28443,7 +28491,12 @@ def request_openai_quote_basis(
     draft_request = OpenAIDraftRequest(
         gateway, operation, configuration, prompt, catalog_parts, payload=payload, auth_session=auth_session,
     )
-    return QuoteDraftRunner(draft_request).run(prepared)
+    result = QuoteDraftRunner(draft_request).run(prepared)
+    if isinstance(result, dict):
+        counts = result.get("_forensic_pricing_counts")
+        result["_forensic_pricing_counts"] = {**(counts if isinstance(counts, dict) else {}),
+                                              **prompt_catalog.forensic_counts()}
+    return result
 
 
 def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, response_contract=None, quantity_repair=None):
@@ -33774,6 +33827,8 @@ def forensic_result_summary(result: dict[str, Any]) -> dict[str, Any]:
             "exact_authoritative_selector_match_count",
             "trusted_count_before_canonicalization",
             "trusted_count_after_canonicalization",
+            "catalog_rows_sent",
+            "catalog_rows_omitted",
         )
         safe_counts = {}
         for key in count_fields:

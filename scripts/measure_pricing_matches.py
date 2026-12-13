@@ -65,8 +65,8 @@ from webapp import server  # noqa: E402
 
 REPORT_SCHEMA = "sqag-pricing-match-measure/v1"
 DEFAULT_SINCE = dt.date(2026, 11, 26)
-# The draft prompt carried at most this many reference rows when the measured quotes were drafted
-# (webapp/server.py MAX_PROMPT_CATALOG_ROWS); a later release may lift it, so it is an option here.
+# The draft prompt carried at most this many reference rows before #446 slice S2 removed the row limit;
+# quotes drafted since then carry every row, so it is an option here.
 DEFAULT_PROMPT_ROW_CAP = 180
 # A staff pick shares fewer than this share of the line's words: the wording did not lead to it.
 LOW_OVERLAP_SHARE = 0.25
