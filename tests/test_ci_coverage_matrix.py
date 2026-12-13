@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 
@@ -31,8 +33,19 @@ GATE_JOB = 'validate'
 FAMILY = WORK_JOBS + (GATE_JOB,)
 # Required checks (or ones about to be) that wait for other jobs: each must run even when
 # a job it waits for failed, and then fail, since GitHub counts a skipped job as passed.
-WAITERS = ('quote-basis-click-budget', GATE_JOB)
+CLICK_BUDGET = 'quote-basis-click-budget'
+WAITERS = (CLICK_BUDGET, GATE_JOB)
 WAIT_STEP = 'Require every job this check waits for to pass'
+# The click budget check is required, so its wait step is the one command Toolkit's governance
+# check confirms: repo/scripts/run-tests.cjs --verify-jobs <set>, fed the needs results.
+WAIT_COMMAND = ROOT / 'repo/scripts/run-tests.cjs'
+
+
+def wait_command_step(job_set):
+    return (f'      - name: {WAIT_STEP}\n'
+            '        env:\n'
+            '          TEST_LEGS: ${{ toJSON(needs) }}\n'
+            f'        run: node repo/scripts/run-tests.cjs --verify-jobs {job_set}\n')
 NOT_CANCELLED = '${{ !cancelled() }}'
 LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} --of {legs} '
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
@@ -147,6 +160,20 @@ def check_waiter(job):
     return needs
 
 
+def check_wait_command(job, job_set):
+    """The job runs unless cancelled, and right after checkout the declared wait command, fed
+    every needs result, fails unless each job it waits for succeeded."""
+    header, blocks = job_parts(job)
+    if re.findall(r'^    if: (.+)$', header, re.M) != [NOT_CANCELLED]:
+        raise ValueError('A waiting required check must run with if: ${{ !cancelled() }}')
+    needs = needs_of(header)
+    if not needs or list(blocks)[:2] != ['Check out repository', WAIT_STEP]:
+        raise ValueError('A waiting required check must check every job it waits for right after checkout')
+    if blocks[WAIT_STEP] != wait_command_step(job_set):
+        raise ValueError('The wait check must run only the declared wait command on every needs result')
+    return needs
+
+
 def validate_commands(document, workflow, package, pinned=None):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     header, jobs = split_workflow(workflow)
@@ -167,7 +194,7 @@ def validate_commands(document, workflow, package, pinned=None):
     # environment, service and setup.
     if check_waiter(jobs[GATE_JOB]) != list(WORK_JOBS):
         raise ValueError('Validate app must wait for exactly its three work jobs')
-    check_waiter(jobs['quote-basis-click-budget'])
+    check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET)
     shared = None
     common = None
     for name in WORK_JOBS:
@@ -367,8 +394,8 @@ class CoverageMatrixTests(unittest.TestCase):
             ("  cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') && github.event.action != 'edited' }}\n",
              '  cancel-in-progress: true\n'),
             # Issue 462: the click budget check runs and fails when a job it waits for failed.
-            ('          test "$SECRET_SCAN" = success\n', ''),
-            ('          test "$DEPENDENCY_AUDIT" = success\n', '          test "$DEPENDENCY_AUDIT" = success || true\n'),
+            ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
+            ('--verify-jobs quote-basis-click-budget\n', '--verify-jobs quote-basis-click-budget || true\n'),
         )
         for old, new in mutations:
             with self.subTest(change=new[:120]):
@@ -391,7 +418,7 @@ class CoverageMatrixTests(unittest.TestCase):
             ('          test "$REHEARSAL" = success\n', ''),
             ('      - validate-rehearsal\n    if', '    if'),
             ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: always()\n    timeout-minutes: 10\n'),
-            ('          test "$SECRET_SCAN" = success\n', ''),
+            ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
             ('      SQAG_TEST_POSTGRES_HOST: 127.0.0.1\n', ''),
             ('    timeout-minutes: 25\n', '    timeout-minutes: 360\n'),
             ('      - name: Run Python tests\n        run:', '      - name: Run Python tests\n        run: set +e;'),
@@ -437,15 +464,53 @@ class CoverageMatrixTests(unittest.TestCase):
             validate_commands(self.document, changed, self.package, pinned=pinned)
 
     def test_click_budget_check_cannot_be_skipped_into_a_pass(self):
-        job = self.job('quote-basis-click-budget')
-        self.assertEqual(check_waiter(job), ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit'])
+        job = self.job(CLICK_BUDGET)
+        self.assertEqual(check_wait_command(job, CLICK_BUDGET),
+                         ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit'])
+        command = 'run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget\n'
         for old, new in (('    if: ${{ !cancelled() }}\n', ''),
                          ('    if: ${{ !cancelled() }}\n', "    if: needs.secret-scan.result == 'success'\n"),
-                         ('          SECRET_SCAN: ${{ needs.secret-scan.result }}\n', ''),
+                         ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
+                         ('          TEST_LEGS: ${{ toJSON(needs) }}\n', '          TEST_LEGS: "{}"\n'),
+                         (command, command.replace('\n', ' || true\n')),
+                         (command, command.replace('quote-basis-click-budget', 'other-set')),
+                         ('        ' + command, '        continue-on-error: true\n        ' + command),
+                         ('        ' + command, '        if: false\n        ' + command),
                          ('      - name: Require every job this check waits for to pass\n',
                           '      - name: Report the jobs this check waits for\n')):
-            with self.subTest(change=old.strip()):
-                self.assertRejected(self.with_job('quote-basis-click-budget', old, new))
+            with self.subTest(change=new.strip()):
+                self.assertRejected(self.with_job(CLICK_BUDGET, old, new))
+
+    def wait(self, legs, job_set=CLICK_BUDGET):
+        """Run the declared wait command as the step does; legs is the TEST_LEGS text or None."""
+        env = {key: value for key, value in os.environ.items() if key != 'TEST_LEGS'}
+        if legs is not None:
+            env['TEST_LEGS'] = legs
+        args = ['node', str(WAIT_COMMAND)] + (['--verify-jobs', job_set] if job_set else [])
+        return subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60).returncode
+
+    def test_click_budget_wait_command_fails_unless_every_job_it_waits_for_succeeded(self):
+        needs = check_wait_command(self.job(CLICK_BUDGET), CLICK_BUDGET)
+        passed = {job: {'result': 'success', 'outputs': {}} for job in needs}
+        self.assertEqual(self.wait(json.dumps(passed)), 0)
+        # An extra job that passed is fine; one that did not is not.
+        self.assertEqual(self.wait(json.dumps({**passed, 'extra': {'result': 'success', 'outputs': {}}})), 0)
+        self.assertEqual(self.wait(json.dumps({**passed, 'extra': {'result': 'failure', 'outputs': {}}})), 1)
+        for job in needs:
+            for result in ('failure', 'cancelled', 'skipped'):
+                with self.subTest(job=job, result=result):
+                    self.assertEqual(self.wait(json.dumps({**passed, job: {'result': result, 'outputs': {}}})), 1)
+            # A job dropped from needs is missing from TEST_LEGS, and the set still names it.
+            with self.subTest(job=job, result='missing'):
+                self.assertEqual(self.wait(json.dumps({k: v for k, v in passed.items() if k != job})), 1)
+
+    def test_wait_command_refuses_unreadable_input_and_unknown_sets(self):
+        passed = json.dumps({'secret-scan': {'result': 'success', 'outputs': {}}})
+        for legs, job_set in ((None, CLICK_BUDGET), ('', CLICK_BUDGET), ('not json', CLICK_BUDGET),
+                              ('[]', CLICK_BUDGET), ('null', CLICK_BUDGET), ('{"secret-scan": {}}', CLICK_BUDGET),
+                              ('{"secret-scan": "success"}', CLICK_BUDGET), (passed, 'other-set'), (passed, '')):
+            with self.subTest(legs=legs, job_set=job_set):
+                self.assertEqual(self.wait(legs, job_set), 2)
 
     def test_work_jobs_keep_one_environment_service_and_setup(self):
         changes = (
