@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -1377,7 +1378,8 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         adapter=PostgresCredentialRegistry(connection_factory=runtime,audit_sink=FailingSink())
         ctx=context(adapter.lookup(CID))
         with runtime() as c:
-            with self.assertRaisesRegex(RegistryError,'^Quote registry unavailable$'): adapter.reserve(c,ctx,'create')
+            with self.assertRaisesRegex(RegistryError,'^Quote registry unavailable$'):
+                adapter.reserve(c,ctx,'create',active_jobs=lambda connection: 0)
             c.commit()  # The failed primitive must not rely on caller rollback.
         with self._role_connection('sqag_migrator') as raw:
             row=raw.execute('select create_minute_count,create_day_count,active_jobs,counter_revision from public.sqag_quote_api_tenants').fetchone()
@@ -1423,7 +1425,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
 
     def test_admission_two_runtime_workers_and_operator_cas_keep_caps_and_committed_revocation(self):
         from tests.test_quote_api_registry import seed, operator_change, context, CID
-        from webapp.quote_api_registry import PostgresCredentialRegistry, RegistryError
+        from webapp.quote_api_registry import PostgresCredentialRegistry, RegistryError, RegistryLimited
         import contextlib
         with self._role_connection('sqag_migrator') as raw:
             c=webapp.PostgresConnectionAdapter(raw); seed(c); raw.commit()
@@ -1434,25 +1436,29 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         class AuditFake:
             def stage(self,c,event): c.execute('select 1')
         adapter=PostgresCredentialRegistry(connection_factory=runtime,audit_sink=AuditFake())
-        # Match current database time, not a client-controlled bucket clock.
+        # Match current database time, not a client-controlled bucket clock: one creates slot is left
+        # in this minute, so two racing workers under the tenant lock get exactly one.
         with self._role_connection('sqag_migrator') as raw:
-            raw.execute("update public.sqag_quote_api_tenants set expires_at=253402300799,active_jobs=1")
+            now=raw.execute("select floor(extract(epoch from clock_timestamp()))::bigint as now").fetchone()['now']
+            if now%60>=45: time.sleep(61-now%60); now=raw.execute("select floor(extract(epoch from clock_timestamp()))::bigint as now").fetchone()['now']
+            raw.execute("update public.sqag_quote_api_tenants set expires_at=253402300799,"
+                        "create_minute_start=%s,create_minute_count=14",(now//60*60,))
             raw.execute("update public.sqag_quote_api_callers set expires_at=253402300799"); raw.commit()
         ctx=context(adapter.lookup(CID)); barrier=threading.Barrier(2); outcomes=[]; errors=[]
         def worker():
             try:
                 barrier.wait(timeout=5)
-                with runtime() as c: adapter.reserve(c,ctx,'create'); c.commit()
+                with runtime() as c: adapter.reserve(c,ctx,'create',active_jobs=lambda connection: 1); c.commit()
                 outcomes.append('reserved')
-            except RegistryError: outcomes.append('denied')
+            except RegistryLimited as e: outcomes.append(e.code)
             except BaseException as e: errors.append(type(e).__name__)
         workers=[threading.Thread(target=worker) for _ in range(2)]
         for w in workers: w.start()
         for w in workers: w.join(15); self.assertFalse(w.is_alive())
-        self.assertEqual(errors,[]); self.assertCountEqual(outcomes,['reserved','denied'])
+        self.assertEqual(errors,[]); self.assertCountEqual(outcomes,['reserved','RATE_LIMITED'])
         with self._role_connection('sqag_migrator') as raw:
             row=raw.execute('select active_jobs,create_minute_count,create_day_count from public.sqag_quote_api_tenants').fetchone()
-            self.assertEqual(tuple(row.values()),(2,1,1))
+            self.assertEqual(tuple(row.values()),(0,15,1))
         outcomes.clear(); barrier=threading.Barrier(2)
         def rotate():
             try:
