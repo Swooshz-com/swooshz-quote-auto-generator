@@ -29025,7 +29025,13 @@ def line_items_for_saved_pricing_reference(
     line_items: list[Any],
     auth_session: dict[str, Any] | None = None,
 ) -> list[Any]:
-    if not any(isinstance(row, dict) and clean_text(row.get("pricing_keyword")) for row in line_items):
+    # Only a row naming an id without a catalogue grant needs the lookup: a granted row's id came
+    # from the reference, so most saves and briefs read nothing more.
+    if not any(
+        isinstance(row, dict) and clean_text(row.get("pricing_keyword"))
+        and not (isinstance(row.get("pricing_authority"), dict) and row["pricing_authority"].get("variant") == "catalog")
+        for row in line_items
+    ):
         return line_items
     return line_items_within_pricing_reference_lookup(
         line_items,
