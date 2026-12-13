@@ -1,10 +1,15 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-02
+Last updated: 2026-12-13
+
+Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
 Sources of truth: `.github/workflows/ci.yml`, `.github/workflows/plain-text.yml`,
-and the two Toolkit Programme Sweep workflows
-(`toolkit-programme-sweep-gate.yml` and `toolkit-programme-sweep.yml`).
+the three personal-data workflows (`personal-data-guard.yml`,
+`personal-data-push.yml` and `personal-data-sweep.yml`),
+`dependency-auto-merge.yml`, and the two Toolkit
+Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
+`toolkit-programme-sweep.yml`).
 
 The cloud programme sweep runs on pushes to `main` or by dispatch. The hourly
 gate also starts it on `main` after eligible repository activity or CI.
@@ -128,7 +133,23 @@ or deployment behaviour changes accompany this test.
 - Runs `.github/scripts/plain-text-check.cjs` using `.github/plain-text.json` with the default reference rules and no custom banned terms.
 - Existing documentation references are recorded once in `.github/plain-text-baseline.json`; new references fail and the baseline can only shrink.
 - Rewrite failures in plain English, then run `node .github/scripts/plain-text-check.cjs`; use `--prune-baseline` after removing old references.
-- The existing application workflow and its security gates are unchanged. No deployment job or required branch-protection check is added.
+- The existing application workflow and its security gates are unchanged. No deployment job is added. Its `plain-text` check is required by the rulesets (see Required Checks).
+
+## Personal Data Checks
+
+All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with Node 22, pinned checkout and Node actions, full history, no persisted checkout credentials and a read-only token. They look for an email address, a phone number or a WhatsApp number link, and their output names the place and the kind only, never the value.
+
+- `Personal data guard` (`.github/workflows/personal-data-guard.yml`, job `personal-data`): runs on pull requests (opened, edited, reopened, synchronize) and on pushes to `main`. Checks every commit's file content, file names, commit and tag messages and branch name, and the pull request title and body (also for real home-folder paths and AI attribution); editing the title or body runs it again. A newer run for the same pull request cancels the older one. Fifteen-minute timeout. Required by the rulesets.
+- `Personal data push scan` (`.github/workflows/personal-data-push.yml`, job `personal-data-push`): runs on pushes to every branch except `main` and on every tag, checking only the commits the push added. An early warning under its own job name, so it never counts as the required `personal-data` check. Fifteen-minute timeout. Not required.
+- `Personal data sweep` (`.github/workflows/personal-data-sweep.yml`, job `sweep`): started by hand only (`workflow_dispatch`). A report-only look at every tracked file, commit message, pull request title and body, and issue, pull request and review comment; its token reads contents, issues and pull requests and it changes or posts nothing. Sixty-minute timeout. Not required.
+
+## Dependency Auto-Merge
+
+- Workflow: `.github/workflows/dependency-auto-merge.yml` (a Toolkit copy; change the Toolkit template, not this file).
+- Triggers: pull requests (opened, reopened, synchronize, edited). Both jobs run only on pull requests Dependabot opened, and never check out the pull request's code; they use only the built-in token, with contents and pull-request write rights for these jobs alone.
+- `Dependency auto-merge`: when Dependabot itself pushed, turns on GitHub auto-merge (merge commit, pinned to the head it checked) for a patch or minor update only when the pull request targets the default branch, the programme binding there sets `dependency_updates.auto_merge` to `patch-minor`, an active ruleset requires a status check, every commit is Dependabot's and signed, and the package is not held. Otherwise it leaves one comment naming why and keeps the pull request for the owner. Major updates, updates from a 0.x or 0.0.x version, updates whose maintainers changed and GitHub Actions updates (unless the binding sets `github_actions` to `auto-merge`) always wait for the owner. GitHub then merges only after every required check passes. Five-minute timeout.
+- `Dependency auto-merge off after a change by someone else`: when anyone but Dependabot pushes to or re-runs the pull request, or its base branch changes, turns auto-merge off again, confirms it is off (or fails) and comments once. Five-minute timeout.
+- Not a required check.
 
 ## Active Jobs
 
@@ -193,11 +214,16 @@ or deployment behaviour changes accompany this test.
   no line naming it by its most specific name in the Controls column of
   `docs/internal-uat.md`, when a line names an id, data attribute or class the
   app no longer has or a name the check cannot read, or when
-  `docs/internal-uat-controls-allowlist.json` is out of date. Controls it cannot
-  name (made with `document.createElement`, with attributes joined from a string
-  variable, or with no id, data attribute or own class) are listed there by kind
-  with their exact count and a reason, so a new one fails. Messages and the
-  testing plan are not read. Not a required check. Its unit tests
+  `docs/internal-uat-controls-allowlist.json` is out of date. A data attribute
+  with a fixed value is named with it, and a listing covers only the same name,
+  so a new value of a listed attribute fails. Controls it cannot name (made with
+  `document.createElement`, with attributes joined from a string variable, named
+  only by the form they sit in, or with no id, data attribute or own class) are
+  listed there by kind with their exact count and a reason, so a new one fails.
+  It does not catch a new control whose best name is a computed data attribute a
+  line already lists, a control that replaces another of the same counted kind,
+  or a helper called again with new arguments. Messages and the testing plan are
+  not read. Not a required check. Its unit tests
   (`tests.test_uat_checklist_controls`, synthetic pages only) run in
   `Validate app`'s unit step; the repository itself is checked only here.
 - Before the readiness check, `Validate app` provisions the hosted Ubuntu
@@ -514,16 +540,33 @@ or deployment behaviour changes accompany this test.
 
 ## Required Checks
 
-The `protect-main` repository ruleset on the default branch requires changes to
-arrive through a pull request, blocks deleting the branch, and requires one
-status check from GitHub Actions to pass before a merge:
+Three active repository rulesets (read 2026-12-13):
 
-- `Quote Basis click budget` (owner approval 2026-11-19). Branches do not need
-  to be up to date with `main` before merging.
+- `protect-main` (default branch): changes arrive through a pull request (merge
+  commits only), the branch cannot be deleted, and three status checks from
+  GitHub Actions must pass.
+- `Toolkit: protected default branch` (default branch): the same pull request
+  rule and the same three checks.
+- `Toolkit: no force pushes` (every branch): blocks force pushes.
 
-No other check is required by GitHub; the remaining CI jobs are checked green on
+The required checks, on both default-branch rulesets:
+
+- `Quote Basis click budget` (owner approval 2026-11-19).
+- `personal-data` (the Personal data guard).
+- `plain-text` (the Plain-Text Check).
+
+Both rulesets require branches to be up to date with `main` before merging. No
+other check is required by GitHub; the remaining CI jobs are checked green on
 the exact pull request head before every merge but are not enforced by the
-ruleset.
+rulesets.
+
+## CI Check-up
+
+Last run 2026-12-13 at `d571b3b` (`ci-checkup.cjs`, no `.github/ci-checkup.json`). After this document listed every workflow, what stays open:
+
+- GAP `speed.shards`: `Validate app` is one unsharded job (52 to 65 minutes on `main`). Planned as its own CI workflow change (the test-stack task's CI speed-up child), which also sets job-time budgets (CHECK `speed.budget`) and a concurrency group for `ci.yml` (CHECK `speed.concurrency`).
+- CHECK `speed.concurrency` on `plain-text.yml` and `personal-data-guard.yml`, and CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`: Toolkit-managed copies, fixed upstream in the Toolkit rather than here.
+- CHECK `scripts.untested`: `scripts/playwright-dashboard-auth-recovery.mjs`, `scripts/playwright-forensics-feedback.mjs` and `scripts/playwright-live-seeded-ai-check.mjs` are manual operator tools, not CI tests; kept untested on purpose.
 
 ## Not Configured
 
