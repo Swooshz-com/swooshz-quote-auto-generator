@@ -228,6 +228,12 @@ FILE_BAD_ROW = session_id("c7", "a")
 GONE_REF = "QUOTE-C9"
 RUN_ORPHAN = "run-" + "c3" * 12
 RUN_HELD = "run-" + "c4" * 12
+# A workspace with an enabled legal hold whose target run does not exist (G2 probe P1):
+# the hold function then blocks every quote there, not only one.
+DANGLING_WORKSPACE = "ws-canary-dangling-hold"
+DANGLING_TARGET = session_id("d0", "a")
+DANGLING_OTHER = session_id("d1", "a")
+RUN_MISSING = "run-" + "d9" * 12
 
 # name -> (session id, blocked_by, deletable_by_owner, deletable_by_admin)
 EXPECTED = {
@@ -235,7 +241,7 @@ EXPECTED = {
     "class 1 metadata id mismatch": (METADATA_MISMATCH, ["metadata_invalid"], False, False),
     "class 2 no owner": (NO_OWNER, [], False, True),
     "class 3 orphan publication version": (ORPHAN_VERSION, ["hold:publication_version"], False, False),
-    "class 3 legal hold row": (LEGAL_HOLD, ["hold:legal_hold_rows"], False, False),
+    "class 3 legal hold row": (LEGAL_HOLD, ["hold:legal_holds_table"], False, False),
     "class 4 stored file missing": (FILE_MISSING, ["file:missing"], False, False),
     "class 4 stored file differs": (FILE_DIFFERS, ["file:differs"], False, False),
     "class 4 file row invalid": (FILE_BAD_ROW, ["file:metadata_invalid"], False, False),
@@ -354,6 +360,14 @@ class AppQuotes:
         self.runtime_sql(
             "update sqag_object_artifacts set object_key_ref = ? where workspace_id = ? and owner_id = ?",
             (self.keys[FILE_BAD_ROW] + "-moved", WORKSPACE, FILE_BAD_ROW))
+        # Class 3, workspace-wide: a dangling hold row blocks both quotes of its workspace.
+        for session in (DANGLING_TARGET, DANGLING_OTHER):
+            self.quote(session, project_number(session[6:8]), workspace=DANGLING_WORKSPACE)
+        self.superuser_sql(
+            "insert into sqag_legal_holds (hold_id, workspace_id, target_type, target_id, enabled, reason_code, "
+            "actor_tracking_id, actor_key_version, created_at) values (%s, %s, %s, %s, 1, %s, %s, %s, %s)",
+            ("hold-" + "d9" * 12, DANGLING_WORKSPACE, "generation_run", RUN_MISSING, "case", ADMIN, "storage-v1",
+             APP_TIME))
 
     def created_on(self, session: str, workspace: str = WORKSPACE) -> str:
         with self.storage(OWNER, workspace=workspace).connection() as connection:
@@ -393,6 +407,11 @@ class FixtureDatabase(unittest.TestCase):
             cls.app.seed()
             cls.tmp = tempfile.TemporaryDirectory()
             cls.targets_path = write_targets(cls.tmp.name, targets_doc(cls.app.targets()))
+            dangling = Path(cls.tmp.name) / "dangling"
+            dangling.mkdir()
+            cls.dangling_targets_path = write_targets(str(dangling), targets_doc(
+                [{"ref": ref(DANGLING_TARGET), "created_on": cls.app.created_on(DANGLING_TARGET, DANGLING_WORKSPACE),
+                  "project_number": project_number("d0")}], workspace=DANGLING_WORKSPACE))
         except BaseException:
             cls.database.drop()
             cls.env_patch.stop()
@@ -409,11 +428,12 @@ class FixtureDatabase(unittest.TestCase):
         return {classify.DB_URL_ENV: cls.database.runtime_url, **R2_ENV, **extra}
 
     @classmethod
-    def run_classifier(cls, *, connect: Any = None, **extra_env: str) -> tuple[int, dict[str, Any], str]:
+    def run_classifier(cls, *, connect: Any = None, targets: Path | None = None,
+                       **extra_env: str) -> tuple[int, dict[str, Any], str]:
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             code = classify.main(
-                ["--targets", str(cls.targets_path), "--bucket", BUCKET],
+                ["--targets", str(targets or cls.targets_path), "--bucket", BUCKET],
                 env=cls.classify_env(**extra_env),
                 connect=connect,
                 object_client_factory=lambda _env: cls.app.bucket,
@@ -472,16 +492,74 @@ class ClassifierOnAppRowsTests(FixtureDatabase):
                                            "object": "matches", "head_matches": True}])
         self.assertFalse(any(clean["hold"]["branches"].values()))
         orphan = found["class 3 orphan publication version"][0]["hold"]
-        self.assertEqual((orphan["function_blocked"], orphan["legal_hold_rows_only"]), (True, False))
+        self.assertEqual((orphan["function_blocked"], orphan.get("blocked_only_by_legal_holds_table")), (True, False))
         self.assertEqual([k for k, v in orphan["branches"].items() if v], ["publication_version"])
         held = found["class 3 legal hold row"][0]
-        self.assertEqual((held["hold"]["function_blocked"], held["hold"]["legal_hold_rows_only"]), (True, True))
+        self.assertEqual((held["hold"]["function_blocked"], held["hold"].get("blocked_only_by_legal_holds_table")),
+                         (True, True))
         self.assertEqual(held["related_rows"]["runs"], 1)
         self.assertEqual(found["class 4 stored file missing"][0]["files"][0]["object"], "missing")
         self.assertEqual(found["class 4 stored file differs"][0]["files"][0]["object"], "differs")
         bad_row = found["class 4 file row invalid"][0]["files"][0]
         self.assertEqual((bad_row["metadata_valid"], bad_row["object"]), (False, "not_checked"))
         self.assertIsNone(found["class 2 no owner"][0]["owner_is_caller"])
+
+    def test_legal_holds_unread_are_reported_as_not_checked_never_as_false(self) -> None:
+        # The runtime role cannot read sqag_legal_holds: the branch that reads only that table is not
+        # evaluated (null), and every quote says its legal holds were not checked (G2 M1).
+        for name, sessions in self.sessions_by_target().items():
+            for item in sessions:
+                with self.subTest(name):
+                    self.assertIsNone(item["hold"]["branches"]["workspace_hold_rows"], item["hold"])
+                    self.assertIs(item["hold"].get("legal_holds_checked", "missing"), False, item["hold"])
+
+    def test_the_workspace_count_shows_how_many_quotes_the_hold_function_blocks(self) -> None:
+        # Nine quotes in the fixture workspace; the orphan version and the legal hold block two.
+        self.assertEqual(self.report.get("workspace", "missing"),
+                         {"quotes": 9, "hold_blocked": 2, "hold_unanswered": 0})
+
+    def test_a_dangling_hold_elsewhere_in_the_workspace_blocks_every_quote_and_says_so(self) -> None:
+        # G2 probe P1: an enabled hold whose target run does not exist, on no row of this quote.
+        code, report, printed = self.run_classifier(targets=self.dangling_targets_path)
+        self.assertEqual((code, report["status"]), (0, "ok"), report)
+        item = report["targets"][0]["sessions"][0]
+        self.assertEqual(item["blocked_by"], ["hold:legal_holds_table"], item)
+        self.assertIsNone(item["hold"]["branches"]["workspace_hold_rows"])
+        self.assertEqual(report.get("workspace", "missing"), {"quotes": 2, "hold_blocked": 2, "hold_unanswered": 0})
+        self.assertNotIn(DANGLING_WORKSPACE.lower(), printed.lower())
+        breakdown = classify.HoldBreakdown.from_migrations(ROOT)
+        with self.app.psycopg.connect(self.app.superuser_url) as connection:
+            connection.read_only = True
+            answers = breakdown.evaluate(connection, DANGLING_WORKSPACE, DANGLING_TARGET, legal_holds_readable=True)
+        self.assertEqual([k for k, v in answers["branches"].items() if v], ["workspace_hold_rows"])
+        from webapp import server as webapp
+
+        for session in (DANGLING_TARGET, DANGLING_OTHER):
+            with self.subTest(session[:8]):
+                storage = self.app.storage(OWNER, workspace=DANGLING_WORKSPACE)
+                self.assertFalse(storage.delete_quote_session(session))
+
+    def test_a_hold_answer_that_is_not_true_or_false_is_unexplained_not_deletable(self) -> None:
+        # The app refuses a non-boolean hold answer with 503 (server.py), so the report must not call it
+        # deletable (G2 L1). The function's answer is replaced with NULL on the run's own connection.
+        class NullHoldAnswer:
+            def __init__(self, url: str) -> None:
+                self._connection = classify.open_read_only_connection(url)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._connection, name)
+
+            def execute(self, statement: str, params: Any = None) -> Any:
+                if statement.startswith("select public.sqag_quote_session_deletion_hold_blocked_v2("):
+                    statement, params = "select null::boolean as blocked", None
+                return self._connection.execute(statement, params)
+
+        code, report, _printed = self.run_classifier(connect=NullHoldAnswer)
+        self.assertEqual(code, 0, report)
+        clean = report["targets"][0]["sessions"][0]
+        self.assertIsNone(clean["hold"]["function_blocked"])
+        self.assertEqual(clean["blocked_by"], ["hold:unexplained"], clean)
+        self.assertEqual((clean["deletable_by_owner"], clean["deletable_by_admin"]), (False, False))
 
     def test_with_the_hold_table_readable_the_legal_hold_shows_on_its_branch(self) -> None:
         breakdown = classify.HoldBreakdown.from_migrations(ROOT)

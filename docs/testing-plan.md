@@ -1817,25 +1817,35 @@ stored file is deleted), or to the hold function's migration.
   has, the runtime role): quotes saved by the app's own writer, files stored
   through the app's S3 adapter into a fake bucket, one fixture per class
   (metadata naming another quote; no owner; a publication version whose run is
-  gone; an enabled legal hold, which the runtime role cannot read and the run
-  infers from the function's answer; a missing, a changed and a mis-keyed
-  stored file) plus a clean quote, a quote already gone, a same-Ref quote with
-  another project number and one in another workspace. Each verdict is then
+  gone; an enabled legal hold on the quote's run; a dangling hold row in
+  another workspace, which blocks both of its quotes; a missing, a changed and
+  a mis-keyed stored file) plus a clean quote, a quote already gone, a same-Ref
+  quote with another project number and one in another workspace. The branch
+  that reads only the legal-hold table must be null (not evaluated), every
+  quote must say its legal holds were not checked, the workspace count must
+  show how many quotes the hold function blocks, and a hold answer that is not
+  true or false must be `hold:unexplained`, never deletable. Each verdict is then
   checked against the app's real delete on the same rows, as the owner and as
   an admin. A write inside the run's own transaction must fail with
   `ReadOnlySqlTransaction`, and canary customer, project, file, workspace, user
   and bucket text never reaches the report.
 
-The live read (needs the owner's OK naming it) runs from the laptop with
-quote-internal's runtime-role URL set in the session only as
-`SQAG_CLASSIFY_DATABASE_URL`, and the live read-only bucket token from the
-credential store:
+The live read (needs the owner's OK naming it) runs from the laptop.
+quote-internal's runtime-role URL goes into the credential store as
+`SQAG_CLASSIFY_DATABASE_URL` (its own owner OK, at the live read), never typed
+into a terminal or a chat; it reaches the run with the live read-only bucket
+token through the credential store:
 
 ```powershell
-node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY -- python scripts/classify_quote_delete_block.py --targets <targets.json> --bucket <live bucket> --report <evidence file>
+node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names SQAG_CLASSIFY_DATABASE_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY -- python scripts/classify_quote_delete_block.py --targets <targets.json> --bucket <live bucket> --report <evidence file>
 ```
 
 The tests prove the run reads only and mirrors the delete path on synthetic
 rows; they do not prove what live holds. The runtime role cannot read
-`sqag_legal_holds`, so on live a legal hold shows as `hold:legal_hold_rows`
-(the function blocks with no other branch true), not as its own branch.
+`sqag_legal_holds`, so on live every quote says `legal_holds_checked: false`
+and `workspace_hold_rows` is null. `hold:legal_holds_table` means the function
+blocks with no other branch true, so the block comes from that table: an
+enabled hold on this quote's records, or a malformed or dangling hold row
+anywhere in the workspace, which blocks every quote there (the workspace count
+then shows most or all quotes blocked). A hold alongside another true branch is
+not shown.

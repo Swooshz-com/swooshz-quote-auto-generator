@@ -9,25 +9,35 @@ at all (class 5, already gone). It mirrors DatabaseSqagStorage.delete_quote_sess
 with object storage, reusing the app's own readers and checks.
 
 Run from the operator's laptop checkout. The database URL is quote-internal's runtime-role URL,
-set in the session only (never stored); the bucket token is the live read-only one, from the
-credential store through toolkit env run (names only):
+put into the credential store as SQAG_CLASSIFY_DATABASE_URL (its own owner OK, at the live read),
+never typed into a terminal or a chat; with the live read-only bucket token it reaches the run
+through toolkit env run (names only):
 
-    node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY -- python scripts/classify_quote_delete_block.py --targets <targets.json> --bucket <live bucket>
+    node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names SQAG_CLASSIFY_DATABASE_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY -- python scripts/classify_quote_delete_block.py --targets <targets.json> --bucket <live bucket>
 
 --targets is JSON (no other keys):
     {"schema": "sqag-delete-block-targets/v1", "workspace_id": "<workspace>", "utc_offset": "+08:00",
      "targets": [{"ref": "QUOTE-EA", "created_on": "2026-09-21", "project_number": "<as on the Dashboard>"}]}
 created_on is the Dashboard's created date in utc_offset's time zone.
 
-Optional: SQAG_CLASSIFY_CALLER_USER_ID (the deleting user's id, compared in memory) and
-SQAG_CLASSIFY_ID_HASH_KEY (16+ characters; the same key gives the same id hashes across runs,
+Optional session settings: SQAG_CLASSIFY_CALLER_USER_ID (the deleting user's id, compared in
+memory) and SQAG_CLASSIFY_ID_HASH_KEY (16+ characters; the same key gives the same id hashes across runs,
 so a later run can show the same quotes are gone; without it hashes hold for this run only).
 
 Per matching quote: blocked_by lists fixed codes (metadata_invalid, hold:<branch>,
-hold:legal_hold_rows, hold:unexplained, file:<state>) for steps that refuse anyone;
+hold:legal_holds_table, hold:unexplained, file:<state>) for steps that refuse anyone;
 deletable_by_admin is true when none does, and deletable_by_owner also needs a recorded owner
 (an admin passes the owner step, INT-SQAG-202611260003). Quotes sharing the Ref but not the date
-and project number are counted, never classified.
+and project number are counted, never classified. The report also counts how many of the
+workspace's quotes the hold function blocks.
+
+Legal holds: the runtime role cannot read sqag_legal_holds, so on live each quote says
+legal_holds_checked false and the branch that reads only that table (workspace_hold_rows) is null.
+hold:legal_holds_table means the function blocks with no other branch true, so the block comes
+from that table: an enabled hold on this quote's records, OR a malformed or dangling hold row
+anywhere in the workspace (which blocks every quote; the workspace count shows it). A hold
+alongside another true branch is not shown. A hold answer that is not true or false is
+hold:unexplained (the app refuses it with 503).
 
 Safety: the database session must be the runtime role, inside one READ ONLY, REPEATABLE READ
 transaction that is rolled back; the bucket client passes only head_object and get_object, and
@@ -161,8 +171,12 @@ class HoldBreakdown:
     into one column per branch. A changed final answer is refused, never guessed.
 
     The runtime role cannot read sqag_legal_holds (the function reads it as its definer), so when
-    the table is not readable it is read as empty: the branches then show every block except legal
-    hold rows, and a block the function reports with no branch true is a legal hold row's."""
+    the table is not readable it is read as empty. Every legal-hold term in the function is a positive
+    `exists`, so this can only turn a branch off: the branches then show every block that does not
+    come from a hold row. workspace_hold_rows reads only that table, so it is not evaluated (null).
+    A block the function reports with no branch true comes from a row of that table: an enabled hold
+    on this quote's records, or a malformed or dangling hold row anywhere in the workspace (which
+    blocks every quote there). A hold alongside another true branch is not shown."""
 
     BRANCHES: tuple[tuple[str, str], ...] = (
         ("input_invalid", "not (select valid from input_state)"),
@@ -183,6 +197,8 @@ class HoldBreakdown:
         ("standalone_audits", "standalone_audits"),
         ("telemetry", "telemetry_rows"),
     )
+    # Branches that read nothing but sqag_legal_holds: not evaluated when it is unreadable.
+    HOLD_TABLE_ONLY = frozenset({"workspace_hold_rows"})
     LEGAL_HOLDS = "public.sqag_legal_holds"
     NO_LEGAL_HOLDS = (
         "(select null::text as workspace_id, null::text as target_type, "
@@ -227,7 +243,10 @@ class HoldBreakdown:
                                     {"workspace": workspace_id, "session": session_id})
         row = named_row(cursor, cursor.fetchone())
         return {
-            "branches": {name: row[f"branch_{name}"] for name in self.branch_names},
+            "branches": {
+                name: None if name in self.HOLD_TABLE_ONLY and not legal_holds_readable else row[f"branch_{name}"]
+                for name in self.branch_names
+            },
             "related_rows": {name: int(row[f"count_{name}"]) for name, _table in self.COUNTS},
         }
 
@@ -375,14 +394,15 @@ class DeleteBlockClassifier:
         ).fetchone()["blocked"]
         readable = facts["legal_holds_readable"]
         answers = self.breakdown.evaluate(self.connection, workspace, session_id, legal_holds_readable=readable)
-        hold: dict[str, Any] = {"function_blocked": blocked, "branches": None, "legal_hold_rows_only": None,
-                                "breakdown_agrees": None}
+        hold: dict[str, Any] = {"function_blocked": blocked, "legal_holds_checked": readable, "branches": None,
+                                "blocked_only_by_legal_holds_table": None, "breakdown_agrees": None}
         if facts["hold_function_matches_migration"]:
             branches = answers["branches"]
             any_branch = any(value is True for value in branches.values())
             hold["branches"] = branches
-            hold["legal_hold_rows_only"] = bool(not readable and blocked is True and not any_branch)
-            hold["breakdown_agrees"] = (blocked is any_branch) if readable else (blocked is True or not any_branch)
+            hold["blocked_only_by_legal_holds_table"] = bool(not readable and blocked is True and not any_branch)
+            if isinstance(blocked, bool):
+                hold["breakdown_agrees"] = (blocked is any_branch) if readable else (blocked or not any_branch)
         return hold, answers["related_rows"]
 
     def files_report(self, session_id: str) -> tuple[bool, list[dict[str, Any]]]:
@@ -429,12 +449,13 @@ class DeleteBlockClassifier:
         owner = self.storage._quote_session_owner_id(dict(metadata))
         hold, related = self.hold_report(session_id, facts)
         if hold["function_blocked"] is not False:
+            # The app refuses any answer that is not true or false (503), so it is never deletable.
             if hold["branches"] is None or not hold["breakdown_agrees"]:
                 blocked_by.append("hold:unexplained")
             else:
                 blocked_by += [f"hold:{name}" for name, value in hold["branches"].items() if value is True]
-                if hold["legal_hold_rows_only"]:
-                    blocked_by.append("hold:legal_hold_rows")
+                if hold["blocked_only_by_legal_holds_table"]:
+                    blocked_by.append("hold:legal_holds_table")
         ownership_valid, files = self.files_report(session_id)
         if not ownership_valid:
             blocked_by.append("file:ownership_invalid")
@@ -459,10 +480,24 @@ class DeleteBlockClassifier:
             "deletable_by_admin": not blocked_by,
         }
 
+    def workspace_report(self) -> dict[str, int]:
+        """How many of the workspace's quotes the hold function blocks, out of how many (counts only):
+        one block across every quote points at a workspace-wide hold row, not at one quote."""
+        row = self.connection.execute(
+            "select count(*) as quotes, "
+            "count(*) filter (where answer is true) as hold_blocked, "
+            "count(*) filter (where answer is null) as hold_unanswered "
+            "from (select public.sqag_quote_session_deletion_hold_blocked_v2(workspace_id, session_id) as answer "
+            "from public.sqag_quote_sessions where workspace_id = %s) answers",
+            (self.targets.workspace_id,),
+        ).fetchone()
+        return {key: int(row[key]) for key in ("quotes", "hold_blocked", "hold_unanswered")}
+
     def classify(self) -> dict[str, Any]:
         facts = self.database_facts()
         return {
             "database": facts,
+            "workspace": self.workspace_report(),
             "targets": [self.target_report(n, t, facts) for n, t in enumerate(self.targets.targets, start=1)],
         }
 
