@@ -116,6 +116,18 @@ class StandardTemplateTest(unittest.TestCase):
         self.assertEqual(qt.read_quote_template(mutated(lambda d: (split(d), block(d, "quote_details").update({"col": 4})))
                                                 )["blocks"][3]["col"], 4)
 
+    def test_a_fourth_quote_details_block_is_refused_by_the_block_limit(self):
+        # Each of the four blocks names a real field, so only the limit of 3 can refuse it (the count runs
+        # before the check that a field is in one block only).
+        four = mutated(lambda d: d["blocks"].__setitem__(slice(3, 4), [
+            {"type": "quote_details", "area": "header", "row": 15 + i, "rows": 1, "col": 1, "span": 3, "fields": [field]}
+            for i, field in enumerate(("quote_date", "project_title", "project_number", "quote_date"))
+        ]))
+        with self.assertRaises(qt.QuoteTemplateError) as caught:
+            qt.read_quote_template(four)
+        self.assertEqual((caught.exception.path, caught.exception.message),
+                         ("blocks", "may have at most 3 quote_details block(s)"))
+
 
 class HostileDefinitionTest(unittest.TestCase):
     def assert_refused(self, definition, path_prefix):
@@ -268,10 +280,6 @@ class HostileDefinitionTest(unittest.TestCase):
             "a quote field in two blocks": (lambda d: d["blocks"].insert(4, {
                 "type": "quote_details", "area": "header", "row": 1, "rows": 1, "col": 1, "span": 3, "fields": ["quote_date"],
             }), "blocks[4].fields"),
-            "four quote details blocks": (lambda d: d["blocks"].__setitem__(slice(3, 4), [
-                {"type": "quote_details", "area": "header", "row": 15 + i, "rows": 1, "col": 1, "span": 3, "fields": [field]}
-                for i, field in enumerate(("quote_date", "blank", "project_title", "project_number"))
-            ]), "blocks"),
             "header crowds first page": (lambda d: (d["header"].update({"rows": 40}), d["page"].update({"first_page_rows": 40})), "header.rows"),
             "every column hidden": (lambda d: [c.update({"hidden": True}) for c in d["grid"]["columns"]], "grid.columns"),
         }
