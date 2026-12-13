@@ -1510,6 +1510,30 @@ commit and a lost acknowledgement, scoped metadata, and hold-aware cleanup.
 The loopback SDK check verifies one attempt on private reads, writes and
 deletes. No hosted provider is used.
 
+Two PostgreSQL-only cases guard the workspace lock that orders suspension with
+result publication. Terminal publication and private result reads take a
+shared lock on the active sandbox workspace before the request, job and attempt:
+
+| Ordering | Test | Expected |
+| --- | --- | --- |
+| Publication holds the lock first | `test_publication_first_blocks_workspace_suspension_until_commit` | Suspension waits for the commit, the result is published, then reads are refused while suspended |
+| Suspension holds the lock first | `test_suspension_first_blocks_publication_and_discards_the_batch` | Publication waits, sees the suspended workspace and publishes nothing |
+
+`test_upload_expiry_at_export_read_wins_even_when_storage_fails` is the
+failed-read cutoff matrix: the second private source read is intact, missing,
+corrupt or unavailable, and the clock is either one second before or exactly at
+the upload cutoff when that read ends.
+
+| Source read | Before the cutoff | At the cutoff |
+| --- | --- | --- |
+| Intact | Completed | Failed, `RESULT_EXPIRED` |
+| Missing | Needs input, `DESIGN_REQUIRED` | Failed, `RESULT_EXPIRED` |
+| Corrupt | Needs input, `DESIGN_REQUIRED` | Failed, `RESULT_EXPIRED` |
+| Unavailable | Still generating, lease released for a retry | Failed, `RESULT_EXPIRED` |
+
+The deadline check runs after every source read, including a failed one, so an
+expired upload always wins over a storage error.
+
 Migration and role controls also run in `tests.test_admission_schema_compatibility`,
 `tests.test_quote_api_startup_readiness`, `tests.test_postgres_migration_ledger`,
 `tests.test_admission_source_acl` and `tests.test_runtime_privilege_contract`.
@@ -1556,6 +1580,64 @@ analysis. Upload expiry is terminal, lease expiry leaves the job unpaid for
 a fresh claim, and a storage outage with a current claim reports capacity
 unavailable. Staging verification, staff reads and cleanup keep their
 ordinary SDK retry policy.
+
+## Quotation API quotas and scheduling
+
+Run `python -m unittest tests.test_quote_service tests.test_quote_api_registry
+tests.test_quote_api_tenancy tests.test_quote_upload_storage
+tests.test_quote_result_storage tests.test_runtime_privilege_contract`. The
+service cases run on SQLite and on the disposable PostgreSQL 17 service in CI,
+with the real registry and a content-free audit sink staged in the same
+transaction. They cover, for service callers:
+
+- The 16th create in a tenant minute (`RATE_LIMITED`), the 101st create or
+  redraft in a UTC day (`QUOTA_EXCEEDED`) and a third active job of a tenant
+  (`QUOTA_EXCEEDED`), each with its Retry-After and with nothing written.
+- The 121st read in a caller minute (`RATE_LIMITED`) for that caller only, and a
+  read that passed the authority check still charged when it finds nothing.
+- Every read and command after revoke, disable, scope loss, expiry or an authority
+  revision change: `AUTH_REQUIRED`, nothing charged.
+- Replays at every cap: the original receipt, nothing charged.
+- A missing or failing audit sink, a failing active-job count and a lost counter
+  compare-and-swap: `CAPACITY_UNAVAILABLE` (503), never 429, nothing written.
+- Every terminal job path returns its slot exactly once: completed, needs input,
+  failed step, recovery required, claims used up, expiry while held, the expiry
+  sweep, claim and prepare state conflicts, and a late worker after the sweep.
+  The result journeys check publication and a failed private export.
+- Create-from-uploads at the cap is refused before any upload reservation or PUT;
+  a cap reached during the upload refuses with no request, job or receipt and
+  leaves the staged attempt for the abandoned-upload cleanup.
+- Two racing creates at one active job accept exactly one.
+- Runners never run more jobs at once than their bound (default 1); an elapsed
+  lease holds no slot and is reclaimable.
+- Staff are not charged and still get the fresh authority check on reads.
+
+The registry unit cases cover each bucket's cap and edge, Retry-After at the
+start, middle and end of a minute and day, the longest wait winning when several
+caps are reached, and lost authority refused before any cap.
+
+PostgreSQL-only cases: `test_create_at_the_cap_neither_waits_on_nor_blocks_the_runner_and_expiry_sweep`
+holds a create's tenant and caller locks while the runner finishes a job and the
+expiry sweep closes another; both finish without waiting, and the create sees
+either the old count (refused) or the new one (accepted). The privilege-contract
+case races two runtime workers for the last create of a minute: one is admitted.
+
+Lock order, in every transaction that takes more than one:
+
+| Path | Locks, in order |
+| --- | --- |
+| Create, draft, price, export | workspace read, tenant, caller, receipt, request, new job, upload attempt (create from uploads) |
+| Create from uploads, first transaction | workspace read, tenant, caller, receipt, upload attempt (quota precheck writes nothing) |
+| Status and basis read | workspace read, tenant, caller (read charge), job and request reads |
+| Private result and file read | workspace shared lock, tenant, caller (read charge), request |
+| Job claim | claim lock, request (skip locked), job |
+| Runner step and finish | request, job |
+| Terminal private publication | workspace shared lock, request, job, result attempt |
+| Expiry sweep | request (skip locked), job |
+
+The claim lock is a transaction advisory lock that only claims take. Runner
+transactions never lock a registry row, so no path waits on a tenant or caller
+lock while holding a request or job.
 
 ## Quote admission registry source
 
