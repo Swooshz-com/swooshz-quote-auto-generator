@@ -83,7 +83,15 @@ compare-and-swap on the request's `state_revision`. `QuoteJobRunner` claims
 jobs under a lease token, records the paid draft step and commits before the
 paid call, and ends a job whose paid mark survives a reclaim, or whose drafter
 raised, as `RECOVERY_REQUIRED` instead of calling again. Unpaid steps rerun, three
-claims at most. The feature code runs behind the injected `QuoteSteps` (draft,
+claims at most. Each service command records the authority its job was admitted
+under (`sqag_quote_job_authority`, migration 018: authority revision and a digest
+of the client's settings); `ServiceJobAuthority` checks it again at claim (plain
+reads) and before the paid mark (tenant then caller FOR SHARE), so a revoked,
+disabled, expired or changed client stops a queued job before any paid call.
+It refuses to start until 018 and its runtime grants pass the readiness check.
+Claims, refusals, job ends and every quota charge write content-free events
+(`webapp/quote_service_spend.py` `ServiceEvents`, `sqag_quote_api_events`) in the
+transaction they record. The feature code runs behind the injected `QuoteSteps` (draft,
 price, export); export receives the tenant's captured tax, `None` meaning blank
 tax and no tax line (`scripts/generate_quote.py` `"tax": {"blank": true}`).
 `webapp/quote_steps.py` (`FeatureSteps`) implements those steps over the staff

@@ -1220,6 +1220,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 ("sqag_quote_api_uploads_ready", "text"),
                 ("sqag_quote_api_results_ready", "text"),
                 ("sqag_quote_api_lock_active_workspace", "text"),
+                ("sqag_quote_api_service_custody_ready", "text"),
                 ("sqag_quote_session_deletion_hold_blocked", "text, text"),
                 ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
             },

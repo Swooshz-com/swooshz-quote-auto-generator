@@ -38,6 +38,8 @@ from webapp.postgres_migrations import (  # noqa: E402
     QUOTE_API_RESULTS_MIGRATION_ID,
     QUOTE_API_RESULTS_ROUTINE,
     QUOTE_API_RESULT_WORKSPACE_ROUTINE,
+    QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+    QUOTE_API_SERVICE_CUSTODY_ROUTINE,
     canonical_migration_payload,
     migration_manifest,
 )
@@ -48,6 +50,8 @@ from webapp.quote_api_readiness import (  # noqa: E402
     API_UPLOAD_RUNTIME_TABLE_PRIVILEGES,
     API_RESULT_RUNTIME_COLUMN_PRIVILEGES,
     API_RESULT_RUNTIME_TABLE_PRIVILEGES,
+    API_SERVICE_CUSTODY_RUNTIME_COLUMN_PRIVILEGES,
+    API_SERVICE_CUSTODY_RUNTIME_TABLE_PRIVILEGES,
 )
 
 
@@ -81,6 +85,7 @@ RUNTIME_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     **API_RUNTIME_TABLE_PRIVILEGES,
     **API_UPLOAD_RUNTIME_TABLE_PRIVILEGES,
     **API_RESULT_RUNTIME_TABLE_PRIVILEGES,
+    **API_SERVICE_CUSTODY_RUNTIME_TABLE_PRIVILEGES,
     "sqag_profiles": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_pricing_references": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_quote_sessions": ("SELECT", "INSERT", "UPDATE", "DELETE"),
@@ -106,6 +111,9 @@ MAINTENANCE_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "sqag_quote_result_attempts": ("SELECT",),
     "sqag_quote_result_files": ("SELECT",),
     "sqag_quote_result_cleanup": ("SELECT", "INSERT", "UPDATE"),
+    "sqag_quote_job_authority": ("SELECT",),
+    "sqag_quote_api_spend_attempts": ("SELECT",),
+    "sqag_quote_api_events": ("SELECT",),
     "sqag_quote_sessions": ("SELECT", "DELETE"),
     "sqag_object_artifacts": ("SELECT", "UPDATE"),
     "sqag_generation_runs": ("SELECT", "UPDATE", "DELETE"),
@@ -122,7 +130,10 @@ MAINTENANCE_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "sqag_telemetry_events": ("SELECT", "INSERT", "UPDATE", "DELETE"),
     "sqag_telemetry_source_state": ("SELECT", "UPDATE"),
 }
-RUNTIME_COLUMN_PRIVILEGES = {**API_RUNTIME_COLUMN_PRIVILEGES, **API_UPLOAD_RUNTIME_COLUMN_PRIVILEGES, **API_RESULT_RUNTIME_COLUMN_PRIVILEGES}
+RUNTIME_COLUMN_PRIVILEGES = {
+    **API_RUNTIME_COLUMN_PRIVILEGES, **API_UPLOAD_RUNTIME_COLUMN_PRIVILEGES, **API_RESULT_RUNTIME_COLUMN_PRIVILEGES,
+    **API_SERVICE_CUSTODY_RUNTIME_COLUMN_PRIVILEGES,
+}
 MAINTENANCE_COLUMN_PRIVILEGES = {"sqag_quote_upload_attempts": {"UPDATE": ["abandoned_at"]}, "sqag_quote_result_attempts": {"UPDATE": ["abandoned_at"]}}
 RUNTIME_FORBIDDEN_TABLES = frozenset({
     "sqag_legal_holds", "sqag_retention_delete_authorizations", "sqag_deletion_receipts",
@@ -246,6 +257,12 @@ CALLABLE_ROUTINE_DEFINITIONS = (
         "migration_path": f"migrations/{QUOTE_API_RESULTS_MIGRATION_ID}",
         "referenced_relations": ("sqag_quote_workspaces",),
     },
+    {
+        "name": QUOTE_API_SERVICE_CUSTODY_ROUTINE,
+        "identity_arguments": "text",
+        "migration_path": f"migrations/{QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID}",
+        "referenced_relations": (LEDGER_TABLE,),
+    },
 )
 CALLABLE_ROUTINE_DEFINITIONS_BY_KEY = {
     (item["name"], item["identity_arguments"]): item
@@ -316,7 +333,8 @@ EXPECTED_CALLABLE_ROUTINE_DOCUMENTS = (
         "argument_types": ["text"],
         "referenced_relations": [LEDGER_TABLE],
         "function_search_path": ["pg_catalog", "pg_temp"],
-    } for name in (QUOTE_API_READINESS_ROUTINE, QUOTE_API_UPLOADS_ROUTINE, QUOTE_API_RESULTS_ROUTINE)),
+    } for name in (QUOTE_API_READINESS_ROUTINE, QUOTE_API_UPLOADS_ROUTINE, QUOTE_API_RESULTS_ROUTINE,
+                 QUOTE_API_SERVICE_CUSTODY_ROUTINE)),
     {
         **EXPECTED_CALLABLE_ROUTINE_DOCUMENT,
         "name": QUOTE_API_RESULT_WORKSPACE_ROUTINE,

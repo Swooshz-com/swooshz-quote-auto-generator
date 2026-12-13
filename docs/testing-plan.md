@@ -1598,11 +1598,11 @@ ordinary SDK retry policy.
 ## Quotation API quotas and scheduling
 
 Run `python -m unittest tests.test_quote_service tests.test_quote_api_registry
-tests.test_quote_api_tenancy tests.test_quote_upload_storage
+tests.test_quote_service_events tests.test_quote_api_tenancy tests.test_quote_upload_storage
 tests.test_quote_result_storage tests.test_runtime_privilege_contract`. The
 service cases run on SQLite and on the disposable PostgreSQL 17 service in CI,
-with the real registry and a content-free audit sink staged in the same
-transaction. They cover, for service callers:
+with the real registry and the production event sink (`ServiceEvents`, migration
+018) staged in the same transaction. They cover, for service callers:
 
 - The 16th create in a tenant minute (`RATE_LIMITED`), the 101st create or
   redraft in a UTC day (`QUOTA_EXCEEDED`) and a third active job of a tenant
@@ -1625,16 +1625,39 @@ transaction. They cover, for service callers:
 - Runners never run more jobs at once than their bound (default 1); an elapsed
   lease holds no slot and is reclaimable.
 - Staff are not charged and still get the fresh authority check on reads.
+- A queued job whose client authority changed ends `AUTH_REQUIRED` at claim with
+  no paid call and no claim counted: tenant or caller revoked, disabled or
+  expired, either authority revision moved, a scope removed, the caller policy
+  changed, the pricing reference or tax changed with no revision moved (owner
+  decision Q2), or the workspace suspended or not a sandbox. The same changes
+  after the claim stop the job before the paid mark, on the plain and the private
+  draft. Key rotation alone does not stop work. A redraft takes the tenant's
+  current pricing reference, profile and tax and runs; a job without its
+  authority row, or a runner or service composed without a job authority, is
+  refused; the job authority refuses to start without migration 018. Staff jobs
+  get no authority row and no events.
+- Each charge, claim, refusal and job end writes one content-free event (ids,
+  closed codes) in the same transaction; a failed event insert rolls the charge
+  back (503); refusals and caps write none; an event outside its closed schema
+  is rejected before any write (`tests.test_quote_service_events`).
+- Another tenant's active jobs in the same workspace never use this tenant's
+  slots (dropping the tenant filter fails the case).
 
 The registry unit cases cover each bucket's cap and edge, Retry-After at the
 start, middle and end of a minute and day, the longest wait winning when several
 caps are reached, and lost authority refused before any cap.
 
-PostgreSQL-only cases: `test_create_at_the_cap_neither_waits_on_nor_blocks_the_runner_and_expiry_sweep`
-holds a create's tenant and caller locks while the runner finishes a job and the
-expiry sweep closes another; both finish without waiting, and the create sees
-either the old count (refused) or the new one (accepted). The privilege-contract
-case races two runtime workers for the last create of a minute: one is admitted.
+PostgreSQL-only cases: `test_create_at_the_cap_blocks_neither_claim_nor_sweep_and_the_paid_mark_waits_its_turn`
+holds a create's tenant and caller locks while a runner claims a job and the
+expiry sweep closes another; both finish without waiting. The claimed job's paid
+mark then waits for the create's tenant lock and completes once it commits, with
+no deadlock, and the create sees either the old count (refused) or the new one
+(accepted). `test_an_operator_revoke_and_the_paid_mark_are_strictly_ordered_without_deadlock`
+shows a revoke that commits first makes the waiting mark refuse, and a mark that
+commits first makes the revoke wait. `test_claims_are_serialised_so_the_running_bound_holds_across_runners`
+pauses one claim after its running count: the second waits, then gets none, and
+the case fails if the claim lock is removed. The privilege-contract case races
+two runtime workers for the last create of a minute: one is admitted.
 
 Lock order, in every transaction that takes more than one:
 
@@ -1644,14 +1667,18 @@ Lock order, in every transaction that takes more than one:
 | Create from uploads, first transaction | workspace read, tenant, caller, receipt, upload attempt (quota precheck writes nothing) |
 | Status and basis read | workspace read, tenant, caller (read charge), job and request reads |
 | Private result and file read | workspace shared lock, tenant, caller (read charge), request |
-| Job claim | claim lock, request (skip locked), job |
+| Job claim | claim lock, request (skip locked), job; plain reads of tenant, caller, grant, workspace and job authority |
+| Paid mark (draft, private draft) | tenant (shared), caller (shared), request, job |
 | Runner step and finish | request, job |
 | Terminal private publication | workspace shared lock, request, job, result attempt |
 | Expiry sweep | request (skip locked), job |
 
-The claim lock is a transaction advisory lock that only claims take. Runner
-transactions never lock a registry row, so no path waits on a tenant or caller
-lock while holding a request or job.
+The claim lock is a transaction advisory lock that only claims take. The paid
+mark is the only runner transaction that locks registry rows: it takes tenant
+then caller FOR SHARE before the request and job, the same order as every
+command, so an operator change either commits first (the mark refuses) or waits
+for the mark. No path waits on a tenant or caller lock while holding a request
+or job. Event inserts add rows only and lock no existing row.
 
 ## Quote admission registry source
 
