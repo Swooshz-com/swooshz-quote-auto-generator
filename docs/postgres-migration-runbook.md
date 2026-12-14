@@ -150,7 +150,7 @@ the ledger row. Live 018 waits for its own named owner approval and checksum.
 
 Live is at 013. The next release applies 014 through 019 on live together,
 before its deploy, with `SQAG_QUOTE_API_SERVICE_ENABLED` still off (owner
-decision INT-SQAG-202612140023 on #209): the app requires 019 in database mode,
+decision INT-SQAG-202612140023 on the shared quote state task): the app requires 019 in database mode,
 and the ledger applies only an exact ordered prefix, so 014 through 018 no
 longer wait for the Quotation API go-live slice. Follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
