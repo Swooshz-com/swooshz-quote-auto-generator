@@ -468,10 +468,11 @@ If any line is unresolved, totals status is partial, full `subtotal` and `total`
 are null, and the unresolved count is exact. Configured tax may show its approved
 label/rate but its amount stays null on a partial estimate.
 
-Each estimate line also carries the #334 quote outcome's `bucket` (`matched`,
-`review` or `unmatched`) and `price_status` (`priced`, `included`, `deferred` or
-`unresolved`), and nothing else from it: the quantity rule, evidence page,
-confidence and price-ref id stay internal (owner answer on #334, Q5 a). The
+Each estimate line also carries the quote outcome's (`webapp/quote_outcome.py`)
+`bucket` (`matched`, `review` or `unmatched`) and `price_status` (`priced`,
+`included`, `deferred` or `unresolved`), and nothing else from it: the quantity
+rule, evidence page, confidence and price-ref id stay internal (the owner's
+decision on the outcome's caller fields). The
 service price step keeps the outcome of its priced rows, and the estimate money
 is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
 and the staff Quote Basis bucket and total the same lines alike. A row priced by

@@ -1993,8 +1993,8 @@ given in `webapp/server.py` (`QUOTE_OUTCOME`), or to the draft forensic summary.
 ## Quotation API money
 
 `webapp/api_projection.py::estimate_money` builds an API caller's estimate money
-from the #334 quote outcome the service price step keeps (`webapp/quote_steps.py`,
-#334 Gap A). Run `python -m unittest tests.test_api_projection
+from the quote outcome (`webapp/quote_outcome.py`) the service price step keeps
+(`webapp/quote_steps.py`). Run `python -m unittest tests.test_api_projection
 tests.test_quote_steps` after any change to either, to `webapp/quote_outcome.py`
 or to the server's deferral offers (`project_deferred_pricing`). The cases prove:
 
