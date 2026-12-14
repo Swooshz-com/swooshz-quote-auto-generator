@@ -31,6 +31,7 @@ PRODUCTION_METADATA_MIGRATION_PATHS = (
     ROOT / "migrations" / "001_platform_scoped_storage.sql",
     ROOT / "migrations" / "003_object_artifact_metadata.sql",
     ROOT / "migrations" / "011_quote_ai_spend_postgres.sql",
+    ROOT / "migrations" / "019_quote_generation_admission_postgres.sql",
 )
 
 

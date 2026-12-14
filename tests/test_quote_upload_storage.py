@@ -988,7 +988,7 @@ class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
 
 @unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
 class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
-    migration_head = "018_quote_api_service_custody_postgres.sql"
+    migration_head = "019_quote_generation_admission_postgres.sql"
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin
@@ -1049,6 +1049,7 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
             self.assertEqual(pending["blockers"], [])
             self.assertEqual(pending["pendingMigrationIds"], [migrations.QUOTE_API_UPLOADS_MIGRATION_ID,
                                                               migrations.QUOTE_API_RESULTS_MIGRATION_ID,
+                                                              migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
                                                               self.migration_head])
             through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
             self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],

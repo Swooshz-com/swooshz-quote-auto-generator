@@ -1700,6 +1700,8 @@ function newClientErrorReference() {
 const PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.";
 // A save refused because another tab or session saved the quote first (#209). The page keeps its work until staff choose.
 const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
+// A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
+const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
 function genericFailureMessage(data = {}) {
   const reference = typeof data === "string" ? "" : errorReferenceFrom(data);
@@ -19666,6 +19668,12 @@ async function handleGenerate(options = {}) {
 }
 
 function generationFailureMessages(data, submittedVersion, blocked = false) {
+  if (data?.reason_code === "superseded_generation") {
+    // The newer run publishes to the quote; Reopen loads it.
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
+    return quoteSaveConflict.report({ message: GENERATION_SUPERSEDED_MESSAGE, title: "Excel stopped" })
+      ? [] : [GENERATION_SUPERSEDED_MESSAGE];
+  }
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
@@ -20734,8 +20742,8 @@ const whatsNewPanel = new WhatsNewPanel({
   backdrop: elements.whatsNewBackdrop,
 });
 
-function showQuoteNotSavedModal(message) {
-  showExcelGeneratingModal({ eyebrow: "Quote workspace", title: "Quote not saved", message });
+function showQuoteNotSavedModal(message, title = "Quote not saved") {
+  showExcelGeneratingModal({ eyebrow: "Quote workspace", title, message });
   elements.excelGeneratingSpinner.hidden = true;
   elements.excelGeneratingActions.hidden = false;
   elements.excelGeneratingActionButton.hidden = true;
@@ -20774,9 +20782,9 @@ class QuoteSaveConflict {
   }
 
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
-  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE } = {}) {
+  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE, title } = {}) {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
-    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE);
+    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE, title);
     return true;
   }
 

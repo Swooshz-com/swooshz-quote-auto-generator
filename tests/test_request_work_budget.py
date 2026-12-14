@@ -188,7 +188,10 @@ class RouteBudget:
         # 117 statements and 61 ends, was 116 and 60 before #334 R2: the brief reads the pricing reference
         # once more when a row with no catalogue grant still names a keyword (this fixture's row does), to
         # clear one the reference cannot resolve (PR 516 G2 L1). Briefs without such a row read nothing more.
-        "job worker, both stages": (None, 3, 5, 117, 61, 4),
+        # 123 statements and 62 ends, was 117 and 61 before #209 row 6: the worker admits its run on the saved quote
+        # in one new transaction (draft version check, admission upsert and read back), and staging and promotion
+        # read the admission inside the transactions they already run.
+        "job worker, both stages": (None, 3, 5, 123, 62, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.

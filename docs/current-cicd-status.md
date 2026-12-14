@@ -417,7 +417,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   its argument, base-URL and read-only refusals. It runs every profile twice: once on a file-storage server,
   and once on a database-storage server in live's modes (`SQAG_STORAGE_MODE=database`,
   `SQAG_ARTIFACT_STORAGE_MODE=object`) built by `tests/disposable_database_mode.py`: a uniquely named
-  database on the job's disposable PostgreSQL 17 service, migrations through 013 as on live, the runtime
+  database on the job's disposable PostgreSQL 17 service, migrations through 019 (live's 013 plus the 014 to 019 batch the next release applies first; the app needs 019), the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
   created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All eight browser steps remain gated by the successful
   `runtime_prerequisites` privilege-contract validation in their own job (the

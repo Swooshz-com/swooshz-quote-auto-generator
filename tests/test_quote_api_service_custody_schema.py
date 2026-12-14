@@ -73,10 +73,12 @@ class ServiceCustodyApplyTest(ServiceCustodyDatabaseCase):
     migration_head = migrations.QUOTE_API_RESULTS_MIGRATION_ID
 
     def test_018_applies_from_the_017_head_in_order_with_its_checksum(self):
-        self.assertEqual(self.manifest[-1].migration_id, migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID)
-        self.assertEqual(self.manifest[-1].sequence_no, 17)
+        # The manifest through 018; later migrations (019 on) have their own apply tests.
+        through_018 = tuple(item for item in self.manifest if item.sequence_no <= 17)
+        self.assertEqual(through_018[-1].migration_id, migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID)
+        self.assertEqual(through_018[-1].sequence_no, 17)
         migrator = self.connect("sqag_migrator")
-        report = migrations.apply_postgres_migrations(migrator, self.manifest)
+        report = migrations.apply_postgres_migrations(migrator, through_018)
         migrator.commit()
         self.assertEqual(report["appliedNow"], [migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID])
         rows = migrator.execute(
@@ -84,12 +86,12 @@ class ServiceCustodyApplyTest(ServiceCustodyDatabaseCase):
             "order by sequence_no").fetchall()
         migrator.rollback()
         self.assertEqual([row["sequence_no"] for row in rows], list(range(1, 18)))
-        self.assertEqual(rows[-1]["checksum_sha256"], self.manifest[-1].checksum_sha256)
-        self.assertEqual(migrations.apply_postgres_migrations(migrator, self.manifest)["appliedNow"], [])
+        self.assertEqual(rows[-1]["checksum_sha256"], through_018[-1].checksum_sha256)
+        self.assertEqual(migrations.apply_postgres_migrations(migrator, through_018)["appliedNow"], [])
         migrator.rollback()
         runtime = self.connect("sqag_runtime")
         proof = f"select public.{migrations.QUOTE_API_SERVICE_CUSTODY_ROUTINE}(cast(? as text)) as ready"
-        self.assertEqual(runtime.execute(proof, (self.manifest[-1].checksum_sha256,)).fetchall(), [{"ready": True}])
+        self.assertEqual(runtime.execute(proof, (through_018[-1].checksum_sha256,)).fetchall(), [{"ready": True}])
         self.assertEqual(runtime.execute(proof, ("0" * 64,)).fetchall(), [{"ready": False}])
 
 
