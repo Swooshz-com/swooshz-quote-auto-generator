@@ -32630,15 +32630,16 @@ assert.strictEqual(state.basisChat.proposal, null);
                         "isSensitiveChatRequest", "I cannot access or reveal"):
             self.assertNotIn(removed, js)
         submit = js.split("async function handleBasisChatSubmit(event) {", 1)[1].split("\nfunction applyBasisChatProposal", 1)[0]
-        self.assertIn("const aiPromise = buildAiBasisChatResponse(text);", submit)
+        self.assertIn("const aiPromise = buildAiBasisChatResponse(text, { continuation });", submit)
         self.assertEqual(len(re.findall(r"(?<!re)setBasisChatProposal\(", submit)), 1)
         # A clarification shows as the AI's question; Apply stays off because no proposal is set.
-        self.assertIn('const replyText = result.type === "clarification" ? result.question : result.answer;', js)
+        self.assertIn('const replyText = isQuestion ? result.question : result.answer;', js)
         html = (ROOT / "webapp" / "static" / "index.html").read_text(encoding="utf-8")
         self.assertIn('<textarea id="basisChatPrompt" rows="3" maxlength="1000"', html)
         # The page shows only these fixed server texts, so both copies must stay the same.
         for text in (webapp.REVISE_LINE_MESSAGE_EMPTY, webapp.REVISE_LINE_MESSAGE_TOO_LONG, webapp.REVISE_LINE_STALE_MESSAGE,
-                     webapp.BASIS_CHAT_REPLY_UNUSABLE_MESSAGE, webapp.BASIS_CHAT_REPLY_UNUSABLE_CODE):
+                     webapp.BASIS_CHAT_REPLY_UNUSABLE_MESSAGE, webapp.BASIS_CHAT_REPLY_UNUSABLE_CODE,
+                     webapp.REVISE_CONTINUATION_REFUSED_MESSAGE):
             self.assertIn(json.dumps(text), js)
         self.assertIn(f'maxlength="{webapp.REVISE_LINE_MESSAGE_MAX_CHARS}"', html)
 
