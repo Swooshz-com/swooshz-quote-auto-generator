@@ -393,6 +393,317 @@ button {
   outline-offset: 2px;
 }
 
+/* ============================================================
+   WHAT'S NEW — bell in the top bar and its panel (#198)
+   ============================================================ */
+.whats-new-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.whats-new-anchor[hidden] {
+  display: none;
+}
+
+/* Where the bell makes the one-row top bar tight (about 1261 to 1330 px wide) a button label never breaks in two and
+   the logo keeps its size; the title wraps instead, as it already does on narrower screens. Wider rows have room to
+   spare, so the rules change nothing there; below 1261 px, and with the bell hidden, the top bar is the base one. */
+@media (min-width: 1261px) {
+  .topbar:has(.whats-new-anchor:not([hidden])) .topbar-controls .topbar-action {
+    white-space: nowrap;
+  }
+
+  .topbar:has(.whats-new-anchor:not([hidden])) .brand-lockup .brand-mark {
+    flex: none;
+  }
+}
+
+/* Unseen marker: a teal dot on the bell; the button's name says it too. It sits inside the bell, so it stays on the
+   bell wherever the panel is placed from. */
+.whats-new-icon-only {
+  position: relative;
+}
+
+.whats-new-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  background: var(--green-vivid);
+  box-shadow: 0 0 0 2px var(--paper);
+  pointer-events: none;
+}
+
+.whats-new-anchor[data-unseen="false"] .whats-new-dot {
+  display: none;
+}
+
+.topbar-action.whats-new-icon-only {
+  justify-content: center;
+  width: 40px;
+  padding: 0;
+}
+
+.topbar-action.whats-new-icon-only[aria-expanded="true"] {
+  border-color: #51b7ab;
+  background: #e8f8f5;
+}
+
+.topbar-action.whats-new-icon-only:focus-visible,
+.whats-new-row:focus-visible,
+.whats-new-full-link:focus-visible,
+.whats-new-close:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+/* The panel: anchored under the bell on desktop. */
+.whats-new-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: 400px;
+  max-height: min(560px, calc(100dvh - var(--topbar-height) - 24px));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+  box-shadow: var(--shadow-lg);
+  text-align: left;
+}
+
+.whats-new-panel[hidden] {
+  display: none;
+}
+
+/* Where the top bar wraps (881 to 1260 px) the bell can sit far enough left that a 400 px panel under it would run
+   off the screen, and the bar is taller than one row. There the panel hangs from the top bar itself: under its
+   bottom edge, lined up with its 29 px right padding, and no taller than the screen left below it (100% is the top
+   bar's own height here). */
+@media (min-width: 881px) and (max-width: 1260px) {
+  .whats-new-anchor {
+    position: static;
+  }
+
+  .whats-new-panel {
+    right: 29px;
+    max-height: min(560px, calc(100dvh - 100% - 24px));
+  }
+}
+
+.whats-new-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.whats-new-eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--green-dark);
+  font-size: 12px;
+  font-weight: 850;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.whats-new-header h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.whats-new-header p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.whats-new-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: rgba(246, 248, 251, 0.72);
+  color: var(--muted);
+  font-size: 18px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.whats-new-body {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 12px 16px;
+  overflow-y: auto;
+}
+
+.whats-new-entry {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+}
+
+.whats-new-entry.is-new {
+  border-color: #97d4cb;
+  background: linear-gradient(180deg, #f0faf8, #ffffff);
+}
+
+.whats-new-entry-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.whats-new-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--green-soft);
+  color: var(--green-dark);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.whats-new-entry h4 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.whats-new-entry ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--ink-secondary);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.whats-new-entry li + li {
+  margin-top: 4px;
+}
+
+.whats-new-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.whats-new-row:hover {
+  background: #f4f8fc;
+}
+
+.whats-new-row span:last-child {
+  flex: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.whats-new-footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.whats-new-footer[hidden] {
+  display: none;
+}
+
+.whats-new-full-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--green-dark);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+/* "No updates yet" and "Updates could not be loaded" share this look (owner, 13 Dec). */
+.whats-new-empty {
+  padding: 16px;
+  border: 1px dashed #c4d1df;
+  border-radius: var(--radius-md);
+  background: #f8fbff;
+  color: #536577;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.whats-new-empty strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #10223b;
+  font-size: 15px;
+}
+
+.whats-new-backdrop {
+  display: none;
+}
+
+/* Where the title fits on one line, that line keeps room for the bell and an 8 px gap (a one-pixel float shortens
+   only the first line). From about 504 to 551 px that room is not there, so the title wraps onto two lines; narrower
+   screens wrap it anyway and the bell sits beside its short last line. */
+@media (min-width: 500px) and (max-width: 880px) {
+  .topbar:has(.whats-new-anchor:not([hidden])) .brand-lockup h1::before {
+    content: "";
+    float: right;
+    width: 48px;
+    height: 1px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .whats-new-panel {
+    animation: whats-new-in var(--duration-base) var(--ease-out);
+  }
+
+  @keyframes whats-new-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
 body.auth-page {
   display: grid;
   place-items: center;
@@ -8875,6 +9186,65 @@ body.privacy-page {
 
   h1 {
     font-size: 31px;
+  }
+}
+
+/* Phones: a 44 px bell at the right end of the title row, beside the title's last line, so the button grid below is
+   unchanged; the panel becomes a sheet over a dimmed page. The bell is placed from the top of the button grid (the
+   top bar's 10 px gap above it), which ends where the title row ends. The backdrop stays inside the top bar's layer
+   (under the panel, over everything else). A blurred top bar is the frame for fixed children, so while the panel is
+   open the top bar, dimmed anyway, drops its blur and the sheet and backdrop are placed on the screen. */
+@media (max-width: 880px) {
+  .topbar:has(.whats-new-panel:not([hidden])) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .whats-new-backdrop:not([hidden]) {
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    display: block;
+    background: rgba(15, 26, 42, 0.28);
+  }
+
+  .topbar-controls {
+    position: relative;
+  }
+
+  .whats-new-anchor {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 10px);
+  }
+
+  .topbar-action.whats-new-icon-only {
+    width: 44px;
+    min-height: 44px;
+  }
+
+  .whats-new-dot {
+    top: 5px;
+    right: 5px;
+  }
+
+  .whats-new-panel {
+    position: fixed;
+    top: 12px;
+    right: 10px;
+    left: 10px;
+    width: auto;
+    max-height: calc(100dvh - 24px);
+  }
+
+  .whats-new-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .whats-new-row,
+  .whats-new-full-link {
+    min-height: 44px;
   }
 }
 
