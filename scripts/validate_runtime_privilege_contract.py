@@ -62,6 +62,7 @@ SOURCE_SQL_FILES = (
     "webapp/quote_api_registry.py",
     "scripts/enforce_forensic_retention.py",
     "webapp/quote_uploads.py",
+    "webapp/quote_service_spend.py",
 )
 UNSUPPORTED_SOURCE_RELATIONS = frozenset({"sqag_file_artifacts", "sqag_quote_artifacts"})
 SQL_RELATION_RE = re.compile(

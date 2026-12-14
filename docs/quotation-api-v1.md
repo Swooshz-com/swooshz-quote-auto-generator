@@ -674,13 +674,18 @@ An already dispatched provider operation cannot be undone by registry revocation
 Queued work follows the same authority. Each accepted command records, with its
 job, the authority revision and a digest of the client's settings (tenant policy:
 pricing references, profiles and tax; the caller's operations and caller
-policy). The worker checks them again when it claims the job (without locks) and
-before the paid analysis (holding tenant then caller FOR SHARE, so an operator
-change commits either before the check, which then refuses, or after it). A job
+policy). The worker checks them again when it claims the job (without locks),
+before the paid analysis and before every provider send (holding the workspace,
+tenant and caller share locks, so an operator change, workspace suspension
+included, commits either before the check, which then refuses, or after it). A job
 whose tenant or caller is revoked, disabled or expired, whose authority revision
 or settings changed, whose operation left the caller's scopes, whose workspace is
 no longer an active sandbox, or whose recorded authority is missing ends
 `AUTH_REQUIRED` with no paid call; the request fails and the client may redraft.
 A redraft captures the tenant's current pricing reference, profile and tax. Key
 rotation alone does not stop queued work: it belongs to the caller, not the key.
-Claims, refusals and job ends write content-free events (ids and codes only).
+Every provider send of a service job is recorded before it is made and settled
+after it (cost and token counts when the provider answered). A send with no
+clear outcome is never repeated: the job ends `RECOVERY_REQUIRED`. A job that
+made no send at all before failing reruns instead, three claims at most.
+Claims, refusals, sends and job ends write content-free events (ids and codes only).
