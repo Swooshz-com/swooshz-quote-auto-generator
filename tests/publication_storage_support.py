@@ -407,6 +407,22 @@ class PublicationStorageCases:
         if kept:
             self.assertTrue(s.json.loads(manifest_body)["profile"]["snapshot"]["snapshot_compacted"])
 
+    @contextmanager
+    def compaction_logs(self):
+        logged = []
+        write_log = s.write_local_log
+        def capture(event, details, *args, **kwargs):
+            if event == "forensic_manifest_compacted":
+                logged.append(copy.deepcopy(details))
+            return write_log(event, details, *args, **kwargs)
+        with mock.patch.object(s, "write_local_log", side_effect=capture):
+            yield logged
+
+    def assert_copy_logged(self, logs, *, kept):
+        """The compaction log reports a copy only when the run stored one."""
+        self.assertEqual([details.get("profile_copy_kept") for details in logs], [kept])
+        self.assertNotIn("data:image", s.json.dumps(logs))
+
     def assert_files_available(self, content, step):
         """Owner and a second admin keep both files; everyone else is refused as before."""
         metadata = self.metadata()
@@ -507,9 +523,12 @@ class PublicationStorageCases:
         )
         for state, kwargs, kept in table:
             with self.subTest(state=state), self.large_record_case("memory", **kwargs):
-                _, result, content = self.attempt("state")
+                with self.compaction_logs() as logs:
+                    _, result, content = self.attempt("state")
                 self.assertEqual(result["status"], "completed", result)
                 self.assert_saved_profile_copy(result, kept=kept)
+                if kept:
+                    self.assert_copy_logged(logs, kept=True)
                 self.storage.delete_profile(self.payload["profile_id"], revision=self.storage._read_payload(
                     "sqag_profiles", "profile_id", self.payload["profile_id"])["_revision"])
                 self.assert_files_available(content, state + ", profile deleted")
@@ -556,13 +575,16 @@ class PublicationStorageCases:
         )
         for failure, inject, files_offered in table:
             with self.subTest(failure=failure), self.large_record_case("memory", profile_logo=950_000):
-                _, prior, content = self.attempt("prior")
+                with self.compaction_logs() as logs:
+                    _, prior, content = self.attempt("prior")
                 self.assert_saved_profile_copy(prior, kept=True)
-                with ExitStack() as stack:
+                self.assert_copy_logged(logs, kept=True)
+                with ExitStack() as stack, self.compaction_logs() as logs:
                     inject(stack)
                     _, failed, _ = self.attempt("failed")
                 self.assertEqual(failed["status"], "failed", failed)
                 self.assertEqual(self.run_evidence(failed["generation_run_id"]).get(s.PUBLICATION_AUTHORITY_EVIDENCE_TYPE, []), [])
+                self.assert_copy_logged(logs, kept=False)
                 self.assertEqual(self.metadata()["publication"]["run_id"], prior["generation_run_id"])
                 self.storage.delete_profile(self.payload["profile_id"], revision=self.storage._read_payload(
                     "sqag_profiles", "profile_id", self.payload["profile_id"])["_revision"])
@@ -609,21 +631,13 @@ class PublicationStorageCases:
 
     def test_copy_over_its_bound_keeps_todays_live_check(self):
         """Invariant 7: no row over the bound; the log says so and the live check decides, as today."""
-        logged = []
-        write_log = s.write_local_log
-        def capture(event, details, *args, **kwargs):
-            logged.append((event, copy.deepcopy(details)))
-            return write_log(event, details, *args, **kwargs)
         with self.large_record_case("memory", profile_logo=950_000), \
-                mock.patch.object(s, "MAX_PUBLICATION_AUTHORITY_BYTES", 1024 * 1024), \
-                mock.patch.object(s, "write_local_log", side_effect=capture):
-            _, result, content = self.attempt("over-bound")
+                mock.patch.object(s, "MAX_PUBLICATION_AUTHORITY_BYTES", 1024 * 1024):
+            with self.compaction_logs() as logs:
+                _, result, content = self.attempt("over-bound")
             self.assertEqual(result["status"], "completed", result)
             self.assert_saved_profile_copy(result, kept=False)
-            compaction_logs = [details for event, details in logged if event == "forensic_manifest_compacted"]
-            self.assertEqual(len(compaction_logs), 1)
-            self.assertIs(compaction_logs[0]["profile_copy_kept"], False)
-            self.assertNotIn("data:image", s.json.dumps(compaction_logs))
+            self.assert_copy_logged(logs, kept=False)
             metadata = self.metadata()
             self.assertEqual(self.reopen().historical_publication_profile(metadata), {})
             url = existing.expected_publication_url(metadata, "xlsx", session_id=self.session_id,

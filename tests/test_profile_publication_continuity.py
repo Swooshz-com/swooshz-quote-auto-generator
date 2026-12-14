@@ -224,6 +224,7 @@ class SavedCopyGateTest(unittest.TestCase):
                     finished = s.finish_generation_forensics(run_id, result, auth, canonical_manifest=compacted,
                                                              publication_authority=parts)
                     self.assertEqual(finished["status"], "completed")
+                    self.assertNotIn(s.PROFILE_COPY_KEPT_RESULT_KEY, finished)
                     with s.forensic_store_for_auth_session(auth) as store:
                         types = [row["evidence_type"] for row in store.connection.execute(
                             "select evidence_type from sqag_generation_evidence where run_id = ?", (run_id,)).fetchall()]

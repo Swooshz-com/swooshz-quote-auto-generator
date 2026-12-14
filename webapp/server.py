@@ -33913,6 +33913,8 @@ def compact_generation_canonical_manifest(
 
 
 PUBLICATION_AUTHORITY_SNAPSHOT_FIELDS = frozenset({"profile.snapshot", "layout_rules.snapshot"})
+# Internal result flag: finish_generation_forensics committed the saved copy row.
+PROFILE_COPY_KEPT_RESULT_KEY = "_profile_copy_kept"
 
 
 def publication_manifest_with_saved_copy(
@@ -34571,6 +34573,14 @@ def finish_generation_forensics(
                     enriched["_committed_quote_metadata"] = committed_metadata
                 elif has_post_commit_projection_failure:
                     store.connection.commit()
+                # finish_run writes the copy only for a completed run it finalized;
+                # reached only after the transaction holding the copy committed.
+                if (
+                    finished
+                    and kept_publication_authority is not None
+                    and clean_text(enriched.get("status")) == "completed"
+                ):
+                    enriched[PROFILE_COPY_KEPT_RESULT_KEY] = True
             except Exception:
                 store.connection.rollback()
                 raise
@@ -36198,6 +36208,7 @@ def _run_quote_job(
     publication_authority = generation_publication_authority(full_canonical_manifest, canonical_manifest)
     del full_canonical_manifest
     compaction = canonical_manifest.get("evidence_compaction")
+    compaction_log: dict[str, Any] | None = None
     if isinstance(compaction, dict) and compaction.get("compacted") is True:
         compaction_log = {
             "job_id": job_id,
@@ -36205,9 +36216,7 @@ def _run_quote_job(
                 compaction.get("compacted_fields") or []
             ),
         }
-        if generation_manifest_dropped_publication_authority(canonical_manifest):
-            compaction_log["profile_copy_kept"] = publication_authority is not None
-        write_local_log("forensic_manifest_compacted", compaction_log)
+    report_profile_copy = generation_manifest_dropped_publication_authority(canonical_manifest)
 
     if configured_app_mode() != "deploy" and clean_text(result.get("status")) != "failed":
         result.update({
@@ -36229,6 +36238,11 @@ def _run_quote_job(
         publication_files=publication_files,
         draft_precondition=draft_precondition,
     )
+    profile_copy_kept = finalized.pop(PROFILE_COPY_KEPT_RESULT_KEY, False) is True
+    if compaction_log is not None:
+        if report_profile_copy:
+            compaction_log["profile_copy_kept"] = profile_copy_kept
+        write_local_log("forensic_manifest_compacted", compaction_log)
     atomic_committed_metadata = finalized.pop("_committed_quote_metadata", None)
     if isinstance(atomic_committed_metadata, dict):
         committed_metadata = atomic_committed_metadata
