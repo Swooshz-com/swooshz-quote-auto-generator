@@ -19,6 +19,7 @@ This playbook covers:
 
 - Every selected-line `Re` message uses the explicit `BASIS_LINE` route with the strict `revise_line_v1` reply contract (see [the gateway contract](ai-gateway.md)): an answer, one clarification question, or one full selected-row proposal. There are no local shortcuts or word lists in the browser or the server. It is the only `Re` route and model; a request without a selected line is refused before any AI call.
 - The server admits the message (at most 1,000 characters) and the selected row before any spend or AI call. A reply the app refuses shows a plain message with a reference, and the log names the rule.
+- After a clarification question, the operator's next message is read with that question (10 minutes, up to 3 replies, same user, quote and unchanged row). A reply to an old, used-up or foreign question is refused before any spend with "I could not use that question any more. Please send the full change in one message." Any basis change, row or quote switch, Discard, Apply or a new result drops the question in the browser.
 - Configure the complete operation catalogue and server-only credential in [the gateway contract](ai-gateway.md). There are no model defaults or credential-driven provider selection.
 - Capture model, effort and downstream endpoint once. Unknown effort, incomplete settings or a request/configuration mismatch reject before transport.
 - A failed `Re` call never switches to the full-draft model or another provider. Text retries are bounded transient retries on the same route; malformed, refused and partial responses are not replayed.
@@ -47,7 +48,7 @@ Run these before any live AI test:
 ```powershell
 node --check webapp\static\app.js
 python -m py_compile webapp\server.py scripts\generate_quote.py
-python -m unittest tests.test_ai_basis_chat_stress tests.test_ai_response_contracts tests.test_openrouter_gateway
+python -m unittest tests.test_ai_basis_chat_stress tests.test_revise_continuation tests.test_ai_response_contracts tests.test_openrouter_gateway
 python -m unittest discover -s tests
 npm run playwright:ai-stress
 git diff --check
@@ -91,6 +92,7 @@ Expected result:
 
 ### Wrong-shape responses
 
+- Two turns: "size not correct", then "5 m wide": the second request names the first job, the prompt holds the first pair, and the preview reads 5m W x 3m H, 15 sqm. A proposal number that only the AI's question stated is refused; one from the operator's earlier turn is admitted.
 - A `Re` reply outside `revise_line_v1`: extra or missing fields, no intent, two payloads, a price, id, confidence or `Custom` tag, a quantity that conflicts with the text, unchanged rows, or a number nobody stated.
 - Empty JSON object.
 - JSON array instead of object.
