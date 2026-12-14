@@ -248,7 +248,8 @@ branch-protection setting is changed by this contract.
 | Quotation API startup readiness | `tests.test_quote_api_startup_readiness`; `tests.test_admission_schema_compatibility`; `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract`; `tests.test_quote_api_auth` | Discovery checks flag-off and staff-only compatibility, pre-listener refusal, support-safe diagnostics, exact proof shape, PostgreSQL roles, ordered migration rollback and retry, and missing or drifted schema. The disposable PostgreSQL 17 service runs the real database controls. |
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
-| Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. The top-bar panel that shows them is not built yet. |
+| Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. |
+| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B9 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved mockup (option C) by hand. |
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
@@ -1525,6 +1526,27 @@ entry breaks by entry and point number, never the entry's text. Run
 `python -m unittest tests.test_whats_new` for the reader, checker and route
 (the same test runs the checker on the repository's file, so CI refuses a bad
 entry), and `tests.test_request_work_budget` for the route's zero database work.
+
+The bell in the top bar shows them (`WhatsNewPanel` in `app.js`, owner's option C, INT-SQAG-202612130004). Run
+`python -m unittest tests.test_whats_new_browser` (or `node scripts/playwright-whats-new.mjs`): a first visit shows
+the dot and the name "What's new, new update", and opening marks only the newest note New and clears the dot, also
+after a reload (B1); a newer note brings the dot back and only notes newer than the last seen are New, with the count
+(B2); Full changelog lists every note newest first in the same panel, an older row opens it, Back to latest returns
+(B3); no notes says "No updates yet" with no dot (B4); a failed read says "Updates could not be loaded" with its
+reference, in exactly the empty state's layout, no dot, and opening again tries again (B5); note text that looks like
+markup shows as text (B6); Tab reaches every control with a focus ring, Escape closes only the panel and gives the
+bell its focus back, a click outside closes it, and it never opens over a dialog (B7); at 1440, 1280, 1024, 880, 520
+and 375 px nothing overlaps or scrolls sideways and every existing top-bar control keeps its row, size and order
+against the bell hidden, exactly on phones, where the bell sits beside the title's last line and the panel is a sheet
+over a dimmed page that a tap closes (B8; from 504 to 551 px the one-line title wraps to make room, so only order,
+overlap and scroll are checked at 520); at every width from 300 to 1340 px, on the dashboard and in the quote
+workspace, the logo, the title's lines, the labels' lines and the top bar's height match the bell hidden (the bell's
+room may squeeze the logo by up to 2 px in the wrapped bar and 4 px from about 500 to 560 px, where the title may
+wrap; from 1261 px the logo stays 40 px and labels one line), nothing scrolls sideways, and the open panel stays on the screen, also at tablet sizes
+and 500 px high windows (B8 sweep; where the bar wraps, 881 to 1260 px, the panel hangs from the top bar's right
+edge); blocked storage still shows the dot and opens the panel (B9). This browser
+remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the
+dot again.
 
 ## Quotation API private uploads
 
