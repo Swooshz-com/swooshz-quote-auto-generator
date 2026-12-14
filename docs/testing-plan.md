@@ -25,6 +25,15 @@ Profile and layout hashes must match the saved publication proof. This internal
 read returns no profile data and grants no profile endpoint access. Missing
 owners, mismatched profile IDs and changed, invalid or deleted profiles deny
 delivery; client values cannot override the saved owner or profile.
+When a generation record is too big for its 1 MiB manifest (a large company
+logo, a large quote logo or many long rows), the manifest keeps only a size and
+hash receipt for the profile and layout rules, and the saved copy goes in its own
+`publication_authority` evidence row of the same run (bounded at 4 MiB, written
+in the publication's own transaction, only for a completed database publication).
+The proof uses that row only when exactly one exists, it names the same run, job
+and workspace, and its parts match the manifest's hashes and receipts; otherwise
+the live check above decides. Support verification, legal holds and retention
+treat it as any other evidence row of the run.
 File authority compares qualified profile identities. Bare saved IDs use their
 recorded source, defaulting to company profiles when none is recorded. A different
 source or ID denies delivery before a profile read. Direct internal calls must also prove
@@ -472,7 +481,8 @@ the owner-approved CI lane.
   request move its caller policy's table forbids; staff working in an active
   non-sandbox workspace while service callers need a sandbox one; paid-step
   recovery (a drafter that raised or a worker that died after the paid mark ends
-  RECOVERY_REQUIRED and is never called again, even on its last claim); unpaid
+  RECOVERY_REQUIRED and is never called again, even on its last claim, unless it
+  is a service job with no spend attempt: see "Quotation API service spend"); unpaid
   reruns capped at three claims; late workers after a reclaim or after expiry;
   the expiry sweep; and the tenant's captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
@@ -1680,18 +1690,84 @@ Lock order, in every transaction that takes more than one:
 | Create from uploads, first transaction | workspace read, tenant, caller, receipt, upload attempt (quota precheck writes nothing) |
 | Status and basis read | workspace read, tenant, caller (read charge), job and request reads |
 | Private result and file read | workspace shared lock, tenant, caller (read charge), request |
-| Job claim | claim lock, request (skip locked), job; plain reads of tenant, caller, grant, workspace and job authority |
-| Paid mark (draft, private draft) | tenant (shared), caller (shared), request, job |
-| Runner step and finish | request, job |
+| Job claim | claim lock, request (skip locked), job, spend attempt read (no-send rerun check); spend attempts locked then updated when the claim ends the job; plain reads of tenant, caller, grant, workspace and job authority |
+| Paid mark (draft, private draft) | workspace (shared), tenant (shared), caller (shared), request, job |
+| Spend reservation (before every service send) | workspace (shared), tenant (shared), caller (shared), request, job, spend attempt insert |
+| Spend settlement | spend attempt only |
+| Runner step and finish | request, job; spend attempts locked then updated when the job ends or its paid mark clears |
 | Terminal private publication | workspace shared lock, request, job, result attempt |
-| Expiry sweep | request (skip locked), job |
+| Expiry sweep | request (skip locked), job, spend attempts locked then updated as each job ends |
 
 The claim lock is a transaction advisory lock that only claims take. The paid
-mark is the only runner transaction that locks registry rows: it takes tenant
-then caller FOR SHARE before the request and job, the same order as every
-command, so an operator change either commits first (the mark refuses) or waits
-for the mark. No path waits on a tenant or caller lock while holding a request
+mark and each spend reservation are the only runner transactions that lock
+registry rows: they take the workspace share lock (017's
+`sqag_quote_api_lock_active_workspace`), then tenant then caller FOR SHARE,
+before the request and job, the same order as every command, so an operator
+change, workspace suspension included, either commits first (the mark or
+reservation refuses) or waits for it. No path waits on a tenant or caller lock while holding a request
 or job. Event inserts add rows only and lock no existing row.
+
+## Quotation API service spend
+
+Run `python -m unittest tests.test_quote_service_spend` (SQLite always; the
+PostgreSQL class when `SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL 17
+service). The draft fake sends through the job's bound spend operation exactly
+as the AI gateway calls it (reserve, then settle); `tests.test_quote_steps`
+covers the real gateway and transport path. The cases prove:
+
+- Every send commits one `reserved` row before it is made (a separate reader
+  sees it at send time) and is settled after it: `answered` with the reported
+  cost and token counts, ordinals 1 to n. Staff drafts get no spend operation.
+- A reservation that fails on the first send makes no send and no row: the paid
+  mark clears and the job reruns as unpaid work. One that fails on a later send
+  stops there, and the job ends `RECOVERY_REQUIRED`, even when the draft core
+  swallowed the failure and returned a draft.
+- A send with no answer is `uncertain`; nothing is reserved after it, the job
+  ends `RECOVERY_REQUIRED` and a reclaim never sends again. A settlement that
+  cannot be written leaves the row `uncertain` at the job's close; a late answer
+  may still settle an `uncertain` row, and `settled` is terminal.
+- A raised draft or a reclaim with no spend attempt reruns unpaid, three claims
+  at most; the old worker's later reservation is refused by its lease token.
+  Staff drafts that raised still end `RECOVERY_REQUIRED` (no ledger).
+- Every authority change from the closure table (revoked, disabled, expired,
+  revision, scope, caller policy, settings, workspace suspended or not a
+  sandbox) made between two sends refuses the next reservation, with one
+  `authority.refused` event; key rotation alone does not. A send after the lease
+  elapsed is refused.
+- No job reserves past 18 sends (`MAX_SENDS_PER_JOB`, pinned to the draft's
+  `MAX_DRAFT_BATCH_CALLS`); operation and model values outside the 018 column
+  grammars are refused before any write.
+- Every way a job can end with a send still `reserved` (step raised, a draft
+  returned ok, needs input or failed, worker died then reclaimed, expiry sweep,
+  expiry while held, claim state conflict) turns it `uncertain` in the ending
+  transaction with one `spend.uncertain` event; no `reserved` row is left on a
+  job that is not running with its paid mark.
+- Attempt rows, events and errors hold no note, client reference, provider
+  usage key or reply text.
+- PostgreSQL only: a workspace suspension and the paid mark are strictly
+  ordered, and so are a suspension or a tenant revoke and a spend
+  reservation, in both orders, with no deadlock. An old worker's answer that
+  lands while a reclaim ends its job waits for the close's lock on the attempt
+  rows and settles after it; the close does not fail.
+
+`tests.test_quote_result_storage` `test_one_file_download_charges_exactly_one_read_unit_on_the_real_registry`
+runs the result journey on the real registry and production event sink: one
+file download is one read unit. `tests.test_runtime_privilege_contract`
+`test_the_service_spend_writer_is_source_bound` keeps `webapp/quote_service_spend.py`
+in the privilege validator's source binding.
+
+The gateway side: `tests.test_quote_steps` sends a service draft through the real
+analysis, gateway and transport (single send and a 13-page batched PDF) and
+checks each send found its own reservation already committed and settled
+`answered`; a timeout settles `no_answer` (uncertain, `RECOVERY_REQUIRED`, no
+resend) and a complete 503 settles `answered`. `tests.test_openrouter_gateway`,
+`tests.test_image_observation_contract` and `tests.test_ai_response_contracts`
+pin the outcome per transport case: a body or a complete HTTP error response
+(including a bodyless 1xx, 204, 205 or 304, and an error read as a schema
+rejection) is `answered`; no response, a cut-off, oversized or badly framed
+response is `no_answer`. `tests.test_quote_ai_spend`
+`test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical` keeps the
+staff ledger unchanged.
 
 ## Quote admission registry source
 

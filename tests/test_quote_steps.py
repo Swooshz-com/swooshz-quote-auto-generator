@@ -118,7 +118,6 @@ class StepsCases:
             self.assertTrue(runner.run_once())
             self.assertEqual(world.request(receipt.request_id).state, "awaiting_confirmation")
             self.assertEqual(world.provider.call_count, 1)
-            self.assertEqual(world.spend.marks, [(receipt.request_id, 0)])
             self.assertEqual(world.provider.call_args.args[0]["project"]["known_details"], "Synthetic booth notes.")
             self.assertEqual(world.designs.reads, 0)
 
@@ -137,13 +136,13 @@ class StepsCases:
                     world.now = deadline
                 return files
 
-            def draft_with_clock(request, contents, *, before_analysis):
+            def draft_with_clock(request, contents, *, before_analysis, spend):
                 def analyse():
                     nonlocal entering_analysis
                     entering_analysis = True
                     before_analysis()
 
-                return real_draft(request, contents, before_analysis=analyse)
+                return real_draft(request, contents, before_analysis=analyse, spend=spend)
 
             with (mock.patch.object(uploads, "manifest", side_effect=read_at_deadline),
                   mock.patch.object(world.steps, "draft_private", side_effect=draft_with_clock)):
@@ -151,7 +150,6 @@ class StepsCases:
             self.assertEqual(world.job(expired.job_id).error_code, "RESULT_EXPIRED")
             self.assertIsNone(world.job(expired.job_id).paid_step)
             self.assertEqual(world.provider.call_count, 1)
-            self.assertEqual(world.spend.marks, [(receipt.request_id, 0)])
 
     def test_confirm_first_walk_runs_the_real_cores_and_writes_no_staff_rows(self):
         with self.world() as world:
@@ -164,9 +162,8 @@ class StepsCases:
             basis = record.json("basis_json")
             self.assertEqual(basis["status"], "drafted")
             self.assertFalse([key for key in basis if key.startswith("_")])
-            # One paid call, marked before it ran; the notes reached the analysis as known details.
+            # One paid call; the notes reached the analysis as known details.
             self.assertEqual(world.provider.call_count, 1)
-            self.assertEqual(world.spend.marks, [(rid, 0)])
             sent = world.provider.call_args.args[0]
             self.assertEqual(sent["project"]["known_details"], "Synthetic note: confirm the back wall graphics.")
             self.assertEqual(len(sent["images"]), 1)
@@ -239,7 +236,7 @@ class StepsCases:
                     world.runner.run_once()
                     self.assertEqual(outcome(world, accepted.request_id), ("needs_input", "DESIGN_REQUIRED"))
                     world.designs.add(sup.DESIGN)
-            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+            self.assertEqual(world.provider.call_count, 0)
             # A design file gone by export time stops the export before the generator runs.
             rid = priced(world)
             world.designs.files.clear()
@@ -260,7 +257,7 @@ class StepsCases:
             rid = world.create().request_id
             world.runner.run_once()
             self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
-            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+            self.assertEqual(world.provider.call_count, 0)
 
     def test_a_provider_that_gave_no_answer_needs_recovery_and_is_never_called_again(self):
         # The real analysis, gateway and transport; only the HTTPS opener is fake. No reply (a
@@ -329,6 +326,49 @@ class StepsCases:
             self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
                              (("failed", "ANALYSIS_FAILED"), 3, [0, 0, 0]))
 
+    def test_every_service_send_is_reserved_before_it_leaves_and_settled_by_its_answer(self):
+        # The real analysis, gateway and transport for a service job; only the HTTPS opener is fake.
+        # Each send finds its own attempt already reserved, and a complete reply settles it answered:
+        # a single send, and a 13-page render PDF (3 page batches in flight, then the synthesis).
+        with self.world() as world:
+            for name, design, reply, ordinals in (
+                    ("single send", sup.DESIGN, unusable_reply, [1]),
+                    ("page batches", sup.synthetic_pdf(13), batches_answer(unusable_reply), [1, 2, 3, 4])):
+                with self.subTest(draft=name):
+                    seen, current = [], {}
+
+                    def recording(request, reply=reply):
+                        seen.append(sorted(state for _, state, _ in world.attempts(current["rid"])))
+                        return reply(request)
+                    with sup.real_provider_path(world, recording) as opener:
+                        current["rid"] = rid = world.create(world.straight(), design=design).request_id
+                        world.runner.run_once()
+                    self.assertEqual(outcome(world, rid), ("failed", "ANALYSIS_FAILED"))
+                    self.assertEqual(opener.sends, len(ordinals))
+                    # Each send saw its own reservation already committed: the n-th send to go saw at
+                    # least n attempts. Page batches run in parallel, so another batch may reserve
+                    # between a batch's reservation and its send (the counts are not exact).
+                    counts = sorted(len(states) for states in seen)
+                    self.assertTrue(all(count >= n for n, count in enumerate(counts, 1)), counts)
+                    self.assertEqual(counts[-1], len(ordinals))
+                    self.assertTrue(all("reserved" in states for states in seen))
+                    self.assertEqual(world.attempts(rid), [(n, "settled", "answered") for n in ordinals])
+
+    def test_a_service_send_with_no_answer_is_uncertain_and_never_sent_again(self):
+        # A timeout gives no answer: the attempt is uncertain, the job needs recovery and the reclaim
+        # never sends. A complete HTTP error is an answer (billed or not): settled, and still recovery.
+        with self.world() as world:
+            for name, reply, attempt in (("timeout", timed_out, (1, "uncertain", "no_answer")),
+                                         ("upstream 503", http_status(503), (1, "settled", "answered"))):
+                with self.subTest(provider=name), sup.real_provider_path(world, reply) as opener:
+                    rid = world.create(world.straight()).request_id
+                    world.runner.run_once()
+                    world.now += qs.LEASE_SECONDS
+                    while world.runner.run_once():
+                        pass
+                    self.assertEqual((outcome(world, rid), opener.sends, world.attempts(rid)),
+                                     (("failed", "RECOVERY_REQUIRED"), 1, [attempt]))
+
     def test_a_worker_dying_in_the_paid_call_is_never_called_again(self):
         with self.world() as world:
             world.provider.side_effect = Crash()
@@ -340,14 +380,14 @@ class StepsCases:
             while world.runner.run_once():
                 pass
             self.assertEqual(outcome(world, rid), ("failed", "RECOVERY_REQUIRED"))
-            self.assertEqual((world.provider.call_count, [mark[1] for mark in world.spend.marks]), (1, [0]))
+            self.assertEqual(world.provider.call_count, 1)
 
     def test_known_details_past_the_staff_limit_need_input_before_the_paid_call(self):
         with self.world() as world:
             rid = world.create(notes="Synthetic booth note. " * 100).request_id
             world.runner.run_once()
             self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
-            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+            self.assertEqual(world.provider.call_count, 0)
 
     def test_export_outcomes_and_reruns(self):
         with self.world() as world:
@@ -477,7 +517,7 @@ class StepTableTest(unittest.TestCase):
         self.inputs = {"designs": [designs.add(sup.DESIGN)]}
         return quote_steps.FeatureSteps(
             cores=dataclasses.replace(quote_steps.FeatureCores.from_server(s), **cores), designs=designs,
-            artifacts=sup.Artifacts(), spend=mock.Mock(), session_view=lambda request: None,
+            artifacts=sup.Artifacts(), session_view=lambda request: None,
             quote_details=lambda request: {})
 
     def record(self, **values):
@@ -502,12 +542,13 @@ class StepTableTest(unittest.TestCase):
         )
         for result, expected in cases:
             with self.subTest(result=result):
-                spend = []
+                # The job's spend operation is bound around the analysis, and only there.
+                spend, seen = object(), []
                 steps = self.steps(draft=lambda payload, auth, before_analysis, result=result, **kwargs: (
-                    before_analysis(), s.QuoteDraft(result))[1])
-                steps._spend = mock.Mock(record=spend.append)
-                self.assertEqual(steps.draft(self.record()), expected)
-                self.assertEqual(len(spend), 1)
+                    before_analysis(), seen.append(s.QUOTE_SPEND_CONTEXT.get()), s.QuoteDraft(result))[2])
+                self.assertEqual(steps.draft(self.record(), spend=spend), expected)
+                self.assertEqual(seen, [spend])
+                self.assertIsNone(s.QUOTE_SPEND_CONTEXT.get())
 
     def test_design_digest_and_size_are_checked_whatever_the_media_check_says(self):
         for name, content in (("same size", b"\x00" + sup.DESIGN[1:]), ("other size", sup.DESIGN + b"\x00"),
@@ -534,8 +575,9 @@ class StepTableTest(unittest.TestCase):
             with self.subTest(refusal=category):
                 steps = self.steps(draft=lambda *a, category=category, **k: s.QuoteDraft(
                     {"status": "blocked", "errors": ["Synthetic refusal"]}, category))
-                self.assertEqual(steps.draft(self.record()), qs.StepOutcome("needs_input", error_code=code))
-                steps._spend.record.assert_not_called()
+                spend = mock.Mock()
+                self.assertEqual(steps.draft(self.record(), spend=spend), qs.StepOutcome("needs_input", error_code=code))
+                self.assertEqual(spend.mock_calls, [])
 
     def test_export_pricing_refusals_are_the_pricing_reference_and_other_gaps_need_input(self):
         basis = json.dumps({"quote_basis_sections": [], "line_items": []})
