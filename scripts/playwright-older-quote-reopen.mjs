@@ -146,18 +146,18 @@ async function leaveOlderCopyOnDashboard(page, id) {
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
   await page.waitForLoadState("networkidle");
-  const copy = await page.evaluate(() => JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) || "null"));
+  const copy = await page.evaluate(() => JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null"));
   assert(copy?.quoteSessionId === id && Object.prototype.hasOwnProperty.call(copy, "pricingDraftVersion"),
     "Back to Dashboard left no recovery copy of the quote", copy && Object.keys(copy));
   delete copy.pricingDraftVersion;
-  await page.evaluate((older) => window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(older)), copy);
+  await page.evaluate((older) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(older)), copy);
 }
 async function settledDashboard(page, id) {
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
   await page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).waitFor({ state: "visible", timeout: 20000 });
   await page.waitForLoadState("networkidle");
   return page.evaluate(() => {
-    const stored = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) || "null");
+    const stored = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
     return { view: state.activeAppView, session: state.quoteSessionId, version: state.pricingDraftVersion,
       dialog: document.querySelector("#excelGeneratingModal")?.classList.contains("is-open") === true,
       storedVersion: stored?.pricingDraftVersion };
@@ -289,11 +289,11 @@ try {
   page = reopened.page;
   await page.waitForLoadState("networkidle");
   const recordBefore = await fs.readFile(file, "utf8");
-  const copy = await page.evaluate(() => JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) || "null"));
+  const copy = await page.evaluate(() => JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null"));
   assert(copy?.quoteSessionId === sessionId && Object.prototype.hasOwnProperty.call(copy, "pricingDraftVersion"),
     "the reopened quote left no recovery copy with its draft version", copy && Object.keys(copy));
   delete copy.pricingDraftVersion;
-  await page.evaluate((older) => window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(older)), copy);
+  await page.evaluate((older) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(older)), copy);
   const quoteWrites = [];
   page.on("request", (request) => {
     if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/quote-sessions")) quoteWrites.push(new URL(request.url()).pathname);
@@ -365,11 +365,11 @@ try {
 
   // 9. An older copy of a quote the server never saw: the expected 404 keeps it saving as new, with
   // no error logged for the lookup.
-  const unsaved = await page.evaluate(() => JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) || "null"));
+  const unsaved = await page.evaluate(() => JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null"));
   const unsavedId = "quote-" + randomBytes(12).toString("hex");
   unsaved.quoteSessionId = unsavedId;
   delete unsaved.pricingDraftVersion;
-  await page.evaluate((older) => window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(older)), unsaved);
+  await page.evaluate((older) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(older)), unsaved);
   const unsavedWrites = trackWrites(page);
   const lookup = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/quote-sessions/${unsavedId}`, { timeout: 30000 });
   await page.reload({ waitUntil: "domcontentloaded" });

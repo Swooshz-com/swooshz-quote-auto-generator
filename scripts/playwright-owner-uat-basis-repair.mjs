@@ -842,8 +842,8 @@ try {
         await finishPendingQuoteSaves(page, targetId);
         const outageDiagnosticStarted = performance.now();
         const storageBeforeOutage = await page.evaluate(() => ({
-          quote: localStorage.getItem(QUOTE_SESSION_STORAGE_KEY),
-          workspace: localStorage.getItem(WORKSPACE_VIEW_STORAGE_KEY),
+          quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
+          workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)),
         }));
         const metadataBeforeOutage = await fs.readFile(targetPath, "utf8");
         let profilesRejected = false;
@@ -881,8 +881,8 @@ try {
         await page.waitForFunction(() => typeof state !== "undefined" && state.authenticated !== false);
         await page.waitForTimeout(900); // Exceeds the normal 650ms draft-save debounce.
         const outage = await page.evaluate(() => ({
-          quote: localStorage.getItem(QUOTE_SESSION_STORAGE_KEY),
-          workspace: localStorage.getItem(WORKSPACE_VIEW_STORAGE_KEY),
+          quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
+          workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)),
           restoredRows: state.outputRows.length,
         }));
         (result.profileOutageDiagnostics ||= []).push({

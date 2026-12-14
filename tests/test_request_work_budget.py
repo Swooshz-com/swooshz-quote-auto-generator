@@ -185,7 +185,10 @@ class RouteBudget:
         # 116 statements and 60 ends, was 114 and 58 before #167 S7a: every quote uses a template, so the
         # workspace default is read once (S7a), and since S7b the quote's company pricing reference's tag is
         # read once from its live row (one statement, one end).
-        "job worker, both stages": (None, 3, 5, 116, 60, 4),
+        # 117 statements and 61 ends, was 116 and 60 before #334 R2: the brief reads the pricing reference
+        # once more when a row with no catalogue grant still names a keyword (this fixture's row does), to
+        # clear one the reference cannot resolve (PR 516 G2 L1). Briefs without such a row read nothing more.
+        "job worker, both stages": (None, 3, 5, 117, 61, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.

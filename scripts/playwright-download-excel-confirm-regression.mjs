@@ -27,7 +27,8 @@ const options = {
 
 const baseUrl = `http://${options.host}:${options.port}`;
 const outputDir = path.join(root, "_logs", "browser", "playwright-download-confirm");
-const sessionStorageKey = "swooshz_quote_session_v1";
+// A tab with a fixed id holds the seeded copy (each tab keeps its own copy, #209).
+const seededTabId = "a".repeat(32);
 const tinyPngDataUrl =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
 
@@ -324,9 +325,10 @@ async function main() {
     acceptDownloads: true,
     viewport: { width: 1365, height: 768 },
   });
-  await context.addInitScript(({ key, snapshot }) => {
-    window.localStorage.setItem(key, JSON.stringify(snapshot));
-  }, { key: sessionStorageKey, snapshot: basisReviewSessionSnapshot() });
+  await context.addInitScript(({ tabId, snapshot }) => {
+    window.sessionStorage.setItem("swooshz_tab_id_v1", tabId);
+    window.localStorage.setItem(`swooshz_quote_session_v2:${tabId}`, JSON.stringify(snapshot));
+  }, { tabId: seededTabId, snapshot: basisReviewSessionSnapshot() });
 
   const page = await context.newPage();
   await page.route("**/api/line-items/normalize", async (route) => {
