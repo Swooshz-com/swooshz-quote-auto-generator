@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import hmac
 import http.server
@@ -48,6 +48,7 @@ PR_SET_DUMPABLE = 4
 _HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _DIGITS = re.compile(r"[0-9]{1,12}", re.ASCII)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CAUSE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}", re.ASCII)
 _OBJ_KEYWORDS = frozenset(
     b"v vt vn vp f l p o g s mtllib usemtl cstype deg curv curv2 surf parm trim hole scrv sp end".split())
 
@@ -68,17 +69,21 @@ ERRORS = {
 
 
 class Refused(Exception):
-    """A plain refusal. The code maps to a fixed status and message; file content is never echoed."""
+    """A plain refusal. The code maps to a fixed status and message; file content is never echoed.
 
-    def __init__(self, code):
+    cause: an optional content-free code for the log line only (which check failed), never sent to the caller.
+    """
+
+    def __init__(self, code, cause=None):
         super().__init__(code)
         self.code = code
+        self.cause = cause
         self.status, self.message = ERRORS[code]
 
 
 @dataclass(frozen=True)
 class Settings:
-    key: bytes
+    key: bytes = field(repr=False)
     blender: str
     blender_version: str
     convert_script: str
@@ -168,15 +173,15 @@ def clean_facts(raw: bytes, kind: str) -> dict:
     try:
         facts = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
     except (UnicodeDecodeError, ValueError, RecursionError):
-        raise Refused("unreadable") from None
+        raise Refused("unreadable", cause="facts_not_json") from None
     if not isinstance(facts, dict) or facts.get("schema") != FACTS_SCHEMA or facts.get("kind") != kind:
-        raise Refused("unreadable")
+        raise Refused("unreadable", cause="facts_invalid")
     units = facts.get("units") if isinstance(facts.get("units"), dict) else {}
     known = units.get("known") is True
     scale = size_number(units.get("scale_to_metres")) if known else None
     size = facts.get("size")
     if not (isinstance(size, list) and len(size) == 3):
-        raise Refused("unreadable")
+        raise Refused("unreadable", cause="facts_invalid")
     counts = facts.get("counts") if isinstance(facts.get("counts"), dict) else {}
     objects = []
     for item in facts.get("objects", [])[:MAX_OBJECTS] if isinstance(facts.get("objects"), list) else []:
@@ -266,7 +271,7 @@ class BlenderRunner:
         return [
             self.settings.blender, "-b", "-Y", "--factory-startup", "--offline-mode",
             "--python-exit-code", str(EXIT_UNREADABLE), "--python", self.settings.convert_script,
-            "--", kind, input_path, out_dir, str(self.settings.threads),
+            "--", kind, input_path, out_dir, str(self.settings.threads), str(self.settings.facts_bytes),
         ]
 
     def environment(self, job):
@@ -327,12 +332,21 @@ class HelperService:
         self._admitted = 0
         self._seen: dict[str, float] = {}
 
+    def check_room(self):
+        """Refuses as busy when one conversion runs and max_waiting wait. Asked before the body is sent too;
+        admitted() checks again, since another request may take the place in between."""
+        with self._state:
+            self._check_room()
+
+    def _check_room(self):
+        if self._admitted >= 1 + self.settings.max_waiting:
+            raise Refused("busy")
+
     @contextlib.contextmanager
     def admitted(self):
         """One conversion runs and at most max_waiting wait; anyone else is told the helper is busy."""
         with self._state:
-            if self._admitted >= 1 + self.settings.max_waiting:
-                raise Refused("busy")
+            self._check_room()
             self._admitted += 1
         try:
             yield
@@ -353,15 +367,25 @@ class HelperService:
             raise Refused("too_large")
         return int(length)
 
+    def receive_seconds(self, timestamp):
+        """How long the body may take: until the signature's time window closes. verify() refuses after that
+        anyway, so a slow body cannot hold an admission place for longer."""
+        return max(0.0, int(timestamp) + self.settings.clock_skew - self.clock())
+
     def verify(self, kind, timestamp, signature_value, digest):
+        """After the body: the signature matches, is still inside its time window, and was not used before."""
         expected = signature(self.settings.key, timestamp, kind, digest)
         if not hmac.compare_digest(expected, signature_value):
-            raise Refused("unauthorised")
+            raise Refused("unauthorised", cause="signature")
         now = self.clock()
+        if abs(now - int(timestamp)) > self.settings.clock_skew:
+            raise Refused("unauthorised", cause="expired")
         with self._state:
-            self._seen = {seen: until for seen, until in self._seen.items() if until > now}
+            # A record is kept for as long as its signature passes the time check above (now <= until), so
+            # no replay outlives its record.
+            self._seen = {seen: until for seen, until in self._seen.items() if until >= now}
             if signature_value in self._seen:
-                raise Refused("unauthorised")
+                raise Refused("unauthorised", cause="replay")
             self._seen[signature_value] = int(timestamp) + self.settings.clock_skew
 
     @contextlib.contextmanager
@@ -391,18 +415,19 @@ class HelperService:
         if outcome.exit_code == EXIT_EMPTY:
             raise Refused("nothing_to_show")
         if outcome.exit_code != 0:
-            raise Refused("unreadable")
+            code = outcome.exit_code
+            raise Refused("unreadable", cause=f"blender_signal_{-code}" if code < 0 else f"blender_exit_{code}")
         out = os.path.join(job, "out")
         facts = clean_facts(self._read(os.path.join(out, "facts.json"), self.settings.facts_bytes), kind)
         views = []
         for name in VIEW_NAMES:
             data = self._read(os.path.join(out, f"view-{name}.jpg"), self.settings.view_bytes)
             if not data.startswith(b"\xff\xd8\xff"):
-                raise Refused("unreadable")
+                raise Refused("unreadable", cause="view_not_jpeg")
             views.append({"name": name, "mime": "image/jpeg", "data": base64.b64encode(data).decode("ascii")})
         model = self._read(os.path.join(out, "model.glb"), self.settings.glb_bytes)
         if not model.startswith(b"glTF"):
-            raise Refused("unreadable")
+            raise Refused("unreadable", cause="model_not_glb")
         return {
             "kind": kind,
             "blender": self.settings.blender_version,
@@ -416,13 +441,13 @@ class HelperService:
     def _read(path, limit):
         try:
             if os.path.islink(path) or not os.path.isfile(path):
-                raise Refused("unreadable")
+                raise Refused("unreadable", cause="output_missing")
             if os.path.getsize(path) > limit:
                 raise Refused("output_too_large")
             with open(path, "rb") as handle:
                 return handle.read(limit + 1)
         except OSError:
-            raise Refused("unreadable") from None
+            raise Refused("unreadable", cause="output_unreadable") from None
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -450,11 +475,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.headers.get("X-Helper-Signature"), self.headers.get("Content-Length"))
 
     def handle_expect_100(self):
-        """A client that sends "Expect: 100-continue" hears a header refusal before it sends the body."""
+        """A client that sends "Expect: 100-continue" hears a header or busy refusal before it sends the body."""
         try:
             self._checked_headers()
+            self.service.check_room()
         except Refused as refusal:
-            self._note(refusal.status, refusal.code, None, time.monotonic())
+            self._note(refusal.status, refusal.code, None, time.monotonic(), refusal.cause)
             self._refuse(refusal)
             return False
         return super().handle_expect_100()
@@ -466,9 +492,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kind = self.headers.get("X-Helper-Kind")
             timestamp = self.headers.get("X-Helper-Time")
             signed = self.headers.get("X-Helper-Signature")
+            deadline = time.monotonic() + self.service.receive_seconds(timestamp)
             with self.service.admitted(), self.service.job() as job:
                 input_path = os.path.join(job, INPUT_NAMES[kind])
-                digest = self._receive(input_path, length)
+                digest = self._receive(input_path, length, deadline)
                 self.service.verify(kind, timestamp, signed, digest)
                 with open(input_path, "rb") as handle:
                     if not kind_matches(kind, handle.read(65536)):
@@ -477,23 +504,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._note(200, kind, length, started)
             self._send(200, result)
         except Refused as refusal:
-            self._note(refusal.status, refusal.code, None, started)
+            self._note(refusal.status, refusal.code, None, started, refusal.cause)
             self._refuse(refusal)
-        except Exception:  # noqa: BLE001 - a fixed, content-free answer; details stay out of logs and replies
-            self._note(500, "failed", None, started)
+        except Exception as error:  # noqa: BLE001 - a fixed, content-free answer; details stay out of logs and replies
+            # Only the exception's class name goes to the log: never its message, which may hold names or paths.
+            name = type(error).__name__
+            self._note(500, "failed", None, started, name if _CAUSE.fullmatch(name) else "other")
             self._refuse(Refused("failed"))
 
-    def _receive(self, path, length):
+    def _receive(self, path, length, deadline):
+        """Reads the body within the deadline: each wait for data is cut to the time left, and read1 takes
+        what one wait brings, so a body sent a byte at a time cannot run past it."""
         digest = hashlib.sha256()
         remaining = length
-        with open(path, "wb") as handle:
-            while remaining:
-                chunk = self.rfile.read(min(CHUNK, remaining))
-                if not chunk:
-                    raise Refused("bad_request")
-                digest.update(chunk)
-                handle.write(chunk)
-                remaining -= len(chunk)
+        try:
+            with open(path, "wb") as handle:
+                while remaining:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise Refused("unauthorised", cause="body_too_slow")
+                    self.connection.settimeout(min(self.timeout, left))
+                    try:
+                        chunk = self.rfile.read1(min(CHUNK, remaining))
+                    except TimeoutError:
+                        raise Refused("unauthorised", cause="body_too_slow") from None
+                    if not chunk:
+                        raise Refused("bad_request", cause="body_short")
+                    digest.update(chunk)
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+        finally:
+            self.connection.settimeout(self.timeout)  # the answer is sent with the usual timeout
         return digest.hexdigest()
 
     def _refuse(self, refusal):
@@ -509,10 +550,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _note(self, status, label, length, started):
-        """One content-free line per request: no file names, object names or file content."""
+    def _note(self, status, label, length, started, cause=None):
+        """One content-free line per request: no file names, object names or file content. cause is a fixed
+        code naming the check that failed (or an exception's class name), for support."""
         size = f" bytes={length}" if length is not None else ""
-        sys.stderr.write(f"helper status={status} result={label}{size} seconds={time.monotonic() - started:.1f}\n")
+        reason = f" cause={cause}" if cause else ""
+        sys.stderr.write(
+            f"helper status={status} result={label}{reason}{size} seconds={time.monotonic() - started:.1f}\n")
 
     def log_message(self, *args):
         return

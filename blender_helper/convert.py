@@ -1,7 +1,7 @@
 """Runs inside Blender (never in the web app): one 3D file to pictures, measurements and a .glb.
 
 Started only by service.py as
-    blender -b -Y --factory-startup --offline-mode --python-exit-code 3 --python convert.py -- KIND INPUT OUT THREADS
+    blender -b -Y --factory-startup --offline-mode --python-exit-code 3 --python convert.py -- KIND INPUT OUT THREADS FACTS_LIMIT
 Every input is untrusted. Scripts in the file never run: -Y and use_scripts=False keep text blocks and
 Python drivers off, and the file's own scenes are never rendered or exported. The file's objects are
 moved into a new scene built here, so its render settings (Freestyle, compositor File Output nodes,
@@ -9,7 +9,12 @@ sequencer, OSL shaders, output paths) are left behind, and every scene's Freesty
 as well. Outside files the model names (linked .blend libraries, images, texts) are not followed
 here; the container holds nothing else to find (docs/blender-helper.md).
 
-Writes into OUT: facts.json, model.glb and view-<name>.jpg for each view in VIEWS.
+Only what the file's own scene renders is measured, exported and pictured: collections the designer
+excluded from its view layer stay excluded, and objects or collections switched off for rendering stay out,
+even when they show in the viewport (and the other way round).
+
+Writes into OUT: facts.json (at most FACTS_LIMIT bytes, trimmed to fit), model.glb and view-<name>.jpg for
+each view in VIEWS.
 Exit codes: 0 done; 3 the file could not be read (any uncaught error); 4 nothing measurable to show.
 """
 import json
@@ -65,7 +70,7 @@ def switch_off_scripted_rendering():
 
 
 def load(kind, path):
-    """Load or import the file. Returns (source scene, unit scale to metres or None when unknown, notes)."""
+    """Load or import the file. Returns (source scene, its view layer, unit scale to metres or None, notes)."""
     notes = set()
     if kind == "blend":
         bpy.ops.wm.open_mainfile(filepath=path, load_ui=False, use_scripts=False)
@@ -75,7 +80,7 @@ def load(kind, path):
         scale = float(units.scale_length)
         known = units.system in UNIT_SYSTEMS and math.isfinite(scale) and 1e-4 <= scale <= 1e4
         missing_outside_files(notes)
-        return scene, (scale if known else None), notes
+        return scene, bpy.context.view_layer, (scale if known else None), notes
     bpy.ops.wm.read_factory_settings(use_empty=True)
     if kind == "fbx":
         # Blender's C++ FBX importer applies the file's own unit scale, so sizes arrive in metres.
@@ -100,7 +105,7 @@ def load(kind, path):
         raise ValueError("unknown kind")
     switch_off_scripted_rendering()
     missing_outside_files(notes)
-    return bpy.context.scene, scale, notes
+    return bpy.context.scene, bpy.context.view_layer, scale, notes
 
 
 def missing_outside_files(notes):
@@ -117,19 +122,41 @@ def missing_outside_files(notes):
             notes.add("text_file_missing")
 
 
-def clean_scene(source):
-    """A new scene holding the source scene's collections and objects; every other scene is removed."""
+def clean_scene(source, view_layer):
+    """A new scene holding the source scene's collections and objects, showing what the source view layer
+    renders; every other scene is removed."""
     scene = bpy.data.scenes.new("sqag_helper")
     for child in source.collection.children:
         scene.collection.children.link(child)
     for obj in source.collection.objects:
         scene.collection.objects.link(obj)
     bpy.context.window.scene = scene
+    copy_exclusions(view_layer.layer_collection, bpy.context.view_layer.layer_collection)
+    show_only_what_renders()
     for other in list(bpy.data.scenes):
         if other != scene:
             bpy.data.scenes.remove(other)
     switch_off_scripted_rendering()
     return scene
+
+
+def copy_exclusions(source, target):
+    """The new view layer excludes the same collections as the source one (a new view layer includes all)."""
+    matching = {child.collection.name_full: child for child in target.children}
+    for child in source.children:
+        match = matching.get(child.collection.name_full)
+        if match is None:
+            continue
+        match.exclude = child.exclude  # set before the children: Blender copies a parent's value down to them
+        copy_exclusions(child, match)
+
+
+def show_only_what_renders():
+    """Viewport visibility made equal to render visibility, so measuring (which reads the viewport) counts
+    exactly what the pictures and the .glb show. Linked data cannot be changed and is left as it is."""
+    for item in list(bpy.data.collections) + list(bpy.data.objects):
+        if item.library is None and item.hide_viewport != item.hide_render:
+            item.hide_viewport = item.hide_render
 
 
 def to_metres(scene, scale):
@@ -199,9 +226,11 @@ def properties(obj):
 
 
 def export_glb(out):
+    # use_visible drops objects in collections the view layer excludes; the exporter walks every object in
+    # the scene, and use_renderable alone checks only the objects' and collections' own render switches.
     bpy.ops.export_scene.gltf(
         filepath=os.path.join(out, "model.glb"), export_format="GLB", use_active_scene=True,
-        use_renderable=True, export_cameras=False, export_lights=False, export_extras=False,
+        use_renderable=True, use_visible=True, export_cameras=False, export_lights=False, export_extras=False,
         export_yup=True, export_apply=True, export_animations=False, will_save_settings=False)
 
 
@@ -267,10 +296,39 @@ def render_views(scene, box, out, threads):
         bpy.ops.render.render(write_still=True)
 
 
+def fit_facts(facts, limit):
+    """The facts as JSON text of at most limit bytes. When they do not fit, custom properties are dropped
+    first (last object first), then objects from the end, and the note objects_truncated is added: a large
+    file still converts instead of being refused for its facts alone."""
+    text = facts_json(facts)
+    if len(text) <= limit:
+        return text
+    objects = [dict(item) for item in facts["objects"]]
+    facts = dict(facts, objects=objects, notes=sorted(set(facts["notes"]) | {"objects_truncated"}))
+    excess = len(facts_json(facts)) - limit
+    for item in reversed(objects):
+        if excess <= 0:
+            break
+        if item["properties"]:
+            excess -= len(facts_json(item["properties"])) - len("{}")
+            item["properties"] = {}
+    while excess > 0 and objects:
+        excess -= len(facts_json(objects.pop())) + (len(", ") if objects else 0)
+    text = facts_json(facts)
+    while len(text) > limit and objects:  # the sums above are exact; this only guards a mistake in them
+        objects.pop()
+        text = facts_json(facts)
+    return text
+
+
+def facts_json(value):
+    return json.dumps(value, ensure_ascii=True, allow_nan=False)
+
+
 def main():
-    kind, path, out, threads = sys.argv[sys.argv.index("--") + 1:]
-    source, scale, notes = load(kind, path)
-    scene = clean_scene(source)
+    kind, path, out, threads, facts_limit = sys.argv[sys.argv.index("--") + 1:]
+    source, view_layer, scale, notes = load(kind, path)
+    scene = clean_scene(source, view_layer)
     to_metres(scene, scale)
     box, objects, triangles = measure(scene)
     if box is None:
@@ -292,8 +350,9 @@ def main():
     }
     export_glb(out)
     render_views(scene, box, out, int(threads))
-    with open(os.path.join(out, "facts.json"), "w", encoding="utf-8") as handle:
-        json.dump(facts, handle, ensure_ascii=True, allow_nan=False)
+    with open(os.path.join(out, "facts.json"), "w", encoding="ascii") as handle:
+        handle.write(fit_facts(facts, int(facts_limit)))
 
 
-main()
+if __name__ == "__main__":
+    main()

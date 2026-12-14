@@ -309,6 +309,49 @@ class BlenderHelperContainerTests(unittest.TestCase):
         status, answer = self.convert(self.helper, "blend", self.fixture("booth.glb"))
         self.assertEqual((status, answer["error"]), (415, "wrong_kind"))
 
+    def test_only_what_the_file_renders_is_measured_and_exported(self):
+        # visibility.blend: an excluded 40 m collection and a 30 m object switched off for rendering stay out; a
+        # part switched off only in the viewport still renders, so it is measured and exported (positive control).
+        status, answer = self.convert(self.helper, "blend", self.fixture("visibility.blend"))
+        self.assertEqual(status, 200, brief(answer))
+        facts = answer["facts"]
+        names = {item["name"] for item in facts["objects"]}
+        self.assertIn("comp__22__lamp", names)
+        self.assertFalse({"comp__20__alternate", "comp__21__reference"} & names, names)
+        self.assert_booth(facts["size"])
+        evidence = read_design(base64.b64decode(answer["glb"]), name="model.glb")
+        self.assert_booth((evidence.booth.width, evidence.booth.depth, evidence.booth.height))
+        self.assertEqual({part.type for part in evidence.parts}, PART_TYPES | {"lamp"})
+
+    def test_facts_over_the_cap_are_trimmed_not_refused(self):
+        # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).
+        status, answer = self.convert(self.helper, "blend", self.fixture("big_facts.blend"))
+        self.assertEqual(status, 200, brief(answer))
+        facts = answer["facts"]
+        self.assertIn("objects_truncated", facts["notes"])
+        self.assertLessEqual(len(json.dumps(facts).encode()), 1024 * 1024)
+        self.assert_booth(facts["size"])
+        # Custom properties go first, from the end of the list; the booth's own parts sort first and keep theirs.
+        self.assertEqual(facts["counts"]["objects"], 9 + 400)
+        counter = next(item for item in facts["objects"] if item["name"] == "comp__4__counter")
+        self.assertEqual(counter["properties"], {"finish": "laminate", "sqag_part": 4})
+        self.assertEqual(facts["objects"][-1]["properties"], {})
+
+    def test_stray_processes_are_swept_after_each_conversion(self):
+        sweep = self.start_helper("sweep")
+        docker("exec", "-d", "--user", HELPER_UID, sweep, "sleep", "600")
+        for _ in range(40):  # positive control: the stray is running before the conversion
+            if "sleep" in self.helper_processes(sweep):
+                break
+            time.sleep(0.25)
+        else:
+            self.fail("the stray process did not start")
+        status, answer = self.convert(sweep, "blend", b"BLENDER-v405" + secrets.token_bytes(4096))
+        self.assertEqual((status, answer["error"]), (422, "unreadable"))
+        self.assertNotIn("sleep", self.helper_processes(sweep))
+        status, answer = self.convert(sweep, "glb", b"not a model")
+        self.assertEqual((status, answer.get("error")), (415, "wrong_kind"))  # the service, PID 1, survived
+
     def test_image_runs_as_the_helper_user(self):
         config = json.loads(docker("image", "inspect", IMAGE, "--format", "{{json .Config}}").stdout)
         self.assertEqual(config["User"], f"{HELPER_UID}:{HELPER_UID}")
