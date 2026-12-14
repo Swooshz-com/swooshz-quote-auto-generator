@@ -286,6 +286,73 @@ class PricingIdContainmentTest(unittest.TestCase):
         self.assertEqual(result["line_items"], no_id["line_items"])
         self.assertEqual(result["quote_basis_sections"], no_id["quote_basis_sections"])
 
+    def saved_before_the_rule(self, variant=None):
+        """A saved draft as a draft made before the rule left it: the sofa row still names the
+        invented id, in its pricing authority's row context too. Staff confirmed the sofa line and
+        ticked the panel; `variant` is the staff price on the sofa row, if any."""
+        if variant:
+            saved = self.staff_priced_draft(sofa_reply(row_keyword=""), variant)
+        else:
+            first = self.draft(sofa_reply(row_keyword=""))
+            saved = self.payload()
+            for key in ("quote_basis_sections", "line_items", "pricing_analysis_seal"):
+                saved[key] = copy.deepcopy(first[key])
+            rows_by_line(saved)["sofa"].pop("unmatched_pricing_offer", None)
+        sofa_row = rows_by_line(saved)["sofa"]
+        sofa_row["pricing_keyword"] = FOREIGN_ID
+        sofa_row["pricing_authority"] = webapp.build_pricing_authority(
+            variant or "none", sofa_row, price=500, reference_authority=webapp.exact_pricing_reference_authority(saved))
+        lines_by_id(saved)["sofa"].update(custom_pricing=True, custom_confirmed=True)
+        lines_by_id(saved)["panel"]["tag"] = "Include"
+        saved["quote_basis"] = webapp.quote_basis_from_sections(saved["quote_basis_sections"])
+        self.assertEqual(foreign_id_paths(saved["line_items"]),
+                         ["[1].pricing_keyword", "[1].pricing_authority.context.pricing_keyword"])
+        return saved
+
+    def test_a_saved_row_from_before_the_rule_loses_its_invented_id_on_the_normalize_route(self):
+        # PR 516 G2 L1: rows saved from drafts made before the rule held the invented id, and the
+        # normalize route and the generator brief carried it on. They now clear it as drafts do,
+        # and nothing about the row's price changes.
+        for variant in (None, "manual", "included"):
+            with self.subTest(staff_price=variant):
+                saved = self.saved_before_the_rule(variant)
+                priced = webapp.price_line_items(saved)
+                self.assertIsNone(priced.blocked)
+                self.assertEqual(foreign_id_paths(priced.line_items), [])
+                reviewed = {row["source_basis_line_id"]: row for row in priced.line_items}
+                self.assertEqual(reviewed["panel"]["pricing_keyword"], PANEL)
+                self.assertEqual(reviewed["panel"]["pricing_authority"]["variant"], "catalog")
+                if variant:
+                    self.assert_staff_price_kept(reviewed["sofa"], variant)
+                else:
+                    self.assertEqual(reviewed["sofa"]["pricing_keyword"], "")
+                    self.assertEqual(reviewed["sofa"]["pricing_authority"]["variant"], "none")
+                # The generator brief, from the saved rows as sent and from the normalized rows.
+                for rows in (saved["line_items"], priced.line_items):
+                    brief = webapp.payload_to_brief({**saved, "line_items": copy.deepcopy(rows)})
+                    self.assertEqual(foreign_id_paths(brief), [])
+                    briefed = {row["source_basis_line_id"]: row for row in brief["line_items"]}
+                    self.assertEqual(briefed["panel"]["pricing_keyword"], PANEL)
+                    self.assertEqual(briefed["sofa"]["pricing_keyword"], "")
+                    if variant:
+                        self.assert_staff_price_kept(briefed["sofa"], variant)
+                # A second save of the cleared rows is stable.
+                again = webapp.price_line_items({**saved, "line_items": copy.deepcopy(priced.line_items)})
+                self.assertEqual(again.line_items, priced.line_items)
+
+    def test_the_normalize_route_keeps_reference_ids_and_their_legacy_aliases(self):
+        # Control: only an id the selected reference cannot resolve is cleared; a reference id and a
+        # legacy alias the reference lookup still resolves are left to normalisation as before.
+        lookup = {PANEL: {"id": PANEL}, "synthetic.panel": {"id": PANEL}}
+        rows = [{"source_basis_line_id": "a", "pricing_keyword": PANEL},
+                {"source_basis_line_id": "b", "pricing_keyword": "synthetic.panel"},
+                {"source_basis_line_id": "c", "pricing_keyword": FOREIGN_ID}]
+        kept_id, kept_alias, cleared = webapp.line_items_within_pricing_reference_lookup(copy.deepcopy(rows), lookup)
+        self.assertEqual((kept_id, kept_alias), (rows[0], rows[1]))
+        self.assertEqual(cleared["pricing_keyword"], "")
+        # A lookup that could not be read judges nothing.
+        self.assertEqual(webapp.line_items_within_pricing_reference_lookup(copy.deepcopy(rows), {}), rows)
+
     def test_basis_chat_revise_reply_cannot_carry_a_pricing_id(self):
         # The revise contract has no id field, and the revised line keeps the server's own id.
         payload = self.payload()
