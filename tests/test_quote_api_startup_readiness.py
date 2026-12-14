@@ -271,6 +271,33 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
         proof_names = [call.args[0] for call in connection.execute.call_args_list]
         self.assertTrue(any(migrations.QUOTE_API_RESULTS_ROUTINE in sql for sql in proof_names))
 
+    def test_service_custody_readiness_requires_017_schema_and_checks_018_proof(self):
+        connection = mock.Mock()
+        connection.execute.return_value.fetchall.return_value = [{"ready": True}]
+        with mock.patch.object(readiness, "_required_catalog_matches", return_value=True) as catalog, \
+             mock.patch.object(readiness, "_runtime_privileges_match", return_value=True) as privileges:
+            self.assertTrue(readiness.verify_quote_api_readiness(
+                connection, server.PROJECT_ROOT / "migrations", require_service_custody=True,
+            ))
+        required = {item.migration_id for item in catalog.call_args.args[2]}
+        self.assertLessEqual({migrations.QUOTE_API_UPLOADS_MIGRATION_ID, migrations.QUOTE_API_RESULTS_MIGRATION_ID,
+                              migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID}, required)
+        self.assertTrue(privileges.call_args.kwargs["require_service_custody"])
+        proof_names = [call.args[0] for call in connection.execute.call_args_list]
+        self.assertTrue(any(migrations.QUOTE_API_SERVICE_CUSTODY_ROUTINE in sql for sql in proof_names))
+
+    def test_flag_off_readiness_does_not_require_018(self):
+        connection = mock.Mock()
+        connection.execute.return_value.fetchall.return_value = [{"ready": True}]
+        with mock.patch.object(readiness, "_required_catalog_matches", return_value=True) as catalog, \
+             mock.patch.object(readiness, "_runtime_privileges_match", return_value=True) as privileges:
+            self.assertTrue(readiness.verify_quote_api_readiness(connection, server.PROJECT_ROOT / "migrations"))
+        self.assertNotIn(migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+                         {item.migration_id for item in catalog.call_args.args[2]})
+        self.assertFalse(privileges.call_args.kwargs["require_service_custody"])
+        self.assertFalse(any(migrations.QUOTE_API_SERVICE_CUSTODY_ROUTINE in call.args[0]
+                             for call in connection.execute.call_args_list))
+
 
 if __name__ == "__main__":
     unittest.main()

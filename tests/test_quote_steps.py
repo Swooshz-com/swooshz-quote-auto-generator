@@ -108,8 +108,9 @@ class StepsCases:
             )
             config = {"connections": world.connections, "dialect": world.dialect, "clock": lambda: world.now}
             uploads = PrivateUploads(**config, backend=backend, backend_id="synthetic-uploads")
-            service = qs.QuoteService(**config, authority=world.authority, new_id=world.new_id, uploads=uploads)
-            runner = qs.QuoteJobRunner(**config, steps=world.steps, uploads=uploads)
+            service = qs.QuoteService(**config, authority=world.authority, new_id=world.new_id, uploads=uploads,
+                                      jobs=world.jobs)
+            runner = qs.QuoteJobRunner(**config, steps=world.steps, uploads=uploads, jobs=world.jobs)
             context = dataclasses.replace(world.straight(), caller_policy="confirm_first")
             receipt = service.create_from_uploads(
                 context, idempotency_key="synthetic-accept", raw_body=create_body(notes="Synthetic booth notes."),

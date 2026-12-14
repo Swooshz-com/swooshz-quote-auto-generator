@@ -50,6 +50,16 @@ API_RESULT_RUNTIME_COLUMN_PRIVILEGES = {
     "sqag_quote_result_attempts": {"UPDATE": ["abandoned_at", "committed_at", "render_provenance"]},
     "sqag_quote_result_files": {"UPDATE": ["write_state"]},
 }
+API_SERVICE_CUSTODY_RUNTIME_TABLE_PRIVILEGES = {
+    "sqag_quote_job_authority": ("SELECT", "INSERT"),
+    "sqag_quote_api_spend_attempts": ("SELECT", "INSERT"),
+    "sqag_quote_api_events": ("INSERT",),
+}
+API_SERVICE_CUSTODY_RUNTIME_COLUMN_PRIVILEGES = {
+    "sqag_quote_api_spend_attempts": {
+        "UPDATE": ["state", "outcome", "cost_usd", "input_tokens", "output_tokens", "settled_at"],
+    },
+}
 _TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
 _COLUMN_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
 _PROOF_NAME = migrations.QUOTE_API_READINESS_ROUTINE
@@ -103,7 +113,8 @@ def _required_catalog_matches(connection, manifest, required_objects, proof_name
     return True
 
 
-def _runtime_privileges_match(connection, required_objects, *, require_uploads, require_results):
+def _runtime_privileges_match(connection, required_objects, *, require_uploads, require_results,
+                              require_service_custody=False):
     table_grants = {**API_RUNTIME_TABLE_PRIVILEGES, migrations.LEDGER_TABLE: ()}
     column_grants = dict(API_RUNTIME_COLUMN_PRIVILEGES)
     if require_uploads:
@@ -112,6 +123,9 @@ def _runtime_privileges_match(connection, required_objects, *, require_uploads, 
     if require_results:
         table_grants.update(API_RESULT_RUNTIME_TABLE_PRIVILEGES)
         column_grants.update(API_RESULT_RUNTIME_COLUMN_PRIVILEGES)
+    if require_service_custody:
+        table_grants.update(API_SERVICE_CUSTODY_RUNTIME_TABLE_PRIVILEGES)
+        column_grants.update(API_SERVICE_CUSTODY_RUNTIME_COLUMN_PRIVILEGES)
     table_checks = [
         ("public." + name, privilege, privilege in granted)
         for name, granted in table_grants.items() for privilege in _TABLE_PRIVILEGES
@@ -163,11 +177,13 @@ select
     return _one_true(rows)
 
 
-def verify_quote_api_readiness(connection, migrations_dir, *, require_uploads=False, require_results=False):
+def verify_quote_api_readiness(connection, migrations_dir, *, require_uploads=False, require_results=False,
+                               require_service_custody=False):
     """Check the bounded runtime snapshot without reading ledger or business rows directly."""
     manifest = migrations.migration_manifest(migrations_dir)
     checks = {migrations.QUOTE_SERVICE_MIGRATION_ID: _PROOF_NAME}
     required = _REQUIRED_OBJECTS
+    require_results = require_results or require_service_custody
     require_uploads = require_uploads or require_results
     if require_uploads:
         checks[migrations.QUOTE_API_UPLOADS_MIGRATION_ID] = migrations.QUOTE_API_UPLOADS_ROUTINE
@@ -177,8 +193,13 @@ def verify_quote_api_readiness(connection, migrations_dir, *, require_uploads=Fa
         checks[migrations.QUOTE_API_RESULTS_MIGRATION_ID] = migrations.QUOTE_API_RESULTS_ROUTINE
         required += tuple(spec for spec in migrations.MIGRATION_OBJECTS
                           if spec.migration_id == migrations.QUOTE_API_RESULTS_MIGRATION_ID)
+    if require_service_custody:
+        checks[migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID] = migrations.QUOTE_API_SERVICE_CUSTODY_ROUTINE
+        required += tuple(spec for spec in migrations.MIGRATION_OBJECTS
+                          if spec.migration_id == migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID)
     if not _required_catalog_matches(connection, manifest, required, checks.values()) or not _runtime_privileges_match(
-            connection, required, require_uploads=require_uploads, require_results=require_results):
+            connection, required, require_uploads=require_uploads, require_results=require_results,
+            require_service_custody=require_service_custody):
         return False
     for item in manifest:
         if item.migration_id not in checks:
