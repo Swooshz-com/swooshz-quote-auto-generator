@@ -133,6 +133,7 @@ from webapp.quote_api_auth import (
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake
+from webapp.quote_outcome import QuoteOutcomeBuilder, QuoteOutcomeRules, outcome_counts
 from webapp.quote_engine import (
     PreparedDraftMedia,
     QuoteDraftRunner,
@@ -819,9 +820,29 @@ SENSITIVE_LOG_QUERY_KEYS = {
 }
 TRANSIENT_OPENAI_HTTP_CODES = {408, 500, 502, 503, 504}
 # Owner (13 Dec 2026, INT-SQAG-202612130005 Q4): the draft prompt carries every pricing reference row,
-# with no row limit. This is not a cut: a reference whose prompt rows pass it stops the draft before any
-# AI call, with a staff message (PromptCatalog.require_fits), so no row is ever left out silently.
-MAX_PROMPT_CATALOG_CHARS = 400_000
+# with no row limit. A reference whose rows cannot fit one draft request stops the draft before any AI
+# call, with a staff message (PromptCatalog.require_fits), so no row is ever left out silently.
+# Owner (14 Dec 2026, INT-SQAG-202612140001): that stop follows the draft route's own input size in tokens
+# (OPENROUTER_DRAFT_INPUT_TOKENS, OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS): the catalogue may use
+# (input size - DRAFT_INPUT_RESERVE_TOKENS) * DRAFT_CHARS_PER_TOKEN characters. Each estimate errs towards
+# stopping early rather than overflowing the model:
+# - DRAFT_CHARS_PER_TOKEN: prompt text counts 2 characters a token; tokenisers average about 3 to 4 on this
+#   JSON and English text, so this over-counts.
+# - DRAFT_IMAGE_TOKENS: one high-detail image, rendered PDF page or attached PDF page.
+# - DRAFT_PROMPT_TEXT_RESERVE_CHARS: the instructions and quote context other than the catalogue (about
+#   14,000 characters for the synthetic test quote).
+# - DRAFT_INPUT_RESERVE_TOKENS: the rest of the largest request that carries the catalogue, whichever is
+#   larger: a single send (text, reference images, rendered PDF pages with their attached PDF pages,
+#   catalogue images) or a batched synthesis (text, every batch's observations, catalogue images).
+DRAFT_CHARS_PER_TOKEN = 2
+DRAFT_IMAGE_TOKENS = 2_000
+DRAFT_PROMPT_TEXT_RESERVE_CHARS = 64_000
+DRAFT_INPUT_RESERVE_TOKENS = max(
+    DRAFT_PROMPT_TEXT_RESERVE_CHARS // DRAFT_CHARS_PER_TOKEN
+    + (MAX_REFERENCE_IMAGES + 2 * MAX_RENDERED_PDF_PAGES + MAX_PROMPT_CATALOG_VISUAL_IMAGES) * DRAFT_IMAGE_TOKENS,
+    (DRAFT_PROMPT_TEXT_RESERVE_CHARS + MAX_DRAFT_BATCH_CALLS * MAX_DRAFT_BATCH_RESULT_CHARS) // DRAFT_CHARS_PER_TOKEN
+    + MAX_PROMPT_CATALOG_VISUAL_IMAGES * DRAFT_IMAGE_TOKENS,
+)
 MAX_PROMPT_CATALOG_DESCRIPTION_CHARS = 180
 MAX_PROMPT_CATALOG_ALIASES = 2
 MAX_PROMPT_CATALOG_MATCH_TERMS = 6
@@ -22143,7 +22164,9 @@ def payload_to_brief(
         "tax": quote_tax_from_payload(payload, auth_session=auth_session),
         "line_items": [
             canonicalize_primary_order_fields(row)
-            for row in normalize_line_items_for_final_brief(payload, auth_session=auth_session)
+            for row in line_items_for_saved_pricing_reference(
+                payload, normalize_line_items_for_final_brief(payload, auth_session=auth_session), auth_session,
+            )
         ],
         "payment_terms": multiline_list(quote_text.get("payment_terms") or payload.get("payment_terms")),
         "terms_heading": clean_text(quote_text.get("terms_heading")),
@@ -22446,7 +22469,9 @@ DRAFT_REQUEST_VALIDATION_REASONS = frozenset({
     "pricing_reference_too_large",
 })
 # Counts only, for a pricing reference too large for one draft request.
-PROMPT_CATALOG_DIAGNOSTIC_KEYS = frozenset({"catalog_rows_total", "catalog_prompt_chars", "catalog_prompt_char_limit"})
+PROMPT_CATALOG_DIAGNOSTIC_KEYS = frozenset({
+    "catalog_rows_total", "catalog_prompt_chars", "catalog_prompt_char_limit", "draft_input_tokens",
+})
 
 SAFE_AI_FAILURE_DIAGNOSTIC_KEYS = {
     # The rule (or error class) that refused an answer in normalisation: a plain name, never model text.
@@ -22779,13 +22804,19 @@ class PromptCatalog:
     def forensic_counts(self) -> dict[str, int]:
         return {"catalog_rows_sent": len(self.rows), "catalog_rows_omitted": self.omitted}
 
-    def require_fits(self) -> None:
-        """Stop the draft before any AI call when the rows cannot fit one request; never drop rows."""
+    def require_fits(self, input_tokens: int) -> None:
+        """Stop the draft before any AI call when the rows cannot fit the draft route's input; never drop rows."""
+        if input_tokens <= DRAFT_INPUT_RESERVE_TOKENS:
+            # The route cannot hold the rest of a draft request: a configuration error, not a large reference.
+            raise AIConfigurationError("AI request configuration is invalid.", diagnostics={
+                "failure_boundary": "request_validation", "attempt_number": 0, "draft_input_tokens": input_tokens,
+            })
+        char_limit = (input_tokens - DRAFT_INPUT_RESERVE_TOKENS) * DRAFT_CHARS_PER_TOKEN
         prompt_chars = len(json.dumps(self.rows, ensure_ascii=True))
-        if prompt_chars > MAX_PROMPT_CATALOG_CHARS:
+        if prompt_chars > char_limit:
             draft_request_invalid("pricing_catalog", "pricing_reference_too_large", diagnostics={
                 "catalog_rows_total": len(self.rows), "catalog_prompt_chars": prompt_chars,
-                "catalog_prompt_char_limit": MAX_PROMPT_CATALOG_CHARS,
+                "catalog_prompt_char_limit": char_limit, "draft_input_tokens": input_tokens,
             })
 
 
@@ -22810,14 +22841,6 @@ def prompt_catalog_for_payload(
         source=pricing_reference_source_from_payload(payload),
     )
     return PromptCatalog(rows, len(rows))
-
-
-def pricing_catalog_prompt_rows_for_payload(
-    payload: dict[str, Any],
-    profile_id: str | None = None,
-    auth_session: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    return prompt_catalog_for_payload(payload, auth_session=auth_session).rows
 
 
 def visual_reference_prompt_metadata(value: Any) -> list[dict[str, Any]]:
@@ -22979,8 +23002,11 @@ STAFF_BOOTH_SIZE_RULE = (
 def build_quote_draft_prompt(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
-    *, response_contract=None, pricing_catalog: list[dict[str, Any]] | None = None,
+    *, prompt_catalog: PromptCatalog, input_tokens: int, response_contract=None,
 ) -> str:
+    # The caller passes the catalogue it built once and its draft route's input size; the size stop runs
+    # here, so no prompt skips it (#446).
+    prompt_catalog.require_fits(input_tokens)
     project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
     client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
     profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
@@ -23011,11 +23037,7 @@ def build_quote_draft_prompt(
         "analysis_findings": normalize_analysis_findings(payload.get("analysis_findings")),
         "clarification_answers": normalize_blocking_clarification_questions(payload.get("blocking_clarification_questions")),
         "pricing_reference_sections": pricing_reference_sections,
-        "pricing_catalog": pricing_catalog if pricing_catalog is not None else pricing_catalog_prompt_rows_for_payload(
-            payload,
-            profile.id if isinstance(profile, ProfilePack) else profile_id_from_payload(payload),
-            auth_session=auth_session,
-        ),
+        "pricing_catalog": prompt_catalog.rows,
         "line_items": [
             {
                 "section": clean_text(item.get("section")),
@@ -26217,6 +26239,7 @@ def apply_pricing_selections(
                 saved["draft_version"] = quote_session_draft_version(persisted, scope)
         view = PricingLedgerView(effective_pricing_ledger(persisted))
         line_items = normalize_line_items_for_quote_basis_review(payload, auth_session=auth_session, ledger_view=view)
+        line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
             "status": "normalized",
@@ -26476,6 +26499,7 @@ def price_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | Non
             payload, [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE], auth_session=auth_session,
         ))
     line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session)
+    line_items = line_items_for_saved_pricing_reference(resolved_payload, line_items, auth_session)
     return LineItemPricing([canonicalize_primary_order_fields(row) for row in line_items])
 
 
@@ -28483,8 +28507,10 @@ def request_openai_quote_basis(
     references = validate_draft_references(payload)
     # Every pricing reference row reaches the prompt, which the single-pass and batched sends share (#446).
     prompt_catalog = prompt_catalog_for_payload(payload, auth_session=auth_session)
-    prompt_catalog.require_fits()
-    prompt = build_quote_draft_prompt(payload, auth_session=auth_session, pricing_catalog=prompt_catalog.rows,
+    gateway = configuration.gateway if configuration.gateway is not None else configured_ai_gateway()
+    operation = "draft_high_quality" if analysis_mode == DRAFT_ANALYSIS_MODE_HIGH_QUALITY else "draft"
+    prompt = build_quote_draft_prompt(payload, auth_session=auth_session, prompt_catalog=prompt_catalog,
+        input_tokens=gateway.configuration.route(operation).input_tokens,
         **({"response_contract": configuration.response_contract} if configuration.response_contract else {}))
     prepared = prepare_draft_media(references)
     catalog_parts = []
@@ -28502,8 +28528,6 @@ def request_openai_quote_basis(
         for image in catalog_visuals:
             catalog_parts.append({"type": "input_image", "image_url": image["data_url"], "detail": "low"})
 
-    gateway = configuration.gateway if configuration.gateway is not None else configured_ai_gateway()
-    operation = "draft_high_quality" if analysis_mode == DRAFT_ANALYSIS_MODE_HIGH_QUALITY else "draft"
     draft_request = OpenAIDraftRequest(
         gateway, operation, configuration, prompt, catalog_parts, payload=payload, auth_session=auth_session,
     )
@@ -28998,6 +29022,40 @@ def line_items_without_foreign_pricing_ids(
             row["pricing_authority"] = {**authority, "context": {**context, "pricing_keyword": ""}}
         cleaned.append(row)
     return cleaned
+
+
+def line_items_within_pricing_reference_lookup(
+    line_items: list[Any],
+    catalog_lookup: dict[str, Any],
+) -> list[Any]:
+    """Saved rows keep no pricing id the selected reference cannot resolve (#334, PR 516 G2 L1).
+
+    Drafts made before the draft rule saved rows with an invented id. The normalize route and the
+    generator brief clear it the same way; a reference id or a legacy alias the reference lookup
+    still resolves is left to normalisation. A lookup that could not be read judges nothing.
+    """
+    if not catalog_lookup:
+        return line_items
+    return line_items_without_foreign_pricing_ids(line_items, frozenset(catalog_lookup))
+
+
+def line_items_for_saved_pricing_reference(
+    payload: dict[str, Any],
+    line_items: list[Any],
+    auth_session: dict[str, Any] | None = None,
+) -> list[Any]:
+    # Only a row naming an id without a catalogue grant needs the lookup: a granted row's id came
+    # from the reference, so most saves and briefs read nothing more.
+    if not any(
+        isinstance(row, dict) and clean_text(row.get("pricing_keyword"))
+        and not (isinstance(row.get("pricing_authority"), dict) and row["pricing_authority"].get("variant") == "catalog")
+        for row in line_items
+    ):
+        return line_items
+    return line_items_within_pricing_reference_lookup(
+        line_items,
+        pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session),
+    )
 
 
 def completed_draft_with_pricing_reference_snapshot(
@@ -33830,6 +33888,22 @@ def minimal_forensic_request_summary(
     }
 
 
+QUOTE_OUTCOME = QuoteOutcomeBuilder(QuoteOutcomeRules(
+    is_booth_fact=is_informational_dimension_basis_line,
+    goes_to_output=basis_line_allows_quote_output,
+    canonical_text=canonical_pricing_authority_text,
+    canonical_unit=canonical_pricing_authority_unit,
+    line_text=clean_customer_quote_line_text,
+    confidence=normalize_confidence_percent,
+    authority_price=pricing_authority_number,
+))
+
+
+def draft_quote_outcome(draft: dict[str, Any], canonical_ids: frozenset[str] | None = None) -> dict[str, Any]:
+    """The quote outcome contract of a draft (`webapp/quote_outcome.py`)."""
+    return QUOTE_OUTCOME.build(draft, canonical_ids)
+
+
 def forensic_request_summary(payload: dict[str, Any]) -> dict[str, Any]:
     approved_basis = canonical_quote_basis_sections(payload)
     output_rows = copy.deepcopy(payload.get("line_items")) if isinstance(payload.get("line_items"), list) else []
@@ -33908,6 +33982,9 @@ def forensic_result_summary(result: dict[str, Any]) -> dict[str, Any]:
                 safe_counts[key] = projected
         if safe_counts:
             summary["pricing_draft_counts"] = safe_counts
+    if isinstance(result.get("quote_basis_sections"), list) and isinstance(result.get("line_items"), list):
+        # A draft's lines per bucket and price status: numbers only.
+        summary["quote_outcome_counts"] = outcome_counts(draft_quote_outcome(result))
     projection_failure = result.get("_post_commit_projection_failure")
     if isinstance(committed_files, list):
         summary.update({

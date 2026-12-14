@@ -505,7 +505,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - All five maintained inference operations require `OPENROUTER_API_KEY` and
   explicit `OPENROUTER_<SUFFIX>_MODEL`,
   `OPENROUTER_<SUFFIX>_REASONING_EFFORT` and
-  `OPENROUTER_<SUFFIX>_PROVIDER_ONLY` settings in the deployed process environment.
+  `OPENROUTER_<SUFFIX>_PROVIDER_ONLY` settings in the deployed process environment,
+  and the two draft routes also need `OPENROUTER_DRAFT_INPUT_TOKENS` and
+  `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS` (each model's input size, which sets the
+  draft's pricing reference size stop).
   The suffixes, timeout and required privacy/routing settings are defined in
   [the gateway contract](ai-gateway.md). Each operation captures one immutable
   configuration for payload validation, transport and telemetry. Missing, blank

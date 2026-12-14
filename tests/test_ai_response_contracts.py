@@ -209,7 +209,7 @@ class ContractDefinitionTest(unittest.TestCase):
              mock.patch.object(server, 'read_dotenv_value', side_effect=existing.env_only_dotenv_value), \
              mock.patch.object(server, 'profiles_root', return_value=existing.QUOTE_GENERATOR_FIXTURE_ROOT/'profiles'), \
              mock.patch.object(server, 'pricing_references_root', return_value=pricing_root):
-            prompt = server.build_quote_draft_prompt(existing.valid_payload(), response_contract=contracts.DRAFT_SYNTHESIS)
+            prompt = existing.draft_prompt(existing.valid_payload(), response_contract=contracts.DRAFT_SYNTHESIS)
         self.assertIn(contracts.DRAFT_SYNTHESIS.field_instructions(), prompt)
         self.assertNotIn('Omit analysis_findings', prompt)
         self.assertNotIn('Pure informational notes may omit', prompt)

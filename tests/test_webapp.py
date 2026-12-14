@@ -187,6 +187,12 @@ def koncept_catalog_sale_unit_price(item_id: str) -> float:
     raise AssertionError(f"Missing catalog item {item_id}")
 
 
+def draft_prompt(payload, **options):
+    """The draft prompt as production builds it: from the payload's own catalogue, size stop included."""
+    return webapp.build_quote_draft_prompt(payload, prompt_catalog=webapp.prompt_catalog_for_payload(payload),
+                                           input_tokens=int(SYNTHETIC_DRAFT_CONFIG["OPENROUTER_DRAFT_INPUT_TOKENS"]), **options)
+
+
 def valid_payload():
     return {
         "images": [
@@ -7835,7 +7841,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             webapp.payload_to_brief(section_backed)
 
     def test_ai_prompt_requests_dynamic_quote_basis_sections(self):
-        prompt = webapp.build_quote_draft_prompt(valid_payload())
+        prompt = draft_prompt(valid_payload())
 
         self.assertIn("quote_basis_sections", prompt)
         self.assertIn("Dynamic section count", prompt)
@@ -7876,7 +7882,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             }
         ]
 
-        prompt = webapp.build_quote_draft_prompt(payload)
+        prompt = draft_prompt(payload)
 
         self.assertIn("fresh analysis from the uploaded images", prompt)
         self.assertIn('"current_quote_basis_sections": []', prompt)
@@ -7885,7 +7891,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertNotIn("Stale draft row", prompt)
 
         payload["user_feedback"] = "revise the stale draft"
-        revision_prompt = webapp.build_quote_draft_prompt(payload)
+        revision_prompt = draft_prompt(payload)
 
         self.assertIn("Please confirm generic stale placeholder.", revision_prompt)
         self.assertIn("Stale draft row", revision_prompt)
@@ -13586,7 +13592,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         payload["project"].pop("booth_depth", None)
         payload["project"]["title"] = "RE: Demo Booth"
 
-        prompt = webapp.build_quote_draft_prompt(payload)
+        prompt = draft_prompt(payload)
 
         self.assertIn('"source": "default"', prompt)
         self.assertIn("Do not derive booth dimensions from the quotation title", prompt)
@@ -13830,7 +13836,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(content[-1]["image_url"], image_url)
 
     def test_openai_prompt_uses_compact_profile_context_without_logo_or_presets(self):
-        prompt = webapp.build_quote_draft_prompt(valid_payload())
+        prompt = draft_prompt(valid_payload())
 
         self.assertIn('"profile"', prompt)
         self.assertIn('"pricing_catalog"', prompt)
@@ -24190,6 +24196,7 @@ eval([
   "mergeDashboardDraftImagesWithAvailablePayloads",
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
+  "applySavedQuoteSession",
   "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
@@ -24320,6 +24327,7 @@ eval([
   "mergeDashboardDraftImagesWithAvailablePayloads",
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
+  "applySavedQuoteSession",
   "modifyDashboardQuote",
 ].map(extractFunction).join("\n"));
 
@@ -24974,7 +24982,9 @@ function extractFunction(name) {
 }
 
 const QUOTE_SESSION_STATE_VERSION = 5;
-const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v1";
+const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
+function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
   isBooting: false,
@@ -25051,7 +25061,7 @@ const QUOTE_COMMERCIAL_FIELD_KEYS = ["quoteCurrency", "quoteExchangeRate", "quot
 const window = {
   localStorage: {
     setItem(key, value) {
-      assert.strictEqual(key, QUOTE_SESSION_STORAGE_KEY);
+      assert.strictEqual(key, tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       if (value.includes("base64,")) throw new Error("quota exceeded");
       savedPayload = value;
     },
@@ -25092,6 +25102,9 @@ eval([
   "basisChatBrowserSnapshot",
   "activeJobBrowserSnapshot",
   "currentBrowserRecoveryScope",
+  "forgetRecoveryAcknowledgedDraft",
+  "recoveryCleanMarker",
+  "buildRecoverySnapshot",
   "saveSessionState",
 ].map(extractFunction).join("\n"));
 
@@ -25099,6 +25112,7 @@ saveSessionState();
 
 const saved = JSON.parse(savedPayload);
 assert.strictEqual(saved.browserRecoveryScope, "test-recovery-scope");
+assert.strictEqual(saved.cleanAt, null);
 assert.strictEqual(saved.quoteDetails.project.title, "Persistent project");
 assert.strictEqual(saved.quoteDetails.company.name, "Persistent Company");
 assert.strictEqual(saved.quoteDetails.company.logo_data_url, undefined);
@@ -27859,6 +27873,10 @@ const state = {
 const elements = {};
 const document = { activeElement: null };
 const window = { localStorage: { setItem() {} } };
+function rememberRecoveryAcknowledgedDraft() {}
+function forgetRecoveryAcknowledgedDraft() {}
+function tabRecordKey(key) { return key; }
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -28132,6 +28150,10 @@ const elements = {
   },
 };
 const window = { localStorage: { setItem() {} } };
+function rememberRecoveryAcknowledgedDraft() {}
+function forgetRecoveryAcknowledgedDraft() {}
+function tabRecordKey(key) { return key; }
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -28409,6 +28431,10 @@ const state = {
 };
 const elements = {};
 const window = { localStorage: { setItem() {} } };
+function rememberRecoveryAcknowledgedDraft() {}
+function forgetRecoveryAcknowledgedDraft() {}
+function tabRecordKey(key) { return key; }
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
 function currentBrowserRecoveryScope() { return "scope"; }
 
 function isPlainObject(value) {
@@ -28835,6 +28861,9 @@ const constantSource = constantNames.map(name => {
 }).join("\n");
 const window = { clearTimeout, setTimeout, crypto: { getRandomValues: bytes => bytes.fill(17) } };
 let browserRecoveryEpoch = 0;
+// This page's tab id (#209): its recovery records and stored files carry it.
+const browserTabRecovery = { id: "b".repeat(32), key: name => `${name}:${"b".repeat(32)}` };
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;
 let quoteSessionDraftSavePromise = null;
@@ -29106,7 +29135,8 @@ if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCu
 if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
-  "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement"]) {
+  "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
+  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanMarker", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29129,7 +29159,7 @@ const openSessionFileDb = async () => ({
       objectStore() { return {
         put(record) {
           fileEffects.push({ mode, key: record.session_file_key });
-          persistedFiles.set(record.session_file_key, structuredClone(record));
+          persistedFiles.set(record.record_key || record.session_file_key, structuredClone(record));
         },
         get(key) {
           const request = { result: structuredClone(persistedFiles.get(key)) };
@@ -29354,7 +29384,7 @@ async function act() {
     const starting = JSON.parse(JSON.stringify(state.activeJob));
     assert(starting && starting.phase === "starting" && starting.id === "job-synthetic-stable");
     assert.deepStrictEqual(normalizeActiveJob(starting, { restoring: true }), starting);
-    const savedBefore = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY));
+    const savedBefore = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY));
     assert.deepStrictEqual(savedBefore.activeJob, starting, "Starting operation was not really serialized");
     const authority = value => JSON.stringify({
       reference: value.pricingReferenceId, source: value.pricingReferenceSource,
@@ -29376,7 +29406,7 @@ async function act() {
     } else state.isPageUnloading = Boolean(scenario.unloading);
     releaseResponse();
     await settle(pending);
-    const savedAfter = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY));
+    const savedAfter = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY));
     assert.strictEqual(authority(savedAfter), authorityBefore, "Commercial/output authority changed on save failure");
     assert.strictEqual(JSON.stringify(sessionFileRecordsFromDraft()), filesBefore);
     assert.strictEqual(calls.filter(call => call.url === "/api/jobs").length, 0);
@@ -29520,14 +29550,16 @@ async function act() {
       await tick();
       assert.strictEqual(result, successfulSave, "Duplicate terminal result mismatch");
       assert.strictEqual(state.dashboardOperation, null, "Duplicate operation not cleaned up");
-      const saved = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY));
+      const saved = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY));
       assert.strictEqual(saved.quoteSessionId, "quote-synthetic-duplicate");
       assert.deepStrictEqual(saved.images, [{ name: duplicateFile.name, type: duplicateFile.type,
         size: duplicateFile.size, content_fingerprint: duplicateFile.content_fingerprint,
         session_file_key: duplicateFile.session_file_key }]);
       assert(!Object.hasOwn(saved.images[0], "data_url"), "Snapshot bypasses real file restoration");
-      const stored = persistedFiles.get(duplicateFile.session_file_key);
-      assert.deepStrictEqual(stored, { ...duplicateFile, browserRecoveryScope: currentBrowserRecoveryScope() });
+      const recordKey = typeof sessionFileRecordKey === "function" ? sessionFileRecordKey(duplicateFile.session_file_key) : duplicateFile.session_file_key;
+      const stored = persistedFiles.get(recordKey);
+      const tabFields = recordKey === duplicateFile.session_file_key ? {} : { browserRecoveryTabId: browserTabRecovery.id, record_key: recordKey };
+      assert.deepStrictEqual(stored, { ...duplicateFile, browserRecoveryScope: currentBrowserRecoveryScope(), ...tabFields });
       assert(fileEffects.some(effect => effect.mode === "readwrite" && effect.key === duplicateFile.session_file_key));
       const restoredImages = await restoreSessionImages(saved.images);
       assert.deepStrictEqual(restoredImages, [{ ...duplicateFile, browserRecoveryScope: currentBrowserRecoveryScope() }]);
@@ -34748,7 +34780,7 @@ async function main() {
     const mismatchReview = await expectReviewError(serverMismatch, "server catalogue mismatch");
     assert.strictEqual(mismatchReview.reason_code, "pricing_reference_digest_mismatch");
     const adoptedMismatch = await page.evaluate(() => {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+      const saved = JSON.parse(window.localStorage.getItem(typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY) || "{}");
       return {
         review: state.quoteCommercialReview,
         persistedReview: saved.quoteCommercialReview,
@@ -41341,10 +41373,10 @@ main().catch((error) => {
             public_reference = webapp.public_company_pricing_reference(saved)
             with mock.patch.object(webapp, "company_config_store", return_value=store):
                 pricing_references = webapp.list_pricing_references(company_id)
-                rows = webapp.pricing_catalog_prompt_rows_for_payload({
+                rows = webapp.prompt_catalog_for_payload({
                     "pricing_reference_id": "company-ref",
                     "pricing_reference": public_reference,
-                })
+                }).rows
                 sections = webapp.pricing_reference_section_names_for_payload({
                     "pricing_reference_id": "company-ref",
                     "pricing_reference": public_reference,
@@ -41773,10 +41805,10 @@ main().catch((error) => {
                 catalog = json.loads((reference_dir / "pricing-catalog.json").read_text(encoding="utf-8"))
                 ai_reference = (reference_dir / "pricing-catalog.ai-reference.md").read_text(encoding="utf-8")
                 pack = webapp.load_pricing_reference_pack("repo-ref", source="local")
-                rows = webapp.pricing_catalog_prompt_rows_for_payload({
+                rows = webapp.prompt_catalog_for_payload({
                     "pricing_reference_id": "repo-ref",
                     "pricing_reference": {"id": "repo-ref", "source": "local"},
-                })
+                }).rows
                 visual_path = catalog["items"][0]["visual_references"][0]["path"]
                 visual_exists = (reference_dir / visual_path).exists()
 
@@ -41820,7 +41852,7 @@ main().catch((error) => {
                     "pricing_reference": {"id": reference_id, "source": "local"},
                 }
                 pack = webapp.pricing_reference_pack_for_payload(payload)
-                prompt_rows = webapp.pricing_catalog_prompt_rows_for_payload(payload)
+                prompt_rows = webapp.prompt_catalog_for_payload(payload).rows
                 lookup = webapp.pricing_catalog_runtime_lookup_for_payload(payload)
 
         self.assertEqual(pack.source, "local")
@@ -44958,7 +44990,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     "pricing_reference_id": "synthetic-exhibition-fixture-pricing",
                     "pricing_reference": {"id": "synthetic-exhibition-fixture-pricing", "source": "local"},
                 }
-                local_rows = webapp.pricing_catalog_prompt_rows_for_payload(local_payload)
+                local_rows = webapp.prompt_catalog_for_payload(local_payload).rows
                 self.assertTrue(local_rows)
                 self.assertIn("local-collision-row", {row["id"] for row in local_rows})
                 self.assertNotIn("company-collision-row", {row["id"] for row in local_rows})
@@ -44967,7 +44999,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     "pricing_reference_id": "synthetic-exhibition-fixture-pricing",
                     "pricing_reference": {"id": "synthetic-exhibition-fixture-pricing", "source": "company"},
                 }
-                company_rows = webapp.pricing_catalog_prompt_rows_for_payload(company_payload)
+                company_rows = webapp.prompt_catalog_for_payload(company_payload).rows
                 self.assertIn("company-collision-row", {row["id"] for row in company_rows})
                 self.assertIn("Company-only collision catalogue item", {row["description"] for row in company_rows})
                 self.assertNotEqual(company_rows, local_rows)
@@ -50168,7 +50200,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             "pricing_catalog_prompt_rows",
             return_value=[{"id": "replacement-row", "sale_unit_price": 99}],
         ) as reread:
-            prompt_rows = webapp.pricing_catalog_prompt_rows_for_payload(payload)
+            prompt_rows = webapp.prompt_catalog_for_payload(payload).rows
         self.assertEqual([row["id"] for row in prompt_rows], ["captured.old-row"])
         reread.assert_not_called()
 
@@ -50219,7 +50251,7 @@ class PricingDraftG3Regression(unittest.TestCase):
                 self.assertIsNotNone(snapshot)
                 payload["_pricing_reference_snapshot"] = snapshot
                 images = webapp.catalog_visual_image_entries_for_payload(payload)
-                prompt_rows = webapp.pricing_catalog_prompt_rows_for_payload(payload)
+                prompt_rows = webapp.prompt_catalog_for_payload(payload).rows
         self.assertEqual(len(images), 1)
         self.assertEqual(images[0]["id"], "synthetic.visual-item")
         self.assertTrue(images[0]["data_url"].startswith("data:image/png;base64,"))

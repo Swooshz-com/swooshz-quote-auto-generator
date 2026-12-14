@@ -1,4 +1,6 @@
 const fs = require('fs');
+// The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
+const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {}";
 const assert = require('assert');
 const source = fs.readFileSync('webapp/static/app.js', 'utf8');
 const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
@@ -97,7 +99,8 @@ if (input.mode==='reopen') {
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement',
     'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'refreshLineItemsFromServer', 'reinclusionRowsAtLineQuantity', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
     'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'mergedQuoteSessionSaveOptions',
-    'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n');
+    'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
+    + '\n' + RECOVERY_ACK_STUB;
   const turn = () => new Promise(resolve => setImmediate(resolve));
   async function check({ inflight, outcome, queueWhileSelecting = false, blockRetry = false, replacementKind }) {
     const timers = new Map(), writes = [], releases = [], selections = [];
