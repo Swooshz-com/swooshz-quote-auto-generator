@@ -33961,8 +33961,9 @@ def publication_manifest_with_saved_copy(
 def generation_manifest_dropped_publication_authority(compacted: dict[str, Any]) -> bool:
     """True when compaction replaced the profile or layout rules copy with a receipt."""
     compaction = compacted.get("evidence_compaction")
-    if not isinstance(compaction, dict) or compaction.get("fallback_summary") is True:
+    if not isinstance(compaction, dict):
         return False
+    # A fallback summary lists only top-level fields, so it never matches here.
     fields = compaction.get("compacted_fields")
     return isinstance(fields, list) and bool(PUBLICATION_AUTHORITY_SNAPSHOT_FIELDS.intersection(fields))
 
