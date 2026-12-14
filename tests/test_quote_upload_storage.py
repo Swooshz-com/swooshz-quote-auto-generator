@@ -126,19 +126,31 @@ class UploadCases:
         self.authority = qs.RegistryAuthority(registry=self.registry, dialect=self.dialect)
         self.jobs = qs.ServiceJobAuthority(connections=self.transaction, registry=self.registry,
                                            dialect=self.dialect, events=self.events)
-        self.provider_calls, self.spend_marks, self.step_payloads = [], [], []
+        self.provider_calls, self.step_payloads = [], []
 
         def analysis(payload, _session, *, before_analysis, raise_provider_unavailable):
+            # One provider send through the job's bound spend operation, as the real gateway makes it.
             self.step_payloads.append(payload)
             before_analysis()
+            spend = server.QUOTE_SPEND_CONTEXT.get()
+            ordinal = spend.reserve(operation="draft", model="synthetic/draft-model")
             self.provider_calls.append(len(self.spend_marks))
+            spend.settle(ordinal, 0, outcome="answered", usage=None)
             return SimpleNamespace(refusal=None, result={"status": "drafted"})
 
         self.steps = FeatureSteps(cores=replace(FeatureCores.from_server(server), draft=analysis),
                                   designs=support.Designs(), artifacts=support.Artifacts(),
-                                  spend=SimpleNamespace(record=lambda record: self.spend_marks.append(record.request_id)),
                                   session_view=lambda record: {}, quote_details=lambda record: {})
         self.reopen()
+
+    @property
+    def spend_marks(self):
+        """The request id of every reserved send, in reservation order (the spend ledger's rows)."""
+        with self.transaction() as connection:
+            rows = connection.execute(self.dialect.sql(
+                "select request_id from public.sqag_quote_api_spend_attempts order by reserved_at, request_id, "
+                "ordinal")).fetchall()
+        return [qs._row(row, ("request_id",))["request_id"] for row in rows]
 
     @contextmanager
     def tracked(self, factory):
@@ -339,11 +351,11 @@ class UploadCases:
         self.now = record.uploads_expire_at - 1
         draft = self.steps.draft_private
 
-        def enter_analysis(request, contents, *, before_analysis):
+        def enter_analysis(request, contents, *, before_analysis, spend):
             def advance():
                 self.now += 1
                 before_analysis()
-            return draft(request, contents, before_analysis=advance)
+            return draft(request, contents, before_analysis=advance, spend=spend)
 
         with mock.patch.object(self.steps, "draft_private", side_effect=enter_analysis):
             self.runner.run_once()
