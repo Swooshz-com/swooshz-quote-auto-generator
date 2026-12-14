@@ -318,8 +318,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   coverage guard rejects it there): GitHub never cancels a running job or step whose
   condition is still true, and `always()` always is (a click budget test that
   ran in the same `always()` job as its wait step kept running 1m50s after a
-  cancel). They use `!cancelled()` instead, which starts them in the same cases
-  whenever the run is not cancelled. A title or body edit starts no `ci.yml` run.
+  cancel). The three Validate app work jobs use `!cancelled()` and the click
+  budget test the default condition instead; both turn false once the run is
+  cancelled. A title or body edit starts no `ci.yml` run.
 - Waiting checks: `Validate app` and `Quote Basis click budget` are the only
   jobs with `if: ${{ always() }}`, and they only wait (the click budget's wait
   is its whole job; `Validate app` adds the short exactly-once check). GitHub
