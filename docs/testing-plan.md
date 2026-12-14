@@ -1795,10 +1795,10 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
   fence (`AUTH_REQUIRED` for any authority change), after admission (refused at
   claim `AUTH_REQUIRED` with no step call, except rotation) and after the claim
   (the unpaid step finishes on the settings recorded with its job).
-- PR 510 G2 L5: an id outside the path grammar on status, basis, result or file
+- Malformed ids on reads: an id outside the path grammar on status, basis, result or file
   download, and an unpublished file kind, is `NOT_FOUND` before the fence and
   costs no read unit.
-- PR 510 G2 L6: a create replay answers from its receipt with no base64 decode
+- Create replay without decoding: a create replay answers from its receipt with no base64 decode
   and no media check (a spy counts zero); a changed encoded file, or invalid
   base64 under a used key, is `IDEMPOTENCY_CONFLICT`, also with no decode. A new
   key still decodes and checks every file before any reservation.
