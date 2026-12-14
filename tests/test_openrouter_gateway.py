@@ -138,6 +138,21 @@ class OpenRouterGatewayTest(unittest.TestCase):
             with self.assertRaises(gateway.GatewayError): gateway.AiGateway(config,credential_reader=lambda:secret,transport=transport).request("draft",envelope(route))
         self.assertEqual(transport.calls,[])
 
+    def test_draft_routes_carry_their_reviewed_input_size(self):
+        # #446 PR 514 G2 L2: the draft size stop reads each draft route's input size from its own required key.
+        keys={"draft":"OPENROUTER_DRAFT_INPUT_TOKENS","draft_high_quality":"OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS"}
+        values=synthetic_configuration()
+        config=self.config(values|{keys["draft"]:"400000",keys["draft_high_quality"]:"999999999"})
+        self.assertEqual(config.route("draft").input_tokens,400000)
+        self.assertEqual(config.route("draft_high_quality").input_tokens,999999999)
+        for operation in set(gateway.ROUTE_KEYS)-set(keys):
+            self.assertIsNone(config.route(operation).input_tokens)
+        for key in keys.values():
+            for value in [None,"","0","-1","1.5","1e6"," 400000","400000 ","0400000","1000000000","400,000","abc"]:
+                with self.subTest(key=key,value=value),self.assertRaises(gateway.GatewayError) as caught:
+                    self.config(values|{key:value})
+                self.assertEqual(caught.exception.reason,"routing_configuration")
+
     def test_G02_supported_efforts_are_exact_and_unknown_shape_valid_values_refuse(self):
         values=synthetic_configuration()
         for operation,suffix in gateway.ROUTE_KEYS.items():

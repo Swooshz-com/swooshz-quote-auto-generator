@@ -28,6 +28,18 @@ syntactically valid pair still needs provider/account/media compatibility proof.
 Each operation can pin a different endpoint; no common downstream vendor is
 assumed. All five routes must be complete. There are no source model defaults.
 
+The two draft routes also need `OPENROUTER_DRAFT_INPUT_TOKENS` and
+`OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`: the route model's maximum input
+tokens, a whole number from 1 to 999,999,999 with no leading zero, from the
+model's reviewed specification for the pinned provider. They set the draft's
+pricing reference size stop: the catalogue may use
+`(input tokens - DRAFT_INPUT_RESERVE_TOKENS) x DRAFT_CHARS_PER_TOKEN`
+characters (`webapp/server.py`), so a reference that passes it stops before any
+AI call with a staff message instead of overflowing the model. A value at or
+below the reserve fails the draft as a configuration error. Like the other
+route settings, a missing or invalid value fails configuration capture, so
+every AI operation stops until it is set.
+
 Also configure `OPENROUTER_API_KEY`, a 10-1800-second integer
 `OPENROUTER_REQUEST_TIMEOUT_SECONDS`, and these exact privacy/routing settings:
 
