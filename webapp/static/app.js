@@ -1652,10 +1652,13 @@ const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
 const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
 const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way.";
+// #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
+const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
   "This line has changed since it was selected. Close Re, open it again on the line and resend.",
+  BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE,
 ]);
 
 function errorReferenceFrom(data = {}) {
@@ -4768,13 +4771,38 @@ function activeJobBrowserSnapshot() {
   return JSON.parse(JSON.stringify(activeJob));
 }
 
+// The server job that asked the question and the basis it was asked on (#430 R3). The server alone decides
+// whether a reply may still continue it; the browser sends it only while that basis is current.
+function canonicalBasisChatContinuation(continuation) {
+  const supplied = detachedBasisChatAuthorityValue(continuation);
+  basisChatRequireExactKeys(supplied, ["jobId", "origin"], "Basis continuation");
+  if (typeof supplied.jobId !== "string" || !/^job-[A-Za-z0-9_-]{8,80}$/.test(supplied.jobId)) throw new TypeError("Basis continuation is invalid.");
+  supplied.origin = canonicalBasisChatProposalOrigin(supplied.origin);
+  return recursivelyFreezeBasisChatAuthority(supplied);
+}
+
 function canonicalBasisChatCompletionNotice(notice) {
   const supplied = detachedBasisChatAuthorityValue(notice);
-  basisChatRequireExactKeys(supplied, ["lineageId", "kind", "message"], "Basis completion notice");
+  const hasContinuation = Boolean(supplied) && Object.prototype.hasOwnProperty.call(supplied, "continuation");
+  basisChatRequireExactKeys(supplied, hasContinuation ? ["lineageId", "kind", "message", "continuation"] : ["lineageId", "kind", "message"], "Basis completion notice");
   if (typeof supplied.lineageId !== "string" || !/^lineage-[A-Za-z0-9_-]{8,80}$/.test(supplied.lineageId)
-    || !["answer", "error"].includes(supplied.kind)
+    || !["answer", "error", "clarification"].includes(supplied.kind)
+    || (supplied.kind === "clarification" && !hasContinuation) || (supplied.kind === "answer" && hasContinuation)
     || typeof supplied.message !== "string" || !supplied.message) throw new TypeError("Basis completion notice is invalid.");
+  if (hasContinuation) supplied.continuation = canonicalBasisChatContinuation(supplied.continuation);
   return recursivelyFreezeBasisChatAuthority(supplied);
+}
+
+// The open question a new message replies to: only the latest result's, only on the basis it was asked on.
+function currentBasisChatContinuation() {
+  const notice = state.basisChat?.completionNotice;
+  if (!notice?.continuation || state.basisChat.authorityOwner !== null || state.basisChat.busyOwnerId !== null) return null;
+  try {
+    const continuation = canonicalBasisChatContinuation(notice.continuation);
+    return basisChatOriginIsCurrent(continuation.origin) ? continuation : null;
+  } catch (_error) {
+    return null;
+  }
 }
 
 function restoreBasisChatTransientAuthority(savedBasisChat, savedActiveJob) {
@@ -14582,7 +14610,7 @@ function completeBasisChatOwner(origin, lineage, token, options = {}) {
   return true;
 }
 
-function finishBasisChatNotice(operation, kind, message, typingMessage = null, token) {
+function finishBasisChatNotice(operation, kind, message, typingMessage = null, token, continuation = null) {
   if (!basisChatOperationIsCurrent(operation, token)) return false;
   stopElapsedTimer("basisChatElapsed");
   removeBasisChatTyping(typingMessage);
@@ -14592,6 +14620,7 @@ function finishBasisChatNotice(operation, kind, message, typingMessage = null, t
     lineageId: operation.lineage.lineageId,
     kind,
     message,
+    ...(continuation ? { continuation } : {}),
   });
   if (!elements.basisChatOverlay.hidden) appendBasisChatMessage("assistant", message);
   syncControlStates();
@@ -14972,10 +15001,11 @@ function closeBasisChatOverlay() {
   }
 }
 
-function basisChatPayload(text) {
+function basisChatPayload(text, continuation = null) {
   return {
     ...buildPayload(),
     basis_chat: {
+      ...(continuation ? { continues_job_id: continuation.jobId } : {}),
       question: text,
       scope: state.basisChat.scope,
       field: state.basisChat.sectionId || state.basisChat.field,
@@ -15033,6 +15063,9 @@ async function pollBasisChatOperation(operation, token) {
 
 async function buildAiBasisChatResponse(text, options = {}) {
   let token = options.token || null;
+  const continuation = options.resume === true || !options.continuation ? null : canonicalBasisChatContinuation(options.continuation);
+  // A failed reply leaves its question open (the server keeps it until expiry); a refused one does not.
+  const failedNotice = (message) => [message, message === BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE ? null : continuation];
   let operation = options.resume === true
     ? normalizeActiveJob(options.operation || state.activeJob || {}, { restoring: true })
     : null;
@@ -15088,7 +15121,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
       saveSessionState();
     } else if (operation.phase === "starting") {
-      const requestPayload = basisChatPayload(text);
+      const requestPayload = basisChatPayload(text, continuation);
       const started = await startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId });
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
       if (!started.ok) {
@@ -15096,7 +15129,8 @@ async function buildAiBasisChatResponse(text, options = {}) {
           preserveOwnership = true;
           return { preserved: true };
         }
-        finishBasisChatNotice(operation, "error", basisChatFriendlyError(started.data), typingMessage, token);
+        const [message, kept] = failedNotice(basisChatFriendlyError(started.data));
+        finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
       }
       operation = bindBasisChatServerOperation(operation, started.data, token);
@@ -15110,29 +15144,32 @@ async function buildAiBasisChatResponse(text, options = {}) {
       return { preserved: true };
     }
     if (!basisChatOperationIsCurrent(operation, token) || polled.invalid) {
-      if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token);
+      if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation);
       return { errorDisplayed: true };
     }
     const job = polled.job;
     const result = job.result && !Array.isArray(job.result) ? job.result : Object.create(null);
     if (["blocked", "failed"].includes(job.status)) {
-      const message = basisChatFriendlyError(result);
-      if (!finishBasisChatNotice(operation, "error", message, typingMessage, token)) return { superseded: true };
+      const [message, kept] = failedNotice(basisChatFriendlyError(result));
+      if (!finishBasisChatNotice(operation, "error", message, typingMessage, token, kept)) return { superseded: true };
       return { errorDisplayed: true };
     }
     if (Object.prototype.hasOwnProperty.call(result, "proposal")) {
       const proposal = normalizeServerBasisChatProposal(result.proposal, operation, job, token);
       return { proposal, lineage: operation.lineage, token };
     }
-    // A clarification is the AI's question back, shown like an answer; Apply stays off.
-    const replyText = result.type === "clarification" ? result.question : result.answer;
+    // A clarification is the AI's question back, shown like an answer; Apply stays off. The operator's next
+    // message replies to it (#430 R3): the notice keeps this server job and the basis it was asked on.
+    const isQuestion = result.type === "clarification";
+    const replyText = isQuestion ? result.question : result.answer;
     const answer = typeof replyText === "string" && replyText ? replyText : null;
-    if (answer && !finishBasisChatNotice(operation, "answer", answer, typingMessage, token)) return { superseded: true };
-    if (!answer && !finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token)) return { superseded: true };
+    const asked = isQuestion ? { jobId: operation.lineage.serverJobId, origin: operation.proposalOrigin } : null;
+    if (answer && !finishBasisChatNotice(operation, isQuestion ? "clarification" : "answer", answer, typingMessage, token, asked)) return { superseded: true };
+    if (!answer && !finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation)) return { superseded: true };
     return answer ? { answer, noticeDisplayed: true } : { errorDisplayed: true };
   } catch (_error) {
     if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
-    finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token);
+    finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation);
     return { errorDisplayed: true };
   } finally {
     if (!preserveOwnership && basisChatOperationIsCurrent(operation, token)) {
@@ -15147,12 +15184,14 @@ async function handleBasisChatSubmit(event) {
   const text = elements.basisChatPrompt.value.trim();
   if (!text) return;
   elements.basisChatPrompt.value = "";
+  // Read before the send clears the notice: a reply to the AI's open question goes with it (#430 R3).
+  const continuation = currentBasisChatContinuation();
   invalidateBasisChatAuthority();
   resetBasisChatProposal();
   appendBasisChatMessage("user", text);
 
   // Every Re message goes to the one AI route: answer, question back, or a full-row preview (#430 R2).
-  const aiPromise = buildAiBasisChatResponse(text);
+  const aiPromise = buildAiBasisChatResponse(text, { continuation });
   const submissionToken = basisChatRuntimeToken();
   const aiResult = await aiPromise;
   if (aiResult?.superseded || aiResult?.preserved) return;

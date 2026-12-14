@@ -166,6 +166,23 @@ that the text is at most 2,000 characters, that the quantity agrees with any
 quantity written in the text, and that every number in the proposed row was
 stated in the current row, the operator's message, Known details or the booth
 size, or is an area in sqm that is the product of two sizes in the new text.
+
+A reply to the AI's question goes with that question. When a Re message ends in
+a clarification, the server keeps a private record on that finished job: the
+turns so far, a hash of the selected row, the reply count and an expiry 10
+minutes after completion. The browser sends the job id as
+`basis_chat.continues_job_id` with the next message. Before any spend claim or
+send, the server admits it only for a caller who can see that job, on the same
+quote spend identity and the unchanged row, inside 10 minutes and 3 replies;
+otherwise it refuses with "I could not use that question any more. Please send
+the full change in one message.", logs `basis_chat_blocked` with
+`continuation_missing`, `continuation_row_changed`, `continuation_expired` or
+`continuation_limit`, and makes no AI call. A job that is unknown, foreign or
+from another quote reads as missing. Admitted earlier turns go into the prompt
+as `conversation` (operator and assistant pairs, marked as data). Numbers in
+earlier operator turns count as stated; numbers that appear only in an
+assistant question never do. The record never reaches the job result, logs or
+browser storage, is dropped from memory after expiry, and ends with a restart.
 When the item changes, the proposed text is the whole new line: the old item's
 detail is never carried onto it. A refused reply fails once with
 `failure_code=basis_chat_reply_unusable`, a plain message and one reference;
