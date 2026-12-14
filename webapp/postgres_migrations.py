@@ -28,6 +28,11 @@ QUOTE_API_RESULTS_MIGRATION_ID = "017_quote_api_staged_results_postgres.sql"
 QUOTE_API_RESULTS_ROUTINE = "sqag_quote_api_results_ready"
 QUOTE_API_RESULT_WORKSPACE_ROUTINE = "sqag_quote_api_lock_active_workspace"
 QUOTE_API_RESULT_TABLES = ("sqag_quote_result_attempts", "sqag_quote_result_files", "sqag_quote_result_cleanup")
+QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID = "018_quote_api_service_custody_postgres.sql"
+QUOTE_API_SERVICE_CUSTODY_ROUTINE = "sqag_quote_api_service_custody_ready"
+QUOTE_API_SERVICE_CUSTODY_TABLES = (
+    "sqag_quote_job_authority", "sqag_quote_api_spend_attempts", "sqag_quote_api_events",
+)
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
     "003_object_artifact_metadata.sql",
@@ -45,6 +50,7 @@ MIGRATION_FILE_NAMES = (
     QUOTE_API_READINESS_MIGRATION_ID,
     QUOTE_API_UPLOADS_MIGRATION_ID,
     QUOTE_API_RESULTS_MIGRATION_ID,
+    QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
 )
 
 EXPECTED_TABLES = frozenset(
@@ -58,6 +64,7 @@ EXPECTED_TABLES = frozenset(
         "sqag_quote_receipts",
         *QUOTE_API_UPLOAD_TABLES,
         *QUOTE_API_RESULT_TABLES,
+        *QUOTE_API_SERVICE_CUSTODY_TABLES,
         "sqag_profiles",
         "sqag_pricing_references",
         "sqag_quote_sessions",
@@ -162,6 +169,7 @@ EXPECTED_ROUTINES = frozenset(
         QUOTE_API_UPLOADS_ROUTINE,
         QUOTE_API_RESULTS_ROUTINE,
         QUOTE_API_RESULT_WORKSPACE_ROUTINE,
+        QUOTE_API_SERVICE_CUSTODY_ROUTINE,
     }
 )
 EXPECTED_TRIGGER_ROUTINE_KEYS = frozenset(
@@ -178,6 +186,7 @@ EXPECTED_CALLABLE_ROUTINE_KEYS = frozenset(
         (QUOTE_API_UPLOADS_ROUTINE, "text"),
         (QUOTE_API_RESULTS_ROUTINE, "text"),
         (QUOTE_API_RESULT_WORKSPACE_ROUTINE, "text"),
+        (QUOTE_API_SERVICE_CUSTODY_ROUTINE, "text"),
         ("sqag_quote_session_deletion_hold_blocked", "text, text"),
         ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
     }
@@ -761,6 +770,62 @@ TABLE_SPECS = (
         _c("c", expression="writer_quiesced in (0,1)"),
         _c("c", expression="(phase in ('claimed','deleting')) = (delete_token is not null)"),
     )),
+    TableSpec("sqag_quote_job_authority", _cols(
+        "workspace_id:text", "job_id:text", "tenant_id:text", "caller_id:text", "operation:text",
+        "authority_revision:text", "settings_digest:text", "created_at:bigint",
+    ), (
+        _c("p", "workspace_id,job_id"),
+        _c("f", "workspace_id,job_id", referenced_table="sqag_quote_jobs", referenced_columns="workspace_id,job_id", on_delete="c", on_update="r"),
+        _c("c", expression="tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"),
+        _c("c", expression="caller_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"),
+        _c("c", expression="operation in ('create','draft','price','export')"),
+        _c("c", expression="authority_revision ~ '^t[1-9][0-9]{0,18}:c[1-9][0-9]{0,18}$'"),
+        _c("c", expression="settings_digest ~ '^[0-9a-f]{64}$'"),
+        _c("c", expression="created_at between 0 and 253402300799"),
+    )),
+    TableSpec("sqag_quote_api_spend_attempts", _cols(
+        "workspace_id:text", "job_id:text", "ordinal:integer", "request_id:text", "tenant_id:text", "generation:integer",
+        "operation:text", "model:text", "state:text='reserved'", "outcome:text?", "cost_usd:text?",
+        "input_tokens:bigint?", "output_tokens:bigint?", "reserved_at:bigint", "settled_at:bigint?",
+    ), (
+        _c("p", "workspace_id,job_id,ordinal"),
+        _c("f", "workspace_id,job_id", referenced_table="sqag_quote_jobs", referenced_columns="workspace_id,job_id", on_delete="r", on_update="r"),
+        _c("c", expression="ordinal between 1 and 18"),
+        _c("c", expression="request_id ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'"),
+        _c("c", expression="tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"),
+        _c("c", expression="generation between 1 and 3"),
+        _c("c", expression="operation ~ '^[a-z][a-z0-9_]{0,63}$'"),
+        _c("c", expression="model ~ '^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'"),
+        _c("c", expression="state in ('reserved','settled','uncertain')"),
+        _c("c", expression="outcome in ('answered','no_answer')"),
+        _c("c", expression="cost_usd ~ '^(0|[1-9][0-9]{0,8})([.][0-9]{1,12}){0,1}$'"),
+        _c("c", expression="input_tokens between 0 and 1000000000000"),
+        _c("c", expression="output_tokens between 0 and 1000000000000"),
+        _c("c", expression="reserved_at between 0 and 253402300799"),
+        _c("c", expression="settled_at between 0 and 253402300799 and settled_at >= reserved_at"),
+        _c("c", expression="state <> 'reserved' or (outcome is null and settled_at is null)"),
+        _c("c", expression="state <> 'settled' or (outcome = 'answered' and settled_at is not null)"),
+        _c("c", expression="state <> 'uncertain' or outcome is null or outcome = 'no_answer'"),
+        _c("c", expression="outcome is null or settled_at is not null"),
+        _c("c", expression="(cost_usd is null and input_tokens is null and output_tokens is null) or outcome = 'answered'"),
+    )),
+    TableSpec("sqag_quote_api_events", _cols(
+        "event_id:text", "occurred_at:bigint", "kind:text", "outcome:text", "workspace_id:text", "tenant_id:text?",
+        "caller_id:text?", "request_id:text?", "job_id:text?", "attempt_ordinal:integer?", "operation:text?",
+    ), (
+        _c("p", "event_id"),
+        _c("c", expression="event_id ~ '^[0-9a-f]{32}$'"),
+        _c("c", expression="occurred_at between 0 and 253402300799"),
+        _c("c", expression="kind in ('quota.charged','job.claimed','authority.refused','spend.reserved','spend.settled','spend.uncertain','job.ended')"),
+        _c("c", expression="outcome in ('charged','claimed','reserved','answered','no_answer','completed') or outcome ~ '^[A-Z][A-Z_]{0,39}$'"),
+        _c("c", expression="workspace_id ~ '^[A-Za-z0-9_-]{1,128}$'"),
+        _c("c", expression="tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"),
+        _c("c", expression="caller_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"),
+        _c("c", expression="request_id ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'"),
+        _c("c", expression="job_id ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'"),
+        _c("c", expression="attempt_ordinal between 1 and 18"),
+        _c("c", expression="operation ~ '^[a-z][a-z0-9_]{0,63}$'"),
+    )),
     TableSpec(
         "sqag_profiles",
         _cols("workspace_id:text", "profile_id:text", "payload_json:text", "created_at:text", "updated_at:text"),
@@ -1194,6 +1259,11 @@ ROUTINE_SPECS = (
         True, "v", "u", False, ("search_path=pg_catalog, pg_temp",),
         QUOTE_API_RESULTS_MIGRATION_ID, ("sqag_quote_workspaces",), (("sqag_runtime", "EXECUTE", False),),
     ),
+    RoutineSpec(
+        "public", QUOTE_API_SERVICE_CUSTODY_ROUTINE, "text", "boolean", "sql", "sqag_migrator",
+        True, "s", "u", False, ("search_path=pg_catalog, pg_temp",),
+        QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID, (LEDGER_TABLE,), (("sqag_runtime", "EXECUTE", False),),
+    ),
 )
 ROUTINE_SPECS_BY_KEY = MappingProxyType({item.key: item for item in ROUTINE_SPECS})
 
@@ -1302,6 +1372,11 @@ MIGRATION_OBJECTS = (
         indexes=tuple(INDEX_SPECS_BY_NAME[name] for name in ("sqag_quote_result_staged_request_uidx", "sqag_quote_result_committed_request_uidx")),
         routines=tuple(ROUTINE_SPECS_BY_KEY[("public", name, "text")]
                        for name in (QUOTE_API_RESULTS_ROUTINE, QUOTE_API_RESULT_WORKSPACE_ROUTINE)),
+    ),
+    MigrationObjectSpec(
+        QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+        tables=tuple(TABLE_SPECS_BY_NAME[name] for name in QUOTE_API_SERVICE_CUSTODY_TABLES),
+        routines=(ROUTINE_SPECS_BY_KEY[("public", QUOTE_API_SERVICE_CUSTODY_ROUTINE, "text")],),
     ),
 )
 
