@@ -81,6 +81,7 @@ from webapp.forensics import (
     apply_telemetry_attempt_semantics_migration,
     classify_sqlite_telemetry_schema,
     iso_timestamp,
+    project_generation_input_binding,
     safe_telemetry_label,
     safe_telemetry_route,
     safe_reference,
@@ -31261,6 +31262,15 @@ def quote_session_publication_proof(
             run_id=safe_reference(run_id, "run-"),
         ),
     }
+    if isinstance(authority.get("quote_template"), dict):
+        # Evidence of what laid the files out and which draft they were admitted on (#209 row 5). Proofs
+        # written before these fields stay valid: the structure and current-proof checks never read them.
+        binding = project_generation_input_binding({
+            "quote_template": authority["quote_template"],
+            "admitted_draft_version": authority.get("admitted_draft_version"),
+        })
+        proof["quote_template"] = binding["quote_template"]
+        proof["admitted_draft_version"] = binding["admitted_draft_version"]
     return _validate_quote_publication_authority_proof(proof)
 
 
@@ -33885,6 +33895,9 @@ def compact_generation_canonical_manifest(
         "artifacts": [],
         "artifacts_durable": False,
     }
+    if isinstance(manifest.get("input_binding"), dict):
+        # Bounded ids and digests: what the run consumed outlives any compaction.
+        fallback["input_binding"] = project_generation_input_binding(manifest["input_binding"])
     fallback_size, _fallback_digest = forensic_json_fingerprint(fallback)
     if fallback_size > body_limit:
         raise ValueError("Generation evidence cannot be represented safely.")
@@ -35241,10 +35254,21 @@ def generation_draft_conflict(job_id: str) -> dict[str, Any]:
 
 
 @dataclass(frozen=True)
+class QuoteRenderInputs:
+    """The resources one render handed the generator: its profile, layout, pricing catalogue file and template."""
+
+    profile: Any
+    profile_layout_path: Path
+    pricing_catalog_path: Path
+    quote_template_resolution: Any
+
+
+@dataclass(frozen=True)
 class QuoteRenderStop:
     """Why rendering stopped before a result: a profile refusal, a storage error or a generator failure.
 
     The caller answers and records it; a generator failure was already logged under its reference.
+    `inputs` is set once the generator was started, so its run still records what it was handed.
     """
 
     category: str
@@ -35252,6 +35276,7 @@ class QuoteRenderStop:
     storage_error: SqagStorageAccessError | None = None
     error_reference: str = ""
     return_code: int | None = None
+    inputs: QuoteRenderInputs | None = None
 
 
 @dataclass(frozen=True)
@@ -35269,6 +35294,86 @@ class QuoteRender:
     brief_path: Path
     completed: subprocess.CompletedProcess
     pdf_mode: str
+
+    @property
+    def inputs(self) -> QuoteRenderInputs:
+        return QuoteRenderInputs(self.profile, self.profile_layout_path, self.pricing_catalog_path,
+                                 self.quote_template_resolution)
+
+
+def quote_render_profile_evidence(profile: Any, layout_path: Path) -> tuple[dict[str, Any], bytes, dict[str, Any]]:
+    """The profile content, layout bytes and layout rules a render read, as its run and proof digest them."""
+    snapshot = copy.deepcopy(profile.config if isinstance(profile, ProfilePack) else profile)
+    snapshot.pop("pack", None)
+    snapshot = content_profile(snapshot)
+    layout_bytes = layout_path.read_bytes()
+    layout_rules = embedded_layout_rules_from_xlsx_bytes(layout_bytes)
+    if not layout_rules and isinstance(profile, ProfilePack) and profile.layout_rules_path.suffix.lower() == ".json":
+        layout_rules = load_json_file(profile.layout_rules_path)
+    return snapshot, layout_bytes, layout_rules
+
+
+def generation_input_binding(
+    inputs: QuoteRenderInputs,
+    payload: dict[str, Any],
+    *,
+    publication_patch: dict[str, Any] | None,
+    admitted_draft_version: str,
+    draft_version_checked: bool,
+) -> dict[str, Any]:
+    """Exactly which resources one generation consumed, by id and digest (#209 row 5).
+
+    Digests come from what the generator was handed (the catalogue file, the template definition,
+    the profile and layout it read), never from digests or snapshots the browser sent. The ids are
+    the quote's admitted selection, already checked against storage before the render. Returned
+    unprojected: the publication proof takes its values as they are, and the run record keeps
+    `project_generation_input_binding` of it.
+    """
+    selected_pricing = explicit_pricing_reference_selection(payload)
+    pricing_source = selected_pricing.get("source") if selected_pricing.get("ok") else ""
+    catalogue_bytes = inputs.pricing_catalog_path.read_bytes()
+    catalogue = load_json_file(inputs.pricing_catalog_path)
+    profile_snapshot, layout_bytes, layout_rules = quote_render_profile_evidence(inputs.profile, inputs.profile_layout_path)
+    profile_id = explicit_profile_id_from_payload(payload)
+    profile_source = profile_identity_parts(profile_id, "profile" if isinstance(inputs.profile, ProfilePack) else "company")[0]
+    template = inputs.quote_template_resolution.record
+
+    def json_digest(value: Any) -> str:
+        return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    return {
+        "profile": {
+            "id": profile_identity_value(profile_id, profile_source),
+            "source": profile_source,
+            "digest": json_digest(profile_snapshot),
+            "layout_digest": hashlib.sha256(layout_bytes).hexdigest(),
+            "layout_rules_digest": json_digest(layout_rules),
+        },
+        "pricing_reference": {
+            "id": selected_pricing.get("id") if selected_pricing.get("ok") else "",
+            "source": pricing_source,
+            # Local and company job catalogues already carry the selected projection.
+            # Applying the legacy numeric conversion again would round exact orders.
+            "digest": pricing_reference_catalog_digest(
+                catalogue, exact_order=True if pricing_source in {"local", "company"} else None,
+            ),
+            "currency": normalize_currency_label(catalogue.get("currency")),
+            "catalogue_file_sha256": hashlib.sha256(catalogue_bytes).hexdigest(),
+        },
+        "quote_template": {
+            "id": template.get("id"),
+            "source": template.get("source"),
+            "save_number": template.get("save_number"),
+            "builtin": template.get("builtin"),
+            "digest": template.get("sha256"),
+        },
+        "commercial_state_digest": (
+            quote_session_publication_freshness_proof(publication_patch)["commercial_state_digest"]
+            if isinstance(publication_patch, dict) and publication_patch else ""
+        ),
+        "admitted_draft_version": admitted_draft_version,
+        "draft_version_checked": bool(draft_version_checked and admitted_draft_version),
+    }
 
 
 def render_quote_files(
@@ -35375,7 +35480,9 @@ def render_quote_files(
                                                             "reason": "generator_execution_failed"})
         else:
             write_local_log("generate_failed", unexpected_error_log_details(error_reference, exc, job_id=job_id))
-        return QuoteRenderStop("generator_execution_failed", error_reference=error_reference)
+        return QuoteRenderStop("generator_execution_failed", error_reference=error_reference,
+                               inputs=QuoteRenderInputs(profile, profile_layout_path, pricing_catalog_path,
+                                                        quote_template_resolution))
 
     status = "completed"
     if completed.returncode == 2:
@@ -35424,6 +35531,7 @@ def render_quote_files(
         ))
         return QuoteRenderStop(
             "generator_output_invalid", error_reference=projection_reference, return_code=completed.returncode,
+            inputs=QuoteRenderInputs(profile, profile_layout_path, pricing_catalog_path, quote_template_resolution),
         )
 
     result = {
@@ -35686,6 +35794,21 @@ def _run_quote_job(
             )
         except SqagStorageAccessError as exc:
             return storage_block(exc)
+    # The editable draft version this generation was admitted on (checked when the request named one).
+    admitted_draft_version = (
+        quote_session_draft_version(normalized_quote_session_metadata(existing),
+                                    pricing_ledger_scope_for_storage(quote_session_storage))
+        if quote_session_storage and existing else ""
+    )
+
+    def started_generator_binding(inputs: QuoteRenderInputs | None) -> dict[str, Any]:
+        if inputs is None:
+            return {}
+        patch = quote_session_patch_payload(payload) if isinstance(payload.get("quote_session"), dict) else None
+        return {"input_binding": project_generation_input_binding(generation_input_binding(
+            inputs, payload, publication_patch=patch, admitted_draft_version=admitted_draft_version,
+            draft_version_checked=draft_precondition is not None,
+        ))}
 
     output_root = output_root or configured_output_root()
     tmp_root = tmp_root or configured_tmp_root()
@@ -35726,13 +35849,15 @@ def _run_quote_job(
                 auth_session,
                 error_category="generator_execution_failed",
                 validated_session_id=validated_session_id,
-                canonical_manifest=terminal_manifest(
-                    "failed", "generator_execution_failed", "generator_execution"
-                ),
+                canonical_manifest={
+                    **terminal_manifest("failed", "generator_execution_failed", "generator_execution"),
+                    **started_generator_binding(render.inputs),
+                },
             )
         if render.category == "generator_output_invalid":
             invalid_output_manifest = terminal_manifest("failed", "generator_output_invalid", "generator_output")
-            invalid_output_manifest.update(generator_executed=True, return_code=render.return_code)
+            invalid_output_manifest.update(generator_executed=True, return_code=render.return_code,
+                                           **started_generator_binding(render.inputs))
             return finish_generation_forensics(
                 generation_run_id,
                 {**failed_result_payload(render.error_reference), "job_id": job_id, "return_code": render.return_code},
@@ -35744,20 +35869,6 @@ def _run_quote_job(
     profile_layout_path, pricing_catalog_path = render.profile_layout_path, render.pricing_catalog_path
     quote_template_resolution, uploaded_images = render.quote_template_resolution, render.uploaded_images
     brief, brief_path, completed, normalized_pdf_mode = render.brief, render.brief_path, render.completed, render.pdf_mode
-    profile_snapshot_for_publication = copy.deepcopy(profile.config if isinstance(profile, ProfilePack) else profile)
-    profile_snapshot_for_publication.pop("pack", None)
-    profile_snapshot_for_publication = content_profile(profile_snapshot_for_publication)
-    pricing_snapshot_for_publication = load_json_file(pricing_catalog_path)
-    layout_bytes_for_publication = profile_layout_path.read_bytes()
-    layout_rules_for_publication = embedded_layout_rules_from_xlsx_bytes(layout_bytes_for_publication)
-    if not layout_rules_for_publication and isinstance(profile, ProfilePack) and profile.layout_rules_path.suffix.lower() == ".json":
-        layout_rules_for_publication = load_json_file(profile.layout_rules_path)
-    selected_pricing = explicit_pricing_reference_selection(payload)
-    selected_profile_id = explicit_profile_id_from_payload(payload)
-    selected_profile_source = profile_identity_parts(
-        selected_profile_id,
-        "profile" if isinstance(profile, ProfilePack) else "company",
-    )[0]
     publication_patch = quote_session_patch_payload(payload)
     publication_draft_state = quote_session_draft_state(publication_patch)
     if (
@@ -35772,26 +35883,18 @@ def _run_quote_job(
         request_draft_state["outputRevision"] = 0
         publication_patch = quote_session_patch_payload(payload)
         publication_draft_state = quote_session_draft_state(publication_patch)
+    input_binding = generation_input_binding(
+        render.inputs, payload, publication_patch=publication_patch if isinstance(payload.get("quote_session"), dict) else None,
+        admitted_draft_version=admitted_draft_version, draft_version_checked=draft_precondition is not None,
+    )
     if quote_session_strict_revision_number(publication_draft_state.get("outputRevision"), -1) >= 0:
-        # Local and company job catalogues already carry the selected projection.
-        # Applying the legacy numeric conversion again would round exact orders.
-        pricing_digest = pricing_reference_catalog_digest(
-            pricing_snapshot_for_publication,
-            exact_order=True if selected_pricing.get("source") in {"local", "company"} else None,
-        )
+        # The proof binds the same resources the run record names (one binding, two records).
         result["_publication_authority"] = {
-            "pricing_reference": {
-                "id": selected_pricing.get("id") if selected_pricing.get("ok") else "",
-                "source": selected_pricing.get("source") if selected_pricing.get("ok") else "",
-                "digest": pricing_digest,
-            },
-            "profile": {
-                "id": profile_identity_value(selected_profile_id, selected_profile_source),
-                "source": selected_profile_source,
-                "digest": hashlib.sha256(json.dumps(profile_snapshot_for_publication, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
-                "layout_digest": hashlib.sha256(layout_bytes_for_publication).hexdigest(),
-                "layout_rules_digest": hashlib.sha256(json.dumps(layout_rules_for_publication, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
-            },
+            "pricing_reference": {key: input_binding["pricing_reference"][key] for key in ("id", "source", "digest")},
+            "profile": dict(input_binding["profile"]),
+            "quote_template": {key: input_binding["quote_template"][key]
+                               for key in ("id", "source", "save_number", "builtin", "digest")},
+            "admitted_draft_version": input_binding["admitted_draft_version"],
         }
     if error_reference:
         result["error_reference"] = error_reference
@@ -35904,14 +36007,8 @@ def _run_quote_job(
             result["job_id"] = job_id
             result.pop("files", None)
             result.pop("quote_session", None)
-    profile_snapshot = copy.deepcopy(profile.config if isinstance(profile, ProfilePack) else profile)
-    profile_snapshot.pop("pack", None)
-    profile_snapshot = content_profile(profile_snapshot)
+    profile_snapshot, layout_bytes, layout_rules_snapshot = quote_render_profile_evidence(profile, profile_layout_path)
     pricing_bytes = pricing_catalog_path.read_bytes()
-    layout_bytes = profile_layout_path.read_bytes()
-    layout_rules_snapshot = embedded_layout_rules_from_xlsx_bytes(layout_bytes)
-    if not layout_rules_snapshot and isinstance(profile, ProfilePack) and profile.layout_rules_path.suffix.lower() == ".json":
-        layout_rules_snapshot = load_json_file(profile.layout_rules_path)
 
     input_references: list[dict[str, Any]] = []
     for uploaded in uploaded_images:
@@ -35966,6 +36063,7 @@ def _run_quote_job(
         "generation_configuration": generation_configuration,
         "inputs": input_references,
         "layout_rules": {"snapshot": layout_rules_snapshot, "sha256": hashlib.sha256(json.dumps(layout_rules_snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()},
+        "input_binding": project_generation_input_binding(input_binding),
         "artifacts": durable_artifacts,
         "artifacts_durable": bool(durable_artifacts),
         "transient_outputs": {
@@ -37213,9 +37311,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, status=404)
 
     def handle_quote_session_delete(self, session_id: str, path: str) -> None:
+        # The audit record is written before the response leaves the server, on every outcome (owner,
+        # #517 Q1): everything this handler and the shared guards write is held until the record is
+        # written. A failed record write never changes the response.
         session = None
         outcome = "rejected"
         error_reference = ""
+        client_writer = self.wfile
+        held_response = io.BytesIO()
+        self.wfile = held_response
         try:
             if self.block_unauthenticated_request(path):
                 return
@@ -37245,15 +37349,19 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             outcome = "success" if deleted else "rejected"
             self.send_json({"status": "deleted" if deleted else "not_found"}, status=200 if deleted else 404)
         finally:
-            actor = platform_user_id_from_auth_session(session)
-            workspace = platform_workspace_id_from_auth_session(session)
-            write_local_log("quote_session_delete_attempt", {
-                "actor_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("actor:" + actor) if actor else "",
-                "workspace_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("workspace:" + workspace) if workspace else "",
-                "quote_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("quote:" + session_id),
-                "outcome": outcome,
-                "error_reference": error_reference,
-            })
+            try:
+                actor = platform_user_id_from_auth_session(session)
+                workspace = platform_workspace_id_from_auth_session(session)
+                write_local_log("quote_session_delete_attempt", {
+                    "actor_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("actor:" + actor) if actor else "",
+                    "workspace_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("workspace:" + workspace) if workspace else "",
+                    "quote_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("quote:" + session_id),
+                    "outcome": outcome,
+                    "error_reference": error_reference,
+                })
+            finally:
+                self.wfile = client_writer
+                client_writer.write(held_response.getvalue())
 
     def do_DELETE(self) -> None:
         if self.block_untrusted_host():
