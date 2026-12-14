@@ -102,6 +102,12 @@ def main() -> int:
     if scenario_path.is_file() and json.loads(scenario_path.read_text(encoding='utf-8')).get('basis_chat_reply'):
         def owner_mock_basis_chat_reply(payload, auth_session=None):
             reply = json.loads((scenario_path.parent / 'basis-chat-reply.json').read_text(encoding='utf-8'))
+            # #430 R3: the earlier turns the server admitted for this message, for the driver to check.
+            (scenario_path.parent / 'basis-chat-seen.json').write_text(
+                json.dumps(webapp.revise_conversation_turns(payload)), encoding='utf-8')
+            if 'question' in reply:
+                return webapp.normalize_basis_chat_result(
+                    {'intent': 'clarification', 'answer': None, 'question': reply['question'], 'proposal': None}, payload, 'openrouter')
             return webapp.normalize_basis_chat_result({'intent': 'proposal', 'answer': None, 'question': None, 'proposal': {
                 'message': 'Change this line?', 'replacement_line': reply,
             }}, payload, 'openrouter')
