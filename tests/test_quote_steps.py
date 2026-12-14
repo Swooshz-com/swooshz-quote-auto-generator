@@ -326,6 +326,45 @@ class StepsCases:
             self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
                              (("failed", "ANALYSIS_FAILED"), 3, [0, 0, 0]))
 
+    def test_every_service_send_is_reserved_before_it_leaves_and_settled_by_its_answer(self):
+        # The real analysis, gateway and transport for a service job; only the HTTPS opener is fake.
+        # Each send finds its own attempt already reserved, and a complete reply settles it answered:
+        # a single send, and a 13-page render PDF (3 page batches in flight, then the synthesis).
+        with self.world() as world:
+            for name, design, reply, ordinals in (
+                    ("single send", sup.DESIGN, unusable_reply, [1]),
+                    ("page batches", sup.synthetic_pdf(13), batches_answer(unusable_reply), [1, 2, 3, 4])):
+                with self.subTest(draft=name):
+                    seen, current = [], {}
+
+                    def recording(request, reply=reply):
+                        seen.append(sorted(state for _, state, _ in world.attempts(current["rid"])))
+                        return reply(request)
+                    with sup.real_provider_path(world, recording) as opener:
+                        current["rid"] = rid = world.create(world.straight(), design=design).request_id
+                        world.runner.run_once()
+                    self.assertEqual(outcome(world, rid), ("failed", "ANALYSIS_FAILED"))
+                    self.assertEqual(opener.sends, len(ordinals))
+                    # The n-th send saw n reserved or settled attempts: its own reservation came first.
+                    self.assertEqual([len(states) for states in sorted(seen, key=len)], ordinals)
+                    self.assertTrue(all("reserved" in states for states in seen))
+                    self.assertEqual(world.attempts(rid), [(n, "settled", "answered") for n in ordinals])
+
+    def test_a_service_send_with_no_answer_is_uncertain_and_never_sent_again(self):
+        # A timeout gives no answer: the attempt is uncertain, the job needs recovery and the reclaim
+        # never sends. A complete HTTP error is an answer (billed or not): settled, and still recovery.
+        with self.world() as world:
+            for name, reply, attempt in (("timeout", timed_out, (1, "uncertain", "no_answer")),
+                                         ("upstream 503", http_status(503), (1, "settled", "answered"))):
+                with self.subTest(provider=name), sup.real_provider_path(world, reply) as opener:
+                    rid = world.create(world.straight()).request_id
+                    world.runner.run_once()
+                    world.now += qs.LEASE_SECONDS
+                    while world.runner.run_once():
+                        pass
+                    self.assertEqual((outcome(world, rid), opener.sends, world.attempts(rid)),
+                                     (("failed", "RECOVERY_REQUIRED"), 1, [attempt]))
+
     def test_a_worker_dying_in_the_paid_call_is_never_called_again(self):
         with self.world() as world:
             world.provider.side_effect = Crash()
