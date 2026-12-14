@@ -770,7 +770,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 "dimension_source": "staff"}
         first = self.payload(injection)
         again = {**first, "project": held}
-        draft_prompt = webapp.build_quote_draft_prompt(first)
+        draft_prompt = existing.draft_prompt(first)
         sections = [{"id": "floor", "title": "Floor", "lines": [{"tag": "Confirm", "text": "Carpet across the booth floor"}]}]
         chat_prompt = webapp.build_basis_chat_prompt({
             **again, "quote_basis_sections": sections, "quote_basis": webapp.quote_basis_from_sections(sections),
@@ -778,7 +778,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
                            "line": "Confirm: Carpet across the booth floor"}})
         for prompt, marker, first in (
             (draft_prompt, "Quote context JSON: ", True),
-            (webapp.build_quote_draft_prompt(again), "Quote context JSON: ", False),
+            (existing.draft_prompt(again), "Quote context JSON: ", False),
             (chat_prompt, "Context JSON: ", False),
         ):
             with self.subTest(marker=marker, first=first):

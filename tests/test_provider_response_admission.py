@@ -45,7 +45,7 @@ class ProviderAdmissionTest(unittest.TestCase):
              mock.patch.object(s, "read_dotenv_value", side_effect=existing.env_only_dotenv_value), \
              mock.patch.object(s, "profiles_root", return_value=existing.QUOTE_GENERATOR_FIXTURE_ROOT / "profiles"), \
              mock.patch.object(s, "pricing_references_root", return_value=self.pricing_root):
-            prompt = s.build_quote_draft_prompt(existing.valid_payload())
+            prompt = existing.draft_prompt(existing.valid_payload())
         for text in ("one unique stable id", "same id in its linked line_items source_basis_line_id",
                      "linked to exactly one physical basis line", "positive JSON numbers",
                      "Repeated measurements in text, structured fields and linked rows must agree",

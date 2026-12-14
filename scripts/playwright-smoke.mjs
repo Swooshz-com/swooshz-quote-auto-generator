@@ -3786,6 +3786,7 @@ function isolatedLoadedAppEnvironment(runRoot, overrides = {}) {
       [`OPENROUTER_${suffix}_MODEL`, `synthetic/${suffix.toLowerCase()}`],
       [`OPENROUTER_${suffix}_REASONING_EFFORT`, "high"],
       [`OPENROUTER_${suffix}_PROVIDER_ONLY`, '["synthetic-fixture"]'],
+      ...(suffix.startsWith("DRAFT") ? [[`OPENROUTER_${suffix}_INPUT_TOKENS`, "1000000"]] : []),
     ])),
     OPENROUTER_API_KEY: "",
     OPENROUTER_REQUIRE_PARAMETERS: "true",

@@ -1757,10 +1757,22 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   it picks rows 5 and 230 in a full draft (`draft_quote_basis`), single-pass and
   batched: row 230 is matched, sealed and granted exactly like row 5, and the
   forensic summary holds `catalog_rows_sent` 250 and `catalog_rows_omitted` 0.
-- A reference whose prompt rows pass `MAX_PROMPT_CATALOG_CHARS` stops the draft
+- The stop follows each draft route's own input size
+  (`OPENROUTER_DRAFT_INPUT_TOKENS`, `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`,
+  owner decision INT-SQAG-202612140001): the catalogue may use
+  `(input tokens - DRAFT_INPUT_RESERVE_TOKENS) x DRAFT_CHARS_PER_TOKEN`
+  characters. At the smallest fitting input size the draft is sent; one token
+  less stops it, for each mode on its own key. A route at or below the reserve
+  is a configuration error, never the too-large message.
+  `tests.test_openrouter_gateway` checks both keys are required whole numbers
+  on the draft routes only.
+- A reference whose prompt rows pass that limit stops the draft
   before any AI call: the failed job carries the fixed staff `limit_message`
   with its support reference, and the log holds the stage, reason and counts
   only (no row text). No rows are ever left out to make it fit.
+- `build_quote_draft_prompt` refuses a call with no prompt catalogue, and runs
+  the same size stop itself when given one that is too large, so no caller can
+  build a draft prompt that skipped it.
 
 ## Draft pricing id containment
 
@@ -1789,7 +1801,38 @@ unmatched-row deferral offers.
   whether the AI repeats the invented id, names another one or names none
   (`normalize_line_items` carries it as a row without an id); a basis line
   quoting a reference row still never prices that row from the reference.
-- Saved rows from drafts made before this rule are not rewritten.
+- A row saved from a draft made before this rule, with no price, a Manual or
+  an Included price, loses the invented id on the normalize route and in the
+  generator brief with its price unchanged, and a second save is stable. A
+  reference id or a legacy alias the lookup resolves is kept; an unreadable
+  lookup clears nothing.
+
+## Quote outcome
+
+`webapp/quote_outcome.py` builds a draft's outcome (Detected, Matched, Review,
+Unmatched, per-line fields and totals). Run `python -m unittest
+tests.test_quote_outcome` after any change to it, to `basisPricingGroup` or
+the functions it calls in `webapp/static/app.js`, to the server row rules it is
+given in `webapp/server.py` (`QUOTE_OUTCOME`), or to the draft forensic summary.
+
+- A draft with a matched priced line, a review line, a deferred unmatched line,
+  an Included line and a booth fact gives each its bucket and price status; the
+  known subtotal counts the priced line only, with one deferred and one
+  unresolved line.
+- A price no grant gave (stated by the AI, historical, a catalogue grant for an
+  id outside the reference or naming none, a Manual grant without a valid
+  price) is unresolved with no amount, never 0. A priced line needs a size.
+- Only lines bound for Output count in totals; a second currency is never
+  summed; the line rounds half-up to cents from the grant's price in cents.
+- API callers see only bucket and price status; forensic counts hold numbers
+  only (a canary in line text never appears).
+- Parity: a Node harness (`tests/quote_outcome_parity_harness.cjs`) runs
+  app.js's own `basisPricingGroup` on about 35 drafts covering every branch of
+  the rule (size fallbacks, units, variants, receipts, possible matches,
+  section, text and size checks, booth facts); the server's buckets must
+  match line for line and the table must reach all four groups.
+- A real draft through the mocked provider records `quote_outcome_counts` in
+  its forensic summary; a generation result records none.
 
 ## Pricing match measurement
 
@@ -1824,3 +1867,56 @@ opened with autocommit off and `read_only` on before its first statement, so
 psycopg starts each transaction with `BEGIN READ ONLY`. A successful M1 run on
 a copy proves the script connects and reads; it does not prove that writes are
 refused.
+
+## Quote delete-block classifier (read-only)
+
+`scripts/classify_quote_delete_block.py` reports, for named saved quotes, which
+fail-closed step of the app's delete would refuse each one: the saved record
+(class 1), its owner (class 2), the database deletion hold with one answer per
+branch of the live hold function (class 3), its stored files (class 4), or no
+match (class 5, already gone). It writes hashed ids, counts, booleans and fixed
+codes only. Run `python -m unittest tests.test_classify_quote_delete_block`
+after any change to it, to the delete path it mirrors
+(`DatabaseSqagStorage.delete_quote_session`, the object read-back before a
+stored file is deleted), or to the hold function's migration.
+
+- File-only tests: the targets file and its refusals, settings refused before
+  any call, the bucket wrapper passing only `head_object` and `get_object`, and
+  the hold branches taken from the function's own migration source (a changed
+  final answer is refused, not guessed).
+- PostgreSQL tests (the disposable PostgreSQL 17 service, the migrations live
+  has, the runtime role): quotes saved by the app's own writer, files stored
+  through the app's S3 adapter into a fake bucket, one fixture per class
+  (metadata naming another quote; no owner; a publication version whose run is
+  gone; an enabled legal hold on the quote's run; a dangling hold row in
+  another workspace, which blocks both of its quotes; a missing, a changed and
+  a mis-keyed stored file) plus a clean quote, a quote already gone, a same-Ref
+  quote with another project number and one in another workspace. The branch
+  that reads only the legal-hold table must be null (not evaluated), every
+  quote must say its legal holds were not checked, the workspace count must
+  show how many quotes the hold function blocks, and a hold answer that is not
+  true or false must be `hold:unexplained`, never deletable. Each verdict is then
+  checked against the app's real delete on the same rows, as the owner and as
+  an admin. A write inside the run's own transaction must fail with
+  `ReadOnlySqlTransaction`, and canary customer, project, file, workspace, user
+  and bucket text never reaches the report.
+
+The live read (needs the owner's OK naming it) runs from the laptop.
+quote-internal's runtime-role URL goes into the credential store as
+`SQAG_CLASSIFY_DATABASE_URL` (its own owner OK, at the live read), never typed
+into a terminal or a chat; it reaches the run with the live read-only bucket
+token through the credential store:
+
+```powershell
+node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names SQAG_CLASSIFY_DATABASE_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY -- python scripts/classify_quote_delete_block.py --targets <targets.json> --bucket <live bucket> --report <evidence file>
+```
+
+The tests prove the run reads only and mirrors the delete path on synthetic
+rows; they do not prove what live holds. The runtime role cannot read
+`sqag_legal_holds`, so on live every quote says `legal_holds_checked: false`
+and `workspace_hold_rows` is null. `hold:legal_holds_table` means the function
+blocks with no other branch true, so the block comes from that table: an
+enabled hold on this quote's records, or a malformed or dangling hold row
+anywhere in the workspace, which blocks every quote there (the workspace count
+then shows most or all quotes blocked). A hold alongside another true branch is
+not shown.
