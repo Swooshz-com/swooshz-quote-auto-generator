@@ -8,7 +8,7 @@ PostgreSQL service. Synthetic data only; never point it at a real database.
 The bootstrap connection comes from SQAG_TEST_POSTGRES_HOST, _PORT and _USER
 (trust auth, the CI service's superuser). It creates one uniquely named
 database, the three application roles when they are missing, applies the
-migrations live has (through 011; 012 stays unapplied there), grants the
+migrations live has (through 013; 014 and later stay unapplied there), grants the
 runtime contract's table and routine privileges, and drops what it created.
 """
 from __future__ import annotations
@@ -22,8 +22,8 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 APP_ROLES = ("sqag_runtime", "sqag_migrator", "sqag_maintenance")
 DATABASE_PREFIX = "sqag_ci_database_mode_"
-# Live has migrations 001 to 011 applied; 012 (quote API admission) is not.
-LIVE_MIGRATION_HEAD = "011_quote_ai_spend_postgres.sql"
+# Live has migrations 001 to 013 applied; 014 (quote service) and later are not.
+LIVE_MIGRATION_HEAD = "013_quote_templates_postgres.sql"
 ROLE_OPTIONS = (
     "login nosuperuser nocreatedb nocreaterole noreplication nobypassrls noinherit connection limit -1"
 )
