@@ -9,7 +9,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from tests.gateway_test_support import synthetic_configuration, responses_envelope
+from tests.gateway_test_support import assert_one_send_settled, synthetic_configuration, responses_envelope
 from tests.test_basis_quantity_retention import draft
 from tests.test_openrouter_gateway import RecordingTransport, envelope
 from tests import field_shape_support
@@ -305,7 +305,8 @@ class GatewayContractTest(unittest.TestCase):
             self.assertEqual(caught.exception.diagnostics['attempt_number'], 1)
             self.assertNotIn(CANARY, str(caught.exception)+json.dumps(caught.exception.diagnostics))
             opener.open.assert_called_once(); sleep.assert_not_called()
-            spend.settle.assert_called_once_with(1, 0.125)
+            # A complete HTTP error is an answer, even when read as a schema rejection.
+            assert_one_send_settled(self, spend, 'draft', route, 0.125, 'answered', usage=None)
             self.assertEqual(telemetry.call_count, 1)
         self.assertEqual(ai_gateway.safe_draft_error_param('text.format.schema.'+CANARY), '')
 
@@ -347,7 +348,7 @@ class GatewayContractTest(unittest.TestCase):
             self.assertEqual(caught.exception.reason, 'response_schema_rejected')
             self.assertFalse(caught.exception.retryable)
             self.assertNotIn(CANARY, str(caught.exception)+json.dumps(caught.exception.diagnostics))
-            spend.settle.assert_called_once_with(spend.reserve.return_value, None)
+            assert_one_send_settled(self, spend, 'draft', route, None, 'answered', usage=None)
             self.assertEqual(len(transport.calls), 1)
 
     def test_gateway_schema_size_limit_before_credential_access(self):

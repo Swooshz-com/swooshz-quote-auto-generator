@@ -745,21 +745,27 @@ class AiGateway:
             data = None
             if send_budget is not None:
                 send_budget.claim(operation, route.model)
-            ordinal = spend.reserve() if spend is not None else None
+            ordinal = spend.reserve(operation=operation, model=route.model) if spend is not None else None
             cost = None
+            # Answered: the provider returned a body, or a complete HTTP error response. Anything
+            # else (no response, a cut-off or malformed one, a local failure) is no answer.
+            answered = False
             try:
                 try:
                     data = self._transport.send(encoded, credential=credential, timeout=self.configuration.timeout_seconds)
+                    answered = True
                     cost = reported_response_cost_usd(data, route.model)
                     result = admit_response(data, route, strict_image_observations=strict_image_observations)
                 except GatewayError as exc:
+                    answered = answered or exc.reason == "http_error"
                     billed_model, billed_cost = getattr(exc, "reported_cost", (None, None))
                     if billed_model == route.model:
                         cost = billed_cost
                     raise
                 finally:
                     if spend is not None:
-                        spend.settle(ordinal, cost)
+                        spend.settle(ordinal, cost, outcome="answered" if answered else "no_answer",
+                                     usage=admitted_usage(data.get("usage")) if isinstance(data, dict) else None)
             except GatewayError as exc:
                 if gateway_owns_contract:
                     exc.diagnostics.setdefault("response_contract_name", contract.name)
