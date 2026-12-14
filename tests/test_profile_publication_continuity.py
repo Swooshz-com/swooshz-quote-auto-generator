@@ -188,6 +188,49 @@ class SavedCopyWriterTest(unittest.TestCase):
                 ("run-synthetic-433-over", "generation_manifest", PUBLICATION_AUTHORITY_EVIDENCE_TYPE)).fetchone()[0], 0)
 
 
+class SavedCopyGateTest(unittest.TestCase):
+    """Closure matrix publish rows: only a database publication keeps the copy."""
+
+    def test_runs_that_publish_nothing_to_the_database_keep_no_copy(self):
+        manifest = full_manifest(profile_logo=950_000)
+        compacted = s.compact_generation_canonical_manifest(copy.deepcopy(manifest))
+        parts = s.generation_publication_authority(manifest, compacted)
+        self.assertIsNotNone(parts)
+        table = (
+            # (case, storage mode, post-commit projection failure)
+            ("file mode", "local", False),
+            ("file mode, projection failed after commit", "local", True),
+            ("database mode, no quote publication", "database", False),
+        )
+        for case, storage_mode, post_commit in table:
+            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as root:
+                env = {"APP_MODE": "local", "SQAG_STORAGE_MODE": storage_mode, "SQAG_DISABLE_DOTENV": "1",
+                       "QUOTE_DATA_ROOT": str(Path(root) / "data"), "QUOTE_LOG_ROOT": str(Path(root) / "logs")}
+                if storage_mode == "database":
+                    env["SQAG_DATABASE_URL"] = "sqlite:///" + (Path(root) / "db.sqlite3").as_posix()
+                with mock.patch.dict(os.environ, env, clear=False):
+                    (Path(root) / "data").mkdir()
+                    if storage_mode == "database":
+                        s.apply_sqag_storage_migrations(env["SQAG_DATABASE_URL"])
+                    auth = None
+                    if storage_mode == "database":
+                        from tests.test_webapp import WebappServerTest
+                        auth = WebappServerTest().platform_auth_session(WORKSPACE)
+                    with s.forensic_store_for_auth_session(auth) as store:
+                        run_id = store.record_run_started("generate", {"image_count": 1})
+                    result = {"status": "completed", "job_id": JOB}
+                    if post_commit:
+                        result["_post_commit_projection_failure"] = {"code": "post_commit_projection_failed"}
+                    finished = s.finish_generation_forensics(run_id, result, auth, canonical_manifest=compacted,
+                                                             publication_authority=parts)
+                    self.assertEqual(finished["status"], "completed")
+                    with s.forensic_store_for_auth_session(auth) as store:
+                        types = [row["evidence_type"] for row in store.connection.execute(
+                            "select evidence_type from sqag_generation_evidence where run_id = ?", (run_id,)).fetchall()]
+                    self.assertIn("generation_manifest", types)
+                    self.assertNotIn(PUBLICATION_AUTHORITY_EVIDENCE_TYPE, types)
+
+
 class SavedCopyProofTest(unittest.TestCase):
     """Closure matrix, proof rows: only the run's own, untouched copy proves the profile."""
 
