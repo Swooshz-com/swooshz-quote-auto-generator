@@ -29,8 +29,8 @@ too. A missing or broken pack stops the draft before any AI call; forensic
 evidence keeps the pack id and file digest only. A pack never sets or grants a
 price.
 
-`normalize_ai_draft` also runs `DuplicateRowCheck` (`webapp/duplicate_rows.py`,
-#446): lines that share a pricing reference row (or none), their words and
+`normalize_ai_draft` also runs `DuplicateRowCheck` (`webapp/duplicate_rows.py`):
+lines that share a pricing reference row (or none), their words and
 their quantity and unit are flagged, never merged or dropped. Each keeps its
 row; its AI confidence drops to 50 and one note per group goes to the draft's
 `analysis_findings`, which the Quote Basis card lists under Analysis Findings.
