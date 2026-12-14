@@ -6,6 +6,7 @@ registry lookup; the steps are fakes that count calls. Names state the failure e
 prevents. All data is synthetic.
 """
 import contextlib
+from decimal import Decimal
 import importlib.util
 import itertools
 import json
@@ -146,20 +147,36 @@ class QuotaAudit:
 
 
 class Steps:
-    """Counts calls. Each step's behaviour is a callable (request) -> StepOutcome, or raises."""
+    """Counts calls. Each step's behaviour is a callable (request) -> StepOutcome, or raises.
+    A service draft gets its job's spend operation (`self.spend`); the default draft makes one
+    provider send through it, reserved before and settled after, as the real gateway does."""
 
     def __init__(self):
         self.reset()
         self.calls = {"draft": 0, "price": 0, "export": 0}
         self.exports = []
+        self.spend = None
+        self.sent = 0  # sends reserved, so made, through a spend operation
 
     def reset(self):
-        self.on = {"draft": lambda r: qs.StepOutcome("ok", {"lines": [{"description": "Panel"}]}),
+        self.on = {"draft": lambda r: (self.send(), qs.StepOutcome("ok", {"lines": [{"description": "Panel"}]}))[1],
                    "price": lambda r: qs.StepOutcome("ok", {"lines": [{"amount": "240.00"}]}),
                    "export": lambda r: qs.StepOutcome("ok", {"artifacts": {"xlsx": {"sha256": "b" * 64}}})}
 
-    def draft(self, request):
+    def send(self, outcome="answered", *, settle=True, cost="0.0125", usage=None):
+        """One provider send on the bound spend operation (none for a staff draft). Returns its ordinal."""
+        if self.spend is None:
+            return None
+        ordinal = self.spend.reserve(operation="draft", model="synthetic/draft-model")
+        self.sent += 1
+        if settle:
+            self.spend.settle(ordinal, Decimal(cost), outcome=outcome,
+                              usage=usage or {"input_tokens": 1200, "output_tokens": 300, "total_tokens": 1500})
+        return ordinal
+
+    def draft(self, request, *, spend=None):
         self.calls["draft"] += 1
+        self.spend = spend
         return self.on["draft"](request)
 
     def price(self, request):
@@ -525,9 +542,11 @@ class ServiceCases:
         self.assertEqual(self.steps.calls["draft"], 1)
 
     def test_worker_dying_in_the_paid_step_leads_to_recovery_not_a_second_call(self):
+        # S2-5: the worker dies after reserving a send and before settling it.
         rid = self.create("straight").request_id
 
         def crash(request):
+            self.steps.send(settle=False)
             raise Crash()
         self.steps.on["draft"] = crash
         with self.assertRaises(Crash):
@@ -546,6 +565,8 @@ class ServiceCases:
         record, job = self.request(rid), self.job(job.job_id)
         self.assertEqual((record.state, job.state, job.error_code), ("failed", "failed", "RECOVERY_REQUIRED"))
         self.assertEqual(self.steps.calls["draft"], 1)
+        # The reserved send's outcome was never recorded: uncertain, in the reclaim's transaction.
+        self.assertEqual(self.attempts(job.job_id), [(1, "uncertain", None)])
 
     def test_unpaid_steps_rerun_up_to_three_claims(self):
         rid = self.create("straight").request_id
@@ -842,6 +863,10 @@ class ServiceCases:
             self.now += qs.RESULT_SECONDS
             return qs.StepOutcome("ok", {"lines": []})
 
+        def sent_then_raises(request):
+            self.steps.send()
+            raise RuntimeError("synthetic step failure after a send")
+
         def drive(name):
             owner = "straight" if name in ("completed", "claims_used_up") else "confirm"
             rid = self.create(owner).request_id
@@ -850,7 +875,7 @@ class ServiceCases:
             if name in ("needs_input", "failed_step", "recovery_required", "expired_while_held"):
                 self.steps.on["draft"] = {"needs_input": outcome("needs_input", "NEEDS_INPUT"),
                                           "failed_step": outcome("failed", "ANALYSIS_FAILED"),
-                                          "recovery_required": raises(),
+                                          "recovery_required": sent_then_raises,
                                           "expired_while_held": slow_expiry}[name]
                 return run(rid)
             if name == "claims_used_up":
@@ -1109,6 +1134,14 @@ class ServiceCases:
         rows = [qs._row(row, (*EVENT_FIELDS, "event_id", "occurred_at", "attempt_ordinal")) for row in rows]
         return [row for row in rows if all(row[key] == value for key, value in where.items())]
 
+    def attempts(self, job_id):
+        """(ordinal, state, outcome) of the job's spend attempts."""
+        with self.admin() as connection:
+            rows = connection.execute(self.dialect.sql(
+                "select ordinal, state, outcome from public.sqag_quote_api_spend_attempts where job_id=? "
+                "order by ordinal"), (job_id,)).fetchall()
+        return [tuple(qs._row(row, ("ordinal", "state", "outcome")).values()) for row in rows]
+
     def job_events(self, job_id):
         return sorted((row["kind"], row["outcome"], row["operation"]) for row in self.event_rows(job_id=job_id))
 
@@ -1177,7 +1210,8 @@ class ServiceCases:
         self.assertEqual(self.request(queued.request_id).state, "awaiting_confirmation")
         self.assertEqual(self.request(claimed.request_id).state, "completed")
         self.assertEqual(self.job_events(queued.job_id),
-                         [("job.claimed", "claimed", "create"), ("job.ended", "completed", "create")])
+                         [("job.claimed", "claimed", "create"), ("job.ended", "completed", "create"),
+                          ("spend.reserved", "reserved", "create"), ("spend.settled", "answered", "create")])
 
     def test_a_redraft_admitted_under_a_new_authority_records_it_and_runs(self):
         rid = self.make("confirm", "awaiting_confirmation")
@@ -1220,7 +1254,8 @@ class ServiceCases:
         self.assertEqual(self.steps.calls["draft"], draws + 1)
         self.assertEqual(self.request(rid).state, "awaiting_confirmation")
         self.assertEqual(self.job_events(redraft.job_id),
-                         [("job.claimed", "claimed", "draft"), ("job.ended", "completed", "draft")])
+                         [("job.claimed", "claimed", "draft"), ("job.ended", "completed", "draft"),
+                          ("spend.reserved", "reserved", "draft"), ("spend.settled", "answered", "draft")])
 
     def test_job_authority_refuses_to_start_without_migration_018(self):
         self.admin_sql([("drop table public.sqag_quote_api_events", ())])
@@ -1284,7 +1319,8 @@ class ServiceCases:
         self.assertTrue(all(row["tenant_id"] == "tenant.a" and row["request_id"] is None and row["job_id"] is None
                             for row in charged))
         self.assertEqual(self.job_events(accepted.job_id),
-                         [("job.claimed", "claimed", "create"), ("job.ended", "completed", "create")])
+                         [("job.claimed", "claimed", "create"), ("job.ended", "completed", "create"),
+                          ("spend.reserved", "reserved", "create"), ("spend.settled", "answered", "create")])
         for row in self.event_rows():
             self.assertRegex(row["event_id"], r"\A[0-9a-f]{32}\Z")
             self.assertNotIn(canary, json.dumps(row))

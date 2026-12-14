@@ -18,7 +18,7 @@ from email.message import Message
 from unittest import mock
 from webapp import ai_gateway as gateway
 from webapp import ai_response_contracts
-from tests.gateway_test_support import REVISE_LINE_ANSWER_TEXT, synthetic_configuration
+from tests.gateway_test_support import REVISE_LINE_ANSWER_TEXT, assert_one_send_settled, synthetic_configuration
 
 
 
@@ -428,7 +428,7 @@ class PricingGatewayContractTest(unittest.TestCase):
                     sleep.assert_not_called()
                     budget.claim.assert_called_once_with(operation, route.model)
                     budget.finish.assert_called_once_with(usage, cost_usd=0.0025)
-                    spend.settle.assert_called_once_with(spend.reserve.return_value, 0.0025)
+                    assert_one_send_settled(self, spend, operation, route, 0.0025, "answered", usage=usage)
                     terminal.assert_called_once()
                     self.assertEqual(terminal.call_args.args[:3], (operation, 1, "failed"))
                     self.assertNotIn("synthetic_private", str(caught.exception) + json.dumps(terminal.call_args.args))
@@ -653,7 +653,7 @@ class LoopbackResponseTest(unittest.TestCase):
             "OPENROUTER_DRAFT_IMAGE_SCHEMA_ENABLED": "true",
         }).get)
 
-    def request(self, operation, reply, *, reason=None, sends=1, cost=None, hold_open=False,
+    def request(self, operation, reply, *, outcome, reason=None, sends=1, cost=None, hold_open=False,
                 orderly_close=True, draft_batch=False, output_text=None, response_status=None):
         self.requests.clear()
         self.reply, self.hold_open, self.orderly_close = reply, hold_open, orderly_close
@@ -688,8 +688,9 @@ class LoopbackResponseTest(unittest.TestCase):
             self.assertEqual(request_line, b"POST /api/v1/responses HTTP/1.1\r\n")
             self.assertEqual(body["model"], route.model)
             self.assertEqual(body["provider"], self.config.provider_policy(operation))
-        self.assertEqual(spend.reserve.call_count, sends)
-        self.assertEqual([call.args[1] for call in spend.settle.call_args_list], [cost] * sends)
+        self.assertEqual(spend.reserve.call_args_list, [mock.call(operation=operation, model=route.model)] * sends)
+        self.assertEqual([(call.args[1], call.kwargs["outcome"]) for call in spend.settle.call_args_list],
+                         [(cost, outcome)] * sends)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [2.0, 5.0][:sends-1])
         self.assertEqual([call.args[1] for call in telemetry.call_args_list], list(range(1, sends+1)))
         self.assertEqual([call.args[4]["retry_pending"] for call in telemetry.call_args_list],
@@ -701,30 +702,30 @@ class LoopbackResponseTest(unittest.TestCase):
         header = b"X-Synthetic: synthetic-private-value\r\n"
         interim = b"HTTP/1.1 100 Continue\r\n"
         cases = (
-            ("pre-response EOF", b"", False, "connection_failed", 3),
-            ("pre-response timeout", b"", True, "connection_failed", 3),
-            ("status EOF", status[:-2], False, "response_partial", 1),
-            ("status timeout", status[:-2], True, "response_partial", 1),
-            ("header EOF", status + header, False, "response_partial", 1),
-            ("header timeout", status + header, True, "response_partial", 1),
-            ("mid header EOF", status + header[:-2], False, "response_partial", 1),
-            ("bare LF", status + b"\n", False, "response_partial", 1),
-            ("invalid status", b"HTTP/1.1 +503\r\n\r\n", False, "response_framing", 1),
-            ("invalid field", status + b"Invalid field\r\n\r\n", False, "response_framing", 1),
-            ("long field", status + b"X-Test: " + b"x" * 65536 + b"\r\n\r\n", False, "response_framing", 1),
-            ("many fields", status + header * 101 + b"\r\n", False, "response_framing", 1),
-            ("folded field", status + header + b" value\r\n\r\n", False, "response_framing", 1),
-            ("interim header EOF", interim + header, False, "response_partial", 1),
-            ("final status EOF", interim + b"\r\n", False, "response_partial", 1),
-            ("final header EOF", interim + b"\r\n" + status + header, False, "response_partial", 1),
-            ("interim limit", (interim + b"\r\n") * 100 + status + b"\r\n", False, "response_framing", 1),
-            ("interim complete", interim + b"\r\n" + status + header + b"\r\n", False, "http_error", 3),
-            ("final complete", status + header + b"\r\n", False, "http_error", 3),
+            ("pre-response EOF", b"", False, "connection_failed", 3, "no_answer"),
+            ("pre-response timeout", b"", True, "connection_failed", 3, "no_answer"),
+            ("status EOF", status[:-2], False, "response_partial", 1, "no_answer"),
+            ("status timeout", status[:-2], True, "response_partial", 1, "no_answer"),
+            ("header EOF", status + header, False, "response_partial", 1, "no_answer"),
+            ("header timeout", status + header, True, "response_partial", 1, "no_answer"),
+            ("mid header EOF", status + header[:-2], False, "response_partial", 1, "no_answer"),
+            ("bare LF", status + b"\n", False, "response_partial", 1, "no_answer"),
+            ("invalid status", b"HTTP/1.1 +503\r\n\r\n", False, "response_framing", 1, "no_answer"),
+            ("invalid field", status + b"Invalid field\r\n\r\n", False, "response_framing", 1, "no_answer"),
+            ("long field", status + b"X-Test: " + b"x" * 65536 + b"\r\n\r\n", False, "response_framing", 1, "no_answer"),
+            ("many fields", status + header * 101 + b"\r\n", False, "response_framing", 1, "no_answer"),
+            ("folded field", status + header + b" value\r\n\r\n", False, "response_framing", 1, "no_answer"),
+            ("interim header EOF", interim + header, False, "response_partial", 1, "no_answer"),
+            ("final status EOF", interim + b"\r\n", False, "response_partial", 1, "no_answer"),
+            ("final header EOF", interim + b"\r\n" + status + header, False, "response_partial", 1, "no_answer"),
+            ("interim limit", (interim + b"\r\n") * 100 + status + b"\r\n", False, "response_framing", 1, "no_answer"),
+            ("interim complete", interim + b"\r\n" + status + header + b"\r\n", False, "http_error", 3, "answered"),
+            ("final complete", status + header + b"\r\n", False, "http_error", 3, "answered"),
         )
         for operation in ("basis_line",):
-            for name, reply, hold_open, reason, sends in cases:
+            for name, reply, hold_open, reason, sends, outcome in cases:
                 with self.subTest(operation=operation, name=name):
-                    self.request(operation, reply, hold_open=hold_open, reason=reason, sends=sends)
+                    self.request(operation, reply, hold_open=hold_open, reason=reason, sends=sends, outcome=outcome)
 
     def test_only_valid_body_framing_exposes_cost_and_allows_retry(self):
         for operation in ("draft", "draft_high_quality", "basis_line"):
@@ -757,7 +758,8 @@ class LoopbackResponseTest(unittest.TestCase):
                     self.request(operation, head + header + b"\r\n\r\n" + body,
                                  reason=framing_error or ("http_error" if basis else None),
                                  sends=3 if basis and not framing_error else 1,
-                                 cost=None if framing_error else 0.125)
+                                 cost=None if framing_error else 0.125,
+                                 outcome="no_answer" if framing_error else "answered")
 
     def test_tls_close_alert_required_only_for_close_delimited_reply(self):
         observation = '{"observations":["Synthetic observation"]}'
@@ -787,6 +789,7 @@ class LoopbackResponseTest(unittest.TestCase):
                     self.request(operation, head + header + b"\r\n\r\n" + body,
                                  reason=(None if image else "http_error") if complete else "response_partial",
                                  sends=3 if complete and not image else 1, cost=0.125 if complete else None,
+                                 outcome="answered" if complete else "no_answer",
                                  orderly_close=orderly, draft_batch=image, output_text=observation,
                                  hold_open=hold_open)
 
@@ -797,7 +800,7 @@ class LoopbackResponseTest(unittest.TestCase):
                                   "error_type": "provider_unavailable", "usage": {"cost": 0.125}}).encode()
             with self.subTest(operation=operation):
                 self.request(operation, b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n" + payload,
-                             reason="http_error", response_status="incomplete", cost=0.125)
+                             reason="http_error", response_status="incomplete", cost=0.125, outcome="answered")
 
 
 class ReportedResponseCostTest(unittest.TestCase):

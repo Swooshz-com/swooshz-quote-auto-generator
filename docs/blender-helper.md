@@ -27,6 +27,10 @@ axes: x width, y depth, z up), exports a `.glb` (glTF's +Y up, modifiers applied
 animation or extras), then renders four views (front, left and right three-quarter, top) framed to the
 model's bounds: Cycles on the CPU, 8 samples with the fast denoiser, 1600 x 1067 JPEG at quality 85.
 
+Measurements, the `.glb` and the pictures all hold what the file's own scene renders: collections excluded from
+its active view layer stay out, and so do objects and collections switched off for rendering, even when they
+show in the viewport. Something hidden only in the viewport still renders, so it is measured and shown.
+
 ## Calling it
 
 `blender_helper/client.py` is the reference client (standard library only).
@@ -40,14 +44,19 @@ model's bounds: Cycles on the CPU, 8 samples with the fast denoiser, 1600 x 1067
 | `X-Helper-Signature` | Hex HMAC-SHA256 with the shared key over `sqag-helper-v1`, time, kind and the body's SHA-256 hex, joined by newlines |
 | `Content-Length` | Required; chunked bodies are refused |
 
-A signature is accepted once. The answer is JSON:
+A signature is accepted once, and only inside its 120 s window: the helper stops reading a body that is
+still arriving when the window closes, checks the window again after the body, and remembers each used
+signature for as long as its window is open. The answer is JSON:
 
 - `kind`, `blender` (the pinned version).
 - `facts`: `units` (`known`, `scale_to_metres`), `size` (overall, metres), `counts` (objects, triangles),
   `objects` (up to 500: name, type, size, up to 16 plain custom properties), `notes` (codes such as
   `units_unknown`, `linked_file_missing`, `image_file_missing`, `text_file_missing`, `objects_truncated`).
-  Rebuilt by the service from what Blender wrote: names are cut to 120 characters, control characters removed,
-  numbers bounded. Still untrusted input for the app.
+  At most 1 MiB: when a file's facts are larger (many objects with long non-ASCII names or properties),
+  custom properties are left out first, from the end of the list, then objects from the end, and
+  `objects_truncated` is noted; `counts.objects` stays the real count. Rebuilt by the service from what
+  Blender wrote: names are cut to 120 characters, control characters removed, numbers bounded. Still
+  untrusted input for the app.
 - `views`: four `{name, mime: image/jpeg, data: base64}`, each at most 1 MiB.
 - `glb`: base64, at most 64 MiB.
 - `stats`: `seconds`, `cpu_seconds`, `peak_memory_bytes` for the Blender process.
@@ -57,7 +66,7 @@ Refusals are `{"error": code, "message": plain text}` and never echo file conten
 | Code | Status | When |
 | --- | --- | --- |
 | `bad_request` | 400 | Missing or malformed headers, chunked body, short body |
-| `unauthorised` | 401 | Bad, expired or reused signature |
+| `unauthorised` | 401 | Bad, expired or reused signature, or a body still arriving when the signature's window closes |
 | `not_found` | 404 | Any other path |
 | `too_large` | 413 | Body over the input cap (checked before the body is read) |
 | `wrong_kind` | 415 | First bytes do not match the declared kind |
@@ -66,7 +75,7 @@ Refusals are `{"error": code, "message": plain text}` and never echo file conten
 | `too_slow` | 422 | Time limit reached; the whole process group is killed |
 | `out_of_memory` | 422 | Blender was killed by the memory cap |
 | `output_too_large` | 422 | A picture, the `.glb` or a written file passed its cap |
-| `busy` | 503 | One conversion running and the waiting slots full |
+| `busy` | 503 | One conversion running and the waiting slots full (a client that asks first hears it before sending the body) |
 | `failed` | 500 | Anything unexpected (fixed message) |
 
 `GET /healthz` answers `{"ok": true, "blender": "5.2.5"}`.
@@ -85,13 +94,16 @@ Settings (environment): `HELPER_SIGNING_KEY` (required, at least 32 characters),
 | Network | Internal-only network shared with the app alone (in tests: a Docker `--internal` network) | Container: connect and DNS fail from the helper, succeed from the default network (control) |
 | Secrets | Only the signing key; Blender runs with a minimal environment (no key); the service is marked non-dumpable so same-user processes cannot read its environment or memory | Unit: Blender's environment; container: `/proc/1/environ` and `/proc/1/mem` unreadable as the helper user |
 | Resource use | 2 CPU, 4 GiB, 256 processes (container); one conversion at a time, 2 waiting; 600 s limit with a process-group kill; per-process file-size (256 MiB), open-file (256) and core-dump (0) limits; Blender is the first choice of the out-of-memory killer | Unit: each limit with a fake Blender; container: 1 MiB input cap, 5 s time limit, and a small `.blend` that needs about three times the 4 GiB cap once opened (the container's own out-of-memory count must rise) |
-| Leftover processes or files between conversions | Each conversion gets new folders that are deleted afterwards, and every other process of the helper user is killed after each conversion | Unit: the stray-process sweep; container: no Blender process after a kill |
+| Leftover processes or files between conversions | Each conversion gets new folders that are deleted afterwards, and every other process of the helper user is killed after each conversion | Unit: the stray-process sweep; container: a process started as the helper user is gone after one conversion while the service lives on, and no Blender process is left after a kill |
 | Crashing importers | A fresh Blender per file, non-root user, read-only system disk; a crash is a refusal, never a retry | Container: an unreadable `.blend` is refused |
 | Outputs from a possibly compromised Blender | Facts rebuilt and bounded; pictures must be JPEG within 1 MiB, the model a `.glb` within 64 MiB, no symbolic links; the app's own `.glb` reader checks the model again | Unit: each output check |
-| Third-party code | Blender 5.2.5 LTS and the add-on pinned by SHA-256 in `blender_helper/dist.lock`, checked at fetch and again in the image build; base image pinned by digest | CI builds from the lock |
+| Third-party code | Blender 5.2.5 LTS and the add-on pinned by SHA-256 in `blender_helper/dist.lock`, checked at fetch and again in the image build; base image pinned by digest on one literal `FROM` line | CI builds from the lock; unit: the Dockerfile names its base image once, literally, with a digest |
 
-Logs are one content-free line per request (`helper status=... result=... bytes=... seconds=...`): no file
-names, object names or content. Blender's own output stays in the job folder and is deleted with it.
+Logs are one content-free line per request (`helper status=... result=... cause=... bytes=... seconds=...`):
+no file names, object names or content. `cause` appears on refusals that have one: a fixed code naming the
+check that failed (for example `blender_exit_3`, `blender_signal_11`, `facts_invalid`, `view_not_jpeg`,
+`output_missing`, `expired`, `replay`, `body_too_slow`) or, for `failed`, the error's class name only, never
+its message. Blender's own output stays in the job folder and is deleted with it.
 
 ## Runtime flags
 
@@ -100,6 +112,19 @@ The container tests start the helper the way it should run in service (`HELPER_R
 `--read-only`, a 1 GiB in-memory `/scratch` owned by user 10001, `--cap-drop ALL`,
 `--security-opt no-new-privileges`, `--pids-limit 256`, `--cpus 2`, `--memory 4g --memory-swap 4g`,
 on an `--internal` network with the app. The image itself runs as user 10001.
+
+Three more rules the code depends on:
+
+- No health check inside the container. Coolify runs its health check inside the container with `curl` or
+  `wget`; the image has neither, and anything run inside the container runs as the helper user with the
+  container's environment, `HELPER_SIGNING_KEY` included, where Blender could read it, and is killed by the
+  stray-process sweep after each conversion. Turn Coolify's health check off for the helper and check it from
+  outside instead (`GET /healthz` from the app's network).
+- `HELPER_SIGNING_KEY` is a runtime variable only, never a build variable: build variables stay in the
+  image's layers and history.
+- No init process (`init: true`, `--init`): the service itself must be process 1, the non-dumpable process
+  that holds the key. An init process holding the environment as process 1 would be readable by other
+  processes of the helper user (inference from how Linux marks processes; not tested).
 
 Not checked yet: whether Coolify can give the helper an internal-only network with no outbound access and
 these flags. That is checked on rehearsal before any live OK.
@@ -120,6 +145,25 @@ these flags. That is checked on rehearsal before any live OK.
 
 `scripts/fetch_blender_helper_dist.py` downloads into a folder and checks every hash; CI caches that folder.
 A plain `docker build blender_helper` downloads and checks them itself.
+
+### Updating them
+
+The helper opens untrusted files with Blender's own libraries, so patch releases matter.
+
+- Base image: Dependabot's weekly `docker` entry for `/blender_helper` reads the Dockerfile's one literal
+  `FROM debian:trixie-slim@sha256:... AS base` line and opens a pull request with the new digest. The first such
+  pull request goes to the owner for review, not to auto-merge, to confirm Dependabot reads the file and the
+  `Blender helper` CI job rebuilds and passes on it. Dependency auto-merge merges only updates Dependabot
+  marks as semver patch or minor; a new digest for the same `trixie-slim` tag has no version number, so it
+  waits for the owner.
+- Blender: for a new patch in the pinned series (5.2.x), take the file name, address and SHA-256 from
+  download.blender.org and its published `blender-<version>.sha256`, update the `dist.lock` line and the
+  version in the Dockerfile (tarball and folder names, `BLENDER_VERSION`), this page and the tests'
+  expected version; the `Blender helper` CI job then rebuilds from the lock and runs every container test.
+  A new minor or major series also needs `convert.py` checked against Blender's API changes.
+- Add-on: for a new `autodesk_3ds_format` version on extensions.blender.org, read its source changes first
+  (no network, subprocess, `eval` or `exec`; it opens only the given file), then update its `dist.lock`
+  line with the hash the extensions site lists, the Dockerfile's file name, and this page.
 
 Licence: Blender is GPL. Running it as a separate internal service is internal use; `convert.py` calls
 Blender's Python API and is not distributed.

@@ -25,6 +25,15 @@ Profile and layout hashes must match the saved publication proof. This internal
 read returns no profile data and grants no profile endpoint access. Missing
 owners, mismatched profile IDs and changed, invalid or deleted profiles deny
 delivery; client values cannot override the saved owner or profile.
+When a generation record is too big for its 1 MiB manifest (a large company
+logo, a large quote logo or many long rows), the manifest keeps only a size and
+hash receipt for the profile and layout rules, and the saved copy goes in its own
+`publication_authority` evidence row of the same run (bounded at 4 MiB, written
+in the publication's own transaction, only for a completed database publication).
+The proof uses that row only when exactly one exists, it names the same run, job
+and workspace, and its parts match the manifest's hashes and receipts; otherwise
+the live check above decides. Support verification, legal holds and retention
+treat it as any other evidence row of the run.
 File authority compares qualified profile identities. Bare saved IDs use their
 recorded source, defaulting to company profiles when none is recorded. A different
 source or ID denies delivery before a profile read. Direct internal calls must also prove
@@ -239,7 +248,8 @@ branch-protection setting is changed by this contract.
 | Quotation API startup readiness | `tests.test_quote_api_startup_readiness`; `tests.test_admission_schema_compatibility`; `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract`; `tests.test_quote_api_auth` | Discovery checks flag-off and staff-only compatibility, pre-listener refusal, support-safe diagnostics, exact proof shape, PostgreSQL roles, ordered migration rollback and retry, and missing or drifted schema. The disposable PostgreSQL 17 service runs the real database controls. |
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
-| Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. The top-bar panel that shows them is not built yet. |
+| Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. |
+| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B9 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved mockup (option C) by hand. |
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
@@ -472,7 +482,8 @@ the owner-approved CI lane.
   request move its caller policy's table forbids; staff working in an active
   non-sandbox workspace while service callers need a sandbox one; paid-step
   recovery (a drafter that raised or a worker that died after the paid mark ends
-  RECOVERY_REQUIRED and is never called again, even on its last claim); unpaid
+  RECOVERY_REQUIRED and is never called again, even on its last claim, unless it
+  is a service job with no spend attempt: see "Quotation API service spend"); unpaid
   reruns capped at three claims; late workers after a reclaim or after expiry;
   the expiry sweep; and the tenant's captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
@@ -593,8 +604,9 @@ the owner-approved CI lane.
   request and normalisation behaviour, not live model takeoff accuracy.
 - Default booth-dimension reminders: run `python -m unittest tests.test_basis_dimension_contract`. Preserve structured row IDs, measurements, catalogue authority, notes, order and confidence through full Analyse, finalisation and review. Repeated reminder insertion must be stable; distinct physical rows sharing a catalogue item remain separate, and unmeasured rows must not display an invented `1 lot`.
 - Known details box: run `python -m unittest tests.test_known_details tests.test_known_details_browser`. Code never reads the booth size out of the box: the AI returns it as `project.staff_booth_size` (W x D or area, stated clear, unclear or none) in the existing draft reply, and the server offers it only when stated is clear, the size is in range and its numbers are written in the text (`93 sqm`, `93m²`, `8000 x 9000 mm`, `1,200 x 900 cm`; 930 or 193 never match 93). Mocked replies cover every G2 reproduction (a booth area plus another item's size in one phrase, brackets, ` / `, dashes, bullets, full-width marks), a size not in the text and an unclear reply (the AI's drawing size is kept with one Confirm note asking staff to state the booth size on its own), an out-of-range size note (only for numbers staff typed; an invented size is unclear), and the strict schema (bad enum, extra key, negative number refused; older replies without the field still pass). The offer is a proposal with Apply and Discard (owner decision INT-SQAG-202611190008): nothing applies before Apply; the proposal carries the same reply re-normalised and completed with the size applied (Unmatched pricing offers kept with a quote session), and Apply merges its differences into the current basis line by line: resized full-floor sqm lines (Est. kept if predicted, partial area lines as sized; a width x depth of the AI's booth in a resized line's own words becomes the applied size while a catalogue name keeps its words, a row follows its basis line, a basis line without a quantity follows its resized row unless its own text states another count, when both stay as drafted, and the note counts the basis lines the finished draft resized (with none, it says no full-floor line was resized to match); on the page the note counts only lines Apply changed, so a line staff had edited is reported as keeping their change; the Node check runs the page's own Apply and section canonicalisers, also on a draft whose floor line has no quantity), the resize note in and the default-size note out, new pricing seal, with staff ticks, quantity edits and the standard service rows kept; a later analysis keeps an applied size and never re-offers an applied or discarded size, only a changed one. The size-field label reader keeps its W x D, area and range cases. An applied staff size counts only while the box still states it and beats analysis, size text and the 6m x 6m default. Predicted quantities use an applied staff size before the AI's own size, and an AI reply cannot pose as Known details. Area-only AI replies, both prompts' `staff_confirmed_facts` (data, not instructions; the booth's own size is not a confirmed fact), the 2,000-character limit, and save/restore in object and database mode (no migration) are covered. The rendered check `node scripts/playwright-known-details.mjs` types the box, checks the draft request, that the proposal shows and survives reopen, Apply after a tick and after a quantity edit with the standard service rows present (Detected booth, resized carpet, note, no default-size note, edits and standard rows kept), the card's Current label, Re-Analyse without a repeat offer, a changed size offered again, Discard, and Discard surviving reopen and Re-Analyse; `--screenshots-only --label=before|after` captures the Reference uploads panel at 390 px and 1280 px. Real model behaviour still needs the live-copy analyses before redeploy.
-- Design model intake (core, no screen or API change yet): run `python -m unittest tests.test_model_intake` and `python scripts/validate_dynamic_pricing_reference_rules.py`. `webapp/model_intake.py` reads a design package (zip with `spec.json` and/or `scene.json`, render pictures, `booth.glb`) or a bare `.glb` into `DesignEvidence` with the standard library only; every test file is built by the test (no customer files, no network). Covered: booth size and parts from node names (`comp__<index>__<type>`), `extras` and world bounds with translation, rotation, scale and matrices; which way is up (the design tool exports +Z up, glTF's own convention is +Y): taken from the scene record's `units.up`, else from the parts list: exactly one way up must fit the booth size, the parts both describe must then agree (footprints compared either way round), and the other way up must disagree on a stated size (a margin: widths alone, or a part whose depth equals its height, prove nothing), otherwise the model's sizes are not used; a bare `.glb` gives unconfirmed sizes that are left out of the AI's facts and not compared; a model part of another type, or one that measures differently, fills nothing; a model in the wrong unit (over 10 km) is dropped from a package with a note; any subset of a package; unknown part types and scene versions carried as text or noted, never matched in code (a test fails if a design-tool part type or a price word is a string in the module); the model filling sizes the parts list leaves out and a note where they disagree; type sniffing from the first bytes with `.blend`, `.fbx` and `.3ds` refused as not supported yet. Hostile inputs refused in plain words that never echo file content, within a stated bound: any upload within the caps is read or refused in under 2 s and 128 MiB traced (tests build the review's worst package and each cap: container-, scalar-, string- and key-heavy JSON, root lists, nodes and primitives at their caps); `spec.json` and `scene.json` are capped at 2 MiB and 20,000 containers, the `.glb` JSON at 4 MiB and 300,000, a part's height steps at 64, scene roots at the node count (unique), and each mesh is measured once however many nodes draw it: bad header, length and chunk lies, too many chunks, oversized model or JSON, deep nesting, duplicate keys, NaN, integers too big for a float, transforms or sizes that overflow or pass 10 km, node cycles and shared children, paths outside the package (`..`, absolute, backslash, drive), symbolic links, encrypted members, a compressed member that inflates past its bound, too many members (the end record's member count and directory size, both checked before the directory is parsed; a ZIP64 locator is refused), duplicate names or picture names, mismatched render hashes, non-metre units, two models or parts lists, a picture that is not one; outside files named by a model are ignored and never fetched. The draft path, with a fake AI through the real transport: the model's pictures follow the staff's within the picture limit, `project.design_model_facts` and its rule reach the prompt only when the server attached the evidence (a client-sent value is ignored and the prompt is unchanged without it), and `design_model_checks` lists a booth size, line quantity or estimated mark that disagrees with the model, an unknown part id and parts left out. The AI links lines with the optional `model_part_ids` basis-line field; the server drops it from the saved rows.
-- Blender helper (3D files to pictures, measurements and a `.glb`; no screen, API or app change yet): run `python -m unittest tests.test_blender_helper_service` (on Linux; the `Blender helper` CI job also runs it in the image's own Python) and, with Docker and a built image, `SQAG_BLENDER_HELPER_IMAGE=<image> SQAG_BLENDER_HELPER_REQUIRED=1 python -m unittest tests.test_blender_helper_container` (without the image the container tests are skipped with that reason; the CI job makes a missing image a failure). Unit tests use a fake Blender: signatures (client and service agree; replay, expiry, wrong key), header checks before the body is read (each kind, timestamps, lengths, the 128 MiB cap), one conversion at a time with two waiting, type checks from first bytes for every kind pair, facts rebuilt and bounded, each Blender failure mapped to its plain refusal, the time limit killing the whole process group, Blender's environment holding no key, its file-size, open-file and core limits, scripts-off command flags, HTTP replies and content-free log lines, and the stray-process sweep. Container tests use files built by the image's own pinned Blender (`tests/blender_helper/make_fixtures.py`) with the helper run as in service (internal network, read-only disk, no capabilities, CPU, memory and process caps): each of `.blend` (metre and centimetre scenes, plain and compressed), `.fbx`, `.obj`, `.3ds` and `.glb` gives four 1600 x 1067 JPEG views and a `.glb` that `read_design` reads with the booth size and parts; a `.blend` with a registered text block, a Python driver, a Freestyle style module and a compositor File Output node leaves no canary file (a positive control with auto-run on writes all four); a `.blend` linking a host file, picture and text loads none of them (a control with the host folder mounted loads all three); no connection or DNS from the helper (a control on the default network connects); the service's environment and memory are unreadable to other helper processes; a 1 MiB input cap and a 5 s time limit each refuse plainly with no Blender left running, and a small `.blend` whose subdivided objects need about three times the service's 4 GiB cap is refused as `out_of_memory` with the container's own out-of-memory count rising and the service still answering; empty, corrupt and mislabelled files are refused. Render time and memory per format go to `_logs/blender-helper/measurements.json` and the CI job summary ([Blender helper](blender-helper.md)).
+- Design model intake (core, no screen or API change yet): run `python -m unittest tests.test_model_intake` and `python scripts/validate_dynamic_pricing_reference_rules.py`. `webapp/model_intake.py` reads a design package (zip with `spec.json` and/or `scene.json`, render pictures, `booth.glb`) or a bare `.glb` into `DesignEvidence` with the standard library only; every test file is built by the test (no customer files, no network). Covered: booth size and parts from node names (`comp__<index>__<type>`), `extras` and world bounds with translation, rotation, scale and matrices; which way is up (the design tool exports +Z up, glTF's own convention is +Y): taken from the scene record's `units.up`, else from the parts list: exactly one way up must fit the booth size, the parts both describe must then agree (footprints compared either way round), and the other way up must disagree on a stated size (a margin: widths alone, or a part whose depth equals its height, prove nothing), otherwise the model's sizes are not used; a bare `.glb` gives unconfirmed sizes that are left out of the AI's facts and not compared; a model part of another type, or one that measures differently, fills nothing; a model in the wrong unit (over 10 km) is dropped from a package with a note; any subset of a package; unknown part types and scene versions carried as text or noted, never matched in code (a test fails if a design-tool part type or a price word is a string in the module); the model filling sizes the parts list leaves out and a note where they disagree; type sniffing from the first bytes with `.blend`, `.fbx`, `.3ds` and `.obj` refused as not supported when no converter is given. Hostile inputs refused in plain words that never echo file content, within a stated bound: any upload within the caps is read or refused in under 2 s and 128 MiB traced (tests build the review's worst package and each cap: container-, scalar-, string- and key-heavy JSON, root lists, nodes and primitives at their caps); `spec.json` and `scene.json` are capped at 2 MiB and 20,000 containers, the `.glb` JSON at 4 MiB and 300,000, a part's height steps at 64, scene roots at the node count (unique), and each mesh is measured once however many nodes draw it: bad header, length and chunk lies, too many chunks, oversized model or JSON, deep nesting, duplicate keys, NaN, integers too big for a float, transforms or sizes that overflow or pass 10 km, node cycles and shared children, paths outside the package (`..`, absolute, backslash, drive), symbolic links, encrypted members, a compressed member that inflates past its bound, too many members (the end record's member count and directory size, both checked before the directory is parsed; a ZIP64 locator is refused), duplicate names or picture names, mismatched render hashes, non-metre units, two models or parts lists, a picture that is not one; outside files named by a model are ignored and never fetched. The draft path, with a fake AI through the real transport: the model's pictures follow the staff's within the picture limit, `project.design_model_facts` and its rule reach the prompt only when the server attached the evidence (a client-sent value is ignored and the prompt is unchanged without it), and `design_model_checks` lists a booth size, line quantity or estimated mark that disagrees with the model, an unknown part id and parts left out. The AI links lines with the optional `model_part_ids` basis-line field; the server drops it from the saved rows.
+- Design conversion step (`.blend`, `.fbx`, `.3ds` and `.obj` through the Blender helper; no screen change, and no app path calls it yet): run `python -m unittest tests.test_design_converter tests.test_model_intake`. Covered: `read_design` with a converter gives the same evidence as a `.glb` (booth size, parts, four views, source kind), sizes unconfirmed with a note when the file states no unit, the converter's known note codes in plain words and any other dropped; no converter refuses in plain words, a file over the 128 MiB cap is refused before it is sent; each helper refusal and each transport failure (refused connection, timeout, dropped connection, bad JSON) maps to one plain message with a content-free cause; the helper's answer is checked again (kind, strict base64, glTF and JPEG signatures, sizes, exactly the four view names, units and note codes) and anything else is a converter failure; the key never appears in a repr or error; both settings or neither, a half-set, short-key or non-http setting stops start-up; the signing client's one deadline for the whole call (header bytes sent slowly included) and its answer-length cap; an answer with too many parts, or nested too deeply, is refused unparsed with its memory bounded, and a full answer still goes through the client; `DESIGN_FORMATS` (the Quotation API's input) unchanged, and a `.glb` whose name ends `.obj` is refused as a name mismatch, as `.blend`, `.fbx` and `.3ds` names already were. On Linux the real helper service runs in-process with a fake Blender writing a real booth `.glb`, called over HTTP with the real signing client (a wrong key is a converter failure), and the `.obj` sniffing rule is checked against the helper's own.
+- Blender helper (3D files to pictures, measurements and a `.glb`; no screen, API or app change yet): run `python -m unittest tests.test_blender_helper_service` (on Linux; the `Blender helper` CI job also runs it in the image's own Python) and, with Docker and a built image, `SQAG_BLENDER_HELPER_IMAGE=<image> SQAG_BLENDER_HELPER_REQUIRED=1 python -m unittest tests.test_blender_helper_container` (without the image the container tests are skipped with that reason; the CI job makes a missing image a failure). Unit tests use a fake Blender: signatures (client and service agree; replay, expiry, wrong key; a body that ends after the 120 s window and a replay in the window's last second are refused, and a body sent a byte at a time is cut when the window closes and gives back its place), header checks before the body is read (each kind, timestamps, lengths, the 128 MiB cap), one conversion at a time with two waiting (a busy helper refuses before asking for the body), type checks from first bytes for every kind pair, facts rebuilt and bounded, each Blender failure mapped to its plain refusal, the time limit killing the whole process group, Blender's environment holding no key, its file-size, open-file and core limits, scripts-off command flags, HTTP replies and content-free log lines that name the failed check (exit code, signal or error class, never content), the signing key kept out of the settings' text, facts over the 1 MiB cap trimmed (properties first, then objects, noted `objects_truncated`), the Dockerfile naming its one base image literally by digest, and the stray-process sweep. Container tests use files built by the image's own pinned Blender (`tests/blender_helper/make_fixtures.py`) with the helper run as in service (internal network, read-only disk, no capabilities, CPU, memory and process caps): each of `.blend` (metre and centimetre scenes, plain and compressed), `.fbx`, `.obj`, `.3ds` and `.glb` gives four 1600 x 1067 JPEG views and a `.glb` that `read_design` reads with the booth size and parts; a `.blend` with a registered text block, a Python driver, a Freestyle style module and a compositor File Output node leaves no canary file (a positive control with auto-run on writes all four); a `.blend` linking a host file, picture and text loads none of them (a control with the host folder mounted loads all three); no connection or DNS from the helper (a control on the default network connects); the service's environment and memory are unreadable to other helper processes; a 1 MiB input cap and a 5 s time limit each refuse plainly with no Blender left running, and a small `.blend` whose subdivided objects need about three times the service's 4 GiB cap is refused as `out_of_memory` with the container's own out-of-memory count rising and the service still answering; empty, corrupt and mislabelled files are refused; a `.blend` with a collection excluded from its view layer and an object switched off for rendering leaves both out of the facts and the `.glb`, while a part hidden only in the viewport is kept (positive control); a `.blend` whose facts are several times the 1 MiB cap converts, noted `objects_truncated`, with the booth's own parts keeping their properties; a process started as the helper user is gone after one conversion and the service still answers. Render time and memory per format go to `_logs/blender-helper/measurements.json` and the CI job summary ([Blender helper](blender-helper.md)).
 - Booth profile and applied booth size: run `python -m unittest tests.test_booth_profile_lines tests.test_applied_size_browser tests.test_known_details_browser`. The booth profile (size, floor area, shape, open sides, height, layout) is shown under Detected booth and is never a quote line, from a draft or Re-Analyse: the AI marks it with `booth_profile`, or the line names nothing but the booth (every word is the booth, a profile property or filler). A line with a catalogue match, or with any material, object or service word, stays a quote line. After a Known details size is applied, no booth profile line states a booth size that contradicts it. Quote lines are left alone: only a sqm row as large as the AI's booth takes the applied area, and no quote line changes the quantity, unit, match or price the server reads from it, or blocks the draft; a row whose text cannot hold the new area stays as drafted. A W x D booth size in a quote line's words stays as the AI wrote it, except on a full-floor line Known details Apply resizes, whose own words take the applied size while a catalogue name keeps its words.
 - Tick and X saves (only the changed lines are sent): run `python -m unittest tests.test_quote_line_decisions tests.test_request_work_budget` and `npm run playwright:click-budget`. A tick or X that changes a line's saved decision (its pricing deferral, or a tick back in after a saved X) posts only the changed lines' tags, custom flags and row marks to `POST /api/quote-sessions/line-decisions` with the draft version the page holds. Under the same per-quote lock and version check as a whole save, the server merges them into its saved draft and saves that through the whole-save path, so the commercials, the pricing ledger, stale exports and the saved draft match a whole save of the same page (checked field by field on file and database storage). A stale version is refused 409 `quote_draft_stale` and the page shows "Quote not saved" (`scripts/playwright-reinclusion-decisions.mjs` runs it in two browsers); a line or row the saved draft lacks is answered `unsaved` and the page saves the whole quote instead. Any other shape is refused 400 and changes nothing. The route has the same sign-in, CSRF and rate limit as `/api/quote-sessions`.
 - Lines ticked back in after a saved X: run `python -m unittest tests.test_reincluded_lines_browser tests.test_reinclusion_decisions_browser tests.test_pricing_spatial_context`. Saving a line as excluded ends its price on the server, so its tick asks for the price again at Confirm. Until then the saved draft holds the line as excluded with the tick on its row (`reincluded_catalog_selection`): the quote always saves, reopening anywhere shows the tick, and no unconfirmed line is saved as included or exported. The mark counts only while its line is ticked on screen (`currentReinclusionRows`, read by every save and Output rebuild): after X, a block X or Re the line stays out everywhere. Only Confirm ends a waiting tick, so Download from the older Output and any Output edit keep it. The tick marks the line's own row in the draft, never an older Output row, and Confirm sends a waiting row at its line's Quote Basis size, so a size changed on one side only (Quote Basis or Output, before X or after the tick) still gets the old price back (`reinclusionRowsAtLineQuantity`). A waiting row deleted in Output keeps its tick but loses its price (`releaseDeletedReinclusionPrice`), and a waiting row whose price was taken away (deleted, or its description retyped in Output) reaches Confirm with no row, so it comes back without a price for Output to ask for, as any line whose row was deleted (`dropUnusableReinclusions`). That stays so through Re's new words or size and a reopen (`revisedQuoteRowForApply` keeps the row without a price and keeps its tick); only a new tick or Reset Output brings the old price back. Confirm saves the draft on screen, then sends the selection; a refused line is named on Quote Basis, keeps its tick and gets no price, and Output asks for one. Cover tick, block tick, a typed quantity, Dashboard, step change, tab close, same and another browser, duplicate, refusal, a failed save on leaving and a newer save elsewhere. A new route to a decision or a rebuild gets a row in the tables of `scripts/playwright-reinclusion-decisions.mjs`.
@@ -602,7 +614,8 @@ the owner-approved CI lane.
 - Standard service rows (Project management fee, Waste disposal) and the red quote exclusions: run `python -m unittest tests.test_standard_service_rows tests.test_standard_service_rows_browser tests.test_quote_exclusions`. They cover rows offered once on new quotes only (drafts saved before them stay as saved), matching suggestions not duplicated (judged by the line's own words, so priced lines under a section titled "Project Management" keep their price), older drafts reopened through the page restore staying as saved after Reset and Re-Analyse, tick (Included at zero) and X kept through Re-Analyse and reopen, Reset Draft returning both rows to Confirm (also after the Dashboard and Modify, in the browser), and the exclusions printed in red below the totals and before Terms & Conditions in the XLSX and, where LibreOffice is installed, the PDF.
 - Step messages and failures you can see: run `python -m unittest tests.test_step_messages_browser tests.test_analysis_failure_rule tests.test_exchange_rate_refusal`. Step messages show in one bottom-right popup (`StepMessagePopup` in `app.js`, fed by `renderMessages`): an error stays until its X or Escape, the end of its cause (each message names its source: a new analysis clears the analysis error, a cleared review the review error) or the Dashboard; a closed error with a source stays closed for the same cause, one without a source shows again on the next failure (the Excel refusal is pressed three times), and an open one is not rewritten; a warning fades and never hides an error. Output's own warnings keep their list spacing. A blocked analysis with a support reference shows in the popup; the missing-details blocker keeps its banner. Covered: an analysis with nothing quotable (wrong upload; the server's rule `no_usable_quote_basis` gives `reason_code` `no_quote_basis`) asks for booth renders and says it was still charged; an Excel refused after the quote's company profile was deleted; Next while offline; a save refused for its exchange rate (`reason_code` `exchange_rate_invalid`). Every analysis normalisation failure names its rule or error class as `normalization_rule` in the attempt, failure and block records, never model text. Scripts that read page errors read `#stepMessagePopup` (the rehearsal check counts its errors).
 - Duplicate Quote: run `python -m unittest tests.test_duplicate_quote_browser tests.test_view_only_quotes tests.test_quote_flow_reliability tests.test_output_reference_selection`. A copy lands where its source ended: a confirmed quote's copy opens at Output with the same customer, company, Quote Basis decisions and Output rows (rows deleted in Output stay deleted, typed prices and wording stay), its catalogue rows priced in place for the copy through Confirm's selection request without rebuilding Output from the basis (`priceDuplicatedOutput`; `tests.test_output_reference_selection` covers the edited subset), with no Excel or PDF until Generate; a quote at Quote Basis gives a copy at Quote Basis; Modify still opens a finished quote at Output; the source never changes. A Duplicate is an exact copy for whoever makes it (INT-SQAG-202611270013): the copied Customer checkpoint names the copy and its maker when the copy shows exactly the Customer details and pricing reference its source acknowledged (`restampCopiedCustomerStepCheckpoint`), so an admin's copy of another staff member's finished quote also opens at Output, priced for the copy, without Next in Customer again. Both browser tests compare each copy's saved state field by field with its source's (own quote at Output and at Quote Basis, admin copy); `scripts/lib/copied-quote-state.mjs` names what a copy may differ in: ids, owner, timestamps, files, and the source's prices outside the copy's Output. A copy that is not priced (changed Customer details or pricing reference, a refused or failed request) keeps its source's Output and Reset rows with the catalogue rows asking for a price, and is never rebuilt from the basis; a checkpoint the copy cannot take is dropped, so the copy never names its source.
-- Two browsers on one quote (stale saves): run `python -m unittest tests.test_stale_quote_saves_browser tests.test_view_only_quotes tests.test_duplicate_quote_browser tests.test_older_quote_reopen_browser tests.test_pricing_spatial_context` and `python -m unittest tests.test_webapp -k stale_browser_save`. A save the server refuses (409 `quote_draft_stale`: another tab or browser saved the quote first) is never silent and never written over the other save: on every path (an Output price, a step tab, Back to Dashboard, Next, Confirm, Generate, an analysis that finishes after the other browser saved) the page keeps its work and shows the existing "Quote not saved" dialog with a plain conflict message and two choices (`QuoteSaveConflict` in `app.js`): "Save as a new quote" copies the page into a new quote the way Duplicate Quote copies a saved one (`saveDraftAsNewQuote`, shared with Duplicate), opens it and shows its reference, leaving the other quote unchanged; "Reopen" opens the saved quote and drops the changes on the page. A refused save, Next, Confirm, Generate, the analysis, Back to Dashboard, the brand and Logout say so every time and stay on the quote; a step tab, background saves and a restored page say so once per refusal. A reload or a new sign-in (after the session ends) keeps a held quote open and shows the dialog, instead of leaving it for the Dashboard where Modify would load the server copy over it. A held copy left by the earlier build (one shared copy for all tabs) opens on the quote with the dialog, not on the Dashboard (`tests.test_tab_recovery_browser`). Not covered: an older browser copy saved before copies carried their quote's version, if it is already on the Dashboard, is replaced by New Quote, Modify or Logout there without asking. The rendered test runs two browser contexts as one user and checks each path (including Close, more edits, then Back to Dashboard, the brand and Logout asking again, a new sign-in staying on the held quote with the dialog, and Modify of the new quote keeping the work), the saved records (the first quote byte for byte unchanged, the new quote holding the second browser's work, a finished analysis kept at Quote Basis and priced by Confirm) and the dialog at 1440 and 375 px.
+- Two browsers on one quote (stale saves): run `python -m unittest tests.test_stale_quote_saves_browser tests.test_view_only_quotes tests.test_duplicate_quote_browser tests.test_older_quote_reopen_browser tests.test_pricing_spatial_context` and `python -m unittest tests.test_webapp -k stale_browser_save`. A save the server refuses (409 `quote_draft_stale`: another tab or browser saved the quote first) is never silent and never written over the other save: on every path (an Output price, a step tab, Back to Dashboard, Next, Confirm, Generate, an analysis that finishes after the other browser saved) the page keeps its work and shows the existing "Quote not saved" dialog with a plain conflict message and two choices (`QuoteSaveConflict` in `app.js`): "Save as a new quote" copies the page into a new quote the way Duplicate Quote copies a saved one (`saveDraftAsNewQuote`, shared with Duplicate), opens it and shows its reference, leaving the other quote unchanged; "Reopen" opens the saved quote and drops the changes on the page. A refused save, Next, Confirm, Generate, the analysis, Back to Dashboard, the brand and Logout say so every time and stay on the quote; a step tab, background saves and a restored page say so once per refusal. A reload or a new sign-in (after the session ends) keeps a held quote open and shows the dialog, instead of leaving it for the Dashboard where Modify would load the server copy over it. A held copy left by the earlier build (one shared copy for all tabs) opens on the quote with the dialog, not on the Dashboard (`tests.test_tab_recovery_browser`). A quote reopened from the server and left unchanged is not saved again by a step tab or Back to Dashboard, so its version stays and the other browser's next save goes through without the dialog; the first real change saves it, and a file the page holds that the server lacks is sent with that save (`confirmServerLoadedQuoteSessionDraft`). Not covered: an older browser copy saved before copies carried their quote's version, if it is already on the Dashboard, is replaced by New Quote, Modify or Logout there without asking. The rendered test runs two browser contexts as one user and checks each path (including Close, more edits, then Back to Dashboard, the brand and Logout asking again, a new sign-in staying on the held quote with the dialog, and Modify of the new quote keeping the work), the saved records (the first quote byte for byte unchanged, the new quote holding the second browser's work, a finished analysis kept at Quote Basis and priced by Confirm) and the dialog at 1440 and 375 px.
+- What each Excel run used (its exact resources): run `python -m unittest tests.test_generation_input_binding tests.test_quote_template_generation tests.test_staff_paths_unchanged`. Every staff Excel or PDF run whose generator started records, in its run record (`input_binding` in the generation manifest), the profile (id, source and the digests of its content, layout and layout rules), the pricing reference (id, source, catalogue digest, currency and the digest of the exact catalogue file handed to the generator), the quote template (id, how it was chosen, save number, built-in or saved, and digest), the quote's commercial-state digest and the draft version the run was admitted on (marked checked when the request named it). The values are read on the server from what the generator was handed, never from digests or snapshots the browser sent, and are ids and digests only (no names, prices or quote text). A published quote's proof names the same template and draft version. The test drives the staff job path on SQLite and file storage with a stubbed generator and checks a tagged template, a run without a draft version, a generator crash, forged browser fields, later admin edits of the pricing reference, template and profile leaving the stored record and proof unchanged, the record surviving compaction, and proofs written before these fields still reading as current. Not covered here: the quote service's export step (its own receipts) and Postgres (the same code path; `tests.test_publication_storage_postgres` runs the publication journey there in CI).
 - Several tabs and refresh (each tab its own copy): run `python -m unittest tests.test_tab_recovery_browser tests.test_stale_quote_saves_browser tests.test_older_quote_reopen_browser tests.test_startup_profile_recovery` and `python -m unittest tests.test_webapp -k session_state -k modify_dashboard_quote`. Each tab keeps its own browser copy (quote, view, unfinished Dashboard action, sign-in marker and files, keyed by a tab id in sessionStorage; `BrowserTabRecovery` in `app.js`): a refresh restores only that tab's quote and files, a new or duplicated tab opens the Dashboard (a duplicate is told apart by asking the original tab over a BroadcastChannel), and New Quote in one tab leaves the others' files alone. On refresh the server copy wins: a copy that still matches the version the server acknowledged (opened from the server or saved by this tab, by a step tab, Next on Quote Basis or an Output edit; the stored copy is compared as saved, by a fingerprint that ignores field order and Output's rendered copy of its rows, before the restore normalises it) is replaced by a newer server copy, and a copy holding a change the server lacks stays open with the existing "Quote not saved" dialog. A copy left by the earlier build is adopted once by the first new tab. Logout and a changed sign-in remove every tab's copies and files: a tab that refreshes, or a fresh tab, under another sign-in removes them all at boot (`verifyBrowserRecoveryScopeIsolation` in `scripts/playwright-smoke.mjs` checks both). The rendered test uses two browser contexts and synthetic data (no AI calls) and fails on the build before per-tab copies. Not covered: a line decision saved on its own (Quote Basis X or tick) counts as unacknowledged until the next whole-quote save, so a refresh in between asks instead of loading the newer server copy; a tab whose original is frozen in the background past 400 ms is treated as new (it keeps its copy) rather than as a duplicate.
 - Reset Draft and the exchange rate: run `python -m unittest tests.test_reset_draft_confirm_browser tests.test_exchange_rate_refusal`. Reset Draft on every step asks first in one dialog (`ResetDraftConfirm` in `app.js`): "Reset this step? Your changes on this step will be lost.", and on Customer also "This also clears Quote Basis and Output.". Cancel, Escape or a click beside the dialog change nothing; Reset Draft in the dialog clears the step as before. An exchange rate of 0, below 0, blank or text keeps Customer Next off with the field's message, and every quote route (`/api/jobs`, `/api/draft`, `/api/generate`, `/api/line-items/normalize`, `/api/quote-sessions`) refuses a rate it names but cannot use with a 400 before any work (`quote_exchange_rate_refusal` in `server.py`); a request that names no rate keeps 1. A browser script that presses Reset Draft also presses Reset Draft in the dialog.
 - Quotes made by another staff member: run `python -m unittest tests.test_view_only_quotes`. An admin opens one view only: every step with content reads, files download, one note says so, and nothing is written, generated or sent to the AI; the server refuses every save of it and never makes a copy under a new id. Staff see no more than before; own quotes, and the Customer lock after a changed recovery scope, are unchanged. Leaving view only gives every control back: an own quote and a New Quote opened right after one, in the same page, edit and save a Customer field and match a page that never viewed one. The release walk (`tests/test_rehearsal_check.mjs`, Pass A) records such a quote as view only and click-probes only quotes the login can edit.
@@ -791,6 +804,12 @@ the owner-approved CI lane.
   the browser harness clock), never by patching `time`, and cover idle expiry,
   cookie renewal flags, the ended-session sign-in note and 401 recovery. Retired local login/callback
   tests must prove safe refusal and no provider calls even with former settings.
+  A staff quote delete writes its `quote_session_delete_attempt` record before the
+  reply on every outcome, the untrusted-host and quote-API refusals made before any
+  route included (`tests.test_internal_password_identity_continuity`). Dashboard
+  401 recovery has a hand-run script no test or CI job reaches:
+  `node scripts/playwright-dashboard-auth-recovery.mjs` must pass end to end after
+  a change to that recovery.
   Retain old-cookie rejection, logout state-cookie cleanup and exact historical
   owner IDs. Independent Platform behavior must use local synthetic adapters only.
 - CI/CD, package scripts, dependency setup, or workflow files: validate the YAML/script syntax when possible, run the nearest local command, and update `docs/current-cicd-status.md`.
@@ -1024,6 +1043,14 @@ Windows publication paths bounded; evidence stays under `_logs/browser/`.
 It checks suggestion selection after Output, a distinct catalog positive
 control, forged suggestion prices, FX editing and reopening, persisted visible
 Dashboard search, protected download identity, and actual XLSX row amounts.
+Its Output price-edit debounce check runs the real commit and save-queue code on
+a fake clock: Enter commits, the render's nested change and focusout cannot commit
+again, a second edit replaces the first timer, and the one save fired by hand
+carries the last price. Each queued save waits the app's 650 ms delay. Three broken
+copies of that code (a queue that keeps the old timer, a commit that saves at once,
+a delay of 0) must fail it. Browser checks that a draft save
+did not happen read the page's save owner after a real signal, never after a fixed
+wait, and each has a positive control that the same probe sees a queued save.
 No live provider is used. Retain existing authority, generator and commercial
 regressions and require complete exact-head CI, including native output.
 
@@ -1514,6 +1541,32 @@ entry breaks by entry and point number, never the entry's text. Run
 (the same test runs the checker on the repository's file, so CI refuses a bad
 entry), and `tests.test_request_work_budget` for the route's zero database work.
 
+The bell in the top bar shows them (`WhatsNewPanel` in `app.js`, owner's option C, INT-SQAG-202612130004). Run
+`python -m unittest tests.test_whats_new_browser` (or `node scripts/playwright-whats-new.mjs`): a first visit shows
+the dot and the name "What's new, new update", and opening marks only the newest note New and clears the dot, also
+after a reload (B1); a newer note brings the dot back and only notes newer than the last seen are New, with the count
+(B2); Full changelog lists every note newest first in the same panel, an older row opens it, Back to latest returns
+(B3); no notes says "No updates yet" with no dot (B4); a failed read says "Updates could not be loaded" with its
+reference, in exactly the empty state's layout, no dot, and opening again tries again (B5); a list in the wrong shape
+(a month or day out of range, a blank or non-text title, a point that is not text, a missing or non-list `points`, a null or non-object
+entry, `entries` missing or not a list, a bare list, a body that is not JSON) shows the same error state with no
+reference and no dot, never part of the list, even beside a good note, and a malformed reference is never shown
+(B5 wrong shape); note text that looks like
+markup shows as text (B6); Tab reaches every control with a focus ring, Escape closes only the panel and gives the
+bell its focus back, a click outside closes it, and it never opens over a dialog (B7); at 1440, 1280, 1024, 880, 520
+and 375 px nothing overlaps or scrolls sideways and every existing top-bar control keeps its row, size and order
+against the bell hidden, exactly on phones, where the bell sits beside the title's last line and the panel is a sheet
+over a dimmed page that a tap closes (B8; from 504 to 551 px the one-line title wraps to make room, so only order,
+overlap and scroll are checked at 520); at every width from 300 to 1340 px, on the dashboard and in the quote
+workspace, the logo, the title's lines, the labels' lines and the top bar's height match the bell hidden (the bell's
+room may squeeze the logo by up to 2 px in the wrapped bar and 4 px from about 500 to 560 px, where the title may
+wrap; from 1261 px the logo stays 40 px, labels stay one line, and the title may take a second line, about 1271 to
+1324 px, but never a third, and the top bar is never taller than with the bell hidden), nothing scrolls sideways, and the open panel stays on the screen, also at tablet sizes
+and 500 px high windows (B8 sweep; where the bar wraps, 881 to 1260 px, the panel hangs from the top bar's right
+edge); blocked storage still shows the dot and opens the panel (B9). This browser
+remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the
+dot again.
+
 ## Quotation API private uploads
 
 Private upload custody is exercised by `tests/test_quote_upload_storage.py`
@@ -1679,18 +1732,84 @@ Lock order, in every transaction that takes more than one:
 | Create from uploads, first transaction | workspace read, tenant, caller, receipt, upload attempt (quota precheck writes nothing) |
 | Status and basis read | workspace read, tenant, caller (read charge), job and request reads |
 | Private result and file read | workspace shared lock, tenant, caller (read charge), request |
-| Job claim | claim lock, request (skip locked), job; plain reads of tenant, caller, grant, workspace and job authority |
-| Paid mark (draft, private draft) | tenant (shared), caller (shared), request, job |
-| Runner step and finish | request, job |
+| Job claim | claim lock, request (skip locked), job, spend attempt read (no-send rerun check); spend attempts locked then updated when the claim ends the job; plain reads of tenant, caller, grant, workspace and job authority |
+| Paid mark (draft, private draft) | workspace (shared), tenant (shared), caller (shared), request, job |
+| Spend reservation (before every service send) | workspace (shared), tenant (shared), caller (shared), request, job, spend attempt insert |
+| Spend settlement | spend attempt only |
+| Runner step and finish | request, job; spend attempts locked then updated when the job ends or its paid mark clears |
 | Terminal private publication | workspace shared lock, request, job, result attempt |
-| Expiry sweep | request (skip locked), job |
+| Expiry sweep | request (skip locked), job, spend attempts locked then updated as each job ends |
 
 The claim lock is a transaction advisory lock that only claims take. The paid
-mark is the only runner transaction that locks registry rows: it takes tenant
-then caller FOR SHARE before the request and job, the same order as every
-command, so an operator change either commits first (the mark refuses) or waits
-for the mark. No path waits on a tenant or caller lock while holding a request
+mark and each spend reservation are the only runner transactions that lock
+registry rows: they take the workspace share lock (017's
+`sqag_quote_api_lock_active_workspace`), then tenant then caller FOR SHARE,
+before the request and job, the same order as every command, so an operator
+change, workspace suspension included, either commits first (the mark or
+reservation refuses) or waits for it. No path waits on a tenant or caller lock while holding a request
 or job. Event inserts add rows only and lock no existing row.
+
+## Quotation API service spend
+
+Run `python -m unittest tests.test_quote_service_spend` (SQLite always; the
+PostgreSQL class when `SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL 17
+service). The draft fake sends through the job's bound spend operation exactly
+as the AI gateway calls it (reserve, then settle); `tests.test_quote_steps`
+covers the real gateway and transport path. The cases prove:
+
+- Every send commits one `reserved` row before it is made (a separate reader
+  sees it at send time) and is settled after it: `answered` with the reported
+  cost and token counts, ordinals 1 to n. Staff drafts get no spend operation.
+- A reservation that fails on the first send makes no send and no row: the paid
+  mark clears and the job reruns as unpaid work. One that fails on a later send
+  stops there, and the job ends `RECOVERY_REQUIRED`, even when the draft core
+  swallowed the failure and returned a draft.
+- A send with no answer is `uncertain`; nothing is reserved after it, the job
+  ends `RECOVERY_REQUIRED` and a reclaim never sends again. A settlement that
+  cannot be written leaves the row `uncertain` at the job's close; a late answer
+  may still settle an `uncertain` row, and `settled` is terminal.
+- A raised draft or a reclaim with no spend attempt reruns unpaid, three claims
+  at most; the old worker's later reservation is refused by its lease token.
+  Staff drafts that raised still end `RECOVERY_REQUIRED` (no ledger).
+- Every authority change from the closure table (revoked, disabled, expired,
+  revision, scope, caller policy, settings, workspace suspended or not a
+  sandbox) made between two sends refuses the next reservation, with one
+  `authority.refused` event; key rotation alone does not. A send after the lease
+  elapsed is refused.
+- No job reserves past 18 sends (`MAX_SENDS_PER_JOB`, pinned to the draft's
+  `MAX_DRAFT_BATCH_CALLS`); operation and model values outside the 018 column
+  grammars are refused before any write.
+- Every way a job can end with a send still `reserved` (step raised, a draft
+  returned ok, needs input or failed, worker died then reclaimed, expiry sweep,
+  expiry while held, claim state conflict) turns it `uncertain` in the ending
+  transaction with one `spend.uncertain` event; no `reserved` row is left on a
+  job that is not running with its paid mark.
+- Attempt rows, events and errors hold no note, client reference, provider
+  usage key or reply text.
+- PostgreSQL only: a workspace suspension and the paid mark are strictly
+  ordered, and so are a suspension or a tenant revoke and a spend
+  reservation, in both orders, with no deadlock. An old worker's answer that
+  lands while a reclaim ends its job waits for the close's lock on the attempt
+  rows and settles after it; the close does not fail.
+
+`tests.test_quote_result_storage` `test_one_file_download_charges_exactly_one_read_unit_on_the_real_registry`
+runs the result journey on the real registry and production event sink: one
+file download is one read unit. `tests.test_runtime_privilege_contract`
+`test_the_service_spend_writer_is_source_bound` keeps `webapp/quote_service_spend.py`
+in the privilege validator's source binding.
+
+The gateway side: `tests.test_quote_steps` sends a service draft through the real
+analysis, gateway and transport (single send and a 13-page batched PDF) and
+checks each send found its own reservation already committed and settled
+`answered`; a timeout settles `no_answer` (uncertain, `RECOVERY_REQUIRED`, no
+resend) and a complete 503 settles `answered`. `tests.test_openrouter_gateway`,
+`tests.test_image_observation_contract` and `tests.test_ai_response_contracts`
+pin the outcome per transport case: a body or a complete HTTP error response
+(including a bodyless 1xx, 204, 205 or 304, and an error read as a schema
+rejection) is `answered`; no response, a cut-off, oversized or badly framed
+response is `no_answer`. `tests.test_quote_ai_spend`
+`test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical` keeps the
+staff ledger unchanged.
 
 ## Quote admission registry source
 
@@ -1785,6 +1904,74 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   the same size stop itself when given one that is too large, so no caller can
   build a draft prompt that skipped it.
 
+## Industry trade know-how pack
+
+Every AI draft prompt carries the active industry pack
+(`templates/trade-know-how/<id>.json`, loader `webapp/trade_know_how.py`,
+[schema](trade-know-how-pack.md); owner decision INT-SQAG-202611270004). Run
+`python -m unittest tests.test_trade_know_how tests.test_validate_dynamic_pricing_reference_rules`
+and `python scripts/validate_dynamic_pricing_reference_rules.py` after any
+change to a pack file, the loader, the draft prompt or the guard.
+
+- The exhibition pack loads within its prompt limit, every tip reaches the
+  prompt text, and the evidence holds only its id and digest.
+- The schema is default-deny: an extra key, a map or list as a tip, a blank,
+  multi-line or over-long tip, too many tips, a bad id or version, or an id
+  that differs from the file name is refused.
+- The prompt the mocked provider receives carries every tip in a full draft,
+  single-pass and batched synthesis; `trade_know_how_pack=None` leaves the
+  tips out; the forensic summary keeps `trade_know_how` (pack id and sha256),
+  no tip text.
+- A second synthetic pack (interior) made active changes the prompt with no
+  code change.
+- A missing or broken pack stops the draft before any AI call, logged as stage
+  `trade_know_how`, reason `pack_invalid`, with no pack text.
+- The guard fails a pack that names a fixture catalogue id, holds an
+  id-shaped token, writes a word-to-row mapping, names a catalogue
+  description, alias, profile label or company name, or breaks the schema,
+  naming the file and line; the repository's own packs pass.
+
+## Duplicate rows in a draft
+
+One module must not silently become two quote rows (owner report
+INT-SQAG-202612040008). Owner answers INT-SQAG-202612130005: Q5 flag a
+duplicated pair for staff to remove one, never merge automatically; Q7 show it
+as text in the existing findings, no layout change. `DuplicateRowCheck`
+(`webapp/duplicate_rows.py`) runs in `normalize_ai_draft`, the step every AI
+draft reply passes (single-pass, batched, Re-analyse, the Quotation API draft
+step and the applied Known details size). Run
+`python -m unittest tests.test_duplicate_rows tests.test_duplicate_rows_browser`
+after any change to draft normalisation, the observation, synthesis or draft
+prompts, the finding text or the Analysis Findings list.
+
+- Two lines with the same pricing reference row (or none), the same words and
+  the same quantity and unit are both kept with their rows and prices; each
+  line's AI confidence drops to 50 and one "Possible duplicate" note quoting
+  the line goes into the Quote Basis card's Analysis Findings list. The
+  forensic `pricing_draft_counts.duplicate_rows_flagged` counts the extra rows
+  (no text).
+- Not flagged: two counters whose text says where each stands, one row with
+  quantity 2, the same text with different quantities, and the same text on
+  different rows. Excluded and informational lines are never flagged, and the
+  words are compared plainly (no stop list, plurals or synonyms).
+- Unmatched (Custom) lines listed twice are flagged too.
+- Batched synthesis flags alike; Re-analyse with the notes echoed back shows
+  each note once. The final draft carries only these server notes as findings:
+  the AI's own findings stay out of the draft result as before.
+- The observation prompt asks for a place-in-the-booth label per object, and
+  the synthesis and draft prompts ask for one line per object, with combined
+  quantities or each line saying where it stands.
+- Re replaces only the selected line: a reply that copies another line's text
+  keeps the same line ids and count.
+- Standard service rows: `tests.test_standard_service_rows` already proves each
+  is offered once and a matching AI suggestion is dropped, on analysis and
+  Re-analyse.
+- The rendered check `node scripts/playwright-duplicate-rows.mjs` (owner-UAT mock
+  harness, no paid AI) shows the note under Analysis Findings and 50% on both
+  duplicated lines, 90% on two lines that say where each stands, every row kept
+  and the standard rows once each, after analysis, after reopening in another
+  browser and after Re-analyse.
+
 ## Draft pricing id containment
 
 No draft row names a pricing id outside the selected pricing reference (the
@@ -1844,6 +2031,35 @@ given in `webapp/server.py` (`QUOTE_OUTCOME`), or to the draft forensic summary.
   match line for line and the table must reach all four groups.
 - A real draft through the mocked provider records `quote_outcome_counts` in
   its forensic summary; a generation result records none.
+
+## Quotation API money
+
+`webapp/api_projection.py::estimate_money` builds an API caller's estimate money
+from the quote outcome (`webapp/quote_outcome.py`) the service price step keeps
+(`webapp/quote_steps.py`). Run `python -m unittest tests.test_api_projection
+tests.test_quote_steps` after any change to either, to `webapp/quote_outcome.py`
+or to the server's deferral offers (`project_deferred_pricing`). The cases prove:
+
+- Priced, Included, deferred and unresolved lines: unresolved prices are null and
+  display exactly `price to be discussed`, never zero; the known subtotal counts
+  priced lines only; subtotal, total and tax amount are null while any line is
+  unresolved; the unresolved count is exact. A complete estimate has decimal
+  half-up line amounts, tax and total. The whole view passes the contract's own
+  reference check (`check_estimate`).
+- A line in a second currency, or a quote currency other than the lines', is
+  unresolved and never summed; a row the outcome cannot tie to one line, or whose
+  size differs from its line's, is unresolved; bad currency, tax or no lines are
+  refused.
+- A caller line holds only bucket, price status and price from the outcome; the
+  spec publishes both enums from `webapp/quote_outcome.py` and stays compatible.
+- Parity: on a table of drafts the caller's buckets, statuses and totals are the
+  staff outcome's; on the composed service the stored outcome is the staff
+  outcome of the rows the staff normalize route prices.
+- Straight-through: a line the reference has no row for is accepted as priced
+  later, the request completes in one run with no confirm call, the brief carries
+  the receipt and the real generator reads it as `deferred-pricing`.
+- Confirm-first: confirming the basis accepts the same offers, so the line is
+  deferred, not dropped, and the export brief carries its receipt.
 
 ## Pricing match measurement
 
@@ -1928,6 +2144,6 @@ rows; they do not prove what live holds. The runtime role cannot read
 and `workspace_hold_rows` is null. `hold:legal_holds_table` means the function
 blocks with no other branch true, so the block comes from that table: an
 enabled hold on this quote's records, or a malformed or dangling hold row
-anywhere in the workspace, which blocks every quote there (the workspace count
-then shows most or all quotes blocked). A hold alongside another true branch is
-not shown.
+anywhere in the workspace. A workspace-wide hold row blocks every quote, so the
+workspace count then shows all quotes blocked; fewer than all means the block is
+on this quote's own records. A hold alongside another true branch is not shown.

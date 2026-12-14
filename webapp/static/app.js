@@ -481,6 +481,19 @@ const elements = {
   topbarAuthText: qs("#topbarAuthText"),
   topbarLogoutLink: qs("#topbarLogoutLink"),
   feedbackButton: qs("#feedbackButton"),
+  whatsNewAnchor: qs("#whatsNewAnchor"),
+  whatsNewButton: qs("#whatsNewButton"),
+  whatsNewPanel: qs("#whatsNewPanel"),
+  whatsNewTitle: qs("#whatsNewTitle"),
+  whatsNewSummary: qs("#whatsNewSummary"),
+  whatsNewBody: qs("#whatsNewBody"),
+  whatsNewFooter: qs("#whatsNewFooter"),
+  whatsNewViewButton: qs("#whatsNewViewButton"),
+  whatsNewViewLabel: qs("#whatsNewViewLabel"),
+  whatsNewBackMark: qs("#whatsNewBackMark"),
+  whatsNewForwardMark: qs("#whatsNewForwardMark"),
+  whatsNewCloseButton: qs("#whatsNewCloseButton"),
+  whatsNewBackdrop: qs("#whatsNewBackdrop"),
   feedbackModal: qs("#feedbackModal"),
   feedbackForm: qs("#feedbackForm"),
   feedbackCategory: qs("#feedbackCategory"),
@@ -5718,6 +5731,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   }
   if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
   else forgetRecoveryAcknowledgedDraft();
+  if (loadedFromServer && Array.isArray(options.serverFiles)) confirmServerLoadedQuoteSessionDraft(targetSessionId, options.serverFiles);
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
     window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
     persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {});
@@ -16590,6 +16604,17 @@ function rememberConfirmedQuoteSessionDraft(sessionId, draftKey, draftFileKey = 
   }
 }
 
+// A quote opened from the server's own copy holds nothing unsaved, so a step tab or Back to Dashboard does not save
+// it again and its version stays (#517, owner Q2 A). Its files count as saved only when the page holds exactly the
+// files the server listed, so a file the server lacks is still sent with the next save. The server's list carries no
+// content fingerprints, so they are left out of that comparison.
+function confirmServerLoadedQuoteSessionDraft(sessionId, serverFiles) {
+  const pageFiles = sessionFileRecordsFromDraft();
+  const withoutFingerprints = (files) => quoteSessionDraftFileComparisonKey(files.map((file) => ({ ...file, content_fingerprint: "" })));
+  if (withoutFingerprints(pageFiles) !== withoutFingerprints(serverFiles)) return;
+  rememberConfirmedQuoteSessionDraft(sessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey(pageFiles));
+}
+
 function quoteSessionDraftFilesAreConfirmed(sessionId, draftFileKey) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   return Boolean(
@@ -20438,6 +20463,289 @@ const resetDraftConfirm = new ResetDraftConfirm({
   confirmButton: elements.confirmResetDraftButton,
 });
 
+// What's new (#198): the bell in the top bar opens the staff release notes, newest first, from /api/whats-new (served
+// only after sign-in). This browser remembers the newest date it has shown (owner, INT-SQAG-202612130004), so the dot
+// shows only when a newer note arrives; the first visit marks only the newest note New. A list the server refuses, or
+// one that is not in the expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet",
+// never part of a list. Note text is set with textContent only, so it never becomes markup.
+class WhatsNewPanel {
+  static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";
+  static DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+  static REFERENCE = /^ERR-[0-9A-F]{4,}$/;
+  static OLDER_ROWS = 2;
+  static MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  // storage returns the browser's local storage; reaching it can throw (blocked storage), so every use is guarded.
+  constructor(nodes, { storage = () => window.localStorage, request = (url) => fetch(url, { headers: { Accept: "application/json" } }) } = {}) {
+    this.nodes = nodes;
+    this.storage = storage;
+    this.request = request;
+    this.status = "idle"; // idle (not loaded yet), ready or error
+    this.entries = [];
+    this.errorReference = "";
+    this.loading = null;
+    this.view = "latest";
+    this.baseline = "";
+    // A seen date this page wrote, kept for when storage refuses it.
+    this.seenHere = "";
+  }
+
+  bind() {
+    const { button, closeButton, viewButton, body, backdrop } = this.nodes;
+    if (!button) return;
+    button.addEventListener("click", () => (this.isOpen() ? this.close() : this.open()));
+    closeButton?.addEventListener("click", () => this.close({ focusButton: true }));
+    backdrop?.addEventListener("click", () => this.close({ focusButton: true }));
+    viewButton?.addEventListener("click", () => this.showView(this.view === "full" ? "latest" : "full"));
+    body?.addEventListener("click", (event) => {
+      const row = event.target.closest?.("[data-whats-new-date]");
+      if (row) this.showView("full", row.dataset.whatsNewDate);
+    });
+    // A click anywhere else closes the panel and still does what it was for. The click's path, not its target, says
+    // where it was: a row pressed in the panel is already replaced by the time the click reaches the page.
+    document.addEventListener("click", (event) => {
+      if (this.isOpen() && this.nodes.anchor && !event.composedPath().includes(this.nodes.anchor)) this.close();
+    });
+    // Another tab that showed the notes clears the dot here too.
+    window.addEventListener("storage", (event) => {
+      if (event.key === WhatsNewPanel.SEEN_STORAGE_KEY) this.syncDot();
+    });
+  }
+
+  isOpen() {
+    return Boolean(this.nodes.panel && !this.nodes.panel.hidden);
+  }
+
+  load() {
+    this.loading ||= this.fetchEntries().finally(() => { this.loading = null; });
+    return this.loading;
+  }
+
+  async fetchEntries() {
+    let entries = null;
+    let reference = "";
+    try {
+      const response = await this.request("/api/whats-new");
+      const data = await response.json().catch(() => null);
+      if (response.ok) entries = WhatsNewPanel.validEntries(data);
+      else if (WhatsNewPanel.REFERENCE.test(data?.error_reference || "")) reference = data.error_reference;
+    } catch {
+      entries = null;
+    }
+    this.status = entries ? "ready" : "error";
+    this.entries = entries || [];
+    this.errorReference = entries ? "" : reference;
+    this.syncDot();
+    if (this.isOpen()) this.render();
+  }
+
+  // The whole list or nothing: one entry out of shape refuses it all.
+  static validEntries(data) {
+    if (!data || !Array.isArray(data.entries)) return null;
+    const entries = data.entries.map((entry) => {
+      if (!entry || typeof entry.title !== "string" || !entry.title.trim() || !WhatsNewPanel.DATE.test(entry.date)
+        || !Array.isArray(entry.points) || entry.points.some((point) => typeof point !== "string")) return null;
+      return { date: entry.date, title: entry.title, points: [...entry.points] };
+    });
+    return entries.includes(null) ? null : entries;
+  }
+
+  static formatDate(date) {
+    const [year, month, day] = date.split("-").map(Number);
+    return `${day} ${WhatsNewPanel.MONTHS[month - 1]} ${year}`;
+  }
+
+  readSeen() {
+    let stored = "";
+    try {
+      stored = this.storage()?.getItem(WhatsNewPanel.SEEN_STORAGE_KEY) || "";
+    } catch {
+      stored = "";
+    }
+    if (!WhatsNewPanel.DATE.test(stored)) stored = "";
+    return stored > this.seenHere ? stored : this.seenHere;
+  }
+
+  writeSeen(date) {
+    if (date <= this.readSeen()) return;
+    this.seenHere = date;
+    try {
+      this.storage()?.setItem(WhatsNewPanel.SEEN_STORAGE_KEY, date);
+    } catch {
+      // Storage refused: this page still remembers it.
+    }
+  }
+
+  newest() {
+    return this.status === "ready" ? this.entries[0]?.date || "" : "";
+  }
+
+  syncDot() {
+    const { anchor, button } = this.nodes;
+    const newest = this.newest();
+    const unseen = Boolean(newest) && newest > this.readSeen();
+    if (anchor) anchor.dataset.unseen = String(unseen);
+    button?.setAttribute("aria-label", unseen ? "What's new, new update" : "What's new");
+  }
+
+  // Not over a dialog that is already open.
+  static dialogOpen() {
+    return [...document.querySelectorAll('[aria-modal="true"]')].some((dialog) => !dialog.hidden && dialog.getClientRects().length);
+  }
+
+  open() {
+    const { panel, button, backdrop, closeButton } = this.nodes;
+    if (!panel || this.isOpen() || WhatsNewPanel.dialogOpen()) return;
+    // New is judged against what this browser had seen before this opening, for as long as the panel stays open.
+    this.baseline = this.readSeen();
+    this.view = "latest";
+    panel.hidden = false;
+    if (backdrop) backdrop.hidden = false;
+    button?.setAttribute("aria-expanded", "true");
+    this.render();
+    closeButton?.focus();
+    // Try again when the list could not be read before.
+    if (this.status !== "ready") void this.load();
+  }
+
+  close({ focusButton = false } = {}) {
+    const { panel, button, backdrop } = this.nodes;
+    if (!this.isOpen()) return false;
+    panel.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+    button?.setAttribute("aria-expanded", "false");
+    if (focusButton) button?.focus();
+    return true;
+  }
+
+  showView(view, date = "") {
+    this.view = view;
+    this.render();
+    const { body, viewButton } = this.nodes;
+    const card = date ? [...body.querySelectorAll("[data-whats-new-entry]")].find((node) => node.dataset.whatsNewEntry === date) : null;
+    if (card) card.scrollIntoView({ block: "nearest" });
+    else body.scrollTop = 0;
+    // The row pressed is gone; the panel keeps the focus.
+    viewButton?.focus();
+  }
+
+  newCount() {
+    if (!this.baseline) return this.entries.length ? 1 : 0;
+    return this.entries.filter((entry) => entry.date > this.baseline).length;
+  }
+
+  render() {
+    const { title, summary, body, footer, viewLabel, backMark, forwardMark } = this.nodes;
+    if (!title || !body) return;
+    const ready = this.status === "ready" && this.entries.length > 0;
+    let heading = "What's new";
+    let help = "";
+    let content = [];
+    if (this.status === "error") {
+      const detail = "Close this and try again in a moment. Your quotes are not affected."
+        + (this.errorReference ? ` Reference: ${this.errorReference}.` : "");
+      content = [this.notice("Updates could not be loaded.", detail)];
+    } else if (this.status === "ready" && !ready) {
+      content = [this.notice("No updates yet", "Changes show here after each update to the app.")];
+    } else if (ready && this.view === "full") {
+      const fresh = this.newCount();
+      heading = "Full changelog";
+      help = "Every update, newest first.";
+      content = this.entries.map((entry, index) => this.card(entry, index < fresh));
+    } else if (ready) {
+      const fresh = this.newCount();
+      const shown = Math.max(fresh, 1);
+      heading = `Updated ${WhatsNewPanel.formatDate(this.entries[0].date)}`;
+      if (fresh) help = fresh === 1 ? "1 update since your last visit." : `${fresh} updates since your last visit.`;
+      content = [
+        ...this.entries.slice(0, shown).map((entry) => this.card(entry, fresh > 0)),
+        ...this.entries.slice(shown, shown + WhatsNewPanel.OLDER_ROWS).map((entry) => this.row(entry)),
+      ];
+    }
+    title.textContent = heading;
+    if (summary) {
+      summary.textContent = help;
+      summary.hidden = !help;
+    }
+    body.replaceChildren(...content);
+    if (footer) footer.hidden = !ready;
+    const full = this.view === "full";
+    if (viewLabel) viewLabel.textContent = full ? "Back to latest" : "Full changelog";
+    if (backMark) backMark.hidden = !full;
+    if (forwardMark) forwardMark.hidden = full;
+    if (ready) {
+      this.writeSeen(this.entries[0].date);
+      this.syncDot();
+    }
+  }
+
+  notice(heading, text) {
+    const box = document.createElement("div");
+    box.className = "whats-new-empty";
+    const strong = document.createElement("strong");
+    strong.textContent = heading;
+    box.append(strong, text);
+    return box;
+  }
+
+  card(entry, isNew) {
+    const article = document.createElement("article");
+    article.className = isNew ? "whats-new-entry is-new" : "whats-new-entry";
+    article.dataset.whatsNewEntry = entry.date;
+    const meta = document.createElement("div");
+    meta.className = "whats-new-entry-meta";
+    if (isNew) {
+      const badge = document.createElement("span");
+      badge.className = "whats-new-badge";
+      badge.textContent = "New";
+      meta.append(badge);
+    }
+    const time = document.createElement("time");
+    time.dateTime = entry.date;
+    time.textContent = WhatsNewPanel.formatDate(entry.date);
+    meta.append(time);
+    const heading = document.createElement("h4");
+    heading.textContent = entry.title;
+    const list = document.createElement("ul");
+    entry.points.forEach((point) => {
+      const item = document.createElement("li");
+      item.textContent = point;
+      list.append(item);
+    });
+    article.append(meta, heading, list);
+    return article;
+  }
+
+  row(entry) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "whats-new-row";
+    button.dataset.whatsNewDate = entry.date;
+    const name = document.createElement("span");
+    name.textContent = entry.title;
+    const when = document.createElement("span");
+    when.textContent = WhatsNewPanel.formatDate(entry.date);
+    button.append(name, when);
+    return button;
+  }
+}
+
+const whatsNewPanel = new WhatsNewPanel({
+  anchor: elements.whatsNewAnchor,
+  button: elements.whatsNewButton,
+  panel: elements.whatsNewPanel,
+  title: elements.whatsNewTitle,
+  summary: elements.whatsNewSummary,
+  body: elements.whatsNewBody,
+  footer: elements.whatsNewFooter,
+  viewButton: elements.whatsNewViewButton,
+  viewLabel: elements.whatsNewViewLabel,
+  backMark: elements.whatsNewBackMark,
+  forwardMark: elements.whatsNewForwardMark,
+  closeButton: elements.whatsNewCloseButton,
+  backdrop: elements.whatsNewBackdrop,
+});
+
 function showQuoteNotSavedModal(message) {
   showExcelGeneratingModal({ eyebrow: "Quote workspace", title: "Quote not saved", message });
   elements.excelGeneratingSpinner.hidden = true;
@@ -20938,7 +21246,10 @@ function wireEvents() {
     if (handleDashboardListArrowKey(event)) return;
     if (handleDashboardDeleteKey(event)) return;
     if (event.key === "Escape") {
-      if (dismissGeneratedExportReadyModal()) {
+      if (whatsNewPanel.close({ focusButton: true })) {
+        // Escape closes only the What's new panel and gives the bell its focus back.
+        event.preventDefault();
+      } else if (dismissGeneratedExportReadyModal()) {
         event.preventDefault();
       } else if (profileActionsMenuIsOpen()) {
         closeProfileActionsMenu({ focusButton: true });
@@ -20980,6 +21291,7 @@ function wireEvents() {
     }
   });
 
+  whatsNewPanel.bind();
   elements.topbarBrandButton?.addEventListener("click", handleTopbarBrandClick);
   elements.newQuoteButton.addEventListener("click", startNewQuote);
   elements.dashboardEmptyNewQuoteButton?.addEventListener("click", startNewQuote);
@@ -21366,6 +21678,7 @@ async function boot() {
   try {
     sessionReady = await initializeSession();
     if (!sessionReady) return;
+    void whatsNewPanel.load();
     // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
     const recoveryScope = currentBrowserRecoveryScope();
     if (recoveryScope && (browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFilesHoldOtherScope(recoveryScope))) {

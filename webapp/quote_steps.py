@@ -5,7 +5,9 @@ pricing reference, profile and tax), calls the shared core for the step and turn
 result into a `StepOutcome` through one table per step. Before any paid call the draft step reads
 every design file the request lists, checks its size, SHA-256 and media, and the draft core runs its
 pricing-reference and quote-detail guards; a refusal ends `needs_input` without calling the
-provider or marking spend. When the provider gives no answer to any send (no connection or reply,
+provider or reserving spend. A service job's draft runs with its ServiceSpendOperation bound to
+every provider send (`FeatureCores.bind_spend`), so the gateway reserves each send before it and
+settles it after; a staff job's draft runs with none bound. When the provider gives no answer to any send (no connection or reply,
 an HTTP error status, no or a malformed credential), single or batched (a render PDF past 12 pages
 is sent in page batches, then one synthesis send), the core raises `ProviderUnavailableError`; a
 reply that arrived but was unusable is `ANALYSIS_FAILED`. The private draft preflights its uploads
@@ -15,6 +17,12 @@ through a paid call: the draft step ends its
 database stage right before the analysis, before the page batches (sent from pool threads) and
 before each send on its own thread.
 
+The price step keeps, with its rows, the basis they were priced on and their #334 quote outcome,
+which the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). Every
+request, straight-through or confirm-first, accepts each line the server offers to price later when
+its basis is priced, as the staff page's accept does, so it reaches export with that line "to be
+discussed" and no line drops out (`deferral_session_id`).
+
 The app does not compose this yet. The private upload store supplies originals to the draft
 and export. Private export hands a bounded, verified render batch to the runner. Export never
 writes a staff quote session, publication or forensic run.
@@ -22,6 +30,7 @@ writes a staff quote session, publication or forensic run.
 from __future__ import annotations
 
 import base64
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import os
@@ -61,10 +70,6 @@ class ArtifactStore(Protocol):
     def put(self, request: RequestRecord, kind: str, content: bytes, sha256: str) -> None: ...
 
 
-class SpendRecorder(Protocol):
-    def record(self, request: RequestRecord) -> None: ...
-
-
 class StepFailed(RuntimeError):
     """A core result no table row covers; raised so the runner never records a silent ok."""
 
@@ -94,6 +99,11 @@ class FeatureCores:
     work_scope: Callable[[], ContextManager[Any]]  # one step's database work (RequestWork.scope)
     no_connection_through_ai: Callable[[], ContextManager[Any]]  # end the stage before each AI call
     pricing_unavailable_messages: frozenset[str]
+    # bind_spend(operation): every gateway made inside reserves and settles its sends on it (None: none).
+    bind_spend: Callable[[Any], ContextManager[Any]]
+    outcome: Callable[[dict[str, Any]], dict[str, Any]]  # draft_quote_outcome(draft): the #334 outcome
+    # project_deferred_pricing(payload, rows, auth_session, *, offer): price-later offers and receipts.
+    defer: Callable[..., list[dict[str, Any]]]
 
     @classmethod
     def from_server(cls, server) -> "FeatureCores":
@@ -115,7 +125,20 @@ class FeatureCores:
                 server.QUOTE_COMMERCIAL_REVIEW_MESSAGE,
                 server.PROFILE_SELECTION_ERROR_MESSAGE,
             }),
+            bind_spend=lambda operation: _bound(server.QUOTE_SPEND_CONTEXT, operation),
+            outcome=server.draft_quote_outcome,
+            defer=server.project_deferred_pricing,
         )
+
+
+@contextlib.contextmanager
+def _bound(variable, value):
+    """Set a context variable for the block. Page batches copy the context, so they see it too."""
+    token = variable.set(value)
+    try:
+        yield value
+    finally:
+        variable.reset(token)
 
 
 def _needs(code: str) -> StepOutcome:
@@ -126,12 +149,11 @@ class FeatureSteps:
     """`QuoteSteps` over the shared feature cores. Holds no state of its own between calls."""
 
     def __init__(self, *, cores: FeatureCores, designs: DesignReader, artifacts: ArtifactStore,
-                 spend: SpendRecorder, session_view: Callable[[RequestRecord], dict[str, Any]],
+                 session_view: Callable[[RequestRecord], dict[str, Any]],
                  quote_details: Callable[[RequestRecord], dict[str, Any]]):
         self._cores = cores
         self._designs = designs
         self._artifacts = artifacts
-        self._spend = spend
         self._session_view = session_view
         self._quote_details = quote_details
 
@@ -197,20 +219,17 @@ class FeatureSteps:
     # Steps --------------------------------------------------------------------------------
     # Each step shares its database connections across its reads, as a staff request or job stage does.
 
-    def draft(self, request: RequestRecord) -> StepOutcome:
+    def draft(self, request: RequestRecord, *, spend=None) -> StepOutcome:
+        """spend: the service job's send accounting (ServiceSpendOperation); None for staff."""
         with self._cores.work_scope(), self._cores.no_connection_through_ai():
-            return self._draft(request)
+            return self._draft(request, spend)
 
-    def draft_private(self, request: RequestRecord, contents: tuple[bytes, ...], *, before_analysis) -> StepOutcome:
+    def draft_private(self, request: RequestRecord, contents: tuple[bytes, ...], *, before_analysis,
+                      spend=None) -> StepOutcome:
         """Use originals preflighted by the current job's private manifest."""
         with self._cores.work_scope(), self._cores.no_connection_through_ai():
             payload = self._private_payload(request, contents)
-
-            def admit_analysis():
-                before_analysis()
-                self._spend.record(request)
-
-            return self._draft_payload(request, payload, admit_analysis)
+            return self._draft_payload(request, payload, before_analysis, spend)
 
     def _private_payload(self, request, contents):
         from webapp.server import MAX_REFERENCE_IMAGES
@@ -253,23 +272,25 @@ class FeatureSteps:
             return self._export(request, formats, request.tax_rate, payload=payload,
                                 attempt_id=attempt_id, before_render=before_render)
 
-    def _draft(self, request: RequestRecord) -> StepOutcome:
+    def _draft(self, request: RequestRecord, spend) -> StepOutcome:
         images = self._images(request)
         if images is None:
             return _needs("DESIGN_REQUIRED")
         payload = {**self._payload(request), "images": images}
-        return self._draft_payload(request, payload, lambda: self._spend.record(request))
+        return self._draft_payload(request, payload, lambda: None, spend)
 
-    def _draft_payload(self, request, payload, before_analysis):
+    def _draft_payload(self, request, payload, before_analysis, spend):
         try:
-            # The draft's own media check (type, size, decode, count), run before the spend mark.
+            # The draft's own media check (type, size, decode, count), run before any send.
             self._cores.validate_designs(payload)
         except self._cores.design_error:
             return _needs("DESIGN_REQUIRED")
-        # Spend is marked once every guard passed, before the analysis.
-        drafted = self._cores.draft(payload, self._workspace_view(request),
-                                    before_analysis=before_analysis,
-                                    raise_provider_unavailable=True)
+        # Bound for the whole analysis (None for staff, so no outer binding leaks in): the gateway
+        # reserves each send on it once every guard has passed.
+        with self._cores.bind_spend(spend):
+            drafted = self._cores.draft(payload, self._workspace_view(request),
+                                        before_analysis=before_analysis,
+                                        raise_provider_unavailable=True)
         if drafted.refusal:
             code = DRAFT_REFUSALS.get(drafted.refusal)
             if code is None:
@@ -291,15 +312,50 @@ class FeatureSteps:
         raise StepFailed("unmapped draft result")
 
     def _price(self, request: RequestRecord) -> StepOutcome:
+        """Price the confirmed basis and keep, with the rows, the basis they were priced on and the
+        #334 quote outcome of both, which the caller's estimate money is read from."""
         basis = request.json("basis_json")
         if not isinstance(basis, dict):
             raise StepFailed("request has no basis to price")
-        payload = {**self._payload(request), **confirmed_basis(basis)}
-        pricing = self._cores.price(payload, self._workspace_view(request))
+        auth_session = self._workspace_view(request)
+        payload = self._accept_price_later(request, {**self._payload(request), **confirmed_basis(basis)},
+                                           auth_session)
+        pricing = self._cores.price(payload, auth_session)
         if pricing.blocked is not None:
             # Every refusal of the pricing chain is the reference's: review, exchange rate or authority.
             return _needs("PRICING_REFERENCE_UNAVAILABLE")
-        return StepOutcome("ok", {"line_items": pricing.line_items})
+        sections = payload.get("quote_basis_sections") or []
+        project = basis.get("project") if isinstance(basis.get("project"), dict) else {}
+        outcome = self._cores.outcome({"project": project, "quote_basis_sections": sections,
+                                       "line_items": pricing.line_items})
+        return StepOutcome("ok", {"line_items": pricing.line_items, "quote_basis_sections": sections,
+                                  "outcome": outcome})
+
+    def _accept_price_later(self, request, payload, auth_session):
+        """Accept each line the server offers to price later, as the staff page's accept does.
+
+        A service request has no person to accept a line the reference has no row for (a
+        straight-through one has no confirm call, and a confirm-first caller confirms the basis, not
+        each offer), so its confirmed basis accepts the server's own offers: the line becomes an accepted custom line
+        and its row carries the offer as its receipt. The generator then shows it "Price to be
+        discussed", out of every total. The receipt binds the request in place of a staff quote
+        session (`deferral_session_id`), and every other check of the offer is the staff one.
+        """
+        payload = {**payload, "session_id": deferral_session_id(request)}
+        offered = self._cores.defer(payload, payload.get("line_items") or [], auth_session, offer=True)
+        receipts = {row["source_basis_line_id"]: row["unmatched_pricing_offer"] for row in offered
+                    if isinstance(row, dict) and isinstance(row.get("unmatched_pricing_offer"), str)
+                    and isinstance(row.get("source_basis_line_id"), str)}
+        if not receipts:
+            return payload
+        rows = [{**row, "deferred_pricing": receipts[row["source_basis_line_id"]]}
+                if isinstance(row, dict) and row.get("source_basis_line_id") in receipts else row for row in offered]
+        sections = [{**section, "lines": [
+            {**line, "tag": "Custom", "custom_pricing": True, "custom_confirmed": True}
+            if isinstance(line, dict) and receipts.keys() & {line.get("id"), line.get("source_line_item_id")}
+            else line for line in section.get("lines") or []]}
+            for section in payload.get("quote_basis_sections") or []]
+        return {**payload, "quote_basis_sections": sections, "line_items": rows}
 
     def _export(self, request, formats, tax_rate, *, payload=None, attempt_id=None, before_render=None):
         priced = request.json("priced_json")
@@ -316,6 +372,10 @@ class FeatureSteps:
         auth_session = self._workspace_view(request)
         payload = {**payload, **confirmed_basis(basis),
                    "line_items": priced.get("line_items") or []}
+        if "quote_basis_sections" in priced:
+            # The basis the rows were priced on, with any line accepted to be priced later.
+            payload["quote_basis_sections"] = priced["quote_basis_sections"]
+        payload["session_id"] = deferral_session_id(request)
         payload = self._cores.generation_defaults(payload, auth_session)
         errors = self._cores.generation_errors(payload, auth_session)
         if errors:
@@ -479,6 +539,18 @@ def _verify_workbook(content, limit):
                 raise StepFailed("Invalid rendered workbook")
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
         raise StepFailed("Invalid rendered workbook") from exc
+
+
+def deferral_session_id(request: RequestRecord) -> str:
+    """The quote-session id a service request's price-later receipts bind to.
+
+    The staff page binds a receipt to its quote session; a service request has none, so the receipt
+    binds this id, fixed for the request and shaped unlike any staff session id (`quote-` and 24
+    hex). It names no stored session: nothing reads or writes a quote session under it.
+    """
+    digest = hashlib.sha256("\0".join(("sqag.quote-service.deferral.v1", request.workspace_id,
+                                         request.request_id)).encode("utf-8")).hexdigest()
+    return "quote-svc-" + digest[:40]
 
 
 def confirmed_basis(basis: dict[str, Any]) -> dict[str, Any]:

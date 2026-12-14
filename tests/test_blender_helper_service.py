@@ -16,11 +16,13 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -49,7 +51,7 @@ GOOD_FACTS = {
 }
 FAKE_BLENDER = r'''
 import json, os, resource, signal, subprocess, sys, time
-kind, source, out, threads = sys.argv[sys.argv.index("--") + 1:]
+kind, source, out, threads, facts_limit = sys.argv[sys.argv.index("--") + 1:]
 job = os.path.dirname(out)
 mode = open(source, "rb").read().decode("ascii", "replace").strip().split()[-1]
 facts = FACTS
@@ -178,16 +180,48 @@ class SignatureAndAdmissionTests(unittest.TestCase):
         self.assertRefused("unauthorised", self.service.verify, "obj", stamp, service.signature(b"z" * 32, stamp, "obj", digest), digest)
         self.service.verify("obj", stamp, good, digest)
         self.assertRefused("unauthorised", self.service.verify, "obj", stamp, good, digest)
-        self.clock.now += 200  # past its expiry the record is dropped (the time check then refuses it anyway)
-        self.service.verify("obj", stamp, good, digest)
+        self.clock.now += 200  # past its window the signature is refused after the body too
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, good, digest)
+
+    def test_a_body_that_ends_after_the_window_is_refused(self):
+        # Headers arrive 0.5 s before the window closes, so they pass; the body ends 0.5 s after it.
+        stamp, digest = str(self.clock.now), "c" * 64
+        signed = service.signature(KEY, stamp, "obj", digest)
+        self.clock.now += 119.5
+        self.service.check_headers("obj", stamp, signed, "10")
+        self.clock.now += 1.0
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, signed, digest)
+
+    def test_a_replay_at_the_window_edge_is_refused(self):
+        stamp, digest = str(self.clock.now), "d" * 64
+        signed = service.signature(KEY, stamp, "obj", digest)
+        self.service.verify("obj", stamp, signed, digest)
+        self.clock.now += 120  # the last moment the time check still passes
+        self.service.check_headers("obj", stamp, signed, "10")
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, signed, digest)
+
+    def test_the_body_may_take_only_what_is_left_of_the_window(self):
+        stamp = str(self.clock.now)
+        self.assertEqual(self.service.receive_seconds(stamp), 120)
+        self.clock.now += 100.5
+        self.assertEqual(self.service.receive_seconds(stamp), 19.5)
+        self.clock.now += 100
+        self.assertEqual(self.service.receive_seconds(stamp), 0)
+
+    def test_settings_never_show_the_key(self):
+        shown = repr(settings(self.scratch, key=b"secret-signing-key-" * 3))
+        self.assertNotIn("secret-signing-key", shown)
+        self.assertIn("max_input_bytes", shown)  # control: the rest is still shown
 
     def test_one_runs_and_two_wait_then_busy(self):
         with contextlib.ExitStack() as stack:
             for _ in range(3):
                 stack.enter_context(self.service.admitted())
             self.assertRefused("busy", self.service.admitted().__enter__)
+            self.assertRefused("busy", self.service.check_room)
         with self.service.admitted():
             pass
+        self.service.check_room()  # control: free again once the three left
 
     def test_file_type_comes_from_first_bytes(self):
         samples = {
@@ -324,6 +358,7 @@ class FakeBlenderTests(unittest.TestCase):
             self.assertIn(flag, command)
         self.assertNotIn("-y", command)
         self.assertLess(command.index("--python"), command.index("--"))
+        self.assertEqual(command[-1], str(self.settings.facts_bytes))  # convert.py trims its facts to this
 
 
 class _Runner:
@@ -333,10 +368,18 @@ class _Runner:
         self.release = threading.Event()
         self.release.set()
         self.entered = threading.Event()
+        self.runs = 0
+        self.exit_code = 0
+        self.error = None
 
     def run(self, kind, input_path, job):
+        self.runs += 1
         self.entered.set()
         self.release.wait(10)
+        if self.error:
+            raise self.error
+        if self.exit_code:
+            return service.Outcome(self.exit_code, False, 0.1, 0.1, 1024)
         out = Path(job) / "out"
         out.mkdir()
         for name in service.VIEW_NAMES:
@@ -349,13 +392,13 @@ class _Runner:
 
 @unittest.skipUnless(os.name == "posix", "The helper service runs only in its Linux container")
 class HttpTests(unittest.TestCase):
-    def start(self, **overrides):
+    def start(self, clock=time.time, **overrides):
         scratch = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(scratch, ignore_errors=True))
         self.runner = _Runner()
         server = service.http.server.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
         server.daemon_threads = True
-        server.service = service.HelperService(settings(scratch, **overrides), runner=self.runner)
+        server.service = service.HelperService(settings(scratch, **overrides), runner=self.runner, clock=clock)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -445,6 +488,92 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(all(line.startswith("helper status=") for line in lines))
         self.assertNotIn(marker, captured.getvalue())
 
+    def test_log_lines_name_the_failed_check_without_content(self):
+        self.start()
+        marker = "SECRETPARTNAME"
+        captured = io.StringIO()
+        with contextlib.redirect_stderr(captured):
+            self.runner.exit_code = 3
+            self.assertError(client.convert(self.url, KEY, "glb", b"glTF6"), "unreadable")
+            self.runner.exit_code = -signal.SIGSEGV
+            self.assertError(client.convert(self.url, KEY, "glb", b"glTF7"), "unreadable")
+            self.runner.exit_code = 0
+            self.runner.error = RuntimeError(f"/scratch/job/{marker}.blend")
+            self.assertError(client.convert(self.url, KEY, "glb", b"glTF8"), "failed")
+        lines = captured.getvalue().splitlines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn(" result=unreadable cause=blender_exit_3 ", lines[0])
+        self.assertIn(f" result=unreadable cause=blender_signal_{int(signal.SIGSEGV)} ", lines[1])
+        self.assertIn(" result=failed cause=RuntimeError ", lines[2])
+        self.assertNotIn(marker, captured.getvalue())
+
+    def test_a_replay_across_the_window_edge_is_refused_and_converts_once(self):
+        clock = Clock(int(time.time()))
+        self.start(clock=clock)
+        data = b"glTF" + b"2" * 8
+        headers = self.signed("glb", data, stamp=str(clock.now))
+        self.assertEqual(self.raw("POST", "/v1/convert", data, headers)[0], 200)
+        # A byte-identical copy: its headers arrive 0.5 s before the window closes, its body ends 0.5 s after.
+        clock.now += 119.5
+        original = service.Handler._receive
+
+        def slow_body(handler, *args):
+            digest = original(handler, *args)
+            clock.now += 1.0
+            return digest
+
+        with unittest.mock.patch.object(service.Handler, "_receive", slow_body):
+            self.assertError(self.raw("POST", "/v1/convert", data, headers), "unauthorised")
+        self.assertEqual(self.runner.runs, 1)
+
+    def send_head(self, headers):
+        connection = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(connection.close)
+        lines = ["POST /v1/convert HTTP/1.1", "Host: helper"] + [f"{name}: {value}" for name, value in headers.items()]
+        connection.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii"))
+        return connection
+
+    def test_a_body_sent_a_byte_at_a_time_is_cut_at_the_window_and_frees_its_place(self):
+        self.start(max_waiting=0)
+        data = b"glTF" + b"3" * 60
+        # About 2 s of the signature's window are left; sending the body takes 0.4 s a byte, about 26 s.
+        connection = self.send_head(self.signed("glb", data, stamp=str(int(time.time()) - 118)))
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def trickle():
+            for byte in data:
+                if stop.wait(0.4):
+                    return
+                try:
+                    connection.sendall(bytes([byte]))
+                except OSError:
+                    return
+
+        threading.Thread(target=trickle, daemon=True).start()
+        started = time.monotonic()
+        response = http.client.HTTPResponse(connection)
+        response.begin()  # the socket's 10 s timeout fails the test if the helper waits for the whole body
+        stop.set()
+        self.assertEqual((response.status, json.loads(response.read())["error"]), (401, "unauthorised"))
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual(client.convert(self.url, KEY, "glb", b"glTF4")[0], 200)  # its place was given back
+
+    def test_a_busy_helper_refuses_before_asking_for_the_body(self):
+        self.start(max_waiting=0)
+        self.runner.release.clear()
+        first = {}
+        thread = threading.Thread(target=lambda: first.update(reply=client.convert(self.url, KEY, "glb", b"glTF0")))
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(self.runner.release.set)
+        self.assertTrue(self.runner.entered.wait(10))
+        headers = self.signed("glb", b"glTF5")
+        headers["Expect"] = "100-continue"
+        connection = self.send_head(headers)
+        status_line = connection.makefile("rb").readline()
+        self.assertTrue(status_line.startswith(b"HTTP/1.1 503 "), status_line)  # not "100 Continue"
+
 
 @unittest.skipUnless(os.name == "posix", "The helper service runs only in its Linux container")
 class SweepTests(unittest.TestCase):
@@ -459,6 +588,69 @@ class SweepTests(unittest.TestCase):
             count = service.sweep_strays(proc, own_pid=1, uid=10001, kill=lambda pid, sig: killed.append((pid, sig)))
         self.assertEqual(sorted(killed), [(50, signal.SIGKILL), (52, signal.SIGKILL)])
         self.assertEqual(count, 2)
+
+
+def load_convert():
+    """convert.py outside Blender: bpy and mathutils stand-ins are enough for its plain functions."""
+    stand_ins = {"bpy": types.ModuleType("bpy"), "mathutils": types.ModuleType("mathutils")}
+    stand_ins["mathutils"].Matrix = stand_ins["mathutils"].Vector = object
+    with unittest.mock.patch.dict(sys.modules, stand_ins):
+        return load("convert")
+
+
+class FactsCapTests(unittest.TestCase):
+    """convert.py keeps its facts within the service's cap instead of losing the whole conversion."""
+
+    def test_facts_over_the_cap_lose_properties_then_objects(self):
+        convert = load_convert()
+        objects = [{
+            "name": f"comp__{index}__part" if index < 5 else f"\u5c55\u53f0\u90e8\u4ef6{index:04d}",
+            "type": "MESH", "size": [0.1, 0.1, 0.1],
+            "properties": {f"\u5c5e\u6027{number:02d}": "\u6750\u6599" * 60 for number in range(16)},
+        } for index in range(500)]
+        facts = dict(GOOD_FACTS, objects=objects, counts={"objects": 500, "triangles": 6000})
+        limit = 1024 * 1024
+        self.assertGreater(len(json.dumps(facts)), 4 * limit)  # control: several times the cap as written
+
+        text = convert.fit_facts(facts, limit)
+        self.assertLessEqual(len(text.encode("ascii")), limit)
+        fitted = json.loads(text)
+        self.assertEqual(fitted["notes"], ["objects_truncated", "units_unknown"])
+        self.assertEqual(fitted["counts"], {"objects": 500, "triangles": 6000})
+        self.assertEqual(len(fitted["objects"]), 500)  # dropping properties was enough here
+        self.assertEqual(fitted["objects"][0]["properties"], objects[0]["properties"])  # the first keep theirs
+        self.assertEqual(fitted["objects"][-1]["properties"], {})
+        self.assertEqual(len(objects[-1]["properties"]), 16)  # the caller's facts are not changed
+        if os.name == "posix":
+            self.assertEqual(len(service.clean_facts(text.encode("ascii"), "blend")["objects"]), 500)
+
+        tight = convert.fit_facts(facts, 20_000)
+        self.assertLessEqual(len(tight), 20_000)
+        fitted = json.loads(tight)
+        self.assertTrue(0 < len(fitted["objects"]) < 500)
+        self.assertTrue(all(item["properties"] == {} for item in fitted["objects"]))
+        self.assertEqual(fitted["objects"][0]["name"], "comp__0__part")  # objects go from the end
+        self.assertIn("objects_truncated", fitted["notes"])
+
+        self.assertEqual(json.loads(convert.fit_facts(GOOD_FACTS, limit)), GOOD_FACTS)  # within the cap: as is
+
+
+class DockerfileTests(unittest.TestCase):
+    def test_base_image_is_one_literal_pinned_line_dependabot_can_read(self):
+        lines = (ROOT / "blender_helper" / "Dockerfile").read_text(encoding="utf-8").splitlines()
+        stages, outside = set(), []
+        for words in (line.split() for line in lines):
+            if words[:1] != ["FROM"]:
+                continue
+            words = [word for word in words[1:] if not word.startswith("--")]
+            image = words[0]
+            self.assertNotIn("$", image, "a FROM built from a build argument is invisible to Dependabot")
+            if image not in stages and image != "scratch":
+                outside.append(image)
+            if len(words) >= 3 and words[1].upper() == "AS":
+                stages.add(words[2])
+        self.assertEqual(len(outside), 1, outside)
+        self.assertRegex(outside[0], r"\A[a-z0-9][a-z0-9./-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}\Z")
 
 
 if __name__ == "__main__":

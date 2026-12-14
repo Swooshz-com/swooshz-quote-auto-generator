@@ -400,7 +400,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   does not prove live PDF success. The hosted readiness step and the real
   workbook-to-PDF/render regression provide the converter/runtime proof; the
   Nixpacks contract job separately verifies the locked `libreoffice` binding.
-- Runs `python scripts/validate_dynamic_pricing_reference_rules.py` to keep pricing-reference matching data-driven and block source-code semantic family/synonym packs.
+- Runs `python scripts/validate_dynamic_pricing_reference_rules.py` to keep pricing-reference matching data-driven and block source-code semantic family/synonym packs. It also scans every industry trade know-how pack (`templates/trade-know-how/*.json`): pack schema, and no pricing reference or profile ids, id-shaped tokens, word-to-row mappings, or row, fixture, profile or company names.
 - Runs `python scripts/scan_sensitive_fixtures.py --fail-on-review` so review-level sensitive fixture findings fail CI.
 - Runtime privilege-contract static validation runs `python scripts/validate_runtime_privilege_contract.py`; the canonical manifest, complete unfiltered protected-role membership evaluation across parent/member/grantor positions, closed runtime-as-member/provider-control schema, exact six-column membership tuple, fourteen-key bounded verification-query set, independent executable-token contracts, exact publication-artifact column authority, the legacy `sqag_quote_artifacts` view read, the Boundary B owner-authority model, complete `r`/`S`/`f`/`n`/`T` default-ACL object-class binding, and repository requirement binding fail closed.
 - Disposable PostgreSQL 17 runtime privilege-contract tests exercise the fourteen canonical query keys, exact result shapes, the automatic creator-admin control edge with ADMIN true, INHERIT false, and SET false, creator REVOKE non-removability, absence of inherited/SET/effective runtime authority, the real publication checksum-backfill path and its prescribed legacy `sqag_quote_artifacts` view read, the exact Boundary B owner authority split for database/schema ACL and PUBLIC TEMPORARY operations, complete table/column privilege matrices, complete default-ACL object classes, and database/schema grant-option semantics with disposable service databases and roles only. The hosted exact-head evidence must report zero skips.
@@ -426,7 +426,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   its argument, base-URL and read-only refusals. It runs every profile twice: once on a file-storage server,
   and once on a database-storage server in live's modes (`SQAG_STORAGE_MODE=database`,
   `SQAG_ARTIFACT_STORAGE_MODE=object`) built by `tests/disposable_database_mode.py`: a uniquely named
-  database on the job's disposable PostgreSQL 17 service, migrations through 011 as on live, the runtime
+  database on the job's disposable PostgreSQL 17 service, migrations through 013 as on live, the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
   created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All eight browser steps remain gated by the successful
   `runtime_prerequisites` privilege-contract validation in their own job (the
@@ -642,13 +642,13 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 
 ## Required Checks
 
-Three active repository rulesets (read 2026-12-13):
+Three active repository rulesets (read 2026-12-14):
 
 - `protect-main` (default branch): changes arrive through a pull request (merge
-  commits only), the branch cannot be deleted, and three status checks from
+  commits only), the branch cannot be deleted, and four status checks from
   GitHub Actions must pass.
 - `Toolkit: protected default branch` (default branch): the same pull request
-  rule and the same three checks.
+  rule and the same four checks.
 - `Toolkit: no force pushes` (every branch): blocks force pushes.
 
 The required checks, on both default-branch rulesets:
@@ -656,15 +656,17 @@ The required checks, on both default-branch rulesets:
 - `Quote Basis click budget` (owner approval 2026-11-19).
 - `personal-data` (the Personal data guard).
 - `plain-text` (the Plain-Text Check).
+- `Validate app` (the full app test suite; owner approval 2026-12-14, after it
+  was green on `main` six runs in a row).
 
 Both rulesets require branches to be up to date with `main` before merging. No
 other check is required by GitHub; the remaining CI jobs are checked green on
 the exact pull request head before every merge but are not enforced by the
 rulesets.
 
-`Validate app` is not required yet. The owner decided on 13 Dec 2026 to add it
-to both default-branch rulesets once the split `Validate app` job is green on
-`main` twice; that ruleset change is its own owner-approved action.
+`Validate app` became required on 14 Dec 2026 (owner step 1A on the CI task), on both
+default-branch rulesets and in `.github/toolkit-programme.json`'s
+`required_checks`.
 
 ## CI Check-up
 

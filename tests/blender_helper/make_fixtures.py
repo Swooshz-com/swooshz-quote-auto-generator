@@ -3,11 +3,16 @@
 Run by tests/test_blender_helper_container.py as
     blender -b -Y --factory-startup --offline-mode --python make_fixtures.py -- OUT HOSTDATA CANARY
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
-booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend and hungry.blend. HOSTDATA receives the files
+booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend and
+big_facts.blend. HOSTDATA receives the files
 linked.blend points at by absolute path. hostile.blend carries three scripts that would write
 into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
-several times the helper's 4 GiB memory cap once Blender evaluates them.
+several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
+three things a designer switches off or on: a collection excluded from the view layer (a 40 m alternate
+floor), an object switched off for rendering (a 30 m reference plane) and a part switched off only in the
+viewport (it still renders, so it counts). big_facts.blend is the booth plus 400 small parts with long
+non-ASCII names and 16 long non-ASCII text properties each: its facts are several times the helper's 1 MiB cap.
 
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
 """
@@ -237,8 +242,41 @@ def hungry():
     save("hungry.blend")
 
 
+def visibility():
+    scene = booth()
+    alternate = bpy.data.collections.new("alternate_layout")
+    scene.collection.children.link(alternate)
+    alternate.objects.link(box("comp__20__alternate", (40.0, 40.0, 0.1), (0.0, 0.0, 0.05), 1.0))
+    scene.view_layers[0].layer_collection.children["alternate_layout"].exclude = True
+    reference = box("comp__21__reference", (30.0, 30.0, 0.01), (0.0, 0.0, 0.0), 1.0)
+    reference.hide_render = True
+    scene.collection.objects.link(reference)
+    lamp = box("comp__22__lamp", (0.3, 0.3, 0.3), (0.0, 0.0, 2.0), 1.0)
+    lamp.hide_viewport = True
+    bpy.data.collections["booth"].objects.link(lamp)
+    save("visibility.blend")
+
+
+BIG_FACTS_PARTS = 400  # with the booth's own parts, under the 500-object list limit: only the 1 MiB cap trims
+
+
+def big_facts():
+    booth()
+    collection = bpy.data.collections["booth"]
+    for index in range(BIG_FACTS_PARTS):
+        # Inside the booth's bounds, so the booth size is unchanged. Names stay under Blender's 63 bytes.
+        centre = (-2.9 + (index % 50) * 0.1, -1.4 + (index // 50) * 0.1, 0.1)
+        obj = box(f"\u5c55\u53f0\u90e8\u4ef6{index:04d}", (0.05, 0.05, 0.05), centre, 1.0)
+        for number in range(16):
+            obj[f"\u5c5e\u6027{number:02d}"] = "\u6750\u6599\u8868\u9762\u5904\u7406" * 20  # 120 characters
+        collection.objects.link(obj)
+    save("big_facts.blend")
+
+
 exports()
 hostile()
 linked()
 hungry()
+visibility()
+big_facts()
 print("SQAG_FIXTURES_DONE")

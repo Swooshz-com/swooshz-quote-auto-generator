@@ -148,9 +148,11 @@ class PromptCatalogTest(unittest.TestCase):
         catalog = webapp.prompt_catalog_for_payload(payload)
         fits = self.fitting_input_tokens(payload)
         self.assertEqual(prompt_catalog_ids(webapp.build_quote_draft_prompt(
-            payload, prompt_catalog=catalog, input_tokens=fits)), [row["id"] for row in catalog.rows])
+            payload, prompt_catalog=catalog, input_tokens=fits, trade_know_how_pack=None)),
+            [row["id"] for row in catalog.rows])
         with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
-            webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog, input_tokens=fits - 1)
+            webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog, input_tokens=fits - 1,
+                                            trade_know_how_pack=None)
         self.assertEqual(stopped.exception.diagnostics["request_validation_stage"], "pricing_catalog")
         self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "pricing_reference_too_large")
 

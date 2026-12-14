@@ -1925,6 +1925,8 @@ class Pr140RegressionTest(unittest.TestCase):
     def test_terminal_forensic_failure_keeps_staged_artifact_unavailable(self):
         class SyntheticStorage(webapp.DatabaseSqagStorage):
             def __init__(self):
+                # The identity every database storage has; a run reads it for the draft version it was admitted on.
+                self.workspace_id, self.user_id = "workspace-test", "user-test"
                 self.published = False
                 self.content = b"synthetic-staged-xlsx"
 

@@ -360,7 +360,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "status": "priced",
         "unit_price": "10.00",
         "amount": "120.00"
-      }
+      },
+      "bucket": "matched",
+      "price_status": "priced"
     },
     {
       "description": "Synthetic custom feature",
@@ -372,7 +374,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "unit_price": null,
         "amount": null,
         "display": "price to be discussed"
-      }
+      },
+      "bucket": "unmatched",
+      "price_status": "deferred"
     }
   ],
   "totals": {
@@ -463,6 +467,29 @@ Always label it `Known-priced subtotal; excludes unresolved items and tax`.
 If any line is unresolved, totals status is partial, full `subtotal` and `total`
 are null, and the unresolved count is exact. Configured tax may show its approved
 label/rate but its amount stays null on a partial estimate.
+
+Each estimate line also carries the quote outcome's (`webapp/quote_outcome.py`)
+`bucket` (`matched`, `review` or `unmatched`) and `price_status` (`priced`,
+`included`, `deferred` or `unresolved`), and nothing else from it: the quantity
+rule, evidence page, confidence and price-ref id stay internal (the owner's
+decision on the outcome's caller fields). The
+service price step keeps the outcome of its priced rows, and the estimate money
+is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
+and the staff Quote Basis bucket and total the same lines alike. A row priced by
+a catalogue grant, a staff price or Included shows that price; a line priced
+later (`deferred`) or with no grant (`unresolved`) is unresolved. Included is a
+verified price of nothing (`0.00`), never a placeholder. A row the outcome cannot
+tie to exactly one Output line, whose size differs from the line's, or whose
+price is in another currency or finer than a cent, is unresolved. Amounts are in
+cents (`currency_decimal_places` 2), as the generator rounds them.
+
+A service request has no one to accept each offer (a straight-through request
+has no confirm call; a confirm-first caller confirms the basis), so its price
+step accepts each line the server offers to price later, as the staff page's accept does: the line
+becomes an accepted custom line, its row carries the offer's receipt, and the
+export shows it "Price to be discussed", out of every total. The receipt binds
+the request in place of a staff quote session; every other check of the offer is
+the staff one.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
@@ -674,13 +701,22 @@ An already dispatched provider operation cannot be undone by registry revocation
 Queued work follows the same authority. Each accepted command records, with its
 job, the authority revision and a digest of the client's settings (tenant policy:
 pricing references, profiles and tax; the caller's operations and caller
-policy). The worker checks them again when it claims the job (without locks) and
-before the paid analysis (holding tenant then caller FOR SHARE, so an operator
-change commits either before the check, which then refuses, or after it). A job
+policy). The worker checks them again when it claims the job (without locks),
+before the paid analysis and before every provider send (holding the workspace,
+tenant and caller share locks, so an operator change, workspace suspension
+included, commits either before the check, which then refuses, or after it). A job
 whose tenant or caller is revoked, disabled or expired, whose authority revision
 or settings changed, whose operation left the caller's scopes, whose workspace is
 no longer an active sandbox, or whose recorded authority is missing ends
 `AUTH_REQUIRED` with no paid call; the request fails and the client may redraft.
 A redraft captures the tenant's current pricing reference, profile and tax. Key
 rotation alone does not stop queued work: it belongs to the caller, not the key.
-Claims, refusals and job ends write content-free events (ids and codes only).
+Every provider send of a service job is recorded before it is made and settled
+after it (cost and token counts when the provider answered). A send with no
+clear outcome is never repeated: the job ends `RECOVERY_REQUIRED`. A job whose
+analysis raised, or whose worker stopped, before making any send reruns instead,
+three claims at most. A failure before the analysis starts, such as an upload
+that cannot be read, ends the job with its error code (`CAPACITY_UNAVAILABLE`
+when unexpected), and a draft that returns a refusal, such as
+`DESIGN_REQUIRED`, ends with that code.
+Claims, refusals, sends and job ends write content-free events (ids and codes only).
