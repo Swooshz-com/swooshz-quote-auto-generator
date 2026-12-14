@@ -1723,14 +1723,14 @@ covers the real gateway and transport path. The cases prove:
 - Attempt rows, events and errors hold no note, client reference, provider
   usage key or reply text.
 - PostgreSQL only: a workspace suspension and the paid mark are strictly
-  ordered (PR 523 G2 L1), and so are a suspension or a tenant revoke and a spend
+  ordered, and so are a suspension or a tenant revoke and a spend
   reservation, in both orders, with no deadlock.
 
 `tests.test_quote_result_storage` `test_one_file_download_charges_exactly_one_read_unit_on_the_real_registry`
 runs the result journey on the real registry and production event sink: one
-file download is one read unit (PR 510 G2 L4). `tests.test_runtime_privilege_contract`
+file download is one read unit. `tests.test_runtime_privilege_contract`
 `test_the_service_spend_writer_is_source_bound` keeps `webapp/quote_service_spend.py`
-in the privilege validator's source binding (PR 523 G2 L3).
+in the privilege validator's source binding.
 
 The gateway side: `tests.test_quote_steps` sends a service draft through the real
 analysis, gateway and transport (single send and a 13-page batched PDF) and
