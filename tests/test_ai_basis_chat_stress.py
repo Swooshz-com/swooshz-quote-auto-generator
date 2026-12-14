@@ -364,8 +364,8 @@ REVISE_ROUTE_CASES = [
 ]
 
 
-class ReviseLineRouteTest(unittest.TestCase):
-    """Every Re message: admitted before spend, one AI call, three outcomes, strict reply (#430 R2)."""
+class ReviseRouteFixture:
+    """The real Re job path with synthetic data and a mocked provider (shared with the R3 continuation tests)."""
 
     def setUp(self):
         from tests import test_webapp as existing
@@ -400,17 +400,22 @@ class ReviseLineRouteTest(unittest.TestCase):
                                  **chat}
         return payload
 
-    def run_job(self, payload, replies):
+    def run_job(self, payload, replies, *, auth_session=None, requested_job_id=None):
         model = self.existing.SYNTHETIC_DRAFT_CONFIG["OPENROUTER_BASIS_LINE_MODEL"]
         responses = [reply if isinstance(reply, BaseException) else json_response(model, reply) for reply in replies]
         with mock.patch.object(webapp.urllib.request, "urlopen", side_effect=responses) as send, \
                 mock.patch.object(webapp, "claim_quote_spend", wraps=webapp.claim_quote_spend) as claim, \
                 mock.patch.object(webapp.time, "sleep"), \
                 mock.patch.object(webapp, "write_local_log", return_value=True) as logs:
-            created = webapp.create_job("basis_chat", payload)
-            job = created if created.get("status") == "blocked" else self.existing.wait_for_job(created["job_id"], timeout=10)
+            created = webapp.create_job("basis_chat", payload, auth_session=auth_session, requested_job_id=requested_job_id)
+            job = created if created.get("status") == "blocked" else self.existing.wait_for_job(
+                created["job_id"], timeout=10, auth_session=auth_session)
         bodies = [json.loads(call.args[0].data) for call in send.call_args_list]
         return job, bodies, claim.call_count, [(call.args[0], call.args[1]) for call in logs.call_args_list]
+
+
+class ReviseLineRouteTest(ReviseRouteFixture, unittest.TestCase):
+    """Every Re message: admitted before spend, one AI call, three outcomes, strict reply (#430 R2)."""
 
     def test_every_re_message_takes_the_one_ai_route_with_three_outcomes(self):
         for name, line_id, message, reply, expected in REVISE_ROUTE_CASES:
