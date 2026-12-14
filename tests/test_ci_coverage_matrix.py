@@ -31,13 +31,22 @@ JOB_CONDITION = (
 WORK_JOBS = ('validate-checks', 'validate-python', 'validate-rehearsal')
 GATE_JOB = 'validate'
 FAMILY = WORK_JOBS + (GATE_JOB,)
-# Required checks (or ones about to be) that wait for other jobs: each must run even when
-# a job it waits for failed, and then fail, since GitHub counts a skipped job as passed.
+# Required checks (or ones about to be) that wait for other jobs. GitHub counts a skipped
+# job as passed, so each must never be skipped: not when a job it waits for failed, and not
+# when its run is cancelled before it starts (!cancelled() is then false). always() runs it in
+# both cases, and its wait step then fails on the failed or cancelled jobs. It only waits:
+# no step of a waiting check may use always(), so a cancel still stops its running steps.
 CLICK_BUDGET = 'quote-basis-click-budget'
 WAITERS = (CLICK_BUDGET, GATE_JOB)
+# The click budget check only waits, so a cancel never leaves its test running (an always()
+# job is not cancelled): its test job runs the click budget under the default condition.
+CLICK_BUDGET_TEST = 'quote-basis-click-budget-test'
+CLICK_BUDGET_NEEDS = ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit', CLICK_BUDGET_TEST]
+CLICK_BUDGET_RUN = '      - name: Run Quote Basis click budget\n        run: npm run playwright:click-budget\n'
+WAITER_CONDITION = '${{ always() }}'
 WAIT_STEP = 'Require every job this check waits for to pass'
-# The click budget check is required, so its wait step is the one command Toolkit's governance
-# check confirms: repo/scripts/run-tests.cjs --verify-jobs <set>, fed the needs results.
+# Each waiting check's wait step is the one command Toolkit's governance check confirms:
+# repo/scripts/run-tests.cjs --verify-jobs <set>, fed the needs results; the set is the job id.
 WAIT_COMMAND = ROOT / 'repo/scripts/run-tests.cjs'
 
 
@@ -46,7 +55,6 @@ def wait_command_step(job_set):
             '        env:\n'
             '          TEST_LEGS: ${{ toJSON(needs) }}\n'
             f'        run: node repo/scripts/run-tests.cjs --verify-jobs {job_set}\n')
-NOT_CANCELLED = '${{ !cancelled() }}'
 LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} --of {legs} '
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
 GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
@@ -138,34 +146,13 @@ def needs_of(header):
     return re.findall(r'- ([\w-]+)', match.group(1)) if match else []
 
 
-def check_waiter(job):
-    """The job runs unless cancelled, and its first step fails on any need that did not succeed."""
-    header, blocks = job_parts(job)
-    if re.findall(r'^    if: (.+)$', header, re.M) != [NOT_CANCELLED]:
-        raise ValueError('A waiting required check must run with if: ${{ !cancelled() }}')
-    needs = needs_of(header)
-    if not needs or not blocks or next(iter(blocks)) != WAIT_STEP:
-        raise ValueError('A waiting required check must first check every job it waits for')
-    block = blocks[WAIT_STEP]
-    pairs = re.findall(r'^          ([A-Z_]+): \$\{\{ needs\.([\w-]+)\.result \}\}$', block, re.M)
-    if sorted(need for _, need in pairs) != sorted(needs) or len({var for var, _ in pairs}) != len(pairs):
-        raise ValueError('The wait check must read the result of every job it waits for')
-    tests = re.findall(r'^          test "\$([A-Z_]+)" = success$', block, re.M)
-    if sorted(tests) != sorted(var for var, _ in pairs):
-        raise ValueError('The wait check must require success from every job it waits for')
-    run = block.split('        run: |\n', 1)
-    if len(run) != 2 or any(not (line.startswith('          echo "') or line.startswith('          test "'))
-                            for line in run[1].splitlines()):
-        raise ValueError('The wait check may only print and test the results')
-    return needs
-
-
 def check_wait_command(job, job_set):
-    """The job runs unless cancelled, and right after checkout the declared wait command, fed
-    every needs result, fails unless each job it waits for succeeded."""
+    """The job always runs, and right after checkout the declared wait command, fed every
+    needs result, fails unless each job it waits for succeeded."""
     header, blocks = job_parts(job)
-    if re.findall(r'^    if: (.+)$', header, re.M) != [NOT_CANCELLED]:
-        raise ValueError('A waiting required check must run with if: ${{ !cancelled() }}')
+    if re.findall(r'^    if: (.+)$', header, re.M) != [WAITER_CONDITION]:
+        raise ValueError('A waiting required check must run with if: ${{ always() }}, '
+                         'or a cancelled run skips it into a pass')
     needs = needs_of(header)
     if not needs or list(blocks)[:2] != ['Check out repository', WAIT_STEP]:
         raise ValueError('A waiting required check must check every job it waits for right after checkout')
@@ -177,24 +164,32 @@ def check_wait_command(job, job_set):
 def validate_commands(document, workflow, package, pinned=None):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     header, jobs = split_workflow(workflow)
-    for name in FAMILY + WAITERS:
+    for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
         if name not in jobs:
             raise ValueError(f'Missing job: {name}')
     pinned = PINNED.read_text(encoding='utf-8') if pinned is None else pinned
     actual = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
     if unpinned(actual) != unpinned(pinned):
         raise ValueError('Workflow header or Validate app jobs differ from the pinned copy')
-    for name in FAMILY + WAITERS:
+    for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
         if FORBIDDEN.search(jobs[name]):
             raise ValueError(f'Failure suppression or execution override in {name}')
-        if ALWAYS.search(jobs[name]):
+        # A waiting check's own job condition is always() (checked below); nothing else may be.
+        checked = ''.join(job_parts(jobs[name])[1].values()) if name in WAITERS else jobs[name]
+        if ALWAYS.search(checked):
             raise ValueError(f'always() keeps {name} running after its run is cancelled; use !cancelled()')
 
-    # The gate waits for exactly the three work jobs; the work jobs share one start condition,
+    # Each waiting check waits for exactly its jobs; the work jobs share one start condition,
     # environment, service and setup.
-    if check_waiter(jobs[GATE_JOB]) != list(WORK_JOBS):
+    if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
         raise ValueError('Validate app must wait for exactly its three work jobs')
-    check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET)
+    if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
+        raise ValueError('Quote Basis click budget must wait for its test job and the three gates')
+    if list(job_parts(jobs[CLICK_BUDGET])[1]) != ['Check out repository', WAIT_STEP]:
+        raise ValueError('Quote Basis click budget may only check out and wait')
+    test_header, test_blocks = job_parts(jobs[CLICK_BUDGET_TEST])
+    if re.search(r'^    if:', test_header, re.M) or test_blocks.get('Run Quote Basis click budget') != CLICK_BUDGET_RUN:
+        raise ValueError('The click budget test job must run the click budget under the default condition')
     shared = None
     common = None
     for name in WORK_JOBS:
@@ -384,17 +379,18 @@ class CoverageMatrixTests(unittest.TestCase):
             ('        shard: [1, 2, 3, 4]\n', '        shard: [1, 2, 3, 4]\n        include:\n          - shard: 1\n'),
             (gate, gate.replace('--of 4', '--of 3')),
             (gate, 'python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards || true'),
-            ('          test "$REHEARSAL" = success\n', ''),
+            ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
-            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    timeout-minutes: 10\n'),
-            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: always()\n    timeout-minutes: 10\n'),
+            ('    if: ${{ always() }}\n    timeout-minutes: 10\n', '    timeout-minutes: 10\n'),
+            ('    if: ${{ always() }}\n    timeout-minutes: 10\n', '    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n'),
             ('      - name: Run Python tests\n        run:', '      - name: Run Python tests\n        run: set +e;'),
             ('          if-no-files-found: error\n', '          if-no-files-found: ignore\n'),
             ('permissions:\n  contents: read\n', 'permissions:\n  contents: read\ndefaults:\n  run:\n    shell: bash {0}\n'),
             ("  cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') && github.event.action != 'edited' }}\n",
              '  cancel-in-progress: true\n'),
-            # Issue 462: the click budget check runs and fails when a job it waits for failed.
+            # Issue 462: each waiting check runs and fails when a job it waits for failed.
             ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
+            ('--verify-jobs validate\n', '--verify-jobs validate || true\n'),
             ('--verify-jobs quote-basis-click-budget\n', '--verify-jobs quote-basis-click-budget || true\n'),
         )
         for old, new in mutations:
@@ -415,9 +411,11 @@ class CoverageMatrixTests(unittest.TestCase):
             ('fail-fast: false', 'fail-fast: true'),
             ('        shard: [1, 2, 3, 4]\n', '        shard: [1, 2, 3, 4]\n        include:\n          - shard: 1\n'),
             ('--of 4 --reports', '--of 3 --reports'),
-            ('          test "$REHEARSAL" = success\n', ''),
+            ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
-            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: always()\n    timeout-minutes: 10\n'),
+            # A cancelled run would skip Validate app, and GitHub counts a skipped job as passed.
+            ('    if: ${{ always() }}\n    timeout-minutes: 10\n', '    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n'),
+            ('    if: ${{ always() }}\n    timeout-minutes: 10\n', '    timeout-minutes: 10\n'),
             ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
             ('      SQAG_TEST_POSTGRES_HOST: 127.0.0.1\n', ''),
             ('    timeout-minutes: 25\n', '    timeout-minutes: 360\n'),
@@ -431,7 +429,9 @@ class CoverageMatrixTests(unittest.TestCase):
             (f'if: {PREREQUISITES}\n        run: npm run playwright:rehearsal-check',
              'if: always()\n        run: npm run playwright:rehearsal-check'),
             ('        if: ${{ !cancelled() }}\n', '        if: ${{ always() }}\n'),
-            ('    if: ${{ !cancelled() }}\n    timeout-minutes: 10\n', '    if: ${{ always() }}\n    timeout-minutes: 10\n'),
+            # A Validate app step that keeps running after its run is cancelled.
+            ('      - name: Download Python test reports\n',
+             '      - name: Download Python test reports\n        if: ${{ always() }}\n'),
         )
         for old, new in mutations:
             with self.subTest(change=new[:120]):
@@ -445,15 +445,19 @@ class CoverageMatrixTests(unittest.TestCase):
     def test_no_validate_app_job_or_step_keeps_running_when_cancelled(self):
         """A new push cancels the older run: no Validate app job or step may use always()."""
         _, jobs = split_workflow(self.workflow)
-        for name in FAMILY:
+        for name in WORK_JOBS:
             conditions = re.findall(r'^\s+if: (.+)$', jobs[name], re.M)
             with self.subTest(job=name):
                 self.assertTrue(conditions)
                 self.assertFalse([c for c in conditions if ALWAYS.search(c)])
                 self.assertTrue(all(c.startswith('${{ !cancelled()') for c in conditions), conditions)
-        for name in WORK_JOBS:
-            with self.subTest(job=name):
                 self.assertEqual(re.findall(r'^    if: (.+)$', job_parts(jobs[name])[0], re.M), [JOB_CONDITION])
+        # A waiting check only waits: its job always runs, and none of its steps does.
+        for name in WAITERS:
+            header, blocks = job_parts(jobs[name])
+            with self.subTest(job=name):
+                self.assertEqual(re.findall(r'^    if: (.+)$', header, re.M), [WAITER_CONDITION])
+                self.assertFalse([block for block in blocks.values() if ALWAYS.search(block)])
         # The artifact upload step is outside the coverage table, so this rule alone stops it,
         # even with the pinned copy refreshed to match.
         changed = self.workflow.replace('        if: ${{ !cancelled() }}\n', '        if: ${{ always() }}\n')
@@ -463,23 +467,43 @@ class CoverageMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'always\(\) keeps validate-python running'):
             validate_commands(self.document, changed, self.package, pinned=pinned)
 
-    def test_click_budget_check_cannot_be_skipped_into_a_pass(self):
-        job = self.job(CLICK_BUDGET)
-        self.assertEqual(check_wait_command(job, CLICK_BUDGET),
-                         ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit'])
-        command = 'run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget\n'
-        for old, new in (('    if: ${{ !cancelled() }}\n', ''),
-                         ('    if: ${{ !cancelled() }}\n', "    if: needs.secret-scan.result == 'success'\n"),
-                         ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
-                         ('          TEST_LEGS: ${{ toJSON(needs) }}\n', '          TEST_LEGS: "{}"\n'),
-                         (command, command.replace('\n', ' || true\n')),
-                         (command, command.replace('quote-basis-click-budget', 'other-set')),
-                         ('        ' + command, '        continue-on-error: true\n        ' + command),
-                         ('        ' + command, '        if: false\n        ' + command),
-                         ('      - name: Require every job this check waits for to pass\n',
-                          '      - name: Report the jobs this check waits for\n')):
-            with self.subTest(change=new.strip()):
-                self.assertRejected(self.with_job(CLICK_BUDGET, old, new))
+    def test_waiting_checks_cannot_be_skipped_into_a_pass(self):
+        self.assertEqual(check_wait_command(self.job(CLICK_BUDGET), CLICK_BUDGET), CLICK_BUDGET_NEEDS)
+        self.assertEqual(check_wait_command(self.job(GATE_JOB), GATE_JOB), list(WORK_JOBS))
+        header = f'    if: {WAITER_CONDITION}\n'
+        for name in WAITERS:
+            command = f'run: node repo/scripts/run-tests.cjs --verify-jobs {name}\n'
+            other = CLICK_BUDGET if name == GATE_JOB else GATE_JOB
+            for old, new in ((header, ''),
+                             (header, '    if: ${{ !cancelled() }}\n'),
+                             (header, '    if: always()\n'),
+                             (header, "    if: ${{ always() && github.event_name == 'push' }}\n"),
+                             (header, "    if: needs.secret-scan.result == 'success'\n"),
+                             ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
+                             ('          TEST_LEGS: ${{ toJSON(needs) }}\n', '          TEST_LEGS: "{}"\n'),
+                             (command, command.replace('\n', ' || true\n')),
+                             (command, command.replace(name, other)),
+                             ('        ' + command, '        continue-on-error: true\n        ' + command),
+                             ('        ' + command, '        if: false\n        ' + command),
+                             ('      - name: Require every job this check waits for to pass\n',
+                              '      - name: Report the jobs this check waits for\n')):
+                with self.subTest(job=name, change=new.strip()):
+                    self.assertRejected(self.with_job(name, old, new))
+        # The click budget check only waits, for its test job too; the test runs unsuppressed.
+        for name, old, new in (
+                (CLICK_BUDGET, '      - quote-basis-click-budget-test\n', ''),
+                (CLICK_BUDGET, '        run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget\n',
+                 '        run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget\n\n'
+                 '      - name: Run Quote Basis click budget\n        run: npm run playwright:click-budget\n'),
+                (CLICK_BUDGET_TEST, '    timeout-minutes: 20\n', '    if: ${{ !cancelled() }}\n    timeout-minutes: 20\n'),
+                (CLICK_BUDGET_TEST, '    timeout-minutes: 20\n', '    if: ${{ always() }}\n    timeout-minutes: 20\n'),
+                (CLICK_BUDGET_TEST, '    timeout-minutes: 20\n', '    continue-on-error: true\n    timeout-minutes: 20\n'),
+                (CLICK_BUDGET_TEST, 'run: npm run playwright:click-budget\n', 'run: npm run playwright:click-budget || true\n'),
+                (CLICK_BUDGET_TEST, 'run: npm run playwright:click-budget\n', 'run: node --version\n'),
+                (CLICK_BUDGET_TEST, '      - name: Run Quote Basis click budget\n',
+                 '      - name: Run Quote Basis click budget\n        if: ${{ always() }}\n')):
+            with self.subTest(job=name, change=new.strip()[:80]):
+                self.assertRejected(self.with_job(name, old, new))
 
     def wait(self, legs, job_set=CLICK_BUDGET):
         """Run the declared wait command as the step does; legs is the TEST_LEGS text or None."""
@@ -489,20 +513,32 @@ class CoverageMatrixTests(unittest.TestCase):
         args = ['node', str(WAIT_COMMAND)] + (['--verify-jobs', job_set] if job_set else [])
         return subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60).returncode
 
-    def test_click_budget_wait_command_fails_unless_every_job_it_waits_for_succeeded(self):
-        needs = check_wait_command(self.job(CLICK_BUDGET), CLICK_BUDGET)
-        passed = {job: {'result': 'success', 'outputs': {}} for job in needs}
-        self.assertEqual(self.wait(json.dumps(passed)), 0)
-        # An extra job that passed is fine; one that did not is not.
-        self.assertEqual(self.wait(json.dumps({**passed, 'extra': {'result': 'success', 'outputs': {}}})), 0)
-        self.assertEqual(self.wait(json.dumps({**passed, 'extra': {'result': 'failure', 'outputs': {}}})), 1)
-        for job in needs:
-            for result in ('failure', 'cancelled', 'skipped'):
-                with self.subTest(job=job, result=result):
-                    self.assertEqual(self.wait(json.dumps({**passed, job: {'result': result, 'outputs': {}}})), 1)
-            # A job dropped from needs is missing from TEST_LEGS, and the set still names it.
-            with self.subTest(job=job, result='missing'):
-                self.assertEqual(self.wait(json.dumps({k: v for k, v in passed.items() if k != job})), 1)
+    def test_wait_command_fails_unless_every_job_a_check_waits_for_succeeded(self):
+        for name in WAITERS:
+            needs = check_wait_command(self.job(name), name)
+            passed = {job: {'result': 'success', 'outputs': {}} for job in needs}
+            with self.subTest(job=name):
+                self.assertEqual(self.wait(json.dumps(passed), name), 0)
+                # An extra job that passed is fine; one that did not is not.
+                self.assertEqual(self.wait(json.dumps({**passed, 'extra': {'result': 'success', 'outputs': {}}}), name), 0)
+                self.assertEqual(self.wait(json.dumps({**passed, 'extra': {'result': 'failure', 'outputs': {}}}), name), 1)
+            for job in needs:
+                for result in ('failure', 'cancelled', 'skipped'):
+                    with self.subTest(job=name, need=job, result=result):
+                        self.assertEqual(self.wait(json.dumps({**passed, job: {'result': result, 'outputs': {}}}), name), 1)
+                # A job dropped from needs is missing from TEST_LEGS, and the set still names it.
+                with self.subTest(job=name, need=job, result='missing'):
+                    self.assertEqual(self.wait(json.dumps({k: v for k, v in passed.items() if k != job}), name), 1)
+
+    def test_each_wait_command_set_equals_its_jobs_needs(self):
+        script = f'process.stdout.write(JSON.stringify(require({json.dumps(str(WAIT_COMMAND))}).JOB_SETS))'
+        result = subprocess.run(['node', '-e', script], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sets = json.loads(result.stdout)
+        self.assertEqual(sorted(sets), sorted(WAITERS))
+        for name in WAITERS:
+            with self.subTest(job=name):
+                self.assertEqual(sets[name], needs_of(job_parts(self.job(name))[0]))
 
     def test_wait_command_refuses_unreadable_input_and_unknown_sets(self):
         passed = json.dumps({'secret-scan': {'result': 'success', 'outputs': {}}})
