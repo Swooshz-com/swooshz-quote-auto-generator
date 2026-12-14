@@ -72,6 +72,28 @@ async function blockedRecovery(page) {
   await page.waitForFunction(() => state.authenticationRecoveryRequested && authenticationRecoveryPromise === null);
   assert.notEqual(new URL(page.url()).pathname, "/login");
 }
+// Requests sent by one direct quote-session POST, then by one draft save queued with no delay, counted at
+// fetch. The probe waits on the save itself, not on the clock (#517 row C): browsers run timers of equal
+// delay in the order they were set, so the queued save has run by the time the probe's own zero-delay timer
+// fires, and any save it started is then awaited.
+async function quoteSessionSends(page) {
+  return page.evaluate(async () => {
+    let sends = 0;
+    const original = window.fetch;
+    window.fetch = async (...args) => { sends++; return original(...args); };
+    try {
+      await postJson("/api/quote-sessions", {});
+      const direct = sends;
+      queueQuoteSessionDraftStateSave({ delay: 0 });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (quoteSessionDraftSaveTimer) throw new Error("The queued draft save did not run before the probe.");
+      await quoteSessionDraftSavePromise?.catch(() => null);
+      return { direct, queued: sends - direct };
+    } finally {
+      window.fetch = original;
+    }
+  });
+}
 async function runAdditionalCases() {
   if (!process.argv.includes("--review-logout-red") && !process.argv.includes("--review-boot-red")) {
     const { page, context } = await freshPage();
@@ -282,6 +304,23 @@ async function runAdditionalCases() {
   for (const storage of ["localStorage", "indexedDB"]) {
     const { page, context } = await freshPage();
     await seed(page);
+    // A new draft that saves (as in the 401 no-replay case), so the blocked check below cannot pass only
+    // because this draft never saves. Positive control: before the block, the same probe sees both sends.
+    // The control's save reads this route's synthetic list reply, so the draft is made saveable again after.
+    const saveableDraft = () => page.evaluate(() => {
+      state.quoteSessionDraftSaveStarted = true;
+      state.images = [{ name: "synthetic.png", type: "image/png", size: 68,
+        data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=" }];
+      state.activeSidePanel = "customer";
+      state.pricingDraftVersion = "create";
+    });
+    await saveableDraft();
+    const openSends = await quoteSessionSends(page);
+    assert.equal(openSends.direct, 1, "the send probe did not see the direct POST");
+    assert(openSends.queued > 0, "the send probe did not see the queued draft save");
+    await saveableDraft();
+    assert.equal(await page.evaluate(() => quoteSessionDraftStateCanSave() && !quoteSaveConflict.held()), true,
+      "the draft cannot save before the block, so the blocked check would prove nothing");
     const login = await loginBoundary(page);
     await page.evaluate(kind => {
       if (kind === "localStorage") {
@@ -295,17 +334,8 @@ async function runAdditionalCases() {
     await rejectedDashboard(page);
     await blockedRecovery(page);
     assert.equal(login.count, 0);
-    const noWrite = await page.evaluate(async () => {
-      let sends = 0;
-      const original = window.fetch;
-      window.fetch = async (...args) => { sends++; return original(...args); };
-      await postJson("/api/quote-sessions", {});
-      queueQuoteSessionDraftStateSave({ delay: 0 });
-      await new Promise(resolve => setTimeout(resolve, 30));
-      window.fetch = original;
-      return sends;
-    });
-    assert.equal(noWrite, 0);
+    const noWrite = await quoteSessionSends(page);
+    assert.deepEqual(noWrite, { direct: 0, queued: 0 });
     await page.evaluate(kind => {
       if (kind === "localStorage") Storage.prototype.setItem = window.restoreCheckpointStorage;
       else persistSessionFiles = window.restoreCheckpointStorage;
@@ -313,7 +343,7 @@ async function runAdditionalCases() {
     }, storage);
     await page.waitForURL(base + "/login");
     assert.equal(login.count, 1);
-    cases.push({ id: storage + "-checkpoint-block-explicit-retry", result: "PASS", blockedNewSends: noWrite });
+    cases.push({ id: storage + "-checkpoint-block-explicit-retry", result: "PASS", openSends, blockedNewSends: noWrite });
     await context.close();
   }
   {

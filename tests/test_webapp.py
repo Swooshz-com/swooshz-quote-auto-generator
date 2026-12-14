@@ -29231,11 +29231,13 @@ const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters +
 eval(program + String.raw`
 assert.strictEqual(normalizeActiveJob(null), null, "Missing active job must remain null");
 assert.strictEqual(normalizeActiveJob({}), null, "Empty active job must not acquire authority");
+// Every step is gated on explicit releases, so a promise settles without waiting on the clock. The timer is
+// only a backstop that names a hung promise (a conditional cycle) before the 15-second subprocess limit (#517).
 async function settle(promise) {
   let timer;
   try {
     return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error("Production save promise did not settle: conditional cycle")), 250);
+      timer = setTimeout(() => reject(Error("Production save promise did not settle: conditional cycle")), 5000);
     })]);
   } finally { clearTimeout(timer); }
 }
