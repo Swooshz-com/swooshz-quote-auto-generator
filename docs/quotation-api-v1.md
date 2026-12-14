@@ -360,7 +360,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "status": "priced",
         "unit_price": "10.00",
         "amount": "120.00"
-      }
+      },
+      "bucket": "matched",
+      "price_status": "priced"
     },
     {
       "description": "Synthetic custom feature",
@@ -372,7 +374,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "unit_price": null,
         "amount": null,
         "display": "price to be discussed"
-      }
+      },
+      "bucket": "unmatched",
+      "price_status": "deferred"
     }
   ],
   "totals": {
@@ -463,6 +467,27 @@ Always label it `Known-priced subtotal; excludes unresolved items and tax`.
 If any line is unresolved, totals status is partial, full `subtotal` and `total`
 are null, and the unresolved count is exact. Configured tax may show its approved
 label/rate but its amount stays null on a partial estimate.
+
+Each estimate line also carries the #334 quote outcome's `bucket` (`matched`,
+`review` or `unmatched`) and `price_status` (`priced`, `included`, `deferred` or
+`unresolved`), and nothing else from it: the quantity rule, evidence page,
+confidence and price-ref id stay internal (owner answer on #334, Q5 a). The
+service price step keeps the outcome of its priced rows, and the estimate money
+is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
+and the staff Quote Basis bucket and total the same lines alike. A row priced by
+a catalogue grant, a staff price or Included shows that price; a line priced
+later (`deferred`) or with no grant (`unresolved`) is unresolved. Included is a
+verified price of nothing (`0.00`), never a placeholder. A row the outcome cannot
+tie to exactly one Output line, whose size differs from the line's, or whose
+price is in another currency or finer than a cent, is unresolved. Amounts are in
+cents (`currency_decimal_places` 2), as the generator rounds them.
+
+A straight-through request has no confirm call, so its price step accepts each
+line the server offers to price later, as the staff page's accept does: the line
+becomes an accepted custom line, its row carries the offer's receipt, and the
+export shows it "Price to be discussed", out of every total. The receipt binds
+the request in place of a staff quote session; every other check of the offer is
+the staff one.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

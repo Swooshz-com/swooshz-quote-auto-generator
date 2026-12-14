@@ -5,19 +5,23 @@ audience (`Field.audiences`). An unmarked field stays staff only, so a new AI ou
 generator field changes the staff view at once and a caller view only after someone marks
 it. A marker on a name holding a listed internal word or name (cost, pricing keywords, AI
 confidence, audit...) in any case, separator or plural form, or run together, is refused. Each view also
-lists its API-owned fields (confirmation notes, the money object), fixed on purpose. The spec builder writes each view's schema, and `View.project`
-builds a fresh caller object from a feature value, never a feature value with fields removed.
+lists its API-owned fields (confirmation notes, the money object, the #334 bucket and price status),
+fixed on purpose. The spec builder writes each view's schema, and `View.project` builds a fresh
+caller object from a feature value, never a feature value with fields removed. `estimate_money`
+builds the estimate's money from the #334 quote outcome, in decimal.
 Standard library only.
 """
 from __future__ import annotations
 
 import copy
+from decimal import ROUND_HALF_UP, Decimal
 import re
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from webapp.ai_response_contracts import DRAFT_SYNTHESIS, Field, ResponseContract
 from webapp.api_catalogue import AUDIENCES, FORBIDDEN_FIELDS
+from webapp.quote_outcome import BUCKETS, PRICE_STATUSES, caller_line_view
 
 # Staff see the whole feature shape; markers name the other audiences.
 CALLER_AUDIENCES = AUDIENCES - {"staff"}
@@ -235,12 +239,123 @@ def views(contract: ResponseContract = DRAFT_SYNTHESIS) -> MappingProxyType:
             owned=tuple((key, notes) for key in ("measurements", "materials", "inclusions", "needs_confirmation"))),
         # The estimate line: the generator's line item marked fields, priced by the API's money rules.
         # Quantity and unit stay nullable: an unknown scope is an unresolved line (money policy).
+        # Bucket and price status are the #334 outcome's caller fields (`caller_line_view`).
         "EstimateLine": View(
             "EstimateLine", "service", _entry(contract.root, "line_items"),
             nullable=frozenset({"quantity", "unit"}), hints=text,
             owned=(("needs_confirmation", notes),
-                   ("price", MappingProxyType({"oneOf": [_ref("PricedPrice"), _ref("UnresolvedPrice")]})))),
+                   ("price", MappingProxyType({"oneOf": [_ref("PricedPrice"), _ref("UnresolvedPrice")]})),
+                   ("bucket", MappingProxyType({"type": "string", "enum": list(BUCKETS)})),
+                   ("price_status", MappingProxyType({"type": "string", "enum": list(PRICE_STATUSES)})))),
     })
 
 
 VIEWS = views()
+
+
+# Money (#334 Gap A): the caller's estimate money, read from the #334 quote outcome. Decimal only.
+UNRESOLVED_DISPLAY = "price to be discussed"
+KNOWN_SUBTOTAL_LABEL = "Known-priced subtotal; excludes unresolved items and tax"
+# The generator rounds every amount to cents (`round_commercial_cents`); the estimate says the same.
+MONEY_PLACES = 2
+_QUANTUM = Decimal(1).scaleb(-MONEY_PLACES)
+_CURRENCY = re.compile(r"[A-Z]{3}")
+_TAX_RATE = re.compile(r"(0(\.[0-9]+)?|1(\.0+)?)")
+
+
+def _decimal(value) -> Decimal | None:
+    """A finite nonnegative number as a decimal (a float by its shortest text), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+    return number if number.is_finite() and number >= 0 else None
+
+
+def _money(value: Decimal) -> str:
+    return str(value.quantize(_QUANTUM, rounding=ROUND_HALF_UP))
+
+
+def _unresolved() -> dict:
+    return {"status": "unresolved", "unit_price": None, "amount": None, "display": UNRESOLVED_DISPLAY}
+
+
+def _entries_by_row(outcome: dict, rows: list) -> list:
+    """The outcome line each Output row is priced by: the one billable line its row id names, with
+    no other row naming it. None when the outcome cannot tie the row to exactly one line."""
+    entries: dict[str, list[dict]] = {}
+    for bucket in BUCKETS:
+        for entry in outcome[bucket]:
+            if entry["billable"] and entry["line_id"]:
+                entries.setdefault(entry["line_id"], []).append(entry)
+    ids = [row.get("source_basis_line_id") if isinstance(row, dict) else None for row in rows]
+    return [entries[row_id][0] if isinstance(row_id, str) and ids.count(row_id) == 1
+            and len(entries.get(row_id, ())) == 1 else None for row_id in ids]
+
+
+def _line_money(entry: dict | None, row: dict, currency_ok: bool) -> tuple[dict, Decimal | None]:
+    """(caller line, its amount or None). A price is shown only where the outcome granted one for the
+    size the row shows, in the quote's currency and exact to the cent; anything else is unresolved."""
+    if entry is None:
+        return {"bucket": "review", "price_status": "unresolved", "price": _unresolved()}, None
+    line = caller_line_view(entry)
+    status = line["price_status"]
+    quantity = _decimal(row.get("quantity"))
+    if status in ("priced", "included") and (quantity is None or quantity <= 0
+                                             or quantity != _decimal(entry["quantity"])):
+        status = "unresolved"
+    unit_price = Decimal(0) if status == "included" else _decimal(entry["unit_price"])
+    if status == "priced" and (not currency_ok or unit_price is None or unit_price != unit_price.quantize(_QUANTUM)):
+        status = "unresolved"
+    if status not in ("priced", "included"):
+        return {**line, "price_status": status, "price": _unresolved()}, None
+    amount = (quantity * unit_price).quantize(_QUANTUM, rounding=ROUND_HALF_UP)
+    return {**line, "price": {"status": "priced", "unit_price": _money(unit_price), "amount": _money(amount)}}, amount
+
+
+def estimate_money(outcome: dict, rows: list, *, currency: str, tax: dict | None) -> dict:
+    """The estimate's money for the Output `rows` priced by `outcome` (the #334 quote outcome of the
+    same rows): one caller line per row (bucket, price status, price), the totals and the tax.
+
+    `currency` is the quote's; a priced line in any other is unresolved and never summed. `tax` is
+    the tenant admin's captured setting, `{"label", "rate"}` or None for no tax line. Unresolved
+    lines are null and display exactly `price to be discussed`, never zero; while any line is
+    unresolved the subtotal, total and tax amount are null and the count is exact.
+    """
+    if not isinstance(currency, str) or not _CURRENCY.fullmatch(currency):
+        raise ValueError("The quote currency is not a three-letter code")
+    if tax is not None and not (type(tax) is dict and set(tax) == {"label", "rate"}
+                                and isinstance(tax["label"], str) and 0 < len(tax["label"].strip()) <= 64
+                                and isinstance(tax["rate"], str) and _TAX_RATE.fullmatch(tax["rate"])):
+        raise ValueError("The captured tax is not a label and a rate from 0 to 1")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("An estimate needs at least one line")
+    # The outcome already leaves a second currency unresolved; a first one other than the quote's
+    # leaves every priced line unresolved. No currency is a staff price, in the quote's own.
+    currency_ok = outcome["totals"]["currency"] in (None, currency)
+    lines, amounts = [], []
+    for entry, row in zip(_entries_by_row(outcome, rows), rows, strict=True):
+        line, amount = _line_money(entry, row if isinstance(row, dict) else {}, currency_ok)
+        lines.append(line)
+        if amount is not None:
+            amounts.append(amount)
+    unresolved = sum(line["price"]["status"] == "unresolved" for line in lines)
+    known = sum(amounts, Decimal(0)) if amounts else None
+    complete = not unresolved
+    tax_amount = None
+    if complete and tax is not None:
+        tax_amount = (known * Decimal(tax["rate"])).quantize(_QUANTUM, rounding=ROUND_HALF_UP)
+    return {
+        "currency": currency,
+        "currency_decimal_places": MONEY_PLACES,
+        "lines": lines,
+        "totals": {
+            "status": "complete" if complete else "partial",
+            "known_subtotal": None if known is None else _money(known),
+            "subtotal": _money(known) if complete else None,
+            "total": _money(known + (tax_amount or 0)) if complete else None,
+            "unresolved_line_count": unresolved,
+            "label": KNOWN_SUBTOTAL_LABEL,
+        },
+        "tax": None if tax is None else {"label": tax["label"], "rate": tax["rate"],
+                                         "amount": None if tax_amount is None else _money(tax_amount)},
+    }

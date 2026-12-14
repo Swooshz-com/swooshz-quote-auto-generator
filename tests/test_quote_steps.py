@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import csv
 import dataclasses
 import hashlib
 import inspect
@@ -27,6 +28,8 @@ from tests import quote_steps_support as sup
 from tests import test_runtime_privilege_contract as runtime
 from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.publication_storage_support import s
+from tests.test_api_projection import money_draft
+from webapp import api_projection, quote_outcome
 from webapp import quote_service as qs
 from webapp import quote_steps
 from webapp.ai_gateway import OPENROUTER_RESPONSES_URL
@@ -74,6 +77,26 @@ def last_job(world, request_id):
             "select job_id from public.sqag_quote_jobs where request_id=? order by created_at desc, job_id desc"),
             (request_id,)).fetchall()
     return qs._row(rows[0], ("job_id",))["job_id"]
+
+
+def deferral_draft():
+    """A synthetic analysis: one line the reference prices by catalogue row, one it has no row for."""
+    return {
+        "quote_basis_sections": [
+            {"id": "sec-floor", "title": "Floor Design", "lines": [
+                {"id": "b1", "tag": "Include", "text": "Synthetic raised platform", "confidence_pct": 90,
+                 "quantity": 36, "unit": "sqm"}]},
+            {"id": "sec-gfx", "title": "Graphics", "lines": [
+                {"id": "b2", "tag": "Confirm", "text": "Workspace printed graphics", "confidence_pct": 95,
+                 "pricing_keyword": "workspace-row", "quantity": 12, "unit": "sqm"}]},
+        ],
+        "line_items": [
+            {"section": "Floor Design", "description": "Synthetic raised platform", "quantity": 36, "unit": "sqm",
+             "source_basis_line_id": "b1"},
+            {"section": "Graphics", "description": "Workspace printed graphics", "quantity": 12, "unit": "sqm",
+             "pricing_keyword": "workspace-row", "source_basis_line_id": "b2"},
+        ],
+    }
 
 
 def priced(world, **create):
@@ -218,6 +241,70 @@ class StepsCases:
             self.assertEqual(world.briefs[-1]["tax"], {"blank": True})
             self.assertEqual(world.renders, 1)
             self.assertEqual(set(record.json("result_json")["artifacts"]), {"xlsx"})
+
+    def test_straight_through_accepts_price_later_offers_and_exports_with_no_confirm_call(self):
+        # S7-3 (#334 Gap A): a line the reference has no row for is accepted as priced later, as the
+        # staff page's accept does, so the request reaches export in one run with that line "to be
+        # discussed", never dropped and never priced.
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            staff_rows = world.staff_rows()
+            rid = world.create(world.straight()).request_id
+            world.runner.run_once()
+            record = world.request(rid)
+            self.assertEqual(record.state, "completed")
+            # The receipt's binding names no stored quote session: nothing staff-side was written.
+            self.assertEqual(world.staff_rows(), staff_rows)
+            self.assertEqual(world.provider.call_count, 1)
+            priced = record.json("priced_json")
+            rows = {row["source_basis_line_id"]: row for row in priced["line_items"]}
+            self.assertRegex(rows["b1"].get("deferred_pricing") or "", "^[0-9a-f]{64}$")
+            self.assertNotIn("deferred_pricing", rows["b2"], "a catalogue line was deferred instead of left for a price")
+            accepted = {line["id"]: line for section in priced["quote_basis_sections"] for line in section["lines"]}
+            self.assertEqual({key: accepted["b1"].get(key) for key in ("tag", "custom_pricing", "custom_confirmed")},
+                             {"tag": "Custom", "custom_pricing": True, "custom_confirmed": True})
+            brief_rows = {row["source_basis_line_id"]: row for row in world.briefs[-1]["line_items"]}
+            self.assertEqual(brief_rows["b1"].get("deferred_pricing"), rows["b1"]["deferred_pricing"])
+            entries = {entry["line_id"]: entry for bucket in ("matched", "review", "unmatched")
+                       for entry in priced["outcome"][bucket]}
+            self.assertEqual(quote_outcome.caller_line_view(entries["b1"]),
+                             {"bucket": "unmatched", "price_status": "deferred"})
+            money = api_projection.estimate_money(priced["outcome"], priced["line_items"], currency="SGD", tax=None)
+            self.assertEqual(money["totals"]["unresolved_line_count"], 2)
+            self.assertIn({"status": "unresolved", "unit_price": None, "amount": None, "display": "price to be discussed"},
+                          [line["price"] for line in money["lines"]])
+
+            # The real generator reads the receipt the export passed: the line is priced later, not unmatched.
+            statuses = {}
+
+            def generator(command, **kwargs):
+                done = sup.real_generator(command, **kwargs)
+                matches = Path(command[command.index("--out") + 1]) / "pricing_matches.csv"
+                with matches.open(encoding="utf-8", newline="") as stream:
+                    statuses.update({row["source_basis_line_id"]: row["status"] for row in csv.DictReader(stream)})
+                return done
+            world.fixture.generator.side_effect = generator
+            world.create(world.straight())
+            world.runner.run_once()
+            self.assertEqual(statuses.get("b1"), "deferred-pricing")
+
+    def test_the_stored_outcome_is_the_staff_outcome_of_the_same_priced_rows(self):
+        # S7-5: the price step's outcome is the one the staff app builds for the same basis and the
+        # rows its own normalize route prices.
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            rid = world.create().request_id
+            world.runner.run_once()
+            world.price(rid)
+            world.runner.run_once()
+            record = world.request(rid)
+            basis = record.json("basis_json")
+            confirmed = quote_steps.confirmed_basis(basis)
+            status, response = self.normalize(world, {**world.steps._payload(record), **confirmed})
+            self.assertEqual(status, 200, response)
+            staff = s.draft_quote_outcome({"project": basis.get("project") or {}, **confirmed,
+                                           "line_items": json.loads(response)["line_items"]})
+            self.assertEqual(record.json("priced_json")["outcome"], staff)
 
     def test_unusable_design_files_stop_before_any_spend_or_provider_call(self):
         with self.world() as world:
@@ -578,6 +665,26 @@ class StepTableTest(unittest.TestCase):
                 spend = mock.Mock()
                 self.assertEqual(steps.draft(self.record(), spend=spend), qs.StepOutcome("needs_input", error_code=code))
                 self.assertEqual(spend.mock_calls, [])
+
+    def test_the_price_step_stores_the_quote_outcome_of_its_priced_rows(self):
+        # S7-1 at the step: the outcome of the rows the price core returned is stored with them, and
+        # the caller's money is read from it: unresolved lines null and "to be discussed", known
+        # subtotal of priced lines, no full total or tax amount, exact unresolved count.
+        draft = money_draft()
+        steps = self.steps(price=lambda payload, auth: s.LineItemPricing(copy.deepcopy(draft["line_items"])))
+        done = steps.price(self.record(basis_json=json.dumps({key: draft[key] for key in (
+            "project", "quote_basis_sections", "line_items")})))
+        self.assertEqual(done.status, "ok")
+        self.assertEqual(done.data["line_items"], draft["line_items"])
+        self.assertEqual(done.data["outcome"], s.draft_quote_outcome(draft))
+        money = api_projection.estimate_money(done.data["outcome"], done.data["line_items"], currency="SGD",
+                                              tax={"label": "GST", "rate": "0.09"})
+        self.assertEqual([line["price"]["status"] for line in money["lines"]],
+                         ["priced", "priced", "priced", "unresolved", "unresolved"])
+        self.assertEqual({key: money["totals"][key] for key in ("known_subtotal", "subtotal", "total",
+                                                                "unresolved_line_count")},
+                         {"known_subtotal": "576.00", "subtotal": None, "total": None, "unresolved_line_count": 2})
+        self.assertIsNone(money["tax"]["amount"])
 
     def test_export_pricing_refusals_are_the_pricing_reference_and_other_gaps_need_input(self):
         basis = json.dumps({"quote_basis_sections": [], "line_items": []})

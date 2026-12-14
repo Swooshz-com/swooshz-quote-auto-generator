@@ -59,7 +59,9 @@ the drafts supply them), confidence and price status (`priced`, `included`,
 the known subtotal of priced lines, the deferred and unresolved line counts and
 a `complete` flag. A price no grant gave is unresolved, never zero, and a line
 in a second currency is never summed. The outcome is built on demand
-(`webapp/server.py::draft_quote_outcome`) and never stored; a draft's forensic
+(`webapp/server.py::draft_quote_outcome`) and stored only with a service
+request's priced rows, where the caller's estimate money is read from it
+(`webapp/api_projection.py::estimate_money`); a draft's forensic
 summary records its lines per bucket and price status as numbers only
 (`quote_outcome_counts`). The Quote Basis keeps its own copy of the bucket rule
 (`basisPricingGroup` in `webapp/static/app.js`); `tests/test_quote_outcome.py`
