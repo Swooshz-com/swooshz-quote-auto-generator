@@ -289,8 +289,8 @@ class StepsCases:
             self.assertEqual(statuses.get("b1"), "deferred-pricing")
 
     def test_the_stored_outcome_is_the_staff_outcome_of_the_same_priced_rows(self):
-        # S7-5: the price step's outcome is the one the staff app builds for the same basis and the
-        # rows its own normalize route prices.
+        # S7-5: the price step's outcome is the one the staff app builds for the same basis, with the
+        # same lines accepted to be priced later, and the rows its own normalize route prices.
         with self.world() as world:
             world.provider.side_effect = lambda *a, **k: deferral_draft()
             rid = world.create().request_id
@@ -298,13 +298,53 @@ class StepsCases:
             world.price(rid)
             world.runner.run_once()
             record = world.request(rid)
+            priced = record.json("priced_json")
             basis = record.json("basis_json")
             confirmed = quote_steps.confirmed_basis(basis)
-            status, response = self.normalize(world, {**world.steps._payload(record), **confirmed})
+            receipts = {row["source_basis_line_id"]: row["deferred_pricing"] for row in priced["line_items"]
+                        if row.get("deferred_pricing")}
+            self.assertEqual(set(receipts), {"b1"})
+            # What the staff page sends once it has accepted the same offers.
+            accepted = {**world.steps._payload(record), **confirmed,
+                        "session_id": quote_steps.deferral_session_id(record),
+                        "quote_basis_sections": priced["quote_basis_sections"],
+                        "line_items": [{**row, "deferred_pricing": receipts[row["source_basis_line_id"]]}
+                                       if row.get("source_basis_line_id") in receipts else row
+                                       for row in confirmed["line_items"]]}
+            status, response = self.normalize(world, accepted)
             self.assertEqual(status, 200, response)
-            staff = s.draft_quote_outcome({"project": basis.get("project") or {}, **confirmed,
+            self.assertEqual(priced["line_items"], json.loads(response)["line_items"])
+            staff = s.draft_quote_outcome({"project": basis.get("project") or {},
+                                           "quote_basis_sections": priced["quote_basis_sections"],
                                            "line_items": json.loads(response)["line_items"]})
-            self.assertEqual(record.json("priced_json")["outcome"], staff)
+            self.assertEqual(priced["outcome"], staff)
+
+    def test_a_confirm_first_caller_accepts_price_later_offers_when_it_confirms_the_basis(self):
+        # Controller answer A (INT-SQAG-202612140022): a confirm-first caller's confirmed basis accepts
+        # the server's price-later offers too, so no unmatched line drops out of the quote. Price and
+        # export admit staff callers only today, so the confirm-first caller here is a staff one.
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            staff_rows = world.staff_rows()
+            rid = world.create().request_id
+            world.runner.run_once()
+            self.assertEqual(world.request(rid).caller_policy, "confirm_first")
+            world.price(rid)
+            world.runner.run_once()
+            priced = world.request(rid).json("priced_json")
+            rows = {row["source_basis_line_id"]: row for row in priced["line_items"]}
+            self.assertRegex(rows["b1"].get("deferred_pricing") or "", "^[0-9a-f]{64}$")
+            self.assertNotIn("deferred_pricing", rows["b2"])
+            entries = {entry["line_id"]: entry for bucket in ("matched", "review", "unmatched")
+                       for entry in priced["outcome"][bucket]}
+            self.assertEqual(quote_outcome.caller_line_view(entries["b1"]),
+                             {"bucket": "unmatched", "price_status": "deferred"})
+            world.export(rid)
+            world.runner.run_once()
+            self.assertEqual(world.request(rid).state, "completed")
+            brief_rows = {row["source_basis_line_id"]: row for row in world.briefs[-1]["line_items"]}
+            self.assertEqual(brief_rows["b1"].get("deferred_pricing"), rows["b1"]["deferred_pricing"])
+            self.assertEqual(world.staff_rows(), staff_rows)
 
     def test_unusable_design_files_stop_before_any_spend_or_provider_call(self):
         with self.world() as world:

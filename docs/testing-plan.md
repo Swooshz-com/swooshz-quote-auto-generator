@@ -2038,6 +2038,8 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
 - Straight-through: a line the reference has no row for is accepted as priced
   later, the request completes in one run with no confirm call, the brief carries
   the receipt and the real generator reads it as `deferred-pricing`.
+- Confirm-first: confirming the basis accepts the same offers, so the line is
+  deferred, not dropped, and the export brief carries its receipt.
 
 ## Pricing match measurement
 

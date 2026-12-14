@@ -483,8 +483,9 @@ tie to exactly one Output line, whose size differs from the line's, or whose
 price is in another currency or finer than a cent, is unresolved. Amounts are in
 cents (`currency_decimal_places` 2), as the generator rounds them.
 
-A straight-through request has no confirm call, so its price step accepts each
-line the server offers to price later, as the staff page's accept does: the line
+A service request has no one to accept each offer (a straight-through request
+has no confirm call; a confirm-first caller confirms the basis), so its price
+step accepts each line the server offers to price later, as the staff page's accept does: the line
 becomes an accepted custom line, its row carries the offer's receipt, and the
 export shows it "Price to be discussed", out of every total. The receipt binds
 the request in place of a staff quote session; every other check of the offer is

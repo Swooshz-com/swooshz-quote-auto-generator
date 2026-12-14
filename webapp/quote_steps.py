@@ -18,9 +18,10 @@ database stage right before the analysis, before the page batches (sent from poo
 before each send on its own thread.
 
 The price step keeps, with its rows, the basis they were priced on and their #334 quote outcome,
-which the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). A
-straight-through request accepts each line the server offers to price later, as the staff page's
-accept does, so it reaches export with that line "to be discussed" (`deferral_session_id`).
+which the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). Every
+request, straight-through or confirm-first, accepts each line the server offers to price later when
+its basis is priced, as the staff page's accept does, so it reaches export with that line "to be
+discussed" and no line drops out (`deferral_session_id`).
 
 The app does not compose this yet. The private upload store supplies originals to the draft
 and export. Private export hands a bounded, verified render batch to the runner. Export never
@@ -317,9 +318,8 @@ class FeatureSteps:
         if not isinstance(basis, dict):
             raise StepFailed("request has no basis to price")
         auth_session = self._workspace_view(request)
-        payload = {**self._payload(request), **confirmed_basis(basis)}
-        if request.caller_policy == "straight_through":
-            payload = self._accept_price_later(request, payload, auth_session)
+        payload = self._accept_price_later(request, {**self._payload(request), **confirmed_basis(basis)},
+                                           auth_session)
         pricing = self._cores.price(payload, auth_session)
         if pricing.blocked is not None:
             # Every refusal of the pricing chain is the reference's: review, exchange rate or authority.
@@ -334,8 +334,9 @@ class FeatureSteps:
     def _accept_price_later(self, request, payload, auth_session):
         """Accept each line the server offers to price later, as the staff page's accept does.
 
-        A straight-through request has no person to accept a line the reference has no row for, so
-        its confirmed basis accepts the server's own offers: the line becomes an accepted custom line
+        A service request has no person to accept a line the reference has no row for (a
+        straight-through one has no confirm call, and a confirm-first caller confirms the basis, not
+        each offer), so its confirmed basis accepts the server's own offers: the line becomes an accepted custom line
         and its row carries the offer as its receipt. The generator then shows it "Price to be
         discussed", out of every total. The receipt binds the request in place of a staff quote
         session (`deferral_session_id`), and every other check of the offer is the staff one.
@@ -374,8 +375,7 @@ class FeatureSteps:
         if "quote_basis_sections" in priced:
             # The basis the rows were priced on, with any line accepted to be priced later.
             payload["quote_basis_sections"] = priced["quote_basis_sections"]
-        if request.caller_policy == "straight_through":
-            payload["session_id"] = deferral_session_id(request)
+        payload["session_id"] = deferral_session_id(request)
         payload = self._cores.generation_defaults(payload, auth_session)
         errors = self._cores.generation_errors(payload, auth_session)
         if errors:
@@ -542,7 +542,7 @@ def _verify_workbook(content, limit):
 
 
 def deferral_session_id(request: RequestRecord) -> str:
-    """The quote-session id a straight-through request's price-later receipts bind to.
+    """The quote-session id a service request's price-later receipts bind to.
 
     The staff page binds a receipt to its quote session; a service request has none, so the receipt
     binds this id, fixed for the request and shaped unlike any staff session id (`quote-` and 24
