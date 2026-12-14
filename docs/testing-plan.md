@@ -1732,6 +1732,19 @@ file download is one read unit (PR 510 G2 L4). `tests.test_runtime_privilege_con
 `test_the_service_spend_writer_is_source_bound` keeps `webapp/quote_service_spend.py`
 in the privilege validator's source binding (PR 523 G2 L3).
 
+The gateway side: `tests.test_quote_steps` sends a service draft through the real
+analysis, gateway and transport (single send and a 13-page batched PDF) and
+checks each send found its own reservation already committed and settled
+`answered`; a timeout settles `no_answer` (uncertain, `RECOVERY_REQUIRED`, no
+resend) and a complete 503 settles `answered`. `tests.test_openrouter_gateway`,
+`tests.test_image_observation_contract` and `tests.test_ai_response_contracts`
+pin the outcome per transport case: a body or a complete HTTP error response
+(including a bodyless 1xx, 204, 205 or 304, and an error read as a schema
+rejection) is `answered`; no response, a cut-off, oversized or badly framed
+response is `no_answer`. `tests.test_quote_ai_spend`
+`test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical` keeps the
+staff ledger unchanged.
+
 ## Quote admission registry source
 
 Run `tests.test_postgres_migration_placeholders` offline to parse every runner

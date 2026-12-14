@@ -138,6 +138,25 @@ class QuoteAiSpendTest(unittest.TestCase):
             "status": "partial", "display": None,
         })
 
+    def test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical(self):
+        # The gateway now passes operation, model, outcome and usage; the staff ledger stores the
+        # same attempts_json bytes as a send settled with cost alone.
+        store = self.database()
+        binding = self.bind(store, self.save(store, "quote-test-outcome"))
+        plain, rich = binding.claim("job-plain-test"), binding.claim("job-rich-test")
+        usage = {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}
+        for cost, outcome in ((Decimal("0.0125"), "answered"), (None, "answered"), (None, "no_answer"), (0, "answered")):
+            plain.settle(plain.reserve(), cost)
+            rich.settle(rich.reserve(operation="draft", model="synthetic/draft"), cost, outcome=outcome, usage=usage)
+        plain.reserve()
+        rich.reserve(operation="draft", model="synthetic/draft")
+        with store.connection() as connection:
+            rows = dict(connection.execute(
+                "select job_id, attempts_json from sqag_quote_ai_spend where job_id in (?, ?)",
+                ("job-plain-test", "job-rich-test")).fetchall())
+        self.assertEqual(rows["job-rich-test"], rows["job-plain-test"])
+        self.assertEqual(len(json.loads(rows["job-plain-test"])), 5)
+
     def test_settlement_zero_unknown_reopen_and_deletion_in_both_modes(self):
         for store in (server.LocalSqagStorage(), self.database()):
             with self.subTest(store=store.storage_backend):
