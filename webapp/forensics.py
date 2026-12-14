@@ -16,6 +16,11 @@ from typing import Any, Callable, Iterable
 
 EVIDENCE_RETENTION_YEARS = 3
 MAX_GENERATION_MANIFEST_BYTES = 1024 * 1024
+# A run's saved profile copy, kept in its own evidence row when the manifest
+# had to drop it (#433). Covers the 2 MiB profile logo limit with room to spare.
+PUBLICATION_AUTHORITY_EVIDENCE_TYPE = "publication_authority"
+MAX_PUBLICATION_AUTHORITY_BYTES = 4 * 1024 * 1024
+PUBLICATION_AUTHORITY_PARTS = ("profile", "layout_rules", "layout_template")
 PRODUCTION_LOG_RETENTION_DAYS = 90
 LOCAL_UAT_LOG_RETENTION_DAYS = 30
 EVIDENCE_SCHEMA_VERSION = "swooshz.sqag.generation-evidence.v2"
@@ -159,6 +164,51 @@ def safe_reference(value: Any, prefix: str = "") -> str:
     if not raw or not OPAQUE_REFERENCE_RE.fullmatch(raw):
         return ""
     return raw if not prefix or raw.startswith(prefix) else ""
+
+
+GENERATION_INPUT_BINDING_SCHEMA = "swooshz.sqag.generation-input-binding.v1"
+# A resource id (letters, digits, "_" and "-"), optionally qualified ("company:") or dotted; bounded.
+GENERATION_INPUT_BINDING_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
+# Field -> kind. "id" keeps a resource id, "digest" a lowercase sha256 hex, "count" a bounded
+# non-negative int and "flag" an exact True. Anything else, names and content included, is dropped.
+GENERATION_INPUT_BINDING_SECTIONS = {
+    "profile": {"id": "id", "source": "id", "digest": "digest", "layout_digest": "digest",
+                "layout_rules_digest": "digest"},
+    "pricing_reference": {"id": "id", "source": "id", "digest": "digest", "currency": "id",
+                          "catalogue_file_sha256": "digest"},
+    "quote_template": {"id": "id", "source": "id", "save_number": "count", "builtin": "flag", "digest": "digest"},
+}
+GENERATION_INPUT_BINDING_FIELDS = {
+    "commercial_state_digest": "digest", "admitted_draft_version": "digest", "draft_version_checked": "flag",
+}
+
+
+def _generation_input_binding_value(kind: str, raw: Any) -> Any:
+    if kind == "flag":
+        return raw is True
+    if kind == "count":
+        return raw if type(raw) is int and 0 <= raw <= 1_000_000 else 0
+    text = raw if isinstance(raw, str) else ""
+    if kind == "digest":
+        text = text.lower().removeprefix("sha256:")
+        return text if SHA256_RE.fullmatch(text) else ""
+    return text if GENERATION_INPUT_BINDING_ID_RE.fullmatch(text) else ""
+
+
+def project_generation_input_binding(value: Any) -> dict[str, Any]:
+    """The resources one generation consumed, as ids and digests only, in a fixed shape.
+
+    The server builds the binding from the files it handed the generator; this keeps only the
+    known fields, each in its id or digest grammar, so no name or content reaches the evidence.
+    """
+    source = value if isinstance(value, dict) else {}
+    projected: dict[str, Any] = {"schema": GENERATION_INPUT_BINDING_SCHEMA}
+    for section, fields in GENERATION_INPUT_BINDING_SECTIONS.items():
+        raw = source.get(section) if isinstance(source.get(section), dict) else {}
+        projected[section] = {key: _generation_input_binding_value(kind, raw.get(key)) for key, kind in fields.items()}
+    for key, kind in GENERATION_INPUT_BINDING_FIELDS.items():
+        projected[key] = _generation_input_binding_value(kind, source.get(key))
+    return projected
 
 
 def trusted_workspace_id(value: Any, *, allow_local: bool = False) -> str:
@@ -1229,7 +1279,7 @@ class ForensicStore:
         self.connection.commit()
         return True
 
-    def finish_run(self, run_id: str, status: str, *, error_category: str = "", quote_session_id: str = "", result_summary: dict[str, Any] | None = None, canonical_manifest: dict[str, Any] | None = None, now: dt.datetime | None = None, commit: bool = True) -> bool:
+    def finish_run(self, run_id: str, status: str, *, error_category: str = "", quote_session_id: str = "", result_summary: dict[str, Any] | None = None, canonical_manifest: dict[str, Any] | None = None, publication_authority: dict[str, Any] | None = None, now: dt.datetime | None = None, commit: bool = True) -> bool:
         if status not in TERMINAL_RUN_STATES:
             status = "failed"
         now = now or utc_now()
@@ -1281,6 +1331,17 @@ class ForensicStore:
             manifest["terminal_state"] = status
             manifest["terminal_at"] = iso_timestamp(now)
             self.append_evidence(run_id, "generation_manifest", manifest, now=now, commit=False)
+            if publication_authority is not None and status == "completed":
+                # Same transaction as the manifest (and the publication when the
+                # caller commits it): both rows exist or neither does.
+                authority = {
+                    "schema": EVIDENCE_SCHEMA_VERSION,
+                    "generation_run_id": run_id,
+                    "workspace_id": self.workspace_id,
+                    "job_id": manifest.get("job_id"),
+                    **{part: publication_authority[part] for part in PUBLICATION_AUTHORITY_PARTS},
+                }
+                self.append_evidence(run_id, PUBLICATION_AUTHORITY_EVIDENCE_TYPE, authority, now=now, commit=False)
         self.append_audit(f"generation_{status}", {"error_category": safe_feedback_text(error_category, 80)}, run_id=run_id, now=now, commit=False)
         event_type = {
             "cancelled": "cancellation",
@@ -1309,11 +1370,12 @@ class ForensicStore:
     def append_evidence(self, run_id: str, evidence_type: str, evidence: dict[str, Any], *, now: dt.datetime | None = None, commit: bool = True) -> str:
         now = now or utc_now()
         evidence_id = self.new_id("evidence")
-        body, digest = (
-            bounded_digest_json(evidence)
-            if evidence_type == "generation_manifest"
-            else digest_json(evidence)
-        )
+        if evidence_type == "generation_manifest":
+            body, digest = bounded_digest_json(evidence)
+        elif evidence_type == PUBLICATION_AUTHORITY_EVIDENCE_TYPE:
+            body, digest = bounded_digest_json(evidence, max_bytes=MAX_PUBLICATION_AUTHORITY_BYTES)
+        else:
+            body, digest = digest_json(evidence)
         expiry, original = self._retention(now)
         self.connection.execute(
             "insert into sqag_generation_evidence (evidence_id, run_id, workspace_id, evidence_type, evidence_schema_version, evidence_json, evidence_sha256, created_at, retention_expires_at, original_retention_expires_at, legal_hold) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

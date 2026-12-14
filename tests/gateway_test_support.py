@@ -61,6 +61,20 @@ class FixtureHttpResponse:
         return self.body if limit < 0 else self.body[:limit]
 
 
+_UNCHECKED = object()
+
+
+def assert_one_send_settled(test, spend, operation, route, cost, outcome, usage=_UNCHECKED):
+    """One send reserved for its operation and model, then settled once with its reported cost and
+    outcome: answered (a body or a complete HTTP error came back) or no_answer (anything else)."""
+    spend.reserve.assert_called_once_with(operation=operation, model=route.model)
+    test.assertEqual(spend.settle.call_count, 1)
+    call = spend.settle.call_args
+    test.assertEqual((call.args, call.kwargs["outcome"]), ((spend.reserve.return_value, cost), outcome))
+    if usage is not _UNCHECKED:
+        test.assertEqual(call.kwargs["usage"], usage)
+
+
 def json_response(model, payload, **changes):
     return FixtureHttpResponse(responses_envelope(model, json.dumps(payload), **changes))
 

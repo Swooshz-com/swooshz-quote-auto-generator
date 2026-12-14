@@ -14,7 +14,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from tests import test_synthesis_contract_repair as synthesis
-from tests.gateway_test_support import REVISE_LINE_ANSWER_TEXT, responses_envelope, synthetic_configuration
+from tests.gateway_test_support import (REVISE_LINE_ANSWER_TEXT, assert_one_send_settled, responses_envelope,
+                                        synthetic_configuration)
 from tests.test_ai_response_contracts import canonical_draft
 from tests.test_basis_quantity_retention import MEASURED_NOTE, draft
 from tests.test_openai_draft_request_contract import synthetic_image
@@ -283,9 +284,8 @@ class ImageObservationGatewayTest(unittest.TestCase):
                             self.assertEqual(result["output"], reply["output"])
                         self.assertTrue(response.closed)
                         opener.open.assert_called_once()
-                        spend.reserve.assert_called_once_with()
                         cost = None if truncated else 0.125
-                        spend.settle.assert_called_once_with(spend.reserve.return_value, cost)
+                        assert_one_send_settled(self, spend, operation, route, cost, "no_answer" if truncated else "answered")
                         budget.claim.assert_called_once_with(operation, route.model)
                         tokens = {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}
                         budget.finish.assert_called_once_with(tokens if status == 200 and not truncated else None, cost_usd=cost)
@@ -321,8 +321,7 @@ class ImageObservationGatewayTest(unittest.TestCase):
                         self.assertFalse(error.retryable)
                         self.assertTrue(response.closed)
                         opener.open.assert_called_once()
-                        spend.reserve.assert_called_once_with()
-                        spend.settle.assert_called_once_with(spend.reserve.return_value, None)
+                        assert_one_send_settled(self, spend, operation, route, None, "no_answer")
                         budget.claim.assert_called_once_with(operation, route.model)
                         budget.finish.assert_called_once_with(None, cost_usd=None)
                         telemetry.assert_called_once()
@@ -368,7 +367,7 @@ class ImageObservationGatewayTest(unittest.TestCase):
                         self.assertEqual(error.diagnostics["provider_error_code"], "invalid_image")
                     self.assertTrue(response.closed)
                     opener.open.assert_called_once()
-                    spend.settle.assert_called_once_with(spend.reserve.return_value, 0.125)
+                    assert_one_send_settled(self, spend, operation, route, 0.125, "answered", usage=None)
                     telemetry.assert_called_once()
                     self.assertNotIn(CANARY, json.dumps(telemetry.call_args.args))
 
@@ -438,8 +437,8 @@ class ImageObservationGatewayTest(unittest.TestCase):
                 else:
                     read.assert_called_once_with(limit + 1)
                 opener.open.assert_called_once()
-                spend.reserve.assert_called_once_with()
-                spend.settle.assert_called_once_with(spend.reserve.return_value, None if body_failure else 0.125)
+                assert_one_send_settled(self, spend, operation, route, None if body_failure else 0.125,
+                                        "no_answer" if body_failure else "answered")
                 telemetry.assert_called_once()
                 self.assertEqual(telemetry.call_args.args[2], "failed" if expected else "success")
                 self.assertFalse(telemetry.call_args.args[4]["retry_pending"])
@@ -491,8 +490,8 @@ class ImageObservationGatewayTest(unittest.TestCase):
                                      ["output"], payload["output"])
                 self.assertTrue(response.closed)
                 opener.open.assert_called_once()
-                spend.reserve.assert_called_once_with()
-                spend.settle.assert_called_once_with(spend.reserve.return_value, None if failure else 0.125)
+                assert_one_send_settled(self, spend, operation, route, None if failure else 0.125,
+                                        "no_answer" if failure else "answered")
                 telemetry.assert_called_once()
                 self.assertFalse(telemetry.call_args.args[4]["retry_pending"])
                 self.assertNotIn(CANARY, json.dumps(telemetry.call_args.args))
@@ -516,7 +515,7 @@ class ImageObservationGatewayTest(unittest.TestCase):
                 self.assertEqual(caught.exception.reason, "response_framing")
                 self.assertFalse(caught.exception.retryable)
                 opener.open.assert_called_once()
-                spend.settle.assert_called_once_with(spend.reserve.return_value, None)
+                assert_one_send_settled(self, spend, operation, route, None, "no_answer")
                 telemetry.assert_called_once()
                 self.assertTrue(response.closed)
 
@@ -531,7 +530,7 @@ class ImageObservationGatewayTest(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "response_framing")
         self.assertFalse(caught.exception.retryable)
         opener.open.assert_called_once()
-        spend.settle.assert_called_once_with(spend.reserve.return_value, None)
+        assert_one_send_settled(self, spend, "basis_line", route, None, "no_answer")
         telemetry.assert_called_once()
         self.assertNotIn(CANARY, json.dumps(telemetry.call_args.args))
 
@@ -574,8 +573,8 @@ class ImageObservationGatewayTest(unittest.TestCase):
                 self.assertFalse(any(key.startswith(("provider_error_", "responses_")) for key in error.diagnostics))
                 opener.open.assert_called_once()
                 gateway._sleep.assert_not_called()
-                spend.reserve.assert_called_once_with()
-                spend.settle.assert_called_once_with(spend.reserve.return_value, None)
+                # A complete status with no body is still an answer: settled, cost unknown.
+                assert_one_send_settled(self, spend, operation, route, None, "answered", usage=None)
                 budget.claim.assert_called_once_with(operation, route.model)
                 budget.finish.assert_called_once_with(None, cost_usd=None)
                 telemetry.assert_called_once()
@@ -632,7 +631,7 @@ class ImageObservationGatewayTest(unittest.TestCase):
                 self.assertEqual(caught.exception.diagnostics["response_contract_reason"], expected)
                 self.assertNotIn(CANARY, json.dumps(telemetry.call_args.args))
                 opener.open.assert_called_once()
-                spend.settle.assert_called_once_with(spend.reserve.return_value, 0.125)
+                assert_one_send_settled(self, spend, operation, route, 0.125, "answered")
 
     def test_explicit_refusal_and_incompleteness_precede_schema_classification(self):
         cases = (
@@ -666,7 +665,7 @@ class ImageObservationGatewayTest(unittest.TestCase):
                 self.assertIs(caught.exception.diagnostics.get("refusal_present", False), response_state == "response_refused")
                 self.assertNotIn(CANARY, json.dumps(telemetry.call_args.args))
                 opener.open.assert_called_once()
-                spend.settle.assert_called_once_with(spend.reserve.return_value, 0.125)
+                assert_one_send_settled(self, spend, operation, route, 0.125, "answered")
 
     def test_success_uses_the_actual_larger_transport_limit(self):
         limit = ai_gateway.MAX_RESPONSE_BYTES
@@ -736,7 +735,7 @@ class ImageObservationGatewayTest(unittest.TestCase):
                 self.assertNotIn(CANARY, json.dumps(error.diagnostics))
                 self.assertTrue(response.closed)
                 opener.open.assert_called_once()
-                spend.settle.assert_called_once_with(spend.reserve.return_value, None)
+                assert_one_send_settled(self, spend, operation, route, None, "no_answer")
                 telemetry.assert_called_once()
                 self.assertFalse(telemetry.call_args.args[4]["retry_pending"])
 
@@ -765,7 +764,9 @@ class ImageObservationGatewayTest(unittest.TestCase):
                     self.assertTrue(failed_response.closed)
                 self.assertEqual(opener.open.call_count, 2)
                 self.assertEqual(spend.reserve.call_count, 2)
-                self.assertEqual([call.args[1] for call in spend.settle.call_args_list], [None, 0.125])
+                # A pre-response failure is no answer; a complete transient HTTP error is an answer.
+                self.assertEqual([(call.args[1], call.kwargs["outcome"]) for call in spend.settle.call_args_list],
+                                 [(None, "answered" if failure is urllib.error.HTTPError else "no_answer"), (0.125, "answered")])
                 sleep.assert_called_once_with(2.0)
                 self.assertEqual([call.args[2] for call in telemetry.call_args_list], ["failed", "success"])
                 first_details = telemetry.call_args_list[0].args[4]
@@ -812,9 +813,9 @@ class ImageObservationGatewayTest(unittest.TestCase):
                 self.assertEqual(diagnostic["batch_failure_reason"], batch_reason)
                 self.assertEqual(diagnostic["attempt_number"], 1)
                 transport.send.assert_called_once()
-                spend.reserve.assert_called_once_with()
                 cost = 0.125 if usage else None
-                spend.settle.assert_called_once_with(spend.reserve.return_value, cost)
+                assert_one_send_settled(self, spend, operation, route, cost, "answered",
+                                        usage={"input_tokens": 2, "output_tokens": 1, "total_tokens": 3} if usage else None)
                 budget.claim.assert_called_once_with(operation, route.model)
                 budget.finish.assert_called_once_with(
                     {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3} if usage else None, cost_usd=cost)
