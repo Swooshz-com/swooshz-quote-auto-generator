@@ -59,7 +59,8 @@ LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} 
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
 GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
 COMMON_STEPS = (
-    'Check out repository', 'Set up Python', 'Set up Node.js', 'Provision hosted LibreOffice and fonts',
+    'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
+    'Provision hosted LibreOffice and fonts',
     'Verify hosted LibreOffice and font readiness', 'Install Node dependencies',
     'Install Playwright Chromium', 'Assert disposable PostgreSQL service is major version 17',
 )
@@ -208,7 +209,7 @@ def validate_commands(document, workflow, package, pinned=None):
             shared = environment
         elif environment != shared:
             raise ValueError(f'Validate app work jobs must share one environment and service: {name}')
-        if list(blocks)[:6] != list(COMMON_STEPS[:6]) or not set(COMMON_STEPS) <= set(blocks):
+        if list(blocks)[:7] != list(COMMON_STEPS[:7]) or not set(COMMON_STEPS) <= set(blocks):
             raise ValueError(f'Validate app work job setup differs: {name}')
         texts = [blocks[step] for step in COMMON_STEPS]
         if common is None:
