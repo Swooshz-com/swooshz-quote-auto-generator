@@ -1037,6 +1037,13 @@ Windows publication paths bounded; evidence stays under `_logs/browser/`.
 It checks suggestion selection after Output, a distinct catalog positive
 control, forged suggestion prices, FX editing and reopening, persisted visible
 Dashboard search, protected download identity, and actual XLSX row amounts.
+Its Output price-edit debounce check runs the real commit and save-queue code on
+a fake clock: Enter commits, the render's nested change and focusout cannot commit
+again, a second edit replaces the first timer, and the one save fired by hand
+carries the last price. Two broken copies of that code (a queue that keeps the old
+timer, a commit that saves at once) must fail it. Browser checks that a draft save
+did not happen read the page's save owner after a real signal, never after a fixed
+wait, and each has a positive control that the same probe sees a queued save.
 No live provider is used. Retain existing authority, generator and commercial
 regressions and require complete exact-head CI, including native output.
 
@@ -1533,7 +1540,11 @@ the dot and the name "What's new, new update", and opening marks only the newest
 after a reload (B1); a newer note brings the dot back and only notes newer than the last seen are New, with the count
 (B2); Full changelog lists every note newest first in the same panel, an older row opens it, Back to latest returns
 (B3); no notes says "No updates yet" with no dot (B4); a failed read says "Updates could not be loaded" with its
-reference, in exactly the empty state's layout, no dot, and opening again tries again (B5); note text that looks like
+reference, in exactly the empty state's layout, no dot, and opening again tries again (B5); a list in the wrong shape
+(a month or day out of range, a blank or non-text title, a point that is not text, a missing or non-list `points`, a null or non-object
+entry, `entries` missing or not a list, a bare list, a body that is not JSON) shows the same error state with no
+reference and no dot, never part of the list, even beside a good note, and a malformed reference is never shown
+(B5 wrong shape); note text that looks like
 markup shows as text (B6); Tab reaches every control with a focus ring, Escape closes only the panel and gives the
 bell its focus back, a click outside closes it, and it never opens over a dialog (B7); at 1440, 1280, 1024, 880, 520
 and 375 px nothing overlaps or scrolls sideways and every existing top-bar control keeps its row, size and order
@@ -1542,7 +1553,8 @@ over a dimmed page that a tap closes (B8; from 504 to 551 px the one-line title 
 overlap and scroll are checked at 520); at every width from 300 to 1340 px, on the dashboard and in the quote
 workspace, the logo, the title's lines, the labels' lines and the top bar's height match the bell hidden (the bell's
 room may squeeze the logo by up to 2 px in the wrapped bar and 4 px from about 500 to 560 px, where the title may
-wrap; from 1261 px the logo stays 40 px and labels one line), nothing scrolls sideways, and the open panel stays on the screen, also at tablet sizes
+wrap; from 1261 px the logo stays 40 px, labels stay one line, and the title may take a second line, about 1271 to
+1324 px, but never a third, and the top bar is never taller than with the bell hidden), nothing scrolls sideways, and the open panel stays on the screen, also at tablet sizes
 and 500 px high windows (B8 sweep; where the bar wraps, 881 to 1260 px, the panel hangs from the top bar's right
 edge); blocked storage still shows the dot and opens the panel (B9). This browser
 remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the

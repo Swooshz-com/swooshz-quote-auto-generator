@@ -631,13 +631,13 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 
 ## Required Checks
 
-Three active repository rulesets (read 2026-12-13):
+Three active repository rulesets (read 2026-12-14):
 
 - `protect-main` (default branch): changes arrive through a pull request (merge
-  commits only), the branch cannot be deleted, and three status checks from
+  commits only), the branch cannot be deleted, and four status checks from
   GitHub Actions must pass.
 - `Toolkit: protected default branch` (default branch): the same pull request
-  rule and the same three checks.
+  rule and the same four checks.
 - `Toolkit: no force pushes` (every branch): blocks force pushes.
 
 The required checks, on both default-branch rulesets:
@@ -645,15 +645,17 @@ The required checks, on both default-branch rulesets:
 - `Quote Basis click budget` (owner approval 2026-11-19).
 - `personal-data` (the Personal data guard).
 - `plain-text` (the Plain-Text Check).
+- `Validate app` (the full app test suite; owner approval 2026-12-14, after it
+  was green on `main` six runs in a row).
 
 Both rulesets require branches to be up to date with `main` before merging. No
 other check is required by GitHub; the remaining CI jobs are checked green on
 the exact pull request head before every merge but are not enforced by the
 rulesets.
 
-`Validate app` is not required yet. The owner decided on 13 Dec 2026 to add it
-to both default-branch rulesets once the split `Validate app` job is green on
-`main` twice; that ruleset change is its own owner-approved action.
+`Validate app` became required on 14 Dec 2026 (owner step 1A on the CI task), on both
+default-branch rulesets and in `.github/toolkit-programme.json`'s
+`required_checks`.
 
 ## CI Check-up
 
