@@ -48,6 +48,7 @@ class ResultHarness:
         world.fixture.generator.side_effect = self.render_fixture
         self.render_hook = None
         self.opens = []
+        self.authority, self.jobs = world.authority, world.jobs
         self.reopen()
 
     @contextmanager
@@ -64,13 +65,70 @@ class ResultHarness:
         config = {"connections": self.connection, "dialect": self.world.dialect, "clock": lambda: self.world.now}
         self.uploads = PrivateUploads(**config, backend=self.backend, backend_id="synthetic-upload-v1")
         self.results = PrivateResults(**config, backend=self.backend, backend_id=backend_id)
-        self.service = service.QuoteService(**config, authority=self.world.authority, new_id=self.world.new_id,
-                                            uploads=self.uploads, results=self.results, jobs=self.world.jobs)
+        self.service = service.QuoteService(**config, authority=self.authority, new_id=self.world.new_id,
+                                            uploads=self.uploads, results=self.results, jobs=self.jobs)
         self.runner = service.QuoteJobRunner(**{**config, "connections": connections or self.connection},
                                              uploads=self.uploads, results=self.results, steps=self.world.steps,
-                                             jobs=self.world.jobs)
+                                             jobs=self.jobs)
         self.cleanup = AbandonedResultCleanup(**{**config, "connections": self.maintenance}, backend=self.backend,
                                                backend_id=backend_id, writer_quiescent=quiescent)
+
+    def admin_execute(self, sql, params=()):
+        """An operator's statement: the PostgreSQL admin role, or the SQLite fixture connection."""
+        if self.admin:
+            with self.admin() as connection:
+                cursor = connection.execute(sql.replace("?", "%s"), params)
+                return cursor.fetchall() if cursor.description else []
+        with self.connection() as connection:
+            cursor = connection.execute(self.world.dialect.sql(sql), params)
+            return cursor.fetchall() if cursor.description else []
+
+    def use_registry(self):
+        """Replace the stand-in authority with the real registry, its quotas and the production
+        event sink, for one synthetic straight-through caller in the fixture workspace."""
+        from webapp import quote_api_registry as registry
+        from webapp.quote_api_auth import secret_verifier
+        from webapp.quote_context import QuoteContext
+        from webapp.quote_service_spend import ServiceEvents
+
+        world, credential = self.world, "N" * 21 + "A"
+        policy = json.dumps({"version": 1, "pricing_reference_ids": [world.authority.pricing_reference_id],
+                             "profile_ids": [world.authority.profile_id],
+                             "active_pricing_reference_id": world.authority.pricing_reference_id,
+                             "active_profile_id": world.authority.profile_id, "tax_rate": "0.09"})
+        self.admin_execute("insert into public.sqag_quote_api_tenants (tenant_id, workspace_id, state, policy_json, "
+                           "created_at, expires_at) values (?,?,?,?,?,?)",
+                           ("tenant.registry", world.workspace_id, "active", policy, 0, 253402300000))
+        self.admin_execute("insert into public.sqag_quote_api_callers (tenant_id, caller_id, owner_subject, "
+                           "credential_id, verifier, state, operations_mask, created_at, expires_at) "
+                           "values (?,?,?,?,?,?,?,?,?)",
+                           ("tenant.registry", "caller.registry", support.SERVICE_SUBJECT, credential,
+                            secret_verifier(bytes(range(32))), "active", 0, 0, 253402300000))
+        self.admin_execute("insert into public.sqag_quote_api_caller_grants (tenant_id, caller_id, scopes, "
+                           "caller_policy) values (?,?,?,?)",
+                           ("tenant.registry", "caller.registry", "quote.read quote.write", "straight_through"))
+        events = ServiceEvents(dialect=world.dialect, clock=lambda: world.now)
+        if self.admin:
+            real = registry.PostgresCredentialRegistry(connection_factory=world.connections, audit_sink=events)
+        else:
+            real = registry.SQLiteCredentialRegistry(connection_factory=world.connections, clock=lambda: world.now,
+                                                     audit_sink=events)
+        record = real.lookup(credential)
+        self.context = QuoteContext("service", record.owner_subject, record.tenant_id, record.workspace_id,
+                                    record.caller_id, record.revision, record.operations, "CustomerEstimateView",
+                                    record.authority_revision, (("registry_revision", record.authority_revision),),
+                                    "test-reference", record.caller_policy)
+        self.authority = service.AuthorityByMode(service=service.RegistryAuthority(registry=real,
+                                                                                   dialect=world.dialect))
+        self.jobs = service.ServiceJobAuthority(connections=world.connections, registry=real, dialect=world.dialect,
+                                                events=events)
+        self.reopen()
+
+    def charges(self, operation):
+        """The registry caller's quota.charged events for one operation."""
+        rows = self.admin_execute("select count(*) as n from public.sqag_quote_api_events where kind='quota.charged' "
+                                  "and caller_id='caller.registry' and operation=?", (operation,))
+        return int(service._row(rows[0], ("n",))["n"])
 
     def render_fixture(self, command, **kwargs):
         output = Path(command[command.index("--out") + 1])
@@ -465,6 +523,26 @@ class ResultJourneyCases:
                     self.assertEqual(h.world.request(record.request_id).state, "completed")
             self.assertEqual(h.world.provider.call_count, 2)
             self.assertEqual(len(h.result_events("PUT")), 3)
+
+    def test_one_file_download_charges_exactly_one_read_unit_on_the_real_registry(self):
+        # PR 510 G2 L4: a file download is one unit of the caller's read quota, charged once,
+        # whatever the storage verification and authority recheck after it do.
+        with self.result_world() as h:
+            h.use_registry()
+            accepted = h.create()
+            self.assertTrue(h.runner.run_once())
+            rid = accepted.request_id
+            self.assertEqual(h.world.request(rid).state, "completed")
+            before = (h.charges("artifact"), h.charges("result"))
+            self.assertEqual(set(h.service.artifact(h.context, rid, "xlsx")), {"name", "media_type", "bytes", "sha256"})
+            self.assertEqual((h.charges("artifact"), h.charges("result")), (before[0] + 1, before[1]))
+            h.service.result(h.context, rid)
+            self.assertEqual((h.charges("artifact"), h.charges("result")), (before[0] + 1, before[1] + 1))
+            if not h.admin:
+                # The fixture clock stands still, so the caller's read bucket shows the same two units.
+                count, = h.admin_execute("select poll_minute_count from public.sqag_quote_api_callers "
+                                         "where caller_id='caller.registry'")
+                self.assertEqual(service._row(count, ("poll_minute_count",))["poll_minute_count"], 2)
 
     def test_artifact_verification_discards_in_flight_reads_and_reports_only_safe_errors(self):
         with self.result_world() as h:

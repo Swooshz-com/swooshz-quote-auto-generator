@@ -3,8 +3,9 @@
 The quote service's tables live beside the staff tables in the fixture's database: the SQLite file
 (012 and 014 loaded here) or the disposable PostgreSQL 17 database, migrated to head, reached as
 sqag_runtime. The provider is a fake that counts calls; the generator is the fixture's fake unless
-a case runs the real one. Design files, artifacts, spend and quote details are plain fakes for the
-dependencies slice E supplies. All data is synthetic.
+a case runs the real one. Design files, artifacts and quote details are plain fakes for the
+dependencies slice E supplies; service sends are reserved in the real spend ledger (018). All data
+is synthetic.
 """
 from __future__ import annotations
 
@@ -28,12 +29,13 @@ from tests.test_staff_paths_unchanged import SYNTHETIC_PROVIDER_KEY, synthetic_a
 from webapp import quote_service as qs
 from webapp import quote_steps
 from webapp.api_catalogue import CATALOGUE
+from webapp.quote_service_spend import ServiceEvents, ServiceSpendLedger
 from webapp.quote_context import QuoteContext
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_TABLES = tuple(ROOT / "migrations" / name for name in (
     "012_quote_api_admission.sql", "014_quote_service.sql", "016_quote_api_private_uploads.sql",
-    "017_quote_api_staged_results.sql",
+    "017_quote_api_staged_results.sql", "018_quote_api_service_custody.sql",
 ))
 DETAIL_KEYS = ("client", "project", "company", "quote_text", "signature", "quote_date", "project_number")
 START = 1_800_000_000
@@ -72,7 +74,16 @@ class StandInAuthority:
 class StandInJobs:
     """Admits every job with no registry: this composition fixture has no registry rows. The
     worker authority fence and job events run on the real registry in test_quote_service and
-    test_quote_upload_storage."""
+    test_quote_upload_storage. Service sends still go through the real spend ledger."""
+
+    def __init__(self, dialect):
+        self.dialect = dialect
+        self.spend = ServiceSpendLedger(dialect=dialect, events=ServiceEvents(dialect=dialect))
+
+    def released(self, connection, job):
+        record = qs._Store(self.dialect).request(connection, job.workspace_id, job.request_id)
+        if record is not None and record.auth_mode == "service":
+            self.spend.quarantine(connection, record=record, job_id=job.job_id, binding=None)
 
     def bind(self, connection, context, operation, job_id, now):
         return None
@@ -114,16 +125,6 @@ class Artifacts:
         self.files[(request.request_id, kind)] = (content, sha256)
 
 
-class Spend:
-    """Records each paid-call mark with how many provider calls had run by then."""
-
-    def __init__(self, provider):
-        self.provider, self.marks = provider, []
-
-    def record(self, request):
-        self.marks.append((request.request_id, self.provider.call_count))
-
-
 class World:
     """One composed service on the fixture; `steps`, `runner`, `service` and the fakes are public."""
 
@@ -134,14 +135,14 @@ class World:
         payload = fixture.payload
         self.authority = StandInAuthority(payload["pricing_reference_id"], payload["profile_id"])
         self.details = {key: copy.deepcopy(payload[key]) for key in DETAIL_KEYS}
-        self.designs, self.artifacts, self.spend = Designs(), Artifacts(), Spend(provider)
+        self.designs, self.artifacts = Designs(), Artifacts()
         self.briefs, self.renders = [], 0
         self.cores = quote_steps.FeatureCores.from_server(s)
         self.steps = quote_steps.FeatureSteps(
-            cores=self.cores, designs=self.designs, artifacts=self.artifacts, spend=self.spend,
+            cores=self.cores, designs=self.designs, artifacts=self.artifacts,
             session_view=lambda request: fixture.auth, quote_details=lambda request: copy.deepcopy(self.details))
         authority = qs.AuthorityByMode(service=self.authority, staff=self.authority)
-        self.jobs = StandInJobs()
+        self.jobs = StandInJobs(dialect)
         self.service = qs.QuoteService(connections=connections, dialect=dialect, authority=authority,
                                        clock=lambda: self.now, new_id=self.new_id, jobs=self.jobs)
         self.runner = qs.QuoteJobRunner(connections=connections, dialect=dialect, steps=self.steps,
@@ -181,6 +182,14 @@ class World:
     def job(self, job_id):
         with self.connections() as connection:
             return qs._Store(self.dialect).job(connection, self.workspace_id, job_id)
+
+    def attempts(self, request_id):
+        """(ordinal, state, outcome) of every spend attempt the request's jobs reserved."""
+        with self.connections() as connection:
+            rows = connection.execute(self.dialect.sql(
+                "select ordinal, state, outcome from public.sqag_quote_api_spend_attempts where request_id=? "
+                "order by job_id, ordinal"), (request_id,)).fetchall()
+        return [tuple(qs._row(row, ("ordinal", "state", "outcome")).values()) for row in rows]
 
     def price(self, request_id):
         record = self.request(request_id)

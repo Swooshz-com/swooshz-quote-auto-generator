@@ -96,7 +96,8 @@ class QuoteSpendOperation:
     def tracks(self, operation):
         return operation in OPERATIONS[self.binding.category]
 
-    def reserve(self):
+    def reserve(self, *, operation=None, model=None):
+        # The staff ledger keeps one cost slot per send; the gateway's operation and model are not stored.
         def append(attempts):
             attempts.append(False)
             return len(attempts)
@@ -106,7 +107,8 @@ class QuoteSpendOperation:
             raise QuoteSpendUnavailable()
         return ordinal
 
-    def settle(self, ordinal, cost):
+    def settle(self, ordinal, cost, *, outcome=None, usage=None):
+        # The staff attempts_json records the admitted cost only (outcome and usage are ignored).
         admitted = settle_cost(cost)
         def finish(attempts):
             if 0 < ordinal <= len(attempts) and attempts[ordinal - 1] is False:

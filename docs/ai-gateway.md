@@ -274,6 +274,14 @@ diagnosis even when the provider supplies no details. A fully received response
 can still supply a valid reported cost when its output is refused or unfinished.
 Retries keep the original model, provider, tier and parser.
 
+Each send is reserved with its operation and model before it leaves and settled
+once afterwards with its reported cost, admitted usage and an outcome. The outcome
+is `answered` when the provider returned a body or a complete HTTP error response
+(including a final 1xx, 204, 205 or 304), and `no_answer` for everything else: no
+response, a cut-off, oversized or badly framed one, or a local failure. A staff
+draft records cost only; a service job records the outcome in its spend ledger
+(`docs/quotation-api-v1.md`), where `no_answer` leaves the send uncertain.
+
 Operation correlation has a scoped owner. Nested operations restore the exact enclosing operation, counters and usage on every exit, including logging failures. Missing or invalid configuration and credentials record validation at attempt zero. Actual sends retain one terminal record each; full-analysis and metadata owners keep correlation until business admission completes.
 
 Only completed, coherent assistant text from the captured model proceeds to the

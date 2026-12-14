@@ -19,22 +19,28 @@ one unit of the caller's read quota (RATE_LIMITED) -> owner, expiry and payload.
 RESULT_EXPIRED or RESULT_NOT_READY after the charge keeps the charge.
 
 Lock order, every transaction that takes more than one: claim lock (claims only) -> workspace ->
-tenant -> caller -> request -> job -> upload or result attempt. The only runner transaction
-that takes registry rows is the paid mark (tenant then caller FOR SHARE, before request and job).
+tenant -> caller -> request -> job -> upload, result or spend attempt. The only runner
+transactions that take registry rows are the paid mark and each spend reservation (workspace,
+then tenant, then caller FOR SHARE, before request and job).
 
 Service job authority (#306 E4, migration 018): every service command records the authority
 its job is admitted under (ServiceJobAuthority.bind, in the command's transaction). The worker
-checks it again at claim (plain reads, never waiting) and before the paid mark (locked). A job
-whose tenant or caller was revoked, disabled or expired, whose authority revision or client
-settings changed, whose operation left the caller's scopes, whose workspace is not an active
-sandbox, or whose authority row is missing ends failed AUTH_REQUIRED with no paid call and no
-attempt counted. Key rotation alone does not stop it. Claims, refusals and job ends of service
-jobs write content-free events (webapp.quote_service_spend.ServiceEvents) in the same transaction.
+checks it again at claim (plain reads, never waiting), before the paid mark and before every
+provider send (locked). A job whose tenant or caller was revoked, disabled or expired, whose
+authority revision or client settings changed, whose operation left the caller's scopes, whose
+workspace is not an active sandbox, or whose authority row is missing ends failed AUTH_REQUIRED
+with no paid call and no attempt counted. Key rotation alone does not stop it. Claims, refusals,
+spend attempts and job ends of service jobs write content-free events
+(webapp.quote_service_spend.ServiceEvents) in the same transaction.
 
 Paid step rule: the runner records the paid draft step and commits before calling the
-drafter. A job reclaimed while that mark is set, or a drafter that raised, ends
-RECOVERY_REQUIRED and never makes a second paid call. Unpaid steps rerun, three claims at most.
-At most max_running jobs run at once under an unexpired lease, across every runner.
+drafter. A service draft reserves every provider send first (ServiceSpendLedger, one committed
+`reserved` row per send under the locked fence) and settles it after. A job reclaimed while the
+mark is set, or a drafter that raised, ends RECOVERY_REQUIRED and never makes a second paid call,
+unless it is a service job with no spend attempt at all: then no send was made, so the mark is
+cleared and the job reruns as unpaid work. Staff jobs have no ledger and always end
+RECOVERY_REQUIRED. Unpaid steps rerun, three claims at most. At most max_running jobs run at once
+under an unexpired lease, across every runner.
 """
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ from webapp.quote_api_auth import ERROR_STATUS
 from webapp.quote_api_registry import (JOB_OPERATIONS, JobBinding, RegistryDenied, RegistryError, RegistryLimited,
                                        validate_policy)
 from webapp.quote_context import QuoteContext
+from webapp.quote_service_spend import ServiceSpendLedger, ServiceSpendOperation
 from webapp.quote_states import JOB_TRANSITIONS, POLICY_TRANSITIONS
 
 
@@ -228,7 +235,9 @@ class StepOutcome:
 class QuoteSteps(Protocol):
     """The feature code the jobs run. draft is the paid AI step; price and export are not paid."""
 
-    def draft(self, request: RequestRecord) -> StepOutcome: ...
+    def draft(self, request: RequestRecord, *, spend=None) -> StepOutcome:
+        """spend: a service job's ServiceSpendOperation, bound to every provider send the draft
+        makes; None for a staff job."""
 
     def price(self, request: RequestRecord) -> StepOutcome: ...
 
@@ -351,12 +360,14 @@ def body_digest(body: dict[str, Any]) -> str:
 
 class _Store:
     """SQL shared by the service and the runner; every write is a compare-and-swap.
-    ended(connection, job, state, error_code), when given, runs in the transaction that moves a
-    job to completed or failed, so a job's end and its event commit together."""
+    jobs (a JobAuthority), when given: its released(connection, job) runs in the transaction that
+    ends a job or clears its paid mark (spend attempts still `reserved` become `uncertain`), then
+    its ended(connection, job, state, error_code) in the transaction that moves a job to completed
+    or failed, so a job's end and its events commit together."""
 
-    def __init__(self, dialect, *, ended=None):
+    def __init__(self, dialect, *, jobs=None):
         self.d = dialect
-        self._ended = ended
+        self._jobs = jobs
 
     def x(self, connection, text, params=()):
         return connection.execute(self.d.sql(text), tuple(params))
@@ -429,8 +440,12 @@ class _Store:
                         [job.workspace_id, job.job_id, job.state, job.attempts, job.lease_token or ""])
         if cursor.rowcount != 1:
             raise _Conflict()
-        if self._ended is not None and state != job.state and state in ("completed", "failed"):
-            self._ended(connection, job, state, changes.get("error_code"))
+        ended = state != job.state and state in ("completed", "failed")
+        if self._jobs is not None and (ended or (job.paid_step is not None and changes.get("paid_step", 1) is None)):
+            # No job leaves running or its paid mark with a send whose outcome was never recorded.
+            self._jobs.released(connection, job)
+        if self._jobs is not None and ended:
+            self._jobs.ended(connection, job, state, changes.get("error_code"))
         return JobRecord(**{**job.__dict__, **changes})
 
     def job_authority(self, connection, workspace_id, job_id) -> JobBinding | None:
@@ -583,7 +598,12 @@ class JobVerdict:
 
 
 class JobAuthority(Protocol):
-    """Service jobs' admitted authority, worker fence and events (ServiceJobAuthority)."""
+    """Service jobs' admitted authority, worker fence, spend ledger and events (ServiceJobAuthority).
+    spend: the ServiceSpendLedger every service send is reserved in; None refuses service drafts."""
+
+    spend: Any
+
+    def released(self, connection, job: JobRecord) -> None: ...
 
     def bind(self, connection, context: QuoteContext, operation: str, job_id: str, now: int) -> None: ...
 
@@ -601,14 +621,19 @@ class ServiceJobAuthority:
 
     bind() records the admitting authority with the job, inside the command's locked fence.
     check() is the worker fence: lock=False at claim (plain reads, so a claim never waits on
-    registry rows), lock=True before paid work (tenant then caller FOR SHARE, before the request
-    and job locks). Staff jobs have no registry, no binding and no events (E5 adds their fence).
-    It refuses to start until migration 018 is applied and its runtime grants are exact."""
+    registry rows), lock=True before the paid mark and before every send (the workspace share
+    lock, then tenant then caller FOR SHARE, before the request and job locks), so a suspension,
+    revoke or policy change either commits first and the check refuses, or waits for it. `spend`
+    is the job ledger every service send is reserved in. Staff jobs have no registry, no binding,
+    no ledger and no events (E5 adds their fence). It refuses to start until migration 018 is
+    applied and its runtime grants are exact."""
 
-    def __init__(self, *, connections, registry, dialect, events):
+    def __init__(self, *, connections, registry, dialect, events, spend: ServiceSpendLedger | None = None):
         self._registry = registry
+        self._dialect = dialect
         self._store = _Store(dialect)
         self._events = events
+        self.spend = spend if spend is not None else ServiceSpendLedger(dialect=dialect, events=events)
         try:
             _Transactions(connections, dialect).run(dialect.require_service_custody)
         except Exception:
@@ -634,6 +659,9 @@ class ServiceJobAuthority:
         binding = self._store.job_authority(connection, record.workspace_id, job_id)
         if binding is None or (binding.tenant_id, binding.caller_id) != (record.tenant_id, record.caller_id):
             return JobVerdict(binding, True)
+        if lock:
+            # The workspace share lock first (global order workspace, tenant, caller): an active sandbox only.
+            workspace_open = self._dialect.lock_active_result_workspace(connection, record.workspace_id)
         try:
             self._registry.revalidate_job(
                 connection, binding, caller_policy=record.caller_policy, lock="share" if lock else None)
@@ -641,11 +669,12 @@ class ServiceJobAuthority:
             return JobVerdict(binding, True)
         except RegistryError:
             raise ServiceError("CAPACITY_UNAVAILABLE") from None
-        # The workspace after the registry rows: a service job needs an active sandbox row.
-        rows = self._store.x(connection, "select state, sandbox from public.sqag_quote_workspaces where workspace_id=?",
-                             (record.workspace_id,)).fetchall()
-        workspace = _row(rows[0], ("state", "sandbox")) if len(rows) == 1 else None
-        return JobVerdict(binding, workspace != {"state": "active", "sandbox": 1})
+        if not lock:
+            # The claim reads the workspace after the registry rows: a service job needs an active sandbox row.
+            rows = self._store.x(connection, "select state, sandbox from public.sqag_quote_workspaces "
+                                 "where workspace_id=?", (record.workspace_id,)).fetchall()
+            workspace_open = len(rows) == 1 and _row(rows[0], ("state", "sandbox")) == {"state": "active", "sandbox": 1}
+        return JobVerdict(binding, workspace_open is not True)
 
     def _job_event(self, kind, outcome, record, job_id, binding):
         return {"kind": kind, "outcome": outcome, "workspace_id": record.workspace_id,
@@ -666,6 +695,13 @@ class ServiceJobAuthority:
         outcome = "completed" if state == "completed" else error_code
         self._events.stage(connection, self._job_event("job.ended", outcome, record, job.job_id, binding))
 
+    def released(self, connection, job):
+        record = self._store.request(connection, job.workspace_id, job.request_id)
+        if record is None or record.auth_mode != "service":
+            return
+        binding = self._store.job_authority(connection, job.workspace_id, job.job_id)
+        self.spend.quarantine(connection, record=record, job_id=job.job_id, binding=binding)
+
 
 class QuoteService:
     """Commands and reads for quote requests. Owns admission order, state rules and receipts."""
@@ -677,7 +713,7 @@ class QuoteService:
             raise ValueError("Private result custody requires private inputs")
         self._tx = _Transactions(connections, dialect)
         self._jobs = jobs
-        self._store = _Store(dialect, ended=None if jobs is None else jobs.ended)
+        self._store = _Store(dialect, jobs=jobs)
         self._authority = authority
         self._clock = clock
         self._new_id = new_id or (lambda prefix: prefix + secrets.token_hex(16))
@@ -1157,7 +1193,7 @@ class QuoteJobRunner:
         self._tx = _Transactions(connections, dialect)
         # Without a job authority every service job is refused at claim (fail closed).
         self._jobs = jobs
-        self._store = _Store(dialect, ended=None if jobs is None else jobs.ended)
+        self._store = _Store(dialect, jobs=jobs)
         self._steps = steps
         self._clock = clock
         self._new_token = new_token or (lambda: secrets.token_hex(16))
@@ -1208,7 +1244,8 @@ class QuoteJobRunner:
         if record.expired(now):
             self._store.close(connection, record, job, now, request_state="expired", error_code="RESULT_EXPIRED")
             return "closed"
-        if job.paid_step is not None:
+        unsent = job.paid_step is not None and self._unsent(connection, job, record)
+        if job.paid_step is not None and not unsent:
             # The paid call may have run: never call it again.
             self._store.close(connection, record, job, now, request_state="failed", error_code="RECOVERY_REQUIRED")
             return "closed"
@@ -1222,8 +1259,12 @@ class QuoteJobRunner:
             self._refuse(connection, record, job, now, verdict)
             return "closed"
         token = self._new_token()
+        # A service job marked paid with no spend attempt made no send (every send reserves first,
+        # under the job lock this claim holds): clear the mark and rerun it as unpaid work. The old
+        # worker's lease token no longer matches, so it cannot reserve a send.
         self._store.update_job(connection, job, now, state="running", lease_token=token,
-                               lease_expires_at=now + self._lease, attempts=job.attempts + 1)
+                               lease_expires_at=now + self._lease, attempts=job.attempts + 1,
+                               **({"paid_step": None} if unsent else {}))
         if verdict.binding is not None:
             self._jobs.claimed(connection, record, job.job_id, verdict.binding)
         return JobClaim(job.workspace_id, job.job_id, job.request_id, job.kind, token, job.attempts + 1)
@@ -1235,6 +1276,45 @@ class QuoteJobRunner:
         if self._jobs is None:
             return JobVerdict(None, True)
         return self._jobs.check(connection, record, job_id, lock=lock)
+
+    def _unsent(self, connection, job, record) -> bool:
+        """True only for a service job whose ledger holds no spend attempt: it made no provider send.
+        A staff job has no ledger, so its sends cannot be proved absent."""
+        ledger = None if self._jobs is None else self._jobs.spend
+        return (record.auth_mode == "service" and ledger is not None
+                and not ledger.attempts(connection, job.workspace_id, job.job_id))
+
+    def _spend_for(self, claim, record):
+        """The service job's send accounting for one paid draft; None for a staff job."""
+        if record.auth_mode != "service":
+            return None
+        ledger = None if self._jobs is None else self._jobs.spend
+        if ledger is None:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        return ServiceSpendOperation(ledger=ledger, transactions=self._tx.run, clock=self._clock,
+                                     fence=lambda connection: self._send_fence(connection, claim))
+
+    def _send_fence(self, connection, claim):
+        """Before each provider send: the locked authority check (workspace, tenant, caller), then
+        the exact claim (request and job locks, lease token, generation, unexpired lease) with the
+        paid mark set. None refuses the send; a refusal by authority commits its event."""
+        ahead = self._store.request(connection, claim.workspace_id, claim.request_id)
+        if ahead is None or ahead.auth_mode != "service":
+            return None
+        verdict = self._job_check(connection, ahead, claim.job_id, lock=True)
+        held = self._held(connection, claim, self._now())
+        if held is None:
+            return None
+        job, record = held
+        if (job.paid_step != "draft"
+                or (record.auth_mode, record.tenant_id, record.caller_id) != (ahead.auth_mode, ahead.tenant_id,
+                                                                              ahead.caller_id)):
+            return None
+        if verdict.refused:
+            if self._jobs is not None:
+                self._jobs.refused(connection, record, job.job_id, verdict.binding)
+            return None
+        return record, job, verdict.binding
 
     def _refuse(self, connection, record, job, now, verdict):
         """End a job whose authority changed: no paid call, AUTH_REQUIRED (a claim already made stays counted).
@@ -1282,9 +1362,15 @@ class QuoteJobRunner:
             if step == "private_export":
                 self._run_private_export(claim, record)
                 return
+            spend = None
             try:
                 if step == "draft":
-                    outcome = self._steps.draft(record)
+                    spend = self._spend_for(claim, record)
+                    outcome = self._steps.draft(record, spend=spend)
+                    if spend is not None and spend.failed:
+                        # A refused or failed reservation or settlement, or a send with no answer:
+                        # whatever the draft returned, its paid outcome is not fully recorded.
+                        raise ServiceError("RECOVERY_REQUIRED")
                 elif step == "price":
                     outcome = self._steps.price(record)
                 else:
@@ -1493,9 +1579,13 @@ class QuoteJobRunner:
                 raise ServiceError("CAPACITY_UNAVAILABLE")
             manifest, contents = self._uploads.load(record, claim)
             self._tx.run(lambda connection: fence(connection, manifest))
-            outcome = self._steps.draft_private(record, contents, before_analysis=before_analysis)
+            spend = self._spend_for(claim, record)
+            outcome = self._steps.draft_private(record, contents, before_analysis=before_analysis, spend=spend)
             if type(outcome) is not StepOutcome or (outcome.status == "ok" and not marked):
                 raise TypeError("Invalid private draft outcome")
+            if spend is not None and spend.failed:
+                # A send's outcome is not fully recorded, whatever the draft returned.
+                raise ServiceError("RECOVERY_REQUIRED")
         except Exception as exc:
             if marked:
                 self._tx.run(lambda connection: self._step_raised(connection, claim, "draft"))
@@ -1531,7 +1621,11 @@ class QuoteJobRunner:
         if held is None:
             return
         job, record = held
-        if step == "draft":
+        if step == "draft" and job.paid_step == "draft" and self._unsent(connection, job, record):
+            # A service draft with no spend attempt made no send: clear the mark and give the lease
+            # back, so a later claim reruns it as unpaid work (three claims at most).
+            self._store.update_job(connection, job, now, paid_step=None, lease_expires_at=now)
+        elif step == "draft":
             # The provider outcome is uncertain: never retry a paid call.
             self._store.close(connection, record, job, now, request_state="failed", error_code="RECOVERY_REQUIRED")
         else:
