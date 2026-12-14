@@ -189,6 +189,7 @@ def koncept_catalog_sale_unit_price(item_id: str) -> float:
 
 def draft_prompt(payload, **options):
     """The draft prompt as production builds it: from the payload's own catalogue, size stop included."""
+    options.setdefault("trade_know_how_pack", webapp.trade_know_how.active_pack())
     return webapp.build_quote_draft_prompt(payload, prompt_catalog=webapp.prompt_catalog_for_payload(payload),
                                            input_tokens=int(SYNTHETIC_DRAFT_CONFIG["OPENROUTER_DRAFT_INPUT_TOKENS"]), **options)
 
