@@ -255,9 +255,15 @@ keeps the `Validate app` name, fails unless all three succeeded and proves the
 legs ran every discovered Python test exactly once (see CI layout and time
 budgets below). `prerequisites` means
 `${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}`; `none`
-means no step-level condition or scope override. No `Validate app` job or step
-may use `always()`: GitHub never cancels a running job or step whose condition
-stays true, so a new push could not cancel the older run's work. Command,
+means no step-level condition or scope override. No `Validate app` work job or
+step may use `always()`: GitHub never cancels a running job or step whose
+condition stays true, so a new push could not cancel the older run's work. The
+only `always()` is the job condition of the two waiting checks, `validate` and
+`quote-basis-click-budget`, which only wait: GitHub counts a skipped job as
+passed, and `!cancelled()` would skip them in a run cancelled before they start,
+so they must run and fail there. Both wait with
+`node repo/scripts/run-tests.cjs --verify-jobs <job id>` right after checkout,
+and each set in that script equals its job's `needs`. Command,
 condition and scope changes require review of this table, including any intentional narrowing. Extra shell
 wrappers or failure suppression in these steps are rejected by the contract,
 which also compares the workflow header and the four jobs with the pinned copy
@@ -294,8 +300,11 @@ commit SHA of the same action, so Dependabot updates still pass).
 - `scripts/check_ci_test_shards.py --of 4` (in the `Validate app` job) fails
   unless every leg reported, all legs ran this commit with the same discovered
   tests and plan, each leg ran exactly its planned files, the legs together
-  covered every discovered test exactly once, no test failed, every file ran at
-  least one test, and every file and leg stayed within budget.
+  covered every discovered test exactly once, each file ran only tests whose
+  class it defines (a TestCase class imported into another test file runs again
+  there under the import's module name, so its ids differ and plain id counting
+  misses it), no test failed, every file ran at least one test, and every file
+  and leg stayed within budget.
 - Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
   larger budget for a named file only with its reason in `tests/test-times.json`;
   each `Validate app` work job has a 25-minute timeout.
@@ -331,7 +340,7 @@ Do not remove old failing fixtures or narrow their assertions to pass.
 | quote-templates | playwright:quote-templates | `node scripts/playwright-quote-templates.mjs` | `npm run playwright:quote-templates` | Settings > Quote Templates on a synthetic SQLite database server: admin creates a copy, moves a block past the edge of the visible page and the page follows it (arrow keys and drag), sees the page area's own scroll bars in view, moves the quote date and the project title apart, drags a block below the top section up the order, moves a block, adds a table column beside the quantity on a new page column and renames it, sees a page problem, previews Excel and PDF (PDF must render in CI), saves, sets the default, edits it again, tags a pricing reference in Manage by mouse and by keyboard (saved, deleted-template, failed-save and no-013 states), saves a pricing reference with a template open in the editor and after Settings closed with one open and deletes at the 10-template limit. Quote Company has no template control. Every way out of the editor with unsaved changes only asks; save and delete conflicts between two admins keep the draft and delete nothing unseen, and a draft refused at the limit saves once a place is free; a support code shown on the page is in the server log. An operator gets Settings greyed out and a 403 on the template list, the tag route and preview. Screenshots at 1440/1024/880/375 px go to `_tmp/quote-templates-shots` (`QT_SCREENSHOT_DIR`). |
 | rehearsal-check | playwright:rehearsal-check | `node --test tests/test_rehearsal_check.mjs tests/test_live_e2e.mjs` | `npm run playwright:rehearsal-check` | `scripts/rehearsal-check.mjs` seed (twice on the database server: it saves and selects a synthetic company profile, reuses it on a rerun, and waits up to 120 s for the pricing-reference save), verify (no AI), reopen, live-readonly and the live-data walk (live-readonly with `--manifest`: the `--targets-only` listing first runs with every quote readback answered HTTP 503 by the proxy, as on a fresh copy of live before the bucket copy, and must write the copy ids from the quote list and keep them, then a second run lists the candidates; Pass A with `--download-files --click-budget` reopens the seeded quotes, an Excel-only one included, downloads and hashes their files, checks blocks, booth box and quantity boxes and runs the Quote Basis click probe with its saves answered in the browser, while the harness serves the same rows under a copy service's own session secret (`/__harness/session-secret`, loopback test harness only), so Quote Basis opens locked as on the copy of live and the probe must record the lock (only `recoveryScope` differs) and press Next in Customer before it measures, with the saves of that press counted alone; every walked quote records its lock too; last, a quote whose show name was changed and saved without Next must fail the probe on the copy (`customer.project.show_name` also differs, `copy_only` false) with no write sent, the next quote is still probed, with an app.js that serialises each browser copy twice (put in by the proxy), and must fail every click that changed it, and both failed steps keep their full facts (lock, sizes, budgets, samples, every failure); Pass B with `--expect-files` downloads nothing and compares the recorded hashes with Pass A's) against a loopback synthetic server behind a logging proxy, once with file storage and once with database storage in live's modes (`tests/disposable_database_mode.py`, which must leave no test database or role behind). Live-readonly and the walk must send no write the server sees; in database mode Pass B must leave every `sqag_` table's row count unchanged, telemetry included, while Pass A's downloads add telemetry rows (which proves the count sees them). `tests/test_live_e2e.mjs` covers the quote manifest, the copy ids listing (ids written before any quote is opened and kept when a readback fails, the copy script's 50-quote cap, at most 30 candidates), the paid-AI cap and its OK flag, the production-branch guard flag (`--db-guard`, which takes `set-service`'s record for the service under test and requires `neon_api: checked`), Excel-only quotes, the Pass A and Pass B file comparison, the click probe's save stub, its byte budgets and click checks, the Quote Basis lock facts (a field only one checkpoint has is a difference even when its value is undefined; a malformed reference digest is named), the browser write guard and the page checks. `tests/test_neon_branch_guard.py`, `tests/test_rehearsal_database_url.py`, `tests/test_copy_live_objects_to_rehearsal.py`, `tests/test_live_rollback.py` and `tests/test_rehearsal_map.py` cover the guard (a fake production host is refused, and so are its per-compute hosts and an endpoint named in `options` or `sslsni`; a project-scoped Neon key, refused a project listing, confirms the project by the map's `neon_project_id`, through a fake Neon), the guarded writes of a rehearsal service's database URL and the guarded migration steps (a URL that failed the guard, is not on the guarded endpoint, or that Neon's API did not confirm reaches no Coolify call and runs no step), the copy script (which refuses the same unconfirmed result and copies every id of the listing's ids file; its real query runs read-only on the Validate job's disposable PostgreSQL against rows the app's own writer builds, and must take exactly the listed quotes' uploaded files, published quote files and named profile layouts), the rollback (it keeps the candidate only for a Pass B result of live's host taken after the switch) and the map's `production_guard`. The real runs target the rehearsal, the copy of live (Pass A) and live (Pass B) from the laptop. |
 | owner-uat | playwright:owner-uat-basis | `node scripts/playwright-owner-uat-basis-repair.mjs --lines=24 --latency-ms=800` | absent | Operator tool; bounded rendered variants also run indirectly in focused Python tests. |
-| click-budget | playwright:click-budget | `node scripts/playwright-basis-click-budget.mjs` | absent | Runs in its own CI job, Quote Basis click budget, not in Validate app; counts the work each Quote Basis tick or X causes on a real-sized quote, then on the same quote reopened at the largest real quote's size. |
+| click-budget | playwright:click-budget | `node scripts/playwright-basis-click-budget.mjs` | absent | Runs in its own CI job, Quote Basis click budget: test, which the required Quote Basis click budget check waits for, not in Validate app; counts the work each Quote Basis tick or X causes on a real-sized quote, then on the same quote reopened at the largest real quote's size. |
 <!-- coverage-browser:end -->
 
 ### Intentional scope skips and receipts
@@ -883,7 +892,8 @@ the owner-approved CI lane.
   time until `Preparing Output` paints.
 - Quote Basis tick, X, block tick or X, quantity edits, the browser recovery
   copy or quote draft saves: run `npm run playwright:click-budget` (CI job
-  `Quote Basis click budget`). Its probes and count checks live in
+  `Quote Basis click budget: test`, which the required `Quote Basis click
+  budget` check waits for). Its probes and count checks live in
   `scripts/lib/basis-click-probe.mjs`, which Pass A of the live-data test also
   runs on the copy of live (`npm run playwright:rehearsal-check` covers that
   path). It uses real-shaped groups (Matched, Review and
