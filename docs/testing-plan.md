@@ -1668,13 +1668,13 @@ Lock order, in every transaction that takes more than one:
 | Create from uploads, first transaction | workspace read, tenant, caller, receipt, upload attempt (quota precheck writes nothing) |
 | Status and basis read | workspace read, tenant, caller (read charge), job and request reads |
 | Private result and file read | workspace shared lock, tenant, caller (read charge), request |
-| Job claim | claim lock, request (skip locked), job; plain reads of tenant, caller, grant, workspace and job authority |
+| Job claim | claim lock, request (skip locked), job, spend attempt read (no-send rerun check); spend attempts locked then updated when the claim ends the job; plain reads of tenant, caller, grant, workspace and job authority |
 | Paid mark (draft, private draft) | workspace (shared), tenant (shared), caller (shared), request, job |
 | Spend reservation (before every service send) | workspace (shared), tenant (shared), caller (shared), request, job, spend attempt insert |
 | Spend settlement | spend attempt only |
-| Runner step and finish | request, job; spend attempt update when the job ends or its paid mark clears |
+| Runner step and finish | request, job; spend attempts locked then updated when the job ends or its paid mark clears |
 | Terminal private publication | workspace shared lock, request, job, result attempt |
-| Expiry sweep | request (skip locked), job |
+| Expiry sweep | request (skip locked), job, spend attempts locked then updated as each job ends |
 
 The claim lock is a transaction advisory lock that only claims take. The paid
 mark and each spend reservation are the only runner transactions that lock
@@ -1724,7 +1724,9 @@ covers the real gateway and transport path. The cases prove:
   usage key or reply text.
 - PostgreSQL only: a workspace suspension and the paid mark are strictly
   ordered, and so are a suspension or a tenant revoke and a spend
-  reservation, in both orders, with no deadlock.
+  reservation, in both orders, with no deadlock. An old worker's answer that
+  lands while a reclaim ends its job waits for the close's lock on the attempt
+  rows and settles after it; the close does not fail.
 
 `tests.test_quote_result_storage` `test_one_file_download_charges_exactly_one_read_unit_on_the_real_registry`
 runs the result journey on the real registry and production event sink: one

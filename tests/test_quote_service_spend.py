@@ -617,6 +617,56 @@ class PostgresServiceSpendTest(SpendCases, unittest.TestCase):
         self.assertEqual(self.attempts(accepted.job_id), [(1, "reserved", None)])
         self.admin_sql([("update public.sqag_quote_workspaces set state='active' where workspace_id='ws_a'", ())])
 
+    def test_an_old_workers_answer_landing_while_the_reclaim_closes_the_job_does_not_stop_the_close(self):
+        # The close reads the job's reserved attempts and makes them uncertain. An old worker whose
+        # send outlived its lease settles that attempt (its own row only) at that very moment. The
+        # close must lock the rows it reads, so the answer waits and lands after it, not fail the
+        # close (which would leave the job running with its mark until the next claim).
+        accepted = self.create("confirm")
+        claim = self.runner.claim()
+        operation = self.mark_paid(claim)
+        ordinal = operation.reserve(operation="draft", model="synthetic/draft-model")
+        self.now += qs.LEASE_SECONDS
+        closing, answer = threading.local(), {}
+        original_quarantine, original_attempts = ServiceSpendLedger.quarantine, ServiceSpendLedger.attempts
+
+        def settle():
+            try:
+                answer["result"] = operation.settle(ordinal, Decimal("0.5"), outcome="answered", usage=None)
+            except BaseException as error:
+                answer["result"] = error
+
+        def quarantine(ledger, *args, **kwargs):
+            closing.active = True
+            try:
+                return original_quarantine(ledger, *args, **kwargs)
+            finally:
+                closing.active = False
+
+        def attempts(ledger, *args, **kwargs):
+            found = original_attempts(ledger, *args, **kwargs)
+            if getattr(closing, "active", False) and "settler" not in answer:
+                # The close has read the attempt: the old worker's answer arrives now.
+                answer["settler"] = threading.Thread(target=settle)
+                answer["settler"].start()
+                answer["settler"].join(1)
+                answer["waited"] = answer["settler"].is_alive()
+            return found
+
+        with mock.patch.object(ServiceSpendLedger, "quarantine", quarantine), \
+                mock.patch.object(ServiceSpendLedger, "attempts", attempts):
+            self.runner.run_once()  # the claim closes the job (outcome unknown), then finds nothing to run
+        answer["settler"].join(30)
+        self.assertFalse(answer["settler"].is_alive())
+        self.assertTrue(answer["waited"], "the answer did not wait for the close's row lock")
+        self.assertIsNone(answer["result"])
+        job = self.job(accepted.job_id)
+        self.assertEqual((job.state, job.error_code, job.paid_step), ("failed", "RECOVERY_REQUIRED", None))
+        self.assertEqual(self.attempts(accepted.job_id), [(1, "settled", "answered")])
+        self.assertEqual(self.spend_events(accepted.job_id),
+                         [("spend.reserved", "reserved", 1), ("spend.settled", "answered", 1),
+                          ("spend.uncertain", "RECOVERY_REQUIRED", 1)])
+
 
 if __name__ == "__main__":
     unittest.main()

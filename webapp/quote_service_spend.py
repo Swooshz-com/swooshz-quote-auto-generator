@@ -170,10 +170,12 @@ class ServiceSpendLedger:
     def _x(self, connection, text, params=()):
         return connection.execute(self._dialect.sql(text), tuple(params))
 
-    def attempts(self, connection, workspace_id: str, job_id: str) -> dict[int, str]:
-        """Ordinal -> state for every attempt of the job."""
+    def attempts(self, connection, workspace_id: str, job_id: str, *, lock: bool = False) -> dict[int, str]:
+        """Ordinal -> state for every attempt of the job; lock=True holds the rows until the
+        transaction ends (a settle in flight commits first or waits)."""
         rows = self._x(connection, "select ordinal, state from public.sqag_quote_api_spend_attempts "
-                       "where workspace_id=? and job_id=?", (workspace_id, job_id)).fetchall()
+                       "where workspace_id=? and job_id=?" + (" for update" if lock else ""),
+                       (workspace_id, job_id)).fetchall()
         pairs = ((row["ordinal"], row["state"]) if hasattr(row, "keys") else (row[0], row[1]) for row in rows)
         return {int(ordinal): state for ordinal, state in pairs}
 
@@ -230,9 +232,11 @@ class ServiceSpendLedger:
 
     def quarantine(self, connection, *, record, job_id: str, binding) -> None:
         """Move the job's `reserved` attempts to `uncertain` (their sends' outcomes were never
-        recorded), with one event each, in the transaction that ends the job or clears its mark."""
-        reserved = sorted(ordinal for ordinal, state in self.attempts(connection, record.workspace_id, job_id).items()
-                          if state == "reserved")
+        recorded), with one event each, in the transaction that ends the job or clears its mark.
+        The read locks the job's attempt rows (lock order: job, then attempt), so an old worker's
+        settle cannot move a row between this read and the update; it lands after this commits."""
+        found = self.attempts(connection, record.workspace_id, job_id, lock=True)
+        reserved = sorted(ordinal for ordinal, state in found.items() if state == "reserved")
         if not reserved:
             return
         cursor = self._x(connection, "update public.sqag_quote_api_spend_attempts set state='uncertain' "

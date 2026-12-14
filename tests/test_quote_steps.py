@@ -345,8 +345,12 @@ class StepsCases:
                         world.runner.run_once()
                     self.assertEqual(outcome(world, rid), ("failed", "ANALYSIS_FAILED"))
                     self.assertEqual(opener.sends, len(ordinals))
-                    # The n-th send saw n reserved or settled attempts: its own reservation came first.
-                    self.assertEqual([len(states) for states in sorted(seen, key=len)], ordinals)
+                    # Each send saw its own reservation already committed: the n-th send to go saw at
+                    # least n attempts. Page batches run in parallel, so another batch may reserve
+                    # between a batch's reservation and its send (the counts are not exact).
+                    counts = sorted(len(states) for states in seen)
+                    self.assertTrue(all(count >= n for n, count in enumerate(counts, 1)), counts)
+                    self.assertEqual(counts[-1], len(ordinals))
                     self.assertTrue(all("reserved" in states for states in seen))
                     self.assertEqual(world.attempts(rid), [(n, "settled", "answered") for n in ordinals])
 

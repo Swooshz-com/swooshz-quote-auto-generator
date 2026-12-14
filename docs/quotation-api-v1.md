@@ -687,5 +687,7 @@ rotation alone does not stop queued work: it belongs to the caller, not the key.
 Every provider send of a service job is recorded before it is made and settled
 after it (cost and token counts when the provider answered). A send with no
 clear outcome is never repeated: the job ends `RECOVERY_REQUIRED`. A job that
-made no send at all before failing reruns instead, three claims at most.
+stopped unexpectedly (its draft raised or its worker stopped) before making any
+send reruns instead, three claims at most. A draft that returns a refusal, such
+as `DESIGN_REQUIRED`, ends with that code.
 Claims, refusals, sends and job ends write content-free events (ids and codes only).
