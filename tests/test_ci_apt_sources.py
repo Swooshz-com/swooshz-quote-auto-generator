@@ -34,13 +34,20 @@ def runs_apt(block):
     """Whether a step block, past its name line, runs apt."""
     return bool(RUNS_APT.search(block.split('\n', 1)[1]))
 
-# The runner image's apt files: the main list only points at ubuntu.sources, Ubuntu
-# comes from the runner's mirror list, and packages-microsoft-prod adds its own file.
+# The runner image's apt files as read on a real ubuntu-24.04 runner on 14 Dec 2026
+# (comments left out): the main list only points at ubuntu.sources, Ubuntu comes from
+# the runner's mirror list, and packages-microsoft-prod adds its own one-line file.
 MAIN_LIST = '# Ubuntu sources have moved to /etc/apt/sources.list.d/ubuntu.sources\n'
 UBUNTU_SOURCES = (
     'Types: deb\n'
     'URIs: mirror+file:/etc/apt/apt-mirrors.txt\n'
-    'Suites: noble noble-updates noble-backports noble-security\n'
+    'Suites: noble noble-updates noble-backports\n'
+    'Components: main universe restricted multiverse\n'
+    'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
+    '\n'
+    'Types: deb\n'
+    'URIs: mirror+file:/etc/apt/apt-mirrors.txt\n'
+    'Suites: noble-security\n'
     'Components: main universe restricted multiverse\n'
     'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
 )
