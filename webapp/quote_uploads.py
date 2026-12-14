@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 from dataclasses import dataclass, replace
+import hashlib
 import json
 import secrets
 import time
@@ -66,8 +67,74 @@ def _decode(encoded, limit):
     raise ServiceError("DESIGN_REQUIRED")
 
 
-def decode_upload_body(raw_body):
-    """Validate the wire body, returning ordered originals and optional request text."""
+@dataclass(frozen=True)
+class EncodedFile:
+    """One design file as sent: its base64 text, not yet decoded or checked."""
+    name: str
+    media_type: str
+    encoded: str
+    model: bool
+
+    def digest_entry(self):
+        return {"name": self.name, "media_type": self.media_type,
+                "encoded_sha256": hashlib.sha256(self.encoded.encode("ascii")).hexdigest()}
+
+
+@dataclass(frozen=True)
+class UploadEnvelope:
+    """A parsed create body whose files are still base64 text (PR 510 G2 L6).
+
+    parse_upload_body checks the JSON shape, names, media types and encoded lengths; designs()
+    gives each file as the SHA-256 of its base64 text, so the receipt lookup needs no decode.
+    decode() then decodes and checks every file (signatures, dimensions, pages, model intake)."""
+    files: tuple[EncodedFile, ...]
+    notes: object
+    client_reference: object
+
+    def designs(self):
+        return [item.digest_entry() for item in self.files]
+
+    def decode(self):
+        from webapp import server
+
+        sources = []
+        remaining = server.MAX_DRAFT_SOURCE_BYTES
+        pdf_pages = []
+        for item in self.files:
+            if item.model:
+                kind, model_limit = _MODEL_TYPES[item.media_type]
+                data = _decode(item.encoded, min(remaining, model_intake.LIMITS[model_limit]))
+                try:
+                    if model_intake.sniff(data) != kind:
+                        raise ServiceError("DESIGN_REQUIRED")
+                    model_intake.read_design(data, name=item.name)
+                except model_intake.IntakeRefused:
+                    raise ServiceError("DESIGN_REQUIRED") from None
+            else:
+                limit = min(remaining, _render_limit(item.media_type, server))
+                data = _decode(item.encoded, limit)
+                try:
+                    server.validate_draft_media(f"data:{item.media_type};base64,{item.encoded}", limit,
+                                                pdf_page_counts=pdf_pages)
+                except server.OpenAIAnalysisError:
+                    raise ServiceError("DESIGN_REQUIRED") from None
+                if sum(pdf_pages) > server.MAX_DRAFT_PDF_PAGES:
+                    raise ServiceError("DESIGN_REQUIRED")
+            remaining -= len(data)
+            sources.append(SourceFile(item.name, item.media_type, data, artifact_checksum(data)))
+        return tuple(sources)
+
+
+def _render_limit(media, server):
+    return server.MAX_PDF_BYTES if media == "application/pdf" else API_LIMITS["image_bytes"]
+
+
+def _encoded_length_ok(encoded, limit):
+    return bool(encoded) and encoded.isascii() and len(encoded) <= 4 * ((limit + 2) // 3)
+
+
+def parse_upload_body(raw_body):
+    """Validate the wire body's shape with no base64 decode; returns an UploadEnvelope."""
     from webapp import server
 
     if type(raw_body) is not bytes or len(raw_body) > server.MAX_JOB_REQUEST_BYTES:
@@ -87,23 +154,14 @@ def decode_upload_body(raw_body):
     if len(renders) > server.MAX_REFERENCE_IMAGES or ("design_files" in body and not renders):
         raise ServiceError("DESIGN_REQUIRED")
     files = []
-    remaining = server.MAX_DRAFT_SOURCE_BYTES
-    pdf_pages = []
     for entry in renders + ([model] if model else []):
         name = entry["name"]
         if (len(name) > 128 or not name.strip() or any(ord(char) < 32 or ord(char) == 127
                                                      or 0xD800 <= ord(char) <= 0xDFFF for char in name)):
             raise ServiceError("INVALID_REQUEST")
         if entry is model:
-            media = entry["media_type"]
-            kind, model_limit = _MODEL_TYPES[media]
-            data = _decode(entry["data_base64"], min(remaining, model_intake.LIMITS[model_limit]))
-            try:
-                if model_intake.sniff(data) != kind:
-                    raise ServiceError("DESIGN_REQUIRED")
-                model_intake.read_design(data, name=name)
-            except model_intake.IntakeRefused:
-                raise ServiceError("DESIGN_REQUIRED") from None
+            media, encoded = entry["media_type"], entry["data_base64"]
+            limit = model_intake.LIMITS[_MODEL_TYPES[media][1]]
         else:
             url = entry["data_url"]
             comma = url.find(",", 0, 40)
@@ -113,17 +171,11 @@ def decode_upload_body(raw_body):
             media = prefix.removeprefix("data:").removesuffix(";base64")
             if prefix != f"data:{media};base64" or media not in _RENDER_TYPES:
                 raise ServiceError("DESIGN_REQUIRED")
-            limit = min(remaining, server.MAX_PDF_BYTES if media == "application/pdf" else API_LIMITS["image_bytes"])
-            data = _decode(encoded, limit)
-            try:
-                server.validate_draft_media(url, limit, pdf_page_counts=pdf_pages)
-            except server.OpenAIAnalysisError:
-                raise ServiceError("DESIGN_REQUIRED") from None
-            if sum(pdf_pages) > server.MAX_DRAFT_PDF_PAGES:
-                raise ServiceError("DESIGN_REQUIRED")
-        remaining -= len(data)
-        files.append(SourceFile(name, media, data, artifact_checksum(data)))
-    return tuple(files), body.get("notes"), body.get("client_reference")
+            limit = _render_limit(media, server)
+        if not _encoded_length_ok(encoded, min(limit, server.MAX_DRAFT_SOURCE_BYTES)):
+            raise ServiceError("DESIGN_REQUIRED")
+        files.append(EncodedFile(name, media, encoded, entry is model))
+    return UploadEnvelope(tuple(files), body.get("notes"), body.get("client_reference"))
 
 
 def _metadata(workspace, version, media, size, digest, timestamp):

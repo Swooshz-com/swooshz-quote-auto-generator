@@ -115,7 +115,8 @@ def seed_sql(execute):
 
 
 class StaffAuthority:
-    """Staff authority stand-in until slice D2 wires the workspace's own settings."""
+    """Staff authority stand-in until slice D2 wires the workspace's own settings. check() is the
+    runner's staff fence stand-in: the composed service has none, so it refuses staff jobs."""
 
     def __init__(self):
         self.revoked = False
@@ -130,6 +131,9 @@ class StaffAuthority:
     def charge(self, connection, context, operation, *, check_only=False):
         # Staff keep their own limits; the sandbox quotas are for service callers.
         return None
+
+    def check(self, connection, record, job_id, *, lock):
+        return qs.JobVerdict(None, self.revoked)
 
 
 class QuotaAudit:
@@ -224,6 +228,7 @@ class ServiceCases:
 
     def make_runner(self, lease_seconds=qs.LEASE_SECONDS, **options):
         options.setdefault("jobs", self.jobs)
+        options.setdefault("staff_fence", self.staff_authority)
         return qs.QuoteJobRunner(connections=self.transaction, dialect=self.dialect, steps=self.steps,
                                  clock=lambda: self.now, lease_seconds=lease_seconds, **options)
 
@@ -352,8 +357,8 @@ class ServiceCases:
     @staticmethod
     def expected(command, owner, state):
         service = owner != "staff"
-        if command in ("price", "export") and service:
-            return "SCOPE_DENIED"  # Staff-only operations (catalogue audiences, revision 3).
+        if command in ("price", "export") and owner == "straight":
+            return "SCOPE_DENIED"  # Confirm-first only (catalogue caller policies, owner E5 Q1 A).
         if state == "expired":
             return "RESULT_EXPIRED"
         if command == "draft":
@@ -372,7 +377,8 @@ class ServiceCases:
     STATES = {
         "staff": ("drafting", "awaiting_confirmation", "priced", "pricing", "generating", "completed",
                   "needs_input", "failed", "expired"),
-        "confirm": ("drafting", "awaiting_confirmation", "needs_input", "failed", "expired"),
+        "confirm": ("drafting", "awaiting_confirmation", "priced", "pricing", "generating", "completed",
+                    "needs_input", "failed", "expired"),
         "straight": ("drafting", "pricing", "generating", "completed", "needs_input", "failed", "expired"),
     }
     # Who else asks: (caller, expected code for a write, expected code for a read).
@@ -401,8 +407,8 @@ class ServiceCases:
                             self.assertEqual(self.request(rid), before)
                         for other, write_code, read_code in self.OTHERS[owner]:
                             write = command in ("draft", "price", "export")
-                            if write and command != "draft" and other != "staff" and other != "staff_other":
-                                code = "SCOPE_DENIED"  # Service keys never hold price or export.
+                            if write and command != "draft" and other == "straight":
+                                code = "SCOPE_DENIED"  # Straight-through keys never call price or export.
                             elif write:
                                 code = write_code or "NOT_FOUND"
                             else:
@@ -411,7 +417,7 @@ class ServiceCases:
                         self.set_workspace("suspended")
                         try:
                             self.assertIn(self.command(command, owner, rid), ("AUTH_REQUIRED", "SCOPE_DENIED"))
-                            if not (command in ("price", "export") and owner != "staff"):
+                            if not (command in ("price", "export") and owner == "straight"):
                                 self.assertEqual(self.command(command, owner, rid), "AUTH_REQUIRED")
                         finally:
                             self.set_workspace("active")
@@ -1008,10 +1014,22 @@ class ServiceCases:
             with self.subTest(case=number):
                 self.refused(call, code)
                 self.assertEqual(self.reads_charged(), number)
-        # Ids outside the path grammar are refused before the fence and cost nothing.
-        for call in (lambda: self.service.poll(context, "../x"), lambda: self.service.basis(context, "../x")):
-            self.refused(call, "NOT_FOUND")
-        self.assertEqual(self.reads_charged(), len(charged))
+        # PR 510 G2 L5: an id outside the path grammar is refused before the fence and costs no
+        # read unit on all four reads: status (poll), basis, result and file download (artifact),
+        # and so is a file kind the catalogue does not publish.
+        malformed = (
+            ("poll", lambda: self.service.poll(context, "../x")),
+            ("basis", lambda: self.service.basis(context, "../x")),
+            ("result", lambda: self.service.result(context, "../x")),
+            ("artifact", lambda: self.service.artifact(context, "../x", "xlsx")),
+            ("artifact kind", lambda: self.service.artifact(context, mine, "docx")),
+        )
+        for name, call in malformed:
+            with self.subTest(read=name):
+                with mock.patch.object(self.service._authority, "fence",
+                                       side_effect=AssertionError("fence reached")):
+                    self.refused(call, "NOT_FOUND")
+                self.assertEqual(self.reads_charged(), len(charged))
 
     def test_quota_faults_are_capacity_unavailable_never_429_and_write_nothing(self):
         rid = self.make("confirm", "awaiting_confirmation")
@@ -1256,6 +1274,248 @@ class ServiceCases:
         self.assertEqual(self.job_events(redraft.job_id),
                          [("job.claimed", "claimed", "draft"), ("job.ended", "completed", "draft"),
                           ("spend.reserved", "reserved", "draft"), ("spend.settled", "answered", "draft")])
+
+    # Service price and export (#306 slice E5-S1) -----------------------------------------------
+
+    def settings_policy(self, book="book_test", profile="profile_test", tax="0.09"):
+        return json.dumps({"version": 1, "pricing_reference_ids": ["book_new", "book_test"],
+                           "profile_ids": ["profile_new", "profile_test"], "active_pricing_reference_id": book,
+                           "active_profile_id": profile, "tax_rate": tax})
+
+    def set_settings(self, policy_json):
+        self.admin_sql([("update public.sqag_quote_api_tenants set policy_json=? where tenant_id='tenant.a'",
+                         (policy_json,))])
+
+    def current_digest(self, context):
+        with self.admin() as connection:
+            row = connection.execute(self.dialect.sql(
+                "select policy_json from public.sqag_quote_api_tenants where tenant_id='tenant.a'")).fetchone()
+        return registry.settings_digest(qs._row(row, ("policy_json",))["policy_json"], context.operations,
+                                        context.caller_policy)
+
+    def seen_settings(self):
+        """Record the captured settings each price and export step runs on."""
+        seen = {"price": [], "export": []}
+        default = dict(self.steps.on)
+
+        def step(name):
+            def run(request):
+                seen[name].append((request.pricing_reference_id, request.profile_id, request.tax_rate))
+                return default[name](request)
+            return run
+
+        self.steps.on.update(price=step("price"), export=step("export"))
+        return seen
+
+    def price_call(self, context, rid):
+        record = self.request(rid)
+        return self.service.price(context, idempotency_key=self.key(), quote_request_id=rid,
+                                  basis_revision=record.basis_revision, confirmed_basis_revision=record.basis_revision)
+
+    def export_call(self, context, rid):
+        record = self.request(rid)
+        return self.service.export(context, rid, idempotency_key=self.key(), basis_revision=record.basis_revision,
+                                   confirmed_basis_revision=record.basis_revision, formats=["xlsx"])
+
+    def test_s1_1_confirm_first_key_prices_then_exports_and_each_is_charged_once(self):
+        rid = self.make("confirm", "awaiting_confirmation")
+        context = self.ctx("confirm")
+        charges = lambda operation: len(self.event_rows(kind="quota.charged", operation=operation))
+        before = (charges("price"), charges("export"))
+        key = self.key()
+        record = self.request(rid)
+        priced = self.service.price(context, idempotency_key=key, quote_request_id=rid,
+                                    basis_revision=record.basis_revision,
+                                    confirmed_basis_revision=record.basis_revision)
+        # A replay answers from its receipt: no second job and no second charge.
+        again = self.service.price(context, idempotency_key=key, quote_request_id=rid,
+                                   basis_revision=record.basis_revision,
+                                   confirmed_basis_revision=record.basis_revision)
+        self.assertEqual((again.replayed, again.job_id), (True, priced.job_id))
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual((self.request(rid).state, self.request(rid).priced_basis_revision),
+                         ("awaiting_confirmation", record.basis_revision))
+        exported = self.export_call(context, rid)
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual(self.request(rid).state, "completed")
+        self.assertEqual(self.steps.calls, {"draft": 1, "price": 1, "export": 1})
+        self.assertEqual((charges("price"), charges("export")), (before[0] + 1, before[1] + 1))
+        for accepted, operation in ((priced, "price"), (exported, "export")):
+            binding, = self.binding(accepted.job_id)
+            self.assertEqual((binding["tenant_id"], binding["caller_id"], binding["operation"]),
+                             ("tenant.a", "caller.confirm", operation))
+            self.assertEqual(self.job_events(accepted.job_id),
+                             [("job.claimed", "claimed", operation), ("job.ended", "completed", operation)])
+
+    def test_s1_2_straight_through_key_is_scope_denied_for_price_and_export_and_writes_nothing(self):
+        own = self.make("straight", "completed")
+        other = self.make("confirm", "awaiting_confirmation")
+        context = self.ctx("straight")
+        for rid in (own, other):
+            for name, call in (("price", lambda: self.price_call(context, rid)),
+                               ("export", lambda: self.export_call(context, rid))):
+                with self.subTest(request=rid, operation=name):
+                    before, state = self.quota_state(), self.request(rid)
+                    self.refused(call, "SCOPE_DENIED")
+                    self.assertEqual((self.quota_state(), self.request(rid)), (before, state))
+
+    def test_s1_3_price_and_export_run_on_the_current_settings_without_a_redraft(self):
+        # Owner E5 Q2 B (INT-SQAG-202612140018): an admin's change after the draft does not refuse
+        # price or export. Each recaptures the tenant's current pricing reference, profile and tax in
+        # its locked admission, records them with its job, and its step runs on them.
+        rid = self.make("confirm", "awaiting_confirmation")
+        seen = self.seen_settings()
+        self.set_settings(self.settings_policy("book_new", "profile_new", "0.07"))
+        context = self.ctx("confirm")
+        priced = self.price_call(context, rid)
+        record = self.request(rid)
+        self.assertEqual((record.pricing_reference_id, record.profile_id, record.tax_rate),
+                         ("book_new", "profile_new", "0.07"))
+        self.assertEqual(self.binding(priced.job_id)[0]["settings_digest"], self.current_digest(context))
+        self.assertTrue(self.runner.run_once())
+        self.set_settings(self.settings_policy("book_new", "profile_new", None))
+        exported = self.export_call(context, rid)
+        self.assertEqual(self.binding(exported.job_id)[0]["settings_digest"], self.current_digest(context))
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual(self.request(rid).state, "completed")
+        self.assertEqual(seen, {"price": [("book_new", "profile_new", "0.07")],
+                                "export": [("book_new", "profile_new", None)]})
+        self.assertEqual(self.steps.exports[-1], (("xlsx",), None))
+        self.assertEqual(self.steps.calls["draft"], 1, "no redraft and no second paid analysis")
+
+    def m3_changes(self):
+        """Model M3 rows: (name, kind, change, undo); every change an operator could make to the
+        confirm-first caller between its draft and its price or export."""
+        t = "update public.sqag_quote_api_tenants set {} where tenant_id='tenant.a'"
+        g = "update public.sqag_quote_api_caller_grants set {} where caller_id='caller.confirm'"
+        c = "update public.sqag_quote_api_callers set {} where caller_id='caller.confirm'"
+        restore = [(t.format("policy_json=?"), (policy(),))]
+        return (
+            ("none", "none", [], []),
+            ("pricing_reference", "settings", [(t.format("policy_json=?"), (self.settings_policy("book_new"),))],
+             restore),
+            ("profile", "settings",
+             [(t.format("policy_json=?"), (self.settings_policy(profile="profile_new"),))], restore),
+            ("tax", "settings", [(t.format("policy_json=?"), (self.settings_policy(tax="0.07"),))], restore),
+            ("caller_policy", "policy", [(g.format("caller_policy='straight_through'"), ())],
+             [(g.format("caller_policy='confirm_first'"), ())]),
+            ("operations", "operations", [(g.format("scopes='quote.read'"), ())],
+             [(g.format("scopes='quote.read quote.write'"), ())]),
+            ("authority_revision", "revision", [(t.format("authority_revision=authority_revision+1"), ())],
+             [(t.format("authority_revision=authority_revision-1"), ())]),
+            ("key_rotation", "rotation", [(c.format("credential_revision=credential_revision+1"), ())],
+             [(c.format("credential_revision=credential_revision-1"), ())]),
+        )
+
+    M3_TIMINGS = ("before_lookup", "between_lookup_and_fence", "after_admission", "after_claim")
+    M3_SETTINGS = {"pricing_reference": ("book_new", "profile_test", "0.09"),
+                   "profile": ("book_test", "profile_new", "0.09"), "tax": ("book_test", "profile_test", "0.07")}
+
+    @staticmethod
+    def m3_expected(timing, kind):
+        """The G0 model M3 under owner Q2 B, written out independently of the service."""
+        if timing == "before_lookup":
+            # A fresh lookup carries the caller's current operations and caller policy.
+            return "SCOPE_DENIED" if kind in ("policy", "operations") else "ran_current"
+        if timing == "between_lookup_and_fence":
+            # The locked fence compares the looked-up authority with the registry's.
+            return "ran_current" if kind in ("none", "settings") else "AUTH_REQUIRED"
+        if timing == "after_admission":
+            # The job's recorded authority and settings digest are checked again at claim.
+            return "ran_admitted" if kind in ("none", "rotation") else "refused_at_claim"
+        # After the claim an unpaid step finishes on the settings recorded with its job.
+        return "ran_admitted"
+
+    def test_m3_price_and_export_authority_by_change_by_timing(self):
+        original = ("book_test", "profile_test", "0.09")
+        cells = 0
+        for operation in ("price", "export"):
+            for name, kind, change, undo in self.m3_changes():
+                for timing in self.M3_TIMINGS:
+                    with self.subTest(operation=operation, change=name, timing=timing):
+                        cells += 1
+                        self.reset_quotas()
+                        self.steps.reset()
+                        rid = self.make("confirm", "awaiting_confirmation" if operation == "price" else "priced")
+                        seen = self.seen_settings()
+                        call = self.price_call if operation == "price" else self.export_call
+                        expected = self.m3_expected(timing, kind)
+                        before, jobs = self.request(rid), self.count("sqag_quote_jobs")
+                        try:
+                            if timing == "before_lookup":
+                                self.admin_sql(change)
+                            context = self.ctx("confirm")
+                            if timing == "between_lookup_and_fence":
+                                self.admin_sql(change)
+                            if expected in ("SCOPE_DENIED", "AUTH_REQUIRED"):
+                                self.refused(lambda: call(context, rid), expected)
+                                self.assertEqual((self.request(rid), self.count("sqag_quote_jobs")), (before, jobs))
+                                self.assertEqual(seen[operation], [])
+                                continue
+                            accepted = call(context, rid)
+                            admitted = self.request(rid)
+                            self.assertEqual(self.binding(accepted.job_id)[0]["settings_digest"],
+                                             self.current_digest(context))
+                            if timing == "after_admission":
+                                self.admin_sql(change)
+                                self.runner.run_once()
+                            elif timing == "after_claim":
+                                claim = self.runner.claim()
+                                self.assertEqual(claim.job_id, accepted.job_id)
+                                self.admin_sql(change)
+                                self.runner.run(claim)
+                            else:
+                                self.runner.run_once()
+                        finally:
+                            self.admin_sql(undo)
+                        job, record = self.job(accepted.job_id), self.request(rid)
+                        if expected == "refused_at_claim":
+                            self.assertEqual((job.state, job.error_code, job.attempts), ("failed", "AUTH_REQUIRED", 0))
+                            self.assertEqual((record.state, seen[operation]), ("failed", []))
+                            continue
+                        self.assertEqual(job.state, "completed")
+                        settings = (self.M3_SETTINGS.get(name, original) if expected == "ran_current"
+                                    else original)
+                        self.assertEqual((admitted.pricing_reference_id, admitted.profile_id, admitted.tax_rate),
+                                         settings)
+                        self.assertEqual(seen[operation], [settings])
+        self.assertEqual(cells, 2 * len(self.m3_changes()) * len(self.M3_TIMINGS))
+
+    def test_s1_7_the_runner_refuses_staff_jobs_when_it_has_no_staff_fence(self):
+        # E5 staff-mode row (controller decision C2): the composed service has no staff fence, so a
+        # staff job on its runner ends AUTH_REQUIRED at claim with no step call and no event.
+        queued = self.create("staff")
+        runner = self.make_runner(staff_fence=None)
+        self.assertFalse(runner.run_once())
+        job, record = self.job(queued.job_id), self.request(queued.request_id)
+        self.assertEqual((job.state, job.error_code, job.attempts, job.active), ("failed", "AUTH_REQUIRED", 0, 0))
+        self.assertEqual(record.state, "failed")
+        self.assertEqual(self.steps.calls, {"draft": 0, "price": 0, "export": 0})
+        self.assertEqual(self.event_rows(request_id=queued.request_id), [])
+        # A staff fence that refuses stops the job at claim and, after a claim, before the paid mark.
+        refused = self.create("staff")
+        self.staff_authority.revoked = True
+        try:
+            self.assertFalse(self.runner.run_once())
+        finally:
+            self.staff_authority.revoked = False
+        self.assertEqual((self.job(refused.job_id).error_code, self.job(refused.job_id).attempts),
+                         ("AUTH_REQUIRED", 0))
+        held = self.create("staff")
+        claim = self.runner.claim()
+        self.assertEqual(claim.job_id, held.job_id)
+        self.staff_authority.revoked = True
+        try:
+            self.runner.run(claim)
+        finally:
+            self.staff_authority.revoked = False
+        self.assertEqual((self.job(held.job_id).error_code, self.job(held.job_id).paid_step), ("AUTH_REQUIRED", None))
+        self.assertEqual(self.steps.calls["draft"], 0)
+        # Control: with a staff fence that admits, staff work runs.
+        control = self.create("staff")
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual(self.request(control.request_id).state, "awaiting_confirmation")
+        self.assertEqual(self.steps.calls["draft"], 1)
 
     def test_job_authority_refuses_to_start_without_migration_018(self):
         self.admin_sql([("drop table public.sqag_quote_api_events", ())])

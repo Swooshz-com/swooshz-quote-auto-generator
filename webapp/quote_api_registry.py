@@ -331,8 +331,9 @@ class PostgresCredentialRegistry:
         without locks (the claim). Refuses (RegistryDenied) when the current authority is not the
         authority the job was admitted under, by revision and by settings digest (tenant policy,
         operations, caller policy), when the job's operation left the caller's operations, or when
-        the request's caller policy is no longer the caller's. The digest is read in the same locked
-        transaction as the request's captured settings, so it covers them. Key rotation alone
+        the request's caller policy is no longer the caller's. Every job-creating command (create,
+        redraft, price, export) captures the request's settings and reads this digest in the same
+        locked transaction, so the digest covers the settings the job runs on. Key rotation alone
         (credential revision) does not refuse: queued work belongs to the caller, not the key."""
         try:
             _require(type(binding) is JobBinding and lock in ("share", None))
