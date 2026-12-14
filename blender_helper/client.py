@@ -1,10 +1,12 @@
-"""Signing client for the Blender helper (standard library only): the reference for how the app calls it.
+"""Signing client for the Blender helper (standard library only): how the app calls it.
 
     HELPER_SIGNING_KEY=... python client.py http://helper:8080 blend - < booth.blend > answer.json
 
 Prints the helper's JSON answer (or its refusal) and exits 0 on success, 1 on a refusal.
 The request carries "Expect: 100-continue", so a refusal from the headers alone (too large, bad signature
-format, expired time) arrives before the body is sent instead of as a reset connection.
+format, expired time, busy) arrives before the body is sent instead of as a reset connection.
+The app imports convert() from here (webapp/design_converter.py), so the signing has one implementation;
+the helper image runs this same file for its container tests.
 """
 import hashlib
 import hmac
@@ -19,6 +21,10 @@ import urllib.parse
 
 SIGNATURE_VERSION = "sqag-helper-v1"
 CONTINUE_WAIT = 10.0
+CHUNK = 1024 * 1024
+# The largest answer read: four 1 MiB pictures and a 64 MiB .glb in base64 (about 91 MiB), the facts
+# (1 MiB) and room for JSON.
+MAX_ANSWER_BYTES = 100 * 1024 * 1024
 
 
 def sign(key: bytes, timestamp: str, kind: str, digest: str) -> str:
@@ -49,11 +55,23 @@ def _interim_continue(sock, wait):
     return True
 
 
-def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float = 900.0, now=time.time):
-    """Returns (HTTP status, decoded JSON answer)."""
+def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float = 900.0, now=time.time,
+            max_answer_bytes: int = MAX_ANSWER_BYTES):
+    """Returns (HTTP status, decoded JSON answer).
+
+    timeout bounds the whole call, every wait included: past it, TimeoutError. An answer without a length
+    or longer than max_answer_bytes raises ValueError before it is read."""
+    deadline = time.monotonic() + timeout
+
+    def left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the helper call ran past its time limit")
+        return remaining
+
     url = urllib.parse.urlsplit(base_url)
     timestamp = str(int(now()))
-    connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=timeout)
+    connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=left())
     try:
         connection.putrequest("POST", url.path.rstrip("/") + "/v1/convert", skip_accept_encoding=True)
         for name, value in (
@@ -65,10 +83,23 @@ def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float
                 ("X-Helper-Signature", sign(key, timestamp, kind, hashlib.sha256(data).hexdigest()))):
             connection.putheader(name, value)
         connection.endheaders()
-        if _interim_continue(connection.sock, CONTINUE_WAIT) or not select.select([connection.sock], [], [], 0)[0]:
+        if _interim_continue(connection.sock, min(CONTINUE_WAIT, left())) or \
+                not select.select([connection.sock], [], [], 0)[0]:
+            connection.sock.settimeout(left())  # sendall: the time limit for the whole body
             connection.send(data)
+        connection.sock.settimeout(left())
         response = connection.getresponse()
-        return response.status, json.loads(response.read() or b"{}")
+        length = response.getheader("Content-Length", "")
+        if not (length.isascii() and length.isdigit() and len(length) <= 12) or int(length) > max_answer_bytes:
+            raise ValueError("the helper's answer has no length or is too large")
+        body = bytearray()
+        while len(body) < int(length):
+            connection.sock.settimeout(left())
+            chunk = response.read1(min(CHUNK, int(length) - len(body)))
+            if not chunk:
+                break
+            body += chunk
+        return response.status, json.loads(bytes(body) or b"{}")
     finally:
         connection.close()
 
