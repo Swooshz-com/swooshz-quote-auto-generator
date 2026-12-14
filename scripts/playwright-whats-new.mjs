@@ -201,53 +201,51 @@ try {
     seen = await view(failed);
     assert(seen.title === "Updated 10 Dec 2026" && seen.cards.length === 1, "B5: opening again did not try again", seen);
     await failed.locator("#whatsNewCloseButton").click();
-    await failed.locator("#newQuoteButton").click();
-    await failed.locator("#imageIntake").waitFor({ state: "visible" });
-    await failed.context().close();
     passed("B5-failed-read-same-layout-as-empty");
-  }
 
-  // B5 wrong shape. A list that is not in the expected shape shows the error state, never part of a list: each bad list
-  // also carries a good note, so a reader that dropped only the bad entry, or stopped at it, would show a card. No dot,
-  // and only a well-formed ERR- reference is ever shown.
-  {
+    // B5 wrong shape, on the same page (sign-ins are limited to 10 a minute per client). A list that is not in the
+    // expected shape shows the error state, never part of a list: each bad list also carries a good note newer than
+    // the one just seen, so a reader that dropped only the bad entry, or stopped at it, would show a card and the dot.
+    // Only a well-formed ERR- reference is ever shown.
     const list = (entries) => ({ status: 200, body: JSON.stringify({ entries }) });
     const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected.";
     const cases = [
-      ["bad month", list([LATEST, note("2026-13-01", "Bad month", ["A point."])])],
-      ["bad day", list([LATEST, note("2026-11-32", "Bad day", ["A point."])])],
-      ["date not text", list([LATEST, { date: 20261101, title: "Number date", points: ["A point."] }])],
-      ["blank title", list([LATEST, note("2026-11-01", "   ", ["A point."])])],
-      ["title not text", list([LATEST, { date: "2026-11-01", title: ["Listed title"], points: ["A point."] }])],
-      ["number point", list([LATEST, note("2026-11-01", "Number point", ["A point.", 3])])],
-      ["points not a list", list([LATEST, { date: "2026-11-01", title: "Points as text", points: "A point." }])],
-      ["no points", list([LATEST, { date: "2026-11-01", title: "No points" }])],
-      ["null entry", list([LATEST, null])],
-      ["entry not an object", list([LATEST, "2026-11-01 Text entry"])],
-      ["entries as text", { status: 200, body: JSON.stringify({ entries: JSON.stringify([LATEST]) }) }],
-      ["no entries key", { status: 200, body: JSON.stringify({ notes: [LATEST] }) }],
-      ["bare list", { status: 200, body: JSON.stringify([LATEST]) }],
+      ["bad month", list([NEWER, note("2026-13-01", "Bad month", ["A point."])])],
+      ["bad day", list([NEWER, note("2026-11-32", "Bad day", ["A point."])])],
+      ["date not text", list([NEWER, { date: 20261101, title: "Number date", points: ["A point."] }])],
+      ["blank title", list([NEWER, note("2026-11-01", "   ", ["A point."])])],
+      ["title not text", list([NEWER, { date: "2026-11-01", title: ["Listed title"], points: ["A point."] }])],
+      ["number point", list([NEWER, note("2026-11-01", "Number point", ["A point.", 3])])],
+      ["points not a list", list([NEWER, { date: "2026-11-01", title: "Points as text", points: "A point." }])],
+      ["no points", list([NEWER, { date: "2026-11-01", title: "No points" }])],
+      ["null entry", list([NEWER, null])],
+      ["entry not an object", list([NEWER, "2026-11-01 Text entry"])],
+      ["entries as text", { status: 200, body: JSON.stringify({ entries: JSON.stringify([NEWER]) }) }],
+      ["no entries key", { status: 200, body: JSON.stringify({ notes: [NEWER] }) }],
+      ["bare list", { status: 200, body: JSON.stringify([NEWER]) }],
       ["not JSON", { status: 200, body: "<html><body>Updates</body></html>" }],
       ["odd reference", { status: 500, body: JSON.stringify({ status: "failed", error_reference: "ERR-<b>12</b>" }) }],
     ];
-    const page = await freshPage();
     const problems = [];
     for (const [name, answer] of cases) {
       reply = answer;
-      await page.reload();
-      await ready(page);
-      const before = await view(page);
-      await open(page);
-      const seen = await view(page);
-      const status = await page.evaluate(() => whatsNewPanel.status);
+      await failed.reload();
+      await ready(failed);
+      const before = await view(failed);
+      await open(failed);
+      const seen = await view(failed);
+      const status = await failed.evaluate(() => whatsNewPanel.status);
       if (before.dot || before.name !== "What's new") problems.push({ name, problem: "dot shown", before });
       if (status !== "error" || seen.title !== "What's new" || seen.summary || seen.footer || seen.cards.length || seen.rows.length
         || seen.notice !== ERROR_TEXT) problems.push({ name, problem: "not the error state", status, seen });
-      await page.locator("#whatsNewCloseButton").click();
+      await failed.locator("#whatsNewCloseButton").click();
     }
     reply = null;
     assert(!problems.length, "B5 wrong shape: a badly shaped list did not show the error state", problems);
-    await page.context().close();
+    // The rest of the app still works.
+    await failed.locator("#newQuoteButton").click();
+    await failed.locator("#imageIntake").waitFor({ state: "visible" });
+    await failed.context().close();
     passed("B5-wrong-shape-list-shows-error-state");
   }
 
