@@ -71,6 +71,9 @@ from scripts import pricing_reference_cleanup, pricing_reference_enrichment
 from scripts import quote_template
 from webapp.forensics import (
     MAX_GENERATION_MANIFEST_BYTES,
+    MAX_PUBLICATION_AUTHORITY_BYTES,
+    PUBLICATION_AUTHORITY_EVIDENCE_TYPE,
+    PUBLICATION_AUTHORITY_PARTS,
     SQLITE_TELEMETRY_HISTORICAL_009,
     SQLITE_TELEMETRY_SUCCESSOR_010,
     ForensicStore,
@@ -16006,6 +16009,7 @@ class DatabaseSqagStorage:
                 (self.workspace_id, run_id),
             ).fetchall()
         manifests = []
+        saved_copies = []
         for row in rows:
             raw = row["evidence_json"]
             if not isinstance(raw, str) or hashlib.sha256(raw.encode("utf-8")).hexdigest() != row["evidence_sha256"]:
@@ -16016,9 +16020,13 @@ class DatabaseSqagStorage:
                 return {}
             if row["evidence_type"] == "generation_manifest":
                 manifests.append(evidence)
+            elif row["evidence_type"] == PUBLICATION_AUTHORITY_EVIDENCE_TYPE:
+                saved_copies.append(evidence)
         if len(manifests) != 1 or not isinstance(manifests[0], dict) or manifests[0].get("schema") != EVIDENCE_SCHEMA_VERSION:
             return {}
-        return historical_profile_authority(manifests[0], run_id=run_id,
+        manifest = publication_manifest_with_saved_copy(manifests[0], saved_copies, run_id=run_id,
+                                                        job_id=publication.get("job_id"), workspace_id=self.workspace_id)
+        return historical_profile_authority(manifest, run_id=run_id,
                                             job_id=publication.get("job_id"), workspace_id=self.workspace_id)
 
     def _publication_version_row(
@@ -33891,6 +33899,96 @@ def compact_generation_canonical_manifest(
     return fallback
 
 
+PUBLICATION_AUTHORITY_SNAPSHOT_FIELDS = frozenset({"profile.snapshot", "layout_rules.snapshot"})
+
+
+def publication_manifest_with_saved_copy(
+    manifest: dict[str, Any],
+    saved_copies: list[Any],
+    *,
+    run_id: str,
+    job_id: Any,
+    workspace_id: str,
+) -> dict[str, Any]:
+    """Put a run's own saved profile copy back where the manifest kept only a receipt.
+
+    The manifest is returned unchanged unless it holds a receipt. Then exactly one
+    saved copy must name this run, job and workspace, carry the manifest's own
+    digests, and hash to each receipt; anything else returns the manifest as it
+    is, so the proof fails and the existing live check decides.
+    """
+    receipts = {
+        part: (manifest.get(part) or {}).get("snapshot")
+        for part in ("profile", "layout_rules")
+        if isinstance(manifest.get(part), dict)
+    }
+    receipts = {
+        part: value for part, value in receipts.items()
+        if isinstance(value, dict) and value.get("snapshot_compacted") is True
+    }
+    if not receipts or len(saved_copies) != 1:
+        return manifest
+    copy_record = saved_copies[0]
+    if (
+        not isinstance(copy_record, dict)
+        or copy_record.get("schema") != EVIDENCE_SCHEMA_VERSION
+        or copy_record.get("generation_run_id") != run_id
+        or copy_record.get("workspace_id") != workspace_id
+        or copy_record.get("job_id") != job_id
+        or not all(isinstance(copy_record.get(part), dict) for part in PUBLICATION_AUTHORITY_PARTS)
+        or copy_record["layout_template"] != manifest.get("layout_template")
+    ):
+        return manifest
+    restored = dict(manifest)
+    for part in ("profile", "layout_rules"):
+        manifest_part = manifest.get(part)
+        saved_part = copy_record[part]
+        if not isinstance(manifest_part, dict) or saved_part.get("sha256") != manifest_part.get("sha256"):
+            return manifest
+        receipt = receipts.get(part)
+        if receipt is None:
+            continue
+        size_bytes, digest = forensic_json_fingerprint(saved_part.get("snapshot"))
+        if (
+            size_bytes != receipt.get("canonical_size_bytes")
+            or digest != receipt.get("canonical_sha256")
+        ):
+            return manifest
+        restored[part] = saved_part
+    return restored
+
+
+def generation_manifest_dropped_publication_authority(compacted: dict[str, Any]) -> bool:
+    """True when compaction replaced the profile or layout rules copy with a receipt."""
+    compaction = compacted.get("evidence_compaction")
+    if not isinstance(compaction, dict) or compaction.get("fallback_summary") is True:
+        return False
+    fields = compaction.get("compacted_fields")
+    return isinstance(fields, list) and bool(PUBLICATION_AUTHORITY_SNAPSHOT_FIELDS.intersection(fields))
+
+
+def generation_publication_authority(
+    manifest: dict[str, Any],
+    compacted: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Return the saved profile copy a later file proof needs, when compaction dropped it.
+
+    The copy is projected exactly as the manifest is, so its parts hash to the
+    manifest's own digests and receipts. None when nothing was dropped, or when
+    the copy itself is over its bound (the receipt and live check stay).
+    """
+    if not generation_manifest_dropped_publication_authority(compacted):
+        return None
+    projected = project_generation_configuration_evidence(manifest)
+    parts = {key: projected.get(key) for key in PUBLICATION_AUTHORITY_PARTS}
+    if not all(isinstance(value, dict) for value in parts.values()):
+        return None
+    size_bytes, _digest = forensic_json_fingerprint(parts)
+    if size_bytes > MAX_PUBLICATION_AUTHORITY_BYTES - FORENSIC_MANIFEST_ENVELOPE_RESERVE_BYTES:
+        return None
+    return parts
+
+
 
 def forensic_request_evidence_assessment(payload: dict[str, Any]) -> dict[str, Any]:
     """Measure allowed immutable evidence without retaining an oversized body."""
@@ -34311,6 +34409,7 @@ def finish_generation_forensics(
     *,
     error_category: str = "",
     canonical_manifest: dict[str, Any] | None = None,
+    publication_authority: dict[str, Any] | None = None,
     publication_storage: DatabaseSqagStorage | None = None,
     validated_session_id: str = "",
     publication_session_id: str = "",
@@ -34364,6 +34463,16 @@ def finish_generation_forensics(
         else None
     )
     has_post_commit_projection_failure = post_commit_projection_failure is not None
+    # The saved profile copy is kept only for a run that publishes to the
+    # database: file mode never reads run evidence, and other runs publish nothing.
+    database_publication = atomic_publication or (
+        has_post_commit_projection_failure and configured_storage_mode() == "database"
+    )
+    kept_publication_authority = (
+        publication_authority
+        if database_publication and canonical_manifest is not None
+        else None
+    )
     try:
         with forensic_store_for_auth_session(auth_session) as store:
             try:
@@ -34374,6 +34483,7 @@ def finish_generation_forensics(
                     quote_session_id=effective_session,
                     result_summary=forensic_result_summary(enriched),
                     canonical_manifest=canonical_manifest,
+                    publication_authority=kept_publication_authority,
                     commit=not atomic_publication and not has_post_commit_projection_failure,
                 )
                 if has_post_commit_projection_failure and finished:
@@ -35984,18 +36094,21 @@ def _run_quote_job(
             },
             "post_commit_projection": copy.deepcopy(post_commit_projection_failure),
         })
+    full_canonical_manifest = canonical_manifest
     canonical_manifest = compact_generation_canonical_manifest(canonical_manifest)
+    publication_authority = generation_publication_authority(full_canonical_manifest, canonical_manifest)
+    del full_canonical_manifest
     compaction = canonical_manifest.get("evidence_compaction")
     if isinstance(compaction, dict) and compaction.get("compacted") is True:
-        write_local_log(
-            "forensic_manifest_compacted",
-            {
-                "job_id": job_id,
-                "compacted_field_count": len(
-                    compaction.get("compacted_fields") or []
-                ),
-            },
-        )
+        compaction_log = {
+            "job_id": job_id,
+            "compacted_field_count": len(
+                compaction.get("compacted_fields") or []
+            ),
+        }
+        if generation_manifest_dropped_publication_authority(canonical_manifest):
+            compaction_log["profile_copy_kept"] = publication_authority is not None
+        write_local_log("forensic_manifest_compacted", compaction_log)
 
     if configured_app_mode() != "deploy" and clean_text(result.get("status")) != "failed":
         result.update({
@@ -36010,6 +36123,7 @@ def _run_quote_job(
         auth_session,
         error_category="" if result.get("status") == "completed" else "generation_not_completed",
         canonical_manifest=canonical_manifest,
+        publication_authority=publication_authority,
         validated_session_id=validated_session_id,
         publication_storage=publication_storage,
         publication_session_id=publication_session_id,

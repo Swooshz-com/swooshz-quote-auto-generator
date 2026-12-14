@@ -16,6 +16,11 @@ from typing import Any, Callable, Iterable
 
 EVIDENCE_RETENTION_YEARS = 3
 MAX_GENERATION_MANIFEST_BYTES = 1024 * 1024
+# A run's saved profile copy, kept in its own evidence row when the manifest
+# had to drop it (#433). Covers the 2 MiB profile logo limit with room to spare.
+PUBLICATION_AUTHORITY_EVIDENCE_TYPE = "publication_authority"
+MAX_PUBLICATION_AUTHORITY_BYTES = 4 * 1024 * 1024
+PUBLICATION_AUTHORITY_PARTS = ("profile", "layout_rules", "layout_template")
 PRODUCTION_LOG_RETENTION_DAYS = 90
 LOCAL_UAT_LOG_RETENTION_DAYS = 30
 EVIDENCE_SCHEMA_VERSION = "swooshz.sqag.generation-evidence.v2"
@@ -1229,7 +1234,7 @@ class ForensicStore:
         self.connection.commit()
         return True
 
-    def finish_run(self, run_id: str, status: str, *, error_category: str = "", quote_session_id: str = "", result_summary: dict[str, Any] | None = None, canonical_manifest: dict[str, Any] | None = None, now: dt.datetime | None = None, commit: bool = True) -> bool:
+    def finish_run(self, run_id: str, status: str, *, error_category: str = "", quote_session_id: str = "", result_summary: dict[str, Any] | None = None, canonical_manifest: dict[str, Any] | None = None, publication_authority: dict[str, Any] | None = None, now: dt.datetime | None = None, commit: bool = True) -> bool:
         if status not in TERMINAL_RUN_STATES:
             status = "failed"
         now = now or utc_now()
@@ -1281,6 +1286,17 @@ class ForensicStore:
             manifest["terminal_state"] = status
             manifest["terminal_at"] = iso_timestamp(now)
             self.append_evidence(run_id, "generation_manifest", manifest, now=now, commit=False)
+            if publication_authority is not None and status == "completed":
+                # Same transaction as the manifest (and the publication when the
+                # caller commits it): both rows exist or neither does.
+                authority = {
+                    "schema": EVIDENCE_SCHEMA_VERSION,
+                    "generation_run_id": run_id,
+                    "workspace_id": self.workspace_id,
+                    "job_id": manifest.get("job_id"),
+                    **{part: publication_authority[part] for part in PUBLICATION_AUTHORITY_PARTS},
+                }
+                self.append_evidence(run_id, PUBLICATION_AUTHORITY_EVIDENCE_TYPE, authority, now=now, commit=False)
         self.append_audit(f"generation_{status}", {"error_category": safe_feedback_text(error_category, 80)}, run_id=run_id, now=now, commit=False)
         event_type = {
             "cancelled": "cancellation",
@@ -1309,11 +1325,12 @@ class ForensicStore:
     def append_evidence(self, run_id: str, evidence_type: str, evidence: dict[str, Any], *, now: dt.datetime | None = None, commit: bool = True) -> str:
         now = now or utc_now()
         evidence_id = self.new_id("evidence")
-        body, digest = (
-            bounded_digest_json(evidence)
-            if evidence_type == "generation_manifest"
-            else digest_json(evidence)
-        )
+        if evidence_type == "generation_manifest":
+            body, digest = bounded_digest_json(evidence)
+        elif evidence_type == PUBLICATION_AUTHORITY_EVIDENCE_TYPE:
+            body, digest = bounded_digest_json(evidence, max_bytes=MAX_PUBLICATION_AUTHORITY_BYTES)
+        else:
+            body, digest = digest_json(evidence)
         expiry, original = self._retention(now)
         self.connection.execute(
             "insert into sqag_generation_evidence (evidence_id, run_id, workspace_id, evidence_type, evidence_schema_version, evidence_json, evidence_sha256, created_at, retention_expires_at, original_retention_expires_at, legal_hold) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
