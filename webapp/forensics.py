@@ -166,6 +166,51 @@ def safe_reference(value: Any, prefix: str = "") -> str:
     return raw if not prefix or raw.startswith(prefix) else ""
 
 
+GENERATION_INPUT_BINDING_SCHEMA = "swooshz.sqag.generation-input-binding.v1"
+# A resource id (letters, digits, "_" and "-"), optionally qualified ("company:") or dotted; bounded.
+GENERATION_INPUT_BINDING_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
+# Field -> kind. "id" keeps a resource id, "digest" a lowercase sha256 hex, "count" a bounded
+# non-negative int and "flag" an exact True. Anything else, names and content included, is dropped.
+GENERATION_INPUT_BINDING_SECTIONS = {
+    "profile": {"id": "id", "source": "id", "digest": "digest", "layout_digest": "digest",
+                "layout_rules_digest": "digest"},
+    "pricing_reference": {"id": "id", "source": "id", "digest": "digest", "currency": "id",
+                          "catalogue_file_sha256": "digest"},
+    "quote_template": {"id": "id", "source": "id", "save_number": "count", "builtin": "flag", "digest": "digest"},
+}
+GENERATION_INPUT_BINDING_FIELDS = {
+    "commercial_state_digest": "digest", "admitted_draft_version": "digest", "draft_version_checked": "flag",
+}
+
+
+def _generation_input_binding_value(kind: str, raw: Any) -> Any:
+    if kind == "flag":
+        return raw is True
+    if kind == "count":
+        return raw if type(raw) is int and 0 <= raw <= 1_000_000 else 0
+    text = raw if isinstance(raw, str) else ""
+    if kind == "digest":
+        text = text.lower().removeprefix("sha256:")
+        return text if SHA256_RE.fullmatch(text) else ""
+    return text if GENERATION_INPUT_BINDING_ID_RE.fullmatch(text) else ""
+
+
+def project_generation_input_binding(value: Any) -> dict[str, Any]:
+    """The resources one generation consumed, as ids and digests only, in a fixed shape.
+
+    The server builds the binding from the files it handed the generator; this keeps only the
+    known fields, each in its id or digest grammar, so no name or content reaches the evidence.
+    """
+    source = value if isinstance(value, dict) else {}
+    projected: dict[str, Any] = {"schema": GENERATION_INPUT_BINDING_SCHEMA}
+    for section, fields in GENERATION_INPUT_BINDING_SECTIONS.items():
+        raw = source.get(section) if isinstance(source.get(section), dict) else {}
+        projected[section] = {key: _generation_input_binding_value(kind, raw.get(key)) for key, kind in fields.items()}
+    for key, kind in GENERATION_INPUT_BINDING_FIELDS.items():
+        projected[key] = _generation_input_binding_value(kind, source.get(key))
+    return projected
+
+
 def trusted_workspace_id(value: Any, *, allow_local: bool = False) -> str:
     raw = str(value or "")
     if raw != raw.strip() or not WORKSPACE_ID_RE.fullmatch(raw):
