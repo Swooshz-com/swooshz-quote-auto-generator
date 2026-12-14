@@ -18762,7 +18762,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn('placeholder="Search quote sessions…"', html)
         self.assertIn("No session selected", html)
         self.assertIn("Select a quote session to view downloads, delete actions, and any available draft controls.", html)
-        topbar_controls = html.split('<div class="topbar-controls">', 1)[1].split('</div>', 1)[0]
+        topbar_controls = html.split('<div class="topbar-controls">', 1)[1].split("</header>", 1)[0]
         self.assertIn("Privacy Notice", topbar_controls)
         self.assertIn('class="topbar-privacy-link"', topbar_controls)
         self.assertIn("<span>Settings</span>", topbar_controls)

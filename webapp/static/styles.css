@@ -658,66 +658,6 @@ button {
   display: none;
 }
 
-/* Phones: a 44 px bell at the right end of the title row, beside the title's last line, so the button grid below is
-   unchanged; the panel becomes a sheet over a dimmed page. The bell is placed from the top of the button grid (the
-   top bar's 10 px gap above it), which ends where the title row ends. The backdrop stays inside the top bar's layer
-   (under the panel, over everything else). A blurred top bar is the frame for fixed children, so while the panel is
-   open the top bar, dimmed anyway, drops its blur and the sheet and backdrop are placed on the screen. */
-@media (max-width: 880px) {
-  .topbar:has(.whats-new-panel:not([hidden])) {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  .whats-new-backdrop:not([hidden]) {
-    position: fixed;
-    inset: 0;
-    z-index: 59;
-    display: block;
-    background: rgba(15, 26, 42, 0.28);
-  }
-
-  .topbar-controls {
-    position: relative;
-  }
-
-  .whats-new-anchor {
-    position: absolute;
-    right: 0;
-    bottom: calc(100% + 10px);
-  }
-
-  .topbar-action.whats-new-icon-only {
-    width: 44px;
-    min-height: 44px;
-  }
-
-  .whats-new-dot {
-    top: 6px;
-    right: 6px;
-  }
-
-
-  .whats-new-panel {
-    position: fixed;
-    top: 12px;
-    right: 10px;
-    left: 10px;
-    width: auto;
-    max-height: calc(100dvh - 24px);
-  }
-
-  .whats-new-close {
-    width: 44px;
-    height: 44px;
-  }
-
-  .whats-new-row,
-  .whats-new-full-link {
-    min-height: 44px;
-  }
-}
-
 /* Where the title fits on one line, that line keeps room for the bell and an 8 px gap (a one-pixel float shortens
    only the first line). From about 504 to 551 px that room is not there, so the title wraps onto two lines; narrower
    screens wrap it anyway and the bell sits beside its short last line. */
@@ -9223,6 +9163,66 @@ body.privacy-page {
 
   h1 {
     font-size: 31px;
+  }
+}
+
+/* Phones: a 44 px bell at the right end of the title row, beside the title's last line, so the button grid below is
+   unchanged; the panel becomes a sheet over a dimmed page. The bell is placed from the top of the button grid (the
+   top bar's 10 px gap above it), which ends where the title row ends. The backdrop stays inside the top bar's layer
+   (under the panel, over everything else). A blurred top bar is the frame for fixed children, so while the panel is
+   open the top bar, dimmed anyway, drops its blur and the sheet and backdrop are placed on the screen. */
+@media (max-width: 880px) {
+  .topbar:has(.whats-new-panel:not([hidden])) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .whats-new-backdrop:not([hidden]) {
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    display: block;
+    background: rgba(15, 26, 42, 0.28);
+  }
+
+  .topbar-controls {
+    position: relative;
+  }
+
+  .whats-new-anchor {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 10px);
+  }
+
+  .topbar-action.whats-new-icon-only {
+    width: 44px;
+    min-height: 44px;
+  }
+
+  .whats-new-dot {
+    top: 6px;
+    right: 6px;
+  }
+
+
+  .whats-new-panel {
+    position: fixed;
+    top: 12px;
+    right: 10px;
+    left: 10px;
+    width: auto;
+    max-height: calc(100dvh - 24px);
+  }
+
+  .whats-new-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .whats-new-row,
+  .whats-new-full-link {
+    min-height: 44px;
   }
 }
 
