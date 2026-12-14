@@ -344,3 +344,20 @@ Maintenance reads attempts and files, may mark attempts abandoned, and owns the
 cleanup state. Neither role can delete result rows or read the migration ledger.
 The 017 readiness function exposes only the existence of its exact ID and
 checksum at ledger sequence 16.
+
+### Quotation API service custody (018)
+
+`sqag_quote_job_authority` records the tenant, caller, operation and authority
+revision each service job was admitted under. `sqag_quote_api_spend_attempts`
+reserves each provider send before it happens and settles it afterwards.
+`sqag_quote_api_events` holds content-free service events (ids, closed kinds,
+outcome codes and ordinals only).
+
+Runtime can read and insert authority and spend-attempt rows, and may update
+only the spend attempt's state, outcome, cost, token counts and settled time.
+Runtime can only insert event rows: it cannot read, change or delete them.
+Maintenance has read-only access to all three tables. Neither role can delete
+or truncate them. Its readiness proof requires the complete 018 schema and
+exact runtime privilege inventory; requiring service custody also requires the
+016 upload and 017 result schemas. The 018 readiness function exposes only the
+existence of its exact ID and checksum at ledger sequence 17.

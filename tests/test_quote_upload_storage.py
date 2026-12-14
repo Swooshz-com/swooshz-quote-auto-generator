@@ -105,7 +105,10 @@ class RecordingProvider:
 class UploadCases:
     new_id = fixture.ServiceCases.new_id
     ctx = fixture.ServiceCases.ctx
+    ctx_for = fixture.ServiceCases.ctx_for
     fill = fixture.ServiceCases.fill
+    reset_quotas = fixture.ServiceCases.reset_quotas
+    admin_sql = fixture.ServiceCases.admin_sql
     request = fixture.ServiceCases.request
     job = fixture.ServiceCases.job
 
@@ -121,6 +124,8 @@ class UploadCases:
             bucket="synthetic-uploads", client=self.provider, private_get_object=self.provider.get_object,
         )
         self.authority = qs.RegistryAuthority(registry=self.registry, dialect=self.dialect)
+        self.jobs = qs.ServiceJobAuthority(connections=self.transaction, registry=self.registry,
+                                           dialect=self.dialect, events=self.events)
         self.provider_calls, self.spend_marks, self.step_payloads = [], [], []
 
         def analysis(payload, _session, *, before_analysis, raise_provider_unavailable):
@@ -157,8 +162,9 @@ class UploadCases:
         self.uploads = PrivateUploads(**config, **storage)
         self.cleanup = AbandonedUploadCleanup(**{**config, "connections": self.maintenance}, **storage)
         self.service = qs.QuoteService(**{**config, "connections": service_connections or self.runtime},
-                                       authority=self.authority, new_id=self.new_id, uploads=self.uploads)
-        self.runner = qs.QuoteJobRunner(**config, steps=self.steps, uploads=self.uploads)
+                                       authority=self.authority, new_id=self.new_id, uploads=self.uploads,
+                                       jobs=self.jobs)
+        self.runner = qs.QuoteJobRunner(**config, steps=self.steps, uploads=self.uploads, jobs=self.jobs)
 
     def create(self, raw=None, key="upload", owner="confirm"):
         return self.service.create_from_uploads(self.ctx(owner), idempotency_key=key,
@@ -520,6 +526,25 @@ class UploadCases:
                     self.assertTrue(self.runner.run_once())
                     self.assertEqual(self.provider_calls, [1])
                     self.assertEqual(self.job(accepted.job_id).state, "completed")
+
+    def test_authority_lost_before_the_private_paid_mark_stops_analysis_with_no_spend(self):
+        # #306 E4-S1: the private draft's paid mark runs the locked authority check first.
+        for name, change, undo in fixture.authority_changes(self):
+            with self.subTest(change=name):
+                self.reset_quotas()
+                accepted = self.create(key=f"authority-{name}")
+                claim = self.runner.claim()
+                self.assertEqual(claim.job_id, accepted.job_id)
+                self.admin_sql(change)
+                try:
+                    self.runner.run(claim)
+                finally:
+                    self.admin_sql(undo)
+                job = self.job(accepted.job_id)
+                self.assertEqual((job.state, job.error_code, job.paid_step), ("failed", "AUTH_REQUIRED", None))
+                self.assertEqual(self.request(accepted.request_id).state, "failed")
+                self.assertEqual(self.spend_marks, [])
+                self.assertEqual(self.provider_calls, [])
 
     def test_deadlines_crossing_the_paid_marker_commit_prevent_handoff(self):
         for deadline in ("upload", "lease"):
@@ -951,7 +976,7 @@ class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
 
 @unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
 class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
-    migration_head = migrations.QUOTE_API_UPLOADS_MIGRATION_ID
+    migration_head = "018_quote_api_service_custody_postgres.sql"
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin
@@ -1010,10 +1035,12 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
             migrator = self.adapter(connection)
             pending = migrations.inspect_postgres_migrations(migrator, manifest)
             self.assertEqual(pending["blockers"], [])
-            self.assertEqual(pending["pendingMigrationIds"], [self.migration_head, migrations.QUOTE_API_RESULTS_MIGRATION_ID])
+            self.assertEqual(pending["pendingMigrationIds"], [migrations.QUOTE_API_UPLOADS_MIGRATION_ID,
+                                                              migrations.QUOTE_API_RESULTS_MIGRATION_ID,
+                                                              self.migration_head])
             through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
             self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],
-                             [self.migration_head])
+                             [migrations.QUOTE_API_UPLOADS_MIGRATION_ID])
         with self.psycopg.connect(prefix.runtime_url, row_factory=self.dict_row) as connection:
             runtime = self.adapter(connection)
             self.assertTrue(quote_api_readiness.verify_quote_api_readiness(runtime, source))
