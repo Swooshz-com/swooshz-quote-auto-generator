@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Swooshz Quote Generator</title>
     <link rel="icon" href="/static/assets/swooshz-mark.png">
-    <link rel="stylesheet" href="/static/styles.css?v=67">
+    <link rel="stylesheet" href="/static/styles.css?v=68">
   </head>
   <body>
     <div class="app-shell">
@@ -35,6 +35,33 @@
             </svg>
             <span>Dashboard</span>
           </button>
+          <span class="whats-new-anchor" id="whatsNewAnchor" data-unseen="false">
+            <button class="topbar-action whats-new-icon-only" type="button" id="whatsNewButton" aria-label="What's new" title="What's new" aria-haspopup="dialog" aria-expanded="false" aria-controls="whatsNewPanel">
+              <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
+                <path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9z"></path>
+                <path d="M10 20.5a2.2 2.2 0 0 0 4 0"></path>
+              </svg>
+            </button>
+            <span class="whats-new-dot" aria-hidden="true"></span>
+            <section class="whats-new-panel" id="whatsNewPanel" role="dialog" aria-labelledby="whatsNewTitle" hidden>
+              <div class="whats-new-header">
+                <div>
+                  <span class="whats-new-eyebrow">What's new</span>
+                  <h3 id="whatsNewTitle">What's new</h3>
+                  <p id="whatsNewSummary" hidden></p>
+                </div>
+                <button class="whats-new-close" type="button" id="whatsNewCloseButton" aria-label="Close what's new">&times;</button>
+              </div>
+              <div class="whats-new-body" id="whatsNewBody" aria-live="polite"></div>
+              <div class="whats-new-footer" id="whatsNewFooter" hidden>
+                <button class="whats-new-full-link" type="button" id="whatsNewViewButton">
+                  <span><span aria-hidden="true" id="whatsNewBackMark" hidden>&lsaquo; </span><span id="whatsNewViewLabel">Full changelog</span></span>
+                  <span aria-hidden="true" id="whatsNewForwardMark">&rsaquo;</span>
+                </button>
+              </div>
+            </section>
+            <div class="whats-new-backdrop" id="whatsNewBackdrop" hidden></div>
+          </span>
           <button class="topbar-action" type="button" id="newQuoteButton" aria-label="Start a new quote">
             <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">
               <path d="M12 5v14"></path>
@@ -1452,6 +1479,6 @@
         <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
       </button>
     </section>
-    <script src="/static/app.js?v=79"></script>
+    <script src="/static/app.js?v=80"></script>
   </body>
 </html>

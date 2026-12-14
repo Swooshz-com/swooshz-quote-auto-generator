@@ -15546,6 +15546,42 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
 
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
+    def test_static_whats_new_panel_contract(self):
+        static_dir = ROOT / "webapp" / "static"
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        css = (static_dir / "styles.css").read_text(encoding="utf-8")
+        js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        # Option C (owner, INT-SQAG-202612130004): a bell only, in the top bar just before New Quote.
+        controls = html.split('<div class="topbar-controls">', 1)[1].split("</header>", 1)[0]
+        self.assertLess(controls.index('id="backToDashboardButton"'), controls.index('id="whatsNewAnchor"'))
+        self.assertLess(controls.index('id="whatsNewAnchor"'), controls.index('id="newQuoteButton"'))
+        bell = controls.split('id="whatsNewButton"', 1)[1].split(">", 1)[0]
+        for attribute in ('aria-label="What\'s new"', 'aria-haspopup="dialog"', 'aria-expanded="false"', 'aria-controls="whatsNewPanel"'):
+            self.assertIn(attribute, bell)
+        self.assertRegex(html, r'<section class="whats-new-panel" id="whatsNewPanel" role="dialog" aria-labelledby="whatsNewTitle" hidden>')
+        self.assertIn('<div class="whats-new-backdrop" id="whatsNewBackdrop" hidden></div>', html)
+        # The notes file is served only after sign-in, never as a static file.
+        self.assertFalse((static_dir / "whats_new.json").exists())
+
+        # Note text is set with textContent only: nothing in the panel's owner builds markup from text.
+        owner = js.split("class WhatsNewPanel {", 1)[1].split("\nconst whatsNewPanel = new WhatsNewPanel(", 1)[0]
+        for markup in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "escapeHtml"):
+            self.assertNotIn(markup, owner)
+        self.assertIn(".textContent = entry.title;", owner)
+        self.assertIn('"/api/whats-new"', owner)
+        self.assertIn('static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";', owner)
+        # "Updates could not be loaded" uses exactly the "No updates yet" box (owner, 13 Dec).
+        self.assertEqual(owner.count('box.className = "whats-new-empty";'), 1)
+        self.assertIn('this.notice("Updates could not be loaded.",', owner)
+        self.assertIn('this.notice("No updates yet",', owner)
+        self.assertNotIn("whats-new-error", css + js + html)
+        # Escape closes the panel before anything else.
+        escape = js.split('if (handleDashboardDeleteKey(event)) return;\n    if (event.key === "Escape") {', 1)[1]
+        self.assertTrue(escape.lstrip().startswith("if (whatsNewPanel.close({ focusButton: true })) {"))
+        self.assertIn("void whatsNewPanel.load();", js)
+        self.assertIn(".whats-new-anchor[data-unseen=\"false\"] .whats-new-dot", css)
+
     def test_static_quote_templates_settings_contract(self):
         static_dir = ROOT / "webapp" / "static"
         html = (static_dir / "index.html").read_text(encoding="utf-8")
