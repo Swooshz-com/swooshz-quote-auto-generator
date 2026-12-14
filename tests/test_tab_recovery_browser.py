@@ -1,6 +1,6 @@
 """Tabs in one browser (#209 row 4), in the real UI with the mock AI: each tab keeps its own quote. A new or duplicated
 tab opens the Dashboard, a refresh brings back only that tab's quote and files, a newer server copy replaces an
-unchanged tab's copy (also after the tab's own save), unsaved changes are held with "Quote not saved", an earlier build's copy is adopted once, and
+unchanged tab's copy (also after the tab's own save, Next on Quote Basis and Output saves), unsaved changes are held with "Quote not saved", an earlier build's copy is adopted once, and
 Logout leaves nothing behind. Synthetic data, no paid AI."""
 import json
 import os
@@ -22,6 +22,9 @@ CHECKS = (
     'earlierBuildCopyAdoptedOnce',
     'heldEarlierCopyOpensWithDialog',
     'serverCopyWinsAfterOwnSave',
+    'serverCopyWinsAfterNextOnQuoteBasis',
+    'serverCopyWinsAfterOutputEdit',
+    'serverCopyWinsAfterReferencePrice',
     'logoutLeavesNothing',
 )
 

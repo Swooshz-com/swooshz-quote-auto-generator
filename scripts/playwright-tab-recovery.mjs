@@ -1,6 +1,7 @@
 // Tabs in one browser (#209 row 4): each tab keeps its own browser copy of its quote. A new or duplicated tab opens
 // the Dashboard; refreshing a tab brings back only that tab's quote and files; a newer copy on the server replaces an
-// unchanged tab's copy on refresh (also after the tab's own save), while a tab with changes the server never got keeps
+// unchanged tab's copy on refresh (also after the tab's own save: a step tab, Next on Quote Basis, an Output edit or a
+// reference price), while a tab with changes the server never got keeps
 // them and says "Quote not saved";
 // a copy saved by the earlier build is adopted once (a held one opens with the dialog); Logout leaves nothing behind.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
@@ -278,6 +279,88 @@ const saveLineChange = async (page, lineId, tag) => {
 
   await device2.context().close();
   await browserContext.close();
+
+  // The saves that re-render Output: Next on Quote Basis (Confirm), an Output edit, and restoring a row's reference
+  // price. After each, the other computer saves the quote and the tab refreshes: the newer server copy loads with no
+  // dialog. Output rebuilds its rendered rows after the save, so this fails when that rendering counts as a change.
+  // It runs last on a restarted server (same data), so the checks above leave it room under the per-minute save limit.
+  const otherComputerRenames = async (device2, quote, title) => {
+    await toDashboard(device2);
+    await device2.evaluate(() => loadQuoteDashboard());
+    await device2.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    await run.openDashboardQuote(device2, quote);
+    await idle(device2);
+    const before = await device2.evaluate(() => state.pricingDraftVersion);
+    await run.openPanel(device2, "customer");
+    await device2.locator("#projectTitleEditor").fill(title);
+    await device2.locator("#sideNextButton").click();
+    await device2.waitForFunction(() => state.activeSidePanel === "quote_company" && !appIsBusy(), null, { timeout: 30000 });
+    await idle(device2);
+    const after = await device2.evaluate(() => state.pricingDraftVersion);
+    if (!after || after === before) throw new Error("the other computer's change was not saved");
+    return after;
+  };
+  const outputState = (page) => page.evaluate(() => ({
+    view: state.activeAppView, quote: state.quoteSessionId || "", version: state.pricingDraftVersion,
+    clean: recoveryCleanDraftVersion(), title: String(document.querySelector("#projectTitle")?.value || "").trim(),
+  }));
+  let renames = 0;
+  const serverWinsAfter = async (name, page, device2, quote, action) => {
+    let stage = "the tab's change";
+    const staged = async (next, body) => { stage = next; return body(); };
+    let saved, serverVersion;
+    renames += 1;
+    const title = `Synthetic Project ${renames}`;
+    try {
+      await action();
+      await staged("the tab's save", () => idle(page));
+      saved = await outputState(page);
+      serverVersion = await staged("the other computer's save", () => otherComputerRenames(device2, quote, title));
+      await staged("the refresh", () => reload(page));
+    } catch (error) {
+      throw new Error(`${name}, ${stage}: ${String(error?.message || error).slice(0, 300)}`);
+    }
+    const after = await outputState(page);
+    const detail = { saved, serverVersion, after, dialog: await dialogTitle(page) };
+    result[name] = detail;
+    check(name, saved.clean === saved.version && after.view === "quote" && after.quote === quote
+      && after.version === serverVersion && after.title === title && detail.dialog === "", detail);
+  };
+  await scenarioStep("serverCopyWinsAfterOutputSaves", async () => {
+    await run.restartServer();
+    const tabD = await run.signedInPage();
+    const otherComputer = await run.signedInPage();
+    try {
+      await run.buildToBasis(tabD, { knownDetails: "Tab D quote" });
+      await idle(tabD);
+      const quoteW = (await view(tabD)).quote;
+      await serverWinsAfter("serverCopyWinsAfterNextOnQuoteBasis", tabD, otherComputer, quoteW, async () => {
+        await run.tag(tabD, "carpet", "Exclude");
+        await run.tickOpenLines(tabD);
+        await run.confirm(tabD);
+        await tabD.waitForFunction(() => state.activeSidePanel === "output" && !state.isPreparingOutput && !appIsBusy(),
+          null, { timeout: 60000 });
+      });
+      const editor = (field) => tabD.locator(`[data-output-editor-field="${field}"]`);
+      const cell = (field) => tabD.locator(`[data-output-edit-field="${field}"][data-output-row="0"]`);
+      await serverWinsAfter("serverCopyWinsAfterOutputEdit", tabD, otherComputer, quoteW, async () => {
+        if (await tabD.evaluate(() => state.activeSidePanel) !== "output") await run.openPanel(tabD, "output");
+        await cell("unit_price_override").locator(".output-cell-text").click();
+        await editor("unit_price_override").fill("99");
+        await editor("unit_price_override").press("Enter");
+      });
+      await serverWinsAfter("serverCopyWinsAfterReferencePrice", tabD, otherComputer, quoteW, async () => {
+        if (await tabD.evaluate(() => state.activeSidePanel) !== "output") await run.openPanel(tabD, "output");
+        await cell("unit_price_override").click();
+        await tabD.locator("[data-output-reference-action]").click();
+        await tabD.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+      });
+    } finally {
+      await tabD.context().close();
+      await otherComputer.context().close();
+    }
+  });
+
   result.failed = failed;
   if (failed.length) throw new Error("tab recovery checks failed: " + JSON.stringify(failed));
   run.finish(result);

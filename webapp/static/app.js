@@ -4908,9 +4908,12 @@ let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 // A short fingerprint of a draft comparison key (JSON): the length of what it hashed and two 32-bit FNV-1a style
 // hashes. Object fields are taken in sorted order, so a draft gives the same fingerprint whatever order its fields
 // were set in (a quote restored after a refresh can list a row's fields in another order than the page that saved it).
+// Only what a restore keeps counts: with output rows, a restore rebuilds the pricing matches from them
+// (applyQuoteSessionSnapshot), so that rendered copy is left out and Output re-rendering it after a save is no change.
 function recoveryDraftFingerprint(key) {
   let value;
   try { value = JSON.parse(String(key || "")); } catch { value = String(key || ""); }
+  if (isPlainObject(value) && Array.isArray(value.outputRows) && value.outputRows.length) delete value.pricingMatches;
   let length = 0;
   let first = 0x811c9dc5;
   let second = 0x9747b28c;
@@ -5670,13 +5673,22 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const restoredPanel = restoredQuoteSessionSidePanel(restoredState, { ...options, viewOnly: state.quoteViewOnly });
   setSidePanel(restoredPanel, { force: true });
   renderQuoteCommercialReviewState();
-  // The server's own copy holds nothing unsaved. This tab's copy keeps the acknowledgement it was written with; after
-  // the refresh its draft is compared with it (recoveryCleanDraftVersion).
+  // The server's own copy holds nothing unsaved. This tab's copy holds nothing unsaved when the draft it stored is the
+  // one the server acknowledged (its marker), compared as saved, before restoring normalised it. Either way the
+  // acknowledgement is then taken from the draft as restored, which recoveryCleanDraftVersion compares against.
   const restoredVersion = state.pricingDraftVersion;
   const loadedFromServer = Boolean(options.sessionId) && validQuoteDraftVersion(restoredVersion) && restoredVersion === options.serverDraftVersion;
   const savedMarker = isOwnedBrowserSnapshot && isPlainObject(savedState.cleanAt) ? savedState.cleanAt : null;
-  if (loadedFromServer) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
-  else if (savedMarker && savedMarker.version === restoredVersion) setRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, savedMarker.draft);
+  let copyMatchesMarker = false;
+  if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string") {
+    try {
+      copyMatchesMarker = recoveryDraftFingerprint(quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: savedState })))
+        === savedMarker.draft;
+    } catch {
+      copyMatchesMarker = false;
+    }
+  }
+  if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
   else forgetRecoveryAcknowledgedDraft();
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
     window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
@@ -16462,8 +16474,8 @@ function quoteDraftShouldPersistToDashboard() {
   return quoteSessionDraftStateCanSave() && (quoteDraftHasReferenceFiles() || quoteDraftHasAiAnalysis() || quoteDraftHasOutputState());
 }
 
-function currentQuoteSessionDraftState({ admitReinclusions = false } = {}) {
-  const snapshot = buildSessionSnapshot();
+// The quote draft as saved to the server, from the page or from a stored browser copy (snapshot).
+function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = buildSessionSnapshot() } = {}) {
   const savedBasis = admitReinclusions ? snapshot : pendingReinclusionDraftBasis(snapshot);
   return {
     version: snapshot.version,
