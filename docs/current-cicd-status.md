@@ -241,7 +241,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `fonts-crosextra-carlito` using the runner's package manager.
 - Runner apt sources: the `ubuntu-24.04` runner image ships a
   `packages.microsoft.com` apt source that no CI job installs from. On 14 Dec
-  2026 it answered 403 four times, and `apt-get update` then failed the job
+  2026 it answered 403 on at least nine CI runs, and `apt-get update` then failed the job
   before any test ran. So each job that runs apt-get or
   `playwright install --with-deps` (the three `Validate app` work jobs and the
   click budget test) first runs `sudo "$(command -v python)"

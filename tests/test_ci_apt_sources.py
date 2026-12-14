@@ -1,6 +1,6 @@
 """CI never asks the runner's packages.microsoft.com apt source for anything.
 
-On 14 Dec 2026 that source answered 403 four times, and `apt-get update` failed
+On 14 Dec 2026 that source answered 403 on at least nine CI runs, and `apt-get update` failed
 each job before any test ran. `scripts/ci_drop_apt_source.py` deletes that
 source's file before a job's first apt-get or `playwright install --with-deps`.
 These tests run the real script on apt folders laid out as on the
