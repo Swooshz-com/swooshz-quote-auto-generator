@@ -1131,6 +1131,38 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             connection.rollback()
             connection.close()
 
+    def test_quote_generation_admission_upgrade_and_transactional_cascade(self):
+        self.apply(self.manifest[:-1])
+        connection = self.connect()
+        try:
+            connection.execute(
+                "insert into public.sqag_quote_sessions "
+                "(workspace_id, session_id, metadata_json, created_at, updated_at) "
+                "values ('workspace-test', 'quote-test', '{}', 'created', 'updated')"
+            )
+            connection.commit()
+            applied = self.apply()
+            self.assertEqual(applied["appliedNow"], ["019_quote_generation_admission_postgres.sql"])
+            self.assertEqual(connection.execute(
+                "select count(*) as n from public.sqag_quote_sessions"
+            ).fetchone()["n"], 1)
+            connection.execute(
+                "insert into public.sqag_quote_generation_admissions "
+                "values ('workspace-test', 'quote-test', 1, 'run-test', 'draft-version-test', 'admitted')"
+            )
+            connection.commit()
+            connection.execute("delete from public.sqag_quote_sessions")
+            self.assertEqual(connection.execute(
+                "select count(*) as n from public.sqag_quote_generation_admissions"
+            ).fetchone()["n"], 0)
+            connection.rollback()
+            self.assertEqual(connection.execute(
+                "select count(*) as n from public.sqag_quote_generation_admissions"
+            ).fetchone()["n"], 1)
+        finally:
+            connection.rollback()
+            connection.close()
+
     def test_fresh_apply_complete_ledger_and_second_run_noop(self):
         first = self.apply()
         second = self.apply()

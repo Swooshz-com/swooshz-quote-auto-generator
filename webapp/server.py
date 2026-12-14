@@ -11505,6 +11505,7 @@ SQAG_STORAGE_MIGRATION_PATHS = [
     PROJECT_ROOT / "migrations" / "009_telemetry_events.sql",
     PROJECT_ROOT / "migrations" / "011_quote_ai_spend.sql",
     PROJECT_ROOT / "migrations" / "013_quote_templates.sql",
+    PROJECT_ROOT / "migrations" / "019_quote_generation_admission.sql",
 ]
 SQAG_POSTGRES_METADATA_MIGRATION_PATHS = [
     PROJECT_ROOT / "migrations" / "001_platform_scoped_storage.sql",
@@ -11517,6 +11518,7 @@ SQAG_POSTGRES_METADATA_MIGRATION_PATHS = [
     PROJECT_ROOT / "migrations" / "009_telemetry_events_postgres.sql",
     PROJECT_ROOT / "migrations" / "010_telemetry_attempt_semantics_postgres.sql",
     PROJECT_ROOT / "migrations" / "011_quote_ai_spend_postgres.sql",
+    PROJECT_ROOT / "migrations" / "019_quote_generation_admission_postgres.sql",
 ]
 SQAG_PUBLICATION_VERSION_REQUIRED_COLUMNS = {
     "workspace_id", "session_id", "run_id", "job_id", "state",
@@ -11532,6 +11534,9 @@ SQAG_APP_METADATA_REQUIRED_COLUMNS = {
     "sqag_quote_ai_spend": {
         "workspace_id", "job_id", "session_id", "actor_id", "incarnation", "claim_token",
         "category", "attempts_json",
+    },
+    "sqag_quote_generation_admissions": {
+        "workspace_id", "session_id", "admission_seq", "active_run_id", "draft_version", "admitted_at",
     },
 }
 
@@ -12626,6 +12631,9 @@ class LocalSqagStorage:
 
     def create_or_update_quote_session(self, payload: dict[str, Any], result: dict[str, Any] | None = None, output_dir: Path | None = None, session_id: str | None = None, *, committed_metadata: dict[str, Any] | None = None, draft_precondition: QuoteDraftPrecondition | None = None) -> dict[str, Any]:
         return create_or_update_quote_session(payload, result=result, output_dir=output_dir, session_id=session_id, storage=self, committed_metadata=committed_metadata, draft_precondition=draft_precondition)
+
+    def generation_admissions(self) -> LocalGenerationAdmissions:
+        return LocalGenerationAdmissions()
 
     def list_quote_sessions(self) -> list[dict[str, Any]]:
         return list_quote_sessions()
@@ -17488,6 +17496,9 @@ class DatabaseSqagStorage:
         # Saves and pricing selections for one quote apply its ledger one at a time.
         with pricing_ledger_mutation(self, requested_session_id):
             return self._create_or_update_quote_session(payload, result, output_dir, session_id, publish=publish, generation_run_id=generation_run_id, generation_job_id=generation_job_id, draft_precondition=draft_precondition)
+
+    def generation_admissions(self) -> DatabaseGenerationAdmissions:
+        return DatabaseGenerationAdmissions(self)
 
     def _create_or_update_quote_session(self, payload: dict[str, Any], result: dict[str, Any] | None = None, output_dir: Path | None = None, session_id: str | None = None, *, publish: bool = True, generation_run_id: str = "", generation_job_id: str = "", draft_precondition: QuoteDraftPrecondition | None = None) -> dict[str, Any]:
         persistence_review = quote_commercial_persistence_preflight(payload)
@@ -26023,6 +26034,164 @@ class QuoteDraftPrecondition:
             )
         if cursor.rowcount != 1:
             raise PricingSelectionConflict([], public_pricing_ledger(self.expected))
+
+
+GENERATION_SUPERSEDED_MESSAGE = (
+    "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it."
+)
+
+
+class GenerationSuperseded(PricingSelectionConflict):
+    """A later generation was admitted on this quote, so this run may neither stage nor publish."""
+
+    def __init__(self) -> None:
+        super().__init__([], {})
+
+
+@dataclass(frozen=True)
+class AdmittedGeneration(QuoteDraftPrecondition):
+    """A generation admitted on one draft version of a saved quote (#209 row 6).
+
+    Every commit check of the draft (staging, promotion, the direct save) first asks the quote's admissions whether
+    this run is still the latest admitted one, then checks the version. Admission order decides, never completion
+    order: an earlier run is refused as superseded even after the later run has published.
+    """
+
+    session_id: str = ""
+    run_id: str = ""
+    draft_version: str = ""
+    admission_seq: int = 0
+    admissions: Any = None
+
+    def require_current(self, metadata: dict[str, Any]) -> None:
+        try:
+            super().require_current(metadata)
+        except PricingSelectionConflict:
+            # A run a later admission replaced says so, even after that later run published a new version.
+            self.admissions.require_active(self)
+            raise
+        self.admissions.require_active(self, version_current=True)
+
+    def current_database_row(self, connection: Any, workspace_id: str, session_id: str) -> tuple[Any, Any]:
+        self.admissions.require_active(self, connection=connection)
+        return super().current_database_row(connection, workspace_id, session_id)
+
+
+class DatabaseGenerationAdmissions:
+    """Admissions of one database workspace, under the quote-authority lock the publication step takes.
+
+    PostgreSQL: `pg_advisory_xact_lock` on the quote (the key publication uses); SQLite: `begin immediate`.
+    """
+
+    def __init__(self, storage: DatabaseSqagStorage) -> None:
+        self.storage = storage
+
+    def _lock(self, connection: Any, session_id: str) -> None:
+        ForensicStore(
+            connection, self.storage.workspace_id, "publication-lifecycle", actor_key_version_value="storage-v1",
+        )._acquire_transaction_locks(("quote_session", session_id))
+
+    def admit(self, session_id: str, run_id: str, precondition: QuoteDraftPrecondition) -> AdmittedGeneration:
+        """Make `run_id` the quote's active generation on the version `precondition` holds, or refuse it as stale."""
+        draft_version = quote_session_draft_version(precondition.expected, pricing_ledger_scope_for_storage(self.storage))
+        workspace_id = self.storage.workspace_id
+
+        def admit_run(connection: Any) -> int:
+            self._lock(connection, session_id)
+            QuoteDraftPrecondition.current_database_row(precondition, connection, workspace_id, session_id)
+            connection.execute(
+                "insert into sqag_quote_generation_admissions "
+                "(workspace_id, session_id, admission_seq, active_run_id, draft_version, admitted_at) "
+                "values (?, ?, 1, ?, ?, ?) on conflict(workspace_id, session_id) do update set "
+                "admission_seq = sqag_quote_generation_admissions.admission_seq + 1, "
+                "active_run_id = excluded.active_run_id, draft_version = excluded.draft_version, "
+                "admitted_at = excluded.admitted_at",
+                (workspace_id, session_id, run_id, draft_version, utc_timestamp()),
+            )
+            row = connection.execute(
+                "select admission_seq from sqag_quote_generation_admissions where workspace_id = ? and session_id = ?",
+                (workspace_id, session_id),
+            ).fetchone()
+            return int(row["admission_seq"])
+
+        try:
+            seq = self.storage._run_storage_transaction(admit_run)
+        except PricingSelectionConflict:
+            raise
+        except Exception as exc:
+            if not self.storage._expected_storage_failure(exc):
+                raise
+            raise SqagStorageAccessError(
+                "Quote storage is unavailable right now.", status=503, reason="generation_admission_unavailable",
+            ) from exc
+        return AdmittedGeneration(
+            precondition.expected, session_id=session_id, run_id=run_id, draft_version=draft_version,
+            admission_seq=seq, admissions=self,
+        )
+
+    def require_active(
+        self, admitted: AdmittedGeneration, *, connection: Any = None, version_current: bool = False,
+    ) -> None:
+        """Refuse `admitted` unless it is still the quote's latest admission, on its own version.
+
+        With `connection`, the check runs inside the commit's transaction and holds the quote-authority lock to its
+        end, so no later admission can slip in before the commit. Without one (an early read of the draft), a draft
+        still on the run's version is left to that commit check; a replaced draft costs one plain read, so a run a
+        later admission replaced is refused as superseded rather than stale.
+        """
+        if connection is None and version_current:
+            return
+
+        def active(read: Any) -> Any:
+            return read.execute(
+                "select active_run_id, draft_version from sqag_quote_generation_admissions "
+                "where workspace_id = ? and session_id = ?",
+                (self.storage.workspace_id, admitted.session_id),
+            ).fetchone()
+
+        if connection is None:
+            row = self.storage._run_storage_transaction(active)
+        else:
+            self._lock(connection, admitted.session_id)
+            row = active(connection)
+        if row is None or row["active_run_id"] != admitted.run_id or row["draft_version"] != admitted.draft_version:
+            raise GenerationSuperseded()
+
+
+LOCAL_GENERATION_ADMISSIONS: dict[Any, tuple[int, str, str]] = {}
+
+
+class LocalGenerationAdmissions:
+    """File-mode admissions, held in this process under the quote's own mutation lock.
+
+    File mode is one process, and a generation never outlives it (jobs live in process memory), so the admissions
+    of runs in flight are all there is to record.
+    """
+
+    @staticmethod
+    def _key(session_id: str) -> Any:
+        return _quote_session_lifecycle_identity(session_id, _quote_session_filesystem_capability())
+
+    def admit(self, session_id: str, run_id: str, precondition: QuoteDraftPrecondition) -> AdmittedGeneration:
+        draft_version = quote_session_draft_version(precondition.expected, pricing_ledger_scope_for_storage(None))
+        with quote_session_mutation(session_id):
+            QuoteDraftPrecondition.require_current(precondition, read_quote_session_metadata(session_id) or {})
+            key = self._key(session_id)
+            seq = LOCAL_GENERATION_ADMISSIONS.get(key, (0, "", ""))[0] + 1
+            LOCAL_GENERATION_ADMISSIONS[key] = (seq, run_id, draft_version)
+        return AdmittedGeneration(
+            precondition.expected, session_id=session_id, run_id=run_id, draft_version=draft_version,
+            admission_seq=seq, admissions=self,
+        )
+
+    def require_active(
+        self, admitted: AdmittedGeneration, *, connection: Any = None, version_current: bool = False,
+    ) -> None:
+        # File mode commits through `require_current` under this same lock, so every check here is a commit check.
+        with quote_session_mutation(admitted.session_id):
+            entry = LOCAL_GENERATION_ADMISSIONS.get(self._key(admitted.session_id))
+            if entry is None or entry[1:] != (admitted.run_id, admitted.draft_version):
+                raise GenerationSuperseded()
 
 
 @dataclass(frozen=True)
@@ -34632,6 +34801,13 @@ def finish_generation_forensics(
             except Exception:
                 store.connection.rollback()
                 raise
+    except GenerationSuperseded:
+        if not atomic_publication:
+            raise
+        return finish_generation_forensics(
+            run_id, generation_superseded(enriched.get("job_id", "")), auth_session,
+            error_category="superseded_generation", validated_session_id=validated_session,
+        )
     except PricingSelectionConflict:
         if not atomic_publication:
             raise
@@ -35415,6 +35591,23 @@ def get_job(job_id: str, auth_session: dict[str, Any] | None = None) -> dict[str
     return projected_public_job(snapshot, auth_session) if snapshot else None
 
 
+GENERATION_CONFLICT_REASON_CODES = frozenset({"quote_draft_stale", "superseded_generation"})
+
+
+def generation_result_http_status(result: dict[str, Any]) -> int:
+    """HTTP status of a finished direct generation: a quote that changed or a newer run is a conflict, not a fault."""
+    if result.get("reason_code") in GENERATION_CONFLICT_REASON_CODES:
+        return 409
+    return 500 if result["status"] == "failed" else 200
+
+
+def generation_superseded(job_id: str) -> dict[str, Any]:
+    return {
+        "job_id": job_id, "status": "failed", "reason_code": "superseded_generation",
+        "errors": [GENERATION_SUPERSEDED_MESSAGE],
+    }
+
+
 def generation_draft_conflict(job_id: str) -> dict[str, Any]:
     return {
         "job_id": job_id, "status": "failed", "reason_code": "quote_draft_stale",
@@ -35969,6 +36162,23 @@ def _run_quote_job(
                                     pricing_ledger_scope_for_storage(quote_session_storage))
         if quote_session_storage and existing else ""
     )
+    draft_version_checked = draft_precondition is not None
+    if quote_session_storage and session_id and existing:
+        # The latest admitted generation on a saved quote is the only one that may stage or publish, and only onto
+        # the version it was admitted on; a request naming no version is bound to the version read above (#209).
+        try:
+            draft_precondition = quote_session_storage.generation_admissions().admit(
+                session_id, generation_run_id or job_id,
+                draft_precondition or QuoteDraftPrecondition(normalized_quote_session_metadata(existing)),
+            )
+        except PricingSelectionConflict:
+            return finish_generation_forensics(
+                generation_run_id, generation_draft_conflict(job_id), auth_session,
+                error_category="quote_draft_stale", validated_session_id=validated_session_id,
+                canonical_manifest=terminal_manifest("failed", "quote_draft_stale"),
+            )
+        except SqagStorageAccessError as exc:
+            return storage_block(exc)
 
     def started_generator_binding(inputs: QuoteRenderInputs | None) -> dict[str, Any]:
         if inputs is None:
@@ -35976,7 +36186,7 @@ def _run_quote_job(
         patch = quote_session_patch_payload(payload) if isinstance(payload.get("quote_session"), dict) else None
         return {"input_binding": project_generation_input_binding(generation_input_binding(
             inputs, payload, publication_patch=patch, admitted_draft_version=admitted_draft_version,
-            draft_version_checked=draft_precondition is not None,
+            draft_version_checked=draft_version_checked,
         ))}
 
     output_root = output_root or configured_output_root()
@@ -36054,7 +36264,7 @@ def _run_quote_job(
         publication_draft_state = quote_session_draft_state(publication_patch)
     input_binding = generation_input_binding(
         render.inputs, payload, publication_patch=publication_patch if isinstance(payload.get("quote_session"), dict) else None,
-        admitted_draft_version=admitted_draft_version, draft_version_checked=draft_precondition is not None,
+        admitted_draft_version=admitted_draft_version, draft_version_checked=draft_version_checked,
     )
     if quote_session_strict_revision_number(publication_draft_state.get("outputRevision"), -1) >= 0:
         # The proof binds the same resources the run record names (one binding, two records).
@@ -36151,6 +36361,8 @@ def _run_quote_job(
                     "durable_outcome": "publication_committed",
                 },
             )
+        except GenerationSuperseded:
+            result = generation_superseded(job_id)
         except PricingSelectionConflict:
             result = generation_draft_conflict(job_id)
         except SqagStorageAccessError as exc:
@@ -36277,7 +36489,11 @@ def _run_quote_job(
         generation_run_id,
         result,
         auth_session,
-        error_category="" if result.get("status") == "completed" else "generation_not_completed",
+        error_category=(
+            "" if result.get("status") == "completed"
+            else "superseded_generation" if result.get("reason_code") == "superseded_generation"
+            else "generation_not_completed"
+        ),
         canonical_manifest=canonical_manifest,
         publication_authority=publication_authority,
         validated_session_id=validated_session_id,
@@ -37472,8 +37688,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if result["status"] == "blocked":
                 self.send_json(result, status=400)
                 return
-            status = 409 if result.get("reason_code") == "quote_draft_stale" else 200 if result["status"] != "failed" else 500
-            self.send_json(result, status=status)
+            self.send_json(result, status=generation_result_http_status(result))
             return
 
         if parsed.path == "/api/log":

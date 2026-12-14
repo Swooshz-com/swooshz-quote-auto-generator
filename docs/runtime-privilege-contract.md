@@ -361,3 +361,9 @@ or truncate them. Its readiness proof requires the complete 018 schema and
 exact runtime privilege inventory; requiring service custody also requires the
 016 upload and 017 result schemas. The 018 readiness function exposes only the
 existence of its exact ID and checksum at ledger sequence 17.
+
+The runtime role may select, insert and update quote generation admission
+records (`sqag_quote_generation_admissions`). The maintenance role has no
+direct grant on them. They hold ids, a counter, a draft version hash and a
+timestamp only. Quote deletion removes them through the composite foreign key
+after the existing quote deletion checks.

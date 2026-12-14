@@ -1722,7 +1722,7 @@ def postgres_enabled():
 class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
     """Runs as sqag_runtime with only the grants migration 014 and the privilege contract give."""
 
-    migration_head = "018_quote_api_service_custody_postgres.sql"
+    migration_head = "019_quote_generation_admission_postgres.sql"
     clock_slack = 2  # The registry's buckets follow the database clock, which keeps moving.
 
     def registry_now(self):
