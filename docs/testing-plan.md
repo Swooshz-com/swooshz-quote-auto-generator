@@ -1784,6 +1784,74 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   the same size stop itself when given one that is too large, so no caller can
   build a draft prompt that skipped it.
 
+## Industry trade know-how pack
+
+Every AI draft prompt carries the active industry pack
+(`templates/trade-know-how/<id>.json`, loader `webapp/trade_know_how.py`,
+[schema](trade-know-how-pack.md); owner decision INT-SQAG-202611270004). Run
+`python -m unittest tests.test_trade_know_how tests.test_validate_dynamic_pricing_reference_rules`
+and `python scripts/validate_dynamic_pricing_reference_rules.py` after any
+change to a pack file, the loader, the draft prompt or the guard.
+
+- The exhibition pack loads within its prompt limit, every tip reaches the
+  prompt text, and the evidence holds only its id and digest.
+- The schema is default-deny: an extra key, a map or list as a tip, a blank,
+  multi-line or over-long tip, too many tips, a bad id or version, or an id
+  that differs from the file name is refused.
+- The prompt the mocked provider receives carries every tip in a full draft,
+  single-pass and batched synthesis; `trade_know_how_pack=None` leaves the
+  tips out; the forensic summary keeps `trade_know_how` (pack id and sha256),
+  no tip text.
+- A second synthetic pack (interior) made active changes the prompt with no
+  code change.
+- A missing or broken pack stops the draft before any AI call, logged as stage
+  `trade_know_how`, reason `pack_invalid`, with no pack text.
+- The guard fails a pack that names a fixture catalogue id, holds an
+  id-shaped token, writes a word-to-row mapping, names a catalogue
+  description, alias, profile label or company name, or breaks the schema,
+  naming the file and line; the repository's own packs pass.
+
+## Duplicate rows in a draft
+
+One module must not silently become two quote rows (owner report
+INT-SQAG-202612040008). Owner answers INT-SQAG-202612130005: Q5 flag a
+duplicated pair for staff to remove one, never merge automatically; Q7 show it
+as text in the existing findings, no layout change. `DuplicateRowCheck`
+(`webapp/duplicate_rows.py`) runs in `normalize_ai_draft`, the step every AI
+draft reply passes (single-pass, batched, Re-analyse, the Quotation API draft
+step and the applied Known details size). Run
+`python -m unittest tests.test_duplicate_rows tests.test_duplicate_rows_browser`
+after any change to draft normalisation, the observation, synthesis or draft
+prompts, the finding text or the Analysis Findings list.
+
+- Two lines with the same pricing reference row (or none), the same words and
+  the same quantity and unit are both kept with their rows and prices; each
+  line's AI confidence drops to 50 and one "Possible duplicate" note quoting
+  the line goes into the Quote Basis card's Analysis Findings list. The
+  forensic `pricing_draft_counts.duplicate_rows_flagged` counts the extra rows
+  (no text).
+- Not flagged: two counters whose text says where each stands, one row with
+  quantity 2, the same text with different quantities, and the same text on
+  different rows. Excluded and informational lines are never flagged, and the
+  words are compared plainly (no stop list, plurals or synonyms).
+- Unmatched (Custom) lines listed twice are flagged too.
+- Batched synthesis flags alike; Re-analyse with the notes echoed back shows
+  each note once. The final draft carries only these server notes as findings:
+  the AI's own findings stay out of the draft result as before.
+- The observation prompt asks for a place-in-the-booth label per object, and
+  the synthesis and draft prompts ask for one line per object, with combined
+  quantities or each line saying where it stands.
+- Re replaces only the selected line: a reply that copies another line's text
+  keeps the same line ids and count.
+- Standard service rows: `tests.test_standard_service_rows` already proves each
+  is offered once and a matching AI suggestion is dropped, on analysis and
+  Re-analyse.
+- The rendered check `node scripts/playwright-duplicate-rows.mjs` (owner-UAT mock
+  harness, no paid AI) shows the note under Analysis Findings and 50% on both
+  duplicated lines, 90% on two lines that say where each stands, every row kept
+  and the standard rows once each, after analysis, after reopening in another
+  browser and after Re-analyse.
+
 ## Draft pricing id containment
 
 No draft row names a pricing id outside the selected pricing reference (the

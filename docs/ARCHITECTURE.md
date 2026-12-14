@@ -19,6 +19,22 @@ the request) stops the draft before any AI call with a fixed staff message;
 rows are never left out to make it fit. The draft's forensic
 counts record `catalog_rows_sent` and `catalog_rows_omitted`.
 
+The draft prompt also carries the active industry trade know-how pack
+(`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in
+[trade-know-how-pack.md](trade-know-how-pack.md)): general trade tips and tips
+for counting each physical object once (owner decision INT-SQAG-202611270004:
+know-how comes with the product as a swappable pack per industry, exhibition
+first). The batched synthesis starts from the same prompt, so it reads the pack
+too. A missing or broken pack stops the draft before any AI call; forensic
+evidence keeps the pack id and file digest only. A pack never sets or grants a
+price.
+
+`normalize_ai_draft` also runs `DuplicateRowCheck` (`webapp/duplicate_rows.py`,
+#446): lines that share a pricing reference row (or none), their words and
+their quantity and unit are flagged, never merged or dropped. Each keeps its
+row; its AI confidence drops to 50 and one note per group goes to the draft's
+`analysis_findings`, which the Quote Basis card lists under Analysis Findings.
+
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion
 step every draft leaves through (`completed_draft_with_pricing_reference_snapshot`)
