@@ -271,14 +271,18 @@ if (input.mode==='reopen') {
 } else if (input.mode==='output-debounce') {
   // #517 row C: the Output price edit's draft-save debounce on a fake clock, with no wall-clock wait.
   // Enter commits, the render fires the nested change/focusout a browser sends for the replaced
-  // editor, and timers fire only by hand. Each queue call is recorded with its timer, the output
-  // revision and the commit nesting depth, so a nested commit can never pass as the user's commit.
+  // editor, and timers fire only by hand. Each queue call is recorded with its timer, the timer's
+  // delay, the output revision and the commit nesting depth, so a nested commit can never pass as
+  // the user's commit and a debounce without a delay cannot pass as one.
   const vm=require('node:vm');
   // Negative controls: each mutant must make this check fail (tests/test_owner_uat_contract.py).
   const mutants={
     'queue-keeps-old-timer':['queueQuoteSessionDraftStateSave','mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options)','mergedQuoteSessionSaveOptions(null, options)'],
     'commit-saves-without-debounce':['commitOutputEditor','queueQuoteSessionDraftStateSave({ quoteGenerated: true });','saveQuoteSessionDraftState({ quoteGenerated: true });'],
+    'debounce-delay-zero':['queueQuoteSessionDraftStateSave',': 650;',': 0;'],
   };
+  // The product's draft-save debounce for a commit that names no delay of its own.
+  const DEBOUNCE_MS=650;
   const names=['normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
   if(source.includes('function outputRowFxMultiplier('))names.push('outputRowFxMultiplier');
   const code=names.map(name=>{
@@ -291,7 +295,7 @@ if (input.mode==='reopen') {
     return text;
   }).join('\n')+'\n'+RECOVERY_ACK_STUB;
   if(input.mutant&&!mutants[input.mutant])throw new Error('Unknown mutant: '+input.mutant);
-  const timers=new Map(),writes=[],queued=[];let nextTimer=0,depth=0,nested=[];
+  const timers=new Map(),delays=new Map(),writes=[],queued=[];let nextTimer=0,depth=0,nested=[];
   const turn=()=>new Promise(resolve=>setImmediate(resolve));
   function fireTimers(){const pending=[...timers.values()];timers.clear();for(const timer of pending)timer();return pending.length;}
   const c={
@@ -315,14 +319,14 @@ if (input.mode==='reopen') {
       nested.push(c.handleOutputEditorCommit({type:'focusout',target:editor,relatedTarget:null}));
       nested.push(c.commitOutputEditor(editor));
     },
-    window:{setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id)},
+    window:{setTimeout:(fn,delay)=>{timers.set(++nextTimer,fn);delays.set(nextTimer,delay);return nextTimer;},clearTimeout:id=>timers.delete(id)},
   };
   vm.createContext(c);vm.runInContext(code,c);
   const realCommit=c.commitOutputEditor,realQueue=c.queueQuoteSessionDraftStateSave;
   c.commitOutputEditor=(...args)=>{depth++;try{return realCommit(...args);}finally{depth--;}};
   c.queueQuoteSessionDraftStateSave=(...args)=>{
     const entry={depth,revision:c.state.outputRevision};queued.push(entry);
-    const result=realQueue(...args);entry.timer=c.quoteSessionDraftSaveTimer?.id??null;return result;
+    const result=realQueue(...args);entry.timer=c.quoteSessionDraftSaveTimer?.id??null;entry.delay=delays.get(entry.timer);return result;
   };
   function priceEditor(value){
     const editor={value,isConnected:true,dataset:{outputEditorField:'unit_price_override',outputRow:'0'}};
@@ -343,6 +347,7 @@ if (input.mode==='reopen') {
     assert.equal(writes.length,0,'no save before the debounce timer fires');
     assert.deepEqual(queued.map(q=>[q.depth,q.revision]),[[1,firstRevision]],'only the Enter commit queues a save');
     assert.equal(timers.size,1,'one live draft-save timer after the first commit');
+    assert.equal(queued[0].delay,DEBOUNCE_MS,'the Enter commit queues its save with the 650 ms debounce');
     const second=priceEditor('130');
     assert.equal(enter(second),'committed');
     assert.equal(nested.length,3,'the render fired the nested events');
@@ -353,6 +358,7 @@ if (input.mode==='reopen') {
     assert.deepEqual(queued.map(q=>[q.depth,q.revision]),[[1,firstRevision],[1,secondRevision]],'only the Enter commits queue saves');
     assert.equal(timers.size,1,'one live draft-save timer after the second commit');
     assert.deepEqual([...timers.keys()],[queued[1].timer],'the live timer is the last commit\'s timer');
+    assert.equal(queued[1].delay,DEBOUNCE_MS,'the Enter commit queues its save with the 650 ms debounce');
     assert.equal(fireTimers(),1);
     for(let i=0;i<5&&!writes.length;i++)await turn();
     assert.deepEqual(writes,[{prices:[130],outputRevision:secondRevision}],'the one save carries the last revision\'s price');
@@ -360,7 +366,7 @@ if (input.mode==='reopen') {
     assert.equal(fireTimers(),0,'no second save is left queued');
     assert.equal(writes.length,1);
     assert.equal(c.quoteSessionDraftSavePromise,null,'the save finished');
-    console.log(JSON.stringify({status:'OUTPUT_EDIT_DEBOUNCE_PASS',queued:queued.length,saves:writes.length,nested:nested.length}));
+    console.log(JSON.stringify({status:'OUTPUT_EDIT_DEBOUNCE_PASS',queued:queued.length,saves:writes.length,nested:nested.length,delays:queued.map(q=>q.delay)}));
   })().catch(e=>{console.error(e);process.exitCode=1;});
 } else if (input.mode==='fx') {
   const row={quantity:3,unit:'nos',description:'Synthetic manual row',price_mode:'Priced',unit_price_override:100,pricing_authority:{variant:'manual',price:100}};

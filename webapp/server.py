@@ -37487,10 +37487,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
 
         self.send_json({"error": "Not found"}, status=404)
 
-    def handle_quote_session_delete(self, session_id: str, path: str) -> None:
+    def handle_quote_session_delete(self, session_id: str, parsed) -> None:
         # The audit record is written before the response leaves the server, on every outcome (owner,
         # #517 Q1): everything this handler and the shared guards write is held until the record is
-        # written. A failed record write never changes the response.
+        # written, the host and quote-API refusals made before any route included. A failed record
+        # write never changes the response.
+        path = parsed.path
         session = None
         outcome = "rejected"
         error_reference = ""
@@ -37498,6 +37500,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         held_response = io.BytesIO()
         self.wfile = held_response
         try:
+            if self.block_untrusted_host():
+                return
+            if self.dispatch_quote_admission(parsed):
+                return
             if self.block_unauthenticated_request(path):
                 return
             session = self.current_auth_session()
@@ -37541,14 +37547,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 client_writer.write(held_response.getvalue())
 
     def do_DELETE(self) -> None:
-        if self.block_untrusted_host():
-            return
         parsed = urlparse(self.path)
-        if self.dispatch_quote_admission(parsed):
-            return
         quote_session_match = re.fullmatch(r"/api/quote-sessions/([A-Za-z0-9_-]+)", parsed.path)
         if quote_session_match:
-            self.handle_quote_session_delete(quote_session_match.group(1), parsed.path)
+            # Runs the host and quote-API checks below itself, so their refusals are audited too.
+            self.handle_quote_session_delete(quote_session_match.group(1), parsed)
+            return
+        if self.block_untrusted_host():
+            return
+        if self.dispatch_quote_admission(parsed):
             return
         if self.block_unauthenticated_request(parsed.path):
             return
