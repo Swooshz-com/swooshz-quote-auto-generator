@@ -42,9 +42,12 @@ def addon_entry(version):
     }
 
 
-def addon_listing(*versions, blocklist=()):
+def addon_listing(*versions, blocked=()):
+    """The extensions site's listing. As the site builds it (extensions-website extensions/views/api.py,
+    ExtensionsAPIView.get), each block-list item is an object, and a blocked extension is not in "data"
+    (only approved, listed extensions are), so pass no version for a blocked add-on."""
     other = {"id": "another_addon", "version": "9.9.9", "type": "add-on"}
-    return json.dumps({"version": "v1", "blocklist": list(blocklist),
+    return json.dumps({"version": "v1", "blocklist": [{"id": name, "reason": "Blocked by staff"} for name in blocked],
                        "data": [other] + [addon_entry(version) for version in versions]})
 
 
@@ -113,13 +116,46 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertIn("https://download.blender.org/release/Blender5.2/", body)
         self.assertNotIn("add-on 3.0", body)
 
-    def test_newer_add_on_or_a_blocked_one_is_an_update(self):
+    def test_newer_add_on_is_an_update(self):
         _, text, findings = run_check(blender_listing(5), addon_listing("3.0.2", "3.1.0"))
         self.assertEqual(findings.updates, ["The .3ds add-on 3.1.0 is out (pinned: 3.0.2)."])
-        _, _, findings = run_check(blender_listing(5), addon_listing("3.0.2", blocklist=["autodesk_3ds_format"]))
+
+    def test_a_blocked_add_on_in_the_sites_real_shape_opens_the_issue(self):
+        # The site lists the blocked add-on only in "blocklist", as an object, and leaves it out of "data".
+        issues = FakeIssues()
+        outcome, text, findings = run_check(blender_listing(5), addon_listing(blocked=["autodesk_3ds_format"]),
+                                            issues)
         self.assertEqual(findings.updates, ["The .3ds add-on is on the extensions site's block list."])
-        _, _, findings = run_check(blender_listing(5), addon_listing("3.0.2", blocklist=["another_addon"]))
-        self.assertEqual(findings.updates, [])  # control: another add-on's block is not ours
+        self.assertEqual(outcome, "opened")
+        self.assertIn("Newest: Blender 5.2.5, .3ds add-on not listed", text)
+        self.assertIn("- The .3ds add-on is on the extensions site's block list.", issues.calls[-1][2])
+        self.assertNotIn("Blocked by staff", issues.calls[-1][2])  # no listing text reaches the issue
+        # Another add-on's block is not ours.
+        _, _, findings = run_check(blender_listing(5), addon_listing("3.0.2", blocked=["another_addon"]))
+        self.assertEqual(findings.updates, [])
+
+    def test_unreadable_block_list_items_fail(self):
+        entry = addon_entry("3.0.2")
+        for item in ("autodesk_3ds_format", {"reason": "Blocked by staff"}, {"id": 7, "reason": "x"}, None):
+            with self.subTest(item=item):
+                listing = json.dumps({"version": "v1", "blocklist": [item], "data": [entry]})
+                with self.assertRaises(updates.CheckFailed):
+                    run_check(blender_listing(5), listing)
+
+    def test_a_pin_no_longer_listed_is_reported_not_up_to_date(self):
+        # The pinned add-on 3.0.2 pulled (the site lists one version per add-on: the newest that runs).
+        issues = FakeIssues()
+        outcome, text, findings = run_check(blender_listing(5), addon_listing("3.0.1"), issues)
+        self.assertEqual(findings.updates, [
+            "The pinned .3ds add-on 3.0.2 is no longer listed for Blender 5.2.5; the newest listed is 3.0.1."])
+        self.assertEqual(outcome, "opened")
+        self.assertNotIn("Up to date.", text)
+        # The pinned Blender 5.2.5 removed from its series folder.
+        outcome, text, findings = run_check(blender_listing(3, 4), addon_listing("3.0.2"), FakeIssues())
+        self.assertEqual(findings.updates, [
+            "The pinned Blender 5.2.5 is no longer listed; the newest listed in its series is 5.2.4."])
+        self.assertEqual(outcome, "opened")
+        self.assertNotIn("Up to date.", text)
 
     def test_open_issue_is_updated_only_when_its_text_changes(self):
         _, _, findings = run_check(blender_listing(6), addon_listing("3.0.2"))
@@ -230,6 +266,23 @@ class GitHubIssuesTests(unittest.TestCase):
 
         with self.assertRaises(updates.CheckFailed):
             updates.GitHubIssues(missing_gh).create(updates.ISSUE_TITLE, "body")
+
+    def test_a_failed_issue_write_fails_the_run(self):
+        # gh exits non-zero with empty output, as on a 403 when the token lacks issue write.
+        for existing, verb in (([], "create"), ([{"number": 12, "title": updates.ISSUE_TITLE, "body": "old"}], "edit")):
+            with self.subTest(verb=verb):
+                calls, run = self.recorder([(0, json.dumps(existing)), (1, "")])
+                listings = FakeListings(blender_listing(6), addon_listing("3.0.2"))
+                stderr = io.StringIO()
+                original = sys.stdout, sys.stderr
+                sys.stdout, sys.stderr = io.StringIO(), stderr
+                try:
+                    code = updates.main(["--issue"], listings, updates.GitHubIssues(run))
+                finally:
+                    sys.stdout, sys.stderr = original
+                self.assertEqual([argv[2] for argv, _ in calls], ["list", verb])
+                self.assertEqual(code, 2)
+                self.assertIn(f"gh issue {verb} failed (1)", stderr.getvalue())
 
 
 class WorkflowTests(unittest.TestCase):

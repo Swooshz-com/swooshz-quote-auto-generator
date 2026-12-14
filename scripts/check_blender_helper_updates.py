@@ -7,9 +7,9 @@ Reads blender_helper/dist.lock for the pinned Blender (blender-X.Y.Z-linux-x64.t
 .3ds add-on (add-on-autodesk-3ds-format-vA.B.C.zip). Then reads two public listings:
 download.blender.org's folder for the pinned X.Y series, and extensions.blender.org's add-on list for the
 pinned Blender on linux-x64 (the list Blender itself reads, so it holds only versions that run on it).
-A newer patch in the pinned series, a newer add-on version, or the add-on on the extensions site's block
-list is an update to look at. A new Blender series is not: moving series is a planned change
-(docs/blender-helper.md, Pinned outside files).
+A newer patch in the pinned series, a newer add-on version, the add-on on the extensions site's block list
+(the site then leaves it out of the list), or a pinned version no longer listed is an update to look at. A new
+Blender series is not: moving series is a planned change (docs/blender-helper.md, Pinned outside files).
 
 With --issue (the "Blender helper updates" workflow), when there is an update it opens one tracking issue,
 or updates the open one with the same title, through the GitHub CLI (`gh`, using GH_TOKEN). When there is
@@ -85,20 +85,27 @@ class Pinned:
 class Findings:
     pinned: Pinned
     newest_blender: tuple
-    newest_addon: tuple
+    newest_addon: tuple | None  # None only when the add-on is on the block list and so not listed
     addon_blocked: bool
 
     @property
     def updates(self):
         found = []
-        if self.newest_blender > self.pinned.blender:
+        pinned = self.pinned
+        if self.newest_blender > pinned.blender:
             found.append(f"Blender {text_version(self.newest_blender)} is out "
-                         f"(pinned: {text_version(self.pinned.blender)}).")
-        if self.newest_addon > self.pinned.addon:
-            found.append(f"The .3ds add-on {text_version(self.newest_addon)} is out "
-                         f"(pinned: {text_version(self.pinned.addon)}).")
+                         f"(pinned: {text_version(pinned.blender)}).")
+        elif self.newest_blender < pinned.blender:
+            found.append(f"The pinned Blender {text_version(pinned.blender)} is no longer listed; the newest "
+                         f"listed in its series is {text_version(self.newest_blender)}.")
         if self.addon_blocked:
             found.append("The .3ds add-on is on the extensions site's block list.")
+        if self.newest_addon is not None and self.newest_addon > pinned.addon:
+            found.append(f"The .3ds add-on {text_version(self.newest_addon)} is out "
+                         f"(pinned: {text_version(pinned.addon)}).")
+        elif self.newest_addon is not None and self.newest_addon < pinned.addon:
+            found.append(f"The pinned .3ds add-on {text_version(pinned.addon)} is no longer listed for Blender "
+                         f"{text_version(pinned.blender)}; the newest listed is {text_version(self.newest_addon)}.")
         return found
 
     def issue_body(self):
@@ -147,7 +154,12 @@ def newest_blender(listing, series):
 
 
 def newest_addon(listing):
-    """(newest listed version, on the block list) for the .3ds add-on from the extensions site's JSON list."""
+    """(newest listed version or None, on the block list) for the .3ds add-on from the extensions site's JSON list.
+
+    The site sends block-list items as objects ({"id": ..., "reason": ...}) and leaves a blocked extension out
+    of "data", so a blocked add-on has no listed version. The reason text is not kept: no listing text reaches
+    the issue or the log.
+    """
     try:
         document = json.loads(listing)
     except ValueError:
@@ -156,6 +168,11 @@ def newest_addon(listing):
     blocklist = document.get("blocklist") if isinstance(document, dict) else None
     if not isinstance(entries, list) or not isinstance(blocklist, list):
         raise CheckFailed("the extensions listing is not in the expected shape")
+    blocked = False
+    for item in blocklist:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise CheckFailed("the extensions listing has a block-list item this check cannot read")
+        blocked = blocked or item["id"] == ADDON_ID
     versions = set()
     for entry in entries:
         if isinstance(entry, dict) and entry.get("id") == ADDON_ID:
@@ -163,9 +180,9 @@ def newest_addon(listing):
             if not match:
                 raise CheckFailed("the extensions listing gives the add-on a version this check cannot read")
             versions.add(tuple(int(part) for part in match.groups()))
-    if not versions:
+    if not versions and not blocked:
         raise CheckFailed("the extensions listing does not list the .3ds add-on for the pinned Blender")
-    return max(versions), ADDON_ID in blocklist
+    return (max(versions) if versions else None), blocked
 
 
 def check(lock_text, listings):
@@ -220,8 +237,8 @@ def report(findings, issues=None, out=None):
     out = out or sys.stdout
     pinned = findings.pinned
     out.write(f"Pinned: Blender {text_version(pinned.blender)}, .3ds add-on {text_version(pinned.addon)}\n")
-    out.write(f"Newest: Blender {text_version(findings.newest_blender)}, "
-              f".3ds add-on {text_version(findings.newest_addon)}\n")
+    addon = "not listed" if findings.newest_addon is None else text_version(findings.newest_addon)
+    out.write(f"Newest: Blender {text_version(findings.newest_blender)}, .3ds add-on {addon}\n")
     if not findings.updates:
         out.write("Up to date.\n")
         return "up_to_date"
