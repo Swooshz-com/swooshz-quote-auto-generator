@@ -113,6 +113,87 @@ class Pr140FiveBlockerRedTest(unittest.TestCase):
             )
 
 
+    def test_saved_profile_copy_is_verified_held_and_expired_with_its_run(self):
+        """#433 closure matrix: support verify, legal hold and retention see the copy row."""
+        logo = "data:image/png;base64," + "A" * 1_300_000
+        snapshot = {"id": "profile-433", "source": "company", "defaults": {"company": {"logo_data_url": logo}}}
+        full = {
+            "generation_schema_version": 1, "job_id": "job-433-retention",
+            "profile": {"snapshot": snapshot, "sha256": "f" * 64},
+            "layout_rules": {"snapshot": {}, "sha256": "e" * 64},
+            "layout_template": {"sha256": "d" * 64},
+            "artifacts": [],
+        }
+        compacted = webapp.compact_generation_canonical_manifest(full)
+        parts = webapp.generation_publication_authority(full, compacted)
+        self.assertIsNotNone(parts)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
+            database_url = f"sqlite:///{(Path(tmp) / 'retention.sqlite3').as_posix()}"
+            with mock.patch.dict(os.environ, {"APP_MODE": "local", "SQAG_STORAGE_MODE": "database",
+                                              "SQAG_ARTIFACT_STORAGE_MODE": "database"}, clear=False):
+                webapp.apply_sqag_storage_migrations(database_url)
+                storage = webapp.DatabaseSqagStorage(database_url, "workspace-five", role="admin", user_id="retention-worker")
+                opened = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+                expired = dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)
+                with storage.connection() as connection:
+                    store = ForensicStore(connection, "workspace-five", "retention-worker")
+                    runs = {}
+                    for name in ("verified", "tampered", "held", "expired"):
+                        run_id = store.record_run_started("generate", {"image_count": 1}, now=opened)
+                        store.finish_run(run_id, "completed", canonical_manifest=compacted,
+                                         publication_authority=parts, now=opened)
+                        runs[name] = run_id
+
+                    def copy_rows(run_id):
+                        return connection.execute(
+                            "select evidence_id, evidence_type from sqag_generation_evidence "
+                            "where workspace_id = ? and run_id = ? and evidence_type = ?",
+                            ("workspace-five", run_id, webapp.PUBLICATION_AUTHORITY_EVIDENCE_TYPE)).fetchall()
+
+                    self.assertEqual(len(copy_rows(runs["verified"])), 1)
+                    verified = store.verify_run_evidence(runs["verified"], reason_code="support-check",
+                                                         privileged=True, artifact_verifier=lambda _artifact: True)
+                    self.assertTrue(verified["integrity_ok"])
+                    self.assertNotIn("data:image", json.dumps(verified))
+                    with self.assertRaises(PermissionError):
+                        store.verify_run_evidence(runs["verified"], reason_code="support-check", privileged=False)
+
+                    tampered_id = copy_rows(runs["tampered"])[0]["evidence_id"]
+                    connection.execute("drop trigger if exists sqag_generation_evidence_no_update")
+                    connection.execute("update sqag_generation_evidence set evidence_sha256 = ? where evidence_id = ?",
+                                       ("0" * 64, tampered_id))
+                    connection.commit()
+                    tampered = store.verify_run_evidence(runs["tampered"], reason_code="support-check",
+                                                         privileged=True, artifact_verifier=lambda _artifact: True)
+                    self.assertEqual((tampered["integrity_ok"], tampered["reason"]), (False, "evidence_digest_mismatch"))
+
+                    held_copy = copy_rows(runs["held"])[0]["evidence_id"]
+                    expired_copy_id = copy_rows(runs["expired"])[0]["evidence_id"]
+                    self.assertTrue(store.set_legal_hold("sqag_generation_evidence", "evidence_id", held_copy, True,
+                                                         case_reference="case-433"))
+                    result = store.enforce_retention(now=expired)
+                    self.assertGreaterEqual(result.held, 1)
+                    self.assertGreaterEqual(result.deleted, 1)
+                    self.assertEqual(len(copy_rows(runs["held"])), 1)
+                    self.assertEqual(connection.execute("select count(*) from sqag_generation_runs where run_id = ?",
+                                                        (runs["held"],)).fetchone()[0], 1)
+                    # Support access writes today's audit rows, so only unopened runs expire here.
+                    self.assertEqual(copy_rows(runs["expired"]), [], result)
+                    self.assertEqual(connection.execute(
+                        "select count(*) from sqag_deletion_receipts where record_type = ? and record_id = ?",
+                        ("sqag_generation_evidence", expired_copy_id)).fetchone()[0], 1)
+
+                    self.assertTrue(store.set_legal_hold("sqag_generation_evidence", "evidence_id", held_copy, False,
+                                                         case_reference="case-433"))
+                    store.enforce_retention(now=expired)
+                    self.assertEqual(copy_rows(runs["held"]), [])
+                    self.assertEqual(connection.execute("select count(*) from sqag_generation_evidence where run_id = ?",
+                                                        (runs["held"],)).fetchone()[0], 0)
+                    receipts = connection.execute(
+                        "select count(*) from sqag_deletion_receipts where record_type = ? and record_id = ?",
+                        ("sqag_generation_evidence", held_copy)).fetchone()[0]
+                    self.assertEqual(receipts, 1)
+
     def test_database_retention_worker_deletes_expired_sessionless_run(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as tmp:
             database_url = (

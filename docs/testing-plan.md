@@ -25,6 +25,15 @@ Profile and layout hashes must match the saved publication proof. This internal
 read returns no profile data and grants no profile endpoint access. Missing
 owners, mismatched profile IDs and changed, invalid or deleted profiles deny
 delivery; client values cannot override the saved owner or profile.
+When a generation record is too big for its 1 MiB manifest (a large company
+logo, a large quote logo or many long rows), the manifest keeps only a size and
+hash receipt for the profile and layout rules, and the saved copy goes in its own
+`publication_authority` evidence row of the same run (bounded at 4 MiB, written
+in the publication's own transaction, only for a completed database publication).
+The proof uses that row only when exactly one exists, it names the same run, job
+and workspace, and its parts match the manifest's hashes and receipts; otherwise
+the live check above decides. Support verification, legal holds and retention
+treat it as any other evidence row of the run.
 File authority compares qualified profile identities. Bare saved IDs use their
 recorded source, defaulting to company profiles when none is recorded. A different
 source or ID denies delivery before a profile read. Direct internal calls must also prove
