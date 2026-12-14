@@ -1823,3 +1823,56 @@ opened with autocommit off and `read_only` on before its first statement, so
 psycopg starts each transaction with `BEGIN READ ONLY`. A successful M1 run on
 a copy proves the script connects and reads; it does not prove that writes are
 refused.
+
+## Quote delete-block classifier (read-only)
+
+`scripts/classify_quote_delete_block.py` reports, for named saved quotes, which
+fail-closed step of the app's delete would refuse each one: the saved record
+(class 1), its owner (class 2), the database deletion hold with one answer per
+branch of the live hold function (class 3), its stored files (class 4), or no
+match (class 5, already gone). It writes hashed ids, counts, booleans and fixed
+codes only. Run `python -m unittest tests.test_classify_quote_delete_block`
+after any change to it, to the delete path it mirrors
+(`DatabaseSqagStorage.delete_quote_session`, the object read-back before a
+stored file is deleted), or to the hold function's migration.
+
+- File-only tests: the targets file and its refusals, settings refused before
+  any call, the bucket wrapper passing only `head_object` and `get_object`, and
+  the hold branches taken from the function's own migration source (a changed
+  final answer is refused, not guessed).
+- PostgreSQL tests (the disposable PostgreSQL 17 service, the migrations live
+  has, the runtime role): quotes saved by the app's own writer, files stored
+  through the app's S3 adapter into a fake bucket, one fixture per class
+  (metadata naming another quote; no owner; a publication version whose run is
+  gone; an enabled legal hold on the quote's run; a dangling hold row in
+  another workspace, which blocks both of its quotes; a missing, a changed and
+  a mis-keyed stored file) plus a clean quote, a quote already gone, a same-Ref
+  quote with another project number and one in another workspace. The branch
+  that reads only the legal-hold table must be null (not evaluated), every
+  quote must say its legal holds were not checked, the workspace count must
+  show how many quotes the hold function blocks, and a hold answer that is not
+  true or false must be `hold:unexplained`, never deletable. Each verdict is then
+  checked against the app's real delete on the same rows, as the owner and as
+  an admin. A write inside the run's own transaction must fail with
+  `ReadOnlySqlTransaction`, and canary customer, project, file, workspace, user
+  and bucket text never reaches the report.
+
+The live read (needs the owner's OK naming it) runs from the laptop.
+quote-internal's runtime-role URL goes into the credential store as
+`SQAG_CLASSIFY_DATABASE_URL` (its own owner OK, at the live read), never typed
+into a terminal or a chat; it reaches the run with the live read-only bucket
+token through the credential store:
+
+```powershell
+node "<toolkit>/repo/scripts/toolkit-env.cjs" run --names SQAG_CLASSIFY_DATABASE_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL,SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID,SWOOSHZ_SQAG_LIVE_R2_READONLY_SECRET_ACCESS_KEY -- python scripts/classify_quote_delete_block.py --targets <targets.json> --bucket <live bucket> --report <evidence file>
+```
+
+The tests prove the run reads only and mirrors the delete path on synthetic
+rows; they do not prove what live holds. The runtime role cannot read
+`sqag_legal_holds`, so on live every quote says `legal_holds_checked: false`
+and `workspace_hold_rows` is null. `hold:legal_holds_table` means the function
+blocks with no other branch true, so the block comes from that table: an
+enabled hold on this quote's records, or a malformed or dangling hold row
+anywhere in the workspace, which blocks every quote there (the workspace count
+then shows most or all quotes blocked). A hold alongside another true branch is
+not shown.
