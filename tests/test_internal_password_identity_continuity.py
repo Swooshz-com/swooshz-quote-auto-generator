@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
 import unittest
 from unittest import mock
@@ -224,27 +225,72 @@ class InternalPasswordIdentityContinuityTest(unittest.TestCase):
             other_headers = headers | {"Cookie": other, other_public["csrf_header"]: other_public["csrf_token"]}
             self.assertEqual(self.http_fixture.http("DELETE", "/api/quote-sessions/" + ids[0], other_headers)[0], 404)
 
-        def delete_as(cookie, public, session_id, expected_status, outcome):
+        # Delete audit order (#517 row B): every DELETE outcome writes its one audit record before any response
+        # byte reaches the client. Socket writes and audit calls go into one ordered list, so no wait is needed.
+        events = []
+        audit_result = {"value": True}
+
+        def record_audit(event, details, *args, **kwargs):
+            if event == "quote_session_delete_attempt":
+                events.append("audit")
+                if isinstance(audit_result["value"], Exception):
+                    raise audit_result["value"]
+            return audit_result["value"]
+
+        class SocketWriteRecorder:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def write(self, data):
+                if data:
+                    events.append("response")
+                return self.inner.write(data)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        original_setup = webapp.QuoteRunnerHandler.setup
+
+        def recording_setup(handler):
+            original_setup(handler)
+            handler.wfile = SocketWriteRecorder(handler.wfile)
+
+        self.stack.enter_context(mock.patch.object(webapp.QuoteRunnerHandler, "setup", recording_setup))
+        self.http_fixture.logs.side_effect = record_audit
+
+        def delete_as(cookie, public, session_id, expected_status, outcome, *, csrf=True):
             audit = self.http_fixture.logs
             audit.reset_mock()
-            delete_headers = headers | {"Cookie": cookie, public["csrf_header"]: public["csrf_token"]}
+            events.clear()
+            delete_headers = {"Origin": http_fixtures.ORIGIN}
+            if cookie:
+                delete_headers["Cookie"] = cookie
+            if public and csrf:
+                delete_headers[public["csrf_header"]] = public["csrf_token"]
             status, _, response = self.http_fixture.http("DELETE", "/api/quote-sessions/" + session_id, delete_headers)
             self.assertEqual(status, expected_status)
-            # The response can arrive before the handler's finally block logs.
-            deadline = time.monotonic() + 5
-            while True:
-                records = [call.args[1] for call in audit.call_args_list if call.args[0] == "quote_session_delete_attempt"]
-                if records or time.monotonic() >= deadline:
-                    break
-                time.sleep(0.01)
-            self.assertEqual(len(records), 1, "Expected exactly one quote_session_delete_attempt audit record within 5 seconds")
+            self.assertEqual(events[:1], ["audit"], "The delete audit record must be written before the response is sent")
+            self.assertIn("response", events)
+            records = [call.args[1] for call in audit.call_args_list if call.args[0] == "quote_session_delete_attempt"]
+            self.assertEqual(len(records), 1, "Expected exactly one quote_session_delete_attempt audit record")
             record = records[0]
             self.assertEqual(record["outcome"], outcome)
-            for field in ("actor_tracking_id", "workspace_tracking_id", "quote_tracking_id"):
+            signed_in = ("actor_tracking_id", "workspace_tracking_id") if cookie else ()
+            for field in (*signed_in, "quote_tracking_id"):
                 self.assertRegex(record[field], r"^pid-test-v1-[0-9a-f]{24}$")
+            if not cookie:
+                self.assertEqual((record["actor_tracking_id"], record["workspace_tracking_id"]), ("", ""))
             self.assertNotIn(session_id, str(record))
             self.assertNotIn("@", str(record))
             return json.loads(response)
+
+        # Refusals made by the shared guards are audited before their response too, and delete nothing.
+        delete_as("", None, ids[0], 401, "rejected")
+        delete_as(peer_cookie, peer_public, ids[1], 403, "rejected", csrf=False)
+        with mock.patch.object(webapp.QuoteRunnerHandler, "require_permission",
+                               return_value=(False, {"status": "blocked", "errors": ["Synthetic permission refusal."]})):
+            delete_as(peer_cookie, peer_public, ids[1], 403, "rejected")
+        self.assertNotEqual(owner_storage._read_quote_session_metadata_for_workspace(ids[1]), ({}, []))
 
         # A storage failure is logged once without including its exception.
         with mock.patch.object(webapp.DatabaseSqagStorage, "delete_quote_session",
@@ -261,6 +307,22 @@ class InternalPasswordIdentityContinuityTest(unittest.TestCase):
             delete_as(admin_cookie, admin_public, session_id, 200, "success")
             self.assertEqual(owner_storage._read_quote_session_metadata_for_workspace(session_id), ({}, []))
         self.assertEqual(json.loads(self.get(admin_cookie, "/api/quote-sessions")[2])["quote_sessions"], [])
+        # A failed audit write never changes the delete result: a quiet failure (the log writer returns False on
+        # a file error) and an unexpected error (reported through the server's error handler) both still answer
+        # with the true outcome after the delete has committed.
+        failures = (("quote-staff-log-false", False), ("quote-staff-log-raise", RuntimeError("synthetic-audit-failure")))
+        for session_id, failure in failures:
+            payload["quote_session"] = {"session_id": session_id, "draft_state": {"activeSidePanel": "customer"}}
+            peer_storage.create_or_update_quote_session(payload)
+            audit_result["value"] = failure
+            reported = threading.Event()
+            with mock.patch.object(self.http_fixture.server, "handle_error", side_effect=lambda *args: reported.set()):
+                delete_as(peer_cookie, peer_public, session_id, 200, "success")
+                if isinstance(failure, Exception):
+                    # Waits on the handler's own report; the timeout only stops a hung run.
+                    self.assertTrue(reported.wait(30), "The audit write error was not reported")
+            self.assertEqual(peer_storage._read_quote_session_metadata_for_workspace(session_id), ({}, []))
+        audit_result["value"] = True
         status, _, response = self.http_fixture.http("POST", "/api/log", headers, json.dumps({
             "event": "QUOTE SESSION DELETE ATTEMPT", "details": {"outcome": "success"},
         }))
