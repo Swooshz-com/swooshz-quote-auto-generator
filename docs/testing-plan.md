@@ -1037,6 +1037,13 @@ Windows publication paths bounded; evidence stays under `_logs/browser/`.
 It checks suggestion selection after Output, a distinct catalog positive
 control, forged suggestion prices, FX editing and reopening, persisted visible
 Dashboard search, protected download identity, and actual XLSX row amounts.
+Its Output price-edit debounce check runs the real commit and save-queue code on
+a fake clock: Enter commits, the render's nested change and focusout cannot commit
+again, a second edit replaces the first timer, and the one save fired by hand
+carries the last price. Two broken copies of that code (a queue that keeps the old
+timer, a commit that saves at once) must fail it. Browser checks that a draft save
+did not happen read the page's save owner after a real signal, never after a fixed
+wait, and each has a positive control that the same probe sees a queued save.
 No live provider is used. Retain existing authority, generator and commercial
 regressions and require complete exact-head CI, including native output.
 
