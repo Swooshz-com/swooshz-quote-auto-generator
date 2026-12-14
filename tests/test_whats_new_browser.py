@@ -18,7 +18,7 @@ class WhatsNewBrowserTest(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[:4000])
         self.assertIn('"status": "PASS"', result.stdout)
-        for case in ('B1-', 'B2-', 'B3-', 'B4-', 'B5-', 'B6-', 'B7-', 'B8-', 'B9-', 'real-route-'):
+        for case in ('B1-', 'B2-', 'B3-', 'B4-', 'B5-', 'B5-wrong-shape-', 'B6-', 'B7-', 'B8-', 'B9-', 'real-route-'):
             self.assertIn('"id": "' + case, result.stdout)
 
 
