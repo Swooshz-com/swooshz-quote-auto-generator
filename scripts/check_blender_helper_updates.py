@@ -1,0 +1,261 @@
+"""Weekly check for a newer Blender patch or 3D add-on version than the Blender helper pins.
+
+    python scripts/check_blender_helper_updates.py            # print what it found
+    python scripts/check_blender_helper_updates.py --issue    # also open or update the tracking issue
+
+Reads blender_helper/dist.lock for the pinned Blender (blender-X.Y.Z-linux-x64.tar.xz) and the pinned
+.3ds add-on (add-on-autodesk-3ds-format-vA.B.C.zip). Then reads two public listings:
+download.blender.org's folder for the pinned X.Y series, and extensions.blender.org's add-on list for the
+pinned Blender on linux-x64 (the list Blender itself reads, so it holds only versions that run on it).
+A newer patch in the pinned series, a newer add-on version, or the add-on on the extensions site's block
+list is an update to look at. A new Blender series is not: moving series is a planned change
+(docs/blender-helper.md, Pinned outside files).
+
+With --issue (the "Blender helper updates" workflow), when there is an update it opens one tracking issue,
+or updates the open one with the same title, through the GitHub CLI (`gh`, using GH_TOKEN). When there is
+none it writes nothing. A listing or lock it cannot read is a failure, never "up to date".
+
+Exit codes: 0 checked (up to date, or update reported); 2 the lock, a listing or the issue step failed.
+Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = ROOT / "blender_helper" / "dist.lock"
+ADDON_ID = "autodesk_3ds_format"
+BLENDER_LISTING = "https://download.blender.org/release/Blender{major}.{minor}/"
+ADDON_LISTING = "https://extensions.blender.org/api/v1/extensions/?blender_version={version}&platform=linux-x64"
+ADDON_PAGE = "https://extensions.blender.org/add-ons/autodesk-3ds-format/"
+ISSUE_TITLE = "Blender helper: newer Blender or 3D add-on version available"
+ISSUE_MARKER = "<!-- sqag-blender-helper-updates -->"
+# A plain client name: extensions.blender.org refuses Python's default one.
+USER_AGENT = "sqag-blender-helper-update-check/1"
+LISTING_LIMIT = 8 * 1024 * 1024
+TIMEOUT = 30
+
+_LOCK_LINE = re.compile(r"([0-9a-f]{64}) ([A-Za-z0-9._-]+) (https://\S+)", re.ASCII)
+_BLENDER_FILE = re.compile(r"blender-(\d{1,3})\.(\d{1,3})\.(\d{1,3})-linux-x64\.tar\.xz", re.ASCII)
+_ADDON_FILE = re.compile(r"add-on-autodesk-3ds-format-v(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.zip", re.ASCII)
+_VERSION = re.compile(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})", re.ASCII)
+
+
+class CheckFailed(Exception):
+    """Something the check needs could not be read. Never treated as "up to date"."""
+
+
+def text_version(version):
+    return ".".join(str(part) for part in version)
+
+
+@dataclass(frozen=True)
+class Pinned:
+    blender: tuple
+    addon: tuple
+
+    @classmethod
+    def from_lock(cls, text):
+        blender, addon = [], []
+        for line in text.splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            match = _LOCK_LINE.fullmatch(line.strip())
+            if not match:
+                raise CheckFailed("dist.lock has a line this check cannot read")
+            name = match.group(2)
+            for pattern, found in ((_BLENDER_FILE, blender), (_ADDON_FILE, addon)):
+                version = pattern.fullmatch(name)
+                if version:
+                    found.append(tuple(int(part) for part in version.groups()))
+        if len(blender) != 1 or len(addon) != 1:
+            raise CheckFailed("dist.lock must pin exactly one Blender and one .3ds add-on")
+        return cls(blender[0], addon[0])
+
+
+@dataclass(frozen=True)
+class Findings:
+    pinned: Pinned
+    newest_blender: tuple
+    newest_addon: tuple
+    addon_blocked: bool
+
+    @property
+    def updates(self):
+        found = []
+        if self.newest_blender > self.pinned.blender:
+            found.append(f"Blender {text_version(self.newest_blender)} is out "
+                         f"(pinned: {text_version(self.pinned.blender)}).")
+        if self.newest_addon > self.pinned.addon:
+            found.append(f"The .3ds add-on {text_version(self.newest_addon)} is out "
+                         f"(pinned: {text_version(self.pinned.addon)}).")
+        if self.addon_blocked:
+            found.append("The .3ds add-on is on the extensions site's block list.")
+        return found
+
+    def issue_body(self):
+        major, minor = self.pinned.blender[:2]
+        lines = [ISSUE_MARKER, "The weekly Blender helper update check found:", ""]
+        lines += [f"- {item}" for item in self.updates]
+        lines += [
+            "",
+            "The helper opens untrusted 3D files with Blender and this add-on, so patch releases matter.",
+            "Follow \"Pinned outside files\" in `docs/blender-helper.md`: update `blender_helper/dist.lock`"
+            " (and the Dockerfile's version and file names), read the add-on's source changes first, and let"
+            " the `Blender helper` CI job rebuild and test the image.",
+            "",
+            f"- Blender {major}.{minor} downloads: {BLENDER_LISTING.format(major=major, minor=minor)}",
+            f"- Add-on page: {ADDON_PAGE}",
+            "",
+            "This issue is updated by the \"Blender helper updates\" workflow while updates are pending."
+            " Close it once the pins are current.",
+        ]
+        return "\n".join(lines) + "\n"
+
+
+class Listings:
+    """Reads a public listing over HTTPS, size-capped. The test suite passes a stand-in."""
+
+    def get(self, url):
+        if not url.startswith("https://"):
+            raise CheckFailed("listing addresses must be https")
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 - fixed https hosts
+                data = response.read(LISTING_LIMIT + 1)
+        except (urllib.error.URLError, OSError) as error:
+            raise CheckFailed(f"could not read {url} ({type(error).__name__})") from None
+        if len(data) > LISTING_LIMIT:
+            raise CheckFailed(f"{url} is larger than this check reads")
+        return data.decode("utf-8", errors="replace")
+
+
+def newest_blender(listing, series):
+    found = {tuple(int(part) for part in match.groups()) for match in _BLENDER_FILE.finditer(listing)}
+    in_series = {version for version in found if version[:2] == series}
+    if not in_series:
+        raise CheckFailed("the Blender download listing names no build of the pinned series")
+    return max(in_series)
+
+
+def newest_addon(listing):
+    """(newest listed version, on the block list) for the .3ds add-on from the extensions site's JSON list."""
+    try:
+        document = json.loads(listing)
+    except ValueError:
+        raise CheckFailed("the extensions listing is not JSON") from None
+    entries = document.get("data") if isinstance(document, dict) else None
+    blocklist = document.get("blocklist") if isinstance(document, dict) else None
+    if not isinstance(entries, list) or not isinstance(blocklist, list):
+        raise CheckFailed("the extensions listing is not in the expected shape")
+    versions = set()
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("id") == ADDON_ID:
+            match = _VERSION.fullmatch(entry.get("version") if isinstance(entry.get("version"), str) else "")
+            if not match:
+                raise CheckFailed("the extensions listing gives the add-on a version this check cannot read")
+            versions.add(tuple(int(part) for part in match.groups()))
+    if not versions:
+        raise CheckFailed("the extensions listing does not list the .3ds add-on for the pinned Blender")
+    return max(versions), ADDON_ID in blocklist
+
+
+def check(lock_text, listings):
+    pinned = Pinned.from_lock(lock_text)
+    major, minor, _ = pinned.blender
+    blender = newest_blender(listings.get(BLENDER_LISTING.format(major=major, minor=minor)), (major, minor))
+    addon, blocked = newest_addon(listings.get(ADDON_LISTING.format(version=text_version(pinned.blender))))
+    return Findings(pinned, blender, addon, blocked)
+
+
+class GitHubIssues:
+    """The tracking issue through the GitHub CLI (`gh`, authenticated by GH_TOKEN, repository from GH_REPO)."""
+
+    def __init__(self, run=subprocess.run):
+        self._run = run
+
+    def _gh(self, *args, body=None):
+        try:
+            result = self._run(["gh", *args], input=body, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise CheckFailed(f"gh {args[0]} {args[1]} could not run ({type(error).__name__})") from None
+        if result.returncode != 0:
+            raise CheckFailed(f"gh {args[0]} {args[1]} failed ({result.returncode})")
+        return result.stdout
+
+    def find_open(self, title):
+        """(number, body) of the open issue with exactly this title, or None."""
+        output = self._gh("issue", "list", "--state", "open", "--search", f'"{title}" in:title',
+                          "--json", "number,title,body", "--limit", "50")
+        try:
+            listed = json.loads(output)
+        except ValueError:
+            raise CheckFailed("gh issue list gave an answer this check cannot read") from None
+        if not isinstance(listed, list):
+            raise CheckFailed("gh issue list gave an answer this check cannot read")
+        matches = [item for item in listed if isinstance(item, dict) and item.get("title") == title
+                   and isinstance(item.get("number"), int)]
+        if not matches:
+            return None
+        first = min(matches, key=lambda item: item["number"])
+        return first["number"], first.get("body") or ""
+
+    def create(self, title, body):
+        self._gh("issue", "create", "--title", title, "--body-file", "-", body=body)
+
+    def update(self, number, body):
+        self._gh("issue", "edit", str(number), "--body-file", "-", body=body)
+
+
+def report(findings, issues=None, out=None):
+    """Prints the findings; with issues, opens or updates the tracking issue when there is an update."""
+    out = out or sys.stdout
+    pinned = findings.pinned
+    out.write(f"Pinned: Blender {text_version(pinned.blender)}, .3ds add-on {text_version(pinned.addon)}\n")
+    out.write(f"Newest: Blender {text_version(findings.newest_blender)}, "
+              f".3ds add-on {text_version(findings.newest_addon)}\n")
+    if not findings.updates:
+        out.write("Up to date.\n")
+        return "up_to_date"
+    for item in findings.updates:
+        out.write(f"Update: {item}\n")
+    if issues is None:
+        return "reported"
+    body = findings.issue_body()
+    existing = issues.find_open(ISSUE_TITLE)
+    if existing is None:
+        issues.create(ISSUE_TITLE, body)
+        out.write("Opened the tracking issue.\n")
+        return "opened"
+    number, current = existing
+    if current.replace("\r\n", "\n") == body:
+        out.write(f"Tracking issue #{number} already says this.\n")
+        return "unchanged"
+    issues.update(number, body)
+    out.write(f"Updated tracking issue #{number}.\n")
+    return "updated"
+
+
+def main(argv=None, listings=None, issues=None):
+    parser = argparse.ArgumentParser(description="Check for newer Blender and .3ds add-on versions.")
+    parser.add_argument("--issue", action="store_true", help="open or update the tracking issue")
+    args = parser.parse_args(argv)
+    try:
+        findings = check(LOCK.read_text(encoding="utf-8"), listings or Listings())
+        report(findings, (issues or GitHubIssues()) if args.issue else None)
+    except CheckFailed as failure:
+        sys.stderr.write(f"Blender helper update check failed: {failure}\n")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
