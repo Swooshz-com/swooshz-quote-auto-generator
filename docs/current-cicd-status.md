@@ -313,8 +313,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   test, and skips their remaining browser steps. The new run starts once that
   cancel completes (about 30 seconds when measured on 13 Dec 2026, 20 before the
   waiting checks below ran on cancel) instead of waiting for the old work to end.
-  This works because no job or step that does real work uses `always()` (the
-  coverage guard rejects it): GitHub never cancels a running job or step whose
+  This works because no Validate app job, click budget job or any of their steps
+  uses `always()`, except the job condition of the two waiting checks (the
+  coverage guard rejects it there): GitHub never cancels a running job or step whose
   condition is still true, and `always()` always is (a click budget test that
   ran in the same `always()` job as its wait step kept running 1m50s after a
   cancel). They use `!cancelled()` instead, which starts them in the same cases
