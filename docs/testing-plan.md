@@ -1811,6 +1811,44 @@ response is `no_answer`. `tests.test_quote_ai_spend`
 `test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical` keeps the
 staff ledger unchanged.
 
+## Quotation API service price and export
+
+Run `python -m unittest tests.test_quote_service tests.test_quote_upload_storage
+tests.test_api_catalogue tests.api_spec.test_api_spec_generation` (SQLite always;
+the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL
+17 service), then `python scripts/build_api_spec.py --check` and
+`python scripts/check_api_compat.py`. The cases prove:
+
+- A confirm-first service key prices, then exports, a drafted request; each job
+  runs and is charged once, and a replay answers from its receipt. A
+  straight-through key is `SCOPE_DENIED` for both and nothing is written. The
+  closure matrix covers every command by state for staff, confirm-first and
+  straight-through owners, and the committed spec shows `x-audiences`
+  `service, staff` with `x-caller-policies` `confirm_first` for both.
+- Owner decision INT-SQAG-202612140018 Q2 B: after an admin changes the active
+  pricing reference, profile or tax, price and export take the current settings
+  in their locked admission, record them with the job (request columns and the
+  job authority's settings digest) and their steps run on them, with no
+  redraft and no second paid analysis.
+- Model M3, table-driven over price and export, eight changes (none, pricing
+  reference, profile, tax, caller policy, operations, authority revision, key
+  rotation) and four timings: before the lookup (current settings, or
+  `SCOPE_DENIED` when operations or caller policy left), between lookup and
+  fence (`AUTH_REQUIRED` for any authority change), after admission (refused at
+  claim `AUTH_REQUIRED` with no step call, except rotation) and after the claim
+  (the unpaid step finishes on the settings recorded with its job).
+- Malformed ids on reads: an id outside the path grammar on status, basis, result or file
+  download, and an unpublished file kind, is `NOT_FOUND` before the fence and
+  costs no read unit.
+- Create replay without decoding: a create replay answers from its receipt with no base64 decode
+  and no media check (a spy counts zero); a changed encoded file, or invalid
+  base64 under a used key, is `IDEMPOTENCY_CONFLICT`, also with no decode. A new
+  key still decodes and checks every file before any reservation.
+- E5 staff-mode row (controller decision C2): a runner with no staff fence
+  ends a staff job `AUTH_REQUIRED` at claim with no step call and no event; a
+  staff fence that refuses stops it at claim or, after a claim, before the paid
+  mark.
+
 ## Quote admission registry source
 
 Run `tests.test_postgres_migration_placeholders` offline to parse every runner
