@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "exhibition",
+  "label": "exhibition booths",
+  "general_tips": [
+    "Read the booth as a set of built parts: floor, walls and structure, counters and cabinets, graphics, lighting, electrical, furniture and AV, then services such as setup, dismantling and transport.",
+    "A raised floor platform and the finish laid on it (carpet, vinyl, laminate) are usually separate parts; quote each one when the pricing catalog lists them apart.",
+    "Floor platforms and floor finishes normally cover the whole booth area unless the design shows part of the floor left bare.",
+    "Wall panels, partitions and back walls are usually measured by length along the run or by face area, in the unit the matching catalog row uses.",
+    "Walls of an enclosed store room are booth walls too; its lockable door is usually a separate item.",
+    "Use dimension labels and the booth size for scale; a standing person is about 1.7 m tall and a standard table about 0.75 m high.",
+    "Fascia or header boards usually run along the open sides above the walls and carry the exhibitor's name or logo.",
+    "Printed graphics are usually priced by the printed area; measure the printed face, not the whole wall, unless the graphic covers the whole wall.",
+    "Lettering and logos may be flat prints, cut-out letters or lit signs; they are different items even when they show the same words.",
+    "Count light fittings one by one (spotlights on arms, downlights, track lights); continuous light strips are measured by length.",
+    "Power points and the main power supply are usually separate items; count each visible socket or plug point.",
+    "Edge trims, skirting, light strips and other linear items are measured by length along their run; a curved run is measured along the curve, not straight across.",
+    "Shape, colour, material and size set a part apart: a curved counter is not the same item as a straight one, and a glass shelf is not a wooden one.",
+    "Rental furniture and AV (chairs, stools, tables, screens, speakers) are counted per piece.",
+    "Plants, brochure stands and other loose display items are counted per piece.",
+    "Setup, dismantling, transport, design and project management are usually sold per lot or per booth, not per piece."
+  ],
+  "duplicate_tips": [
+    "Several renders, plans and elevations of one booth show the same objects again; each physical object is one line however many views show it.",
+    "Tie each object to its place in the booth (for example a corner, the back wall, the centre or an open side) and to its size, shape and colour; the same object in the same place in two views is one object.",
+    "A plan view and a 3D view of the same booth describe the same objects: never add the plan's items on top of the 3D view's items.",
+    "Genuine repeats, such as two identical counters at different places, are one line with quantity 2, or separate lines that each say where the item stands.",
+    "A part that belongs to a larger item (a shelf built into a counter, a light fixed to a header board) is quoted once: as its own line only when the pricing catalog prices it apart.",
+    "Never quote the same wall, floor or graphic area twice from two views; measure it once."
+  ]
+}
