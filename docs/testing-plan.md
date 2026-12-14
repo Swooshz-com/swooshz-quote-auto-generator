@@ -2025,6 +2025,35 @@ given in `webapp/server.py` (`QUOTE_OUTCOME`), or to the draft forensic summary.
 - A real draft through the mocked provider records `quote_outcome_counts` in
   its forensic summary; a generation result records none.
 
+## Quotation API money
+
+`webapp/api_projection.py::estimate_money` builds an API caller's estimate money
+from the quote outcome (`webapp/quote_outcome.py`) the service price step keeps
+(`webapp/quote_steps.py`). Run `python -m unittest tests.test_api_projection
+tests.test_quote_steps` after any change to either, to `webapp/quote_outcome.py`
+or to the server's deferral offers (`project_deferred_pricing`). The cases prove:
+
+- Priced, Included, deferred and unresolved lines: unresolved prices are null and
+  display exactly `price to be discussed`, never zero; the known subtotal counts
+  priced lines only; subtotal, total and tax amount are null while any line is
+  unresolved; the unresolved count is exact. A complete estimate has decimal
+  half-up line amounts, tax and total. The whole view passes the contract's own
+  reference check (`check_estimate`).
+- A line in a second currency, or a quote currency other than the lines', is
+  unresolved and never summed; a row the outcome cannot tie to one line, or whose
+  size differs from its line's, is unresolved; bad currency, tax or no lines are
+  refused.
+- A caller line holds only bucket, price status and price from the outcome; the
+  spec publishes both enums from `webapp/quote_outcome.py` and stays compatible.
+- Parity: on a table of drafts the caller's buckets, statuses and totals are the
+  staff outcome's; on the composed service the stored outcome is the staff
+  outcome of the rows the staff normalize route prices.
+- Straight-through: a line the reference has no row for is accepted as priced
+  later, the request completes in one run with no confirm call, the brief carries
+  the receipt and the real generator reads it as `deferred-pricing`.
+- Confirm-first: confirming the basis accepts the same offers, so the line is
+  deferred, not dropped, and the export brief carries its receipt.
+
 ## Pricing match measurement
 
 `scripts/measure_pricing_matches.py` reads a guarded copy of live and writes
