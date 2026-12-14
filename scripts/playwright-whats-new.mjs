@@ -24,11 +24,15 @@ const LATEST = note("2026-12-10", "Safer saving and clearer messages", ["Reset D
 const NEWER = note("2026-12-20", "Clearer quote list", ["The quote list shows who saved each quote."]);
 const MARKUP = note("2026-12-12", "<script>window.whatsNewInjected = 1</script> & \"quotes\"", ["<img src=x onerror=\"window.whatsNewInjected = 2\"> & 'single' \"double\""]);
 
-// The notes the stubbed route answers with; null answers a failed read with a support reference.
+// The notes the stubbed route answers with; null answers a failed read with a support reference. A reply, when set,
+// is answered exactly as given instead (status and raw body).
 let served = { entries: [LATEST, ...OLDER] };
-const stub = (page) => page.route("**/api/whats-new", (route) => (served
-  ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(served) })
-  : route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Request failed. Reference: ERR-0A1B2C3D."], error_reference: "ERR-0A1B2C3D" }) })));
+let reply = null;
+const stub = (page) => page.route("**/api/whats-new", (route) => (reply
+  ? route.fulfill({ status: reply.status, contentType: "application/json", body: reply.body })
+  : served
+    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(served) })
+    : route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Request failed. Reference: ERR-0A1B2C3D."], error_reference: "ERR-0A1B2C3D" }) })));
 
 const ready = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy
   && typeof whatsNewPanel !== "undefined" && whatsNewPanel.status !== "idle" && !whatsNewPanel.loading, null, { timeout: 60000 });
@@ -201,6 +205,50 @@ try {
     await failed.locator("#imageIntake").waitFor({ state: "visible" });
     await failed.context().close();
     passed("B5-failed-read-same-layout-as-empty");
+  }
+
+  // B5 wrong shape. A list that is not in the expected shape shows the error state, never part of a list: each bad list
+  // also carries a good note, so a reader that dropped only the bad entry, or stopped at it, would show a card. No dot,
+  // and only a well-formed ERR- reference is ever shown.
+  {
+    const list = (entries) => ({ status: 200, body: JSON.stringify({ entries }) });
+    const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected.";
+    const cases = [
+      ["bad month", list([LATEST, note("2026-13-01", "Bad month", ["A point."])])],
+      ["bad day", list([LATEST, note("2026-11-32", "Bad day", ["A point."])])],
+      ["date not text", list([LATEST, { date: 20261101, title: "Number date", points: ["A point."] }])],
+      ["blank title", list([LATEST, note("2026-11-01", "   ", ["A point."])])],
+      ["title not text", list([LATEST, { date: "2026-11-01", title: ["Listed title"], points: ["A point."] }])],
+      ["number point", list([LATEST, note("2026-11-01", "Number point", ["A point.", 3])])],
+      ["points not a list", list([LATEST, { date: "2026-11-01", title: "Points as text", points: "A point." }])],
+      ["no points", list([LATEST, { date: "2026-11-01", title: "No points" }])],
+      ["null entry", list([LATEST, null])],
+      ["entry not an object", list([LATEST, "2026-11-01 Text entry"])],
+      ["entries as text", { status: 200, body: JSON.stringify({ entries: JSON.stringify([LATEST]) }) }],
+      ["no entries key", { status: 200, body: JSON.stringify({ notes: [LATEST] }) }],
+      ["bare list", { status: 200, body: JSON.stringify([LATEST]) }],
+      ["not JSON", { status: 200, body: "<html><body>Updates</body></html>" }],
+      ["odd reference", { status: 500, body: JSON.stringify({ status: "failed", error_reference: "ERR-<b>12</b>" }) }],
+    ];
+    const page = await freshPage();
+    const problems = [];
+    for (const [name, answer] of cases) {
+      reply = answer;
+      await page.reload();
+      await ready(page);
+      const before = await view(page);
+      await open(page);
+      const seen = await view(page);
+      const status = await page.evaluate(() => whatsNewPanel.status);
+      if (before.dot || before.name !== "What's new") problems.push({ name, problem: "dot shown", before });
+      if (status !== "error" || seen.title !== "What's new" || seen.summary || seen.footer || seen.cards.length || seen.rows.length
+        || seen.notice !== ERROR_TEXT) problems.push({ name, problem: "not the error state", status, seen });
+      await page.locator("#whatsNewCloseButton").click();
+    }
+    reply = null;
+    assert(!problems.length, "B5 wrong shape: a badly shaped list did not show the error state", problems);
+    await page.context().close();
+    passed("B5-wrong-shape-list-shows-error-state");
   }
 
   // B6. Note text that looks like markup shows as text and runs nothing.
@@ -397,7 +445,8 @@ try {
   // B8 sweep. Every width from 300 to 1340 px, on the dashboard and in the quote workspace (its top bar shows
   // Dashboard as well): against the base app (the bell hidden) the logo, the title's lines, each button label's lines
   // and the top bar's height stay the same, except where the bell needs room (about 500 to 560 px the title wraps; from
-  // 1261 px the one-row bar keeps the logo at 40 px and labels on one line, and the title may wrap). Nothing scrolls
+  // 1261 px the one-row bar keeps the logo at 40 px and labels on one line, and the title may take a second line but
+  // never a third, with the bar never taller). Nothing scrolls
   // sideways, and the open panel stays fully on the screen, also on tablet sizes and short windows.
   {
     served = { entries: [LATEST, ...OLDER] };
@@ -451,6 +500,9 @@ try {
         if (tightRow) {
           if (after.mark.w !== 40) problems.push("logo not 40 px");
           if (after.labels.some((count) => count !== null && count !== 1)) problems.push("a label on two lines");
+          // The title may take a second line here (about 1271 to 1324 px), never a third, and the bar never grows.
+          if (after.title > 2) problems.push(`title lines ${before.title} -> ${after.title}`);
+          if (after.topbar > before.topbar) problems.push(`top bar height ${before.topbar} -> ${after.topbar}`);
         } else {
           // The base app already squeezes the logo where the title row is short of room. The bell takes room in the
           // wrapped bar (881 to 1260 px) and the title row keeps room for it (about 500 to 560 px), so there the logo may be
