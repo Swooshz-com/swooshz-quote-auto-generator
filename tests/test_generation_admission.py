@@ -493,9 +493,13 @@ vm.runInContext([
   "const quoteSaveConflict = new QuoteSaveConflict({ saveAsNewButton: elements.saveAsNewQuoteButton, reopenButton: elements.reopenQuoteButton });",
   "globalThis.run = (data, version) => generationFailureMessages(data, version, false);",
 ].join("\n"), context);
+vm.runInContext("quoteSaveConflict.beginRun()", context);
 const inline = context.run({ status: "failed", reason_code: "superseded_generation", errors: ["server text"] }, "v1");
+// The Excel and PDF buttons close "Generating" and ask again once the run ends: the run's own reason, once.
+const afterRun = vm.runInContext("quoteSaveConflict.reportAfterRun()", context);
+const later = vm.runInContext("quoteSaveConflict.reportAfterRun()", context);
 console.log(JSON.stringify({
-  inline, dialogs, held: context.state.pricingDraftVersion,
+  inline, dialogs, held: context.state.pricingDraftVersion, afterRun, later,
   reopenShown: context.elements.reopenQuoteButton.hidden === false,
 }));
 """
@@ -519,9 +523,10 @@ class SupersededMessageBrowserTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         outcome = json.loads(completed.stdout)
         self.assertEqual(outcome["inline"], [])
-        self.assertEqual(len(outcome["dialogs"]), 1, outcome)
-        self.assertEqual(outcome["dialogs"][0]["message"], SUPERSEDED_MESSAGE)
-        self.assertEqual(outcome["dialogs"][0]["title"], "Excel stopped")
+        self.assertEqual(len(outcome["dialogs"]), 3, outcome)
+        for dialog in outcome["dialogs"][:2]:  # the run's dialog, then the button's re-ask after "Generating" closes
+            self.assertEqual((dialog["message"], dialog["title"]), (SUPERSEDED_MESSAGE, "Excel stopped"))
+        self.assertEqual(outcome["dialogs"][2]["title"], "Quote not saved", "the run's reason outlived its run")
         self.assertTrue(outcome["reopenShown"], "the dialog does not offer Reopen")
         self.assertIs(outcome["held"], False, "the page still saves to the quote a newer Excel replaced")
 
