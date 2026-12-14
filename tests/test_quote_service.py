@@ -20,12 +20,14 @@ from unittest import mock
 from webapp import quote_api_registry as registry
 from webapp.api_catalogue import CATALOGUE
 from webapp import quote_service as qs
+from webapp.quote_service_spend import ServiceEvents
 from webapp.quote_api_auth import secret_verifier
 from webapp.quote_context import QuoteContext
 from webapp.quote_states import POLICY_TRANSITIONS, REQUEST_STATES
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = (ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql")
+FIXTURES = (ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql",
+            ROOT / "migrations/018_quote_api_service_custody.sql")
 START = 1_000_000
 FAR = 253402300000
 
@@ -50,6 +52,51 @@ INPUTS = {"designs": [{"name": "render-1.png", "media_type": "image/png", "bytes
 def staff(subject="staff:alice", workspace="ws_a"):
     return QuoteContext("staff", subject, workspace, workspace, subject, "r1", CATALOGUE.names(), "staff_internal",
                         "r1", (("role", "admin"),), "test-reference")
+
+
+EVENT_FIELDS = ("kind", "outcome", "tenant_id", "caller_id", "request_id", "job_id", "operation")
+
+
+def authority_changes(test, tenant="tenant.a", caller="caller.confirm", workspace="ws_a",
+                      caller_policy="confirm_first"):
+    """(name, change, undo): each a list of (sql, params) an operator could run between a job's
+    admission and its paid step. Every one must stop the job; key rotation (tested apart) must not."""
+    t = "update public.sqag_quote_api_tenants set {} where tenant_id=?"
+    c = "update public.sqag_quote_api_callers set {} where tenant_id=? and caller_id=?"
+    g = "update public.sqag_quote_api_caller_grants set {} where tenant_id=? and caller_id=?"
+    w = "update public.sqag_quote_workspaces set {} where workspace_id=?"
+    tk, ck, wk = (tenant,), (tenant, caller), (workspace,)
+    now = test.registry_now()
+    other_policy = {"confirm_first": "straight_through", "straight_through": "confirm_first"}[caller_policy]
+    changed = json.dumps({"version": 1, "pricing_reference_ids": ["book_test", "book_new"],
+                          "profile_ids": ["profile_test"], "active_pricing_reference_id": "book_new",
+                          "active_profile_id": "profile_test", "tax_rate": "0.09"})
+    return (
+        ("tenant_revoked", [(t.format("state='revoked', revoked_at=1"), tk)],
+         [(t.format("state='active', revoked_at=null"), tk)]),
+        ("caller_revoked", [(c.format("state='revoked', revoked_at=1"), ck)],
+         [(c.format("state='active', revoked_at=null"), ck)]),
+        ("tenant_disabled", [(t.format("state='disabled'"), tk)], [(t.format("state='active'"), tk)]),
+        ("caller_disabled", [(c.format("state='disabled'"), ck)], [(c.format("state='active'"), ck)]),
+        ("tenant_expired", [(t.format("expires_at=?"), (now,) + tk)], [(t.format("expires_at=?"), (FAR,) + tk)]),
+        ("caller_expired", [(c.format("expires_at=?"), (now,) + ck)], [(c.format("expires_at=?"), (FAR,) + ck)]),
+        ("tenant_revision", [(t.format("authority_revision=authority_revision+1"), tk)],
+         [(t.format("authority_revision=authority_revision-1"), tk)]),
+        ("caller_revision", [(c.format("authority_revision=authority_revision+1"), ck)],
+         [(c.format("authority_revision=authority_revision-1"), ck)]),
+        ("scope_lost", [(g.format("scopes='quote.read'"), ck)], [(g.format("scopes='quote.read quote.write'"), ck)]),
+        ("read_scope_removed", [(g.format("scopes='quote.write'"), ck)],
+         [(g.format("scopes='quote.read quote.write'"), ck)]),
+        ("caller_policy", [(g.format("caller_policy=?"), (other_policy,) + ck)],
+         [(g.format("caller_policy=?"), (caller_policy,) + ck)]),
+        # Owner decision Q2: a settings change stops queued work even if no revision moved.
+        ("pricing_reference", [(t.format("policy_json=?"), (changed,) + tk)],
+         [(t.format("policy_json=?"), (policy(),) + tk)]),
+        ("tax_rate", [(t.format("policy_json=?"), (policy("0.07"),) + tk)],
+         [(t.format("policy_json=?"), (policy(),) + tk)]),
+        ("workspace_suspended", [(w.format("state='suspended'"), wk)], [(w.format("state='active'"), wk)]),
+        ("workspace_not_sandbox", [(w.format("sandbox=0"), wk)], [(w.format("sandbox=1"), wk)]),
+    )
 
 
 def seed_sql(execute):
@@ -85,16 +132,17 @@ class StaffAuthority:
 
 
 class QuotaAudit:
-    """Content-free quota evidence staged in the caller's transaction (E4 supplies the real sink)."""
+    """The production event sink behind a switch that makes it fail; counts what it staged."""
 
-    def __init__(self):
-        self.events, self.fail = [], False
+    def __init__(self, sink):
+        self.sink, self.events, self.fail = sink, [], False
 
     def stage(self, connection, event):
         connection.execute("select 1")
         if self.fail:
             raise RuntimeError("synthetic-audit-canary")
         self.events.append(dict(event))
+        self.sink.stage(connection, event)
 
 
 class Steps:
@@ -151,11 +199,14 @@ class ServiceCases:
         self.staff_authority = StaffAuthority()
         authority = qs.AuthorityByMode(service=qs.RegistryAuthority(registry=self.registry, dialect=self.dialect),
                                        staff=self.staff_authority)
+        self.jobs = qs.ServiceJobAuthority(connections=self.transaction, registry=self.registry,
+                                           dialect=self.dialect, events=self.events)
         self.service = StoredFixtureQuoteService(connections=self.transaction, dialect=self.dialect, authority=authority,
-                                       clock=lambda: self.now, new_id=self.new_id)
+                                       clock=lambda: self.now, new_id=self.new_id, jobs=self.jobs)
         self.runner = self.make_runner()
 
     def make_runner(self, lease_seconds=qs.LEASE_SECONDS, **options):
+        options.setdefault("jobs", self.jobs)
         return qs.QuoteJobRunner(connections=self.transaction, dialect=self.dialect, steps=self.steps,
                                  clock=lambda: self.now, lease_seconds=lease_seconds, **options)
 
@@ -167,7 +218,10 @@ class ServiceCases:
     def ctx(self, name):
         if name.startswith("staff"):
             return staff("staff:bob") if name == "staff_other" else staff()
-        record = self.registry.lookup(CALLERS[name][2])
+        return self.ctx_for(CALLERS[name][2])
+
+    def ctx_for(self, credential):
+        record = self.registry.lookup(credential)
         return QuoteContext("service", record.owner_subject, record.tenant_id, record.workspace_id,
                             record.caller_id, record.revision, record.operations, "CustomerEstimateView",
                             record.authority_revision, (("registry_revision", record.authority_revision),),
@@ -1040,6 +1094,242 @@ class ServiceCases:
             with self.subTest(code=code, value=value), self.assertRaises(ValueError):
                 qs.ServiceError(code, retry_after=value)
 
+    # Worker authority and service events (#306 slice E4-S1) ------------------------------------
+
+    def admin_sql(self, statements):
+        with self.admin() as connection:
+            for sql, params in statements:
+                connection.execute(self.dialect.sql(sql), params)
+
+    def event_rows(self, **where):
+        with self.admin() as connection:
+            rows = connection.execute(self.dialect.sql(
+                "select " + ", ".join(EVENT_FIELDS) + ", event_id, occurred_at, attempt_ordinal "
+                "from public.sqag_quote_api_events")).fetchall()
+        rows = [qs._row(row, (*EVENT_FIELDS, "event_id", "occurred_at", "attempt_ordinal")) for row in rows]
+        return [row for row in rows if all(row[key] == value for key, value in where.items())]
+
+    def job_events(self, job_id):
+        return sorted((row["kind"], row["outcome"], row["operation"]) for row in self.event_rows(job_id=job_id))
+
+    def binding(self, job_id):
+        with self.admin() as connection:
+            rows = connection.execute(self.dialect.sql(
+                "select tenant_id, caller_id, operation, authority_revision, settings_digest "
+                "from public.sqag_quote_job_authority where job_id=?"), (job_id,)).fetchall()
+        return [qs._row(row, ("tenant_id", "caller_id", "operation", "authority_revision", "settings_digest"))
+                for row in rows]
+
+    def assert_refused(self, accepted, draws, *, attempts, claimed, operation="create"):
+        job = self.job(accepted.job_id)
+        self.assertEqual(self.steps.calls["draft"], draws, "a paid call ran after authority changed")
+        self.assertEqual((job.state, job.error_code, job.attempts, job.paid_step, job.active),
+                         ("failed", "AUTH_REQUIRED", attempts, None, 0))
+        self.assertEqual(self.request(accepted.request_id).state, "failed")
+        expected = [("authority.refused", "AUTH_REQUIRED", operation), ("job.ended", "AUTH_REQUIRED", operation)]
+        if claimed:
+            expected.append(("job.claimed", "claimed", operation))
+        self.assertEqual(self.job_events(accepted.job_id), sorted(expected))
+
+    def test_a_queued_job_whose_client_authority_changed_ends_at_claim_with_no_paid_call(self):
+        for name, change, undo in authority_changes(self):
+            with self.subTest(change=name):
+                self.reset_quotas()
+                accepted = self.create("confirm")
+                self.admin_sql(change)
+                draws = self.steps.calls["draft"]
+                try:
+                    self.runner.run_once()
+                finally:
+                    self.admin_sql(undo)
+                # No claim was counted: the refusal comes before the lease.
+                self.assert_refused(accepted, draws, attempts=0, claimed=False)
+
+    def test_authority_lost_after_claim_stops_the_job_before_the_paid_mark(self):
+        for owner in ("confirm", "straight"):
+            policy_name = CALLERS[owner][5]
+            for name, change, undo in authority_changes(self, caller="caller." + owner, caller_policy=policy_name):
+                with self.subTest(owner=owner, change=name):
+                    self.reset_quotas()
+                    accepted = self.create(owner)
+                    claim = self.runner.claim()
+                    self.assertEqual(claim.job_id, accepted.job_id)
+                    self.admin_sql(change)
+                    draws = self.steps.calls["draft"]
+                    try:
+                        self.runner.run(claim)
+                    finally:
+                        self.admin_sql(undo)
+                    self.assert_refused(accepted, draws, attempts=1, claimed=True)
+
+    def test_key_rotation_alone_does_not_stop_queued_or_claimed_work(self):
+        rotate = [("update public.sqag_quote_api_callers set credential_revision=credential_revision+1 "
+                   "where caller_id='caller.confirm'", ())]
+        queued = self.create("confirm")
+        self.admin_sql(rotate)
+        draws = self.steps.calls["draft"]
+        self.assertTrue(self.runner.run_once())
+        claimed = self.create("straight")
+        claim = self.runner.claim()
+        self.admin_sql([(sql.replace("caller.confirm", "caller.straight"), params) for sql, params in rotate])
+        self.runner.run(claim)
+        self.assertEqual(self.steps.calls["draft"], draws + 2)
+        self.assertEqual(self.request(queued.request_id).state, "awaiting_confirmation")
+        self.assertEqual(self.request(claimed.request_id).state, "completed")
+        self.assertEqual(self.job_events(queued.job_id),
+                         [("job.claimed", "claimed", "create"), ("job.ended", "completed", "create")])
+
+    def test_a_redraft_admitted_under_a_new_authority_records_it_and_runs(self):
+        rid = self.make("confirm", "awaiting_confirmation")
+        stale = self.ctx("confirm")
+        self.admin_sql([("update public.sqag_quote_api_tenants set authority_revision=authority_revision+1 "
+                         "where tenant_id='tenant.a'", ())])
+        self.refused(lambda: self.service.draft(stale, rid, idempotency_key=self.key()), "AUTH_REQUIRED")
+        context = self.ctx("confirm")
+        self.assertNotEqual(context.authority_revision, stale.authority_revision)
+        accepted = self.service.draft(context, rid, idempotency_key=self.key())
+        binding, = self.binding(accepted.job_id)
+        self.assertEqual((binding["tenant_id"], binding["caller_id"], binding["operation"],
+                          binding["authority_revision"]),
+                         ("tenant.a", "caller.confirm", "draft", context.authority_revision))
+        draws = self.steps.calls["draft"]
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual(self.steps.calls["draft"], draws + 1)
+        self.assertEqual(self.request(rid).state, "awaiting_confirmation")
+
+    def test_after_a_settings_change_queued_work_stops_and_a_redraft_runs_on_the_new_settings(self):
+        # Owner decision Q2 (INT-SQAG-202612130013): an admin's settings change stops queued
+        # work before any paid call; the client redrafts and the redraft uses the new settings.
+        rid = self.make("confirm", "awaiting_confirmation")
+        queued = self.service.draft(self.ctx("confirm"), rid, idempotency_key=self.key())
+        changed = json.dumps({"version": 1, "pricing_reference_ids": ["book_new"], "profile_ids": ["profile_new"],
+                              "active_pricing_reference_id": "book_new", "active_profile_id": "profile_new",
+                              "tax_rate": None})
+        # The operator contract also moves the revision; the job must stop either way.
+        self.admin_sql([("update public.sqag_quote_api_tenants set policy_json=?, "
+                         "authority_revision=authority_revision+1 where tenant_id='tenant.a'", (changed,))])
+        draws = self.steps.calls["draft"]
+        self.runner.run_once()
+        self.assertEqual(self.steps.calls["draft"], draws)
+        self.assertEqual(self.job(queued.job_id).error_code, "AUTH_REQUIRED")
+        redraft = self.service.draft(self.ctx("confirm"), rid, idempotency_key=self.key())
+        record = self.request(rid)
+        self.assertEqual((record.pricing_reference_id, record.profile_id, record.tax_rate),
+                         ("book_new", "profile_new", None))
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual(self.steps.calls["draft"], draws + 1)
+        self.assertEqual(self.request(rid).state, "awaiting_confirmation")
+        self.assertEqual(self.job_events(redraft.job_id),
+                         [("job.claimed", "claimed", "draft"), ("job.ended", "completed", "draft")])
+
+    def test_job_authority_refuses_to_start_without_migration_018(self):
+        self.admin_sql([("drop table public.sqag_quote_api_events", ())])
+        with self.assertRaises(qs.ServiceError) as caught:
+            qs.ServiceJobAuthority(connections=self.transaction, registry=self.registry, dialect=self.dialect,
+                                   events=self.events)
+        self.assertEqual(caught.exception.code, "CAPACITY_UNAVAILABLE")
+
+    def test_a_service_job_without_its_authority_row_is_refused(self):
+        accepted = self.create("confirm")
+        self.admin_sql([("delete from public.sqag_quote_job_authority where job_id=?", (accepted.job_id,))])
+        draws = self.steps.calls["draft"]
+        self.runner.run_once()
+        job = self.job(accepted.job_id)
+        self.assertEqual((job.state, job.error_code, job.attempts), ("failed", "AUTH_REQUIRED", 0))
+        self.assertEqual(self.steps.calls["draft"], draws)
+        self.assertEqual(self.job_events(accepted.job_id),
+                         [("authority.refused", "AUTH_REQUIRED", None), ("job.ended", "AUTH_REQUIRED", None)])
+
+    def test_without_a_job_authority_service_work_is_refused_and_staff_work_runs(self):
+        bare = StoredFixtureQuoteService(connections=self.transaction, dialect=self.dialect,
+                                         authority=self.service._authority, clock=lambda: self.now,
+                                         new_id=self.new_id)
+        before = (self.quota_state()[:5], len(self.event_rows()))
+        self.refused(lambda: bare.create(self.ctx("confirm"), idempotency_key=self.key(), inputs=INPUTS),
+                     "CAPACITY_UNAVAILABLE")
+        self.assertEqual((self.quota_state()[:5], len(self.event_rows())), before)
+        service_job = self.create("confirm")
+        staff_job = self.create("staff")
+        runner = self.make_runner(jobs=None)
+        draws = self.steps.calls["draft"]
+        while runner.run_once():
+            pass
+        self.assertEqual(self.job(service_job.job_id).error_code, "AUTH_REQUIRED")
+        self.assertEqual(self.request(staff_job.request_id).state, "awaiting_confirmation")
+        self.assertEqual(self.steps.calls["draft"], draws + 1)
+
+    def test_staff_jobs_have_no_authority_row_and_write_no_events(self):
+        rid = self.make("staff", "completed")
+        with self.admin() as connection:
+            jobs = [qs._row(row, ("job_id",))["job_id"] for row in connection.execute(self.dialect.sql(
+                "select job_id from public.sqag_quote_jobs where request_id=?"), (rid,)).fetchall()]
+        self.assertEqual(len(jobs), 3)  # draft, price, export
+        self.assertEqual(self.request(rid).state, "completed")
+        for job_id in jobs:
+            self.assertEqual(self.binding(job_id), [])
+            self.assertEqual(self.event_rows(job_id=job_id), [])
+        self.assertEqual(self.event_rows(request_id=rid), [])
+
+    def test_charges_claims_and_job_ends_write_one_content_free_event_each(self):
+        canary = "CANARY-NOTE-7f3a"
+        self.reset_quotas()
+        before = len(self.event_rows(kind="quota.charged"))
+        accepted = self.create("straight", notes=canary, client_reference=canary)
+        self.service.basis(self.ctx("straight"), accepted.request_id)
+        self.assertTrue(self.runner.run_once())
+        charged = self.event_rows(kind="quota.charged")
+        self.assertEqual(len(charged), before + 2)
+        self.assertEqual(sorted(row["operation"] for row in charged if row["caller_id"] == "caller.straight"),
+                         ["basis", "create"])
+        self.assertTrue(all(row["tenant_id"] == "tenant.a" and row["request_id"] is None and row["job_id"] is None
+                            for row in charged))
+        self.assertEqual(self.job_events(accepted.job_id),
+                         [("job.claimed", "claimed", "create"), ("job.ended", "completed", "create")])
+        for row in self.event_rows():
+            self.assertRegex(row["event_id"], r"\A[0-9a-f]{32}\Z")
+            self.assertNotIn(canary, json.dumps(row))
+        # A replay admits nothing new and writes no event.
+        context = self.ctx("straight")
+        count = len(self.event_rows())
+        first = self.service.create(context, idempotency_key="replay-events", inputs=INPUTS)
+        self.assertEqual(len(self.event_rows()), count + 1)  # its charge
+        again = self.service.create(context, idempotency_key="replay-events", inputs=INPUTS)
+        self.assertEqual((again.replayed, again.job_id), (True, first.job_id))
+        self.assertEqual(len(self.event_rows()), count + 1)
+
+    def test_another_tenants_active_jobs_in_the_workspace_never_use_this_tenants_slots(self):
+        # PR 510 G2 L3: the active-job count is per tenant, even inside one workspace.
+        credential, subject = "L" * 21 + "A", "service:" + "M" * 21 + "A"
+        with self.admin() as connection:
+            connection.execute(self.dialect.sql(
+                "insert into public.sqag_quote_api_tenants (tenant_id, workspace_id, state, policy_json, "
+                "created_at, expires_at) values (?,?,?,?,?,?)"), ("tenant.c", "ws_a", "active", policy(), 0, FAR))
+            connection.execute(self.dialect.sql(
+                "insert into public.sqag_quote_api_callers (tenant_id, caller_id, owner_subject, credential_id, "
+                "verifier, state, operations_mask, created_at, expires_at) values (?,?,?,?,?,?,?,?,?)"),
+                ("tenant.c", "caller.c", subject, credential, secret_verifier(bytes(range(32))), "active", 0, 0, FAR))
+            connection.execute(self.dialect.sql(
+                "insert into public.sqag_quote_api_caller_grants (tenant_id, caller_id, scopes, caller_policy) "
+                "values (?,?,?,?)"), ("tenant.c", "caller.c", "quote.read quote.write", "confirm_first"))
+        neighbour = self.ctx_for(credential)
+        for number in range(registry.ACTIVE_JOBS_PER_TENANT):
+            self.service.create(neighbour, idempotency_key=f"neighbour-{number}", inputs=INPUTS)
+        self.assertEqual(self.active(), 0)
+
+        def without_tenant_filter(store, connection, context):
+            row = store.x(connection, "select count(*) as n from public.sqag_quote_jobs j "
+                          "join public.sqag_quote_requests r on r.workspace_id=j.workspace_id "
+                          "and r.request_id=j.request_id where j.workspace_id=? and j.active=1 "
+                          "and r.auth_mode='service'", (context.workspace_id,)).fetchone()
+            return int(qs._row(row, ("n",))["n"])
+
+        # The check has teeth: a count without the tenant filter refuses this tenant's first job.
+        with mock.patch.object(qs._Store, "active_service_jobs", without_tenant_filter):
+            self.refused(lambda: self.create("confirm"), "QUOTA_EXCEEDED", registry.ACTIVE_JOB_RETRY_SECONDS)
+        for _ in range(registry.ACTIVE_JOBS_PER_TENANT):
+            self.assertIsInstance(self.create("confirm"), qs.Accepted)
+        self.refused(lambda: self.create("confirm"), "QUOTA_EXCEEDED", registry.ACTIVE_JOB_RETRY_SECONDS)
+
     def finished_jobs(self):
         with self.transaction() as connection:
             row = connection.execute(self.dialect.sql(
@@ -1096,7 +1386,8 @@ class SQLiteQuoteServiceTest(ServiceCases, unittest.TestCase):
             seed_sql(connection.execute)
             connection.commit()
         self.dialect = qs.SQLiteDialect()
-        self.audit = QuotaAudit()
+        self.events = ServiceEvents(dialect=self.dialect, clock=lambda: self.now)
+        self.audit = QuotaAudit(self.events)
         self.registry = registry.SQLiteCredentialRegistry(connection_factory=self.transaction, clock=lambda: self.now,
                                                           audit_sink=self.audit)
         self.build()
@@ -1135,7 +1426,7 @@ def postgres_enabled():
 class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
     """Runs as sqag_runtime with only the grants migration 014 and the privilege contract give."""
 
-    migration_head = "014_quote_service_postgres.sql"
+    migration_head = "018_quote_api_service_custody_postgres.sql"
     clock_slack = 2  # The registry's buckets follow the database clock, which keeps moving.
 
     def registry_now(self):
@@ -1171,7 +1462,8 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
             seed_sql(lambda sql, params: connection.execute(sql.replace("?", "%s"), params))
             connection.commit()
         self.dialect = qs.PostgresDialect()
-        self.audit = QuotaAudit()
+        self.events = ServiceEvents(dialect=self.dialect, clock=lambda: self.now)
+        self.audit = QuotaAudit(self.events)
         self.registry = registry.PostgresCredentialRegistry(connection_factory=self.transaction, audit_sink=self.audit)
         self.build()
 
@@ -1204,16 +1496,17 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
         self.assertEqual((self.count("sqag_quote_requests"), self.count("sqag_quote_jobs"),
                           self.count("sqag_quote_receipts")), (1, 1, 1))
 
-    def test_create_at_the_cap_neither_waits_on_nor_blocks_the_runner_and_expiry_sweep(self):
-        # Lock order (#306 D1 L4): the create holds tenant then caller while it counts active jobs; the
-        # runner (request then job) and the sweep (request then job) take no registry row, so both
-        # finish while the create still holds its locks, with no deadlock, whichever way the count lands.
+    def test_create_at_the_cap_blocks_neither_claim_nor_sweep_and_the_paid_mark_waits_its_turn(self):
+        # Lock order (#306 D1 L4, changed by E4-S1 as planned): the create holds tenant then caller
+        # FOR UPDATE while it counts active jobs. A claim (lock-free authority read) and the expiry
+        # sweep (request then job) finish while the create still holds them. The paid mark takes
+        # tenant then caller FOR SHARE first, so it waits for the create, then completes: same
+        # order, no cycle, no deadlock, whichever way the count lands.
         for order, expected in (("counted_before", "QUOTA_EXCEEDED"), ("counted_after", "ok")):
             with self.subTest(order=order):
                 self.drain()
                 self.reset_quotas()
-                self.create("confirm")
-                claim = self.runner.claim()
+                first = self.create("confirm")
                 second = self.create("straight")
                 # The schema needs created_at < uploads_expire_at <= expires_at, so expire the second
                 # request one second after it was made and move the clock there.
@@ -1244,26 +1537,157 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
                     except BaseException as error:  # A deadlock (40P01) or lock timeout lands here.
                         outcome[name] = error
 
+                draws = self.steps.calls["draft"]
                 with mock.patch.object(qs._Store, "active_service_jobs", paused):
                     create = threading.Thread(target=run, args=("create", lambda: self.service.create(
                         context, idempotency_key=f"cap-{order}", inputs=INPUTS)))
                     create.start()
                     self.assertTrue(counted.wait(30))
-                    others = [threading.Thread(target=run, args=("runner", lambda: self.runner.run(claim))),
+                    others = [threading.Thread(target=run, args=("claim", self.runner.claim)),
                               threading.Thread(target=run, args=("sweep", self.service.expire_due))]
                     for worker in others:
                         worker.start()
                     for worker in others:
                         worker.join(30)
                     self.assertFalse(any(worker.is_alive() for worker in others), "waited on the create's locks")
+                    self.assertIsInstance(outcome["claim"], qs.JobClaim, outcome)
+                    self.assertEqual(outcome["claim"].job_id, first.job_id)
+                    mark = threading.Thread(target=run, args=("runner", lambda: self.runner.run(outcome["claim"])))
+                    mark.start()
+                    mark.join(2)
+                    self.assertTrue(mark.is_alive(), "the paid mark did not wait for the create's tenant lock")
+                    self.assertEqual(self.steps.calls["draft"], draws)
                     go.set()
                     create.join(30)
-                    self.assertFalse(create.is_alive())
+                    mark.join(30)
+                    self.assertFalse(create.is_alive() or mark.is_alive())
                 self.assertEqual((outcome["runner"], outcome["sweep"]), (None, 1), outcome)
+                self.assertEqual(self.steps.calls["draft"], draws + 1)
+                self.assertEqual(self.request(first.request_id).state, "awaiting_confirmation")
                 got = "ok" if isinstance(outcome["create"], qs.Accepted) else outcome["create"]
                 self.assertEqual(got, expected, outcome)
                 self.assertEqual(self.request(second.request_id).state, "expired")
                 self.assertLessEqual(self.active(), registry.ACTIVE_JOBS_PER_TENANT)
+
+    def test_an_operator_revoke_and_the_paid_mark_are_strictly_ordered_without_deadlock(self):
+        revoke = ("update public.sqag_quote_api_tenants set state='revoked', revoked_at=1, "
+                  "authority_revision=authority_revision+1 where tenant_id='tenant.a'")
+        restore = [("update public.sqag_quote_api_tenants set state='active', revoked_at=null "
+                    "where tenant_id='tenant.a'", ())]
+        outcome = {}
+
+        def run(name, call):
+            try:
+                outcome[name] = call()
+            except BaseException as error:  # A deadlock (40P01) or lock timeout lands here.
+                outcome[name] = error
+
+        # The revoke commits first: the mark waits on the operator's tenant lock, then refuses.
+        accepted = self.create("confirm")
+        claim = self.runner.claim()
+        operator = self.psycopg.connect(self.admin_url)
+        try:
+            operator.execute("select tenant_id from public.sqag_quote_api_tenants where tenant_id='tenant.a' "
+                             "for update")
+            operator.execute(revoke)
+            worker = threading.Thread(target=run, args=("first", lambda: self.runner.run(claim)))
+            draws = self.steps.calls["draft"]
+            worker.start()
+            worker.join(2)
+            self.assertTrue(worker.is_alive(), "the paid mark did not wait for the operator's lock")
+            operator.commit()
+        finally:
+            operator.close()
+        worker.join(30)
+        self.assertFalse(worker.is_alive())
+        self.assertIsNone(outcome["first"])
+        self.assertEqual(self.steps.calls["draft"], draws)
+        self.assertEqual(self.job(accepted.job_id).error_code, "AUTH_REQUIRED")
+        self.admin_sql(restore)
+
+        # The mark commits first: the operator waits for the mark's shared lock, then revokes; the
+        # one paid call that follows is an already dispatched operation, never a second one.
+        accepted = self.create("confirm")
+        claim = self.runner.claim()
+        marking, go = threading.Event(), threading.Event()
+        original = qs._Store.update_job
+
+        def paused(store, connection, job, now, **changes):
+            if changes.get("paid_step") == "draft":
+                marking.set()
+                go.wait(30)
+            return original(store, connection, job, now, **changes)
+
+        def operator_revoke():
+            with self.admin() as connection:
+                connection.execute(revoke)
+
+        draws = self.steps.calls["draft"]
+        with mock.patch.object(qs._Store, "update_job", paused):
+            worker = threading.Thread(target=run, args=("second", lambda: self.runner.run(claim)))
+            worker.start()
+            self.assertTrue(marking.wait(30))
+            revoker = threading.Thread(target=run, args=("revoke", operator_revoke))
+            revoker.start()
+            revoker.join(2)
+            self.assertTrue(revoker.is_alive(), "the revoke did not wait for the paid mark's shared lock")
+            go.set()
+            worker.join(30)
+            revoker.join(30)
+        self.assertFalse(worker.is_alive() or revoker.is_alive())
+        self.assertEqual((outcome["second"], outcome["revoke"]), (None, None), outcome)
+        self.assertEqual(self.steps.calls["draft"], draws + 1)
+        self.admin_sql(restore)
+
+    def test_claims_are_serialised_so_the_running_bound_holds_across_runners(self):
+        # PR 510 G2 L2: a claim paused after its running count holds the claim lock; a second
+        # runner's claim waits for it, then sees the job running and gets none.
+        def scenario(serialised):
+            self.drain()
+            jobs = {self.create("staff").job_id, self.create("staff").job_id}
+            counted, go, claims, calls = threading.Event(), threading.Event(), {}, itertools.count()
+            original = qs._Store.running_jobs
+
+            def paused(store, connection, now):
+                number = original(store, connection, now)
+                if next(calls) == 0:
+                    counted.set()
+                    go.wait(30)
+                return number
+
+            def claim(name, runner):
+                try:
+                    claims[name] = runner.claim()
+                except BaseException as error:
+                    claims[name] = error
+
+            patches = [mock.patch.object(qs._Store, "running_jobs", paused)]
+            if not serialised:
+                patches.append(mock.patch.object(qs.PostgresDialect, "lock_claims", lambda dialect, connection: None))
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                first = threading.Thread(target=claim, args=("first", self.make_runner()))
+                first.start()
+                self.assertTrue(counted.wait(30))
+                second = threading.Thread(target=claim, args=("second", self.make_runner()))
+                second.start()
+                second.join(2)
+                waited = second.is_alive()
+                go.set()
+                first.join(30)
+                second.join(30)
+            got = [value for value in claims.values() if value is not None]
+            self.assertTrue(all(isinstance(value, qs.JobClaim) for value in got), claims)
+            for value in got:
+                self.runner.run(value)
+            self.drain()
+            self.assertTrue({value.job_id for value in got} <= jobs)
+            return waited, len(got)
+
+        self.assertEqual(scenario(True), (True, 1))
+        # The check has teeth: without the claim lock both runners claim and the bound of one breaks.
+        self.assertEqual(scenario(False), (False, 2))
 
     @contextlib.contextmanager
     def admin(self):

@@ -653,8 +653,11 @@ may drop it). Future/regressing buckets and exhausted revisions fail closed; act
 jobs never reset on bucket rollover or credential changes. Writes use revision CAS
 and a savepoint; an injected audit-stage failure rolls back both counter rows even
 if the outer owner catches the error and commits. The trusted audit sink must
-enlist in that same transaction; without one every charge is refused as 503. No
-production sink or retention policy is selected yet. The quote service charges
+enlist in that same transaction; without one every charge is refused as 503. The
+production sink is the service event log (migration 018): each charge writes one
+`quota.charged` event with the tenant and caller ids, never policy or credential
+content. Events and AI-call records are to be kept 90 days (owner decision
+INT-SQAG-202612130013); no cleanup job exists yet. The quote service charges
 after authority and replay checks and in the same transaction as its receipt, so
 a replay is never charged. Resource ownership resolution and dispatch/publication/
 delivery fences beyond the quote service remain enablement blockers.
@@ -667,3 +670,17 @@ scope, expiry or tenant state edits increment the relevant authority revision.
 Bindings, service subject and counters are preserved. Only test fixtures model
 these operator operations; no live provisioning/issuance command is supplied.
 An already dispatched provider operation cannot be undone by registry revocation.
+
+Queued work follows the same authority. Each accepted command records, with its
+job, the authority revision and a digest of the client's settings (tenant policy:
+pricing references, profiles and tax; the caller's operations and caller
+policy). The worker checks them again when it claims the job (without locks) and
+before the paid analysis (holding tenant then caller FOR SHARE, so an operator
+change commits either before the check, which then refuses, or after it). A job
+whose tenant or caller is revoked, disabled or expired, whose authority revision
+or settings changed, whose operation left the caller's scopes, whose workspace is
+no longer an active sandbox, or whose recorded authority is missing ends
+`AUTH_REQUIRED` with no paid call; the request fails and the client may redraft.
+A redraft captures the tenant's current pricing reference, profile and tax. Key
+rotation alone does not stop queued work: it belongs to the caller, not the key.
+Claims, refusals and job ends write content-free events (ids and codes only).

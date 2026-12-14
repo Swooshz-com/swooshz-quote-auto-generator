@@ -69,6 +69,27 @@ class StandInAuthority:
         return None
 
 
+class StandInJobs:
+    """Admits every job with no registry: this composition fixture has no registry rows. The
+    worker authority fence and job events run on the real registry in test_quote_service and
+    test_quote_upload_storage."""
+
+    def bind(self, connection, context, operation, job_id, now):
+        return None
+
+    def check(self, connection, record, job_id, *, lock):
+        return qs.JobVerdict(None, False)
+
+    def claimed(self, connection, record, job_id, binding):
+        return None
+
+    def refused(self, connection, record, job_id, binding):
+        return None
+
+    def ended(self, connection, job, state, error_code):
+        return None
+
+
 class Designs:
     def __init__(self):
         self.files, self.reads = {}, 0
@@ -120,10 +141,11 @@ class World:
             cores=self.cores, designs=self.designs, artifacts=self.artifacts, spend=self.spend,
             session_view=lambda request: fixture.auth, quote_details=lambda request: copy.deepcopy(self.details))
         authority = qs.AuthorityByMode(service=self.authority, staff=self.authority)
+        self.jobs = StandInJobs()
         self.service = qs.QuoteService(connections=connections, dialect=dialect, authority=authority,
-                                       clock=lambda: self.now, new_id=self.new_id)
+                                       clock=lambda: self.now, new_id=self.new_id, jobs=self.jobs)
         self.runner = qs.QuoteJobRunner(connections=connections, dialect=dialect, steps=self.steps,
-                                        clock=lambda: self.now)
+                                        clock=lambda: self.now, jobs=self.jobs)
         self.workspace_id = fixture.storage.workspace_id
 
     def new_id(self, prefix):

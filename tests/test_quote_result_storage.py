@@ -65,9 +65,10 @@ class ResultHarness:
         self.uploads = PrivateUploads(**config, backend=self.backend, backend_id="synthetic-upload-v1")
         self.results = PrivateResults(**config, backend=self.backend, backend_id=backend_id)
         self.service = service.QuoteService(**config, authority=self.world.authority, new_id=self.world.new_id,
-                                            uploads=self.uploads, results=self.results)
+                                            uploads=self.uploads, results=self.results, jobs=self.world.jobs)
         self.runner = service.QuoteJobRunner(**{**config, "connections": connections or self.connection},
-                                             uploads=self.uploads, results=self.results, steps=self.world.steps)
+                                             uploads=self.uploads, results=self.results, steps=self.world.steps,
+                                             jobs=self.world.jobs)
         self.cleanup = AbandonedResultCleanup(**{**config, "connections": self.maintenance}, backend=self.backend,
                                                backend_id=backend_id, writer_quiescent=quiescent)
 
@@ -754,6 +755,9 @@ class PostgresQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
         prefix.create()
         source = support.ROOT / "migrations"
         manifest = migrations.migration_manifest(source)
+        # This case is the 016 to 017 upgrade; later migrations (018 on) are left pending.
+        cut = [item.migration_id for item in manifest].index(migrations.QUOTE_API_RESULTS_MIGRATION_ID) + 1
+        manifest = manifest[:cut]
         migration = manifest[-1]
 
         @contextmanager
