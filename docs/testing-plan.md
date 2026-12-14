@@ -1528,7 +1528,12 @@ bell its focus back, a click outside closes it, and it never opens over a dialog
 and 375 px nothing overlaps or scrolls sideways and every existing top-bar control keeps its row, size and order
 against the bell hidden, exactly on phones, where the bell sits beside the title's last line and the panel is a sheet
 over a dimmed page that a tap closes (B8; from 504 to 551 px the one-line title wraps to make room, so only order,
-overlap and scroll are checked at 520); blocked storage still shows the dot and opens the panel (B9). This browser
+overlap and scroll are checked at 520); at every width from 300 to 1340 px, on the dashboard and in the quote
+workspace, the logo, the title's lines, the labels' lines and the top bar's height match the bell hidden (the bell's
+room may squeeze the logo by up to 2 px in the wrapped bar and 4 px from 500 to 551 px; from 1261 px the logo stays
+40 px and labels one line), nothing scrolls sideways, and the open panel stays on the screen, also at tablet sizes
+and 500 px high windows (B8 sweep; where the bar wraps, 881 to 1260 px, the panel hangs from the top bar's right
+edge); blocked storage still shows the dot and opens the panel (B9). This browser
 remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the
 dot again.
 

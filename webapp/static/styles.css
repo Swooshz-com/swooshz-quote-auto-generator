@@ -405,21 +405,29 @@ button {
   display: none;
 }
 
-/* Where the top bar is tight (about 1261 to 1330 px wide, one row) a button label never breaks in two and the
-   logo keeps its size; the title wraps instead, as it already does on narrower screens. */
-.topbar-controls .topbar-action {
-  white-space: nowrap;
+/* Where the bell makes the one-row top bar tight (about 1261 to 1330 px wide) a button label never breaks in two and
+   the logo keeps its size; the title wraps instead, as it already does on narrower screens. Wider rows have room to
+   spare, so the rules change nothing there; below 1261 px, and with the bell hidden, the top bar is the base one. */
+@media (min-width: 1261px) {
+  .topbar:has(.whats-new-anchor:not([hidden])) .topbar-controls .topbar-action {
+    white-space: nowrap;
+  }
+
+  .topbar:has(.whats-new-anchor:not([hidden])) .brand-lockup .brand-mark {
+    flex: none;
+  }
 }
 
-.brand-lockup .brand-mark {
-  flex: none;
+/* Unseen marker: a teal dot on the bell; the button's name says it too. It sits inside the bell, so it stays on the
+   bell wherever the panel is placed from. */
+.whats-new-icon-only {
+  position: relative;
 }
 
-/* Unseen marker: a teal dot on the bell; the button's name says it too. */
 .whats-new-dot {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 4px;
+  right: 4px;
   width: 9px;
   height: 9px;
   border-radius: var(--radius-pill);
@@ -470,6 +478,21 @@ button {
 
 .whats-new-panel[hidden] {
   display: none;
+}
+
+/* Where the top bar wraps (881 to 1260 px) the bell can sit far enough left that a 400 px panel under it would run
+   off the screen, and the bar is taller than one row. There the panel hangs from the top bar itself: under its
+   bottom edge, lined up with its 29 px right padding, and no taller than the screen left below it (100% is the top
+   bar's own height here). */
+@media (min-width: 881px) and (max-width: 1260px) {
+  .whats-new-anchor {
+    position: static;
+  }
+
+  .whats-new-panel {
+    right: 29px;
+    max-height: min(560px, calc(100dvh - 100% - 24px));
+  }
 }
 
 .whats-new-header {
@@ -9201,10 +9224,9 @@ body.privacy-page {
   }
 
   .whats-new-dot {
-    top: 6px;
-    right: 6px;
+    top: 5px;
+    right: 5px;
   }
-
 
   .whats-new-panel {
     position: fixed;

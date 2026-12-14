@@ -15581,6 +15581,15 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertTrue(escape.lstrip().startswith("if (whatsNewPanel.close({ focusButton: true })) {"))
         self.assertIn("void whatsNewPanel.load();", js)
         self.assertIn(".whats-new-anchor[data-unseen=\"false\"] .whats-new-dot", css)
+        # The tight-row rules hold only from 1261 px and only while the bell shows, so the narrower top bar, and the
+        # whole bar with the bell hidden (the base app the browser check compares against), are the base ones.
+        tight = css.split("@media (min-width: 1261px) {\n  .topbar:has(.whats-new-anchor:not([hidden]))", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn(".topbar-controls .topbar-action {\n    white-space: nowrap;", tight)
+        self.assertIn(".topbar:has(.whats-new-anchor:not([hidden])) .brand-lockup .brand-mark {\n    flex: none;", tight)
+        self.assertNotIn("\n.topbar-controls .topbar-action {\n  white-space: nowrap;", css)
+        self.assertNotIn("\n.brand-lockup .brand-mark {\n  flex: none;", css)
+        # The dot sits inside the bell, so the panel can hang from the top bar where it wraps.
+        self.assertIn('<span class="whats-new-dot" aria-hidden="true"></span>\n            </button>', html)
 
     def test_static_quote_templates_settings_contract(self):
         static_dir = ROOT / "webapp" / "static"

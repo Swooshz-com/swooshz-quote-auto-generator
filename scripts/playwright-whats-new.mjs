@@ -1,7 +1,8 @@
 // What's new in the top bar (#198): the bell, its New dot, the panel and the full changelog, as staff see them in the
 // internal password mode live runs. The notes come from a route stub with synthetic text, plus one read of the real
 // /api/whats-new. Covers B1 to B9 of the plan: first visit, a newer note, Full changelog, no notes, a failed read,
-// note text that looks like markup, keyboard and click-outside closing, the top bar at six widths, blocked storage.
+// note text that looks like markup, keyboard and click-outside closing, the top bar at six widths and at every width from 300
+// to 1340 px in both views, blocked storage.
 // Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
@@ -284,7 +285,8 @@ try {
       }
       return [selector, box && { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) }];
     })), CONTROLS);
-    // The base app: the bell hidden, which also drops the room the title keeps for it.
+    // The base app: the bell hidden, which also drops the room the title keeps for it and the rules for the tight row
+    // (every top-bar rule this change adds holds only while the bell shows).
     const base = (on) => page.evaluate((on) => { document.querySelector("#whatsNewAnchor").hidden = on; }, on);
     // 1280 sits in the band (about 1261 to 1330 px) where the bar is one tight row. 520 sits in the band (504 to 551
     // px) where the one-line title has no room left for the bell and wraps, so only order, overlap and scroll count.
@@ -307,8 +309,13 @@ try {
           assert(a.x === b.x && a.y === b.y && a.h === b.h, `B8 ${width}: the title moved`, { a, b });
         } else if (selector === "#topbarBrandButton h1") {
           // The title may wrap onto a second line where the bar is tight (it already does below 1280 px), but starts in
-          // the same place and stays centred on the same line.
-          assert(a.x === b.x && Math.abs((a.y + a.h / 2) - (b.y + b.h / 2)) <= 1, `B8 ${width}: the title moved`, { a, b });
+          // the same place (in the wrapped bar, as far left as the logo is squeezed) and stays centred on the same line.
+          const logo = "#topbarBrandButton .brand-mark";
+          const shift = width <= 1260 ? before[logo].w - after[logo].w : 0;
+          assert(a.x === b.x - shift && Math.abs((a.y + a.h / 2) - (b.y + b.h / 2)) <= 1, `B8 ${width}: the title moved`, { a, b });
+        } else if (selector === "#topbarBrandButton .brand-mark" && !mobile && width <= 1260) {
+          // The wrapped bar: the bell's room may squeeze the logo (already squeezed on base) by up to 2 px.
+          assert(a.y === b.y && a.h === b.h && b.w - a.w >= 0 && b.w - a.w <= 2, `B8 ${width}: the logo changed`, { a, b });
         } else if (mobile || [".topbar", "#topbarBrandButton .brand-mark"].includes(selector)) {
           // On phones the bell sits in the title row, so nothing moves; the logo and the top bar's height never change.
           assert(JSON.stringify(a) === JSON.stringify(b), `B8 ${width}: ${selector} moved`, { a, b });
@@ -385,6 +392,91 @@ try {
     }
     await page.context().close();
     passed("B8-top-bar-at-six-widths");
+  }
+
+  // B8 sweep. Every width from 300 to 1340 px, on the dashboard and in the quote workspace (its top bar shows
+  // Dashboard as well): against the base app (the bell hidden) the logo, the title's lines, each button label's lines
+  // and the top bar's height stay the same, except where the bell needs room (504 to 551 px the title wraps; from
+  // 1261 px the one-row bar keeps the logo at 40 px and labels on one line, and the title may wrap). Nothing scrolls
+  // sideways, and the open panel stays fully on the screen, also on tablet sizes and short windows.
+  {
+    served = { entries: [LATEST, ...OLDER] };
+    const page = await freshPage();
+    const measure = () => page.evaluate(() => {
+      const anchor = document.querySelector("#whatsNewAnchor");
+      const lines = (selector) => {
+        const node = document.querySelector(selector);
+        if (!node || !node.getClientRects().length) return null;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return new Set([...range.getClientRects()].filter((line) => line.width > 0).map((line) => Math.round(line.top))).size;
+      };
+      const box = (selector) => {
+        const node = document.querySelector(selector);
+        if (!node || !node.getClientRects().length) return null;
+        const rect = node.getBoundingClientRect();
+        return { w: Math.round(rect.width), h: Math.round(rect.height) };
+      };
+      const bar = () => ({ mark: box("#topbarBrandButton .brand-mark"), topbar: box(".topbar")?.h, title: lines("#topbarBrandButton h1"),
+        labels: ["#newQuoteButton span", "#settingsButton span", "#backToDashboardButton span"].map(lines) });
+      const after = bar();
+      anchor.hidden = true;
+      const before = bar();
+      anchor.hidden = false;
+      const scroll = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      whatsNewPanel.open();
+      const panel = document.querySelector("#whatsNewPanel");
+      panel.getAnimations().forEach((animation) => animation.finish());
+      const rect = panel.getBoundingClientRect();
+      const footer = document.querySelector("#whatsNewFooter");
+      const footerBottom = footer.hidden ? 0 : footer.getBoundingClientRect().bottom;
+      const fits = whatsNewPanel.isOpen() && rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight
+        && footerBottom <= innerHeight && document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+      const placed = { left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) };
+      whatsNewPanel.close();
+      return { after, before, scroll, fits, placed };
+    });
+    const failures = [];
+    const sweep = async (viewName) => {
+      for (let width = 300; width <= 1340; width += 1) {
+        await page.setViewportSize({ width, height: 600 });
+        const { after, before, scroll, fits, placed } = await measure();
+        const titleBand = width >= 504 && width <= 551;
+        const tightRow = width >= 1261;
+        const problems = [];
+        if (scroll > 0) problems.push("sideways scroll");
+        if (!fits) problems.push("panel off screen " + JSON.stringify(placed));
+        if (tightRow) {
+          if (after.mark.w !== 40) problems.push("logo not 40 px");
+          if (after.labels.some((count) => count !== null && count !== 1)) problems.push("a label on two lines");
+        } else {
+          // The base app already squeezes the logo where the title row is short of room. The bell takes room in the
+          // wrapped bar (881 to 1260 px) and the title row keeps room for it (500 to 551 px), so there the logo may be
+          // up to 2 or 4 px narrower, never wider; elsewhere it is the base one exactly.
+          const squeeze = width >= 500 && width <= 551 ? 4 : width >= 881 ? 2 : 0;
+          const narrower = before.mark.w - after.mark.w;
+          if (after.mark.h !== before.mark.h || narrower < 0 || narrower > squeeze) problems.push("logo changed " + JSON.stringify({ after: after.mark, before: before.mark }));
+          if (JSON.stringify(after.labels) !== JSON.stringify(before.labels)) problems.push("label lines changed " + JSON.stringify({ after: after.labels, before: before.labels }));
+          if (!titleBand && after.title !== before.title) problems.push(`title lines ${before.title} -> ${after.title}`);
+          if (!titleBand && after.topbar !== before.topbar) problems.push(`top bar height ${before.topbar} -> ${after.topbar}`);
+        }
+        if (problems.length) failures.push(`${viewName} ${width}: ${problems.join("; ")}`);
+      }
+      // Tablet sizes and short windows: the open panel stays on the screen.
+      for (const [width, height] of [[1024, 768], [1080, 810], [1133, 744], [1180, 820], [1194, 834], [1366, 1024], [881, 500], [940, 500], [1100, 500], [1260, 500]]) {
+        await page.setViewportSize({ width, height });
+        const { fits, placed } = await measure();
+        if (!fits) failures.push(`${viewName} ${width}x${height}: panel off screen ${JSON.stringify(placed)}`);
+      }
+    };
+    await sweep("dashboard");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageIntake").waitFor({ state: "visible" });
+    await sweep("workspace");
+    assert(!failures.length, "B8 sweep: the top bar or the panel differs from the base app", failures.slice(0, 40));
+    await page.context().close();
+    passed("B8-top-bar-width-sweep");
   }
 
   // B9. Blocked storage: the dot shows, the panel opens, nothing throws, and the dot clears for this page.
