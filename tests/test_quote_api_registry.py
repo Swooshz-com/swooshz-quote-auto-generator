@@ -93,7 +93,7 @@ def context(record):
 class Audit:
     def stage(self, connection, event):
         # This fixture evidence shares the operation's transaction/savepoint.
-        connection.execute("insert into fixture_audit values (?,?)", (event["operation"],event["state"]))
+        connection.execute("insert into fixture_audit values (?,?)", (event["operation"],event["outcome"]))
 
 
 def active_jobs(connection):
@@ -368,7 +368,7 @@ class RegistryFixture(unittest.TestCase):
                                   "from sqag_quote_api_tenants t join sqag_quote_api_callers c using (tenant_id)").fetchone()
                     self.assertEqual(tuple(row),(*counts,0))
                     self.assertEqual(tuple(c.execute("select operation,state from fixture_audit order by rowid desc").fetchone()),
-                                     (op,"reserved"))
+                                     (op,"charged"))
 
     def test_retry_after_counts_down_to_the_next_bucket_by_the_registry_clock(self):
         ctx=self.ctx()
@@ -492,6 +492,50 @@ class RegistryFixture(unittest.TestCase):
         def broken(): raise RuntimeError('synthetic-verifier-policy-canary')
         adapter=registry.PostgresCredentialRegistry(connection_factory=broken)
         with self.assertRaisesRegex(registry.RegistryError,'^Quote registry unavailable$'): adapter.lookup(CID)
+
+    def test_production_event_sink_records_each_charge_with_registry_ids_and_rolls_back_with_it(self):
+        # #306 E4-S1 (S1-8): ServiceEvents is the registry's audit sink. A charge stages one
+        # quota.charged event with tenant and caller ids in the same transaction; a failed event
+        # insert rolls the charge back; a refusal or a cap stages nothing.
+        from webapp.quote_service import SQLiteDialect
+        from webapp.quote_service_spend import ServiceEvents
+        with self.transaction() as c:
+            c.executescript((ROOT / "migrations/018_quote_api_service_custody.sql").read_text(encoding="utf-8"))
+
+        def events():
+            with self.transaction() as c:
+                return [tuple(r) for r in c.execute(
+                    "select kind, outcome, workspace_id, tenant_id, caller_id, request_id, job_id, attempt_ordinal, "
+                    "operation from sqag_quote_api_events order by operation").fetchall()]
+
+        self.adapter._audit = ServiceEvents(dialect=SQLiteDialect(), clock=lambda: self.now)
+        ctx = self.ctx()
+        with self.transaction() as c:
+            self.reserve(c, ctx, "create")
+            self.reserve(c, ctx, "poll")
+        self.assertEqual(events(), [
+            ("quota.charged", "charged", "workspace_test", "tenant.test", "caller.test", None, None, None, op)
+            for op in ("create", "poll")])
+        before = self.snapshot()
+        with self.transaction() as c:
+            c.execute("create trigger fail_event before insert on sqag_quote_api_events "
+                      "begin select raise(abort,'synthetic-private-canary'); end")
+        with self.transaction() as c:
+            with self.assertRaisesRegex(registry.RegistryError, "^Quote registry unavailable$"):
+                self.reserve(c, ctx, "create")
+        self.assertEqual((self.snapshot(), len(events())), (before, 2))
+        with self.transaction() as c:
+            c.execute("drop trigger fail_event")
+        self.set_jobs(registry.ACTIVE_JOBS_PER_TENANT)
+        with self.transaction() as c:
+            self.limited(c, ctx, "create", "QUOTA_EXCEEDED", registry.ACTIVE_JOB_RETRY_SECONDS)
+        with self.transaction() as c:
+            c.execute("update sqag_quote_api_callers set state='revoked', revoked_at=1")
+        with self.transaction() as c:
+            with self.assertRaises(registry.RegistryDenied):
+                self.reserve(c, ctx, "poll")
+        # Tenant counters untouched by the cap and the denial; no event for either.
+        self.assertEqual((self.snapshot()[0], len(events())), (before[0], 2))
 
     def test_missing_audit_sink_cannot_report_success(self):
         self.adapter._audit=None; before=self.snapshot(); ctx=self.ctx()
