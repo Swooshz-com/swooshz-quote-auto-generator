@@ -245,6 +245,20 @@ async function finishPendingQuoteSaves(page, expectedSessionId) {
   }, expectedSessionId);
 }
 
+// Whether a draft save is queued or in flight, read from the app's own save owner with no wait (#517 row C).
+const draftSaveActivity = (page) => page.evaluate(() => ({
+  queued: quoteSessionDraftSaveTimer !== null, inFlight: quoteSessionDraftSavePromise !== null,
+}));
+// Serves app.js with its startup promise kept on the page, so a check can wait for startup to finish
+// instead of a fixed delay. The startup itself is unchanged.
+async function exposeStartup(route) {
+  const response = await route.fetch();
+  const body = await response.text();
+  const call = "\nboot();\n";
+  if (body.split(call).length !== 2) throw new Error("app.js startup call not found once");
+  await route.fulfill({ response, body: body.replace(call, "\nwindow.__ownerUatStartup = boot();\n") });
+}
+
 const timings = [];
 try {
   server = startServer();
@@ -838,6 +852,10 @@ try {
       const profileRecoveryFaults = ["unavailable", "empty", "invalid", "missing-authority-items",
         "malformed-authority-items", "missing-selected-item", "duplicate-selected-item",
         "invalid-item-price", "changed-item-price", "changed-item-unit", "changed-item-description", "changed-item-section"];
+      // Positive control: the probe used after each outage sees a queued draft save (drained below).
+      await page.evaluate(() => queueQuoteSessionDraftStateSave({ quoteGenerated: true }));
+      const controlActivity = await draftSaveActivity(page);
+      assert(controlActivity.queued, "the draft save probe did not see a queued save", controlActivity);
       for (const fault of profileRecoveryFaults) {
         await finishPendingQuoteSaves(page, targetId);
         const outageDiagnosticStarted = performance.now();
@@ -877,16 +895,22 @@ try {
           }
         };
         await page.route("**/api/profiles", rejectProfiles);
+        await page.route("**/static/app.js*", exposeStartup);
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => typeof state !== "undefined" && state.authenticated !== false);
-        await page.waitForTimeout(900); // Exceeds the normal 650ms draft-save debounce.
+        // Waits for the page's startup to finish, then reads the save owner: nothing is queued or in flight,
+        // so no draft save can follow from this load (no fixed wait for the 650ms debounce).
+        await page.waitForFunction(() => window.__ownerUatStartup instanceof Promise);
+        const startup = await page.evaluate(() => window.__ownerUatStartup.then(() => "finished", () => "failed"));
+        await page.unroute("**/static/app.js*", exposeStartup);
+        const outageSaves = await draftSaveActivity(page);
         const outage = await page.evaluate(() => ({
           quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
           workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)),
           restoredRows: state.outputRows.length,
         }));
         (result.profileOutageDiagnostics ||= []).push({
-          fault, stage: "before-recovery-assertions", profilesRejected,
+          fault, stage: "before-recovery-assertions", profilesRejected, startup, outageSaves,
           quoteStorageUnchanged: outage.quote === storageBeforeOutage.quote,
           workspaceStorageUnchanged: outage.workspace === storageBeforeOutage.workspace,
           restoredRows: outage.restoredRows, noRowsRestored: outage.restoredRows === 0,
@@ -894,6 +918,7 @@ try {
           elapsedMs: performance.now() - outageDiagnosticStarted,
         });
         await writeJson("result.json", result);
+        assert(!outageSaves.queued && !outageSaves.inFlight, "reference outage left a draft save queued or in flight: " + fault, outageSaves);
         assert(profilesRejected && outage.quote === storageBeforeOutage.quote
           && outage.workspace === storageBeforeOutage.workspace && outage.restoredRows === 0,
         "reference outage rewrote saved pricing or admitted rows without the catalogue: " + fault);

@@ -15547,6 +15547,51 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
 
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
+    def test_static_whats_new_panel_contract(self):
+        static_dir = ROOT / "webapp" / "static"
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        css = (static_dir / "styles.css").read_text(encoding="utf-8")
+        js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        # Option C (owner, INT-SQAG-202612130004): a bell only, in the top bar just before New Quote.
+        controls = html.split('<div class="topbar-controls">', 1)[1].split("</header>", 1)[0]
+        self.assertLess(controls.index('id="backToDashboardButton"'), controls.index('id="whatsNewAnchor"'))
+        self.assertLess(controls.index('id="whatsNewAnchor"'), controls.index('id="newQuoteButton"'))
+        bell = controls.split('id="whatsNewButton"', 1)[1].split(">", 1)[0]
+        for attribute in ('aria-label="What\'s new"', 'aria-haspopup="dialog"', 'aria-expanded="false"', 'aria-controls="whatsNewPanel"'):
+            self.assertIn(attribute, bell)
+        self.assertRegex(html, r'<section class="whats-new-panel" id="whatsNewPanel" role="dialog" aria-labelledby="whatsNewTitle" hidden>')
+        self.assertIn('<div class="whats-new-backdrop" id="whatsNewBackdrop" hidden></div>', html)
+        # The notes file is served only after sign-in, never as a static file.
+        self.assertFalse((static_dir / "whats_new.json").exists())
+
+        # Note text is set with textContent only: nothing in the panel's owner builds markup from text.
+        owner = js.split("class WhatsNewPanel {", 1)[1].split("\nconst whatsNewPanel = new WhatsNewPanel(", 1)[0]
+        for markup in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "escapeHtml"):
+            self.assertNotIn(markup, owner)
+        self.assertIn(".textContent = entry.title;", owner)
+        self.assertIn('"/api/whats-new"', owner)
+        self.assertIn('static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";', owner)
+        # "Updates could not be loaded" uses exactly the "No updates yet" box (owner, 13 Dec).
+        self.assertEqual(owner.count('box.className = "whats-new-empty";'), 1)
+        self.assertIn('this.notice("Updates could not be loaded.",', owner)
+        self.assertIn('this.notice("No updates yet",', owner)
+        self.assertNotIn("whats-new-error", css + js + html)
+        # Escape closes the panel before anything else.
+        escape = js.split('if (handleDashboardDeleteKey(event)) return;\n    if (event.key === "Escape") {', 1)[1]
+        self.assertTrue(escape.lstrip().startswith("if (whatsNewPanel.close({ focusButton: true })) {"))
+        self.assertIn("void whatsNewPanel.load();", js)
+        self.assertIn(".whats-new-anchor[data-unseen=\"false\"] .whats-new-dot", css)
+        # The tight-row rules hold only from 1261 px and only while the bell shows, so the narrower top bar, and the
+        # whole bar with the bell hidden (the base app the browser check compares against), are the base ones.
+        tight = css.split("@media (min-width: 1261px) {\n  .topbar:has(.whats-new-anchor:not([hidden]))", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn(".topbar-controls .topbar-action {\n    white-space: nowrap;", tight)
+        self.assertIn(".topbar:has(.whats-new-anchor:not([hidden])) .brand-lockup .brand-mark {\n    flex: none;", tight)
+        self.assertNotIn("\n.topbar-controls .topbar-action {\n  white-space: nowrap;", css)
+        self.assertNotIn("\n.brand-lockup .brand-mark {\n  flex: none;", css)
+        # The dot sits inside the bell, so the panel can hang from the top bar where it wraps.
+        self.assertIn('<span class="whats-new-dot" aria-hidden="true"></span>\n            </button>', html)
+
     def test_static_quote_templates_settings_contract(self):
         static_dir = ROOT / "webapp" / "static"
         html = (static_dir / "index.html").read_text(encoding="utf-8")
@@ -18727,7 +18772,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn('placeholder="Search quote sessions…"', html)
         self.assertIn("No session selected", html)
         self.assertIn("Select a quote session to view downloads, delete actions, and any available draft controls.", html)
-        topbar_controls = html.split('<div class="topbar-controls">', 1)[1].split('</div>', 1)[0]
+        topbar_controls = html.split('<div class="topbar-controls">', 1)[1].split("</header>", 1)[0]
         self.assertIn("Privacy Notice", topbar_controls)
         self.assertIn('class="topbar-privacy-link"', topbar_controls)
         self.assertIn("<span>Settings</span>", topbar_controls)
@@ -29234,11 +29279,13 @@ const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters +
 eval(program + String.raw`
 assert.strictEqual(normalizeActiveJob(null), null, "Missing active job must remain null");
 assert.strictEqual(normalizeActiveJob({}), null, "Empty active job must not acquire authority");
+// Every step is gated on explicit releases, so a promise settles without waiting on the clock. The timer is
+// only a backstop that names a hung promise (a conditional cycle) before the 15-second subprocess limit (#517).
 async function settle(promise) {
   let timer;
   try {
     return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error("Production save promise did not settle: conditional cycle")), 250);
+      timer = setTimeout(() => reject(Error("Production save promise did not settle: conditional cycle")), 5000);
     })]);
   } finally { clearTimeout(timer); }
 }
