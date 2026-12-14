@@ -120,6 +120,8 @@ class CustomerFixture {
       return json(route, this.profileData);
     }
     if (method === "GET" && pathname === "/api/health") return json(route, { status: "ok" });
+    // The top bar reads the staff release notes once signed in (#198); none here.
+    if (method === "GET" && pathname === "/api/whats-new") return json(route, { entries: [] });
     if (method === "GET" && pathname === "/api/quote-sessions") {
       return json(route, { quote_sessions: [...this.sessions.values()] });
     }

@@ -43,6 +43,8 @@ async function check(mode) {
     clearSessionFiles: async () => {}, adoptLegacySessionFiles: async () => calls.push(['adopt-files']),
     reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
     initializeSession: async () => mode !== 'session-failed',
+    // The What's new list loads once sign-in is ready (#198).
+    whatsNewPanel: { load: async () => calls.push(['whats-new']) },
     restoredWorkspaceViewState: () => null,
     authenticationRecoveryMarkerPresent: () => false,
     restoredDashboardOperation: () => null,
@@ -77,7 +79,7 @@ async function check(mode) {
   await result;
   if (mode === 'ready') {
     assert.strictEqual(c.state.isBooting, false);
-    for (const event of ['tab-id','restore','reconcile','persist','resume-job','auth-finish','overlay','older-copy-notice','held-notice']) {
+    for (const event of ['tab-id','whats-new','restore','reconcile','persist','resume-job','auth-finish','overlay','older-copy-notice','held-notice']) {
       assert.strictEqual(calls.filter(x => x[0] === event).length, 1, event);
     }
     assert.deepStrictEqual(calls.find(x => x[0] === 'held-notice'), ['held-notice', true], 'boot did not say a held quote once');
@@ -89,7 +91,9 @@ async function check(mode) {
     assert.ok(calls.findIndex(x => x[0] === 'held-notice') > calls.findIndex(x => x[0] === 'older-copy-notice'), 'held notice before the older-copy notice');
   } else {
     assert.deepStrictEqual(calls.filter(x => ['restore','reconcile','persist','resume-job','resume-dashboard','auth-finish','overlay'].includes(x[0])), [], mode);
-    if (mode !== 'session-failed') {
+    if (mode === 'session-failed') {
+      assert.deepStrictEqual(calls.filter(x => x[0] === 'whats-new'), [], 'What\'s new loaded without a ready sign-in');
+    } else {
       assert.ok(c.state.isBooting, 'failed prerequisite released the write fence');
       assert.ok(calls.some(x => x[0] === 'loading' && x[2]?.title === 'Workspace unavailable'));
     }
