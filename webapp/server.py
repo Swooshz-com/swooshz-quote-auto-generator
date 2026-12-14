@@ -37359,9 +37359,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, status=404)
 
     def handle_quote_session_delete(self, session_id: str, path: str) -> None:
+        # The audit record is written before the response leaves the server, on every outcome (owner,
+        # #517 Q1): everything this handler and the shared guards write is held until the record is
+        # written. A failed record write never changes the response.
         session = None
         outcome = "rejected"
         error_reference = ""
+        client_writer = self.wfile
+        held_response = io.BytesIO()
+        self.wfile = held_response
         try:
             if self.block_unauthenticated_request(path):
                 return
@@ -37391,15 +37397,19 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             outcome = "success" if deleted else "rejected"
             self.send_json({"status": "deleted" if deleted else "not_found"}, status=200 if deleted else 404)
         finally:
-            actor = platform_user_id_from_auth_session(session)
-            workspace = platform_workspace_id_from_auth_session(session)
-            write_local_log("quote_session_delete_attempt", {
-                "actor_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("actor:" + actor) if actor else "",
-                "workspace_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("workspace:" + workspace) if workspace else "",
-                "quote_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("quote:" + session_id),
-                "outcome": outcome,
-                "error_reference": error_reference,
-            })
+            try:
+                actor = platform_user_id_from_auth_session(session)
+                workspace = platform_workspace_id_from_auth_session(session)
+                write_local_log("quote_session_delete_attempt", {
+                    "actor_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("actor:" + actor) if actor else "",
+                    "workspace_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("workspace:" + workspace) if workspace else "",
+                    "quote_tracking_id": privacy_safe_audit_tracking_id_or_unavailable("quote:" + session_id),
+                    "outcome": outcome,
+                    "error_reference": error_reference,
+                })
+            finally:
+                self.wfile = client_writer
+                client_writer.write(held_response.getvalue())
 
     def do_DELETE(self) -> None:
         if self.block_untrusted_host():
