@@ -1,6 +1,7 @@
 """Two browsers on one quote (#209), in the real UI with the mock AI: the second browser's refused save is shown at
 once on every path (Output price, step tab, Dashboard, an analysis finishing after the other browser saved), its work
-stays on the page and can be saved as a new quote, and the first quote never changes. Synthetic data, no paid AI."""
+stays on the page and can be saved as a new quote, and the first quote never changes. A reopened quote that nothing
+changed is not saved again by its step tabs or Back to Dashboard (#517). Synthetic data, no paid AI."""
 import json
 import os
 import subprocess
@@ -28,6 +29,8 @@ class StaleQuoteSavesBrowserTest(unittest.TestCase):
         # After Close, Back to Dashboard, the brand, Logout and a new sign-in all keep the held work and ask again.
         self.assertEqual(evidence['outputPrice']['exits'], ['Back to Dashboard', 'the brand', 'Logout', 'a new sign-in'])
         self.assertEqual(evidence['stepTab']['reopened'], evidence['stepTab']['quote'])
+        # Step tabs and Back to Dashboard send nothing for an unchanged reopened quote; a price and a file then save once each.
+        self.assertEqual((evidence['unchanged']['sentWhileUnchanged'], evidence['unchanged']['savesAfterChanges']), (0, 2))
         self.assertEqual(evidence['analysis']['lines'], ['carpet', 'spotlight'])
 
 

@@ -47,15 +47,18 @@ class OwnerUatContractTest(unittest.TestCase):
 
     def test_output_price_edit_debounce_saves_once_on_a_fake_clock(self):
         # #517 row C: Enter commits, the render's nested change/focusout cannot commit again, the second
-        # edit replaces the first timer, and the one save fired by hand carries the last revision's price.
+        # edit replaces the first timer, each timer waits the 650 ms product default (PR 539 G2 L1), and
+        # the one save fired by hand carries the last revision's price.
         result = self.browser_contract(dict(mode='output-debounce'))
-        self.assertEqual(result, {'status': 'OUTPUT_EDIT_DEBOUNCE_PASS', 'queued': 2, 'saves': 1, 'nested': 3})
+        self.assertEqual(result, {'status': 'OUTPUT_EDIT_DEBOUNCE_PASS', 'queued': 2, 'saves': 1, 'nested': 3,
+                                  'delays': [650, 650]})
 
     def test_output_price_edit_debounce_check_fails_on_broken_debounce(self):
         # Negative controls for the check above: each mutant of the real app.js code must fail it.
         for mutant, failure in (
             ('queue-keeps-old-timer', 'one live draft-save timer after the second commit'),
             ('commit-saves-without-debounce', 'no save before the debounce timer fires'),
+            ('debounce-delay-zero', 'the Enter commit queues its save with the 650 ms debounce'),
         ):
             with self.subTest(mutant=mutant):
                 result = subprocess.run([require_node(self), 'tests/owner_uat_contract_harness.cjs'],

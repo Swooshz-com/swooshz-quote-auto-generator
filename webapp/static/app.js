@@ -5731,6 +5731,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   }
   if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
   else forgetRecoveryAcknowledgedDraft();
+  if (loadedFromServer && Array.isArray(options.serverFiles)) confirmServerLoadedQuoteSessionDraft(targetSessionId, options.serverFiles);
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
     window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
     persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {});
@@ -16601,6 +16602,17 @@ function rememberConfirmedQuoteSessionDraft(sessionId, draftKey, draftFileKey = 
   } else if (!sameSession) {
     quoteSessionConfirmedDraftFileKey = "";
   }
+}
+
+// A quote opened from the server's own copy holds nothing unsaved, so a step tab or Back to Dashboard does not save
+// it again and its version stays (#517, owner Q2 A). Its files count as saved only when the page holds exactly the
+// files the server listed, so a file the server lacks is still sent with the next save. The server's list carries no
+// content fingerprints, so they are left out of that comparison.
+function confirmServerLoadedQuoteSessionDraft(sessionId, serverFiles) {
+  const pageFiles = sessionFileRecordsFromDraft();
+  const withoutFingerprints = (files) => quoteSessionDraftFileComparisonKey(files.map((file) => ({ ...file, content_fingerprint: "" })));
+  if (withoutFingerprints(pageFiles) !== withoutFingerprints(serverFiles)) return;
+  rememberConfirmedQuoteSessionDraft(sessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey(pageFiles));
 }
 
 function quoteSessionDraftFilesAreConfirmed(sessionId, draftFileKey) {
