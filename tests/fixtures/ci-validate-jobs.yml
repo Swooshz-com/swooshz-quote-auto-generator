@@ -401,24 +401,18 @@ jobs:
       - validate-checks
       - validate-python
       - validate-rehearsal
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     timeout-minutes: 10
     steps:
-      - name: Require every job this check waits for to pass
-        env:
-          CHECKS: ${{ needs.validate-checks.result }}
-          PYTHON_TESTS: ${{ needs.validate-python.result }}
-          REHEARSAL: ${{ needs.validate-rehearsal.result }}
-        run: |
-          echo "checks=$CHECKS python-tests=$PYTHON_TESTS rehearsal=$REHEARSAL"
-          test "$CHECKS" = success
-          test "$PYTHON_TESTS" = success
-          test "$REHEARSAL" = success
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Require every job this check waits for to pass
+        env:
+          TEST_LEGS: ${{ toJSON(needs) }}
+        run: node repo/scripts/run-tests.cjs --verify-jobs validate
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

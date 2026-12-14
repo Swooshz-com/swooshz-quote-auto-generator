@@ -194,14 +194,13 @@ jobs:
       - name: Check every app control has a release UAT checklist line
         run: python scripts/check_uat_checklist_controls.py
 
-  quote-basis-click-budget:
-    name: Quote Basis click budget
+  quote-basis-click-budget-test:
+    name: "Quote Basis click budget: test"
     runs-on: ubuntu-24.04
     needs:
       - retrospective_exact_starting_head_red
       - secret-scan
       - dependency-audit
-    if: ${{ !cancelled() }}
     timeout-minutes: 20
     env:
       APP_MODE: local
@@ -212,11 +211,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Require every job this check waits for to pass
-        env:
-          TEST_LEGS: ${{ toJSON(needs) }}
-        run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -244,6 +238,27 @@ jobs:
 
       - name: Run Quote Basis click budget
         run: npm run playwright:click-budget
+
+  quote-basis-click-budget:
+    name: Quote Basis click budget
+    runs-on: ubuntu-24.04
+    needs:
+      - retrospective_exact_starting_head_red
+      - secret-scan
+      - dependency-audit
+      - quote-basis-click-budget-test
+    if: ${{ always() }}
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Require every job this check waits for to pass
+        env:
+          TEST_LEGS: ${{ toJSON(needs) }}
+        run: node repo/scripts/run-tests.cjs --verify-jobs quote-basis-click-budget
 
   validate-checks:
     name: "Validate app: checks and browser smokes"
@@ -631,24 +646,18 @@ jobs:
       - validate-checks
       - validate-python
       - validate-rehearsal
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     timeout-minutes: 10
     steps:
-      - name: Require every job this check waits for to pass
-        env:
-          CHECKS: ${{ needs.validate-checks.result }}
-          PYTHON_TESTS: ${{ needs.validate-python.result }}
-          REHEARSAL: ${{ needs.validate-rehearsal.result }}
-        run: |
-          echo "checks=$CHECKS python-tests=$PYTHON_TESTS rehearsal=$REHEARSAL"
-          test "$CHECKS" = success
-          test "$PYTHON_TESTS" = success
-          test "$REHEARSAL" = success
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Require every job this check waits for to pass
+        env:
+          TEST_LEGS: ${{ toJSON(needs) }}
+        run: node repo/scripts/run-tests.cjs --verify-jobs validate
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

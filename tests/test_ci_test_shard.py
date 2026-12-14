@@ -137,6 +137,11 @@ class GateTest(unittest.TestCase):
         def plan_changed(legs):
             legs[1][1]["plan"] = list(reversed(legs[1][1]["plan"]))
 
+        def class_from_another_module(legs):
+            # One test file imports another file's TestCase class: unittest runs it again there,
+            # under the name the import used, so the ids differ and only the module part shows it.
+            legs[0][1]["files"][0]["tests"].append("tests.test_x.X.test_1")
+
         cases = {
             "missing leg reports: 2": reports(FILES)[:1],
             "leg 1: more than one report": reports(FILES) + reports(FILES)[:1],
@@ -152,6 +157,7 @@ class GateTest(unittest.TestCase):
             "tests did not start": edited(not_started),
             "a different commit": edited(other_head),
             "legs disagree on plan": edited(plan_changed),
+            "defined in another module": edited(class_from_another_module),
         }
         for reason, legs in cases.items():
             with self.subTest(reason=reason):
@@ -170,6 +176,20 @@ class GateTest(unittest.TestCase):
         problems = self.check(reports(FILES), legs=3)
         self.assertTrue(any("expected 3" in p for p in problems))
         self.assertTrue(any("missing leg reports: 3" in p for p in problems))
+
+    def test_a_test_collected_outside_its_own_module_fails(self):
+        for alias in ("tests.test_a.A.test_1", "test_b.B.test_1", "test_ab.A.test_1", "test_.A.test_1"):
+            with self.subTest(alias=alias):
+                legs = reports(FILES)
+                record = next(record for _, report in legs for record in report["files"]
+                              if record["path"] == "tests/test_a.py")
+                record["tests"].append(alias)
+                problems = self.check(legs)
+                self.assertTrue(any(f"tests/test_a.py ran 1 test defined in another module, first: {alias}" in p
+                                    for p in problems), problems)
+        legs = reports(FILES)
+        legs[0][1]["files"][0]["fixture_skipped"] = ["tests.test_x.X.test_1"]
+        self.assertTrue(any("defined in another module" in p for p in self.check(legs)))
 
     def test_fixture_skipped_tests_count_once_as_covered(self):
         legs = reports(FILES)
@@ -263,6 +283,24 @@ class EndToEndTest(unittest.TestCase):
                                    for test in record["fixture_skipped"]]
                 self.assertEqual(fixture_skipped, ["test_gamma.Gamma.test_one"])
                 self.assertEqual(data[0]["discovered"]["count"], plain_count + 1)
+
+    def test_a_class_imported_from_another_test_file_fails_the_gate(self):
+        # The import names the class's file as tests.test_alpha, so discovery collects it again
+        # in test_epsilon with new ids: tests.test_alpha.Alpha.test_one beside test_alpha.Alpha.test_one.
+        (self.repo / "tests" / "test_epsilon.py").write_text(
+            "import unittest\nfrom tests.test_alpha import Alpha\n"
+            "class Epsilon(unittest.TestCase):\n    def test_one(self): pass\n", encoding="utf-8")
+        self.git("add", "tests/test_epsilon.py")
+        self.git("commit", "-q", "-m", "alias")
+        plain = self.run_script("-m", "unittest", "discover", "-s", "tests", "-v")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertIn("tests.test_alpha.Alpha.test_one", plain.stderr)
+        results, out = self.run_legs(2)
+        self.assertEqual([result.returncode for result in results], [0, 0])
+        checked = self.run_script(GATE, "--of", 2, "--reports", out, "--times", "tests/test-times.json")
+        self.assertEqual(checked.returncode, 1, checked.stdout)
+        self.assertIn("tests/test_epsilon.py ran 2 tests defined in another module, first: "
+                      "tests.test_alpha.Alpha.test_one", checked.stdout)
 
     def test_a_failing_test_fails_its_leg_and_the_gate(self):
         (self.repo / "tests" / "test_delta.py").write_text(

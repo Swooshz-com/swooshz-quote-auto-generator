@@ -4,7 +4,8 @@
 // the check waits for succeeded and every job in the named set is among them, reading the results
 // GitHub passes in TEST_LEGS (`${{ toJSON(needs) }}`). A failed, skipped or cancelled job, or one
 // dropped from the check's `needs`, makes it fail, so a required check never passes after a job it
-// waits for did not.
+// waits for did not. Each such check runs with `if: ${{ always() }}`, so a cancelled run fails it
+// here instead of skipping it (GitHub counts a skipped job as passed).
 //
 // Why this path and name: Toolkit's governance check (P4 in toolkit-governance-protection.cjs)
 // confirms a waiting required check only when its step ends with
@@ -15,14 +16,20 @@
 // Exit codes: 0 every job passed; 1 a job did not succeed or is missing; 2 bad usage, an unknown
 // set, or TEST_LEGS missing or not the shape GitHub gives.
 //
-// Keep each set equal to its job's `needs` in .github/workflows/ci.yml;
-// tests/test_ci_coverage_matrix.py checks that they match.
+// Each set is named after its job id. Keep it equal to that job's `needs` in
+// .github/workflows/ci.yml; tests/test_ci_coverage_matrix.py checks that they match.
 
 const JOB_SETS = Object.freeze({
   'quote-basis-click-budget': Object.freeze([
     'retrospective_exact_starting_head_red',
     'secret-scan',
     'dependency-audit',
+    'quote-basis-click-budget-test',
+  ]),
+  validate: Object.freeze([
+    'validate-checks',
+    'validate-python',
+    'validate-rehearsal',
   ]),
 });
 
