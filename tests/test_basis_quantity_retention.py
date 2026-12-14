@@ -100,7 +100,7 @@ class BasisQuantityRetentionTest(unittest.TestCase):
                                            return_value=SimpleNamespace(config={"label": "Synthetic exhibition"})))
         self.enterContext(mock.patch.object(server, "profile_prompt_summary", return_value={}))
         self.enterContext(mock.patch.object(server, "pricing_reference_section_names_for_payload", return_value=[]))
-        self.enterContext(mock.patch.object(server, "pricing_catalog_prompt_rows_for_payload", return_value=[]))
+        self.enterContext(mock.patch.object(server, "prompt_catalog_for_payload", return_value=server.PromptCatalog([], 0)))
         self.enterContext(mock.patch.object(server, "catalog_visual_image_entries_for_payload", return_value=[]))
         # Keep real admission, normalisation and reconciliation, without a saved catalogue/profile.
         normalize = server.normalize_ai_draft

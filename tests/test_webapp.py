@@ -187,6 +187,12 @@ def koncept_catalog_sale_unit_price(item_id: str) -> float:
     raise AssertionError(f"Missing catalog item {item_id}")
 
 
+def draft_prompt(payload, **options):
+    """The draft prompt as production builds it: from the payload's own catalogue, size stop included."""
+    return webapp.build_quote_draft_prompt(payload, prompt_catalog=webapp.prompt_catalog_for_payload(payload),
+                                           input_tokens=int(SYNTHETIC_DRAFT_CONFIG["OPENROUTER_DRAFT_INPUT_TOKENS"]), **options)
+
+
 def valid_payload():
     return {
         "images": [
@@ -7835,7 +7841,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             webapp.payload_to_brief(section_backed)
 
     def test_ai_prompt_requests_dynamic_quote_basis_sections(self):
-        prompt = webapp.build_quote_draft_prompt(valid_payload())
+        prompt = draft_prompt(valid_payload())
 
         self.assertIn("quote_basis_sections", prompt)
         self.assertIn("Dynamic section count", prompt)
@@ -7876,7 +7882,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             }
         ]
 
-        prompt = webapp.build_quote_draft_prompt(payload)
+        prompt = draft_prompt(payload)
 
         self.assertIn("fresh analysis from the uploaded images", prompt)
         self.assertIn('"current_quote_basis_sections": []', prompt)
@@ -7885,7 +7891,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertNotIn("Stale draft row", prompt)
 
         payload["user_feedback"] = "revise the stale draft"
-        revision_prompt = webapp.build_quote_draft_prompt(payload)
+        revision_prompt = draft_prompt(payload)
 
         self.assertIn("Please confirm generic stale placeholder.", revision_prompt)
         self.assertIn("Stale draft row", revision_prompt)
@@ -13586,7 +13592,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         payload["project"].pop("booth_depth", None)
         payload["project"]["title"] = "RE: Demo Booth"
 
-        prompt = webapp.build_quote_draft_prompt(payload)
+        prompt = draft_prompt(payload)
 
         self.assertIn('"source": "default"', prompt)
         self.assertIn("Do not derive booth dimensions from the quotation title", prompt)
@@ -13830,7 +13836,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(content[-1]["image_url"], image_url)
 
     def test_openai_prompt_uses_compact_profile_context_without_logo_or_presets(self):
-        prompt = webapp.build_quote_draft_prompt(valid_payload())
+        prompt = draft_prompt(valid_payload())
 
         self.assertIn('"profile"', prompt)
         self.assertIn('"pricing_catalog"', prompt)
@@ -41341,10 +41347,10 @@ main().catch((error) => {
             public_reference = webapp.public_company_pricing_reference(saved)
             with mock.patch.object(webapp, "company_config_store", return_value=store):
                 pricing_references = webapp.list_pricing_references(company_id)
-                rows = webapp.pricing_catalog_prompt_rows_for_payload({
+                rows = webapp.prompt_catalog_for_payload({
                     "pricing_reference_id": "company-ref",
                     "pricing_reference": public_reference,
-                })
+                }).rows
                 sections = webapp.pricing_reference_section_names_for_payload({
                     "pricing_reference_id": "company-ref",
                     "pricing_reference": public_reference,
@@ -41773,10 +41779,10 @@ main().catch((error) => {
                 catalog = json.loads((reference_dir / "pricing-catalog.json").read_text(encoding="utf-8"))
                 ai_reference = (reference_dir / "pricing-catalog.ai-reference.md").read_text(encoding="utf-8")
                 pack = webapp.load_pricing_reference_pack("repo-ref", source="local")
-                rows = webapp.pricing_catalog_prompt_rows_for_payload({
+                rows = webapp.prompt_catalog_for_payload({
                     "pricing_reference_id": "repo-ref",
                     "pricing_reference": {"id": "repo-ref", "source": "local"},
-                })
+                }).rows
                 visual_path = catalog["items"][0]["visual_references"][0]["path"]
                 visual_exists = (reference_dir / visual_path).exists()
 
@@ -41820,7 +41826,7 @@ main().catch((error) => {
                     "pricing_reference": {"id": reference_id, "source": "local"},
                 }
                 pack = webapp.pricing_reference_pack_for_payload(payload)
-                prompt_rows = webapp.pricing_catalog_prompt_rows_for_payload(payload)
+                prompt_rows = webapp.prompt_catalog_for_payload(payload).rows
                 lookup = webapp.pricing_catalog_runtime_lookup_for_payload(payload)
 
         self.assertEqual(pack.source, "local")
@@ -44958,7 +44964,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     "pricing_reference_id": "synthetic-exhibition-fixture-pricing",
                     "pricing_reference": {"id": "synthetic-exhibition-fixture-pricing", "source": "local"},
                 }
-                local_rows = webapp.pricing_catalog_prompt_rows_for_payload(local_payload)
+                local_rows = webapp.prompt_catalog_for_payload(local_payload).rows
                 self.assertTrue(local_rows)
                 self.assertIn("local-collision-row", {row["id"] for row in local_rows})
                 self.assertNotIn("company-collision-row", {row["id"] for row in local_rows})
@@ -44967,7 +44973,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     "pricing_reference_id": "synthetic-exhibition-fixture-pricing",
                     "pricing_reference": {"id": "synthetic-exhibition-fixture-pricing", "source": "company"},
                 }
-                company_rows = webapp.pricing_catalog_prompt_rows_for_payload(company_payload)
+                company_rows = webapp.prompt_catalog_for_payload(company_payload).rows
                 self.assertIn("company-collision-row", {row["id"] for row in company_rows})
                 self.assertIn("Company-only collision catalogue item", {row["description"] for row in company_rows})
                 self.assertNotEqual(company_rows, local_rows)
@@ -50168,7 +50174,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             "pricing_catalog_prompt_rows",
             return_value=[{"id": "replacement-row", "sale_unit_price": 99}],
         ) as reread:
-            prompt_rows = webapp.pricing_catalog_prompt_rows_for_payload(payload)
+            prompt_rows = webapp.prompt_catalog_for_payload(payload).rows
         self.assertEqual([row["id"] for row in prompt_rows], ["captured.old-row"])
         reread.assert_not_called()
 
@@ -50219,7 +50225,7 @@ class PricingDraftG3Regression(unittest.TestCase):
                 self.assertIsNotNone(snapshot)
                 payload["_pricing_reference_snapshot"] = snapshot
                 images = webapp.catalog_visual_image_entries_for_payload(payload)
-                prompt_rows = webapp.pricing_catalog_prompt_rows_for_payload(payload)
+                prompt_rows = webapp.prompt_catalog_for_payload(payload).rows
         self.assertEqual(len(images), 1)
         self.assertEqual(images[0]["id"], "synthetic.visual-item")
         self.assertTrue(images[0]["data_url"].startswith("data:image/png;base64,"))
