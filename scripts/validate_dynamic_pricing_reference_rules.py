@@ -3,12 +3,17 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from webapp import trade_know_how  # noqa: E402
 
 PRODUCTION_GLOBS = (
     "scripts/*.py",
@@ -58,13 +63,30 @@ BANNED_LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def iter_production_files() -> list[Path]:
+# #446 S5: industry trade know-how packs are data the draft prompt reads, so they are scanned too.
+TRADE_PACK_GLOB = "templates/trade-know-how/*.json"
+# Where pricing references and profiles that tests or the product ship live: no pack may name them.
+NAMED_SOURCE_GLOBS = (
+    "templates/**/pricing-catalog.json",
+    "tests/fixtures/**/pricing-catalog.json",
+    "templates/profile/*/profile.json",
+    "tests/fixtures/**/profiles/*/profile.json",
+)
+# A slug of three or more parts is the shape of a pricing reference id (section and description joined).
+ID_SHAPED_TOKEN = re.compile(r"\b[a-z0-9]+(?:[-_][a-z0-9]+){2,}\b", re.IGNORECASE)
+# Mapping notation inside a tip: a word-to-row or word-to-word table written as text.
+MAPPING_NOTATION = re.compile(r"->|=>|<-|\bmaps? to\b|\balias(?:es)? (?:of|for)\b|[\"'][^\"']+[\"']\s*[:=]\s*[\"']", re.IGNORECASE)
+
+JSON_KEY_PREFIX = re.compile(r'^\s*"[a-z_]+"\s*:')
+
+
+def iter_production_files(root: Path = PROJECT_ROOT) -> list[Path]:
     files: set[Path] = set()
     for pattern in PRODUCTION_GLOBS:
-        for path in PROJECT_ROOT.glob(pattern):
+        for path in root.glob(pattern):
             if not path.is_file():
                 continue
-            relative = path.relative_to(PROJECT_ROOT)
+            relative = path.relative_to(root)
             if relative in EXCLUDED_FILES:
                 continue
             if path.name.startswith("test_"):
@@ -73,16 +95,93 @@ def iter_production_files() -> list[Path]:
     return sorted(files)
 
 
-def main() -> int:
+def _texts(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in _texts(item)]
+    return []
+
+
+def named_sources(root: Path) -> tuple[set[str], set[str]]:
+    """Pricing reference ids, and multi-word row, section, profile and company names, from shipped and fixture data."""
+    ids: set[str] = set()
+    names: set[str] = set()
+    for pattern in NAMED_SOURCE_GLOBS:
+        for path in root.glob(pattern):
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(document, dict):
+                continue
+            values: list[str] = []
+            if path.name == "pricing-catalog.json":
+                for item in document.get("items") if isinstance(document.get("items"), list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    ids.update(text.casefold() for text in _texts(item.get("id")))
+                    for key in ("description", "section", "reference_section", "aliases"):
+                        values.extend(_texts(item.get(key)))
+            else:
+                ids.update(text.casefold() for text in _texts(document.get("id")))
+                values.extend(_texts(document.get("label")))
+                for preset in document.get("quote_detail_presets") if isinstance(document.get("quote_detail_presets"), list) else []:
+                    if isinstance(preset, dict):
+                        values.extend(_texts(preset.get("name")))
+                        details = preset.get("details") if isinstance(preset.get("details"), dict) else {}
+                        company = details.get("company") if isinstance(details.get("company"), dict) else {}
+                        values.extend(_texts(company.get("name")))
+            # A one-word name such as "Default" is an ordinary word, not a name only that data uses.
+            names.update(" ".join(text.casefold().split()) for text in values if len(text.split()) >= 2)
+    return ids, names
+
+
+def trade_pack_errors(root: Path = PROJECT_ROOT) -> list[str]:
+    """Each pack file must keep the pack schema and name no pricing row, id, fixture, profile or company."""
     errors: list[str] = []
-    for path in iter_production_files():
-        relative = path.relative_to(PROJECT_ROOT)
+    ids, names = named_sources(root)
+    for path in sorted(root.glob(TRADE_PACK_GLOB)):
+        relative = path.relative_to(root).as_posix()
+        raw = path.read_bytes()
+        try:
+            trade_know_how.parse_pack(raw, expected_id=path.stem)
+        except trade_know_how.TradeKnowHowError as exc:
+            errors.append(f"{relative}:1: trade know-how pack schema: {exc}")
+        text = raw.decode("utf-8", errors="replace")
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            folded = " ".join(line.casefold().split())
+            for label, pattern in BANNED_LITERAL_PATTERNS:
+                if pattern.search(line):
+                    errors.append(f"{relative}:{line_number}: {label}")
+            tokens = {match.group(0).casefold() for match in re.finditer(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", line)}
+            if tokens & ids:
+                errors.append(f"{relative}:{line_number}: trade know-how pack names a pricing reference or profile id")
+            elif ID_SHAPED_TOKEN.search(line):
+                errors.append(f"{relative}:{line_number}: trade know-how pack holds an id-shaped token")
+            # Only the text after a JSON key is pack content: `"id": "x"` is structure, not a mapping.
+            if MAPPING_NOTATION.search(JSON_KEY_PREFIX.sub("", line, count=1)):
+                errors.append(f"{relative}:{line_number}: trade know-how pack holds a word-to-row mapping")
+            if any(name in folded for name in names):
+                errors.append(f"{relative}:{line_number}: trade know-how pack names a pricing row, fixture, profile or company")
+    return errors
+
+
+def scan(root: Path = PROJECT_ROOT) -> list[str]:
+    errors: list[str] = []
+    for path in iter_production_files(root):
+        relative = path.relative_to(root)
         text = path.read_text(encoding="utf-8", errors="replace")
         for line_number, line in enumerate(text.splitlines(), start=1):
             for label, pattern in BANNED_LITERAL_PATTERNS:
                 if pattern.search(line):
                     errors.append(f"{relative}:{line_number}: {label}")
+    errors.extend(trade_pack_errors(root))
+    return errors
 
+
+def main() -> int:
+    errors = scan(PROJECT_ROOT)
     if errors:
         print("Pricing reference matching must stay data-driven; remove source-code semantic hardcoding:")
         for error in errors:
