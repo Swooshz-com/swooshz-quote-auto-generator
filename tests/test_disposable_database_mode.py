@@ -16,9 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tests.disposable_database_mode import LIVE_MIGRATION_HEAD, live_migrations  # noqa: E402
+from webapp.postgres_migrations import migration_manifest  # noqa: E402
 
-# Live's ledger on 20 Nov 2026: 001 to 011 applied (release-25068d9 rehearsal record).
-EXPECTED_LIVE_HEAD = "011_quote_ai_spend_postgres.sql"
+# Live's ledger since 26 Nov 2026 13:14 UTC: 001 to 013 applied (release 83309d9
+# go-live record: POST check head 013, 12 applied, nothing pending).
+EXPECTED_LIVE_HEAD = "013_quote_templates_postgres.sql"
 
 
 class LiveMigrationHeadTests(unittest.TestCase):
@@ -26,7 +28,10 @@ class LiveMigrationHeadTests(unittest.TestCase):
         self.assertEqual(LIVE_MIGRATION_HEAD, EXPECTED_LIVE_HEAD)
         ids = [item.migration_id for item in live_migrations()]
         self.assertEqual(ids[-1], EXPECTED_LIVE_HEAD)
-        self.assertFalse([item for item in ids if item.startswith(("012_", "013_"))], "a migration live has not applied is in the CI database")
+        manifest = [item.migration_id for item in migration_manifest(ROOT / "migrations")]
+        later = manifest[manifest.index(EXPECTED_LIVE_HEAD) + 1:]
+        self.assertFalse([item for item in ids if item in later], "a migration live has not applied is in the CI database")
+        self.assertEqual(ids, manifest[: manifest.index(EXPECTED_LIVE_HEAD) + 1])
         self.assertEqual(len(ids), len(set(ids)))
 
 
