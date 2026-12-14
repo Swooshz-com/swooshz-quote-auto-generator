@@ -102,6 +102,13 @@ class ReadDesignTests(unittest.TestCase):
         self.assertIn(intake.UNITS_UNKNOWN, evidence.notes)
         self.assertIn(intake._CONVERTER_NOTES["objects_truncated"], evidence.notes)
         self.assertFalse(any("Ignore me" in note for note in evidence.notes))
+        # Untrusted sizes never reach the AI's facts; the pictures still go with the draft.
+        payload = intake.apply_design_evidence({"images": []}, evidence, max_images=8)
+        facts = intake.prompt_facts(payload)
+        self.assertEqual((facts["booth"]["width"], facts["booth"]["depth"], facts["booth"]["height"]),
+                         (None, None, None))
+        self.assertEqual({part["width"] for part in facts["parts"]}, {None})
+        self.assertEqual(len(payload["images"]), 4)
 
     def test_an_obj_file_is_sniffed_from_its_text_and_converted(self):
         data = b"# exported\n\nmtllib booth.mtl\no Booth\nv 0 0 0\n"
