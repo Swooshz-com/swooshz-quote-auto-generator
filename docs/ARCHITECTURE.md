@@ -49,6 +49,14 @@ pricing-selections answer and the generator brief
 id or legacy alias the reference lookup still resolves is left to
 normalisation.
 
+Design files are read by `webapp/model_intake.py::read_design` into `DesignEvidence`:
+a design package or a `.glb` directly, a `.blend`, `.fbx`, `.3ds` or `.obj` through a
+`webapp/design_converter.py` converter. `HelperConverter` sends the file to the Blender
+helper (`blender_helper/`, signed with its own `client.py`, one deadline for the whole
+call), checks the answer again and reads its `.glb` like any other; `NoConverter`
+refuses in plain words. A conversion can take minutes, so only a background job may
+pass a converter; no app path does yet.
+
 ## Quote outcome
 
 `webapp/quote_outcome.py` turns a draft into its outcome: Detected booth facts,
