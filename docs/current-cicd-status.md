@@ -653,7 +653,7 @@ other check is required by GitHub; the remaining CI jobs are checked green on
 the exact pull request head before every merge but are not enforced by the
 rulesets.
 
-`Validate app` became required on 14 Dec 2026 (owner step 1A on #507), on both
+`Validate app` became required on 14 Dec 2026 (owner step 1A on the CI task), on both
 default-branch rulesets and in `.github/toolkit-programme.json`'s
 `required_checks`.
 
