@@ -48,7 +48,7 @@ Run these before any live AI test:
 ```powershell
 node --check webapp\static\app.js
 python -m py_compile webapp\server.py scripts\generate_quote.py
-python -m unittest tests.test_ai_basis_chat_stress tests.test_ai_response_contracts tests.test_openrouter_gateway
+python -m unittest tests.test_ai_basis_chat_stress tests.test_revise_continuation tests.test_ai_response_contracts tests.test_openrouter_gateway
 python -m unittest discover -s tests
 npm run playwright:ai-stress
 git diff --check
