@@ -477,6 +477,18 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         with self.assertRaises(contract.DuplicateKeyError):
             json.loads(duplicate, object_pairs_hook=contract._reject_duplicate_keys)
 
+    def test_the_service_spend_writer_is_source_bound(self):
+        # PR 523 G2 L3: the spend ledger's and event log's SQL is checked like every other writer's.
+        path = "webapp/quote_service_spend.py"
+        manifest = contract.load_manifest()
+        self.assertIn(path, contract.SOURCE_SQL_FILES)
+        self.assertEqual(contract.validate_source_bindings(manifest), [])
+        text = (ROOT / path).read_text(encoding="utf-8")
+        for relation in ("sqag_quote_api_spend_attempts", "sqag_quote_api_events"):
+            self.assertIn(f"public.{relation}", text)
+        unreviewed = text + '\n_UNREVIEWED = "delete from public.sqag_unreviewed"\n'
+        self.assertTrue(contract.validate_source_bindings(manifest, source_texts={path: unreviewed}))
+
     def test_maintenance_projection_never_falls_back_to_runtime_database_url(self):
         values = {
             webapp.SQAG_DATABASE_URL_ENV_NAME: "postgresql://runtime.example/sqag",

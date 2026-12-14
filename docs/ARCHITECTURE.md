@@ -19,6 +19,22 @@ the request) stops the draft before any AI call with a fixed staff message;
 rows are never left out to make it fit. The draft's forensic
 counts record `catalog_rows_sent` and `catalog_rows_omitted`.
 
+The draft prompt also carries the active industry trade know-how pack
+(`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in
+[trade-know-how-pack.md](trade-know-how-pack.md)): general trade tips and tips
+for counting each physical object once (owner decision INT-SQAG-202611270004:
+know-how comes with the product as a swappable pack per industry, exhibition
+first). The batched synthesis starts from the same prompt, so it reads the pack
+too. A missing or broken pack stops the draft before any AI call; forensic
+evidence keeps the pack id and file digest only. A pack never sets or grants a
+price.
+
+`normalize_ai_draft` also runs `DuplicateRowCheck` (`webapp/duplicate_rows.py`):
+lines that share a pricing reference row (or none), their words and
+their quantity and unit are flagged, never merged or dropped. Each keeps its
+row; its AI confidence drops to 50 and one note per group goes to the draft's
+`analysis_findings`, which the Quote Basis card lists under Analysis Findings.
+
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion
 step every draft leaves through (`completed_draft_with_pricing_reference_snapshot`)
@@ -111,12 +127,21 @@ raised, as `RECOVERY_REQUIRED` instead of calling again. Unpaid steps rerun, thr
 claims at most. Each service command records the authority its job was admitted
 under (`sqag_quote_job_authority`, migration 018: authority revision and a digest
 of the client's settings); `ServiceJobAuthority` checks it again at claim (plain
-reads) and before the paid mark (tenant then caller FOR SHARE), so a revoked,
+reads) and, holding the workspace, tenant and caller share locks, before the
+paid mark and before every provider send, so a suspended workspace or a revoked,
 disabled, expired or changed client stops a queued job before any paid call.
 It refuses to start until 018 and its runtime grants pass the readiness check.
-Claims, refusals, job ends and every quota charge write content-free events
-(`webapp/quote_service_spend.py` `ServiceEvents`, `sqag_quote_api_events`) in the
-transaction they record. The feature code runs behind the injected `QuoteSteps` (draft,
+Every provider send a service job makes is reserved first: the runner hands the
+draft a `ServiceSpendOperation` (`webapp/quote_service_spend.py`), which
+`FeatureSteps` binds to the AI gateway's spend seam; each send commits one
+`reserved` row in `sqag_quote_api_spend_attempts` and is settled after
+(`answered` with cost and tokens, or `uncertain` when no complete response came).
+No send follows an uncertain one, and a job that ends with a send still
+`reserved` turns it `uncertain`. A service job with no spend attempt made no
+send, so a reclaim or a raised draft reruns it as unpaid work instead of
+`RECOVERY_REQUIRED`. Claims, refusals, spend attempts, job ends and every quota
+charge write content-free events (`ServiceEvents`, `sqag_quote_api_events`) in
+the transaction they record. The feature code runs behind the injected `QuoteSteps` (draft,
 price, export); export receives the tenant's captured tax, `None` meaning blank
 tax and no tax line (`scripts/generate_quote.py` `"tax": {"blank": true}`).
 `webapp/quote_steps.py` (`FeatureSteps`) implements those steps over the staff

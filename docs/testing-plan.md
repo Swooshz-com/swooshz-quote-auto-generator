@@ -25,6 +25,15 @@ Profile and layout hashes must match the saved publication proof. This internal
 read returns no profile data and grants no profile endpoint access. Missing
 owners, mismatched profile IDs and changed, invalid or deleted profiles deny
 delivery; client values cannot override the saved owner or profile.
+When a generation record is too big for its 1 MiB manifest (a large company
+logo, a large quote logo or many long rows), the manifest keeps only a size and
+hash receipt for the profile and layout rules, and the saved copy goes in its own
+`publication_authority` evidence row of the same run (bounded at 4 MiB, written
+in the publication's own transaction, only for a completed database publication).
+The proof uses that row only when exactly one exists, it names the same run, job
+and workspace, and its parts match the manifest's hashes and receipts; otherwise
+the live check above decides. Support verification, legal holds and retention
+treat it as any other evidence row of the run.
 File authority compares qualified profile identities. Bare saved IDs use their
 recorded source, defaulting to company profiles when none is recorded. A different
 source or ID denies delivery before a profile read. Direct internal calls must also prove
@@ -472,7 +481,8 @@ the owner-approved CI lane.
   request move its caller policy's table forbids; staff working in an active
   non-sandbox workspace while service callers need a sandbox one; paid-step
   recovery (a drafter that raised or a worker that died after the paid mark ends
-  RECOVERY_REQUIRED and is never called again, even on its last claim); unpaid
+  RECOVERY_REQUIRED and is never called again, even on its last claim, unless it
+  is a service job with no spend attempt: see "Quotation API service spend"); unpaid
   reruns capped at three claims; late workers after a reclaim or after expiry;
   the expiry sweep; and the tenant's captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
@@ -1687,18 +1697,84 @@ Lock order, in every transaction that takes more than one:
 | Create from uploads, first transaction | workspace read, tenant, caller, receipt, upload attempt (quota precheck writes nothing) |
 | Status and basis read | workspace read, tenant, caller (read charge), job and request reads |
 | Private result and file read | workspace shared lock, tenant, caller (read charge), request |
-| Job claim | claim lock, request (skip locked), job; plain reads of tenant, caller, grant, workspace and job authority |
-| Paid mark (draft, private draft) | tenant (shared), caller (shared), request, job |
-| Runner step and finish | request, job |
+| Job claim | claim lock, request (skip locked), job, spend attempt read (no-send rerun check); spend attempts locked then updated when the claim ends the job; plain reads of tenant, caller, grant, workspace and job authority |
+| Paid mark (draft, private draft) | workspace (shared), tenant (shared), caller (shared), request, job |
+| Spend reservation (before every service send) | workspace (shared), tenant (shared), caller (shared), request, job, spend attempt insert |
+| Spend settlement | spend attempt only |
+| Runner step and finish | request, job; spend attempts locked then updated when the job ends or its paid mark clears |
 | Terminal private publication | workspace shared lock, request, job, result attempt |
-| Expiry sweep | request (skip locked), job |
+| Expiry sweep | request (skip locked), job, spend attempts locked then updated as each job ends |
 
 The claim lock is a transaction advisory lock that only claims take. The paid
-mark is the only runner transaction that locks registry rows: it takes tenant
-then caller FOR SHARE before the request and job, the same order as every
-command, so an operator change either commits first (the mark refuses) or waits
-for the mark. No path waits on a tenant or caller lock while holding a request
+mark and each spend reservation are the only runner transactions that lock
+registry rows: they take the workspace share lock (017's
+`sqag_quote_api_lock_active_workspace`), then tenant then caller FOR SHARE,
+before the request and job, the same order as every command, so an operator
+change, workspace suspension included, either commits first (the mark or
+reservation refuses) or waits for it. No path waits on a tenant or caller lock while holding a request
 or job. Event inserts add rows only and lock no existing row.
+
+## Quotation API service spend
+
+Run `python -m unittest tests.test_quote_service_spend` (SQLite always; the
+PostgreSQL class when `SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL 17
+service). The draft fake sends through the job's bound spend operation exactly
+as the AI gateway calls it (reserve, then settle); `tests.test_quote_steps`
+covers the real gateway and transport path. The cases prove:
+
+- Every send commits one `reserved` row before it is made (a separate reader
+  sees it at send time) and is settled after it: `answered` with the reported
+  cost and token counts, ordinals 1 to n. Staff drafts get no spend operation.
+- A reservation that fails on the first send makes no send and no row: the paid
+  mark clears and the job reruns as unpaid work. One that fails on a later send
+  stops there, and the job ends `RECOVERY_REQUIRED`, even when the draft core
+  swallowed the failure and returned a draft.
+- A send with no answer is `uncertain`; nothing is reserved after it, the job
+  ends `RECOVERY_REQUIRED` and a reclaim never sends again. A settlement that
+  cannot be written leaves the row `uncertain` at the job's close; a late answer
+  may still settle an `uncertain` row, and `settled` is terminal.
+- A raised draft or a reclaim with no spend attempt reruns unpaid, three claims
+  at most; the old worker's later reservation is refused by its lease token.
+  Staff drafts that raised still end `RECOVERY_REQUIRED` (no ledger).
+- Every authority change from the closure table (revoked, disabled, expired,
+  revision, scope, caller policy, settings, workspace suspended or not a
+  sandbox) made between two sends refuses the next reservation, with one
+  `authority.refused` event; key rotation alone does not. A send after the lease
+  elapsed is refused.
+- No job reserves past 18 sends (`MAX_SENDS_PER_JOB`, pinned to the draft's
+  `MAX_DRAFT_BATCH_CALLS`); operation and model values outside the 018 column
+  grammars are refused before any write.
+- Every way a job can end with a send still `reserved` (step raised, a draft
+  returned ok, needs input or failed, worker died then reclaimed, expiry sweep,
+  expiry while held, claim state conflict) turns it `uncertain` in the ending
+  transaction with one `spend.uncertain` event; no `reserved` row is left on a
+  job that is not running with its paid mark.
+- Attempt rows, events and errors hold no note, client reference, provider
+  usage key or reply text.
+- PostgreSQL only: a workspace suspension and the paid mark are strictly
+  ordered, and so are a suspension or a tenant revoke and a spend
+  reservation, in both orders, with no deadlock. An old worker's answer that
+  lands while a reclaim ends its job waits for the close's lock on the attempt
+  rows and settles after it; the close does not fail.
+
+`tests.test_quote_result_storage` `test_one_file_download_charges_exactly_one_read_unit_on_the_real_registry`
+runs the result journey on the real registry and production event sink: one
+file download is one read unit. `tests.test_runtime_privilege_contract`
+`test_the_service_spend_writer_is_source_bound` keeps `webapp/quote_service_spend.py`
+in the privilege validator's source binding.
+
+The gateway side: `tests.test_quote_steps` sends a service draft through the real
+analysis, gateway and transport (single send and a 13-page batched PDF) and
+checks each send found its own reservation already committed and settled
+`answered`; a timeout settles `no_answer` (uncertain, `RECOVERY_REQUIRED`, no
+resend) and a complete 503 settles `answered`. `tests.test_openrouter_gateway`,
+`tests.test_image_observation_contract` and `tests.test_ai_response_contracts`
+pin the outcome per transport case: a body or a complete HTTP error response
+(including a bodyless 1xx, 204, 205 or 304, and an error read as a schema
+rejection) is `answered`; no response, a cut-off, oversized or badly framed
+response is `no_answer`. `tests.test_quote_ai_spend`
+`test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical` keeps the
+staff ledger unchanged.
 
 ## Quote admission registry source
 
@@ -1792,6 +1868,74 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
 - `build_quote_draft_prompt` refuses a call with no prompt catalogue, and runs
   the same size stop itself when given one that is too large, so no caller can
   build a draft prompt that skipped it.
+
+## Industry trade know-how pack
+
+Every AI draft prompt carries the active industry pack
+(`templates/trade-know-how/<id>.json`, loader `webapp/trade_know_how.py`,
+[schema](trade-know-how-pack.md); owner decision INT-SQAG-202611270004). Run
+`python -m unittest tests.test_trade_know_how tests.test_validate_dynamic_pricing_reference_rules`
+and `python scripts/validate_dynamic_pricing_reference_rules.py` after any
+change to a pack file, the loader, the draft prompt or the guard.
+
+- The exhibition pack loads within its prompt limit, every tip reaches the
+  prompt text, and the evidence holds only its id and digest.
+- The schema is default-deny: an extra key, a map or list as a tip, a blank,
+  multi-line or over-long tip, too many tips, a bad id or version, or an id
+  that differs from the file name is refused.
+- The prompt the mocked provider receives carries every tip in a full draft,
+  single-pass and batched synthesis; `trade_know_how_pack=None` leaves the
+  tips out; the forensic summary keeps `trade_know_how` (pack id and sha256),
+  no tip text.
+- A second synthetic pack (interior) made active changes the prompt with no
+  code change.
+- A missing or broken pack stops the draft before any AI call, logged as stage
+  `trade_know_how`, reason `pack_invalid`, with no pack text.
+- The guard fails a pack that names a fixture catalogue id, holds an
+  id-shaped token, writes a word-to-row mapping, names a catalogue
+  description, alias, profile label or company name, or breaks the schema,
+  naming the file and line; the repository's own packs pass.
+
+## Duplicate rows in a draft
+
+One module must not silently become two quote rows (owner report
+INT-SQAG-202612040008). Owner answers INT-SQAG-202612130005: Q5 flag a
+duplicated pair for staff to remove one, never merge automatically; Q7 show it
+as text in the existing findings, no layout change. `DuplicateRowCheck`
+(`webapp/duplicate_rows.py`) runs in `normalize_ai_draft`, the step every AI
+draft reply passes (single-pass, batched, Re-analyse, the Quotation API draft
+step and the applied Known details size). Run
+`python -m unittest tests.test_duplicate_rows tests.test_duplicate_rows_browser`
+after any change to draft normalisation, the observation, synthesis or draft
+prompts, the finding text or the Analysis Findings list.
+
+- Two lines with the same pricing reference row (or none), the same words and
+  the same quantity and unit are both kept with their rows and prices; each
+  line's AI confidence drops to 50 and one "Possible duplicate" note quoting
+  the line goes into the Quote Basis card's Analysis Findings list. The
+  forensic `pricing_draft_counts.duplicate_rows_flagged` counts the extra rows
+  (no text).
+- Not flagged: two counters whose text says where each stands, one row with
+  quantity 2, the same text with different quantities, and the same text on
+  different rows. Excluded and informational lines are never flagged, and the
+  words are compared plainly (no stop list, plurals or synonyms).
+- Unmatched (Custom) lines listed twice are flagged too.
+- Batched synthesis flags alike; Re-analyse with the notes echoed back shows
+  each note once. The final draft carries only these server notes as findings:
+  the AI's own findings stay out of the draft result as before.
+- The observation prompt asks for a place-in-the-booth label per object, and
+  the synthesis and draft prompts ask for one line per object, with combined
+  quantities or each line saying where it stands.
+- Re replaces only the selected line: a reply that copies another line's text
+  keeps the same line ids and count.
+- Standard service rows: `tests.test_standard_service_rows` already proves each
+  is offered once and a matching AI suggestion is dropped, on analysis and
+  Re-analyse.
+- The rendered check `node scripts/playwright-duplicate-rows.mjs` (owner-UAT mock
+  harness, no paid AI) shows the note under Analysis Findings and 50% on both
+  duplicated lines, 90% on two lines that say where each stands, every row kept
+  and the standard rows once each, after analysis, after reopening in another
+  browser and after Re-analyse.
 
 ## Draft pricing id containment
 
