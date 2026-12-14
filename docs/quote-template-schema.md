@@ -21,7 +21,10 @@ table use the workspace default. A tagged template that was deleted falls back
 to the workspace default and the quote says so. Profiles do not choose a
 template: a choice stored by an earlier release is kept but never read, and a
 profile's own layout workbook is never used for the layout (it stays stored
-with the profile, and the publication proof still records its digest). A quote
+with the profile, and the publication proof still records its digest). The
+publication proof and the run record's input binding also name the template a
+quote used by id, save number and digest (the run record keeps the full
+definition beside it). A quote
 made earlier with a profile workbook is laid out with its pricing reference's
 template when it is generated again.
 
