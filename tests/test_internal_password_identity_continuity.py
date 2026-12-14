@@ -258,7 +258,7 @@ class InternalPasswordIdentityContinuityTest(unittest.TestCase):
         self.stack.enter_context(mock.patch.object(webapp.QuoteRunnerHandler, "setup", recording_setup))
         self.http_fixture.logs.side_effect = record_audit
 
-        def delete_as(cookie, public, session_id, expected_status, outcome, *, csrf=True):
+        def delete_as(cookie, public, session_id, expected_status, outcome, *, csrf=True, extra_headers=None):
             audit = self.http_fixture.logs
             audit.reset_mock()
             events.clear()
@@ -267,6 +267,7 @@ class InternalPasswordIdentityContinuityTest(unittest.TestCase):
                 delete_headers["Cookie"] = cookie
             if public and csrf:
                 delete_headers[public["csrf_header"]] = public["csrf_token"]
+            delete_headers.update(extra_headers or {})
             status, _, response = self.http_fixture.http("DELETE", "/api/quote-sessions/" + session_id, delete_headers)
             self.assertEqual(status, expected_status)
             self.assertEqual(events[:1], ["audit"], "The delete audit record must be written before the response is sent")
@@ -275,16 +276,21 @@ class InternalPasswordIdentityContinuityTest(unittest.TestCase):
             self.assertEqual(len(records), 1, "Expected exactly one quote_session_delete_attempt audit record")
             record = records[0]
             self.assertEqual(record["outcome"], outcome)
-            signed_in = ("actor_tracking_id", "workspace_tracking_id") if cookie else ()
+            signed_in = ("actor_tracking_id", "workspace_tracking_id") if cookie and not extra_headers else ()
             for field in (*signed_in, "quote_tracking_id"):
                 self.assertRegex(record[field], r"^pid-test-v1-[0-9a-f]{24}$")
-            if not cookie:
+            if not signed_in:
                 self.assertEqual((record["actor_tracking_id"], record["workspace_tracking_id"]), ("", ""))
             self.assertNotIn(session_id, str(record))
             self.assertNotIn("@", str(record))
             return json.loads(response)
 
-        # Refusals made by the shared guards are audited before their response too, and delete nothing.
+        # Refusals made by the shared guards are audited before their response too, and delete nothing. That
+        # includes the two made before any route is chosen (PR 531 G2 L2): an untrusted Host and a request
+        # carrying the quote-API service header. Neither reads the session, so neither names an actor.
+        delete_as(peer_cookie, None, ids[1], 403, "rejected", extra_headers={"Host": "untrusted.example.test"})
+        delete_as(peer_cookie, None, ids[1], 401, "rejected",
+                  extra_headers={webapp.SERVICE_HEADER: "Bearer synthetic-service-token"})
         delete_as("", None, ids[0], 401, "rejected")
         delete_as(peer_cookie, peer_public, ids[1], 403, "rejected", csrf=False)
         with mock.patch.object(webapp.QuoteRunnerHandler, "require_permission",

@@ -225,6 +225,10 @@ LEGAL_HOLD = session_id("c4", "a")
 FILE_MISSING = session_id("c5", "a")
 FILE_DIFFERS = session_id("c6", "a")
 FILE_BAD_ROW = session_id("c7", "a")
+# A healthy published quote, the shape a quote saved at Output takes (PR 525 G2 L3): a generation run, its
+# publication version and the workbook stored for that version, beside the quote's own reference file.
+PUBLISHED = session_id("c8", "a")
+RUN_PUBLISHED = "run-" + "c8" * 12
 GONE_REF = "QUOTE-C9"
 RUN_ORPHAN = "run-" + "c3" * 12
 RUN_HELD = "run-" + "c4" * 12
@@ -245,6 +249,7 @@ EXPECTED = {
     "class 4 stored file missing": (FILE_MISSING, ["file:missing"], False, False),
     "class 4 stored file differs": (FILE_DIFFERS, ["file:differs"], False, False),
     "class 4 file row invalid": (FILE_BAD_ROW, ["file:metadata_invalid"], False, False),
+    "published quote": (PUBLISHED, [], True, True),
 }
 
 
@@ -296,6 +301,20 @@ class AppQuotes:
         self.keys[session] = metadata.storage_key
         return metadata.storage_key
 
+    def version_file(self, run_id: str) -> None:
+        """The workbook stored for a publication version, owned by its run as the app's publisher stores it."""
+        metadata = self.backend.store_artifact(
+            workspace_id=WORKSPACE, owner_type="generated_quote_version", owner_id=run_id,
+            artifact_kind="quotation_xlsx", filename="quotation.xlsx", content_type="application/octet-stream",
+            content=f"synthetic workbook for {run_id}".encode("utf-8"),
+        )
+        storage = self.storage(OWNER)
+        with storage.connection() as connection:
+            storage._execute_upsert_object_file_artifact(
+                connection, "generated_quote_version", run_id, "quotation_xlsx", "quotation.xlsx",
+                "application/octet-stream", metadata)
+            connection.commit()
+
     def runtime_sql(self, statement: str, params: tuple) -> None:
         with self.storage(OWNER).connection() as connection:
             connection.execute(statement, params)
@@ -336,7 +355,7 @@ class AppQuotes:
 
     def seed(self) -> None:
         for session in (CLEAN, DECOY_SAME_PREFIX, METADATA_MISMATCH, NO_OWNER, ORPHAN_VERSION, LEGAL_HOLD,
-                        FILE_MISSING, FILE_DIFFERS, FILE_BAD_ROW):
+                        FILE_MISSING, FILE_DIFFERS, FILE_BAD_ROW, PUBLISHED):
             number = project_number("decoy" if session == DECOY_SAME_PREFIX else session[6:8])
             self.quote(session, number)
             self.file(session)
@@ -360,6 +379,10 @@ class AppQuotes:
         self.runtime_sql(
             "update sqag_object_artifacts set object_key_ref = ? where workspace_id = ? and owner_id = ?",
             (self.keys[FILE_BAD_ROW] + "-moved", WORKSPACE, FILE_BAD_ROW))
+        # Published: the run, its publication version and the version's stored workbook, all present.
+        self.run_row(RUN_PUBLISHED, PUBLISHED)
+        self.version_row(PUBLISHED, RUN_PUBLISHED)
+        self.version_file(RUN_PUBLISHED)
         # Class 3, workspace-wide: a dangling hold row blocks both quotes of its workspace.
         for session in (DANGLING_TARGET, DANGLING_OTHER):
             self.quote(session, project_number(session[6:8]), workspace=DANGLING_WORKSPACE)
@@ -502,6 +525,11 @@ class ClassifierOnAppRowsTests(FixtureDatabase):
         self.assertEqual(found["class 4 stored file differs"][0]["files"][0]["object"], "differs")
         bad_row = found["class 4 file row invalid"][0]["files"][0]
         self.assertEqual((bad_row["metadata_valid"], bad_row["object"]), (False, "not_checked"))
+        published = found["published quote"][0]
+        self.assertEqual(sorted((f["owner_type"], f["object"], f["head_matches"]) for f in published["files"]),
+                         [("generated_quote_version", "matches", True), ("uploaded_reference", "matches", True)])
+        self.assertEqual((published["related_rows"]["runs"], published["related_rows"]["publication_versions"]), (1, 1))
+        self.assertFalse(any(published["hold"]["branches"].values()), published["hold"])
         self.assertIsNone(found["class 2 no owner"][0]["owner_is_caller"])
 
     def test_legal_holds_unread_are_reported_as_not_checked_never_as_false(self) -> None:
@@ -514,9 +542,9 @@ class ClassifierOnAppRowsTests(FixtureDatabase):
                     self.assertIs(item["hold"].get("legal_holds_checked", "missing"), False, item["hold"])
 
     def test_the_workspace_count_shows_how_many_quotes_the_hold_function_blocks(self) -> None:
-        # Nine quotes in the fixture workspace; the orphan version and the legal hold block two.
+        # Ten quotes in the fixture workspace; the orphan version and the legal hold block two.
         self.assertEqual(self.report.get("workspace", "missing"),
-                         {"quotes": 9, "hold_blocked": 2, "hold_unanswered": 0})
+                         {"quotes": 10, "hold_blocked": 2, "hold_unanswered": 0})
 
     def test_a_dangling_hold_elsewhere_in_the_workspace_blocks_every_quote_and_says_so(self) -> None:
         # G2 probe P1: an enabled hold whose target run does not exist, on no row of this quote.

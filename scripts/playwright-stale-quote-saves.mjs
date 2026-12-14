@@ -193,11 +193,49 @@ try {
     { carpet: await price(second, "carpet"), spotlight: await price(second, "spotlight") });
   result.outputPrice = { quote: quoteId, copy: outputCopy.session, panel: outputCopy.panel, dialog: outputConflict.title, refused: refused.length, exits };
 
-  // 2. Step tab. Both browsers on the same version again; the first saves a new price, then the second changes a
+  // 2. Unchanged quote (#517). Both browsers open the quote; the second moves through step tabs and back to the
+  // Dashboard without changing anything. Nothing is sent, the stored quote and its version stay, and the first
+  // browser's next price then saves with no "Quote not saved". After a reopen a real change still saves once: a price
+  // without the reference files, an added file with them.
+  await openOnOtherBrowser(first, quoteId);
+  await openOnOtherBrowser(second, quoteId);
+  const opened = JSON.stringify(await run.record(quoteId));
+  const sent = [];
+  const recordSave = (request) => {
+    if (new URL(request.url()).pathname === "/api/quote-sessions" && request.method() === "POST") sent.push(request.postDataJSON());
+  };
+  second.on("request", recordSave);
+  for (const panel of ["quote_company", "basis", "output"]) await run.openPanel(second, panel);
+  await idle(second);
+  await second.locator("#backToDashboardButton").click();
+  await second.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  assert(sent.length === 0, "a step tab or Back to Dashboard saved the unchanged quote again", sent.length);
+  assert(JSON.stringify(await run.record(quoteId)) === opened, "the unchanged quote's stored record or version changed");
+  await editPrice(first, "carpet", 25);
+  await idle(first);
+  assert(await savedPrice(quoteId, "carpet") === 25 && !(await dialog(first)), "the first browser's price did not save after the other browser's step tabs",
+    await dialog(first));
+  await run.openDashboardQuote(second, quoteId);
+  await idle(second);
+  await editPrice(second, "carpet", 26);
+  await idle(second);
+  assert(sent.length === 1 && sent[0].draft_files === undefined && await savedPrice(quoteId, "carpet") === 26,
+    "a price after a reopen did not save once without the reference files", { saves: sent.length, files: sent[0]?.draft_files?.length });
+  const filesBefore = await second.evaluate(() => state.images.length);
+  await second.locator("#imageInput").setInputFiles({ name: "stale-quote-saves-added.png", mimeType: "image/png", buffer: await run.png(second, 320, 240) });
+  await second.waitForFunction((count) => state.images.length === count + 1, filesBefore, { timeout: 30000 });
+  await run.openPanel(second, "quote_company");
+  await idle(second);
+  const fileSave = sent.at(-1);
+  assert(sent.length === 2 && fileSave.draft_files?.some((file) => file.name === "stale-quote-saves-added.png"),
+    "an added reference file after a reopen was not saved with the files", { saves: sent.length, files: fileSave?.draft_files?.map((file) => file.name) });
+  second.off("request", recordSave);
+  result.unchanged = { quote: quoteId, sentWhileUnchanged: 0, savesAfterChanges: sent.length };
+
+  // 3. Step tab. Both browsers on the same version again; the first saves a new price, then the second changes a
   // Quote Company field and moves to another step at once. Reopen then shows the first browser's quote.
   await openOnOtherBrowser(second, quoteId);
   await run.openPanel(second, "quote_company");
-  // A step tab writes the opened quote again, so the first browser opens its latest version before its change.
   await openOnOtherBrowser(first, quoteId);
   await editPrice(first, "carpet", 21);
   await idle(first);
@@ -219,7 +257,7 @@ try {
   assert(JSON.stringify(await run.record(quoteId)) === tabSave, "Reopen changed the quote");
   result.stepTab = { quote: quoteId, reopened: reopened.session };
 
-  // 3. Dashboard. The first browser saves again; the second changes a field and goes back to the Dashboard. It stays
+  // 4. Dashboard. The first browser saves again; the second changes a field and goes back to the Dashboard. It stays
   // on the quote with the dialog, and its work is saved as a new quote.
   await run.openPanel(second, "quote_company");
   await openOnOtherBrowser(first, quoteId);
@@ -240,7 +278,7 @@ try {
   assert(JSON.stringify(await run.record(quoteId)) === dashboardSave, "saving as a new quote changed the first browser's quote");
   result.dashboard = { quote: quoteId, copy: dashboardCopy.session };
 
-  // 4. Analysis. The second browser starts an analysis on a new quote; while it runs, the first browser opens that
+  // 5. Analysis. The second browser starts an analysis on a new quote; while it runs, the first browser opens that
   // quote and saves a change. The finished analysis is kept: refused, shown, and saved as a new quote, which Confirm
   // then prices. The first browser's quote never gets the analysis.
   let release;

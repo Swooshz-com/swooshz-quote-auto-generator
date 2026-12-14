@@ -33,8 +33,24 @@ const base = await new Promise((resolve, reject) => {
 assert.equal(new URL(base).hostname, "127.0.0.1");
 const browser = await chromium.launch({ headless: true });
 const cases = [];
+let clients = 0;
 async function freshPage() {
-  const context = await browser.newContext();
+  // The app allows 10 sign-ins a minute per client, and this script signs in far more often: each page is its own
+  // client (a documentation address the harness's trusted loopback proxy passes on), as in the sign-in browser test.
+  const context = await browser.newContext({ extraHTTPHeaders: { "X-Forwarded-For": "192.0.2." + (10 + clients++) } });
+  // The synthetic login page does not load app.js, so checks made there read this tab's copies by the names app.js
+  // gives them (the tab id is kept in sessionStorage). On app pages app.js's own declarations replace these, and
+  // the check after sign-in below fails if they ever differ.
+  await context.addInitScript(() => {
+    const tabId = () => sessionStorage.getItem("swooshz_tab_id_v1");
+    const names = {
+      QUOTE_SESSION_STORAGE_KEY: "swooshz_quote_session_v2", DASHBOARD_OPERATION_STORAGE_KEY: "swooshz_dashboard_operation_v2",
+      AUTH_RECOVERY_STORAGE_KEY: "swooshz_auth_recovery_v2", QUOTE_SESSION_FILE_DB_NAME: "swooshz_quote_session_files_v2",
+      tabRecordKey: name => `${name}:${tabId()}`, sessionFileRecordKey: key => `${tabId()}/${key}`,
+    };
+    window.loginPageRecordNames = names;
+    Object.assign(window, names);
+  });
   await context.route("**/*", route => new URL(route.request().url()).origin === new URL(base).origin ? route.fallback() : route.abort("blockedbyclient"));
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -44,6 +60,14 @@ async function freshPage() {
   await signIn(page, base);
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
   await page.waitForFunction(() => !state.quoteSessionDashboardBusy);
+  assert.equal(await page.evaluate(() => {
+    const names = window.loginPageRecordNames;
+    return names.QUOTE_SESSION_STORAGE_KEY === QUOTE_SESSION_STORAGE_KEY
+      && names.DASHBOARD_OPERATION_STORAGE_KEY === DASHBOARD_OPERATION_STORAGE_KEY
+      && names.AUTH_RECOVERY_STORAGE_KEY === AUTH_RECOVERY_STORAGE_KEY && names.QUOTE_SESSION_FILE_DB_NAME === QUOTE_SESSION_FILE_DB_NAME
+      && names.tabRecordKey(QUOTE_SESSION_STORAGE_KEY) === tabRecordKey(QUOTE_SESSION_STORAGE_KEY)
+      && names.sessionFileRecordKey("synthetic-file") === sessionFileRecordKey("synthetic-file");
+  }), true, "the login page's record names no longer match app.js");
   return { page, context };
 }
 async function seed(page) {
@@ -175,8 +199,10 @@ async function runAdditionalCases() {
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && authenticationRecoveryPromise === null);
     assert.equal(login.count, 0);
     assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), before);
-    const guidance = await page.evaluate(() => document.body.textContent);
-    assert(guidance.includes("Keep this page open") && guidance.includes("browser storage") && guidance.includes("try Dashboard again"));
+    // The refused recovery stays on the Dashboard, which shows no step messages (2215c8d), so the recovery's own
+    // state is checked instead of its quote-step guidance text.
+    assert.equal(await page.evaluate(() => state.authenticationRecoveryRequested && state.activeAppView === "dashboard"
+      && localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === null), true);
     assert.equal(await page.locator("#topbarBrandButton").isEnabled(), true);
     await page.evaluate(() => {
       Storage.prototype.setItem = window.restoreAuthMarkerStorage;
@@ -230,7 +256,9 @@ async function runAdditionalCases() {
       duplicatePosts++;
       const payload = JSON.parse(route.request().postData());
       assert.equal(payload.session_id, "quote-auth-ordinary-copy");
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "saved", quote_session: { session_id: payload.session_id } }) });
+      // The app takes a save only with a verified acknowledgement: a draft version and a pricing ledger receipt.
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "saved", quote_session: {
+        session_id: payload.session_id, draft_version: "a".repeat(64), pricing_ledger: { revision: 0, rows: {} } } }) });
     });
     await page.evaluate(() => {
       saveSessionState();
@@ -272,6 +300,8 @@ async function runAdditionalCases() {
       state.images = [{ name: "synthetic.png", type: "image/png", size: 68,
         data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=" }];
       state.activeSidePanel = "customer";
+      // A new quote not yet on the server saves as "create"; without it the save is refused before any request.
+      state.pricingDraftVersion = "create";
       void returnToDashboard();
     });
     await page.waitForURL(base + "/login");
@@ -616,13 +646,14 @@ async function runAdditionalCases() {
     await page.waitForFunction(() => typeof window.releaseRecoveryRace === "function");
     await releaseSession();
     await page.waitForFunction(() => state.authenticated);
+    // The refused mutation is never sent again. The 401's recovery then goes on to sign-in: the refresh found the
+    // same signed-in staff member (the password sign-in's session names no user object, so nothing changed), and
+    // only a change of who is signed in stops a recovery part-way.
     await page.evaluate(() => window.releaseRecoveryRace());
-    await blockedRecovery(page);
-    assert.equal(mutationPosts, 1);
-    assert.equal(login.count, 0);
-    await page.evaluate(() => { persistSessionFiles = window.originalRacePersistence; void handleTopbarBrandClick(); });
     await page.waitForURL(base + "/login");
-    cases.push({ id: "concurrent401-fences-inflight403-refresh-replay", result: "PASS", originalPosts: mutationPosts });
+    assert.equal(mutationPosts, 1);
+    assert.equal(login.count, 1);
+    cases.push({ id: "concurrent401-no-inflight403-refresh-replay", result: "PASS", originalPosts: mutationPosts });
     await context.close();
   }
   {
