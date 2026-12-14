@@ -1533,7 +1533,7 @@ after a reload (B1); a newer note brings the dot back and only notes newer than 
 (B2); Full changelog lists every note newest first in the same panel, an older row opens it, Back to latest returns
 (B3); no notes says "No updates yet" with no dot (B4); a failed read says "Updates could not be loaded" with its
 reference, in exactly the empty state's layout, no dot, and opening again tries again (B5); a list in the wrong shape
-(a bad date, a blank or non-text title, a point that is not text, a missing or non-list `points`, a null or non-object
+(a month or day out of range, a blank or non-text title, a point that is not text, a missing or non-list `points`, a null or non-object
 entry, `entries` missing or not a list, a bare list, a body that is not JSON) shows the same error state with no
 reference and no dot, never part of the list, even beside a good note, and a malformed reference is never shown
 (B5 wrong shape); note text that looks like
