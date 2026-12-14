@@ -674,7 +674,8 @@
       "webapp/forensics.py",
       "webapp/quote_api_registry.py",
       "scripts/enforce_forensic_retention.py",
-      "webapp/quote_uploads.py"
+      "webapp/quote_uploads.py",
+      "webapp/quote_service_spend.py"
     ],
     "allowed_sql_relations": [
       "sqag_quote_upload_attempts",
