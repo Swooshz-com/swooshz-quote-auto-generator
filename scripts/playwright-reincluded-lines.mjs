@@ -147,9 +147,13 @@ try {
   const context = page.context();
   await page.close();
   const expected = { "re-carpet": "Include", "re-vinyl": "Include", "re-graphic": "Include", "re-banner": "Include" };
+  // A new tab opens the Dashboard (#209); the quote opens from there with every tick.
   const sameBrowser = await context.newPage();
   await sameBrowser.goto(run.server.baseUrl, { waitUntil: "domcontentloaded" });
-  await sameBrowser.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.quoteBasisSections.length > 0 && !appIsBusy(), null, { timeout: 30000 });
+  await sameBrowser.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+  assert(await sameBrowser.evaluate(() => state.activeAppView) === "dashboard", "a new tab reopened the closed tab's quote");
+  await run.openDashboardQuote(sameBrowser, sessionId);
+  await run.openPanel(sameBrowser, "basis");
   assert(JSON.stringify(await tagsOf(sameBrowser)) === JSON.stringify(expected), "reopening in the same browser lost a tick", await tagsOf(sameBrowser));
   await context.close();
   page = await onBasis(sessionId);

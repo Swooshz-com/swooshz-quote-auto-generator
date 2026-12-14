@@ -4,10 +4,27 @@ const DEFAULT_PRICING_REFERENCE_ID = "";
 const CSRF_HEADER_NAME = "X-Swooshz-CSRF";
 const LEGACY_QUOTE_PRESETS_STORAGE_KEY = "swooshz_quote_detail_presets_v1";
 const LAST_SELECTION_STORAGE_KEY = "swooshz_last_selection_v1";
-const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v1";
-const WORKSPACE_VIEW_STORAGE_KEY = "swooshz_workspace_view_v1";
-const DASHBOARD_OPERATION_STORAGE_KEY = "swooshz_dashboard_operation_v1";
-const AUTH_RECOVERY_STORAGE_KEY = "swooshz_auth_recovery_v1";
+// Each tab keeps its own browser copy (#209): these names are joined with the tab's id by tabRecordKey().
+const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
+const WORKSPACE_VIEW_STORAGE_KEY = "swooshz_workspace_view_v2";
+const DASHBOARD_OPERATION_STORAGE_KEY = "swooshz_dashboard_operation_v2";
+const AUTH_RECOVERY_STORAGE_KEY = "swooshz_auth_recovery_v2";
+// The earlier build's one shared copy of each, adopted once by the first new tab that opens after the update.
+const LEGACY_TAB_RECORD_KEYS = Object.freeze({
+  [QUOTE_SESSION_STORAGE_KEY]: "swooshz_quote_session_v1",
+  [WORKSPACE_VIEW_STORAGE_KEY]: "swooshz_workspace_view_v1",
+  [DASHBOARD_OPERATION_STORAGE_KEY]: "swooshz_dashboard_operation_v1",
+  [AUTH_RECOVERY_STORAGE_KEY]: "swooshz_auth_recovery_v1",
+});
+const TAB_SEEN_STORAGE_KEY = "swooshz_tab_seen_v1";
+const TAB_ID_SESSION_KEY = "swooshz_tab_id_v1";
+const TAB_LIVE_SESSION_KEY = "swooshz_tab_live_v1";
+const TAB_CHANNEL_NAME = "swooshz_tab_identity_v1";
+// How long a tab that opens with a copied id waits for its source tab to answer before it keeps the id.
+const TAB_DUPLICATE_PROBE_MS = 400;
+// Copies of tabs not seen for a day are removed when another tab opens; open tabs refresh their mark meanwhile.
+const TAB_RECORD_MAX_IDLE_MS = 24 * 60 * 60 * 1000;
+const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // Recovery windows are deliberately phase/type specific: a request that never received a
 // server acknowledgement is retried only briefly, while 10-15 minute draft analysis gets
@@ -26,7 +43,9 @@ const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
 // Starting work should survive only an immediate refresh. Draft analysis gets 30 minutes
 // for the documented 10-15 minute AI window; chat, local normalization, and exports use
 // shorter limits that cover realistic completion without replaying abandoned work later.
-const QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v1";
+// Files are stored per tab: each record's key is the tab id and the file's own key (sessionFileRecordKey).
+const QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v2";
+const LEGACY_QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v1";
 const QUOTE_SESSION_FILE_STORE_NAME = "reference_files";
 const QUOTE_SESSION_FILE_DB_VERSION = 1;
 const QUOTE_SESSION_STATE_VERSION = 5;
@@ -4115,9 +4134,223 @@ function applyDefaultQuoteCompanyFields() {
   restoreRichTextDetails(DEFAULT_QUOTE_COMPANY_RICH_TEXT, { partial: true });
 }
 
+// The browser copy of a quote belongs to one tab (#209 row 4). The tab keeps an opaque id in its own sessionStorage,
+// which survives a refresh and a new sign-in in that tab; every localStorage record and stored file carries the id,
+// so a refresh brings back only this tab's quote. A new tab has no id and opens the Dashboard. A browser's "Duplicate
+// tab" copies the id: the copy asks on a BroadcastChannel and, when the source tab answers, takes a new id and opens
+// the Dashboard. Logout and a change of signed-in user remove every tab's records (removeAllRecords).
+class BrowserTabRecovery {
+  constructor({ recordKeys, legacyKeys, windowRef = window, now = () => Date.now() }) {
+    this.recordKeys = recordKeys;
+    this.legacyKeys = legacyKeys;
+    this.window = windowRef;
+    this.now = now;
+    this.tabId = "";
+    this.channel = null;
+    this.seenTimer = null;
+  }
+
+  get id() {
+    return this.tabId;
+  }
+
+  key(name) {
+    return `${name}:${this.tabId}`;
+  }
+
+  // Sets this tab's id before anything reads a record. Returns whether this tab opened as a duplicate.
+  async start() {
+    const session = this.sessionStore();
+    let id = BrowserTabRecovery.validId(this.read(session, TAB_ID_SESSION_KEY));
+    let duplicate = false;
+    // A tab whose page unloaded (a refresh) left "0"; a copied tab still says "1" while its source page runs.
+    if (id && this.read(session, TAB_LIVE_SESSION_KEY) === "1" && await this.answeredElsewhere(id)) {
+      id = "";
+      duplicate = true;
+    }
+    this.tabId = id || BrowserTabRecovery.newId(this.window);
+    this.write(session, TAB_ID_SESSION_KEY, this.tabId);
+    this.write(session, TAB_LIVE_SESSION_KEY, "1");
+    this.window.addEventListener("pagehide", () => this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "0"));
+    this.window.addEventListener("pageshow", (event) => {
+      if (!event.persisted) return;
+      this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "1");
+      this.touch();
+    });
+    this.answerProbes();
+    this.touch();
+    this.seenTimer = this.window.setInterval(() => this.touch(), TAB_SEEN_INTERVAL_MS);
+    return { duplicate };
+  }
+
+  // Marks this tab as open, so another tab's clean-up keeps its records.
+  touch() {
+    try { this.window.localStorage.setItem(this.key(TAB_SEEN_STORAGE_KEY), String(this.now())); } catch { /* Best-effort mark. */ }
+  }
+
+  // The earlier build kept one shared copy; a new tab without a quote of its own adopts it once and removes it.
+  adoptLegacyRecords() {
+    const storage = this.window.localStorage;
+    let adoptedQuote = false;
+    try {
+      if (storage.getItem(this.key(QUOTE_SESSION_STORAGE_KEY)) !== null) return false;
+      for (const [name, legacyKey] of Object.entries(this.legacyKeys)) {
+        const value = storage.getItem(legacyKey);
+        if (value === null) continue;
+        if (storage.getItem(this.key(name)) === null) storage.setItem(this.key(name), value);
+        storage.removeItem(legacyKey);
+        if (name === QUOTE_SESSION_STORAGE_KEY) adoptedQuote = true;
+      }
+    } catch {
+      // A copy that cannot be moved stays where it was; this tab opens without it.
+    }
+    return adoptedQuote;
+  }
+
+  // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too.
+  removeIdleTabRecords() {
+    const storage = this.window.localStorage;
+    const idle = new Set();
+    try {
+      const byTab = new Map();
+      for (const key of BrowserTabRecovery.storageKeys(storage)) {
+        const tabId = this.tabIdOfKey(key);
+        if (!tabId || tabId === this.tabId) continue;
+        if (!byTab.has(tabId)) byTab.set(tabId, []);
+        byTab.get(tabId).push(key);
+      }
+      for (const [tabId, keys] of byTab) {
+        const seen = Number(storage.getItem(`${TAB_SEEN_STORAGE_KEY}:${tabId}`));
+        if (Number.isFinite(seen) && seen > 0 && this.now() - seen <= TAB_RECORD_MAX_IDLE_MS) continue;
+        keys.forEach((key) => storage.removeItem(key));
+        idle.add(tabId);
+      }
+    } catch {
+      // Clean-up is best-effort; every read still checks its own tab id and scope.
+    }
+    return [...idle];
+  }
+
+  // Every tab's records and the earlier build's copy: Logout and a change of signed-in user.
+  removeAllRecords() {
+    const storage = this.window.localStorage;
+    try {
+      for (const key of BrowserTabRecovery.storageKeys(storage)) {
+        if (this.tabIdOfKey(key)) storage.removeItem(key);
+      }
+      Object.values(this.legacyKeys).forEach((key) => storage.removeItem(key));
+    } catch {
+      // Scope checks still deny restoring anything left behind.
+    }
+  }
+
+  // True when any tab's record, or the earlier build's copy, was saved under another sign-in's scope.
+  holdsOtherScope(scope) {
+    const storage = this.window.localStorage;
+    const legacy = new Set(Object.values(this.legacyKeys));
+    try {
+      for (const key of BrowserTabRecovery.storageKeys(storage)) {
+        if (!legacy.has(key) && !this.tabIdOfKey(key)) continue;
+        let record = null;
+        try { record = JSON.parse(storage.getItem(key)); } catch { continue; }
+        const recordScope = record && typeof record === "object" ? record.browserRecoveryScope : "";
+        if (typeof recordScope === "string" && recordScope && recordScope !== scope) return true;
+      }
+    } catch {
+      // Unreadable storage restores nothing either; each read still checks its own scope.
+    }
+    return false;
+  }
+
+  tabIdOfKey(key) {
+    for (const name of [...this.recordKeys, TAB_SEEN_STORAGE_KEY]) {
+      if (key.startsWith(`${name}:`)) return BrowserTabRecovery.validId(key.slice(name.length + 1));
+    }
+    return "";
+  }
+
+  answerProbes() {
+    if (typeof this.window.BroadcastChannel !== "function") return;
+    try {
+      this.channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
+      this.channel.onmessage = (event) => {
+        const message = event.data;
+        if (message?.type === "tab-probe" && message.id === this.tabId && typeof message.nonce === "string") {
+          this.channel.postMessage({ type: "tab-live", id: this.tabId, nonce: message.nonce });
+        }
+      };
+    } catch {
+      this.channel = null;
+    }
+  }
+
+  // True when another open tab answers that it holds this id (this tab is its copy).
+  answeredElsewhere(id) {
+    if (typeof this.window.BroadcastChannel !== "function") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let channel = null;
+      const nonce = BrowserTabRecovery.newId(this.window);
+      const finish = (answered) => {
+        this.window.clearTimeout(timer);
+        try { channel?.close(); } catch { /* Already closed. */ }
+        resolve(answered);
+      };
+      const timer = this.window.setTimeout(() => finish(false), TAB_DUPLICATE_PROBE_MS);
+      try {
+        channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
+        channel.onmessage = (event) => {
+          if (event.data?.type === "tab-live" && event.data.id === id && event.data.nonce === nonce) finish(true);
+        };
+        channel.postMessage({ type: "tab-probe", id, nonce });
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  sessionStore() {
+    try { return this.window.sessionStorage; } catch { return null; }
+  }
+
+  read(store, key) {
+    try { return store?.getItem(key) ?? ""; } catch { return ""; }
+  }
+
+  write(store, key, value) {
+    try { store?.setItem(key, value); } catch { /* Without sessionStorage each page load is a new tab. */ }
+  }
+
+  static storageKeys(storage) {
+    const keys = [];
+    for (let index = 0; index < storage.length; index += 1) keys.push(storage.key(index));
+    return keys.filter((key) => typeof key === "string");
+  }
+
+  static validId(value) {
+    return typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : "";
+  }
+
+  static newId(windowRef) {
+    const bytes = new Uint8Array(16);
+    if (windowRef.crypto?.getRandomValues) windowRef.crypto.getRandomValues(bytes);
+    else bytes.forEach((_byte, index) => { bytes[index] = Math.floor(Math.random() * 256); });
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+}
+
+const browserTabRecovery = new BrowserTabRecovery({
+  recordKeys: [QUOTE_SESSION_STORAGE_KEY, WORKSPACE_VIEW_STORAGE_KEY, DASHBOARD_OPERATION_STORAGE_KEY, AUTH_RECOVERY_STORAGE_KEY],
+  legacyKeys: LEGACY_TAB_RECORD_KEYS,
+});
+
+// This tab's localStorage key for one of the record names above.
+function tabRecordKey(name) {
+  return browserTabRecovery.key(name);
+}
+
 function safeSessionJson() {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) || "null");
+    const parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
@@ -4151,7 +4384,7 @@ function buildWorkspaceViewSnapshot() {
 
 function safeWorkspaceViewJson() {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(WORKSPACE_VIEW_STORAGE_KEY) || "null");
+    const parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)) || "null");
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
@@ -4162,7 +4395,7 @@ function saveWorkspaceViewState() {
   if (state.authenticationRecoveryRequested || state.isSigningOut || state.isRecoveryScopeTransitioning) return;
   if (state.isBooting || !currentBrowserRecoveryScope()) return;
   try {
-    window.localStorage.setItem(WORKSPACE_VIEW_STORAGE_KEY, JSON.stringify(buildWorkspaceViewSnapshot()));
+    window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), JSON.stringify(buildWorkspaceViewSnapshot()));
   } catch {
     // Exact screen recovery is best-effort; quote data remains in its separate recovery record.
   }
@@ -4170,7 +4403,7 @@ function saveWorkspaceViewState() {
 
 function clearWorkspaceViewState() {
   try {
-    window.localStorage.removeItem(WORKSPACE_VIEW_STORAGE_KEY);
+    window.localStorage.removeItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY));
   } catch {
     // Ignore storage failures during logout or recovery-scope changes.
   }
@@ -4229,7 +4462,7 @@ function openSessionFileDb() {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(QUOTE_SESSION_FILE_STORE_NAME)) {
-        db.createObjectStore(QUOTE_SESSION_FILE_STORE_NAME, { keyPath: "session_file_key" });
+        db.createObjectStore(QUOTE_SESSION_FILE_STORE_NAME, { keyPath: "record_key" });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -4240,6 +4473,98 @@ function openSessionFileDb() {
     throw error;
   });
   return sessionFileDbPromise;
+}
+
+// A stored file belongs to one tab: two tabs with the same quote open keep separate copies of its files.
+function sessionFileRecordKey(sessionFileKey, tabId = browserTabRecovery.id) {
+  return `${tabId}/${sessionFileKey}`;
+}
+
+function sessionFileTabRange(tabId = browserTabRecovery.id) {
+  return IDBKeyRange.bound(`${tabId}/`, `${tabId}/\uffff`);
+}
+
+// Removes the stored files of the given tabs (this tab by default).
+function clearSessionFiles(tabIds = [browserTabRecovery.id]) {
+  const ids = tabIds.filter(Boolean);
+  if (!ids.length) return Promise.resolve();
+  return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
+    const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    ids.forEach((tabId) => store.delete(sessionFileTabRange(tabId)));
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
+    transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
+  }));
+}
+
+// True when any tab's stored file was saved under another sign-in's scope.
+function sessionFilesHoldOtherScope(scope) {
+  return openSessionFileDb().then((db) => new Promise((resolve) => {
+    let found = false;
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+    const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const recordScope = cursor.value?.browserRecoveryScope;
+      if (typeof recordScope === "string" && recordScope && recordScope !== scope) found = true;
+      else cursor.continue();
+    };
+    transaction.oncomplete = () => resolve(found);
+    transaction.onerror = () => resolve(found);
+    transaction.onabort = () => resolve(found);
+  })).catch(() => false);
+}
+
+// Every tab's stored files and the earlier build's file store: Logout and a change of signed-in user.
+function clearAllSessionFiles() {
+  deleteLegacySessionFileDb();
+  return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
+    transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
+    transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
+  }));
+}
+
+function deleteLegacySessionFileDb() {
+  try { window.indexedDB?.deleteDatabase(LEGACY_QUOTE_SESSION_FILE_DB_NAME); } catch { /* Nothing to remove. */ }
+}
+
+// The earlier build's files for the copy this tab adopted (adoptLegacyRecords) move to this tab's store, then the
+// earlier build's store is removed. Opening it never creates it.
+async function adoptLegacySessionFiles() {
+  const saved = safeSessionJson();
+  const keys = [
+    ...(Array.isArray(saved?.images) ? saved.images.map((image) => image?.session_file_key) : []),
+    saved?.quoteDetails?.company?.logo_session_file_key,
+  ].map((key) => String(key || "").trim()).filter(Boolean);
+  const records = await new Promise((resolve) => {
+    if (!window.indexedDB || !keys.length) { resolve([]); return; }
+    const request = window.indexedDB.open(LEGACY_QUOTE_SESSION_FILE_DB_NAME);
+    request.onupgradeneeded = () => request.transaction.abort();
+    request.onerror = () => resolve([]);
+    request.onsuccess = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(QUOTE_SESSION_FILE_STORE_NAME)) { db.close(); resolve([]); return; }
+      const found = [];
+      const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+      const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+      keys.forEach((key) => {
+        const read = store.get(key);
+        read.onsuccess = () => { if (read.result?.data_url) found.push(read.result); };
+      });
+      transaction.oncomplete = () => { db.close(); resolve(found); };
+      transaction.onerror = () => { db.close(); resolve([]); };
+      transaction.onabort = () => { db.close(); resolve([]); };
+    };
+  });
+  const scope = currentBrowserRecoveryScope();
+  const ownRecords = records.filter((record) => scope && record.browserRecoveryScope === scope);
+  if (ownRecords.length) await persistSessionFiles(ownRecords).catch(() => {});
+  deleteLegacySessionFileDb();
 }
 
 function sessionFileKeyForImage(image = {}, index = 0) {
@@ -4353,10 +4678,16 @@ function persistSessionFiles(records = []) {
   if (state.isSigningOut || state.isRecoveryScopeTransitioning) return Promise.reject(new Error("Browser recovery is leaving this session."));
   const currentScope = currentBrowserRecoveryScope();
   const recoveryEpoch = browserRecoveryEpoch;
-  if (!currentScope) return Promise.resolve();
+  const tabId = browserTabRecovery.id;
+  if (!currentScope || !tabId) return Promise.resolve();
   const validRecords = records
     .filter((record) => record?.session_file_key && record?.data_url)
-    .map((record) => ({ ...record, browserRecoveryScope: currentScope }));
+    .map((record) => ({
+      ...record,
+      browserRecoveryScope: currentScope,
+      browserRecoveryTabId: tabId,
+      record_key: sessionFileRecordKey(record.session_file_key, tabId),
+    }));
   if (!validRecords.length) return Promise.resolve();
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     if (recoveryEpoch !== browserRecoveryEpoch || currentScope !== currentBrowserRecoveryScope()
@@ -4376,7 +4707,7 @@ function persistSessionFiles(records = []) {
         return;
       }
       // Another tab may have cleared the store; a missing record is written again.
-      const stored = store.getKey(record.session_file_key);
+      const stored = store.getKey(record.record_key);
       stored.onsuccess = () => { if (stored.result === undefined) store.put(record); };
     });
     transaction.oncomplete = () => {
@@ -4391,17 +4722,19 @@ function persistSessionFiles(records = []) {
 
 function loadSessionFileMap(keys = []) {
   const currentScope = currentBrowserRecoveryScope();
+  const tabId = browserTabRecovery.id;
   const uniqueKeys = [...new Set(keys.map((key) => String(key || "").trim()).filter(Boolean))];
-  if (!currentScope || !uniqueKeys.length) return Promise.resolve(new Map());
+  if (!currentScope || !tabId || !uniqueKeys.length) return Promise.resolve(new Map());
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     const found = new Map();
     const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
     const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
     uniqueKeys.forEach((key) => {
-      const request = store.get(key);
+      const request = store.get(sessionFileRecordKey(key, tabId));
       request.onsuccess = () => {
-        if (request.result?.data_url && request.result.browserRecoveryScope === currentScope) {
-          found.set(key, request.result);
+        const { record_key: _recordKey, browserRecoveryTabId, ...record } = request.result || {};
+        if (record.data_url && record.browserRecoveryScope === currentScope && browserRecoveryTabId === tabId) {
+          found.set(key, record);
         }
       };
     });
@@ -4506,16 +4839,6 @@ function restoreBasisChatTransientAuthority(savedBasisChat, savedActiveJob) {
   return active;
 }
 
-function clearSessionFiles() {
-  return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
-    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
-    transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
-    transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
-  }));
-}
-
 function buildSessionSnapshot() {
   const persistedBasis = quoteBasisPersistenceProjection();
   return {
@@ -4577,27 +4900,107 @@ function buildSessionSnapshot() {
   };
 }
 
+// What the server holds for this tab's quote, as far as this page knows: a fingerprint of its draft (comparison key)
+// at a version. A browser copy whose draft still has that fingerprint holds nothing the server lacks, so on refresh a
+// newer server copy replaces it (#209). Only the fingerprint is kept, so writing the copy never serialises the draft.
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+
+// A short fingerprint of a draft comparison key (JSON): the length of what it hashed and two 32-bit FNV-1a style
+// hashes. Object fields are taken in sorted order, so a draft gives the same fingerprint whatever order its fields
+// were set in (a quote restored after a refresh can list a row's fields in another order than the page that saved it).
+// Only what a restore keeps counts: with output rows, a restore rebuilds the pricing matches from them
+// (applyQuoteSessionSnapshot), so that rendered copy is left out and Output re-rendering it after a save is no change.
+function recoveryDraftFingerprint(key) {
+  let value;
+  try { value = JSON.parse(String(key || "")); } catch { value = String(key || ""); }
+  if (isPlainObject(value) && Array.isArray(value.outputRows) && value.outputRows.length) delete value.pricingMatches;
+  let length = 0;
+  let first = 0x811c9dc5;
+  let second = 0x9747b28c;
+  const feed = (text) => {
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      first = Math.imul(first ^ code, 0x01000193);
+      second = Math.imul(second ^ code, 0x5bd1e995);
+    }
+    length += text.length;
+  };
+  const visit = (item) => {
+    if (Array.isArray(item)) {
+      feed("[");
+      item.forEach((entry) => { visit(entry); feed(","); });
+      feed("]");
+    } else if (item && typeof item === "object") {
+      feed("{");
+      Object.keys(item).sort().forEach((name) => { feed(`${name.length}:${name}=`); visit(item[name]); feed(","); });
+      feed("}");
+    } else if (typeof item === "string") {
+      feed(`s${item.length}:`);
+      feed(item);
+    } else {
+      feed(`${typeof item}:${String(item)}`);
+    }
+  };
+  visit(value);
+  return `${length.toString(36)}.${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
+}
+
+function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint) {
+  const safeSessionId = safeQuoteSessionId(sessionId || "");
+  if (!safeSessionId || !validQuoteDraftVersion(version) || typeof fingerprint !== "string" || !fingerprint) {
+    forgetRecoveryAcknowledgedDraft();
+    return;
+  }
+  recoveryAcknowledgedDraft = { sessionId: safeSessionId, version, fingerprint };
+}
+
+function rememberRecoveryAcknowledgedDraft(sessionId, version, key) {
+  setRecoveryAcknowledgedDraft(sessionId, version, key ? recoveryDraftFingerprint(key) : "");
+}
+
+function forgetRecoveryAcknowledgedDraft() {
+  recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+}
+
+// The acknowledgement for the quote and version on screen, or null (none, another quote or version, a job running).
+function recoveryCleanMarker() {
+  const acknowledged = recoveryAcknowledgedDraft;
+  if (!acknowledged.fingerprint || acknowledged.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
+    || acknowledged.version !== state.pricingDraftVersion || state.activeJob) return null;
+  return { version: acknowledged.version, draft: acknowledged.fingerprint };
+}
+
+// The version this tab's draft matches on the server, or "" when it may hold something the server lacks: an edit not
+// yet acknowledged, a refused save, or a job still running. Serialises the draft once; used after a refresh only.
+function recoveryCleanDraftVersion() {
+  const marker = recoveryCleanMarker();
+  return marker && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === marker.draft ? marker.version : "";
+}
+
+// The browser copy written to this tab's record: the snapshot and what the server last acknowledged for it.
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
+  return { ...snapshot, cleanAt: recoveryCleanMarker() };
+}
+
+// This tab's quote copy and files only: other tabs keep theirs (#209).
 function clearSessionState() {
   browserRecoveryEpoch += 1;
+  forgetRecoveryAcknowledgedDraft();
   try {
-    window.localStorage.removeItem(QUOTE_SESSION_STORAGE_KEY);
+    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
   } catch {
     // Ignore storage failures; the local workflow can continue without refresh recovery.
   }
   clearSessionFiles().catch(() => {});
 }
 
+// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's.
 async function purgeBrowserRecoveryState() {
   browserRecoveryEpoch += 1;
-  try {
-    window.localStorage.removeItem(QUOTE_SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore storage failures; scope mismatches still remain blocked from restoration.
-  }
-  clearWorkspaceViewState();
+  forgetRecoveryAcknowledgedDraft();
+  browserTabRecovery.removeAllRecords();
   clearLastSelectionState();
-  try { window.localStorage.removeItem(AUTH_RECOVERY_STORAGE_KEY); } catch { /* Scope checks still deny stale restoration. */ }
-  await clearSessionFiles().catch(() => {});
+  await clearAllSessionFiles().catch(() => {});
 }
 
 function saveSessionState() {
@@ -4606,13 +5009,13 @@ function saveSessionState() {
   if (state.isBooting || !currentBrowserRecoveryScope()) return;
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
-      window.localStorage.removeItem(QUOTE_SESSION_STORAGE_KEY);
+      window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       saveWorkspaceViewState();
       return;
     }
     const fileRecords = sessionFileRecordsFromDraft();
-    const snapshot = buildSessionSnapshot();
-    window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+    const snapshot = buildRecoverySnapshot();
+    window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot));
     saveWorkspaceViewState();
     persistSessionFiles(fileRecords).catch(() => {});
   } catch {
@@ -5270,8 +5673,25 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const restoredPanel = restoredQuoteSessionSidePanel(restoredState, { ...options, viewOnly: state.quoteViewOnly });
   setSidePanel(restoredPanel, { force: true });
   renderQuoteCommercialReviewState();
+  // The server's own copy holds nothing unsaved. This tab's copy holds nothing unsaved when the draft it stored is the
+  // one the server acknowledged (its marker), compared as saved, before restoring normalised it. Either way the
+  // acknowledgement is then taken from the draft as restored, which recoveryCleanDraftVersion compares against.
+  const restoredVersion = state.pricingDraftVersion;
+  const loadedFromServer = Boolean(options.sessionId) && validQuoteDraftVersion(restoredVersion) && restoredVersion === options.serverDraftVersion;
+  const savedMarker = isOwnedBrowserSnapshot && isPlainObject(savedState.cleanAt) ? savedState.cleanAt : null;
+  let copyMatchesMarker = false;
+  if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string") {
+    try {
+      copyMatchesMarker = recoveryDraftFingerprint(quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: savedState })))
+        === savedMarker.draft;
+    } catch {
+      copyMatchesMarker = false;
+    }
+  }
+  if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
+  else forgetRecoveryAcknowledgedDraft();
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
-    window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(buildSessionSnapshot()));
+    window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
     persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {});
   } catch {
     // Restored state remains valid in memory when upgraded metadata cannot be persisted.
@@ -5318,6 +5738,41 @@ function showOlderRecoveryCopyHoldNotice() {
   if (!sessionId || state.activeAppView !== "quote" || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId
     || state.pricingDraftVersion !== false) return;
   showQuoteNotSavedModal(quoteSessionDraftSynchronizationFailureMessage({ draft_stale: true }));
+}
+
+// After a refresh or a new sign-in in this tab, the server's copy of the restored quote wins (#209 row 4). The same
+// version keeps this tab's copy. A newer server version replaces a copy that holds nothing the server lacks, as Modify
+// quote opens it. A copy with changes the server never acknowledged, or a job still running, is kept and held: the quote
+// opens with "Quote not saved" and its two ways out. A copy already held keeps its hold where it opened, except one the
+// earlier build left over the Dashboard: it opens on the quote, so the dialog is shown instead of the copy being
+// replaced unseen. A copy older than draft versions keeps its own quiet hold (holdOlderRecoveryCopyOfSavedQuote).
+async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = {}) {
+  const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+  if (!sessionId || state.olderRecoveryCopyHoldNotice === sessionId) return;
+  if (quoteSaveConflict.held()) {
+    if (adoptedLegacyCopy) state.activeAppView = "quote";
+    return;
+  }
+  const version = state.pricingDraftVersion;
+  if (!validQuoteDraftVersion(version)) return;
+  const clean = recoveryCleanDraftVersion() === version;
+  const recoveryEpoch = browserRecoveryEpoch;
+  const { ok, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`, { persistSession: false, sessionId, expectedStatus: 404 });
+  const session = isPlainObject(data?.quote_session) ? data.quote_session : null;
+  if (!ok || !session || safeQuoteSessionId(session.session_id || "") !== sessionId || recoveryEpoch !== browserRecoveryEpoch
+    || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || state.pricingDraftVersion !== version
+    || !validQuoteDraftVersion(session.draft_version) || session.draft_version === version) return;
+  if (clean) {
+    const view = state.activeAppView;
+    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote" }) === true) {
+      mergeDashboardQuoteSession({ ...session, has_draft_state: true });
+      rememberRestoredQuoteSessionBaseline(sessionId);
+      state.activeAppView = view;
+      return;
+    }
+  }
+  requireQuoteDraftReopen();
+  state.activeAppView = "quote";
 }
 
 function clearLegacyLocalCompanyPresets() {
@@ -15015,6 +15470,7 @@ function rememberPricingSelectionAcknowledgement({ session }, draftKey) {
   state.pricingLedgerRevisions = { [session.session_id]: session.pricing_ledger.rows };
   state.pricingDraftVersion = session.draft_version;
   if (draftKey) rememberConfirmedQuoteSessionDraft(session.session_id, draftKey);
+  rememberRecoveryAcknowledgedDraft(session.session_id, session.draft_version, draftKey);
 }
 
 function requireQuoteDraftReopen() {
@@ -15028,7 +15484,12 @@ function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
   if (!validQuoteDraftVersion(submittedVersion) || state.pricingDraftVersion !== submittedVersion || session?.session_id !== sessionId
     || !validQuoteDraftVersion(session.draft_version) || !validPricingLedgerReceipt(session.pricing_ledger)
     || !unchangedDraftLedgerMatches(session, submittedVersion)) return;
+  // Generating changes the quote's version, not its draft: a copy that matched it still does.
+  const acknowledged = recoveryAcknowledgedDraft;
   rememberPricingSelectionAcknowledgement({ session }, "");
+  if (acknowledged.sessionId === sessionId && acknowledged.version === submittedVersion) {
+    setRecoveryAcknowledgedDraft(sessionId, session.draft_version, acknowledged.fingerprint);
+  }
 }
 
 async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
@@ -15666,7 +16127,7 @@ async function refreshSessionToken(options = {}) {
 }
 
 function authenticationRecoveryMarkerPresent() {
-  try { return window.localStorage.getItem(AUTH_RECOVERY_STORAGE_KEY) === "1"; } catch { return true; }
+  try { return window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === "1"; } catch { return true; }
 }
 
 function authenticationRecoveryDraftSnapshot() {
@@ -15681,12 +16142,12 @@ function authenticationRecoveryDraftSnapshot() {
 function finishAuthenticationRecovery() {
   if (!authenticationRecoveryMarkerPresent()) return;
   try {
-    const raw = window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY);
+    const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
       || saved.activeJob || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
-    if (window.localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY) !== null) return;
-    window.localStorage.removeItem(AUTH_RECOVERY_STORAGE_KEY);
+    if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
+    window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
 }
 
@@ -15750,22 +16211,22 @@ async function recoverRequiredAuthentication(status, data = {}) {
         || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
       if (!isCurrent()) return false;
-      window.localStorage.setItem(AUTH_RECOVERY_STORAGE_KEY, "1");
-      if (window.localStorage.getItem(AUTH_RECOVERY_STORAGE_KEY) !== "1") throw new Error("Recovery marker failed.");
+      window.localStorage.setItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY), "1");
+      if (window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) !== "1") throw new Error("Recovery marker failed.");
       if (!cleanBoot) {
         const snapshot = authenticationRecoveryDraftSnapshot();
         const draftKey = JSON.stringify({ ...snapshot, savedAt: "" });
         const fileRecords = sessionFileRecordsFromDraft();
         const fileKey = JSON.stringify(fileRecords);
         const basisPromptText = elements.basisChatPrompt?.value;
-        const snapshotText = JSON.stringify(snapshot);
+        const snapshotText = JSON.stringify(buildRecoverySnapshot(snapshot));
         const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: "" });
-        window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, snapshotText);
-        window.localStorage.setItem(WORKSPACE_VIEW_STORAGE_KEY, workspaceText);
-        window.localStorage.removeItem(DASHBOARD_OPERATION_STORAGE_KEY);
-        if (window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) !== snapshotText
-          || window.localStorage.getItem(WORKSPACE_VIEW_STORAGE_KEY) !== workspaceText
-          || window.localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY) !== null) throw new Error("Recovery storage failed.");
+        window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
+        window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), workspaceText);
+        window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
+        if (window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) !== snapshotText
+          || window.localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)) !== workspaceText
+          || window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) throw new Error("Recovery storage failed.");
         await persistSessionFiles(fileRecords);
         if (!isCurrent()) return false;
         if (activeOutputEditor || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
@@ -16013,8 +16474,8 @@ function quoteDraftShouldPersistToDashboard() {
   return quoteSessionDraftStateCanSave() && (quoteDraftHasReferenceFiles() || quoteDraftHasAiAnalysis() || quoteDraftHasOutputState());
 }
 
-function currentQuoteSessionDraftState({ admitReinclusions = false } = {}) {
-  const snapshot = buildSessionSnapshot();
+// The quote draft as saved to the server, from the page or from a stored browser copy (snapshot).
+function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = buildSessionSnapshot() } = {}) {
   const savedBasis = admitReinclusions ? snapshot : pendingReinclusionDraftBasis(snapshot);
   return {
     version: snapshot.version,
@@ -16264,6 +16725,10 @@ async function saveCurrentQuoteSession(options = {}) {
     if (payloadDraftKey) {
       rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey, payloadDraftFileKey);
     }
+    // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
+    if (payloadDraftKey) rememberRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, payloadDraftKey);
+    else setRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, recoveryAcknowledgedDraft.sessionId === savedSessionId
+      && recoveryAcknowledgedDraft.version === expectedVersion ? recoveryAcknowledgedDraft.fingerprint : "");
     if (currentQuoteSessionIsRestoredFromDashboard()) {
       state.quoteSessionRestoredDraftKey = payloadDraftKey || state.quoteSessionRestoredDraftKey;
     }
@@ -16572,6 +17037,8 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     state.pricingDraftVersion = session.draft_version;
     // The saved draft is no longer the one last sent whole, so the next whole-quote save is never skipped.
     quoteSessionConfirmedDraftKey = "";
+    // Nor is it known to equal this page's draft: a refresh keeps the copy and asks until a whole-quote save.
+    forgetRecoveryAcknowledgedDraft();
     saveSessionState();
     return session;
   })();
@@ -17360,7 +17827,7 @@ function saveDashboardOperation(operation = {}) {
   const normalized = normalizeDashboardOperation({ ...operation, browserRecoveryScope: currentBrowserRecoveryScope(), startedAt: operation.startedAt || new Date().toISOString() });
   state.dashboardOperation = normalized;
   try {
-    if (normalized) window.localStorage.setItem(DASHBOARD_OPERATION_STORAGE_KEY, JSON.stringify(normalized));
+    if (normalized) window.localStorage.setItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY), JSON.stringify(normalized));
   } catch {
     // Refresh recovery is best-effort; the active operation still continues in this page.
   }
@@ -17370,7 +17837,7 @@ function saveDashboardOperation(operation = {}) {
 function clearDashboardOperation() {
   state.dashboardOperation = null;
   try {
-    window.localStorage.removeItem(DASHBOARD_OPERATION_STORAGE_KEY);
+    window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
   } catch {
     // Ignore storage failures after a terminal dashboard operation.
   }
@@ -17379,7 +17846,7 @@ function clearDashboardOperation() {
 function restoredDashboardOperation() {
   let parsed = null;
   try {
-    parsed = JSON.parse(window.localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY) || "null");
+    parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) || "null");
   } catch {
     parsed = null;
   }
@@ -17441,31 +17908,13 @@ async function modifyDashboardQuote(sessionId, options = {}) {
       finishDashboardOperation();
       return false;
     }
-    let draftState = detailedSession?.draft_state && typeof detailedSession.draft_state === "object" ? detailedSession.draft_state : {};
-    const hasServerDraft = Object.keys(draftState).length > 0;
-    if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
-    if (!Object.keys(draftState).length) {
+    const restored = await applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView: true });
+    if (restored === "no_draft") {
       mergeDashboardQuoteSession({ ...(detailedSession || {}), session_id: safeSessionId, has_draft_state: false });
       finishDashboardOperation();
       dashboardRestoreError("This quote session does not have saved draft data to modify.");
       return false;
     }
-    const draftFiles = Array.isArray(detailedSession?.draft_files) ? detailedSession.draft_files.filter(isPlainObject) : [];
-    if (draftFiles.length) {
-      await persistSessionFiles(draftFiles).catch(() => {});
-      draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
-    }
-    draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
-    // Local recovery can contain added or replaced files. Only use it when
-    // there is no server draft, in which case this view gets no write baseline.
-    if (!hasServerDraft) draftState = hydrateDashboardDraftImagePayloads(draftState, safeSessionId);
-    const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: safeSessionId }, {
-      sessionId: safeSessionId, forceQuoteView: true, restoreFurthestPanel: true,
-      serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
-      serverPricingLedger: detailedSession.pricing_ledger,
-      serverFiles: hasServerDraft ? draftFiles : null,
-      viewOnly: detailedSession.view_only === true,
-    });
     if (!restored) {
       finishDashboardOperation();
       dashboardRestoreError("This quote session was saved with an incompatible draft format.");
@@ -17483,6 +17932,32 @@ async function modifyDashboardQuote(sessionId, options = {}) {
     state.quoteSessionRestoreBusy = false;
     setDashboardLoadingState(false);
   }
+}
+
+// Opens a saved quote as Modify quote does: the server's draft, files and version (view only when the server says so).
+// Returns true, false for a draft this page cannot read, or "no_draft".
+async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true } = {}) {
+  let draftState = detailedSession?.draft_state && typeof detailedSession.draft_state === "object" ? detailedSession.draft_state : {};
+  const hasServerDraft = Object.keys(draftState).length > 0;
+  if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
+  if (!Object.keys(draftState).length) return "no_draft";
+  const draftFiles = Array.isArray(detailedSession?.draft_files) ? detailedSession.draft_files.filter(isPlainObject) : [];
+  if (draftFiles.length) {
+    await persistSessionFiles(draftFiles).catch(() => {});
+    draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
+  }
+  draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
+  // Local recovery can contain added or replaced files. Only use it when
+  // there is no server draft, in which case this view gets no write baseline.
+  if (!hasServerDraft) draftState = hydrateDashboardDraftImagePayloads(draftState, safeSessionId);
+  const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: safeSessionId }, {
+    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true,
+    serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
+    serverPricingLedger: detailedSession.pricing_ledger,
+    serverFiles: hasServerDraft ? draftFiles : null,
+    viewOnly: detailedSession.view_only === true,
+  });
+  return restored;
 }
 
 // The copied Customer checkpoint still names its source quote and its owner's service (the recovery scope), which
@@ -20845,9 +21320,20 @@ async function boot() {
   setDashboardLoadingState(true, { title: "Restoring workspace", message: "Loading your saved quote and returning to the last open menu." });
   wireEvents();
   clearLegacyLocalCompanyPresets();
+  // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
+  const { duplicate } = await browserTabRecovery.start();
+  let adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});
   try {
     sessionReady = await initializeSession();
     if (!sessionReady) return;
+    // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
+    const recoveryScope = currentBrowserRecoveryScope();
+    if (recoveryScope && (browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFilesHoldOtherScope(recoveryScope))) {
+      await purgeBrowserRecoveryState();
+      adoptedLegacyCopy = false;
+    }
+    if (adoptedLegacyCopy) await adoptLegacySessionFiles();
     workspaceView = restoredWorkspaceViewState();
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
@@ -20872,6 +21358,7 @@ async function boot() {
     }
     const quoteRestored = await setInitialValues();
     if (workspaceView) applyWorkspaceViewState(workspaceView, { quoteRestored });
+    if (quoteRestored) await reconcileRestoredQuoteWithServer({ adoptedLegacyCopy });
     if (state.activeAppView === "quote") showQuoteFlow();
     else showDashboard({ load: false });
     checkHealth();

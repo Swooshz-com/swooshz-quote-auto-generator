@@ -68,6 +68,8 @@ async function run(test = {}) {
     saveSessionState:()=>{},
     quoteSessionDraftComparisonKey:JSON.stringify,
     rememberConfirmedQuoteSessionDraft:(id,key)=>checkpoints.push({id,key}),
+    // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
+    rememberRecoveryAcknowledgedDraft:()=>{},
     quoteSessionSaveFailureFrom:()=>({}),
     PRICING_SELECTION_STALE_MESSAGE:'Synthetic stale selection',
     genericFailureMessage:()=> 'Synthetic safe failure',

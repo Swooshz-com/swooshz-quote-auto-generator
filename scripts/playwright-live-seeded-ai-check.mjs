@@ -295,7 +295,7 @@ async function main() {
     await page.locator(".basis-review-item").first().waitFor({ timeout: options.timeoutMs });
 
     await page.waitForFunction(() => {
-      const raw = window.localStorage.getItem("swooshz_quote_session_v1");
+      const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       if (!raw) return false;
       try {
         const saved = JSON.parse(raw);
@@ -305,7 +305,7 @@ async function main() {
       }
     }, null, { timeout: 15000 });
 
-    const snapshot = await page.evaluate(() => JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}"));
+    const snapshot = await page.evaluate(() => JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}"));
     const catalogById = await loadCatalogById(snapshot.pricingReferenceId);
     const result = validateLiveBasis(snapshot, catalogById);
     const report = {

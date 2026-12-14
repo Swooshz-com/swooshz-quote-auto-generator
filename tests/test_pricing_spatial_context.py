@@ -551,6 +551,8 @@ const postJson = async (path, payload) => {
   calls.push(payload);
   return response;
 };
+// The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
+function rememberRecoveryAcknowledgedDraft() {}
 function extract(start, end) {
   const first = app.indexOf(start);
   const last = app.indexOf(end, first);

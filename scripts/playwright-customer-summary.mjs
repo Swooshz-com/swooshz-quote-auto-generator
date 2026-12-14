@@ -123,6 +123,9 @@ class CustomerFixture {
     if (method === "GET" && pathname === "/api/quote-sessions") {
       return json(route, { quote_sessions: [...this.sessions.values()] });
     }
+    // A refresh checks the restored quote against the server's copy (#209).
+    const detailId = pathname.startsWith("/api/quote-sessions/") ? decodeURIComponent(pathname.slice("/api/quote-sessions/".length)) : "";
+    if (method === "GET" && this.sessions.has(detailId)) return json(route, { quote_session: this.sessions.get(detailId) });
     if (method === "POST" && pathname === "/api/quote-sessions") {
       const { expected_draft_version, ...payload } = request.postDataJSON();
       const previousVersion = this.sessions.get(payload.session_id)?.draft_version ?? "";
@@ -213,7 +216,7 @@ const cases = [
       saved.quoteCommercialLifecycle = lifecycle;
       saved.quoteDetails.commercial_snapshot.lifecycle = lifecycle;
       saved.quoteDetails.commercial_snapshot.origin = lifecycle === "EXISTING" ? "captured" : "session_recovery";
-      window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(saved));
+      window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(saved));
     }, lifecycle);
     // A different workspace default must not replace the quote-owned reference.
     fixture.profileData = profiles(0);

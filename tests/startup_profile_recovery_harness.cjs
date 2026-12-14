@@ -33,6 +33,15 @@ async function check(mode) {
     currentBrowserRecoveryScope: () => 'current',
     setDashboardLoadingState: (busy, text) => calls.push(['loading', busy, text]),
     wireEvents() {}, clearLegacyLocalCompanyPresets() {},
+    // This tab's own recovery id comes first; a restored quote is then checked against the server's copy (#209).
+    browserTabRecovery: {
+      start: async () => { calls.push(['tab-id']); return { duplicate: false }; },
+      adoptLegacyRecords: () => false, removeIdleTabRecords: () => [],
+      holdsOtherScope: (scope) => { calls.push(['scope-check', scope]); return false; },
+    },
+    sessionFilesHoldOtherScope: async () => false, purgeBrowserRecoveryState: async () => calls.push(['purge']),
+    clearSessionFiles: async () => {}, adoptLegacySessionFiles: async () => calls.push(['adopt-files']),
+    reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
     initializeSession: async () => mode !== 'session-failed',
     restoredWorkspaceViewState: () => null,
     authenticationRecoveryMarkerPresent: () => false,
@@ -68,13 +77,18 @@ async function check(mode) {
   await result;
   if (mode === 'ready') {
     assert.strictEqual(c.state.isBooting, false);
-    for (const event of ['restore','persist','resume-job','auth-finish','overlay','older-copy-notice','held-notice']) {
+    for (const event of ['tab-id','restore','reconcile','persist','resume-job','auth-finish','overlay','older-copy-notice','held-notice']) {
       assert.strictEqual(calls.filter(x => x[0] === event).length, 1, event);
     }
     assert.deepStrictEqual(calls.find(x => x[0] === 'held-notice'), ['held-notice', true], 'boot did not say a held quote once');
+    const order = ['tab-id', 'scope-check', 'profiles', 'restore', 'reconcile', 'persist'].map(event => calls.findIndex(x => x[0] === event));
+    assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'tab id, sign-in check, restore, server check and first write out of order');
+    assert.deepStrictEqual(calls.find(x => x[0] === 'scope-check'), ['scope-check', 'current'], 'other sign-ins not checked against this one');
+    assert.strictEqual(calls.filter(x => x[0] === 'purge').length, 0, 'purged with no other sign-in stored');
+    assert.strictEqual(calls.filter(x => x[0] === 'adopt-files').length, 0, 'adopted files without an adopted copy');
     assert.ok(calls.findIndex(x => x[0] === 'held-notice') > calls.findIndex(x => x[0] === 'older-copy-notice'), 'held notice before the older-copy notice');
   } else {
-    assert.deepStrictEqual(calls.filter(x => ['restore','persist','resume-job','resume-dashboard','auth-finish','overlay'].includes(x[0])), [], mode);
+    assert.deepStrictEqual(calls.filter(x => ['restore','reconcile','persist','resume-job','resume-dashboard','auth-finish','overlay'].includes(x[0])), [], mode);
     if (mode !== 'session-failed') {
       assert.ok(c.state.isBooting, 'failed prerequisite released the write fence');
       assert.ok(calls.some(x => x[0] === 'loading' && x[2]?.title === 'Workspace unavailable'));
@@ -105,7 +119,7 @@ async function checkSaveCompletionBoundary() {
         isSigningOut: false, authenticationRecoveryRequested: false, isRecoveryScopeTransitioning: false,
         basisConfirmed: true, outputRows: [] },
       targetId: 'synthetic-session', scope: 'synthetic-scope', fault: 'unavailable',
-      QUOTE_SESSION_STORAGE_KEY: 'quote', WORKSPACE_VIEW_STORAGE_KEY: 'workspace',
+      QUOTE_SESSION_STORAGE_KEY: 'quote', WORKSPACE_VIEW_STORAGE_KEY: 'workspace', tabRecordKey: name => name,
       performance: { now: () => 0 }, window: { clearTimeout: () => { cleared++; } },
       localStorage: { getItem: key => storage.get(key) || null },
       currentBrowserRecoveryScope: () => c.scope,
