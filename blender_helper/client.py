@@ -16,6 +16,7 @@ import os
 import select
 import socket
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -25,6 +26,10 @@ CHUNK = 1024 * 1024
 # The largest answer read: four 1 MiB pictures and a 64 MiB .glb in base64 (about 91 MiB), the facts
 # (1 MiB) and room for JSON.
 MAX_ANSWER_BYTES = 100 * 1024 * 1024
+# The most "[", "{" and "," characters an answer may hold. The helper caps its facts at 1 MiB, so a real
+# answer holds far fewer. With it, parsing a 100 MiB answer peaks near 400 MiB (short strings); without
+# it, 100 MiB of empty lists parses to about 2.2 GiB.
+MAX_ANSWER_ITEMS = 2 * 1024 * 1024
 
 
 def sign(key: bytes, timestamp: str, kind: str, digest: str) -> str:
@@ -59,9 +64,12 @@ def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float
             max_answer_bytes: int = MAX_ANSWER_BYTES):
     """Returns (HTTP status, decoded JSON answer).
 
-    timeout bounds the whole call, every wait included: past it, TimeoutError. An answer without a length
-    or longer than max_answer_bytes raises ValueError before it is read."""
+    timeout bounds the whole call, every wait included: past it, TimeoutError. A watchdog shuts the
+    connection at the deadline, so header bytes sent slowly cannot keep a read waiting past it. An answer
+    without a length or longer than max_answer_bytes raises ValueError before it is read; one with more than
+    MAX_ANSWER_ITEMS structure characters, or nested too deeply to parse, raises ValueError unparsed."""
     deadline = time.monotonic() + timeout
+    expired = threading.Event()
 
     def left():
         remaining = deadline - time.monotonic()
@@ -72,6 +80,19 @@ def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float
     url = urllib.parse.urlsplit(base_url)
     timestamp = str(int(now()))
     connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=left())
+
+    def stop():
+        expired.set()
+        sock = connection.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)  # ends a read waiting in the calling thread
+            except OSError:
+                pass
+
+    watchdog = threading.Timer(max(0.0, deadline - time.monotonic()), stop)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         connection.putrequest("POST", url.path.rstrip("/") + "/v1/convert", skip_accept_encoding=True)
         for name, value in (
@@ -99,9 +120,25 @@ def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float
             if not chunk:
                 break
             body += chunk
-        return response.status, json.loads(bytes(body) or b"{}")
+        return response.status, _parsed(body)
+    except (OSError, http.client.HTTPException, ValueError):
+        if expired.is_set():
+            raise TimeoutError("the helper call ran past its time limit") from None
+        raise
     finally:
+        watchdog.cancel()
         connection.close()
+
+
+def _parsed(body: bytearray):
+    """The answer's JSON, its cost bounded before parsing: every list, object and item needs one of the
+    counted characters, so MAX_ANSWER_ITEMS caps what the parser builds (strings stay within the byte cap)."""
+    if sum(body.count(mark) for mark in (b"[", b"{", b",")) > MAX_ANSWER_ITEMS:
+        raise ValueError("the helper's answer has too many parts")
+    try:
+        return json.loads(body or b"{}")
+    except RecursionError:
+        raise ValueError("the helper's answer is nested too deeply") from None
 
 
 def main(argv):

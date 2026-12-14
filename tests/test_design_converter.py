@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 
 from blender_helper import client as helper_client
@@ -130,6 +131,15 @@ class ReadDesignTests(unittest.TestCase):
         self.assertEqual(dict(intake.DESIGN_FORMATS), {"zip": ("application/zip", "package_bytes"),
                                                        "glb": ("model/gltf-binary", "glb_bytes")})
         self.assertEqual(set(intake.CONVERTED_FORMATS), converter.CONVERTED_KINDS)
+
+    def test_a_glb_named_like_a_converted_file_is_a_name_mismatch(self):
+        # The one change the Quotation API sees (G2 PR 540 L4): .obj joined the names read_design checks, so
+        # a .glb named booth.obj is refused like one named booth.blend, .fbx or .3ds.
+        for name in ("booth.obj", "booth.OBJ", "booth.blend", "booth.fbx", "booth.3ds"):
+            with self.subTest(name=name), self.assertRaises(intake.IntakeRefused) as caught:
+                intake.read_design(BOOTH_GLB, name=name)
+            self.assertEqual(caught.exception.code, "model_mismatch")
+        self.assertEqual(intake.read_design(BOOTH_GLB, name="booth.glb").source.kind, "glb")
 
 
 class RefusalMappingTests(unittest.TestCase):
@@ -270,6 +280,47 @@ class _SlowAnswer:
                 pass
 
 
+class _Server:
+    """A one-connection server: reads the request headers, then runs script(connection)."""
+
+    def __init__(self, test, script):
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
+        self.script = script
+        test.addCleanup(self.listener.close)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        connection, _ = self.listener.accept()
+        with connection:
+            connection.settimeout(60)
+            seen = b""
+            while b"\r\n\r\n" not in seen:
+                seen += connection.recv(65536)
+            try:
+                self.script(connection)
+            except OSError:
+                pass
+
+
+def _full_answer(body):
+    return lambda connection: connection.sendall(
+        b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+
+def _drip(prefix):
+    """Sends prefix, then one more header byte every half second for 30 s: the header never ends."""
+    def script(connection):
+        connection.sendall(prefix)
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            connection.sendall(b"a")
+            time.sleep(0.5)
+    return script
+
+
 class ClientLimitTests(unittest.TestCase):
     def test_the_whole_call_stops_at_its_deadline(self):
         server = _SlowAnswer(self, length=b"40", body=b" " * 40)
@@ -277,6 +328,56 @@ class ClientLimitTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             helper_client.convert(f"http://127.0.0.1:{server.port}", KEY, "blend", BLEND, timeout=2.0)
         self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_header_bytes_sent_slowly_still_stop_at_the_deadline(self):
+        # G2 PR 540 L1: the interim "100 Continue" header and the final status line and headers.
+        for prefix in (b"HTTP/1.1 100 Continue\r\nX-Slow: ", b"HTTP/1.1 200 OK\r\nX-Slow: "):
+            with self.subTest(prefix=prefix):
+                server = _Server(self, _drip(prefix))
+                outcome = {}
+
+                def call():
+                    started = time.monotonic()
+                    try:
+                        helper_client.convert(server.url, KEY, "blend", BLEND, timeout=2.0)
+                        outcome["result"] = "returned"
+                    except BaseException as error:  # noqa: BLE001 - the test reports whatever leaves
+                        outcome["result"] = type(error).__name__
+                    outcome["seconds"] = time.monotonic() - started
+
+                worker = threading.Thread(target=call, daemon=True)
+                worker.start()
+                worker.join(8.0)
+                self.assertEqual(outcome.get("result"), "TimeoutError", "still running after 8 s with timeout=2")
+                self.assertLess(outcome["seconds"], 5.0)
+
+    def test_an_answer_of_many_small_containers_is_refused_before_it_is_parsed(self):
+        # G2 PR 540 L2: about 10 MiB of empty lists, well under the 100 MiB answer cap, parsed to over 200 MiB.
+        body = b"[" + b"[]," * 3_500_000 + b"[]]"
+        server = _Server(self, _full_answer(body))
+        tracemalloc.start()
+        try:
+            with self.assertRaises(ValueError):
+                helper_client.convert(server.url, KEY, "blend", BLEND, timeout=30.0)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 3 * len(body))
+
+    def test_a_deeply_nested_answer_is_a_plain_refusal(self):
+        # G2 PR 540 L2: RecursionError must not leave the converter.
+        server = _Server(self, _full_answer(b"[" * 200_000 + b"]" * 200_000))
+        with self.assertRaises(intake.IntakeRefused) as caught:
+            converter.HelperConverter(server.url, KEY, deadline=30.0).convert("blend", BLEND)
+        self.assertEqual(caught.exception.code, "converter_failed")
+
+    def test_a_real_answer_still_goes_through_the_client(self):
+        # Positive control for the answer bounds: a full, valid answer over HTTP.
+        server = _Server(self, _full_answer(json.dumps(answer()).encode("ascii")))
+        evidence = intake.read_design(BLEND, name="booth.blend",
+                                      converter=converter.HelperConverter(server.url, KEY, deadline=30.0))
+        self.assertEqual(evidence.source.kind, "blend")
+        self.assertEqual(sorted(view.name for view in evidence.views), sorted(converter.VIEW_NAMES))
 
     def test_an_answer_without_a_length_or_over_the_cap_is_not_read(self):
         for length in (b"", b"101", b"1e3", b"\xd9\xa1\xd9\xa2"):
