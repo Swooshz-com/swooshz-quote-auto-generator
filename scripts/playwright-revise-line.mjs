@@ -129,8 +129,10 @@ const reviseAcrossReload = async (page, id, ask, message, replacement) => {
   await page.locator("#basisChatMessages", { hasText: ask.question }).waitFor({ timeout: 30000 });
   await idle(page);
   await reply({ text: (await basisLine(page, id)).text });
+  // Until the reload, the page's reads of the reply's job never answer; the reload drops them.
+  let holding = true;
   const held = (url) => url.pathname.startsWith("/api/jobs/") && url.pathname !== `/api/jobs/${askedJob}`;
-  const hold = (route) => (route.request().method() === "GET" ? undefined : route.fallback());
+  const hold = (route) => (holding && route.request().method() === "GET" ? undefined : route.fallback());
   await page.route(held, hold);
   const failing = await sendRe(page, message);
   assert(failing.payload.basis_chat.continues_job_id === askedJob, "the reply did not go with the open question", failing.payload.basis_chat);
@@ -140,9 +142,14 @@ const reviseAcrossReload = async (page, id, ask, message, replacement) => {
     job = await (await page.context().request.get(`${run.server.baseUrl}/api/jobs/${failing.job_id}`)).json();
   }
   assert(job.status === "failed" && job.result?.failure_code === "basis_chat_reply_unusable", "the held reply did not fail", job);
-  assert(await page.evaluate(() => state.activeJob?.type === "basis_chat" && state.basisChat.busyOwnerId !== null), "the page saw the reply before the reload");
-  await page.unroute(held, hold);
+  assert(await page.evaluate(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running"
+    && state.basisChat.busyOwnerId !== null && state.basisChat.completionNotice === null), "the page saw the reply before the reload");
+  holding = false;
+  // The reloaded page itself reads the failed reply: it resumes the saved operation.
+  const resumed = page.waitForRequest((request) => request.method() === "GET"
+    && new URL(request.url()).pathname === `/api/jobs/${failing.job_id}`, { timeout: 60000 });
   await page.reload({ waitUntil: "domcontentloaded" });
+  await resumed;
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && !state.activeJob, null, { timeout: 60000 });
   await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
   const notice = await page.evaluate(() => ({ ...state.basisChat.completionNotice,
@@ -159,6 +166,7 @@ const reviseAcrossReload = async (page, id, ask, message, replacement) => {
   await page.locator("#basisChatApplyButton").click();
   await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
   await idle(page);
+  await page.unroute(held, hold);
   return card;
 };
 const toDashboard = async (page) => {
