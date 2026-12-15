@@ -129,7 +129,8 @@ const cases = {
       ${extract("SessionFileScopes")}
       return new SessionFileScopes({ storageKey: SESSION_FILE_SCOPES_STORAGE_KEY, readStoredScopes, windowRef: window });
     `);
-    const scopes = run(window, async () => { reads += 1; return new Set(stored); });
+    let duringRead = null;
+    const scopes = run(window, async () => { reads += 1; const found = new Set(stored); duringRead?.(); return found; });
     // A file write: persistSessionFiles lists its sign-in, then writes.
     const write = (scope) => { scopes.note(scope); stored.add(scope); return null; };
     return (async () => {
@@ -146,6 +147,12 @@ const cases = {
       await step("boot, own files only", () => scopes.holdsOtherScope("scope-new"));
       await step("another sign-in writes", () => write("scope-other"));
       await step("boot, another sign-in's file", () => scopes.holdsOtherScope("scope-new"));
+      // Another tab of the same sign-in stores a file while a boot with no list is still reading the files.
+      await step("second purge", () => { scopes.forget(); stored.clear(); return null; });
+      duringRead = () => write("scope-new");
+      await step("boot, a file written during its read", () => scopes.holdsOtherScope("scope-new"));
+      duringRead = null;
+      await step("next sign-in's boot", () => scopes.holdsOtherScope("scope-later"));
       return steps;
     })();
   },

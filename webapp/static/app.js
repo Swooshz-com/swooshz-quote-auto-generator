@@ -4598,7 +4598,8 @@ class SessionFileScopes {
     if (!listed) {
       const stored = await this.readStoredScopes();
       if (!stored) return false;
-      listed = [...stored, ...(this.listed() || [])];
+      // This sign-in is listed too: another of its tabs may have stored a file while the files were being read.
+      listed = [...stored, ...(this.listed() || []), scope];
       this.write(listed);
     }
     return listed.some((listedScope) => listedScope && listedScope !== scope);

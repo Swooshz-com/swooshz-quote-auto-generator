@@ -100,7 +100,7 @@ class TabRecoveryRowsTest(unittest.TestCase):
         steps = {step["name"]: step for step in run_case(self, "fileScopes")}
         key = "swooshz_session_file_scopes_v1"
         first = steps["first boot, another sign-in's file"]
-        self.assertEqual((first["value"], first["reads"], json.loads(first["list"][key])), (True, 1, ["scope-old"]))
+        self.assertEqual((first["value"], first["reads"], json.loads(first["list"][key])), (True, 1, ["scope-new", "scope-old"]))
         self.assertEqual((steps["next boot"]["value"], steps["next boot"]["reads"]), (True, 1))
         self.assertEqual(steps["purge"]["list"], {})
         self.assertEqual(steps["write with no list"]["list"], {})
@@ -111,6 +111,9 @@ class TabRecoveryRowsTest(unittest.TestCase):
         other = steps["boot, another sign-in's file"]
         self.assertEqual((other["value"], other["reads"], json.loads(other["list"][key])),
                          (True, 2, ["scope-new", "scope-other"]))
+        # A file another tab stored during the boot's read is still found by the next sign-in's boot.
+        self.assertEqual(steps["boot, a file written during its read"]["reads"], 3)
+        self.assertIs(steps["next sign-in's boot"]["value"], True)
 
     def test_line_items_in_another_order_are_the_same_draft(self):
         # The page re-sorts its line items after a tick or X; the server keeps its order. Only that order is no change.
