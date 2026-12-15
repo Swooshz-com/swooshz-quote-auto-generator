@@ -20,6 +20,7 @@
       "sqag_quote_publication_artifacts",
       "sqag_quote_publication_versions",
       "sqag_quote_ai_spend",
+      "sqag_quote_generation_admissions",
       "sqag_quote_sessions",
       "sqag_quote_templates",
       "sqag_retention_delete_authorizations",
@@ -548,6 +549,12 @@
         "sqag_quote_api_spend_attempts",
         "sqag_quote_job_authority"
       ]
+    },
+    {
+      "path": "migrations/019_quote_generation_admission_postgres.sql",
+      "sequence_no": 18,
+      "sha256": "0e76c605779c33e55341becb8f530885509223c95f33d9705ecfc0c039731937",
+      "tables": ["sqag_quote_generation_admissions"]
     }
   ],
   "database_privileges": {
@@ -569,6 +576,7 @@
     "sqag_profiles": {"privileges": ["SELECT", "INSERT", "UPDATE", "DELETE"]},
     "sqag_pricing_references": {"privileges": ["SELECT", "INSERT", "UPDATE", "DELETE"]},
     "sqag_quote_ai_spend": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
+    "sqag_quote_generation_admissions": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
     "sqag_quote_templates": {"privileges": ["SELECT", "INSERT", "UPDATE", "DELETE"]},
     "sqag_quote_sessions": {"privileges": ["SELECT", "INSERT", "UPDATE", "DELETE"]},
     "sqag_generation_runs": {"privileges": ["SELECT", "INSERT", "UPDATE"]},
@@ -692,6 +700,7 @@
       "sqag_pricing_references",
       "sqag_profiles",
       "sqag_quote_ai_spend",
+      "sqag_quote_generation_admissions",
       "sqag_quote_publication_artifacts",
       "sqag_quote_publication_versions",
       "sqag_quote_sessions",

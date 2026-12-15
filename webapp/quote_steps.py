@@ -17,6 +17,12 @@ through a paid call: the draft step ends its
 database stage right before the analysis, before the page batches (sent from pool threads) and
 before each send on its own thread.
 
+The price step keeps, with its rows, the basis they were priced on and their #334 quote outcome,
+which the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). Every
+request, straight-through or confirm-first, accepts each line the server offers to price later when
+its basis is priced, as the staff page's accept does, so it reaches export with that line "to be
+discussed" and no line drops out (`deferral_session_id`).
+
 The app does not compose this yet. The private upload store supplies originals to the draft
 and export. Private export hands a bounded, verified render batch to the runner. Export never
 writes a staff quote session, publication or forensic run.
@@ -95,6 +101,9 @@ class FeatureCores:
     pricing_unavailable_messages: frozenset[str]
     # bind_spend(operation): every gateway made inside reserves and settles its sends on it (None: none).
     bind_spend: Callable[[Any], ContextManager[Any]]
+    outcome: Callable[[dict[str, Any]], dict[str, Any]]  # draft_quote_outcome(draft): the #334 outcome
+    # project_deferred_pricing(payload, rows, auth_session, *, offer): price-later offers and receipts.
+    defer: Callable[..., list[dict[str, Any]]]
 
     @classmethod
     def from_server(cls, server) -> "FeatureCores":
@@ -117,6 +126,8 @@ class FeatureCores:
                 server.PROFILE_SELECTION_ERROR_MESSAGE,
             }),
             bind_spend=lambda operation: _bound(server.QUOTE_SPEND_CONTEXT, operation),
+            outcome=server.draft_quote_outcome,
+            defer=server.project_deferred_pricing,
         )
 
 
@@ -301,15 +312,50 @@ class FeatureSteps:
         raise StepFailed("unmapped draft result")
 
     def _price(self, request: RequestRecord) -> StepOutcome:
+        """Price the confirmed basis and keep, with the rows, the basis they were priced on and the
+        #334 quote outcome of both, which the caller's estimate money is read from."""
         basis = request.json("basis_json")
         if not isinstance(basis, dict):
             raise StepFailed("request has no basis to price")
-        payload = {**self._payload(request), **confirmed_basis(basis)}
-        pricing = self._cores.price(payload, self._workspace_view(request))
+        auth_session = self._workspace_view(request)
+        payload = self._accept_price_later(request, {**self._payload(request), **confirmed_basis(basis)},
+                                           auth_session)
+        pricing = self._cores.price(payload, auth_session)
         if pricing.blocked is not None:
             # Every refusal of the pricing chain is the reference's: review, exchange rate or authority.
             return _needs("PRICING_REFERENCE_UNAVAILABLE")
-        return StepOutcome("ok", {"line_items": pricing.line_items})
+        sections = payload.get("quote_basis_sections") or []
+        project = basis.get("project") if isinstance(basis.get("project"), dict) else {}
+        outcome = self._cores.outcome({"project": project, "quote_basis_sections": sections,
+                                       "line_items": pricing.line_items})
+        return StepOutcome("ok", {"line_items": pricing.line_items, "quote_basis_sections": sections,
+                                  "outcome": outcome})
+
+    def _accept_price_later(self, request, payload, auth_session):
+        """Accept each line the server offers to price later, as the staff page's accept does.
+
+        A service request has no person to accept a line the reference has no row for (a
+        straight-through one has no confirm call, and a confirm-first caller confirms the basis, not
+        each offer), so its confirmed basis accepts the server's own offers: the line becomes an accepted custom line
+        and its row carries the offer as its receipt. The generator then shows it "Price to be
+        discussed", out of every total. The receipt binds the request in place of a staff quote
+        session (`deferral_session_id`), and every other check of the offer is the staff one.
+        """
+        payload = {**payload, "session_id": deferral_session_id(request)}
+        offered = self._cores.defer(payload, payload.get("line_items") or [], auth_session, offer=True)
+        receipts = {row["source_basis_line_id"]: row["unmatched_pricing_offer"] for row in offered
+                    if isinstance(row, dict) and isinstance(row.get("unmatched_pricing_offer"), str)
+                    and isinstance(row.get("source_basis_line_id"), str)}
+        if not receipts:
+            return payload
+        rows = [{**row, "deferred_pricing": receipts[row["source_basis_line_id"]]}
+                if isinstance(row, dict) and row.get("source_basis_line_id") in receipts else row for row in offered]
+        sections = [{**section, "lines": [
+            {**line, "tag": "Custom", "custom_pricing": True, "custom_confirmed": True}
+            if isinstance(line, dict) and receipts.keys() & {line.get("id"), line.get("source_line_item_id")}
+            else line for line in section.get("lines") or []]}
+            for section in payload.get("quote_basis_sections") or []]
+        return {**payload, "quote_basis_sections": sections, "line_items": rows}
 
     def _export(self, request, formats, tax_rate, *, payload=None, attempt_id=None, before_render=None):
         priced = request.json("priced_json")
@@ -326,6 +372,10 @@ class FeatureSteps:
         auth_session = self._workspace_view(request)
         payload = {**payload, **confirmed_basis(basis),
                    "line_items": priced.get("line_items") or []}
+        if "quote_basis_sections" in priced:
+            # The basis the rows were priced on, with any line accepted to be priced later.
+            payload["quote_basis_sections"] = priced["quote_basis_sections"]
+        payload["session_id"] = deferral_session_id(request)
         payload = self._cores.generation_defaults(payload, auth_session)
         errors = self._cores.generation_errors(payload, auth_session)
         if errors:
@@ -489,6 +539,18 @@ def _verify_workbook(content, limit):
                 raise StepFailed("Invalid rendered workbook")
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
         raise StepFailed("Invalid rendered workbook") from exc
+
+
+def deferral_session_id(request: RequestRecord) -> str:
+    """The quote-session id a service request's price-later receipts bind to.
+
+    The staff page binds a receipt to its quote session; a service request has none, so the receipt
+    binds this id, fixed for the request and shaped unlike any staff session id (`quote-` and 24
+    hex). It names no stored session: nothing reads or writes a quote session under it.
+    """
+    digest = hashlib.sha256("\0".join(("sqag.quote-service.deferral.v1", request.workspace_id,
+                                         request.request_id)).encode("utf-8")).hexdigest()
+    return "quote-svc-" + digest[:40]
 
 
 def confirmed_basis(basis: dict[str, Any]) -> dict[str, Any]:

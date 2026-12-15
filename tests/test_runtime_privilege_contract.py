@@ -2536,7 +2536,7 @@ order by object_kind, object_schema, object_name, object_type
                     with self.assertRaises(webapp.SqagStorageAccessError):
                         webapp.require_postgres_session_role(adapter, expected_role)
 
-    def test_real_pg17_011_only_boot_health_and_requests_with_current_manifest(self):
+    def test_real_pg17_011_only_is_not_ready_until_019_then_boots_with_current_manifest(self):
         from tests.test_admission_schema_compatibility import assert_runtime_surfaces, LEGACY_LINKS
 
         prefix = tuple(m for m in self.migrations if m.sequence_no <= 10)
@@ -2553,9 +2553,21 @@ order by object_kind, object_schema, object_name, object_type
                           "014_quote_service_postgres.sql", migration_contract.QUOTE_API_READINESS_MIGRATION_ID,
                           migration_contract.QUOTE_API_UPLOADS_MIGRATION_ID,
                           migration_contract.QUOTE_API_RESULTS_MIGRATION_ID,
-                          migration_contract.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID])
+                          migration_contract.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+                          migration_contract.QUOTE_GENERATION_ADMISSION_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
-        assert_runtime_surfaces(self, url)
+        # The app needs 019's generation admissions in database mode (owner decision INT-SQAG-202612140023 on #209:
+        # the next release applies 014 to 019 together), so below 019 quote storage refuses and health fails.
+        storage = webapp.DatabaseSqagStorage(url, "test-workspace", expected_session_role="sqag_runtime")
+        with self.assertRaises(webapp.SqagStorageAccessError) as refused:
+            storage.ensure_ready()
+        self.assertEqual(refused.exception.reason, "storage_database_not_migrated")
+        with (mock.patch.object(webapp, "configured_database_url", return_value=url),
+              mock.patch.object(webapp, "configured_storage_mode", return_value="database"),
+              mock.patch.object(webapp, "configured_artifact_storage_mode", return_value="local"),
+              mock.patch.object(webapp, "configured_app_mode", return_value="local")):
+            checks = {row["name"]: row["ok"] for row in webapp.uncached_health_status()["checks"]}
+        self.assertFalse(checks["database_metadata_schema"])
         # Forward application is explicit and confined to this disposable fixture.
         with webapp.postgres_storage_connection(safe_postgres_url("sqag_migrator", database),
                                                 expected_role="sqag_migrator") as connection:

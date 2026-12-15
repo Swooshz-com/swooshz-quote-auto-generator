@@ -1700,6 +1700,8 @@ function newClientErrorReference() {
 const PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.";
 // A save refused because another tab or session saved the quote first (#209). The page keeps its work until staff choose.
 const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
+// A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
+const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
 function genericFailureMessage(data = {}) {
   const reference = typeof data === "string" ? "" : errorReferenceFrom(data);
@@ -5731,6 +5733,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   }
   if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
   else forgetRecoveryAcknowledgedDraft();
+  if (loadedFromServer && Array.isArray(options.serverFiles)) confirmServerLoadedQuoteSessionDraft(targetSessionId, options.serverFiles);
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
     window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
     persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {});
@@ -10881,14 +10884,15 @@ async function handleViewPdf(event) {
   if (pdfFileIsFresh(state.pdfFile)) return showGeneratedExportReadyModal(true);
   let pdfReady = false;
   showExcelGeneratingModal(generationLoadingModalOptions(true));
+  quoteSaveConflict.beginRun();
   try {
     await waitForUiPaint();
     const generated = await handleGenerate({ viewPdf: true });
     if (generated) pdfReady = showGeneratedExportReadyModal(true);
   } finally {
     if (!pdfReady) hideExcelGeneratingModal();
-    // A refused save during generation is said once "Generating PDF" closes (#209).
-    if (!pdfReady) quoteSaveConflict.report();
+    // A refused save or a stopped run is said once "Generating PDF" closes (#209).
+    if (!pdfReady) quoteSaveConflict.reportAfterRun();
   }
 }
 
@@ -16603,6 +16607,17 @@ function rememberConfirmedQuoteSessionDraft(sessionId, draftKey, draftFileKey = 
   }
 }
 
+// A quote opened from the server's own copy holds nothing unsaved, so a step tab or Back to Dashboard does not save
+// it again and its version stays (#517, owner Q2 A). Its files count as saved only when the page holds exactly the
+// files the server listed, so a file the server lacks is still sent with the next save. The server's list carries no
+// content fingerprints, so they are left out of that comparison.
+function confirmServerLoadedQuoteSessionDraft(sessionId, serverFiles) {
+  const pageFiles = sessionFileRecordsFromDraft();
+  const withoutFingerprints = (files) => quoteSessionDraftFileComparisonKey(files.map((file) => ({ ...file, content_fingerprint: "" })));
+  if (withoutFingerprints(pageFiles) !== withoutFingerprints(serverFiles)) return;
+  rememberConfirmedQuoteSessionDraft(sessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey(pageFiles));
+}
+
 function quoteSessionDraftFilesAreConfirmed(sessionId, draftFileKey) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   return Boolean(
@@ -19666,6 +19681,12 @@ async function handleGenerate(options = {}) {
 }
 
 function generationFailureMessages(data, submittedVersion, blocked = false) {
+  if (data?.reason_code === "superseded_generation") {
+    // The newer run publishes to the quote; Reopen loads it.
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
+    return quoteSaveConflict.reportRun({ message: GENERATION_SUPERSEDED_MESSAGE, title: "Excel stopped" })
+      ? [] : [GENERATION_SUPERSEDED_MESSAGE];
+  }
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
@@ -20734,8 +20755,8 @@ const whatsNewPanel = new WhatsNewPanel({
   backdrop: elements.whatsNewBackdrop,
 });
 
-function showQuoteNotSavedModal(message) {
-  showExcelGeneratingModal({ eyebrow: "Quote workspace", title: "Quote not saved", message });
+function showQuoteNotSavedModal(message, title = "Quote not saved") {
+  showExcelGeneratingModal({ eyebrow: "Quote workspace", title, message });
   elements.excelGeneratingSpinner.hidden = true;
   elements.excelGeneratingActions.hidden = false;
   elements.excelGeneratingActionButton.hidden = true;
@@ -20774,10 +20795,28 @@ class QuoteSaveConflict {
   }
 
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
-  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE } = {}) {
+  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE, title } = {}) {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
-    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE);
+    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE, title);
     return true;
+  }
+
+  // A run that ended for its own reason (a newer Excel stopped it, #209) says that reason, also when the Excel or
+  // PDF button asks again after its "Generating" dialog closes.
+  reportRun(notice) {
+    this.runNotice = notice;
+    return this.report(notice);
+  }
+
+  beginRun() {
+    this.runNotice = null;
+  }
+
+  // Asked once the "Generating" dialog closes: the run's own reason if it gave one, else a refused save.
+  reportAfterRun() {
+    const notice = this.runNotice || {};
+    this.runNotice = null;
+    return this.report(notice);
   }
 
   // The "Quote not saved" dialog offers the two choices while the page holds work it cannot save.
@@ -21202,6 +21241,7 @@ function wireEvents() {
       return;
     }
     showExcelGeneratingModal(generationLoadingModalOptions(false));
+    quoteSaveConflict.beginRun();
     await waitForUiPaint();
     let generated = false;
     try {
@@ -21209,8 +21249,8 @@ function wireEvents() {
       if (generated) await downloadCurrentExcelFile();
     } finally {
       hideExcelGeneratingModal();
-      // A refused save during generation is said once "Generating Excel" closes (#209).
-      if (!generated) quoteSaveConflict.report();
+      // A refused save or a stopped run is said once "Generating Excel" closes (#209).
+      if (!generated) quoteSaveConflict.reportAfterRun();
     }
   });
   elements.sideViewPdfButton.addEventListener("click", handleViewPdf);

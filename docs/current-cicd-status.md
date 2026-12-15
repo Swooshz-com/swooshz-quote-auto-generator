@@ -239,6 +239,20 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Before the readiness check, `Validate app` provisions the hosted Ubuntu
   runtime with `libreoffice-calc`, `fontconfig`, `fonts-liberation`, and
   `fonts-crosextra-carlito` using the runner's package manager.
+- Runner apt sources: the `ubuntu-24.04` runner image ships a
+  `packages.microsoft.com` apt source that no CI job installs from. On 14 Dec
+  2026 it answered 403 on at least nine CI runs, and `apt-get update` then failed the job
+  before any test ran. So each job that runs apt-get or
+  `playwright install --with-deps` (the three `Validate app` work jobs and the
+  click budget test) first runs `sudo "$(command -v python)"
+  scripts/ci_drop_apt_source.py --host packages.microsoft.com`. It deletes each
+  file in `/etc/apt/sources.list.d` whose every active entry fetches from that
+  host, refuses (deleting nothing) when the host is in `sources.list` or shares
+  a file with another host, and fails if any entry still uses it afterwards.
+  Ubuntu's own sources stay, so a real install failure still fails the job; there
+  is no retry. `tests/test_ci_apt_sources.py` runs the script on runner-shaped
+  apt folders and fails when any workflow job runs apt-get, `apt` or a Playwright
+  system-dependency install without that exact step earlier in the job.
 - Deployed Nixpacks uses the already-pinned Nixpkgs archive and Nix package
   attributes, rather than the Ubuntu Apt names used by CI:
 
@@ -269,7 +283,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   the retrospective fixture and security gates pass (`!cancelled()` with those
   three results, so they also start when `nixpacks-contract` failed), each on
   `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
-  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, LibreOffice and fonts with the readiness check,
+  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, the runner apt source drop, LibreOffice and fonts with the readiness check,
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
   assertion). Each has its own service container, so database tests stay one at
   a time inside a job and never share a database server.
@@ -287,7 +301,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     and the seconds per file (artifact `python-test-report-N`, kept 30 days).
   - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
     contract, then `npm run playwright:rehearsal-check`.
-  - `Validate app` (`validate`): waits for the three work jobs with
+  - `Validate app` (`validate`): a required check on `main` (see Required
+    Checks below). It waits for the three work jobs with
     `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
@@ -335,8 +350,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - `Quote Basis click budget: test` (`quote-basis-click-budget-test`): runs after
   the retrospective fixture and security gates pass (the default condition, so a
   failed gate skips it and a cancel stops it), on `ubuntu-24.04` with a 20-minute
-  timeout and no secrets. It installs the locked Node and Python dependencies and
-  Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
+  timeout and no secrets. It installs the locked Node and Python dependencies,
+  drops the runner's Microsoft apt source and installs Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
   in `scripts/lib/basis-click-probe.mjs`, shared with Pass A of the live-data test). It
   fails when a Quote Basis tick or X writes the browser copy more than once,
   rewrites unchanged reference files, re-renders or rebuilds the list, saves the
@@ -344,7 +359,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   over its byte, long-frame or input-to-paint budget. It does the same on that
   quote reopened at the largest real quote's size, where the byte budgets come
   from the quote's own browser copy.
-- `Quote Basis click budget` (`quote-basis-click-budget`): the required check
+- `Quote Basis click budget` (`quote-basis-click-budget`): a required check
   on `main` (see Required Checks below). It waits for the three gates and the
   test job with `if: ${{ always() }}` and a 5-minute timeout, checks out, and
   runs only its wait step, so a failed or cancelled job can never skip it into
@@ -417,7 +432,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   its argument, base-URL and read-only refusals. It runs every profile twice: once on a file-storage server,
   and once on a database-storage server in live's modes (`SQAG_STORAGE_MODE=database`,
   `SQAG_ARTIFACT_STORAGE_MODE=object`) built by `tests/disposable_database_mode.py`: a uniquely named
-  database on the job's disposable PostgreSQL 17 service, migrations through 013 as on live, the runtime
+  database on the job's disposable PostgreSQL 17 service, migrations through 019 (live's 013 plus the 014 to 019 batch the next release applies first; the app needs 019), the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
   created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All eight browser steps remain gated by the successful
   `runtime_prerequisites` privilege-contract validation in their own job (the

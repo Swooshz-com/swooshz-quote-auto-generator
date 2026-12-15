@@ -33,6 +33,7 @@ QUOTE_API_SERVICE_CUSTODY_ROUTINE = "sqag_quote_api_service_custody_ready"
 QUOTE_API_SERVICE_CUSTODY_TABLES = (
     "sqag_quote_job_authority", "sqag_quote_api_spend_attempts", "sqag_quote_api_events",
 )
+QUOTE_GENERATION_ADMISSION_MIGRATION_ID = "019_quote_generation_admission_postgres.sql"
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
     "003_object_artifact_metadata.sql",
@@ -51,6 +52,7 @@ MIGRATION_FILE_NAMES = (
     QUOTE_API_UPLOADS_MIGRATION_ID,
     QUOTE_API_RESULTS_MIGRATION_ID,
     QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+    QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
 )
 
 EXPECTED_TABLES = frozenset(
@@ -69,6 +71,7 @@ EXPECTED_TABLES = frozenset(
         "sqag_pricing_references",
         "sqag_quote_sessions",
         "sqag_quote_ai_spend",
+        "sqag_quote_generation_admissions",
         "sqag_quote_templates",
         "sqag_object_artifacts",
         "sqag_generation_runs",
@@ -505,6 +508,14 @@ TABLE_SPECS = (
         _cols("workspace_id:text", "job_id:text", "session_id:text", "actor_id:text",
               "incarnation:text", "claim_token:text", "category:text", "attempts_json:text"),
         (_c("p", "workspace_id,job_id"),
+         _c("f", "workspace_id,session_id", referenced_table="sqag_quote_sessions",
+            referenced_columns="workspace_id,session_id", on_delete="c")),
+    ),
+    TableSpec(
+        "sqag_quote_generation_admissions",
+        _cols("workspace_id:text", "session_id:text", "admission_seq:bigint", "active_run_id:text",
+              "draft_version:text", "admitted_at:text"),
+        (_c("p", "workspace_id,session_id"),
          _c("f", "workspace_id,session_id", referenced_table="sqag_quote_sessions",
             referenced_columns="workspace_id,session_id", on_delete="c")),
     ),
@@ -1377,6 +1388,10 @@ MIGRATION_OBJECTS = (
         QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
         tables=tuple(TABLE_SPECS_BY_NAME[name] for name in QUOTE_API_SERVICE_CUSTODY_TABLES),
         routines=(ROUTINE_SPECS_BY_KEY[("public", QUOTE_API_SERVICE_CUSTODY_ROUTINE, "text")],),
+    ),
+    MigrationObjectSpec(
+        QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
+        tables=(TABLE_SPECS_BY_NAME["sqag_quote_generation_admissions"],),
     ),
 )
 

@@ -3,7 +3,7 @@
 #334 rows 3 and 4. A draft (`quote_basis_sections` plus `line_items`) becomes Detected booth facts and
 three buckets, Matched, Review and Unmatched, with each line's price-ref id, size, quantity rule,
 evidence, confidence and price status, and totals over the priced lines only. It is built from the
-draft on demand and never stored.
+draft on demand; only the quote service's price step keeps one, with the rows it priced.
 
 The bucket rule is the Quote Basis's (`basisPricingGroup` in `webapp/static/app.js`), which keeps its
 own copy because the browser regroups on every edit; `tests/test_quote_outcome.py` holds the two to

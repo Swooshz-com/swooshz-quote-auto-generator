@@ -165,9 +165,14 @@ confirm that basis before pricing, by sending equal current `basis_revision` and
 from successful analysis. Exports require successful pricing of that same confirmed
 revision. BasisView exposes nullable `priced_basis_revision`: null before pricing,
 then the current revision after success, even when some prices remain unresolved.
-A changed basis, book or layout resets it and invalidates prior confirmation, prices
-and links; stale commands return BASIS_STALE. Revise notes and queue another draft
-to resolve scope; no internal brief file is exposed for user approval.
+A changed basis resets it and invalidates prior confirmation, prices and links;
+stale commands return BASIS_STALE. When the tenant admin changes the active price
+book, profile or tax after a draft, price and export do not refuse: each takes the
+tenant's current book, profile and tax when it is admitted, records them with its
+job and runs on them, with no redraft (owner decision INT-SQAG-202612140018 Q2 B).
+Export keeps the line prices of the price job it follows. A change after a job is
+admitted stops that job at claim with AUTH_REQUIRED. Revise notes and queue another
+draft to resolve scope; no internal brief file is exposed for user approval.
 
 ## Endpoints
 
@@ -188,6 +193,11 @@ Schema checks supplement, never replace, authorisation.
 | GET | `/api/v1/quote-requests/{id}` | Read safe basis. |
 | GET | `/api/v1/quote-requests/{id}/result` | Read committed estimate. |
 | GET | `/api/v1/quote-requests/{id}/artifacts/{kind}` | Read authenticated estimate artifact. |
+
+Service keys call create, draft and the four reads. A confirm-first key also calls
+price and export; a straight-through key never does (SCOPE_DENIED), because its flow
+prices and exports with no confirm call (owner decision INT-SQAG-202612140018 Q1 A).
+The spec's `x-audiences` and `x-caller-policies` carry this per operation.
 
 For service callers the price step accepts only the request ID and persisted basis
 revision with explicit confirmation, never editable rows, prices, grants or catalog
@@ -360,7 +370,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "status": "priced",
         "unit_price": "10.00",
         "amount": "120.00"
-      }
+      },
+      "bucket": "matched",
+      "price_status": "priced"
     },
     {
       "description": "Synthetic custom feature",
@@ -372,7 +384,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "unit_price": null,
         "amount": null,
         "display": "price to be discussed"
-      }
+      },
+      "bucket": "unmatched",
+      "price_status": "deferred"
     }
   ],
   "totals": {
@@ -464,6 +478,29 @@ If any line is unresolved, totals status is partial, full `subtotal` and `total`
 are null, and the unresolved count is exact. Configured tax may show its approved
 label/rate but its amount stays null on a partial estimate.
 
+Each estimate line also carries the quote outcome's (`webapp/quote_outcome.py`)
+`bucket` (`matched`, `review` or `unmatched`) and `price_status` (`priced`,
+`included`, `deferred` or `unresolved`), and nothing else from it: the quantity
+rule, evidence page, confidence and price-ref id stay internal (the owner's
+decision on the outcome's caller fields). The
+service price step keeps the outcome of its priced rows, and the estimate money
+is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
+and the staff Quote Basis bucket and total the same lines alike. A row priced by
+a catalogue grant, a staff price or Included shows that price; a line priced
+later (`deferred`) or with no grant (`unresolved`) is unresolved. Included is a
+verified price of nothing (`0.00`), never a placeholder. A row the outcome cannot
+tie to exactly one Output line, whose size differs from the line's, or whose
+price is in another currency or finer than a cent, is unresolved. Amounts are in
+cents (`currency_decimal_places` 2), as the generator rounds them.
+
+A service request has no one to accept each offer (a straight-through request
+has no confirm call; a confirm-first caller confirms the basis), so its price
+step accepts each line the server offers to price later, as the staff page's accept does: the line
+becomes an accepted custom line, its row carries the offer's receipt, and the
+export shows it "Price to be discussed", out of every total. The receipt binds
+the request in place of a staff quote session; every other check of the offer is
+the staff one.
+
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
 subtotal is the sum; configured tax amount is subtotal times rate rounded half-up;
@@ -476,8 +513,10 @@ acceptance or payment obligation. Partial examples above have no full total.
 Every mutation requires a single `Idempotency-Key`: 1 to 128 ASCII characters,
 starting alphanumeric, then alphanumeric, dot, underscore or hyphen. No whitespace,
 commas or duplicate headers. Scope keys by tenant, caller, HTTP method and exact
-resource path. Validate and authorise before checking replay. Canonicalise validated
-JSON with sorted keys and decoded file SHA-256 digests. Persist that digest,
+resource path. Check the body's JSON shape and authorise before checking replay;
+files are decoded and their content checked only after, for a new command, so a
+replay decodes nothing. Canonicalise the JSON with sorted keys, each file given by
+the SHA-256 of its base64 text. Persist that digest,
 captured authority revision and original job/request identity atomically before
 enqueue. Same key/body returns the original 202 receipt without another work quota
 or gateway call; changed body gives 409 IDEMPOTENCY_CONFLICT. Rotation preserves

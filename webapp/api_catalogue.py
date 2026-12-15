@@ -239,9 +239,12 @@ def create_request() -> Field:
 
 # Every operation is answered today by the disabled admission boundary (503 or 404).
 _ADMISSION = "webapp.server:QuoteRunnerHandler.dispatch_quote_admission"
-# Design-tool keys run create, draft and the reads; price and export stay staff-only (owner, revision 3).
+# Design-tool keys run create, draft and the reads. Confirm-first keys also price and export; a
+# straight-through key never calls them, its flow prices and exports with no confirm call (owner
+# E5 Q1 A, INT-SQAG-202612140018).
 _SERVICE_AND_STAFF = frozenset({"service", "staff"})
 _BOTH_POLICIES = frozenset({"confirm_first", "straight_through"})
+_CONFIRM_FIRST = frozenset({"confirm_first"})
 
 CATALOGUE = ApiCatalogue((
     Operation(
@@ -268,14 +271,15 @@ CATALOGUE = ApiCatalogue((
         request=obj(quote_request_id=Field("string", nonblank=True), basis_revision=_REVISION,
                     confirmed_basis_revision=_REVISION),
         response=_ACCEPTED_JOB, request_schema="PriceRequest", staff_request_schema="StaffPriceRequest",
-        response_schema="AcceptedJob"),
+        response_schema="AcceptedJob", audiences=_SERVICE_AND_STAFF, caller_policies=_CONFIRM_FIRST),
     Operation(
         "export", "quote.write", "POST", "/api/v1/quote-requests/{id}/exports", _ADMISSION, "job",
         "Queue estimate exports", "stable", from_states=("awaiting_confirmation",),
         mask_bit=3, path_params=(_REQUEST_ID,),
         request=obj(basis_revision=_REVISION, confirmed_basis_revision=_REVISION,
                     formats=Field("array", item=Field("string", enum=ARTIFACT_KINDS))),
-        response=_ACCEPTED_JOB, request_schema="ExportRequest", response_schema="AcceptedJob"),
+        response=_ACCEPTED_JOB, request_schema="ExportRequest", response_schema="AcceptedJob",
+        audiences=_SERVICE_AND_STAFF, caller_policies=_CONFIRM_FIRST),
     Operation(
         "poll", "quote.read", "GET", "/api/v1/jobs/{job_id}", _ADMISSION, "sync", "Poll job", "stable",
         mask_bit=4, path_params=(("job_id", Field("string", nonblank=True)),), response_schema="JobView",

@@ -298,6 +298,32 @@ class UploadCases:
         self.assertEqual(self.counts(), (1, 1, 1))
         self.assertEqual(self.provider.calls, original)
 
+    def test_s1_6_a_create_replay_answers_from_its_receipt_before_any_base64_decode(self):
+        # PR 510 G2 L6: the receipt lookup digests the parsed envelope with each encoded file
+        # replaced by the SHA-256 of its base64 text, so a replay decodes nothing.
+        model = ("design.glb", "model/gltf-binary", glb(booth_glb_document()))
+        first_upload = create_body(model=model, notes="Check the booth walls.")
+        accepted = self.create(first_upload)
+        changed_render = create_body([("front.png", "image/png", png(2, 2))], model=model,
+                                     notes="Check the booth walls.")
+        broken = json.loads(first_upload)
+        broken["design_files"][0]["data_url"] = "data:image/png;base64,!!not-base64!!"
+        decoded = mock.Mock(wraps=base64.b64decode)
+        with mock.patch("base64.b64decode", decoded), \
+                mock.patch.object(server, "validate_draft_media", side_effect=AssertionError("media decoded")):
+            replay = self.create(json.dumps(json.loads(first_upload), indent=2).encode())
+            self.assertEqual((replay.replayed, replay.request_id, replay.job_id),
+                             (True, accepted.request_id, accepted.job_id))
+            for name, raw in (("changed encoded file", changed_render),
+                              ("invalid base64 under a used key", json.dumps(broken).encode())):
+                with self.subTest(body=name):
+                    self.assert_error("IDEMPOTENCY_CONFLICT", self.create, raw=raw)
+        self.assertEqual(decoded.call_count, 0)
+        self.assertEqual(self.counts(), (1, 1, 1))
+        # A new key still decodes and validates every file before any reservation.
+        self.assert_error("DESIGN_REQUIRED", self.create, raw=json.dumps(broken).encode(), key="fresh")
+        self.assertEqual(self.counts(), (1, 1, 1))
+
     def test_a_capped_tenant_is_refused_before_any_reservation_or_put(self):
         first = self.create(key="one")
         self.create(key="two")
@@ -655,7 +681,9 @@ class UploadCases:
                 def fault():
                     nonlocal transactions
                     transactions += 1
-                    target = transactions == 2
+                    # The service's third transaction commits the request, job and receipt (the
+                    # first looks up the receipt before any decode, the second reserves the upload).
+                    target = transactions == 3
                     with self.runtime() as connection:
                         yield connection
                         if target and outcome == "rollback":
@@ -988,7 +1016,7 @@ class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
 
 @unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
 class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
-    migration_head = "018_quote_api_service_custody_postgres.sql"
+    migration_head = "019_quote_generation_admission_postgres.sql"
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin
@@ -1049,6 +1077,7 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
             self.assertEqual(pending["blockers"], [])
             self.assertEqual(pending["pendingMigrationIds"], [migrations.QUOTE_API_UPLOADS_MIGRATION_ID,
                                                               migrations.QUOTE_API_RESULTS_MIGRATION_ID,
+                                                              migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
                                                               self.migration_head])
             through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
             self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],

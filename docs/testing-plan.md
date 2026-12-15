@@ -254,6 +254,7 @@ branch-protection setting is changed by this contract.
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
 | Coverage selection and omissions | `tests.test_ci_coverage_matrix`; `tests.test_ci_test_shard` | Discovery rejects command drift, a changed `Validate app` job or workflow header (against the pinned copy), failure suppression, a broken Python test matrix, a required check that a failed job can skip into a pass, undocumented package browser scripts and unexplained scope-based skips. The shard tests prove the leg split covers every tracked file once and that the exactly-once check fails each blocked case. It does not execute browser journeys or enforce GitHub required checks. |
+| Runner apt sources | `tests.test_ci_apt_sources` | Discovery runs `scripts/ci_drop_apt_source.py` on synthetic apt folders laid out as on the `ubuntu-24.04` runner (one-line and deb822 files, commented and disabled entries, lookalike hosts, mixed files and the main list refused with nothing deleted) and fails when a workflow job runs apt-get, `apt` or a Playwright system-dependency install without the exact drop step before it. It does not run apt; the real runner run with that source answering 403 is recorded on the CI task. |
 
 ### Declared CI test commands
 
@@ -614,8 +615,9 @@ the owner-approved CI lane.
 - Standard service rows (Project management fee, Waste disposal) and the red quote exclusions: run `python -m unittest tests.test_standard_service_rows tests.test_standard_service_rows_browser tests.test_quote_exclusions`. They cover rows offered once on new quotes only (drafts saved before them stay as saved), matching suggestions not duplicated (judged by the line's own words, so priced lines under a section titled "Project Management" keep their price), older drafts reopened through the page restore staying as saved after Reset and Re-Analyse, tick (Included at zero) and X kept through Re-Analyse and reopen, Reset Draft returning both rows to Confirm (also after the Dashboard and Modify, in the browser), and the exclusions printed in red below the totals and before Terms & Conditions in the XLSX and, where LibreOffice is installed, the PDF.
 - Step messages and failures you can see: run `python -m unittest tests.test_step_messages_browser tests.test_analysis_failure_rule tests.test_exchange_rate_refusal`. Step messages show in one bottom-right popup (`StepMessagePopup` in `app.js`, fed by `renderMessages`): an error stays until its X or Escape, the end of its cause (each message names its source: a new analysis clears the analysis error, a cleared review the review error) or the Dashboard; a closed error with a source stays closed for the same cause, one without a source shows again on the next failure (the Excel refusal is pressed three times), and an open one is not rewritten; a warning fades and never hides an error. Output's own warnings keep their list spacing. A blocked analysis with a support reference shows in the popup; the missing-details blocker keeps its banner. Covered: an analysis with nothing quotable (wrong upload; the server's rule `no_usable_quote_basis` gives `reason_code` `no_quote_basis`) asks for booth renders and says it was still charged; an Excel refused after the quote's company profile was deleted; Next while offline; a save refused for its exchange rate (`reason_code` `exchange_rate_invalid`). Every analysis normalisation failure names its rule or error class as `normalization_rule` in the attempt, failure and block records, never model text. Scripts that read page errors read `#stepMessagePopup` (the rehearsal check counts its errors).
 - Duplicate Quote: run `python -m unittest tests.test_duplicate_quote_browser tests.test_view_only_quotes tests.test_quote_flow_reliability tests.test_output_reference_selection`. A copy lands where its source ended: a confirmed quote's copy opens at Output with the same customer, company, Quote Basis decisions and Output rows (rows deleted in Output stay deleted, typed prices and wording stay), its catalogue rows priced in place for the copy through Confirm's selection request without rebuilding Output from the basis (`priceDuplicatedOutput`; `tests.test_output_reference_selection` covers the edited subset), with no Excel or PDF until Generate; a quote at Quote Basis gives a copy at Quote Basis; Modify still opens a finished quote at Output; the source never changes. A Duplicate is an exact copy for whoever makes it (INT-SQAG-202611270013): the copied Customer checkpoint names the copy and its maker when the copy shows exactly the Customer details and pricing reference its source acknowledged (`restampCopiedCustomerStepCheckpoint`), so an admin's copy of another staff member's finished quote also opens at Output, priced for the copy, without Next in Customer again. Both browser tests compare each copy's saved state field by field with its source's (own quote at Output and at Quote Basis, admin copy); `scripts/lib/copied-quote-state.mjs` names what a copy may differ in: ids, owner, timestamps, files, and the source's prices outside the copy's Output. A copy that is not priced (changed Customer details or pricing reference, a refused or failed request) keeps its source's Output and Reset rows with the catalogue rows asking for a price, and is never rebuilt from the basis; a checkpoint the copy cannot take is dropped, so the copy never names its source.
-- Two browsers on one quote (stale saves): run `python -m unittest tests.test_stale_quote_saves_browser tests.test_view_only_quotes tests.test_duplicate_quote_browser tests.test_older_quote_reopen_browser tests.test_pricing_spatial_context` and `python -m unittest tests.test_webapp -k stale_browser_save`. A save the server refuses (409 `quote_draft_stale`: another tab or browser saved the quote first) is never silent and never written over the other save: on every path (an Output price, a step tab, Back to Dashboard, Next, Confirm, Generate, an analysis that finishes after the other browser saved) the page keeps its work and shows the existing "Quote not saved" dialog with a plain conflict message and two choices (`QuoteSaveConflict` in `app.js`): "Save as a new quote" copies the page into a new quote the way Duplicate Quote copies a saved one (`saveDraftAsNewQuote`, shared with Duplicate), opens it and shows its reference, leaving the other quote unchanged; "Reopen" opens the saved quote and drops the changes on the page. A refused save, Next, Confirm, Generate, the analysis, Back to Dashboard, the brand and Logout say so every time and stay on the quote; a step tab, background saves and a restored page say so once per refusal. A reload or a new sign-in (after the session ends) keeps a held quote open and shows the dialog, instead of leaving it for the Dashboard where Modify would load the server copy over it. A held copy left by the earlier build (one shared copy for all tabs) opens on the quote with the dialog, not on the Dashboard (`tests.test_tab_recovery_browser`). Not covered: an older browser copy saved before copies carried their quote's version, if it is already on the Dashboard, is replaced by New Quote, Modify or Logout there without asking. The rendered test runs two browser contexts as one user and checks each path (including Close, more edits, then Back to Dashboard, the brand and Logout asking again, a new sign-in staying on the held quote with the dialog, and Modify of the new quote keeping the work), the saved records (the first quote byte for byte unchanged, the new quote holding the second browser's work, a finished analysis kept at Quote Basis and priced by Confirm) and the dialog at 1440 and 375 px.
+- Two browsers on one quote (stale saves): run `python -m unittest tests.test_stale_quote_saves_browser tests.test_view_only_quotes tests.test_duplicate_quote_browser tests.test_older_quote_reopen_browser tests.test_pricing_spatial_context` and `python -m unittest tests.test_webapp -k stale_browser_save`. A save the server refuses (409 `quote_draft_stale`: another tab or browser saved the quote first) is never silent and never written over the other save: on every path (an Output price, a step tab, Back to Dashboard, Next, Confirm, Generate, an analysis that finishes after the other browser saved) the page keeps its work and shows the existing "Quote not saved" dialog with a plain conflict message and two choices (`QuoteSaveConflict` in `app.js`): "Save as a new quote" copies the page into a new quote the way Duplicate Quote copies a saved one (`saveDraftAsNewQuote`, shared with Duplicate), opens it and shows its reference, leaving the other quote unchanged; "Reopen" opens the saved quote and drops the changes on the page. A refused save, Next, Confirm, Generate, the analysis, Back to Dashboard, the brand and Logout say so every time and stay on the quote; a step tab, background saves and a restored page say so once per refusal. A reload or a new sign-in (after the session ends) keeps a held quote open and shows the dialog, instead of leaving it for the Dashboard where Modify would load the server copy over it. A held copy left by the earlier build (one shared copy for all tabs) opens on the quote with the dialog, not on the Dashboard (`tests.test_tab_recovery_browser`). A quote reopened from the server and left unchanged is not saved again by a step tab or Back to Dashboard, so its version stays and the other browser's next save goes through without the dialog; the first real change saves it, and a file the page holds that the server lacks is sent with that save (`confirmServerLoadedQuoteSessionDraft`). Not covered: an older browser copy saved before copies carried their quote's version, if it is already on the Dashboard, is replaced by New Quote, Modify or Logout there without asking. The rendered test runs two browser contexts as one user and checks each path (including Close, more edits, then Back to Dashboard, the brand and Logout asking again, a new sign-in staying on the held quote with the dialog, and Modify of the new quote keeping the work), the saved records (the first quote byte for byte unchanged, the new quote holding the second browser's work, a finished analysis kept at Quote Basis and priced by Confirm) and the dialog at 1440 and 375 px.
 - What each Excel run used (its exact resources): run `python -m unittest tests.test_generation_input_binding tests.test_quote_template_generation tests.test_staff_paths_unchanged`. Every staff Excel or PDF run whose generator started records, in its run record (`input_binding` in the generation manifest), the profile (id, source and the digests of its content, layout and layout rules), the pricing reference (id, source, catalogue digest, currency and the digest of the exact catalogue file handed to the generator), the quote template (id, how it was chosen, save number, built-in or saved, and digest), the quote's commercial-state digest and the draft version the run was admitted on (marked checked when the request named it). The values are read on the server from what the generator was handed, never from digests or snapshots the browser sent, and are ids and digests only (no names, prices or quote text). A published quote's proof names the same template and draft version. The test drives the staff job path on SQLite and file storage with a stubbed generator and checks a tagged template, a run without a draft version, a generator crash, forged browser fields, later admin edits of the pricing reference, template and profile leaving the stored record and proof unchanged, the record surviving compaction, and proofs written before these fields still reading as current. Not covered here: the quote service's export step (its own receipts) and Postgres (the same code path; `tests.test_publication_storage_postgres` runs the publication journey there in CI).
+- Which Excel run publishes (latest admitted run wins): run `python -m unittest tests.test_generation_admission`. Every staff Excel or PDF run on a saved quote is admitted under the quote's lock (PostgreSQL advisory lock, SQLite `begin immediate`, file mode the quote's own lock): admission adds one to the quote's admission count in `sqag_quote_generation_admissions` (migration 019; file mode keeps it in the app's memory), makes the run the active one and binds it to the draft version it read, also when the request named no version. Staging and publication check that the run is still the active one before they check the version, so admission order decides and never completion order; any other run ends `superseded_generation` with nothing published and the stopped tab shows the owner's message ("A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.") in the Excel dialog with its Reopen button. The tests turn the G0 invariant model into one case per row (idle, active, staged and published runs; a later admission, a failed active run, a save after admission and a run naming no version) and run each in file storage and SQLite with object and database artifacts, plus a PDF run, a stale admission, the browser message and the direct `/api/generate` route (409, as for a stale draft). On PostgreSQL 17 (CI, `SQAG_TEST_POSTGRES_*`) the same rows run as the runtime role with object artifacts, and two real-lock cases show each side waits on the advisory quote lock while the other holds it. Below 019 the app's health check fails and quote storage refuses in database mode (owner decision INT-SQAG-202612140023: the next release applies 014 to 019 together): `tests.test_runtime_privilege_contract` (011-only database) and `tests.test_disposable_database_mode` (the CI database runs on `APP_MIGRATION_HEAD`). Not covered: a quote that was never saved (no revision to bind; the browser always saves before it generates).
 - Several tabs and refresh (each tab its own copy): run `python -m unittest tests.test_tab_recovery_browser tests.test_stale_quote_saves_browser tests.test_older_quote_reopen_browser tests.test_startup_profile_recovery` and `python -m unittest tests.test_webapp -k session_state -k modify_dashboard_quote`. Each tab keeps its own browser copy (quote, view, unfinished Dashboard action, sign-in marker and files, keyed by a tab id in sessionStorage; `BrowserTabRecovery` in `app.js`): a refresh restores only that tab's quote and files, a new or duplicated tab opens the Dashboard (a duplicate is told apart by asking the original tab over a BroadcastChannel), and New Quote in one tab leaves the others' files alone. On refresh the server copy wins: a copy that still matches the version the server acknowledged (opened from the server or saved by this tab, by a step tab, Next on Quote Basis or an Output edit; the stored copy is compared as saved, by a fingerprint that ignores field order and Output's rendered copy of its rows, before the restore normalises it) is replaced by a newer server copy, and a copy holding a change the server lacks stays open with the existing "Quote not saved" dialog. A copy left by the earlier build is adopted once by the first new tab. Logout and a changed sign-in remove every tab's copies and files: a tab that refreshes, or a fresh tab, under another sign-in removes them all at boot (`verifyBrowserRecoveryScopeIsolation` in `scripts/playwright-smoke.mjs` checks both). The rendered test uses two browser contexts and synthetic data (no AI calls) and fails on the build before per-tab copies. Not covered: a line decision saved on its own (Quote Basis X or tick) counts as unacknowledged until the next whole-quote save, so a refresh in between asks instead of loading the newer server copy; a tab whose original is frozen in the background past 400 ms is treated as new (it keeps its copy) rather than as a duplicate.
 - Reset Draft and the exchange rate: run `python -m unittest tests.test_reset_draft_confirm_browser tests.test_exchange_rate_refusal`. Reset Draft on every step asks first in one dialog (`ResetDraftConfirm` in `app.js`): "Reset this step? Your changes on this step will be lost.", and on Customer also "This also clears Quote Basis and Output.". Cancel, Escape or a click beside the dialog change nothing; Reset Draft in the dialog clears the step as before. An exchange rate of 0, below 0, blank or text keeps Customer Next off with the field's message, and every quote route (`/api/jobs`, `/api/draft`, `/api/generate`, `/api/line-items/normalize`, `/api/quote-sessions`) refuses a rate it names but cannot use with a 400 before any work (`quote_exchange_rate_refusal` in `server.py`); a request that names no rate keeps 1. A browser script that presses Reset Draft also presses Reset Draft in the dialog.
 - Quotes made by another staff member: run `python -m unittest tests.test_view_only_quotes`. An admin opens one view only: every step with content reads, files download, one note says so, and nothing is written, generated or sent to the AI; the server refuses every save of it and never makes a copy under a new id. Staff see no more than before; own quotes, and the Customer lock after a changed recovery scope, are unchanged. Leaving view only gives every control back: an own quote and a New Quote opened right after one, in the same page, edit and save a Customer field and match a page that never viewed one. The release walk (`tests/test_rehearsal_check.mjs`, Pass A) records such a quote as view only and click-probes only quotes the login can edit.
@@ -804,6 +806,12 @@ the owner-approved CI lane.
   the browser harness clock), never by patching `time`, and cover idle expiry,
   cookie renewal flags, the ended-session sign-in note and 401 recovery. Retired local login/callback
   tests must prove safe refusal and no provider calls even with former settings.
+  A staff quote delete writes its `quote_session_delete_attempt` record before the
+  reply on every outcome, the untrusted-host and quote-API refusals made before any
+  route included (`tests.test_internal_password_identity_continuity`). Dashboard
+  401 recovery has a hand-run script no test or CI job reaches:
+  `node scripts/playwright-dashboard-auth-recovery.mjs` must pass end to end after
+  a change to that recovery.
   Retain old-cookie rejection, logout state-cookie cleanup and exact historical
   owner IDs. Independent Platform behavior must use local synthetic adapters only.
 - CI/CD, package scripts, dependency setup, or workflow files: validate the YAML/script syntax when possible, run the nearest local command, and update `docs/current-cicd-status.md`.
@@ -1040,8 +1048,9 @@ Dashboard search, protected download identity, and actual XLSX row amounts.
 Its Output price-edit debounce check runs the real commit and save-queue code on
 a fake clock: Enter commits, the render's nested change and focusout cannot commit
 again, a second edit replaces the first timer, and the one save fired by hand
-carries the last price. Two broken copies of that code (a queue that keeps the old
-timer, a commit that saves at once) must fail it. Browser checks that a draft save
+carries the last price. Each queued save waits the app's 650 ms delay. Three broken
+copies of that code (a queue that keeps the old timer, a commit that saves at once,
+a delay of 0) must fail it. Browser checks that a draft save
 did not happen read the page's save owner after a real signal, never after a fixed
 wait, and each has a positive control that the same probe sees a queued save.
 No live provider is used. Retain existing authority, generator and commercial
@@ -1804,6 +1813,44 @@ response is `no_answer`. `tests.test_quote_ai_spend`
 `test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical` keeps the
 staff ledger unchanged.
 
+## Quotation API service price and export
+
+Run `python -m unittest tests.test_quote_service tests.test_quote_upload_storage
+tests.test_api_catalogue tests.api_spec.test_api_spec_generation` (SQLite always;
+the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL
+17 service), then `python scripts/build_api_spec.py --check` and
+`python scripts/check_api_compat.py`. The cases prove:
+
+- A confirm-first service key prices, then exports, a drafted request; each job
+  runs and is charged once, and a replay answers from its receipt. A
+  straight-through key is `SCOPE_DENIED` for both and nothing is written. The
+  closure matrix covers every command by state for staff, confirm-first and
+  straight-through owners, and the committed spec shows `x-audiences`
+  `service, staff` with `x-caller-policies` `confirm_first` for both.
+- Owner decision INT-SQAG-202612140018 Q2 B: after an admin changes the active
+  pricing reference, profile or tax, price and export take the current settings
+  in their locked admission, record them with the job (request columns and the
+  job authority's settings digest) and their steps run on them, with no
+  redraft and no second paid analysis.
+- Model M3, table-driven over price and export, eight changes (none, pricing
+  reference, profile, tax, caller policy, operations, authority revision, key
+  rotation) and four timings: before the lookup (current settings, or
+  `SCOPE_DENIED` when operations or caller policy left), between lookup and
+  fence (`AUTH_REQUIRED` for any authority change), after admission (refused at
+  claim `AUTH_REQUIRED` with no step call, except rotation) and after the claim
+  (the unpaid step finishes on the settings recorded with its job).
+- Malformed ids on reads: an id outside the path grammar on status, basis, result or file
+  download, and an unpublished file kind, is `NOT_FOUND` before the fence and
+  costs no read unit.
+- Create replay without decoding: a create replay answers from its receipt with no base64 decode
+  and no media check (a spy counts zero); a changed encoded file, or invalid
+  base64 under a used key, is `IDEMPOTENCY_CONFLICT`, also with no decode. A new
+  key still decodes and checks every file before any reservation.
+- E5 staff-mode row (controller decision C2): a runner with no staff fence
+  ends a staff job `AUTH_REQUIRED` at claim with no step call and no event; a
+  staff fence that refuses stops it at claim or, after a claim, before the paid
+  mark.
+
 ## Quote admission registry source
 
 Run `tests.test_postgres_migration_placeholders` offline to parse every runner
@@ -2025,6 +2072,35 @@ given in `webapp/server.py` (`QUOTE_OUTCOME`), or to the draft forensic summary.
 - A real draft through the mocked provider records `quote_outcome_counts` in
   its forensic summary; a generation result records none.
 
+## Quotation API money
+
+`webapp/api_projection.py::estimate_money` builds an API caller's estimate money
+from the quote outcome (`webapp/quote_outcome.py`) the service price step keeps
+(`webapp/quote_steps.py`). Run `python -m unittest tests.test_api_projection
+tests.test_quote_steps` after any change to either, to `webapp/quote_outcome.py`
+or to the server's deferral offers (`project_deferred_pricing`). The cases prove:
+
+- Priced, Included, deferred and unresolved lines: unresolved prices are null and
+  display exactly `price to be discussed`, never zero; the known subtotal counts
+  priced lines only; subtotal, total and tax amount are null while any line is
+  unresolved; the unresolved count is exact. A complete estimate has decimal
+  half-up line amounts, tax and total. The whole view passes the contract's own
+  reference check (`check_estimate`).
+- A line in a second currency, or a quote currency other than the lines', is
+  unresolved and never summed; a row the outcome cannot tie to one line, or whose
+  size differs from its line's, is unresolved; bad currency, tax or no lines are
+  refused.
+- A caller line holds only bucket, price status and price from the outcome; the
+  spec publishes both enums from `webapp/quote_outcome.py` and stays compatible.
+- Parity: on a table of drafts the caller's buckets, statuses and totals are the
+  staff outcome's; on the composed service the stored outcome is the staff
+  outcome of the rows the staff normalize route prices.
+- Straight-through: a line the reference has no row for is accepted as priced
+  later, the request completes in one run with no confirm call, the brief carries
+  the receipt and the real generator reads it as `deferred-pricing`.
+- Confirm-first: confirming the basis accepts the same offers, so the line is
+  deferred, not dropped, and the export brief carries its receipt.
+
 ## Pricing match measurement
 
 `scripts/measure_pricing_matches.py` reads a guarded copy of live and writes
@@ -2108,6 +2184,6 @@ rows; they do not prove what live holds. The runtime role cannot read
 and `workspace_hold_rows` is null. `hold:legal_holds_table` means the function
 blocks with no other branch true, so the block comes from that table: an
 enabled hold on this quote's records, or a malformed or dangling hold row
-anywhere in the workspace, which blocks every quote there (the workspace count
-then shows most or all quotes blocked). A hold alongside another true branch is
-not shown.
+anywhere in the workspace. A workspace-wide hold row blocks every quote, so the
+workspace count then shows all quotes blocked; fewer than all means the block is
+on this quote's own records. A hold alongside another true branch is not shown.
