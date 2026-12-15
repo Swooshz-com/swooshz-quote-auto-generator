@@ -261,7 +261,8 @@ class ReviseContinuationBrowserTest(unittest.TestCase):
         completed = subprocess.run([require_node(self), "tests/revise_continuation_browser_harness.cjs"],
                                    cwd=str(ROOT), text=True, capture_output=True, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
-        self.assertEqual(json.loads(completed.stdout), {"ok": True, "sends": 23})
+        # Every message is sent exactly once: 23 before the reload rows, 28 more with them (#430 L1).
+        self.assertEqual(json.loads(completed.stdout), {"ok": True, "sends": 51})
 
     def test_browser_shows_the_server_refusal_text(self):
         source = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
