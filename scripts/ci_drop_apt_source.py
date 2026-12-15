@@ -116,7 +116,7 @@ class AptSources:
         return uris, unreadable
 
     def entries(self, path: Path):
-        text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        text = path.read_text(encoding="utf-8", errors="replace")
         return self.deb822_entries(text) if path.suffix == ".sources" else self.one_line_entries(text)
 
     @staticmethod

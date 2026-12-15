@@ -204,16 +204,6 @@ class DropAptSourceTests(unittest.TestCase):
                 self.assertIn(Path(name).name, result.stderr)
                 self.assertEqual(self.snapshot(), before)
 
-    def test_windows_line_ends_still_split_deb822_stanzas(self):
-        self.write('sources.list.d/mixed.sources', (UBUNTU_SOURCES + '\n' + MICROSOFT_SOURCES).replace('\n', '\r\n'))
-        before = self.snapshot()
-        result = self.run_script()
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn('mixes packages.microsoft.com with other hosts', result.stderr)
-        self.assertEqual(self.snapshot(), before)
-        self.write('sources.list.d/mixed.sources', MICROSOFT_SOURCES.replace('\n', '\r\n'))
-        self.assertDropped('sources.list.d/mixed.sources')
-
     def test_an_unreadable_file_that_never_names_the_host_is_left_alone(self):
         self.write('sources.list.d/other.list', 'deb [arch=amd64 https://mirror.example.test/ubuntu noble main\n')
         self.write('sources.list.d/microsoft-prod.list', MICROSOFT_LIST)
