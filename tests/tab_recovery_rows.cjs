@@ -1,0 +1,179 @@
+// #209 review rows on each tab's browser copy, run on the production code read from webapp/static/app.js with a
+// synthetic window (localStorage only). Each case prints one JSON result for tests/test_tab_recovery_rows.py.
+// Usage: node tests/tab_recovery_rows.cjs <case> [json input]
+const fs = require("fs");
+const assert = require("assert");
+
+const source = fs.readFileSync("webapp/static/app.js", "utf8");
+
+// One top-level declaration of app.js: a function, a class or a `const name = ...;` statement, by brace depth.
+function extract(name) {
+  const match = new RegExp(`^(?:async function ${name}\\(|function ${name}\\(|class ${name} \\{|const ${name} = )`, "m").exec(source);
+  assert.ok(match, `Missing production declaration ${name}`);
+  const start = match.index;
+  // A function's body opens after its parameter list, which may hold a `= {}` default.
+  let from = start;
+  if (match[0].endsWith("(")) {
+    let parens = 0;
+    for (from = start + match[0].length - 1; from < source.length; from += 1) {
+      if (source[from] === "(") parens += 1;
+      if (source[from] === ")" && --parens === 0) break;
+    }
+  }
+  const open = source.indexOf("{", from);
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === "{") depth += 1;
+    if (source[index] === "}" && --depth === 0) {
+      const end = source[index + 1] === ")" && source[index + 2] === ";" ? index + 3 : index + 1;
+      return source.slice(start, end);
+    }
+  }
+  throw new Error(`Unclosed production declaration ${name}`);
+}
+
+function constant(name) {
+  const match = new RegExp(`^const ${name} = (.+);$`, "m").exec(source);
+  assert.ok(match, `Missing production constant ${name}`);
+  return `const ${name} = ${match[1]};`;
+}
+
+// A synthetic localStorage: the Storage methods the app calls.
+function syntheticStorage(entries = {}) {
+  const values = new Map(Object.entries(entries));
+  return {
+    get length() { return values.size; },
+    key(index) { return [...values.keys()][index] ?? null; },
+    getItem(key) { return values.has(key) ? values.get(key) : null; },
+    setItem(key, value) { values.set(key, String(value)); },
+    removeItem(key) { values.delete(key); },
+    snapshot() { return Object.fromEntries(values); },
+  };
+}
+
+const cases = {
+  // PR 522 G2 L1: a finished Quote Basis chat proposal (or its running owner) is work only this page holds.
+  chatProposal() {
+    const state = { quoteSessionId: "quote-synthetic-1", pricingDraftVersion: "a".repeat(64), activeJob: null,
+      basisChat: { proposal: null, authorityOwner: null } };
+    const program = [
+      "isPlainObject", "safeQuoteSessionId", "validQuoteDraftVersion", "recoveryDraftFingerprint",
+      ...(source.includes("function recoveryDraftValueFingerprint(") ? ["recoveryDraftValueFingerprint"] : []),
+      "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
+      "recoveryCleanMarker", "recoveryCleanDraftVersion",
+    ].map(extract).join("\n");
+    const run = new Function("state", "quoteSessionDraftComparisonKey", `
+      let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
+      ${program}
+      const draftKey = JSON.stringify({ quoteBasisSections: [], lineItems: [] });
+      rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
+      const results = {};
+      results.idle = recoveryCleanDraftVersion();
+      state.basisChat.proposal = { text: "Synthetic proposal" };
+      results.proposal = recoveryCleanDraftVersion();
+      results.proposalMarker = recoveryCleanMarker();
+      state.basisChat.proposal = null;
+      state.basisChat.authorityOwner = { status: "running" };
+      results.running = recoveryCleanDraftVersion();
+      state.basisChat.authorityOwner = null;
+      results.decided = recoveryCleanDraftVersion();
+      return results;
+    `);
+    return run(state, () => JSON.stringify({ quoteBasisSections: [], lineItems: [] }));
+  },
+
+  // PR 522 G2 L2: the 24-hour idle clean-up keeps a tab's held ("Quote not saved") copy and its files.
+  idleCleanup() {
+    const now = Date.UTC(2026, 11, 15);
+    const day = 24 * 60 * 60 * 1000;
+    const ids = { held: "a".repeat(32), clean: "b".repeat(32), viewOnly: "c".repeat(32), recent: "d".repeat(32), self: "e".repeat(32) };
+    const copy = (fields) => JSON.stringify({ version: 1, browserRecoveryScope: "scope-1", quoteSessionId: "quote-synthetic-1", ...fields });
+    const entries = {
+      [`swooshz_quote_session_v2:${ids.held}`]: copy({ pricingDraftVersion: false }),
+      [`swooshz_workspace_view_v2:${ids.held}`]: "{}",
+      [`swooshz_tab_seen_v1:${ids.held}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.clean}`]: copy({ pricingDraftVersion: "f".repeat(64) }),
+      [`swooshz_tab_seen_v1:${ids.clean}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.viewOnly}`]: copy({ pricingDraftVersion: false, quoteViewOnly: true }),
+      [`swooshz_tab_seen_v1:${ids.viewOnly}`]: String(now - 2 * day),
+      [`swooshz_quote_session_v2:${ids.recent}`]: copy({ pricingDraftVersion: "f".repeat(64) }),
+      [`swooshz_tab_seen_v1:${ids.recent}`]: String(now - 60 * 1000),
+    };
+    const localStorage = syntheticStorage(entries);
+    const window = { localStorage, sessionStorage: syntheticStorage() };
+    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery",
+      ...(source.includes("function recoveryRecordIsHeld(") ? ["recoveryRecordIsHeld"] : [])].map(extract).join("\n");
+    const run = new Function("window", "now", "selfId", `
+      ${["QUOTE_SESSION_STORAGE_KEY", "WORKSPACE_VIEW_STORAGE_KEY", "DASHBOARD_OPERATION_STORAGE_KEY", "AUTH_RECOVERY_STORAGE_KEY",
+        "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS"].map(constant).join("\n")}
+      ${extract("LEGACY_TAB_RECORD_KEYS")}
+      ${declarations}
+      // The app's own wiring of its tab records, with this synthetic window and clock.
+      ${extract("browserTabRecovery").replace("legacyKeys: LEGACY_TAB_RECORD_KEYS,", "legacyKeys: LEGACY_TAB_RECORD_KEYS, windowRef: window, now: () => now,")}
+      browserTabRecovery.tabId = selfId;
+      return browserTabRecovery.removeIdleTabRecords().sort();
+    `);
+    const removed = run(window, now, ids.self);
+    return { ids, removed, kept: Object.keys(localStorage.snapshot()).sort() };
+  },
+
+  // PR 522 G2d L8: the boot sign-in check answers from the stored-file scope list and reads no file while it has one.
+  fileScopes() {
+    const localStorage = syntheticStorage();
+    const window = { localStorage };
+    let reads = 0;
+    // The stored files' scopes, as the store holds them: what the check reads when it has no list.
+    const stored = new Set(["scope-old"]);
+    const run = new Function("window", "readStoredScopes", `
+      ${constant("SESSION_FILE_SCOPES_STORAGE_KEY")}
+      ${extract("SessionFileScopes")}
+      return new SessionFileScopes({ storageKey: SESSION_FILE_SCOPES_STORAGE_KEY, readStoredScopes, windowRef: window });
+    `);
+    const scopes = run(window, async () => { reads += 1; return new Set(stored); });
+    // A file write: persistSessionFiles lists its sign-in, then writes.
+    const write = (scope) => { scopes.note(scope); stored.add(scope); return null; };
+    return (async () => {
+      const steps = [];
+      const step = async (name, body) => steps.push({ name, value: await body(), reads, list: localStorage.snapshot() });
+      // An earlier build's store: no list, so the check reads the files' scopes once and writes the list.
+      await step("first boot, another sign-in's file", () => scopes.holdsOtherScope("scope-new"));
+      await step("next boot", () => scopes.holdsOtherScope("scope-new"));
+      // Every file removed (Logout, another sign-in): the list goes; a write then adds to no list.
+      await step("purge", () => { scopes.forget(); stored.clear(); return null; });
+      await step("write with no list", () => write("scope-new"));
+      await step("boot after purge", () => scopes.holdsOtherScope("scope-new"));
+      await step("own write", () => write("scope-new"));
+      await step("boot, own files only", () => scopes.holdsOtherScope("scope-new"));
+      await step("another sign-in writes", () => write("scope-other"));
+      await step("boot, another sign-in's file", () => scopes.holdsOtherScope("scope-new"));
+      return steps;
+    })();
+  },
+
+  // PR 522 G2 L4: the draft the server holds after a tick or X saved on its own, worked out from the acknowledged one.
+  lineDecisionDraft(input) {
+    const program = ["isPlainObject", "safeId", "normalizeBasisTag", "canonicalQuoteBasis", "quoteBasisFromSections",
+      "lineDecisionServerDraft"].map(extract).join("\n");
+    const run = new Function("acknowledgedKey", "payload", `
+      ${["QUOTE_BASIS_LEGACY_ORDER", "QUOTE_BASIS_KEY_PATTERN", "QUOTE_BASIS_UNSAFE_KEYS"].map(constant).join("\n")}
+      ${program}
+      const fromKey = lineDecisionServerDraft(acknowledgedKey, payload);
+      // A tick after a tick starts from the object the first one worked out; it is copied, never changed.
+      const acknowledgedObject = JSON.parse(acknowledgedKey);
+      const fromObject = lineDecisionServerDraft(acknowledgedObject, payload);
+      return { draft: fromKey, sameFromObject: JSON.stringify(fromKey) === JSON.stringify(fromObject),
+        acknowledgedUnchanged: JSON.stringify(acknowledgedObject) === JSON.stringify(JSON.parse(acknowledgedKey)) };
+    `);
+    return run(input.acknowledged, input.payload);
+  },
+};
+
+(async () => {
+  const [name, raw] = process.argv.slice(2);
+  assert.ok(cases[name], `Unknown case ${name}`);
+  const result = await cases[name](raw ? JSON.parse(raw) : undefined);
+  process.stdout.write(JSON.stringify(result));
+})().catch((error) => {
+  process.stderr.write(String(error?.stack || error));
+  process.exit(1);
+});

@@ -277,6 +277,75 @@ const saveLineChange = async (page, lineId, tag) => {
       && Object.values(after.files).every((count) => count === 0), result.logout);
   });
 
+  // The earlier build's file store at boot: files no quote copy names are removed, a named one stays for the tab that
+  // adopts its copy, and a file saved under another sign-in purges every tab's copies and files. Each boot after that
+  // answers the sign-in check from its list of the stored files' sign-ins and reads no stored file.
+  await scenarioStep("earlierBuildFilesAtBoot", async () => {
+    const page = await run.signedInPage();
+    try {
+      const otherTab = "f".repeat(32);
+      const seedEarlierFiles = (records) => page.evaluate(({ records, otherTab }) => new Promise((resolve, reject) => {
+        const scope = currentBrowserRecoveryScope();
+        // Another tab's copy, seen just now, that names one of the earlier build's files.
+        localStorage.setItem(`swooshz_quote_session_v2:${otherTab}`, JSON.stringify({ version: 1, browserRecoveryScope: scope,
+          quoteSessionId: "", images: [{ name: "synthetic.png", session_file_key: "named-file" }] }));
+        localStorage.setItem(`swooshz_tab_seen_v1:${otherTab}`, String(Date.now()));
+        const request = indexedDB.open("swooshz_quote_session_files_v1", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("reference_files", { keyPath: "session_file_key" });
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const transaction = db.transaction("reference_files", "readwrite");
+          for (const [key, recordScope] of records) transaction.objectStore("reference_files").put({ session_file_key: key,
+            browserRecoveryScope: recordScope === "own" ? scope : recordScope, data_url: "data:text/plain;base64,AA==" });
+          transaction.oncomplete = () => { db.close(); resolve(scope); };
+          transaction.onerror = () => reject(transaction.error);
+        };
+      }), { records, otherTab });
+      const earlierFileKeys = () => page.evaluate(() => new Promise((resolve) => {
+        const request = indexedDB.open("swooshz_quote_session_files_v1");
+        request.onupgradeneeded = () => { request.transaction.abort(); resolve(null); };
+        request.onerror = () => resolve(null);
+        request.onsuccess = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains("reference_files")) { db.close(); resolve([]); return; }
+          const keys = db.transaction("reference_files").objectStore("reference_files").getAllKeys();
+          keys.onsuccess = () => { db.close(); resolve(keys.result.sort()); };
+          keys.onerror = () => { db.close(); resolve(null); };
+        };
+      }));
+      await seedEarlierFiles([["named-file", "own"], ["unnamed-file", "own"]]);
+      await reload(page);
+      const trimmed = { earlier: await earlierFileKeys(), storage: await recoveryStorage(page) };
+      await seedEarlierFiles([["other-sign-in-file", "synthetic-other-sign-in"]]);
+      await reload(page);
+      const purged = { earlier: await earlierFileKeys(), storage: await recoveryStorage(page) };
+      // A boot with no list reads the stored files once and writes it; the boots after it read none.
+      await reload(page);
+      await page.addInitScript(() => {
+        window.__storedFileReads = 0;
+        const openCursor = IDBObjectStore.prototype.openCursor;
+        IDBObjectStore.prototype.openCursor = function (...args) {
+          if (this.transaction.db.name === "swooshz_quote_session_files_v2") window.__storedFileReads += 1;
+          return openCursor.apply(this, args);
+        };
+      });
+      await reload(page);
+      const listedBoot = { reads: await page.evaluate(() => window.__storedFileReads),
+        list: await page.evaluate(() => localStorage.getItem("swooshz_session_file_scopes_v1")) };
+      result.earlierBuildFiles = { trimmed, purged, listedBoot };
+      check("earlierBuildFilesWithoutCopyRemoved", JSON.stringify(trimmed.earlier) === JSON.stringify(["named-file"])
+        && trimmed.storage.keys.includes(`swooshz_quote_session_v2:${otherTab}`), result.earlierBuildFiles);
+      check("earlierBuildOtherSignInFilesPurge", purged.earlier === null
+        && !purged.storage.keys.some((key) => key.startsWith("swooshz_quote_session_v2:"))
+        && Object.values(purged.storage.files).every((count) => count === 0), result.earlierBuildFiles);
+      check("bootReadsNoStoredFile", listedBoot.reads === 0 && Array.isArray(JSON.parse(listedBoot.list || "null")),
+        result.earlierBuildFiles);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   await device2.context().close();
   await browserContext.close();
 

@@ -29184,7 +29184,7 @@ if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "res
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanMarker", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanMarker", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29200,6 +29200,8 @@ const syntheticPersistSessionFiles = async files => { assert(files.every(file =>
 // Instrument the IndexedDB boundary, retaining actual persist/load filtering and scope.
 const persistedFiles = new Map();
 const fileEffects = [];
+// The list of sign-ins with stored files (SessionFileScopes) has its own test (tests.test_tab_recovery_rows).
+const sessionFileScopes = { note() {} };
 const openSessionFileDb = async () => ({
   transaction(storeName, mode) {
     assert.strictEqual(storeName, "reference_files");

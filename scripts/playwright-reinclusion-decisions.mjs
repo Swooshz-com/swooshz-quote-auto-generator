@@ -245,7 +245,25 @@ try {
   if (fresh.length < 2 || !fresh.every((entry) => entry.status === 200) || stale.length !== 1 || stale[0].status !== 409
     || !lineSaves.every((entry) => entry.bytes < 4096)) broken.push("tick and X saves: " + JSON.stringify(lineSaves));
   await other.context().close();
+  // #209: the first browser's tick and X were each saved on their own, so its copy holds nothing the server lacks.
+  // A third browser saves a newer copy (leaving the step and coming back saves the whole quote); F5 in the first
+  // browser then loads that copy with no "Quote not saved".
+  const savedVersion = async () => (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions/" + sessionId)).json()).quote_session?.draft_version;
+  const ownLineSave = { version: await page.evaluate(() => state.pricingDraftVersion), clean: await page.evaluate(() => recoveryCleanDraftVersion()) };
+  const third = await onBasis(sessionId);
+  await run.openPanel(third, "customer");
+  await idle(third);
+  await run.openPanel(third, "basis");
+  await idle(third);
+  const newerVersion = await savedVersion();
+  await third.context().close();
   await reload(page);
+  const afterF5 = { version: await page.evaluate(() => state.pricingDraftVersion), dialog: await page.evaluate(() =>
+    document.querySelector("#excelGeneratingModal")?.classList.contains("is-open") ? document.querySelector("#excelGeneratingTitle").innerText.trim() : "") };
+  if (ownLineSave.clean !== ownLineSave.version || !newerVersion || newerVersion === ownLineSave.version
+    || afterF5.version !== newerVersion || afterF5.dialog !== "") {
+    broken.push("newer save after a tick or X saved on its own: " + JSON.stringify({ ownLineSave, newerVersion, afterF5 }));
+  }
   expect("F5", await tagsOf(page), ends);
   await toDashboard(page);
   await expectSaved("Dashboard", sessionId, ends);
