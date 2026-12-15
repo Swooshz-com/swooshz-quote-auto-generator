@@ -338,7 +338,7 @@ class WebReaderTests(unittest.TestCase):
         for error in (urllib.error.URLError("no route"), TimeoutError("slow"), ConnectionResetError("gone"),
                       http.client.BadStatusLine("junk")):
             with self.subTest(type(error).__name__):
-                with self.assertRaisesRegex(updates.CheckFailed, "could not read .*Error|could not read .*BadStatusLine"):
+                with self.assertRaisesRegex(updates.CheckFailed, r"could not read .* \((\w+Error|BadStatusLine)\)"):
                     self.read({self.URL: error})
 
     def test_a_refusal_names_its_http_status(self):

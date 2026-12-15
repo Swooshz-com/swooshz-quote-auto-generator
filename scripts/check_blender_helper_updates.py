@@ -14,8 +14,8 @@ A newer patch in the pinned series, a newer add-on version, the add-on on the ex
 Blender series is not: moving series is a planned change (docs/blender-helper.md, Pinned outside files).
 
 With --issue (the "Blender helper updates" workflow), when there is an update it opens one tracking issue,
-or updates the open one with the same title and comments on it when its text changed (an edit alone notifies
-nobody), through the GitHub CLI (`gh`, using GH_TOKEN). When there is none it writes nothing. A listing or
+or updates the open one with the same title and comments on it when its text changed (an edit alone can go
+unseen), through the GitHub CLI (`gh`, using GH_TOKEN). When there is none it writes nothing. A listing or
 lock it cannot read is a failure, never "up to date".
 
 Exit codes: 0 checked (up to date, or update reported); 2 the lock, a listing or the issue step failed.
@@ -130,8 +130,8 @@ class Findings:
             f"- Blender {major}.{minor} downloads: {BLENDER_DOWNLOADS.format(major=major, minor=minor)}",
             f"- Add-on page: {ADDON_PAGE}",
             "",
-            "This issue is updated, with a comment when its text changes, by the \"Blender helper updates\" workflow while updates are pending."
-            " Close it once the pins are current.",
+            "This issue is updated, with a comment when its text changes, by the \"Blender helper updates\""
+            " workflow while updates are pending. Close it once the pins are current.",
         ]
         return "\n".join(lines) + "\n"
 

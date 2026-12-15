@@ -2,7 +2,8 @@ name: Blender helper updates
 
 # Once a week (and on demand): is there a newer Blender patch in the series blender_helper/dist.lock pins,
 # or a newer .3ds add-on, than the Blender helper uses? If so it opens one tracking issue, or updates the
-# open one and comments on it when its text changed; if not it writes nothing. A listing it cannot read fails the run, never "up to date".
+# open one and comments on it when its text changed; if not it writes nothing. A listing it cannot read fails
+# the run, never "up to date". Run by hand with "report only" it never touches the issue.
 # Reads only public pages (projects.blender.org, extensions.blender.org). This one job is the only thing
 # here allowed to write issues; it runs no pull request code. Script: scripts/check_blender_helper_updates.py.
 on:
@@ -26,10 +27,6 @@ jobs:
     name: Blender helper updates
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     permissions:
       contents: read
       issues: write
@@ -49,7 +46,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: python scripts/check_blender_helper_updates.py ${{ !inputs.report_only && '--issue' || '' }}
-
-      - name: Temporary probe of official Blender sources
-        if: always()
-        run: python .tmp-probe/probe.py
