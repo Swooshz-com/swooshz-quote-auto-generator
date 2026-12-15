@@ -48,6 +48,18 @@ WAIT_STEP = 'Require every job this check waits for to pass'
 # Each waiting check's wait step is the one command Toolkit's governance check confirms:
 # repo/scripts/run-tests.cjs --verify-jobs <set>, fed the needs results; the set is the job id.
 WAIT_COMMAND = ROOT / 'repo/scripts/run-tests.cjs'
+# A failed browser smoke leaves its failure screenshot, the server's output and any other
+# browser evidence under _logs/browser/; the checks job uploads them last, only on failure.
+DIAGNOSTICS_STEP = (
+    '      - name: Upload browser smoke diagnostics\n'
+    '        if: ${{ !cancelled() && failure() }}\n'
+    '        uses: actions/upload-artifact@<pinned>\n'
+    '        with:\n'
+    '          name: browser-smoke-diagnostics\n'
+    '          path: _logs/browser/\n'
+    '          if-no-files-found: warn\n'
+    '          retention-days: 14\n'
+)
 
 
 def wait_command_step(job_set):
@@ -264,6 +276,8 @@ def validate_commands(document, workflow, package, pinned=None):
             commands.append(command)
     if commands.count('npm run playwright:rehearsal-check') != 1:
         raise ValueError('The rehearsal check must run exactly once')
+    if unpinned(list(job_parts(jobs['validate-checks'])[1].values())[-1]) != DIAGNOSTICS_STEP:
+        raise ValueError('The checks job must end by uploading the browser smoke diagnostics on failure')
 
     suites = table(document, 'browser', (
         'Suite', 'Package script', 'Script definition', 'CI command', 'Reason or limit'))
@@ -433,6 +447,11 @@ class CoverageMatrixTests(unittest.TestCase):
             # A Validate app step that keeps running after its run is cancelled.
             ('      - name: Download Python test reports\n',
              '      - name: Download Python test reports\n        if: ${{ always() }}\n'),
+            # A failed browser smoke that uploads nothing to diagnose.
+            ('\n' + DIAGNOSTICS_STEP.replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
+            ('          name: browser-smoke-diagnostics\n          path: _logs/browser/\n',
+             '          name: browser-smoke-diagnostics\n          path: _logs/browser/playwright-smoke/\n'),
+            ('        if: ${{ !cancelled() && failure() }}\n', '        if: ${{ failure() }}\n'),
         )
         for old, new in mutations:
             with self.subTest(change=new[:120]):
