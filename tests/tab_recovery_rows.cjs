@@ -58,9 +58,11 @@ const cases = {
       basisChat: { proposal: null, authorityOwner: null } };
     const program = [
       "isPlainObject", "safeQuoteSessionId", "validQuoteDraftVersion", "recoveryDraftFingerprint",
-      ...(source.includes("function recoveryDraftValueFingerprint(") ? ["recoveryDraftValueFingerprint"] : []),
       "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
-      "recoveryCleanMarker", "recoveryCleanDraftVersion",
+      "recoveryCleanDraftVersion", "buildRecoverySnapshot",
+      // Named only where this build has them, so the same case also runs on the code before them.
+      ...["recoveryDraftValueFingerprint", "recoveryCleanMarker", "recoveryAcknowledgement", "recoveryWorkIsOpen"]
+        .filter((name) => source.includes(`function ${name}(`)),
     ].map(extract).join("\n");
     const run = new Function("state", "quoteSessionDraftComparisonKey", `
       let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
@@ -69,13 +71,20 @@ const cases = {
       rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
       const results = {};
       results.idle = recoveryCleanDraftVersion();
+      // What the tab's browser copy says about the server's draft; a copy saved for a sign-in again drops the chat.
+      const stored = (basisChat = state.basisChat) => buildRecoverySnapshot({ basisChat }).cleanAt;
+      results.idleStored = stored();
       state.basisChat.proposal = { text: "Synthetic proposal" };
       results.proposal = recoveryCleanDraftVersion();
-      results.proposalMarker = recoveryCleanMarker();
+      results.proposalStored = stored();
+      results.proposalDroppedStored = stored(null);
       state.basisChat.proposal = null;
       state.basisChat.authorityOwner = { status: "running" };
+      state.activeJob = { type: "basis_chat" };
       results.running = recoveryCleanDraftVersion();
+      results.runningDroppedStored = stored(null);
       state.basisChat.authorityOwner = null;
+      state.activeJob = null;
       results.decided = recoveryCleanDraftVersion();
       return results;
     `);
@@ -154,6 +163,28 @@ const cases = {
       duringRead = null;
       await step("next sign-in's boot", () => scopes.holdsOtherScope("scope-later"));
       return steps;
+    })();
+  },
+
+  // PR 554 G2 L2: a list that cannot be written (storage full) is dropped, so the next boot reads the stored files.
+  fileScopesRefusedWrite() {
+    const localStorage = syntheticStorage({ [constant("SESSION_FILE_SCOPES_STORAGE_KEY").match(/"(.+)"/)[1]]: JSON.stringify(["scope-a"]) });
+    const setItem = localStorage.setItem;
+    localStorage.setItem = () => { throw new Error("QuotaExceededError"); };
+    let reads = 0;
+    const run = new Function("window", "readStoredScopes", `
+      ${constant("SESSION_FILE_SCOPES_STORAGE_KEY")}
+      ${extract("SessionFileScopes")}
+      return new SessionFileScopes({ storageKey: SESSION_FILE_SCOPES_STORAGE_KEY, readStoredScopes, windowRef: window });
+    `);
+    const scopes = run({ localStorage }, async () => { reads += 1; return new Set(["scope-a", "scope-b"]); });
+    return (async () => {
+      scopes.note("scope-b");
+      const listAfterWrite = localStorage.snapshot();
+      const whileFull = await scopes.holdsOtherScope("scope-a");
+      const readsWhileFull = reads;
+      localStorage.setItem = setItem;
+      return { listAfterWrite, whileFull, readsWhileFull, nextBoot: await scopes.holdsOtherScope("scope-a"), reads, list: localStorage.snapshot() };
     })();
   },
 

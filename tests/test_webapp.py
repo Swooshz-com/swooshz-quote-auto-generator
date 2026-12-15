@@ -25151,7 +25151,8 @@ eval([
   "activeJobBrowserSnapshot",
   "currentBrowserRecoveryScope",
   "forgetRecoveryAcknowledgedDraft",
-  "recoveryCleanMarker",
+  "recoveryAcknowledgement",
+  "recoveryWorkIsOpen",
   "buildRecoverySnapshot",
   "saveSessionState",
 ].map(extractFunction).join("\n"));
@@ -29184,7 +29185,7 @@ if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "res
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanMarker", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -32555,8 +32556,10 @@ eval([
   "canonicalTargetOnlyBasisChatProposal",
   "basisQuantityText",
   "applyRevisedRow",
+  "dropBasisChatProposal",
   "applyBasisChatProposal",
 ].map(extractFunction).join("\n"));
+function saveSessionState() { state.copySaves = (state.copySaves || 0) + 1; }
 function appendBasisChatMessage(role, text) { state.messages = [...(state.messages || []), text]; }
 const originalSections = JSON.parse(JSON.stringify(state.quoteBasisSections));
 
@@ -32651,6 +32654,7 @@ state.basisChat.proposal = canonicalTargetOnlyBasisChatProposal({
 state.basisChat.authorityOwner = canonicalBasisChatAuthorityOwner({ status: "proposal", origin: twoRowOrigin, lineage: twoRowLineage });
 applyBasisChatProposal();
 assert.deepStrictEqual(state.messages, ["This proposal is stale. Please request the line change again."]);
+assert.strictEqual(state.copySaves, 1);
 assert.deepStrictEqual(state.quoteBasisSections, originalSections);
 assert.deepStrictEqual(state.lineItems, twoRows);
 assert.deepStrictEqual(state.outputRows, [{ source_basis_line_id: "engineer-endorsement" }]);

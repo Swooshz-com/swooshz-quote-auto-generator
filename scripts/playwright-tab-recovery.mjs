@@ -336,7 +336,8 @@ const saveLineChange = async (page, lineId, tag) => {
       result.earlierBuildFiles = { trimmed, purged, listedBoot };
       check("earlierBuildFilesWithoutCopyRemoved", JSON.stringify(trimmed.earlier) === JSON.stringify(["named-file"])
         && trimmed.storage.keys.includes(`swooshz_quote_session_v2:${otherTab}`), result.earlierBuildFiles);
-      check("earlierBuildOtherSignInFilesPurge", purged.earlier === null
+      // The store itself stays, empty: deleting it would wait for a tab still open on the earlier build.
+      check("earlierBuildOtherSignInFilesPurge", JSON.stringify(purged.earlier) === "[]"
         && !purged.storage.keys.some((key) => key.startsWith("swooshz_quote_session_v2:"))
         && Object.values(purged.storage.files).every((count) => count === 0), result.earlierBuildFiles);
       check("bootReadsNoStoredFile", listedBoot.reads === 0 && Array.isArray(JSON.parse(listedBoot.list || "null")),

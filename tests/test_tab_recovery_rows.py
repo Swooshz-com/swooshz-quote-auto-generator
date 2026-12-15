@@ -78,9 +78,21 @@ class TabRecoveryRowsTest(unittest.TestCase):
         result = run_case(self, "chatProposal")
         self.assertEqual(result["idle"], VERSION)
         self.assertEqual(result["proposal"], "")
-        self.assertIsNone(result["proposalMarker"])
         self.assertEqual(result["running"], "")
         self.assertEqual(result["decided"], VERSION)
+
+    def test_an_open_proposal_is_stored_beside_the_acknowledgement(self):
+        # PR 554 G2 L1: the copy keeps what the server acknowledged while a proposal is open, so a refresh before
+        # Discard does not lose it and a later newer server save gives no false "Quote not saved".
+        result = run_case(self, "chatProposal")
+        acknowledged = {"version": VERSION, "draft": result["idleStored"]["draft"]}
+        self.assertTrue(acknowledged["draft"])
+        self.assertIsNotNone(result["proposalStored"], "an open proposal dropped the acknowledgement from the copy")
+        self.assertEqual(result["idleStored"], {**acknowledged, "open": False})
+        self.assertEqual(result["proposalStored"], {**acknowledged, "open": True})
+        # Signing in again drops the chat from the copy: a proposal is then no open work, an interrupted job still is.
+        self.assertEqual(result["proposalDroppedStored"], {**acknowledged, "open": False})
+        self.assertEqual(result["runningDroppedStored"], {**acknowledged, "open": True})
 
     def test_idle_clean_up_keeps_a_held_copy(self):
         # PR 522 G2 L2: two days idle, a held copy and its view stay (its files too: its id is not returned); a clean,
@@ -114,6 +126,15 @@ class TabRecoveryRowsTest(unittest.TestCase):
         # A file another tab stored during the boot's read is still found by the next sign-in's boot.
         self.assertEqual(steps["boot, a file written during its read"]["reads"], 3)
         self.assertIs(steps["next sign-in's boot"]["value"], True)
+
+    def test_a_sign_in_list_that_cannot_be_written_is_dropped(self):
+        # PR 554 G2 L2: with storage full, a file stored by another sign-in is missing from the old list, so the list
+        # goes and every boot reads the files until a list can be written again.
+        key = "swooshz_session_file_scopes_v1"
+        result = run_case(self, "fileScopesRefusedWrite")
+        self.assertEqual(result["listAfterWrite"], {})
+        self.assertEqual((result["whileFull"], result["readsWhileFull"]), (True, 1))
+        self.assertEqual((result["nextBoot"], result["reads"], json.loads(result["list"][key])), (True, 2, ["scope-a", "scope-b"]))
 
     def test_line_items_in_another_order_are_the_same_draft(self):
         # The page re-sorts its line items after a tick or X; the server keeps its order. Only that order is no change.
