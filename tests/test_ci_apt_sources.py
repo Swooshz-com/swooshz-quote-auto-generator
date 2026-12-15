@@ -6,6 +6,11 @@ source's file before a job's first apt-get or `playwright install --with-deps`.
 These tests run the real script on apt folders laid out as on the
 `ubuntu-24.04` runner image, and check that every workflow job that runs apt
 drops the source first, with the exact step.
+
+The workflow check reads every `.yml` and `.yaml` workflow and sees only `run:`
+steps: a step that runs apt-get, apt, add-apt-repository or a Playwright
+system-dependency install. It cannot see inside a `uses:` action, so an action
+that installs apt packages needs the drop step before it by review.
 """
 
 from __future__ import annotations
@@ -25,14 +30,22 @@ SCRIPT = ROOT / 'scripts/ci_drop_apt_source.py'
 HOST = 'packages.microsoft.com'
 DROP_STEP = ("      - name: Drop the runner's Microsoft apt source\n"
              f'        run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host {HOST}\n')
-# A step that makes apt fetch package lists: apt-get or apt itself, or Playwright's
-# system-dependency install, which runs apt-get update and install.
-RUNS_APT = re.compile(r'\bapt(?:-get)?\s|playwright install(?:\s+\S+)*\s+--with-deps\b|playwright install-deps\b')
+# A step that makes apt fetch package lists: apt-get or apt itself, add-apt-repository
+# (which runs apt-get update unless told not to), or Playwright's system-dependency
+# install, which runs apt-get update and install.
+RUNS_APT = re.compile(r'\bapt(?:-get)?\s|\badd-apt-repository\b|'
+                      r'playwright install(?:\s+\S+)*\s+--with-deps\b|playwright install-deps\b')
 
 
 def runs_apt(block):
     """Whether a step block, past its name line, runs apt."""
     return bool(RUNS_APT.search(block.split('\n', 1)[1]))
+
+
+def workflow_texts(folder):
+    """{file name: text} for every workflow GitHub runs from the folder (.yml and .yaml)."""
+    return {path.name: path.read_text(encoding='utf-8')
+            for path in sorted(folder.iterdir()) if path.is_file() and path.suffix in ('.yml', '.yaml')}
 
 # The runner image's apt files as read on a real ubuntu-24.04 runner on 14 Dec 2026
 # (comments left out): the main list only points at ubuntu.sources, Ubuntu comes from
@@ -163,6 +176,67 @@ class DropAptSourceTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
 
+    def test_refuses_and_deletes_nothing_beside_an_entry_it_cannot_read(self):
+        unreadable = {
+            'unclosed options': ('sources.list.d/microsoft-prod.list',
+                                 'deb [arch=amd64 https://mirror.example.test/ubuntu noble main\n' + MICROSOFT_LIST),
+            'not a deb line': ('sources.list.d/microsoft-prod.list', 'debx https://mirror.example.test/ubuntu noble\n' + MICROSOFT_LIST),
+            'no suite': ('sources.list.d/microsoft-prod.list', 'deb https://mirror.example.test/ubuntu\n' + MICROSOFT_LIST),
+            'no URI scheme': ('sources.list.d/microsoft-prod.list', 'deb mirror.example.test/ubuntu noble main\n' + MICROSOFT_LIST),
+            'host only in an unreadable line': ('sources.list.d/microsoft-prod.list', MICROSOFT_LIST.replace('] ', ' ')),
+            'deb822 line without a key': ('sources.list.d/microsoft-prod.sources', MICROSOFT_SOURCES + 'stray text\n'),
+            'deb822 enabled word apt does not read': ('sources.list.d/microsoft-prod.sources',
+                                                      'Enabled: maybe\n' + MICROSOFT_SOURCES),
+            'deb822 stanza without URIs': ('sources.list.d/microsoft-prod.sources',
+                                           MICROSOFT_SOURCES + '\nTypes: deb\nSuites: noble\n'),
+            # Two stanzas run together (no blank line between them) repeat their keys.
+            'deb822 key repeated in one stanza': ('sources.list.d/mixed.sources', MICROSOFT_SOURCES + UBUNTU_SOURCES),
+        }
+        for label, (name, text) in unreadable.items():
+            with self.subTest(case=label):
+                self.setUp()
+                self.write(name, text)
+                before = self.snapshot()
+                result = self.run_script()
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('Refused, nothing deleted', result.stderr)
+                self.assertIn('cannot read', result.stderr)
+                self.assertIn(Path(name).name, result.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_windows_line_ends_still_split_deb822_stanzas(self):
+        self.write('sources.list.d/mixed.sources', (UBUNTU_SOURCES + '\n' + MICROSOFT_SOURCES).replace('\n', '\r\n'))
+        before = self.snapshot()
+        result = self.run_script()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('mixes packages.microsoft.com with other hosts', result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.write('sources.list.d/mixed.sources', MICROSOFT_SOURCES.replace('\n', '\r\n'))
+        self.assertDropped('sources.list.d/mixed.sources')
+
+    def test_an_unreadable_file_that_never_names_the_host_is_left_alone(self):
+        self.write('sources.list.d/other.list', 'deb [arch=amd64 https://mirror.example.test/ubuntu noble main\n')
+        self.write('sources.list.d/microsoft-prod.list', MICROSOFT_LIST)
+        self.assertDropped('sources.list.d/microsoft-prod.list')
+
+    def test_enabled_is_read_with_apts_own_words(self):
+        # apt-pkg/contrib/strutl.cc StringToBool: 0, no, false, without, off and disable turn a stanza off.
+        for word in ('no', 'No', 'false', 'FALSE', 'without', 'off', 'disable', '0'):
+            with self.subTest(enabled=word):
+                self.setUp()
+                self.write('sources.list.d/microsoft-prod.sources', f'Enabled: {word}\n' + MICROSOFT_SOURCES)
+                before = self.snapshot()
+                result = self.run_script()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('No apt source', result.stdout)
+                self.assertEqual(self.snapshot(), before)
+        for word in ('yes', 'True', 'with', 'on', 'enable', '1', ''):
+            with self.subTest(enabled=word):
+                self.setUp()
+                self.write('sources.list.d/microsoft-prod.sources', f'Enabled: {word}\n' + MICROSOFT_SOURCES)
+                self.assertDropped('sources.list.d/microsoft-prod.sources')
+
+
 def apt_steps_without_drop(workflow):
     """(job, step) for each step that runs apt with no drop step earlier in its job."""
     _, jobs = split_workflow(workflow)
@@ -181,8 +255,7 @@ def apt_steps_without_drop(workflow):
 class WorkflowAptStepTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.workflows = {path.name: path.read_text(encoding='utf-8')
-                         for path in sorted((ROOT / '.github/workflows').glob('*.yml'))}
+        cls.workflows = workflow_texts(ROOT / '.github/workflows')
         cls.ci = cls.workflows['ci.yml']
 
     def test_every_job_that_runs_apt_drops_the_microsoft_source_first(self):
@@ -217,13 +290,24 @@ class WorkflowAptStepTests(unittest.TestCase):
 
     def test_a_new_job_or_step_that_runs_apt_needs_the_drop_step(self):
         for command in ('sudo apt-get update', 'sudo apt install -y jq', 'npx playwright install --with-deps chromium',
-                        'npx playwright install chromium firefox --with-deps', 'npx playwright install-deps'):
+                        'npx playwright install chromium firefox --with-deps', 'npx playwright install-deps',
+                        'sudo add-apt-repository -y ppa:example/tools', 'sudo add-apt-repository universe'):
             new_job = ('  new-job:\n    runs-on: ubuntu-24.04\n    steps:\n'
                        f'      - name: Install tools\n        run: {command}\n')
             with self.subTest(command=command):
                 self.assertEqual(apt_steps_without_drop(self.ci + new_job), [('new-job', 'Install tools')])
                 with_drop = new_job.replace('    steps:\n', '    steps:\n' + DROP_STEP + '\n')
                 self.assertEqual(apt_steps_without_drop(self.ci + with_drop), [])
+
+    def test_yaml_workflows_are_read_too(self):
+        # GitHub runs workflows named .yml and .yaml alike, and no other file in the folder.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            job = '  new-job:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Install tools\n        run: sudo apt-get update\n'
+            for name in ('a.yml', 'b.yaml', 'c.yml.disabled', 'notes.md'):
+                (folder / name).write_text('name: X\n\njobs:\n' + job, encoding='utf-8', newline='\n')
+            found = {name: apt_steps_without_drop(text) for name, text in workflow_texts(folder).items()}
+            self.assertEqual(found, {'a.yml': [('new-job', 'Install tools')], 'b.yaml': [('new-job', 'Install tools')]})
 
 
 if __name__ == '__main__':

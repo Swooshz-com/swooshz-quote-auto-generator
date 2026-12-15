@@ -4740,6 +4740,35 @@ function requireNoQuoteSessionRateLimits(networkProblems) {
   }
 }
 
+// A failed run leaves what CI uploads: the page as it was, the server's output, and the
+// quote-session errors (a 429 or a failed save) seen before the error, which the end-of-run
+// rate-limit check never reaches.
+async function writeFailureDiagnostics({ page, serverInfo, networkProblems, consoleProblems }) {
+  await fs.mkdir(outputDir, { recursive: true });
+  const written = [];
+  if (page) {
+    const shot = path.join(outputDir, "failure.png");
+    await page.screenshot({ path: shot, fullPage: false, timeout: 10000 }).then(() => written.push(shot), (error) => {
+      console.error(`Could not save the failure screenshot: ${error.message}`);
+    });
+  }
+  if (serverInfo) {
+    const log = path.join(outputDir, "server-output.log");
+    await fs.writeFile(log, serverInfo.output.join(""), "utf8");
+    written.push(log);
+  }
+  const quoteSessionErrors = networkProblems.filter((problem) => /^\d+ .*\/api\/quote-sessions(?:[/?]|$)/.test(problem));
+  const rateLimited = quoteSessionErrors.filter((problem) => problem.startsWith("429 "));
+  console.error([
+    `Quote-session rate limits (HTTP 429) before the error: ${rateLimited.length}`,
+    `Quote-session responses of HTTP 400 or more before the error (some steps expect a 409): ${quoteSessionErrors.length}`,
+    ...quoteSessionErrors.map((problem) => `  ${problem}`),
+    `Console errors and warnings before the error: ${consoleProblems.length}`,
+    ...consoleProblems.slice(-20).map((problem) => `  ${problem}`),
+    `Failure files: ${written.length ? written.join(", ") : "none"}`,
+  ].join("\n"));
+}
+
 async function main() {
   if (args.includes("--run573-loaded-app")) {
     await run573LoadedAppTwice();
@@ -4767,13 +4796,14 @@ async function main() {
   }
 
   let browser;
+  let page;
   const consoleProblems = [];
   const networkProblems = [];
 
   try {
     browser = await chromium.launch({ headless: !options.headed });
     const context = await browser.newContext({ viewport: { width: 1365, height: 768 } });
-    const page = await context.newPage();
+    page = await context.newPage();
     page.on("console", (message) => {
       if (["error", "warning"].includes(message.type())) consoleProblems.push(`${message.type()}: ${message.text()}`);
     });
@@ -5618,6 +5648,11 @@ async function main() {
       consoleProblems,
       networkProblems,
     }, null, 2));
+  } catch (error) {
+    await writeFailureDiagnostics({ page, serverInfo, networkProblems, consoleProblems }).catch((problem) => {
+      console.error(`Could not write the failure diagnostics: ${problem.message}`);
+    });
+    throw error;
   } finally {
     try {
       await browser?.close();

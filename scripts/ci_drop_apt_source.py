@@ -12,9 +12,13 @@ It reads `sources.list` and the `.list` (one-line) and `.sources` (deb822)
 files in `sources.list.d`, the only files apt reads there, and deletes each file
 whose every active entry fetches from HOST. It refuses, and deletes nothing,
 when HOST is in `sources.list` itself or shares a file with another host, as
-there is no whole file to drop. It then reads the sources again and fails if
-any active entry still fetches from HOST. It never touches other hosts, so a
-real install failure still fails the job.
+there is no whole file to drop, and when a file it would delete, or any file
+naming HOST, holds an active line or stanza it cannot read. It reads only
+`deb`/`deb-src` lines with a URI and suite, and deb822 stanzas of `Key: value`
+fields (each key once) with URIs, whose `Enabled:` it reads with apt's own yes
+and no words. It then reads the sources again and fails if any active entry
+still fetches from HOST. It never touches other hosts, so a real install
+failure still fails the job.
 
 Exit codes: 0 done (also when no source uses HOST), 1 a source still uses
 HOST after the drop, 2 refused. Standard library only.
@@ -27,6 +31,14 @@ from pathlib import Path
 import re
 import sys
 from urllib.parse import urlsplit
+
+
+# A URI starts with its scheme (http:, https:, file:, mirror+file:, cdrom: ...).
+URI = re.compile(r"^[a-z][a-z0-9+.-]*:", re.I)
+# How apt reads a deb822 `Enabled:` value (StringToBool in apt-pkg/contrib/strutl.cc).
+# Any other value is unreadable here, never guessed.
+APT_FALSE = {"0", "no", "false", "without", "off", "disable"}
+APT_TRUE = {"1", "yes", "true", "with", "on", "enable"}
 
 
 class AptSourceError(Exception):
@@ -52,65 +64,84 @@ class AptSources:
         return found
 
     @staticmethod
-    def one_line_uris(text: str):
-        """The URI of each active line of a one-line style file."""
-        uris = []
+    def one_line_entries(text: str):
+        """(URIs, unreadable lines) of a one-line style file: `deb|deb-src [options] URI suite ...`."""
+        uris, unreadable = [], []
         for line in text.splitlines():
             tokens = line.split("#", 1)[0].split()
-            if len(tokens) < 2 or tokens[0] not in ("deb", "deb-src"):
+            if not tokens:
                 continue
-            rest = tokens[1:]
-            if rest[0].startswith("["):
+            rest = tokens[1:] if tokens[0] in ("deb", "deb-src") else []
+            if rest and rest[0].startswith("["):
                 while rest and not rest[0].endswith("]"):
                     rest = rest[1:]
                 rest = rest[1:]
-            if rest:
-                uris.append(rest[0])
-        return uris
+            if len(rest) < 2 or not URI.match(rest[0]):
+                unreadable.append(line.strip())
+                continue
+            uris.append(rest[0])
+        return uris, unreadable
 
     @staticmethod
-    def deb822_uris(text: str):
-        """The URIs of each enabled stanza of a deb822 style file."""
-        uris = []
+    def deb822_entries(text: str):
+        """(URIs, unreadable stanzas) of a deb822 style file, skipping stanzas apt reads as disabled."""
+        uris, unreadable = [], []
         for stanza in re.split(r"\n[ \t]*\n", text):
-            fields, key = {}, None
+            fields, key, broken = {}, None, False
             for line in stanza.splitlines():
                 if line.startswith("#") or not line.strip():
                     continue
-                if line[0] in " \t" and key:
-                    fields[key] += " " + line.strip()
+                if line[0] in " \t":
+                    if key is None:
+                        broken = True
+                    else:
+                        fields[key] += " " + line.strip()
                     continue
-                key, _, value = line.partition(":")
+                key, colon, value = line.partition(":")
                 key = key.strip().lower()
+                if not colon or not key or key in fields:
+                    broken, key = True, None
+                    continue
                 fields[key] = value.strip()
-            if fields.get("enabled", "yes").lower() == "no":
+            if not fields and not broken:
                 continue
-            uris += fields.get("uris", "").split()
-        return uris
+            enabled = (fields.get("enabled") or "yes").lower()
+            if not broken and enabled in APT_FALSE:
+                continue
+            stanza_uris = fields.get("uris", "").split()
+            if broken or enabled not in APT_TRUE or not stanza_uris or not all(map(URI.match, stanza_uris)):
+                unreadable.append(stanza.strip())
+                continue
+            uris += stanza_uris
+        return uris, unreadable
 
-    def uris(self, path: Path):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        return self.deb822_uris(text) if path.suffix == ".sources" else self.one_line_uris(text)
+    def entries(self, path: Path):
+        text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        return self.deb822_entries(text) if path.suffix == ".sources" else self.one_line_entries(text)
 
     @staticmethod
     def host_of(uri: str) -> str:
         return (urlsplit(uri).hostname or "").lower()
 
     def using(self, host: str):
-        """{file: (hosts of its active entries)} for each file with an entry fetching from host."""
+        """{file: (hosts of its active entries, its unreadable entries)} for each file with an
+        entry fetching from host or an unreadable entry naming it."""
         host = host.lower()
         result = {}
         for path in self.files():
-            hosts = [self.host_of(uri) for uri in self.uris(path)]
-            if host in hosts:
-                result[path] = hosts
+            uris, unreadable = self.entries(path)
+            hosts = [self.host_of(uri) for uri in uris]
+            if host in hosts or any(host in entry.lower() for entry in unreadable):
+                result[path] = (hosts, unreadable)
         return result
 
     def drop(self, host: str):
         """Delete each file that fetches only from host; refuse before deleting anything."""
         host = host.lower()
         using = self.using(host)
-        for path, hosts in using.items():
+        for path, (hosts, unreadable) in using.items():
+            if unreadable:
+                raise AptSourceError(f"{path} holds an entry this script cannot read: {unreadable[0][:80]!r}")
             if path == self.main_list():
                 raise AptSourceError(f"{path} uses {host}; this script drops only whole files in sources.list.d")
             if set(hosts) != {host}:

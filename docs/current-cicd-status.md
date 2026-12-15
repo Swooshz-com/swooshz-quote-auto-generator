@@ -248,11 +248,19 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   scripts/ci_drop_apt_source.py --host packages.microsoft.com`. It deletes each
   file in `/etc/apt/sources.list.d` whose every active entry fetches from that
   host, refuses (deleting nothing) when the host is in `sources.list` or shares
-  a file with another host, and fails if any entry still uses it afterwards.
-  Ubuntu's own sources stay, so a real install failure still fails the job; there
-  is no retry. `tests/test_ci_apt_sources.py` runs the script on runner-shaped
-  apt folders and fails when any workflow job runs apt-get, `apt` or a Playwright
-  system-dependency install without that exact step earlier in the job.
+  a file with another host, or when a file it would delete, or any file naming
+  the host, holds a line or stanza it cannot read (it reads only `deb`/`deb-src`
+  lines with a URI and suite, and deb822 stanzas with URIs, taking `Enabled:` as
+  apt does: `0`, `no`, `false`, `without`, `off` or `disable` turn a stanza off,
+  and any word apt does not know is refused). It fails if any entry still uses
+  the host afterwards. Ubuntu's own sources stay, so a real install failure still
+  fails the job; there is no retry. `tests/test_ci_apt_sources.py` runs the
+  script on runner-shaped apt folders and fails when any workflow job (every
+  `.yml` and `.yaml` file in `.github/workflows`) runs apt-get, `apt`,
+  `add-apt-repository` or a Playwright system-dependency install without that
+  exact step earlier in the job. It reads only `run:` steps: a `uses:` action
+  that installs apt packages is invisible to it and needs the drop step before
+  it by review (no job uses one today).
 - Deployed Nixpacks uses the already-pinned Nixpkgs archive and Nix package
   attributes, rather than the Ubuntu Apt names used by CI:
 
@@ -289,7 +297,15 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   a time inside a job and never share a database server.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege
-    contract, then the seven browser smokes.
+    contract, then the seven browser smokes. When a step fails (not on cancel),
+    its last step uploads `_logs/browser/` as the artifact
+    `browser-smoke-diagnostics`, kept 14 days. A failed app smoke
+    (`npm run playwright:smoke`, broad or `--recovery-only`) first writes
+    `failure.png` and `server-output.log` (the server's last 8,000 characters
+    of output) to `_logs/browser/playwright-smoke/`, and prints every
+    quote-session response of HTTP 400 or more (429s counted on their own) and
+    the console errors seen before the error. The isolated G3 and terminal runs
+    already print their own server's output in the error.
   - `Validate app: Python tests (N/4)` (`validate-python`): a matrix of four
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
     N --of 4`, which discovers exactly as `python -m unittest discover -s tests`
