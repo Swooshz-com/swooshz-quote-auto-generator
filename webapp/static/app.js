@@ -13114,7 +13114,7 @@ function basisLineQuantityEditable(line = {}) {
 
 function basisQuantityEditButtonHtml(section, line, index, label) {
   const note = !label && basisLineIsUnsizedNote(line);
-  const shown = label || basisPredictedQuantityLabel(line) || (note ? "Note" : "1 lot");
+  const shown = label || basisPredictedQuantityLabel(line) || (note ? "Note" : "1 nos.");
   const estimated = Boolean(label) && basisQuantityIsEstimate(line);
   const title = note
     ? "Note, not a quote line. Click to give it a quantity and make it one."

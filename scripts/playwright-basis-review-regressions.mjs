@@ -248,7 +248,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     // shows the booth-size rule size: 1 in its catalogue unit here, as Graphics is not a floor section.
     assert(!/add qty/i.test(await surface.innerText()), "a basis line still asks to Add qty");
     assert((await blankRow.locator("[data-basis-quantity-edit]").innerText()).trim() === "1 sqm", "blank catalogue line does not show its rule size");
-    assert((await (await rowFor("q-blank-fill")).locator("[data-basis-quantity-edit]").innerText()).trim() === "1 lot", "blank plain line does not show its rule size");
+    assert((await (await rowFor("q-blank-fill")).locator("[data-basis-quantity-edit]").innerText()).trim() === "1 nos.", "blank plain line does not show its rule size");
     assert((await unknownRow.locator("[data-basis-quantity-edit]").innerText()).trim() === "1 sqm", "blank line does not take the unit its bracketed reference names");
     const graphic = byName("Printed Wall Graphic");
     let quantityInput = await openQuantity("q-blank-graphic");
@@ -379,7 +379,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     assert(freeOutput?.quantity === 6 && freeOutput.unit === "sqm", "typed free quantity did not reach Output", freeOutput);
     result.keywordQuantityOutput = keywordOutput;
     const filledOutput = await outputOf("q-blank-fill");
-    assert(filledOutput?.quantity === 1 && filledOutput.unit === "lot", "Confirm did not write the shown rule size into a blank line", filledOutput);
+    assert(filledOutput?.quantity === 1 && filledOutput.unit === "nos", "Confirm did not write the shown rule size into a blank line", filledOutput);
     result.confirmFilledOutput = filledOutput;
     const matchedOutput = await outputOf("g-matched");
     assert(matchedOutput?.quantity === 5 && matchedOutput.unit === "nos" && matchedOutput.variant === "catalog" && matchedOutput.price !== null,
