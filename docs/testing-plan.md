@@ -254,7 +254,7 @@ branch-protection setting is changed by this contract.
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
 | Coverage selection and omissions | `tests.test_ci_coverage_matrix`; `tests.test_ci_test_shard` | Discovery rejects command drift, a changed `Validate app` job or workflow header (against the pinned copy), failure suppression, a broken Python test matrix, a required check that a failed job can skip into a pass, undocumented package browser scripts and unexplained scope-based skips. The shard tests prove the leg split covers every tracked file once and that the exactly-once check fails each blocked case. It does not execute browser journeys or enforce GitHub required checks. |
-| Runner apt sources | `tests.test_ci_apt_sources` | Discovery runs `scripts/ci_drop_apt_source.py` on synthetic apt folders laid out as on the `ubuntu-24.04` runner (one-line and deb822 files, commented and disabled entries, lookalike hosts, mixed files and the main list refused with nothing deleted) and fails when a workflow job runs apt-get, `apt` or a Playwright system-dependency install without the exact drop step before it. It does not run apt; the real runner run with that source answering 403 is recorded on the CI task. |
+| Runner apt sources | `tests.test_ci_apt_sources` | Discovery runs `scripts/ci_drop_apt_source.py` on synthetic apt folders laid out as on the `ubuntu-24.04` runner (one-line and deb822 files, commented and disabled entries with apt's own `Enabled:` words, lookalike hosts; mixed files, the main list and a file holding a line or stanza the script cannot read refused with nothing deleted) and fails when a `.yml` or `.yaml` workflow job runs apt-get, `apt`, `add-apt-repository` (or `apt-add-repository`) or a Playwright system-dependency, Chrome or Edge install without the exact drop step before it. It does not run apt and cannot see inside a `uses:` action; the real runner run with that source answering 403 is recorded on the CI task. |
 
 ### Declared CI test commands
 
@@ -1425,7 +1425,10 @@ Negative controls also reject wrong reference currency/tax, company name/header
 details shared by request and workbook, out-of-area header/logo anchors and changed
 B20/E20 alignment. Run `python -m unittest tests.test_ci_smoke_reliability` for
 the default-path rate-window drain, unconditional final-save status check, fatal
-quote-session throttling, screenshot mode and protected readback guards.
+quote-session throttling, screenshot mode, protected readback guards and the
+failure diagnostics (screenshot, server output and the quote-session 429s and
+failed saves seen before the error) that CI uploads from a failed smoke, with
+the broad and recovery runs' files named apart.
 Both broad and isolated recovery app modes wait out the unchanged 60-second write
 window before generation recovery. Resumed final saves must return HTTP 200;
 any HTTP 429 observed on quote-session endpoints fails the run. The separate
