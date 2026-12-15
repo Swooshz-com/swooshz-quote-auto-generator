@@ -150,6 +150,15 @@ const cases = {
     })();
   },
 
+  // PR 522 G2 L4: a tick or X re-sorts the page's line items; the server keeps them in its order. The fingerprint takes
+  // line items in Quote Basis line order, so only the order of line items counts as no change.
+  draftFingerprints(input) {
+    const program = ["isPlainObject", "recoveryDraftFingerprint",
+      ...(source.includes("function recoveryDraftValueFingerprint(") ? ["recoveryDraftValueFingerprint"] : [])].map(extract).join("\n");
+    const run = new Function("drafts", `${program}\nreturn Object.fromEntries(Object.entries(drafts).map(([name, draft]) => [name, recoveryDraftFingerprint(JSON.stringify(draft))]));`);
+    return run(input);
+  },
+
   // PR 522 G2 L4: the draft the server holds after a tick or X saved on its own, worked out from the acknowledged one.
   lineDecisionDraft(input) {
     const program = ["isPlainObject", "safeId", "normalizeBasisTag", "canonicalQuoteBasis", "quoteBasisFromSections",

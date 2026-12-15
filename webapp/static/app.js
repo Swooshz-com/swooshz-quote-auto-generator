@@ -5095,6 +5095,8 @@ let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", d
 // were set in (a quote restored after a refresh can list a row's fields in another order than the page that saved it).
 // Only what a restore keeps counts: with output rows, a restore rebuilds the pricing matches from them
 // (applyQuoteSessionSnapshot), so that rendered copy is left out and Output re-rendering it after a save is no change.
+// The draft's line items are taken in order of their Quote Basis line: a tick or X re-sorts them on the page, while the
+// server merges its decisions into the rows in the order it holds them (lineDecisionServerDraft).
 function recoveryDraftFingerprint(key) {
   let value;
   try { value = JSON.parse(String(key || "")); } catch { value = String(key || ""); }
@@ -5104,6 +5106,8 @@ function recoveryDraftFingerprint(key) {
 // The same fingerprint of a draft already parsed (JSON values only); the draft is read, never changed.
 function recoveryDraftValueFingerprint(value) {
   const withoutMatches = isPlainObject(value) && Array.isArray(value.outputRows) && value.outputRows.length > 0;
+  const lineItems = isPlainObject(value) && Array.isArray(value.lineItems) ? value.lineItems : null;
+  const lineOrder = (row) => String(isPlainObject(row) ? row.source_basis_line_id ?? "" : "");
   let length = 0;
   let first = 0x811c9dc5;
   let second = 0x9747b28c;
@@ -5118,7 +5122,11 @@ function recoveryDraftValueFingerprint(value) {
   const visit = (item) => {
     if (Array.isArray(item)) {
       feed("[");
-      item.forEach((entry) => { visit(entry); feed(","); });
+      const entries = item === lineItems
+        ? item.map((entry, index) => ({ entry, index, order: lineOrder(entry) }))
+          .sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.index - b.index)).map(({ entry }) => entry)
+        : item;
+      entries.forEach((entry) => { visit(entry); feed(","); });
       feed("]");
     } else if (item && typeof item === "object") {
       feed("{");

@@ -112,6 +112,20 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual((other["value"], other["reads"], json.loads(other["list"][key])),
                          (True, 2, ["scope-new", "scope-other"]))
 
+    def test_line_items_in_another_order_are_the_same_draft(self):
+        # The page re-sorts its line items after a tick or X; the server keeps its order. Only that order is no change.
+        draft = acknowledged_draft()
+        moved = copy.deepcopy(draft)
+        moved["lineItems"].reverse()
+        changed = copy.deepcopy(moved)
+        changed["lineItems"][0]["quantity"] = 5
+        sections = copy.deepcopy(draft)
+        sections["quoteBasisSections"].reverse()
+        prints = run_case(self, "draftFingerprints", {"draft": draft, "moved": moved, "changed": changed, "sections": sections})
+        self.assertEqual(prints["moved"], prints["draft"])
+        self.assertNotEqual(prints["changed"], prints["draft"])
+        self.assertNotEqual(prints["sections"], prints["draft"])
+
     def test_a_line_decision_works_out_the_draft_the_server_saves(self):
         # PR 522 G2 L4: the page's copy of the server's merge (save_quote_line_decisions) gives the same draft, so a
         # line decision saved on its own keeps the acknowledgement instead of a false "Quote not saved".
