@@ -8,9 +8,10 @@ These tests run the real script on apt folders laid out as on the
 drops the source first, with the exact step.
 
 The workflow check reads every `.yml` and `.yaml` workflow and sees only `run:`
-steps: a step that runs apt-get, apt, add-apt-repository or a Playwright
-system-dependency install. It cannot see inside a `uses:` action, so an action
-that installs apt packages needs the drop step before it by review.
+steps: a step that runs apt-get, apt, add-apt-repository (or apt-add-repository)
+or a Playwright system-dependency, Chrome or Edge install. It cannot see inside
+a `uses:` action, so an action that installs apt packages needs the drop step
+before it by review.
 """
 
 from __future__ import annotations
@@ -31,10 +32,10 @@ HOST = 'packages.microsoft.com'
 DROP_STEP = ("      - name: Drop the runner's Microsoft apt source\n"
              f'        run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host {HOST}\n')
 # A step that makes apt fetch package lists: apt-get or apt itself, add-apt-repository
-# (which runs apt-get update unless told not to), or Playwright's system-dependency
-# install, which runs apt-get update and install.
-RUNS_APT = re.compile(r'\bapt(?:-get)?\s|\badd-apt-repository\b|'
-                      r'playwright install(?:\s+\S+)*\s+--with-deps\b|playwright install-deps\b')
+# or its other name apt-add-repository (which runs apt-get update unless told not to), or
+# Playwright's system-dependency, Chrome or Edge install, which run apt-get update and install.
+RUNS_APT = re.compile(r'\bapt(?:-get)?\s|\b(?:add-apt|apt-add)-repository\b|'
+                      r'playwright install(?:\s+\S+)*\s+(?:--with-deps|chrome|msedge)\b|playwright install-deps\b')
 
 
 def runs_apt(block):
@@ -281,13 +282,20 @@ class WorkflowAptStepTests(unittest.TestCase):
     def test_a_new_job_or_step_that_runs_apt_needs_the_drop_step(self):
         for command in ('sudo apt-get update', 'sudo apt install -y jq', 'npx playwright install --with-deps chromium',
                         'npx playwright install chromium firefox --with-deps', 'npx playwright install-deps',
-                        'sudo add-apt-repository -y ppa:example/tools', 'sudo add-apt-repository universe'):
+                        'sudo add-apt-repository -y ppa:example/tools', 'sudo add-apt-repository universe',
+                        'sudo apt-add-repository -y ppa:example/tools', 'npx playwright install chrome',
+                        'npx playwright install --force chrome-beta', 'npx playwright install msedge'):
             new_job = ('  new-job:\n    runs-on: ubuntu-24.04\n    steps:\n'
                        f'      - name: Install tools\n        run: {command}\n')
             with self.subTest(command=command):
                 self.assertEqual(apt_steps_without_drop(self.ci + new_job), [('new-job', 'Install tools')])
                 with_drop = new_job.replace('    steps:\n', '    steps:\n' + DROP_STEP + '\n')
                 self.assertEqual(apt_steps_without_drop(self.ci + with_drop), [])
+
+    def test_a_step_that_runs_no_apt_needs_no_drop_step(self):
+        for command in ('npx playwright install chromium', 'npx playwright install --force chromium firefox', 'npm ci'):
+            with self.subTest(command=command):
+                self.assertFalse(runs_apt(f'      - name: Install tools\n        run: {command}\n'))
 
     def test_yaml_workflows_are_read_too(self):
         # GitHub runs workflows named .yml and .yaml alike, and no other file in the folder.

@@ -4742,18 +4742,20 @@ function requireNoQuoteSessionRateLimits(networkProblems) {
 
 // A failed run leaves what CI uploads: the page as it was, the server's output, and the
 // quote-session errors (a 429 or a failed save) seen before the error, which the end-of-run
-// rate-limit check never reaches.
+// rate-limit check never reaches. CI runs the broad and the --recovery-only smoke in one job,
+// so the run is part of the file names and neither overwrites the other's files.
 async function writeFailureDiagnostics({ page, serverInfo, networkProblems, consoleProblems }) {
+  const run = args.includes("--recovery-only") ? "recovery" : "broad";
   await fs.mkdir(outputDir, { recursive: true });
   const written = [];
   if (page) {
-    const shot = path.join(outputDir, "failure.png");
+    const shot = path.join(outputDir, `failure-${run}.png`);
     await page.screenshot({ path: shot, fullPage: false, timeout: 10000 }).then(() => written.push(shot), (error) => {
       console.error(`Could not save the failure screenshot: ${error.message}`);
     });
   }
   if (serverInfo) {
-    const log = path.join(outputDir, "server-output.log");
+    const log = path.join(outputDir, `server-output-${run}.log`);
     await fs.writeFile(log, serverInfo.output.join(""), "utf8");
     written.push(log);
   }

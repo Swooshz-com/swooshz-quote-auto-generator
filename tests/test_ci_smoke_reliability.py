@@ -89,10 +89,17 @@ const start = source.indexOf('async function writeFailureDiagnostics(');
 assert(start > 0, 'The smoke has no failure diagnostics');
 const end = source.indexOf('\nasync function main()', start);
 (async () => {
-  for (const screenshotFails of [false, true]) {
+  // CI runs the broad and the --recovery-only smoke in one job, the second even when the
+  // first failed, so each run's files need their own names.
+  const filesByRun = [];
+  for (const [args, shot, log, screenshotFails] of [
+    [[], 'failure-broad.png', 'server-output-broad.log', false],
+    [[], 'failure-broad.png', 'server-output-broad.log', true],
+    [['--recovery-only'], 'failure-recovery.png', 'server-output-recovery.log', false],
+  ]) {
     const calls = [];
     const errors = [];
-    const scope = {path, outputDir: '/out/playwright-smoke', console: {error: (text) => errors.push(text)},
+    const scope = {path, args, outputDir: '/out/playwright-smoke', console: {error: (text) => errors.push(text)},
       fs: {mkdir: async (dir, options) => calls.push(['mkdir', dir, options.recursive]),
            writeFile: async (file, text) => calls.push(['write', file, text])}};
     vm.runInNewContext(source.slice(start, end) + '\nglobalThis.diagnose = writeFailureDiagnostics;', scope);
@@ -106,8 +113,8 @@ const end = source.indexOf('\nasync function main()', start);
       consoleProblems: ['error: Failed to load resource']});
     assert.deepEqual(calls, [
       ['mkdir', '/out/playwright-smoke', true],
-      ['screenshot', path.join('/out/playwright-smoke', 'failure.png'), 10000],
-      ['write', path.join('/out/playwright-smoke', 'server-output.log'), 'GET /api/health 200\nPOST /api/quote-sessions 429\n'],
+      ['screenshot', path.join('/out/playwright-smoke', shot), 10000],
+      ['write', path.join('/out/playwright-smoke', log), 'GET /api/health 200\nPOST /api/quote-sessions 429\n'],
     ]);
     const report = errors.join('\n');
     assert.match(report, /rate limits \(HTTP 429\) before the error: 1/);
@@ -116,12 +123,15 @@ const end = source.indexOf('\nasync function main()', start);
     assert.match(report, /  429 http:\/\/127\.0\.0\.1:8765\/api\/quote-sessions\n/);
     assert.doesNotMatch(report, /pricing-references/);
     assert.match(report, /  error: Failed to load resource/);
-    assert.equal(report.includes('failure.png'), !screenshotFails);
+    assert.equal(report.includes(shot), !screenshotFails);
+    assert(report.includes(log));
     assert.equal(/Could not save the failure screenshot: page closed/.test(report), screenshotFails);
+    if (!screenshotFails) filesByRun.push(calls.slice(1).map((call) => call[1]));
   }
+  assert.equal(new Set(filesByRun.flat()).size, 4, 'The broad and recovery smokes overwrite each other\'s failure files');
   // With no page or own server (an already running server), it still reports the save errors.
   const errors = [];
-  const scope = {path, outputDir: '/out', console: {error: (text) => errors.push(text)},
+  const scope = {path, args: [], outputDir: '/out', console: {error: (text) => errors.push(text)},
     fs: {mkdir: async () => {}, writeFile: async () => assert.fail('no server output to write')}};
   vm.runInNewContext(source.slice(start, end) + '\nglobalThis.diagnose = writeFailureDiagnostics;', scope);
   await scope.diagnose({page: undefined, serverInfo: null, networkProblems: ['429 http://x/api/quote-sessions?mode=save'], consoleProblems: []});

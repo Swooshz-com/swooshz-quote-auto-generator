@@ -257,8 +257,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   fails the job; there is no retry. `tests/test_ci_apt_sources.py` runs the
   script on runner-shaped apt folders and fails when any workflow job (every
   `.yml` and `.yaml` file in `.github/workflows`) runs apt-get, `apt`,
-  `add-apt-repository` or a Playwright system-dependency install without that
-  exact step earlier in the job. It reads only `run:` steps: a `uses:` action
+  `add-apt-repository` (or `apt-add-repository`) or a Playwright
+  system-dependency, Chrome or Edge install without that exact step earlier in
+  the job. It reads only `run:` steps: a `uses:` action
   that installs apt packages is invisible to it and needs the drop step before
   it by review (no job uses one today).
 - Deployed Nixpacks uses the already-pinned Nixpkgs archive and Nix package
@@ -300,12 +301,16 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     contract, then the seven browser smokes. When a step fails (not on cancel),
     its last step uploads `_logs/browser/` as the artifact
     `browser-smoke-diagnostics`, kept 14 days. A failed app smoke
-    (`npm run playwright:smoke`, broad or `--recovery-only`) first writes
-    `failure.png` and `server-output.log` (the server's last 8,000 characters
-    of output) to `_logs/browser/playwright-smoke/`, and prints every
+    (`npm run playwright:smoke`, broad or `--recovery-only`) first writes a
+    screenshot and the server's last 8,000 characters of output to
+    `_logs/browser/playwright-smoke/` (`failure-broad.png` and
+    `server-output-broad.log`, or `failure-recovery.png` and
+    `server-output-recovery.log`, so both runs' files are kept), and prints every
     quote-session response of HTTP 400 or more (429s counted on their own) and
-    the console errors seen before the error. The isolated G3 and terminal runs
-    already print their own server's output in the error.
+    the console errors seen before the error. The isolated G3 run prints its own
+    server's output in the error when its server does not start or its draft
+    and analysis check fails. The terminal run prints its server's output only
+    when its server does not start.
   - `Validate app: Python tests (N/4)` (`validate-python`): a matrix of four
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
     N --of 4`, which discovers exactly as `python -m unittest discover -s tests`
