@@ -1,0 +1,235 @@
+"""#446 S2: the draft prompt carries every pricing reference row; synthetic data and a mocked provider only."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests import test_webapp as existing
+from tests.gateway_test_support import install_mock_responses_transport, json_response
+from tests.test_openai_draft_request_contract import synthetic_pdf
+
+webapp = existing.webapp
+REFERENCE_ID = "synthetic-250-row-reference"
+ROW_COUNT = 250
+
+
+def row_id(number):
+    return f"synthetic-row-{number:03d}"
+
+
+def synthetic_rows(count=ROW_COUNT):
+    return [{
+        "id": row_id(number), "section": "Synthetic",
+        "description": f"nos synthetic module {number:03d}", "unit_hint": "nos",
+        "sale_unit_price": 10 + number, "match_terms": [f"synthetic module {number:03d}"],
+        "object_families": [f"synthetic module {number:03d}"],
+    } for number in range(1, count + 1)]
+
+
+def prompt_catalog_ids(prompt):
+    """The ids the model is shown: the `pricing_catalog` of the prompt's quote context JSON."""
+    start = prompt.index("Quote context JSON: ") + len("Quote context JSON: ")
+    context, _end = json.JSONDecoder().raw_decode(prompt[start:])
+    return [row["id"] for row in context["pricing_catalog"]]
+
+
+class PromptCatalogTest(unittest.TestCase):
+    def setUp(self):
+        install_mock_responses_transport(self)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        existing.write_test_pricing_reference(root, REFERENCE_ID, synthetic_rows())
+        for patch in (
+            mock.patch.object(webapp, "pricing_references_root", return_value=root),
+            mock.patch.object(webapp, "bundled_pricing_references_root", return_value=root / "empty"),
+            mock.patch.object(webapp, "profiles_root", return_value=existing.QUOTE_GENERATOR_FIXTURE_ROOT / "profiles"),
+            mock.patch.object(webapp, "read_dotenv_value", side_effect=existing.synthetic_draft_dotenv_value),
+            mock.patch.object(webapp, "write_local_log", return_value=True),
+            mock.patch.object(webapp, "append_ai_attempt_telemetry", return_value={}),
+        ):
+            self.enterContext(patch)
+        self.prompts = []
+        self.send = self.enterContext(mock.patch.object(webapp.urllib.request, "urlopen", side_effect=self.reply))
+
+    def payload(self):
+        payload = existing.valid_payload()
+        payload.pop("pricing_reference", None)
+        payload["pricing_reference_id"] = REFERENCE_ID
+        payload["quote_basis_sections"] = []
+        payload["line_items"] = []
+        return payload
+
+    def reply(self, request, **_kwargs):
+        """A provider that, like the model, can only choose ids the prompt showed it."""
+        body = json.loads(request.data)
+        parts = body["input"][0]["content"]
+        prompt = parts[0]["text"]
+        if prompt.startswith("Inspect each attached visual"):
+            return json_response(body["model"], {"observations": ["Observed synthetic modules"] * (len(parts) - 1)})
+        self.prompts.append(prompt)
+        shown = set(prompt_catalog_ids(prompt))
+        lines, rows = [], []
+        for number in (5, 230):
+            line_id = f"module-{number}"
+            text = f"[ nos synthetic module {number:03d} ] - centre"
+            keyword = row_id(number) if row_id(number) in shown else ""
+            lines.append({"id": line_id, "tag": "Confirm", "text": text, "quantity": 2, "unit": "nos",
+                          "confidence_pct": 90, **({"pricing_keyword": keyword} if keyword else {})})
+            rows.append({"source_basis_line_id": line_id, "section": "Synthetic", "description": text,
+                         "quantity": 2, "unit": "nos", "pricing_keyword": keyword})
+        return json_response(body["model"], {
+            "project": {"booth_width": 6, "booth_depth": 6},
+            "quote_basis_sections": [{"id": "synthetic", "title": "Synthetic", "lines": lines}],
+            "line_items": rows,
+        })
+
+    def test_all_250_rows_reach_the_draft_prompt(self):
+        expected = [row_id(number) for number in range(1, ROW_COUNT + 1)]
+        snapshot_payload = self.payload()
+        snapshot_payload["_pricing_reference_snapshot"] = webapp.capture_pricing_reference_snapshot(snapshot_payload)
+        self.assertIsNotNone(snapshot_payload["_pricing_reference_snapshot"])
+        for source, payload in (("file", self.payload()), ("snapshot", snapshot_payload)):
+            with self.subTest(source=source):
+                catalog = webapp.prompt_catalog_for_payload(payload)
+                self.assertEqual(prompt_catalog_ids(existing.draft_prompt(payload)), expected)
+                self.assertEqual([row["id"] for row in catalog.rows], expected)
+                self.assertEqual(catalog.forensic_counts(), {"catalog_rows_sent": ROW_COUNT, "catalog_rows_omitted": 0})
+
+    def test_batched_synthesis_prompt_carries_every_row(self):
+        payload = self.payload()
+        payload["images"] = [{"name": "synthetic-plan.pdf", "data_url": synthetic_pdf(webapp.MAX_RENDERED_PDF_PAGES + 1)}, *payload["images"]]
+        result = webapp.draft_quote_basis(payload)
+        self.assertEqual(result["status"], "drafted")
+        self.assertGreater(self.send.call_count, 1)
+        [synthesis] = self.prompts
+        self.assertIn("Synthesize a single quote basis", synthesis)
+        self.assertEqual(len(prompt_catalog_ids(synthesis)), ROW_COUNT)
+        by_line = {row["source_basis_line_id"]: row for row in result["line_items"]}
+        self.assertEqual(by_line["module-230"]["pricing_authority"]["variant"], "catalog")
+        self.assertEqual(webapp.forensic_result_summary(result)["pricing_draft_counts"]["catalog_rows_sent"], ROW_COUNT)
+
+    def test_row_230_is_matched_and_granted_like_row_5_with_sent_counts(self):
+        result = webapp.draft_quote_basis(self.payload())
+        self.assertEqual(result["status"], "drafted")
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(len(prompt_catalog_ids(self.prompts[0])), ROW_COUNT)
+        by_line = {row["source_basis_line_id"]: row for row in result["line_items"]}
+        for number in (5, 230):
+            with self.subTest(row=number):
+                row = by_line[f"module-{number}"]
+                self.assertEqual(row["pricing_keyword"], row_id(number))
+                self.assertEqual(row["pricing_authority"]["variant"], "catalog")
+                self.assertEqual(row["pricing_authority"]["price"], 10 + number)
+        seal = result.get("pricing_analysis_seal")
+        self.assertIsNotNone(seal)
+        approved = json.loads(json.dumps(result["quote_basis_sections"]))
+        for section in approved:
+            for line in section["lines"]:
+                if line.get("id") in {"module-5", "module-230"}:
+                    line["tag"] = "Include"
+        reviewed = webapp.normalize_line_items_for_quote_basis_review({
+            **self.payload(), "quote_basis_sections": approved,
+            "line_items": result["line_items"], "pricing_analysis_seal": seal,
+        })
+        granted = {row["source_basis_line_id"]: row["pricing_basis_amount"] for row in reviewed}
+        self.assertEqual(granted, {"module-5": 2 * 15, "module-230": 2 * 240})
+        summary = webapp.forensic_result_summary(result)
+        self.assertEqual(summary["pricing_draft_counts"]["catalog_rows_sent"], ROW_COUNT)
+        self.assertEqual(summary["pricing_draft_counts"]["catalog_rows_omitted"], 0)
+
+    def test_prompt_builder_never_builds_its_own_rows(self):
+        # PR 514 G2 L5: a caller that passes no prompt catalogue cannot get a prompt that skipped the size stop.
+        with self.assertRaises(TypeError):
+            webapp.build_quote_draft_prompt(self.payload())
+
+    def test_prompt_builder_runs_the_size_stop_itself(self):
+        payload = self.payload()
+        payload["_pricing_reference_snapshot"] = webapp.capture_pricing_reference_snapshot(payload)
+        catalog = webapp.prompt_catalog_for_payload(payload)
+        fits = self.fitting_input_tokens(payload)
+        self.assertEqual(prompt_catalog_ids(webapp.build_quote_draft_prompt(
+            payload, prompt_catalog=catalog, input_tokens=fits, trade_know_how_pack=None)),
+            [row["id"] for row in catalog.rows])
+        with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
+            webapp.build_quote_draft_prompt(payload, prompt_catalog=catalog, input_tokens=fits - 1,
+                                            trade_know_how_pack=None)
+        self.assertEqual(stopped.exception.diagnostics["request_validation_stage"], "pricing_catalog")
+        self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "pricing_reference_too_large")
+
+    # PR 514 G2 L2 (owner INT-SQAG-202612140001): the stop follows the draft route's own input size.
+    def fitting_input_tokens(self, payload):
+        """The smallest route input size whose stop lets this payload's catalogue through, read as a draft
+        reads it: from the captured pricing reference snapshot."""
+        captured = {**payload, "_pricing_reference_snapshot": webapp.capture_pricing_reference_snapshot(payload)}
+        prompt_chars = len(json.dumps(webapp.prompt_catalog_for_payload(captured).rows, ensure_ascii=True))
+        return webapp.DRAFT_INPUT_RESERVE_TOKENS + -(-prompt_chars // webapp.DRAFT_CHARS_PER_TOKEN)
+
+    def with_input_tokens(self, standard, high_quality):
+        values = {"OPENROUTER_DRAFT_INPUT_TOKENS": str(standard),
+                  "OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS": str(high_quality)}
+        return mock.patch.object(webapp, "read_dotenv_value",
+                                 side_effect=lambda name: values.get(name, existing.synthetic_draft_dotenv_value(name)))
+
+    def finish_job(self, payload):
+        with mock.patch.object(webapp, "set_job_state") as state:
+            webapp.finish_draft_job("synthetic-job", payload)
+        return state.call_args.kwargs["result"]
+
+    def test_each_draft_mode_stops_on_its_own_route_input_size(self):
+        # The other mode's route is set too small, so a pass proves each mode reads only its own key.
+        for mode, other_mode in (("standard", "high_quality"), ("high_quality", "standard")):
+            payload = {**self.payload(), "analysis_mode": mode}
+            fits = self.fitting_input_tokens(payload)
+            for case, size in (("fits", fits), ("short", fits - 1)):
+                with self.subTest(mode=mode, case=case):
+                    self.send.reset_mock()
+                    routes = {mode: size, other_mode: fits - 1 if case == "fits" else fits}
+                    with self.with_input_tokens(routes["standard"], routes["high_quality"]):
+                        if case == "fits":
+                            result = webapp.draft_quote_basis(payload)
+                            self.assertEqual(result["status"], "drafted")
+                            self.assertEqual(self.send.call_count, 1)
+                            continue
+                        result = self.finish_job(payload)
+                    self.send.assert_not_called()
+                    self.assertEqual(result["status"], "failed")
+                    self.assertEqual(result["limit_message"], webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE)
+
+    def test_draft_route_with_no_room_beyond_the_reserve_is_a_configuration_error(self):
+        # A route too small for the rest of a draft request fails as configuration, never as a too-large reference.
+        for size in (1000, None):
+            size = size or webapp.DRAFT_INPUT_RESERVE_TOKENS
+            with self.subTest(size=size):
+                self.send.reset_mock()
+                webapp.write_local_log.reset_mock()
+                with self.with_input_tokens(size, size):
+                    result = self.finish_job(self.payload())
+                self.send.assert_not_called()
+                self.assertEqual(result["status"], "failed")
+                self.assertNotEqual(result.get("limit_message"), webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE)
+                failure = next(call.args[1] for call in webapp.write_local_log.call_args_list
+                               if call.args[0] == "draft_failed")
+                self.assertNotEqual(failure.get("request_validation_reason"), "pricing_reference_too_large")
+
+    def test_reference_too_large_for_one_request_stops_before_any_ai_call(self):
+        payload = self.payload()
+        size = self.fitting_input_tokens(payload) - 1
+        with self.with_input_tokens(size, size):
+            result = self.finish_job(payload)
+        self.send.assert_not_called()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["limit_message"], webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE)
+        self.assertIn(webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE, result["errors"][0])
+        self.assertIn(result["error_reference"], result["errors"][0])
+        failure = next(call.args[1] for call in webapp.write_local_log.call_args_list if call.args[0] == "draft_failed")
+        self.assertEqual(failure["request_validation_stage"], "pricing_catalog")
+        self.assertEqual(failure["request_validation_reason"], "pricing_reference_too_large")
+        self.assertEqual(failure["catalog_rows_total"], ROW_COUNT)
+        self.assertEqual(failure["draft_input_tokens"], size)
+        limit = (size - webapp.DRAFT_INPUT_RESERVE_TOKENS) * webapp.DRAFT_CHARS_PER_TOKEN
+        self.assertEqual(failure["catalog_prompt_char_limit"], limit)
+        self.assertGreater(failure["catalog_prompt_chars"], limit)
+        self.assertNotIn("synthetic module", json.dumps(failure))
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,35 +12,56 @@ with ``qtNode("<tag>", {...})``, and controls made with
 
 - a control has no checklist line naming it (an unlisted control),
 - a checklist line names a control that no longer exists (a stale name),
+- a checklist line lists a data attribute (with or without a value) that is
+  no control's name, so it would cover a new control that later takes it,
 - a Controls token is not a name this check can read,
 - a control the scan finds but cannot name has no allow-list entry, or its
   kind's count changed, or
 - an allow-list entry is no longer needed or has no reason.
 
-A control is covered only by its most specific name, the first of these it
+A control is covered only by its most specific names, the first of these it
 has: its id (``#saveButton``; a computed id with a fixed start reads as
 ``#qtMore-*``); its action attributes (data attributes ending in ``-action`` or
-``-command``, with the value where it is fixed:
-``[data-dashboard-panel-action="duplicate-session"]``); its other data
-attributes with a fixed value or none (``[data-dashboard-select]``); its data
+``-command``); its other data attributes with a fixed value or none; its data
 attributes that carry a computed value (``[data-remove-image]``); its link path
-(``/privacy``); the id of the form it sits in; its own classes (a class that
-a control with a more specific name also wears is a style, not a name). A name a control
-merely carries (a quote id, its form, a shared class) never covers it when a
-more specific name exists. A checklist name without a value covers a data
-attribute name without a value.
+(``/privacy``); its own classes (a class that a control with a more specific
+name, or a control in a form, also wears is a style, not a name). When that
+first kind gives a control several names (``[data-output-label]
+[data-output-edit-field] [data-output-row]``), a line must list every one. A data
+attribute with a fixed value is named with it
+(``[data-dashboard-panel-action="duplicate-session"]``,
+``[data-side-panel="images"]``); one with a computed value or none is named
+without (``[data-dashboard-panel-action]``, ``[data-dashboard-select]``). A
+checklist name covers only the same name: a listing of one value never covers
+another value or the attribute without a value, and a listing without a value
+never covers a fixed value. A name a control merely carries (a quote id, a
+shared class) never covers it when a more specific name exists, and the form a
+control sits in never names it.
 
 What the scan cannot name: a control with none of those names (for example
 the Output table editors, whose attributes are joined from a string variable,
-or a bare ``<button>``; a value joined in a JavaScript string counts as
-computed), a ``qtNode`` call with no readable name, and every
+a bare ``<button>``, or a button named only by the form it sits in; a value
+joined in a JavaScript string counts as computed), a ``qtNode`` call with no
+readable name (``qtNode("button")`` with no attributes among them), and every
 ``document.createElement`` control. Each kind needs an entry under ``unnamed``
 in ``docs/internal-uat-controls-allowlist.json`` with its exact count and a
 reason, so a new one fails until someone looks at it. The same file holds
 ``unlisted`` (controls with no line) and ``stale`` (names the scan cannot find)
-exceptions, each with a reason. A hidden field that only backs a rich-text
-editor (named by the editor's ``data-rich-text-source``) is not a control: the
-editor is. Messages and the testing plan are not read.
+exceptions, and ``no_control`` (data attribute listings that name no control,
+such as a backdrop clicked to close a panel), each with a reason. A hidden
+field that only backs a rich-text editor (named by the editor's
+``data-rich-text-source``) is not a control: the editor is. Messages and the
+testing plan are not read.
+
+What stays open: a new control whose names a line already lists for another
+control is covered by those listings (a second button with the same fixed
+value, or with the same data attribute and a computed value, an action
+attribute included); a listed id, class or link path that names a screen, panel or editor
+rather than a control is not checked, so a new control that takes it is
+covered; a control that replaces another of the same pinned kind keeps the
+count unchanged; and the scan reads each call site once, so a helper that
+builds controls (such as the editor's ``this.stepper(...)``) called again with
+new arguments is not seen.
 """
 
 from __future__ import annotations
@@ -62,7 +83,7 @@ CONTROL_TAGS = {"a", "button", "input", "select", "textarea"}
 CONTROL_ROLES = {"button", "checkbox", "link", "menuitem", "radio", "switch", "tab"}
 TAG_OR_END = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)\b")
 ATTRIBUTE = re.compile(r"""([A-Za-z_:][-A-Za-z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?""")
-QT_NODE = re.compile(r"""\bqtNode\(\s*["'](a|button|input|select|textarea)["']\s*,\s*""")
+QT_NODE = re.compile(r"""\bqtNode\(\s*["'](a|button|input|select|textarea)["']\s*(?:,\s*|(?=\)))""")
 CREATE_ELEMENT = re.compile(r"""\bdocument\.createElement\(\s*["'](a|button|input|select|textarea)["']\s*\)""")
 PLACEHOLDER = "\x00"
 JOINED = re.compile(r"""(['"])\s*\+.*?\+\s*\1""")
@@ -88,16 +109,18 @@ class Control:
 
 @dataclass
 class Report:
-    controls: int = 0
-    unlisted: list[Control] = field(default_factory=list)
+    named: int = 0
+    pinned: int = 0
+    unlisted: list[tuple[Control, list[str]]] = field(default_factory=list)  # with the names no line lists
     unnamed: list[tuple[str, list[Control], str]] = field(default_factory=list)
     stale: list[tuple[str, str]] = field(default_factory=list)
+    no_control: list[tuple[str, str]] = field(default_factory=list)
     unread_tokens: list[tuple[str, str]] = field(default_factory=list)
     allowlist_problems: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return not (self.unlisted or self.unnamed or self.stale or self.unread_tokens or self.allowlist_problems)
+        return not (self.unlisted or self.unnamed or self.stale or self.no_control or self.unread_tokens or self.allowlist_problems)
 
 
 def _skip_placeholder(text: str, i: int) -> int:
@@ -240,7 +263,11 @@ def _classes(attrs: dict[str, str | None]) -> list[str]:
     return names
 
 
-def _tiers(attrs: dict[str, str | None], form_id: str | None) -> list[list[str]]:
+def _data_name(name: str, value: str | None) -> str:
+    return f'[{name}="{value}"]' if value and _fixed(value) else f"[{name}]"
+
+
+def _tiers(attrs: dict[str, str | None]) -> list[list[str]]:
     """Return the control's names from most to least specific; the last tier is its classes."""
     ids: list[str] = []
     element_id = attrs.get("id")
@@ -250,17 +277,12 @@ def _tiers(attrs: dict[str, str | None], form_id: str | None) -> list[list[str]]
         elif element_id.split(PLACEHOLDER, 1)[0]:
             ids = [f"#{element_id.split(PLACEHOLDER, 1)[0]}*"]
     data = [(name, value) for name, value in attrs.items() if name.startswith("data-")]
-    actions = [
-        f'[{name}="{value}"]' if value and _fixed(value) else f"[{name}]"
-        for name, value in data
-        if name.endswith(("-action", "-command"))
-    ]
-    plain = [f"[{name}]" for name, value in data if not name.endswith(("-action", "-command")) and (value is None or _fixed(value))]
+    actions = [_data_name(name, value) for name, value in data if name.endswith(("-action", "-command"))]
+    plain = [_data_name(name, value) for name, value in data if not name.endswith(("-action", "-command")) and (value is None or _fixed(value))]
     carried = [f"[{name}]" for name, value in data if not name.endswith(("-action", "-command")) and value is not None and not _fixed(value)]
     href = attrs.get("href") or ""
     path = [href.split("?", 1)[0]] if href.startswith("/") and _fixed(href) else []
-    form = ["#" + form_id] if form_id else []
-    return [ids, actions, plain, carried, path, form, ["." + c for c in _classes(attrs)]]
+    return [ids, actions, plain, carried, path, ["." + c for c in _classes(attrs)]]
 
 
 def _line(text: str, index: int) -> int:
@@ -273,6 +295,7 @@ class _Found:
     source: str
     line: int
     kind: str
+    in_form: bool = False
 
 
 def _scan(sources: dict[str, str]) -> tuple[list[_Found], set[str]]:
@@ -299,15 +322,18 @@ def _scan(sources: dict[str, str]) -> tuple[list[_Found], set[str]]:
             if _fixed(attrs.get("data-rich-text-source")):
                 backing_fields.add("#" + attrs["data-rich-text-source"])
             if _is_control(tag_name, attrs):
-                found.append(_Found(_tiers(attrs, forms[-1] if forms else None), source, line, f"<{tag_name}> with no name in {source}"))
+                form = forms[-1] if forms else None
+                where = f"named only by its form #{form}" if form else "with no name"
+                found.append(_Found(_tiers(attrs), source, line, f"<{tag_name}> {where} in {source}", bool(form)))
         for match in QT_NODE.finditer(text):
             tag_name = match.group(1)
-            attrs, readable = _object_literal(text, match.end())
+            # qtNode("button") with no attributes argument has no name, like one with an empty literal.
+            attrs, readable = ({}, True) if text.startswith(")", match.end()) else _object_literal(text, match.end())
             line = _line(text, match.start())
             if not readable:
                 found.append(_Found([], source, line, f'qtNode("{tag_name}") the scan cannot read in {source}'))
             elif _is_control(tag_name, attrs):
-                found.append(_Found(_tiers(attrs, None), source, line, f'qtNode("{tag_name}") with no name in {source}'))
+                found.append(_Found(_tiers(attrs), source, line, f'qtNode("{tag_name}") with no name in {source}'))
         for match in CREATE_ELEMENT.finditer(text):
             found.append(_Found([], source, _line(text, match.start()), f'document.createElement("{match.group(1)}") in {source}'))
     return found, backing_fields
@@ -315,8 +341,9 @@ def _scan(sources: dict[str, str]) -> tuple[list[_Found], set[str]]:
 
 def app_controls(sources: dict[str, str]) -> list[Control]:
     found, backing_fields = _scan(sources)
-    # A class that any control with a more specific name also wears is a style, not a name.
-    style_classes = {name for f in found if any(f.tiers[:-1]) for name in f.tiers[-1]}
+    # A class that any control with a more specific name, or any control in a form, also wears is a
+    # style, not a name: a control named only by its form is pinned by kind, never named by its class.
+    style_classes = {name for f in found if any(f.tiers[:-1]) or f.in_form for name in f.tiers[-1]}
     controls: dict[tuple, Control] = {}
     for f in found:
         tiers = f.tiers[:-1] + [[c for c in f.tiers[-1] if c not in style_classes]] if f.tiers else []
@@ -329,7 +356,7 @@ def app_controls(sources: dict[str, str]) -> list[Control]:
 
 
 def checklist_names(checklist: str) -> tuple[dict[str, str], list[tuple[str, str]]]:
-    """Return each name the Controls column gives (with the first line naming it) and the tokens it cannot read."""
+    """Return each name the Controls column gives (with every line naming it, joined) and the tokens it cannot read."""
     names: dict[str, str] = {}
     unread: list[tuple[str, str]] = []
     for row in checklist.splitlines():
@@ -339,7 +366,9 @@ def checklist_names(checklist: str) -> tuple[dict[str, str], list[tuple[str, str
         for token in TOKEN.findall(cells[6]):
             match = SELECTOR.match(token.strip())
             if match:
-                names.setdefault(_canonical(match), cells[0])
+                name = _canonical(match)
+                if cells[0] not in names.get(name, "").split(", "):
+                    names[name] = f"{names[name]}, {cells[0]}" if name in names else cells[0]
             else:
                 unread.append((token, cells[0]))
     return names, unread
@@ -355,15 +384,6 @@ def _canonical(match: re.Match[str]) -> str:
     if match.group("value") is not None:
         return f'[{match.group("attr")}="{match.group("value")}"]'
     return f'[{match.group("attr")}]'
-
-
-def _covers(listed: str, name: str) -> bool:
-    if listed == name:
-        return True
-    if listed.startswith("[") and name.startswith("[") and "=" not in name:
-        # A data attribute named without a value (a plain or carried one) is covered by any listing of that attribute.
-        return listed[1:-1].split("=", 1)[0] == name[1:-1]
-    return False
 
 
 def _exists(listed: str, all_text: str) -> bool:
@@ -392,7 +412,7 @@ def _exists(listed: str, all_text: str) -> bool:
 
 
 def load_allowlist(path: Path) -> tuple[dict, list[str]]:
-    sections: dict = {"unlisted": {}, "stale": {}, "unnamed": {}}
+    sections: dict = {"unlisted": {}, "stale": {}, "no_control": {}, "unnamed": {}}
     if not path.exists():
         return sections, []
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -409,12 +429,13 @@ def load_allowlist(path: Path) -> tuple[dict, list[str]]:
 
 
 def check(sources: dict[str, str], checklist: str, allowlist: dict | None = None) -> Report:
-    allowlist = allowlist or {"unlisted": {}, "stale": {}, "unnamed": {}}
+    allowlist = allowlist or {"unlisted": {}, "stale": {}, "no_control": {}, "unnamed": {}}
     allow_unlisted = allowlist.get("unlisted", {})
     allow_stale = allowlist.get("stale", {})
+    allow_no_control = allowlist.get("no_control", {})
     allow_unnamed = allowlist.get("unnamed", {})
     controls = app_controls(sources)
-    report = Report(controls=len(controls))
+    report = Report(named=sum(1 for c in controls if not c.kind), pinned=sum(1 for c in controls if c.kind))
     listed, report.unread_tokens = checklist_names(checklist)
     all_text = "\n".join(sources.values())
 
@@ -424,13 +445,13 @@ def check(sources: dict[str, str], checklist: str, allowlist: dict | None = None
         if control.kind:
             kinds[control.kind].append(control)
             continue
-        if any(_covers(name, own) for name in listed for own in control.names):
-            continue
-        allowed = [own for own in control.names if own in allow_unlisted]
-        if allowed:
-            used_unlisted.update(allowed)
-            continue
-        report.unlisted.append(control)
+        # Every one of the control's names must be listed (or excused): one listed name of several
+        # would otherwise cover a new control that merely shares it.
+        unlisted = [own for own in control.names if own not in listed]
+        used_unlisted.update(own for own in unlisted if own in allow_unlisted)
+        missing = [own for own in unlisted if own not in allow_unlisted]
+        if missing:
+            report.unlisted.append((control, missing))
     for kind, members in sorted(kinds.items()):
         entry = allow_unnamed.get(kind)
         if not isinstance(entry, dict):
@@ -439,20 +460,34 @@ def check(sources: dict[str, str], checklist: str, allowlist: dict | None = None
             report.unnamed.append((kind, members, f"the allow-list counts {entry.get('count')}, the app has {len(members)}"))
 
     used_stale: set[str] = set()
+    used_no_control: set[str] = set()
+    control_names = {own for control in controls for own in control.names}
     for name, line_id in sorted(listed.items()):
-        if _exists(name, all_text):
+        if not _exists(name, all_text):
+            if name in allow_stale:
+                used_stale.add(name)
+            else:
+                report.stale.append((name, line_id))
             continue
-        if name in allow_stale:
-            used_stale.add(name)
-            continue
-        report.stale.append((name, line_id))
+        if name.startswith("[") and name not in control_names:
+            # A data attribute listing that is no control's name would cover a new control that takes it.
+            if name in allow_no_control:
+                used_no_control.add(name)
+            else:
+                report.no_control.append((name, line_id))
     for key in sorted(set(allow_unlisted) - used_unlisted):
         report.allowlist_problems.append(f"Allow-list entry unlisted {key} is no longer needed: remove it.")
     for key in sorted(set(allow_stale) - used_stale):
         report.allowlist_problems.append(f"Allow-list entry stale {key} is no longer needed: remove it.")
+    for key in sorted(set(allow_no_control) - used_no_control):
+        report.allowlist_problems.append(f"Allow-list entry no_control {key} is no longer needed: remove it.")
     for key in sorted(set(allow_unnamed) - set(kinds)):
         report.allowlist_problems.append(f"Allow-list entry unnamed {key} is no longer needed: remove it.")
     return report
+
+
+def _on_lines(line_ids: str) -> str:
+    return f"on {'lines' if ', ' in line_ids else 'line'} {line_ids}"
 
 
 def run(root: Path) -> tuple[int, list[str]]:
@@ -462,9 +497,10 @@ def run(root: Path) -> tuple[int, list[str]]:
     report = check(sources, checklist, allowlist)
     report.allowlist_problems[:0] = problems
     out = []
-    for control in report.unlisted:
+    for control, missing in report.unlisted:
+        what = "name it" if len(missing) == len(control.names) else f"no line lists {' '.join(missing)}: name {'it' if len(missing) == 1 else 'them'}"
         out.append(
-            f"Unlisted control {' '.join(control.names)} ({control.source}:{control.line}): name it in the "
+            f"Unlisted control {' '.join(control.names)} ({control.source}:{control.line}): {what} in the "
             f"Controls column of the {CHECKLIST} line that uses it, or add it to {ALLOWLIST} with a reason."
         )
     for kind, members, why in report.unnamed:
@@ -474,12 +510,18 @@ def run(root: Path) -> tuple[int, list[str]]:
             f"checklist line, or record the kind under unnamed in {ALLOWLIST} with its count and a reason."
         )
     for name, line_id in report.stale:
-        out.append(f"Stale control {name} on line {line_id} of {CHECKLIST}: the app no longer has it. Update the line.")
+        out.append(f"Stale control {name} {_on_lines(line_id)} of {CHECKLIST}: the app no longer has it. Update the line.")
+    for name, line_id in report.no_control:
+        out.append(
+            f"Listing {name} {_on_lines(line_id)} of {CHECKLIST} is no control's name, so it would cover a new control "
+            f"that takes it. Name the controls the line uses instead, or add it under no_control in {ALLOWLIST} with a reason."
+        )
     for token, line_id in report.unread_tokens:
         out.append(f"Unread name `{token}` on line {line_id} of {CHECKLIST}: write it as #id, #prefix-*, [data-name], [data-name=\"value\"], .class or /path.")
     out.extend(report.allowlist_problems)
     if report.ok:
-        out.append(f"The release UAT checklist names all {report.controls} app controls the check can read.")
+        more = f"; {report.pinned} more {'is' if report.pinned == 1 else 'are'} pinned by kind" if report.pinned else ""
+        out.append(f"The release UAT checklist names all {report.named} app controls the check can name{more}.")
         return 0, out
     return 1, out
 

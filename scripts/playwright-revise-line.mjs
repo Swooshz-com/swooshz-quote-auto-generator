@@ -72,16 +72,37 @@ const typePrice = async (page, id, value) => {
   await editor.press("Enter");
   await idle(page);
 };
-// Re on one line, as staff do it: the selected line, a message, the preview, then Apply.
-const revise = async (page, id, message, replacement, { apply = true, shot = "" } = {}) => {
+// One Re send: the message box, then the request the browser posted.
+const sendRe = async (page, message) => {
+  const posted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs"
+    && request.postDataJSON()?.type === "basis_chat", { timeout: 30000 });
+  await page.locator("#basisChatPrompt").fill(message);
+  await page.locator("#basisChatSendButton").click();
+  return (await posted).postDataJSON();
+};
+const seenTurns = async () => JSON.parse(await fs.readFile(path.join(run.runRoot, "basis-chat-seen.json"), "utf8"));
+// Re on one line, as staff do it: the selected line, a message, the preview, then Apply. With `ask`, the AI first
+// asks a question back and the message is the operator's reply to it (#430 R3).
+const revise = async (page, id, message, replacement, { apply = true, shot = "", ask = null } = {}) => {
   await run.openPanel(page, "basis");
-  await reply(replacement);
   const at = await target(page, id);
   assert(at, "basis line missing", id);
   await page.locator(`#basisReviewSurface [data-revise-section="${at[0]}"][data-revise-line-index="${at[1]}"]`).first().click();
   await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
-  await page.locator("#basisChatPrompt").fill(message);
-  await page.locator("#basisChatSendButton").click();
+  let askedJob = null;
+  if (ask) {
+    await reply({ question: ask.question });
+    const asked = await sendRe(page, ask.message);
+    assert(!("continues_job_id" in asked.payload.basis_chat), "a first message replied to an old question", asked.payload.basis_chat);
+    askedJob = asked.job_id;
+    await page.locator("#basisChatMessages", { hasText: ask.question }).waitFor({ timeout: 30000 });
+    await idle(page);
+    assert(await page.locator("#basisChatApplyButton").isDisabled(), "Apply is on after a question");
+  }
+  await reply(replacement);
+  const sent = await sendRe(page, message);
+  assert((sent.payload.basis_chat.continues_job_id ?? null) === askedJob, "the reply did not go with the open question",
+    { sent: sent.payload.basis_chat.continues_job_id, askedJob });
   await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 }).catch(async (error) => {
     throw new Error("no preview for " + id + ": " + await page.locator("#basisChatMessages").innerText(), { cause: error });
   });
@@ -139,7 +160,11 @@ try {
   result.before = before;
 
   const cards = {};
-  cards.wallQuantity = await revise(page, "rv-wall", "quantity should be 15 sqm", { text: "Feature wall 4m W x 3m H with laminate finish", quantity: 15, unit: "sqm" }, { shot: "preview-quantity.png" });
+  cards.wallQuantity = await revise(page, "rv-wall", "quantity should be 15 sqm", { text: "Feature wall 4m W x 3m H with laminate finish", quantity: 15, unit: "sqm" },
+    { shot: "preview-quantity.png", ask: { message: "size not correct", question: "What size should the wall be?" } });
+  // The server read the reply with the question: the first pair reached the AI request (#430 R3).
+  assert(JSON.stringify(await seenTurns()) === JSON.stringify([{ operator: "size not correct", assistant: "What size should the wall be?" }]),
+    "the reply reached the AI without the question", await seenTurns());
   cards.wall = await revise(page, "rv-wall", "finish should be veneer", { text: "Feature wall 4m W x 3m H with veneer finish" });
   cards.vinyl = await revise(page, "rv-vinyl", "should be matt finish", { text: "[ sqm synthetic vinyl floor finish ] - matt finish" });
   cards.banner = await revise(page, "rv-banner", "colour should be black", { text: "[ sqm synthetic hanging banner ] - black colour" });

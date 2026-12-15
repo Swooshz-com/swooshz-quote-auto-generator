@@ -12,8 +12,8 @@ import hashlib
 import importlib.util
 import ipaddress
 import re
-from dataclasses import asdict, dataclass
-from typing import Mapping, Protocol
+from dataclasses import asdict, dataclass, replace
+from typing import Callable, Mapping, Protocol
 from urllib.parse import urlparse
 
 
@@ -24,9 +24,12 @@ ALLOWED_OWNER_TYPES = {
     "generated_quote",
     "generated_quote_version",
     "uploaded_reference",
+    "quote_api_upload",
+    "quote_api_result",
     "profile",
     "pricing_reference",
 }
+PRIVATE_OWNER_TYPES = frozenset({"quote_api_upload", "quote_api_result"})
 OBJECT_STORAGE_PROVIDER_ENV_NAME = "SQAG_OBJECT_STORAGE_PROVIDER"
 OBJECT_STORAGE_ENDPOINT_URL_ENV_NAME = "SQAG_OBJECT_STORAGE_ENDPOINT_URL"
 OBJECT_STORAGE_BUCKET_ENV_NAME = "SQAG_OBJECT_STORAGE_BUCKET"
@@ -54,14 +57,20 @@ class ObjectStorageNotFoundError(ObjectStorageContractError):
     """Raised only when the provider authoritatively reports a missing object."""
 
 
-def _provider_object_missing_error(exc: Exception) -> bool:
+class ObjectStorageIntegrityError(ObjectStorageContractError):
+    """The provider returned data that does not match the expected object."""
+
+
+def _provider_object_missing_error(exc: Exception, *, private=False) -> bool:
     if isinstance(exc, KeyError):
-        return True
+        return not private
     response = getattr(exc, "response", None)
     if not isinstance(response, Mapping):
         return False
     error = response.get("Error")
     code = str(error.get("Code") or "").strip().lower() if isinstance(error, Mapping) else ""
+    if private:
+        return code in {"nosuchkey", "nosuchobject"}
     metadata = response.get("ResponseMetadata")
     status = metadata.get("HTTPStatusCode") if isinstance(metadata, Mapping) else None
     return code in {"404", "nosuchkey", "notfound"} or status == 404
@@ -178,16 +187,44 @@ def _configured_provider(env: Mapping[str, str] | None) -> str:
 
 
 # botocore 1.44.0 changed the SDK's default retry mode from "legacy" (5 attempts,
-# seconds-scale backoff) to "standard" (3 attempts, 50 ms base backoff). Every S3
-# client is built with this pinned policy so a dependency bump or an AWS_* env
-# value cannot silently change how hard artifact saves and reads retry.
+# seconds-scale backoff) to "standard" (3 attempts, 50 ms base backoff).
+# Keep ordinary storage retries pinned regardless of SDK or AWS_* defaults.
 S3_CLIENT_RETRIES: Mapping[str, str] = {"mode": "legacy"}
 
 
-def s3_client_config() -> object:
-    """Return the botocore Config every SQAG S3 client is built with."""
+def s3_client_config(*, single_attempt: bool = False) -> object:
+    """Pin the default retry policy and limit the private-read client to one attempt."""
     botocore_config = importlib.import_module("botocore.config")
-    return botocore_config.Config(retries=dict(S3_CLIENT_RETRIES))
+    retries: dict[str, int | str] = dict(S3_CLIENT_RETRIES)
+    if single_attempt:
+        retries["total_max_attempts"] = 1
+    return botocore_config.Config(retries=retries)
+
+
+def _single_attempt_s3_operation(make_client, operation, method, **options):
+    """Create a private operation with no retries or S3 redirects."""
+    from botocore.exceptions import ClientError
+
+    def refuse_retry(response, **_):
+        # S3's region handler can resend independently of the configured retry limit.
+        if response is not None and response[0].status_code >= 300:
+            raise ClientError(response[1], operation)
+
+    client = make_client("s3", **options, config=s3_client_config(single_attempt=True))
+    client.meta.events.register_first("needs-retry.s3." + operation, refuse_retry)
+    return getattr(client, method)
+
+
+def make_single_attempt_s3_get_object(make_client, **options) -> Callable[..., Mapping[str, object]]:
+    return _single_attempt_s3_operation(make_client, "GetObject", "get_object", **options)
+
+
+def make_single_attempt_s3_delete_object(make_client, **options) -> Callable[..., Mapping[str, object]]:
+    return _single_attempt_s3_operation(make_client, "DeleteObject", "delete_object", **options)
+
+
+def make_single_attempt_s3_put_object(make_client, **options) -> Callable[..., Mapping[str, object]]:
+    return _single_attempt_s3_operation(make_client, "PutObject", "put_object", **options)
 
 
 def _optional_s3_sdk_available() -> bool:
@@ -308,10 +345,16 @@ class S3CompatibleObjectStorageBackend:
 
     backend_name = "s3-compatible"
 
-    def __init__(self, *, bucket: str, client: object, status: Mapping[str, object] | None = None) -> None:
+    def __init__(self, *, bucket: str, client: object, status: Mapping[str, object] | None = None,
+                 private_get_object: Callable[..., Mapping[str, object]] | None = None,
+                 private_delete_object: Callable[..., Mapping[str, object]] | None = None,
+                 private_put_object: Callable[..., Mapping[str, object]] | None = None) -> None:
         self.bucket = str(bucket or "").strip()
         self.client = client
         self.status = dict(status or {})
+        self._private_get_object = private_get_object
+        self._private_delete_object = private_delete_object
+        self._private_put_object = private_put_object
         if not self.bucket or self.client is None:
             raise ObjectStorageConfigurationError("Object storage backend is not available.")
 
@@ -355,7 +398,11 @@ class S3CompatibleObjectStorageBackend:
         )
         for key, value in expected.items():
             if normalized_remote.get(key) != value:
-                raise ObjectStorageContractError("Artifact metadata verification failed.")
+                raise ObjectStorageIntegrityError("Artifact metadata verification failed.")
+        if metadata.owner_type in PRIVATE_OWNER_TYPES and (
+                response.get("ContentType") != metadata.content_type
+                or response.get("ContentLength") != metadata.size_bytes):
+            raise ObjectStorageIntegrityError("Artifact metadata verification failed.")
 
     def store_artifact(
         self,
@@ -393,12 +440,16 @@ class S3CompatibleObjectStorageBackend:
             created_at=now,
             updated_at=now,
         )
+        put_object = self._private_put_object if metadata.owner_type == "quote_api_result" else self.client.put_object
+        if put_object is None:
+            raise ObjectStorageContractError("Private result writing is not available.")
         try:
-            self.client.put_object(
+            put_object(
                 Bucket=self.bucket,
                 Key=key,
                 Body=bytes(content),
                 ContentType=metadata.content_type,
+                **({"IfNoneMatch": "*"} if metadata.owner_type in PRIVATE_OWNER_TYPES else {}),
                 Metadata=self._object_metadata(
                     workspace_id=metadata.workspace_id,
                     owner_type=metadata.owner_type,
@@ -412,26 +463,82 @@ class S3CompatibleObjectStorageBackend:
         return metadata
 
     def retrieve_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes:
+        if metadata.owner_type == "quote_api_result":
+            raise ObjectStorageContractError("Private artifact retrieval requires a private reader.")
+        return self._retrieve_artifact(metadata, workspace_id, self.client.get_object)
+
+    def retrieve_private_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes:
+        if self._private_get_object is None or metadata.owner_type not in PRIVATE_OWNER_TYPES:
+            raise ObjectStorageContractError("Private artifact retrieval is not available.")
+        return self._retrieve_artifact(metadata, workspace_id, self._private_get_object)
+
+    def _retrieve_artifact(self, metadata: ObjectArtifactMetadata, workspace_id: str,
+                           get_object: Callable[..., Mapping[str, object]]) -> bytes:
         self._require_workspace(metadata, workspace_id)
+        private = metadata.owner_type in PRIVATE_OWNER_TYPES
         try:
-            response = self.client.get_object(Bucket=self.bucket, Key=metadata.storage_key)
-            self._validate_remote_metadata(metadata, response)
+            response = get_object(Bucket=self.bucket, Key=metadata.storage_key)
             body = response.get("Body")
-            content = body.read() if hasattr(body, "read") else body
-            content_bytes = bytes(content or b"")
+            try:
+                self._validate_remote_metadata(metadata, response)
+                if hasattr(body, "read"):
+                    content = body.read(metadata.size_bytes + 1) if private else body.read()
+                else:
+                    content = body
+                content_bytes = bytes(content or b"")
+            finally:
+                if hasattr(body, "close"):
+                    body.close()
         except ObjectStorageContractError:
             raise
         except Exception as exc:
-            if _provider_object_missing_error(exc):
+            if _provider_object_missing_error(exc, private=private):
                 raise ObjectStorageNotFoundError("Artifact is not available.") from exc
             raise ObjectStorageContractError("Artifact is not available.") from exc
         if len(content_bytes) != metadata.size_bytes or artifact_checksum(content_bytes) != metadata.checksum_sha256:
-            raise ObjectStorageContractError("Artifact integrity check failed.")
+            raise ObjectStorageIntegrityError("Artifact integrity check failed.")
         return content_bytes
+
+    def private_upload_exists(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
+        if metadata.owner_type != "quote_api_upload":
+            raise ObjectStorageContractError("Private upload metadata is required.")
+        return self._private_exists(metadata, workspace_id)
+
+    def private_result_exists(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
+        if metadata.owner_type != "quote_api_result":
+            raise ObjectStorageContractError("Private result metadata is required.")
+        return self._private_exists(metadata, workspace_id)
+
+    def _private_exists(self, metadata, workspace_id):
+        self._require_workspace(metadata, workspace_id)
+        try:
+            response = self.client.head_object(Bucket=self.bucket, Key=metadata.storage_key)
+        except Exception as exc:
+            if _provider_object_missing_error(exc, private=True):
+                return False
+            raise ObjectStorageContractError("Artifact is not available.") from exc
+        self._validate_remote_metadata(metadata, response)
+        return True
+
+    def delete_private_result(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> None:
+        self._require_workspace(metadata, workspace_id)
+        if metadata.owner_type != "quote_api_result" or self._private_delete_object is None:
+            raise ObjectStorageContractError("Private result deletion is not available.")
+        # The maintenance owner has already observed and fenced the exact version.
+        # No implicit HEAD or retry is allowed after its dispatch decision.
+        try:
+            self._private_delete_object(Bucket=self.bucket, Key=metadata.storage_key)
+        except Exception as exc:
+            raise ObjectStorageContractError("Artifact could not be deleted.") from exc
 
     def delete_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
         self._require_workspace(metadata, workspace_id)
-        if not self.verify_metadata(metadata, workspace_id=workspace_id):
+        if metadata.owner_type == "quote_api_result":
+            raise ObjectStorageContractError("Private result deletion requires maintenance.")
+        if metadata.owner_type == "quote_api_upload":
+            if not self.private_upload_exists(metadata, workspace_id=workspace_id):
+                return False
+        elif not self.verify_metadata(metadata, workspace_id=workspace_id):
             raise ObjectStorageContractError("Artifact metadata verification failed.")
         try:
             self.client.delete_object(Bucket=self.bucket, Key=metadata.storage_key)
@@ -440,6 +547,8 @@ class S3CompatibleObjectStorageBackend:
         return True
 
     def verify_metadata(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
+        if metadata.owner_type == "quote_api_result":
+            return False
         try:
             self._require_workspace(metadata, workspace_id)
             response = self.client.head_object(Bucket=self.bucket, Key=metadata.storage_key)
@@ -527,6 +636,8 @@ class InMemoryObjectStorageBackend:
             created_at=now,
             updated_at=now,
         )
+        if metadata.owner_type in PRIVATE_OWNER_TYPES and key in self._objects:
+            raise ObjectStorageContractError("Artifact could not be stored.")
         self._objects[key] = bytes(content)
         self._metadata[key] = metadata
         return metadata
@@ -536,20 +647,62 @@ class InMemoryObjectStorageBackend:
             raise ObjectStorageContractError("Artifact is not available for this workspace.")
 
     def retrieve_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes:
+        if metadata.owner_type == "quote_api_result":
+            raise ObjectStorageContractError("Private artifact retrieval requires a private reader.")
+        return self._retrieve_artifact(metadata, workspace_id)
+
+    def retrieve_private_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bytes:
+        if metadata.owner_type not in PRIVATE_OWNER_TYPES:
+            raise ObjectStorageContractError("Private artifact retrieval is not available.")
+        return self._retrieve_artifact(metadata, workspace_id)
+
+    def _retrieve_artifact(self, metadata, workspace_id):
         self._require_workspace(metadata, workspace_id)
         content = self._objects.get(metadata.storage_key)
         if content is None:
             raise ObjectStorageNotFoundError("Artifact is not available.")
+        if metadata.owner_type in PRIVATE_OWNER_TYPES:
+            self._private_exists(metadata, workspace_id)
         if len(content) != metadata.size_bytes or artifact_checksum(content) != metadata.checksum_sha256:
-            raise ObjectStorageContractError("Artifact integrity check failed.")
+            raise ObjectStorageIntegrityError("Artifact integrity check failed.")
         return bytes(content)
+
+    def private_upload_exists(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
+        if metadata.owner_type != "quote_api_upload":
+            raise ObjectStorageContractError("Private upload metadata is required.")
+        return self._private_exists(metadata, workspace_id)
+
+    def private_result_exists(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
+        if metadata.owner_type != "quote_api_result":
+            raise ObjectStorageContractError("Private result metadata is required.")
+        return self._private_exists(metadata, workspace_id)
+
+    def _private_exists(self, metadata, workspace_id):
+        self._require_workspace(metadata, workspace_id)
+        observed = self._metadata.get(metadata.storage_key)
+        if observed is None and metadata.storage_key not in self._objects:
+            return False
+        if observed is None or replace(observed, created_at=metadata.created_at,
+                                       updated_at=metadata.updated_at) != metadata:
+            raise ObjectStorageIntegrityError("Artifact metadata verification failed.")
+        return True
 
     def delete_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
         self._require_workspace(metadata, workspace_id)
+        if metadata.owner_type == "quote_api_result":
+            raise ObjectStorageContractError("Private result deletion requires maintenance.")
+        if metadata.owner_type == "quote_api_upload" and not self.private_upload_exists(
+                metadata, workspace_id=workspace_id):
+            return False
         existed = metadata.storage_key in self._objects
         self._objects.pop(metadata.storage_key, None)
         self._metadata.pop(metadata.storage_key, None)
         return existed
+
+    def delete_private_result(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> None:
+        if self.private_result_exists(metadata, workspace_id=workspace_id):
+            self._objects.pop(metadata.storage_key)
+            self._metadata.pop(metadata.storage_key)
 
     def verify_metadata(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool:
         try:

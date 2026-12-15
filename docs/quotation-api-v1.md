@@ -165,9 +165,14 @@ confirm that basis before pricing, by sending equal current `basis_revision` and
 from successful analysis. Exports require successful pricing of that same confirmed
 revision. BasisView exposes nullable `priced_basis_revision`: null before pricing,
 then the current revision after success, even when some prices remain unresolved.
-A changed basis, book or layout resets it and invalidates prior confirmation, prices
-and links; stale commands return BASIS_STALE. Revise notes and queue another draft
-to resolve scope; no internal brief file is exposed for user approval.
+A changed basis resets it and invalidates prior confirmation, prices and links;
+stale commands return BASIS_STALE. When the tenant admin changes the active price
+book, profile or tax after a draft, price and export do not refuse: each takes the
+tenant's current book, profile and tax when it is admitted, records them with its
+job and runs on them, with no redraft (owner decision INT-SQAG-202612140018 Q2 B).
+Export keeps the line prices of the price job it follows. A change after a job is
+admitted stops that job at claim with AUTH_REQUIRED. Revise notes and queue another
+draft to resolve scope; no internal brief file is exposed for user approval.
 
 ## Endpoints
 
@@ -188,6 +193,11 @@ Schema checks supplement, never replace, authorisation.
 | GET | `/api/v1/quote-requests/{id}` | Read safe basis. |
 | GET | `/api/v1/quote-requests/{id}/result` | Read committed estimate. |
 | GET | `/api/v1/quote-requests/{id}/artifacts/{kind}` | Read authenticated estimate artifact. |
+
+Service keys call create, draft and the four reads. A confirm-first key also calls
+price and export; a straight-through key never does (SCOPE_DENIED), because its flow
+prices and exports with no confirm call (owner decision INT-SQAG-202612140018 Q1 A).
+The spec's `x-audiences` and `x-caller-policies` carry this per operation.
 
 For service callers the price step accepts only the request ID and persisted basis
 revision with explicit confirmation, never editable rows, prices, grants or catalog
@@ -360,7 +370,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "status": "priced",
         "unit_price": "10.00",
         "amount": "120.00"
-      }
+      },
+      "bucket": "matched",
+      "price_status": "priced"
     },
     {
       "description": "Synthetic custom feature",
@@ -372,7 +384,9 @@ requires an `Idempotency-Key`, for example `request-example-001`.
         "unit_price": null,
         "amount": null,
         "display": "price to be discussed"
-      }
+      },
+      "bucket": "unmatched",
+      "price_status": "deferred"
     }
   ],
   "totals": {
@@ -464,6 +478,29 @@ If any line is unresolved, totals status is partial, full `subtotal` and `total`
 are null, and the unresolved count is exact. Configured tax may show its approved
 label/rate but its amount stays null on a partial estimate.
 
+Each estimate line also carries the quote outcome's (`webapp/quote_outcome.py`)
+`bucket` (`matched`, `review` or `unmatched`) and `price_status` (`priced`,
+`included`, `deferred` or `unresolved`), and nothing else from it: the quantity
+rule, evidence page, confidence and price-ref id stay internal (the owner's
+decision on the outcome's caller fields). The
+service price step keeps the outcome of its priced rows, and the estimate money
+is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
+and the staff Quote Basis bucket and total the same lines alike. A row priced by
+a catalogue grant, a staff price or Included shows that price; a line priced
+later (`deferred`) or with no grant (`unresolved`) is unresolved. Included is a
+verified price of nothing (`0.00`), never a placeholder. A row the outcome cannot
+tie to exactly one Output line, whose size differs from the line's, or whose
+price is in another currency or finer than a cent, is unresolved. Amounts are in
+cents (`currency_decimal_places` 2), as the generator rounds them.
+
+A service request has no one to accept each offer (a straight-through request
+has no confirm call; a confirm-first caller confirms the basis), so its price
+step accepts each line the server offers to price later, as the staff page's accept does: the line
+becomes an accepted custom line, its row carries the offer's receipt, and the
+export shows it "Price to be discussed", out of every total. The receipt binds
+the request in place of a staff quote session; every other check of the offer is
+the staff one.
+
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
 subtotal is the sum; configured tax amount is subtotal times rate rounded half-up;
@@ -476,8 +513,10 @@ acceptance or payment obligation. Partial examples above have no full total.
 Every mutation requires a single `Idempotency-Key`: 1 to 128 ASCII characters,
 starting alphanumeric, then alphanumeric, dot, underscore or hyphen. No whitespace,
 commas or duplicate headers. Scope keys by tenant, caller, HTTP method and exact
-resource path. Validate and authorise before checking replay. Canonicalise validated
-JSON with sorted keys and decoded file SHA-256 digests. Persist that digest,
+resource path. Check the body's JSON shape and authorise before checking replay;
+files are decoded and their content checked only after, for a new command, so a
+replay decodes nothing. Canonicalise the JSON with sorted keys, each file given by
+the SHA-256 of its base64 text. Persist that digest,
 captured authority revision and original job/request identity atomically before
 enqueue. Same key/body returns the original 202 receipt without another work quota
 or gateway call; changed body gives 409 IDEMPOTENCY_CONFLICT. Rotation preserves
@@ -542,12 +581,25 @@ bound), client references 128 characters and basis/results 500 rows.
 
 Owner-approved provisional sandbox limits are 15 creates/minute/tenant, 2 active
 jobs/tenant, 100 accepted requests per UTC day/tenant and 120 polls/minute/caller.
-Use shared atomic counters, retain effective-IP abuse limits and a bounded global
-worker cap. Replays consume no second work quota. Return 429 with Retry-After for
-rate/quota rejection; 503 for unavailable capacity. Wait at least 2 seconds between
-polls, then use capped backoff/jitter up to 60 seconds. These are policy limits, not
-measured throughput. A global worker count and encoded-body cap need qualification
-before implementation; this spec does not invent measured capacity.
+The quote service enforces them for service callers (the HTTP adapter is still off):
+- A new draft of an existing request counts toward the 100 per UTC day, as a create does;
+  only creates count toward the 15 per minute.
+- Every read counts toward the caller's 120 per minute: job status, basis, result and
+  file download (the published limit keeps its `polls_per_minute_per_caller` name).
+- Active jobs are counted from the tenant's queued and running service jobs, so a slot
+  returns as soon as its job ends, on any path, and only once.
+- A refusal changes nothing. Replays charge nothing. A read refused for a missing,
+  expired or unfinished resource after the authority check is still charged.
+- 429 `RATE_LIMITED` (a minute bucket) or `QUOTA_EXCEEDED` (the day or the active-job
+  cap) carries Retry-After: seconds to the next minute or UTC day by the database
+  clock, or 60 for the active-job cap. Lost or stale authority stays 401; an audit,
+  counter or database failure is 503 `CAPACITY_UNAVAILABLE`, never 429.
+- The job runner runs at most a configured number of jobs at once across every
+  runner (default 1); the hosted number is measured at release rehearsal.
+Effective-IP abuse limits remain. Wait at least 2 seconds between polls, then use
+capped backoff/jitter up to 60 seconds. These are policy limits, not measured
+throughput. The encoded-body cap needs qualification before enablement; this spec
+does not invent measured capacity.
 
 ## Stable errors
 
@@ -630,16 +682,24 @@ The immutable context contains neither verifier nor policy body.
 
 Counter transactions lock tenant then caller, recheck exact current authority,
 scope, active state and inclusive expiry, and use the PostgreSQL database clock.
-Fixed UTC buckets cap creates at 15/minute and 100/day, jobs at 2 and caller
-polls at 120/minute. Future/regressing buckets and exhausted revisions fail
-closed; active jobs never reset on bucket rollover or credential changes.
-Writes use revision CAS and a savepoint; an injected audit-stage failure rolls
-back both counter rows even if the outer owner catches the error and commits.
-The trusted audit sink must enlist in that same transaction. No production sink
-or retention policy is selected. No release primitive is exposed without a
-future unique durable terminal transition. Durable receipt/outbox acceptance,
-replay charging, resource ownership resolution and dispatch/publication/delivery
-fences remain enablement blockers. Counters alone cannot supply those guarantees.
+Fixed UTC buckets cap creates at 15/minute, creates and redrafts at 100/day and
+caller reads at 120/minute. The active-job cap of 2 is not a stored counter: the
+quote service counts the tenant's active service jobs after the tenant lock, in the
+same transaction that inserts the new job, so a finished job frees its slot through
+its own terminal state change and no release step can be missed or repeated.
+Migration 012's `active_jobs` column is no longer read or written (a later migration
+may drop it). Future/regressing buckets and exhausted revisions fail closed; active
+jobs never reset on bucket rollover or credential changes. Writes use revision CAS
+and a savepoint; an injected audit-stage failure rolls back both counter rows even
+if the outer owner catches the error and commits. The trusted audit sink must
+enlist in that same transaction; without one every charge is refused as 503. The
+production sink is the service event log (migration 018): each charge writes one
+`quota.charged` event with the tenant and caller ids, never policy or credential
+content. Events and AI-call records are to be kept 90 days (owner decision
+INT-SQAG-202612130013); no cleanup job exists yet. The quote service charges
+after authority and replay checks and in the same transaction as its receipt, so
+a replay is never charged. Resource ownership resolution and dispatch/publication/
+delivery fences beyond the quote service remain enablement blockers.
 
 Separately approved operator transactions must lock tenant then caller and bind
 the expected revision. Rotation updates only verifier and credential revision;
@@ -649,3 +709,26 @@ scope, expiry or tenant state edits increment the relevant authority revision.
 Bindings, service subject and counters are preserved. Only test fixtures model
 these operator operations; no live provisioning/issuance command is supplied.
 An already dispatched provider operation cannot be undone by registry revocation.
+
+Queued work follows the same authority. Each accepted command records, with its
+job, the authority revision and a digest of the client's settings (tenant policy:
+pricing references, profiles and tax; the caller's operations and caller
+policy). The worker checks them again when it claims the job (without locks),
+before the paid analysis and before every provider send (holding the workspace,
+tenant and caller share locks, so an operator change, workspace suspension
+included, commits either before the check, which then refuses, or after it). A job
+whose tenant or caller is revoked, disabled or expired, whose authority revision
+or settings changed, whose operation left the caller's scopes, whose workspace is
+no longer an active sandbox, or whose recorded authority is missing ends
+`AUTH_REQUIRED` with no paid call; the request fails and the client may redraft.
+A redraft captures the tenant's current pricing reference, profile and tax. Key
+rotation alone does not stop queued work: it belongs to the caller, not the key.
+Every provider send of a service job is recorded before it is made and settled
+after it (cost and token counts when the provider answered). A send with no
+clear outcome is never repeated: the job ends `RECOVERY_REQUIRED`. A job whose
+analysis raised, or whose worker stopped, before making any send reruns instead,
+three claims at most. A failure before the analysis starts, such as an upload
+that cannot be read, ends the job with its error code (`CAPACITY_UNAVAILABLE`
+when unexpected), and a draft that returns a refusal, such as
+`DESIGN_REQUIRED`, ends with that code.
+Claims, refusals, sends and job ends write content-free events (ids and codes only).

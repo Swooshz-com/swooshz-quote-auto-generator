@@ -578,7 +578,7 @@ async function verifyMobileBasisLegendAndOutputCards(page) {
     && !document.querySelector("#saveAsNewQuoteButton").hidden, null, { timeout: 15000 });
   await page.locator("#excelGeneratingCloseButton").click();
   const browserRestoreEvidence = await page.evaluate((expected) => {
-    const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+    const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
     return {
       stateDescription: state.outputRows[0]?.description || "",
       renderedDescription: document.querySelector('#pricingMatchesBody tr:first-child [data-output-label="Description"]')?.textContent?.trim() || "",
@@ -793,7 +793,7 @@ async function verifyConfirmBasisSurvivesImmediateRefresh(page) {
     await waitForRecoveryRequest(firstRequestStarted, "Initial Confirm Basis request");
     await page.locator("#excelGeneratingTitle", { hasText: "Preparing Output" }).waitFor({ state: "visible", timeout: 15000 });
     const savedBeforeRefresh = await page.evaluate(() => JSON.parse(
-      window.localStorage.getItem("swooshz_quote_session_v1") || "{}"
+      window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}"
     ));
     if (savedBeforeRefresh.activeJob?.type !== "confirm_basis") {
       throw new Error("Confirm Basis did not persist its pending recovery operation before the request completed.");
@@ -817,7 +817,7 @@ async function verifyConfirmBasisSurvivesImmediateRefresh(page) {
       await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     } catch (error) {
       const diagnostic = await page.evaluate(() => {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return {
           basisConfirmed: state.basisConfirmed,
           workflowStage: state.workflowStage,
@@ -832,7 +832,7 @@ async function verifyConfirmBasisSurvivesImmediateRefresh(page) {
       throw new Error((error?.message || "Output did not open.") + " Diagnostic: " + JSON.stringify(diagnostic));
     }
     await page.waitForFunction(() => {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return state.basisConfirmed === true
         && state.activeSidePanel === "output"
         && !saved.activeJob;
@@ -982,7 +982,7 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
         throw new Error("PDF generation opened a waiting tab before refresh.");
       }
       const savedBeforeRefresh = await page.evaluate(() => JSON.parse(
-        window.localStorage.getItem("swooshz_quote_session_v1") || "{}"
+        window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}"
       ));
       if (savedBeforeRefresh.activeJob?.type !== testCase.type || savedBeforeRefresh.activeJob?.phase !== "starting") {
         throw new Error("Export click did not persist the pending " + testCase.type + " operation before the server response.");
@@ -1050,7 +1050,7 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
           && document.querySelector("#excelGeneratingTitle")?.textContent?.trim() === expectedTitle;
       }, testCase.finalizingTitle, { timeout: 15000 });
       const activeDuringFinalization = await page.evaluate(() => JSON.parse(
-        window.localStorage.getItem("swooshz_quote_session_v1") || "{}"
+        window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}"
       ).activeJob || null);
       if (activeDuringFinalization?.type !== testCase.type) {
         throw new Error("Recovered " + testCase.type + " cleared its active job before finalization completed.");
@@ -1060,7 +1060,7 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
       const response = await finalSaveResponse;
       if (response.status() !== 200) throw new Error("Actual resumed final save returned HTTP " + response.status());
       await page.waitForFunction(() => {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return !saved.activeJob;
       }, null, { timeout: 15000 });
       await page.locator("#excelGeneratingModal.is-ready").waitFor({ state: "visible", timeout: 15000 });
@@ -1168,7 +1168,7 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
         throw new Error(`Expected refreshed ${testCase.type} overlay title ${testCase.title}, found ${restoredTitle}.`);
       }
       const restoredJobId = await page.evaluate(() => {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return saved.activeJob?.id || "";
       });
       if (restoredJobId !== testCase.id) {
@@ -1187,7 +1187,7 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
         await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 15000 });
       }
       await page.waitForFunction(() => {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return !saved.activeJob;
       }, null, { timeout: 15000 });
     } finally {
@@ -1233,7 +1233,7 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
     await page.locator("#excelGeneratingModal").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 30000 });
     await page.waitForFunction((jobId) => {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return saved.activeJob?.id === jobId;
     }, interruptedJob.id, { timeout: 15000 });
     if (interruptedDuplicateStarts !== 0) {
@@ -1356,13 +1356,13 @@ async function verifyFreshGenerationTerminalStates(page, statuses, expectedInter
       }
       await page.waitForFunction(() => Boolean(state.activeJob?.id), null, { timeout: 15000 });
       await page.waitForResponse(response => new URL(response.url()).pathname === "/api/jobs/" + jobId, { timeout: 15000 });
-      const active = await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1") || "{}").activeJob);
+      const active = await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}").activeJob);
       if (!jobId || starts !== 1 || active?.id !== jobId) throw new Error("Live job was not persisted under its accepted identity.");
       finish = true;
       await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 30000 });
       const expectedStatus = { needs_review: "Needs pricing review", blocked: "blocked", failed: "failed", interrupted: "Connection interrupted" }[status];
       await page.waitForFunction(expected => elements.resultStatus.textContent === expected, expectedStatus, { timeout: 15000 });
-      const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1") || "{}").activeJob);
+      const saved = await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}").activeJob);
       if (status === "interrupted" ? saved?.id !== jobId : Boolean(saved)) {
         throw new Error("Live terminal recovery identity differs for " + status);
       }
@@ -1445,7 +1445,7 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
   try {
     for (const testCase of cases) {
       const before = await page.evaluate((candidate) => {
-        const storageKey = "swooshz_quote_session_v1";
+        const storageKey = tabRecordKey(QUOTE_SESSION_STORAGE_KEY);
         const saved = JSON.parse(window.localStorage.getItem(storageKey) || "{}");
         const currentScope = state.browserRecoveryScope;
         const quoteState = JSON.stringify({
@@ -1483,13 +1483,13 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
       await page.waitForFunction(() => {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return !state.activeJob && !saved.activeJob;
       }, null, { timeout: 15000 });
       await page.waitForTimeout(150);
 
       const after = await page.evaluate(() => {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return {
           quoteState: JSON.stringify({
             quoteBasis: saved.quoteBasis || {},
@@ -2371,7 +2371,7 @@ async function verifyServerPricingReferenceReviewDurability(page) {
       throw new Error(`Catalogue B rejection did not return the canonical review: ${JSON.stringify(mismatch)}.`);
     }
     const adopted = await page.evaluate(() => {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return {
         review: state.quoteCommercialReview,
         persistedReview: saved.quoteCommercialReview,
@@ -2530,14 +2530,14 @@ async function verifyFreshPricingAuthorityInitializesBeforeCustomer(page, screen
     await page.locator("#fileList .file-item", { hasText: "v3-authority-render.png" }).waitFor({ state: "visible", timeout: 15000 });
     await page.waitForFunction(() => {
       try {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "null");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
         return Boolean(saved && saved.activeAppView === "quote" && saved.quoteCommercialLifecycle === "NEW_UNINITIALISED");
       } catch {
         return false;
       }
     }, null, { timeout: 15000 });
     const beforeCustomer = await page.evaluate(() => {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "null");
+      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
       return {
         stateSnapshot: state.quoteCommercialSnapshot,
         persistedSnapshot: saved?.quoteDetails?.commercial_snapshot || null,
@@ -2558,7 +2558,7 @@ async function verifyFreshPricingAuthorityInitializesBeforeCustomer(page, screen
       && state.quoteCommercialSnapshot?.pricing_basis?.digest
     ), null, { timeout: 15000 });
     const afterCustomer = await page.evaluate(() => {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "null");
+      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
       return {
         lifecycle: state.quoteCommercialLifecycle,
         review: state.quoteCommercialReview,
@@ -2898,7 +2898,7 @@ async function verifyRecoveredTemplateOwnerFailsClosed(page) {
 async function currentQuoteSessionId(page) {
   return page.evaluate(() => {
     try {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return String(saved.quoteSessionId || "");
     } catch {
       return "";
@@ -2906,7 +2906,8 @@ async function currentQuoteSessionId(page) {
   });
 }
 
-async function verifyBrowserRecoveryScopeIsolation(page) {
+// Another sign-in's copy and files, seeded into this tab's records (#209: each tab keeps its own).
+async function seedForeignBrowserRecovery(page) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
   await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
@@ -2926,7 +2927,7 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
     }];
     const snapshot = buildSessionSnapshot();
     snapshot.browserRecoveryScope = "workspace-a-recovery-scope";
-    window.localStorage.setItem("swooshz_quote_session_v1", JSON.stringify(snapshot));
+    window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot));
     const db = await openSessionFileDb();
     await new Promise((resolve, reject) => {
       const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
@@ -2938,6 +2939,8 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
         file_role: "reference",
         data_url: "data:image/png;base64,AA==",
         browserRecoveryScope: "workspace-a-recovery-scope",
+        browserRecoveryTabId: browserTabRecovery.id,
+        record_key: sessionFileRecordKey("workspace-a-private-file"),
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error || new Error("Could not seed foreign session file"));
@@ -2946,56 +2949,72 @@ async function verifyBrowserRecoveryScopeIsolation(page) {
     return {
       currentScope: state.browserRecoveryScope || "",
       seededScope: snapshot.browserRecoveryScope,
+      tabId: browserTabRecovery.id,
     };
   });
   if (!seeded.currentScope || seeded.currentScope === seeded.seededScope) {
     throw new Error(`Browser recovery test requires distinct current and seeded scopes, found ${JSON.stringify(seeded)}.`);
   }
+  return seeded;
+}
 
-  const recoveryPage = await page.context().newPage();
-  const recoveryProblems = [];
-  recoveryPage.on("console", (message) => {
-    if (["error", "warning"].includes(message.type())) recoveryProblems.push(`${message.type()}: ${message.text()}`);
-  });
-  recoveryPage.on("pageerror", (error) => recoveryProblems.push(`pageerror: ${error.message}`));
-  recoveryPage.on("response", (response) => {
-    if (response.status() >= 400) recoveryProblems.push(`${response.status()} ${response.url()}`);
-  });
-  let result;
-  try {
-    await recoveryPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
-    await recoveryPage.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
-    await recoveryPage.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-    result = await recoveryPage.evaluate(async () => {
-      const db = await openSessionFileDb();
-      const indexedDbCount = await new Promise((resolve, reject) => {
-        const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
-        const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).count();
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error || new Error("Could not count session files"));
-      });
-      return {
-        currentScope: state.browserRecoveryScope || "",
-        clientName: elements.clientName.value,
-        quoteSessionId: state.quoteSessionId,
-        storedSnapshot: window.localStorage.getItem("swooshz_quote_session_v1"),
-        indexedDbCount,
-      };
-    });
-  } finally {
-    await recoveryPage.close();
-  }
-  if (result.currentScope !== seeded.currentScope) {
-    throw new Error(`Recovery page booted with an unexpected scope: ${JSON.stringify({ seeded, result })}.`);
-  }
-  if (recoveryProblems.length) {
-    throw new Error(`Recovery page reported failures: ${JSON.stringify(recoveryProblems)}.`);
-  }
-  if (result.clientName.includes("Workspace A") || result.quoteSessionId === "quote-workspace-a-private") {
-    throw new Error(`Mismatched browser recovery state crossed scope: ${JSON.stringify(result)}.`);
-  }
-  if (result.storedSnapshot !== null || result.indexedDbCount !== 0) {
-    throw new Error(`Mismatched browser recovery state was not purged: ${JSON.stringify(result)}.`);
+// Another sign-in's copy must neither restore nor stay stored, whether the tab that held it refreshes or a fresh tab
+// opens: either boot removes every tab's copies and files.
+async function verifyBrowserRecoveryScopeIsolation(page) {
+  for (const mode of ["fresh tab", "same tab refresh"]) {
+    const seeded = await seedForeignBrowserRecovery(page);
+    const recoveryPage = mode === "fresh tab" ? await page.context().newPage() : page;
+    const recoveryProblems = [];
+    const onConsole = (message) => {
+      if (["error", "warning"].includes(message.type())) recoveryProblems.push(`${message.type()}: ${message.text()}`);
+    };
+    const onPageError = (error) => recoveryProblems.push(`pageerror: ${error.message}`);
+    const onResponse = (response) => {
+      if (response.status() >= 400) recoveryProblems.push(`${response.status()} ${response.url()}`);
+    };
+    recoveryPage.on("console", onConsole);
+    recoveryPage.on("pageerror", onPageError);
+    recoveryPage.on("response", onResponse);
+    let result;
+    try {
+      if (recoveryPage === page) await recoveryPage.reload({ waitUntil: "domcontentloaded" });
+      else await recoveryPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+      await recoveryPage.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
+      await recoveryPage.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
+      result = await recoveryPage.evaluate(async (seededTabId) => {
+        const db = await openSessionFileDb();
+        const indexedDbCount = await new Promise((resolve, reject) => {
+          const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+          const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).count();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error || new Error("Could not count session files"));
+        });
+        return {
+          currentScope: state.browserRecoveryScope || "",
+          clientName: elements.clientName.value,
+          quoteSessionId: state.quoteSessionId,
+          storedSnapshot: window.localStorage.getItem(`${QUOTE_SESSION_STORAGE_KEY}:${seededTabId}`),
+          indexedDbCount,
+        };
+      }, seeded.tabId);
+    } finally {
+      recoveryPage.off("console", onConsole);
+      recoveryPage.off("pageerror", onPageError);
+      recoveryPage.off("response", onResponse);
+      if (recoveryPage !== page) await recoveryPage.close();
+    }
+    if (result.currentScope !== seeded.currentScope) {
+      throw new Error(`Recovery ${mode} booted with an unexpected scope: ${JSON.stringify({ seeded, result })}.`);
+    }
+    if (recoveryProblems.length) {
+      throw new Error(`Recovery ${mode} reported failures: ${JSON.stringify(recoveryProblems)}.`);
+    }
+    if (result.clientName.includes("Workspace A") || result.quoteSessionId === "quote-workspace-a-private") {
+      throw new Error(`Mismatched browser recovery state crossed scope on a ${mode}: ${JSON.stringify(result)}.`);
+    }
+    if (result.storedSnapshot !== null || result.indexedDbCount !== 0) {
+      throw new Error(`Mismatched browser recovery state was not purged on a ${mode}: ${JSON.stringify(result)}.`);
+    }
   }
 }
 
@@ -3091,7 +3110,7 @@ async function verifyStaleTabMutationIsRejected(page) {
         currentScope: state.browserRecoveryScope,
         isTransitioning: state.isRecoveryScopeTransitioning,
         quoteSessionId: state.quoteSessionId,
-        storedSnapshot: window.localStorage.getItem("swooshz_quote_session_v1"),
+        storedSnapshot: window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)),
         indexedDbCount,
       };
     });
@@ -3466,7 +3485,7 @@ async function verifyConcurrentInitialDraftSaveUsesSingleSession(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeIds.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem("swooshz_quote_session_v1");
+    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     return {
       createdIds,
       responseIds: responses.map((session) => session?.session_id || ""),
@@ -3510,7 +3529,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   let reservation;
   const interruptFirstSave = async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    reservation = await page.evaluate(() => JSON.parse(localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) || "{}"));
+    reservation = await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}"));
     await route.abort();
   };
   await page.route(savePattern, interruptFirstSave);
@@ -3526,7 +3545,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   const quoteUrl = baseUrl + "/api/quote-sessions/" + reservation.quoteSessionId;
   if ((await page.request.get(quoteUrl)).status() !== 404) throw new Error("Interrupted first save reached the server.");
   delete reservation.pricingDraftVersion;
-  await page.evaluate((snapshot) => localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(snapshot)), reservation);
+  await page.evaluate((snapshot) => localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot)), reservation);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => !state.isBooting && !appIsBusy());
   const retriedSave = page.waitForResponse((response) => response.request().method() === "POST"
@@ -3545,7 +3564,7 @@ async function verifyInitialDraftSaveReservesSessionIdBeforeNetwork(page) {
   }
   await page.evaluate(async (sessionId) => {
     await deleteQuoteSessionRecord(sessionId);
-    localStorage.removeItem(QUOTE_SESSION_STORAGE_KEY);
+    localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
   }, reservation.quoteSessionId);
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
@@ -3591,7 +3610,7 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
   await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
   await page.waitForFunction(() => {
     try {
-      const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+      const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return Boolean(saved.quoteSessionId);
     } catch {
       return false;
@@ -3605,7 +3624,7 @@ async function verifyDashboardNewQuoteDoesNotSaveHiddenDraft(page) {
     const afterIds = (afterData.quote_sessions || []).map((session) => session.session_id);
     const createdIds = afterIds.filter((sessionId) => !beforeSet.has(sessionId));
     await Promise.all(createdIds.map((sessionId) => deleteQuoteSessionRecord(sessionId)));
-    window.localStorage.removeItem("swooshz_quote_session_v1");
+    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     return { createdIds, afterIds };
   }, beforeIds);
   if (result.createdIds.length !== 1) {
@@ -3767,6 +3786,7 @@ function isolatedLoadedAppEnvironment(runRoot, overrides = {}) {
       [`OPENROUTER_${suffix}_MODEL`, `synthetic/${suffix.toLowerCase()}`],
       [`OPENROUTER_${suffix}_REASONING_EFFORT`, "high"],
       [`OPENROUTER_${suffix}_PROVIDER_ONLY`, '["synthetic-fixture"]'],
+      ...(suffix.startsWith("DRAFT") ? [[`OPENROUTER_${suffix}_INPUT_TOKENS`, "1000000"]] : []),
     ])),
     OPENROUTER_API_KEY: "",
     OPENROUTER_REQUIRE_PARAMETERS: "true",
@@ -4852,7 +4872,7 @@ async function main() {
     }
     await page.waitForFunction(() => {
       try {
-        const saved = JSON.parse(window.localStorage.getItem("swooshz_quote_session_v1") || "{}");
+        const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return Boolean(saved.quoteSessionId);
       } catch {
         return false;
@@ -4907,12 +4927,13 @@ async function main() {
     await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
     await expectTopbarPrimaryAction(page, "new-quote");
     await page.locator("#dashboardLoadingModal").waitFor({ state: "hidden", timeout: 15000 });
-    await page.evaluate((storageKey) => {
+    await page.evaluate(() => {
+      const storageKey = tabRecordKey(QUOTE_SESSION_STORAGE_KEY);
       const saved = JSON.parse(window.localStorage.getItem(storageKey) || "{}");
       saved.quoteSessionId = "quote-unrelated-regression";
       saved.activeAppView = "dashboard";
       window.localStorage.setItem(storageKey, JSON.stringify(saved));
-    }, "swooshz_quote_session_v1");
+    });
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "Quote List" }).waitFor();
     await page.locator("#dashboardLoadingModal").waitFor({ state: "hidden", timeout: 15000 });
@@ -5181,7 +5202,7 @@ async function main() {
     const duplicateInterruptionDiagnostics = async (firstRequestPauseReached) => {
       const operation = await page.evaluate(() => {
         try {
-          return JSON.parse(window.localStorage.getItem("swooshz_dashboard_operation_v1") || "null");
+          return JSON.parse(window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) || "null");
         } catch {
           return null;
         }
@@ -5259,7 +5280,7 @@ async function main() {
       await failDuplicateInterruption("Duplicate detail request pause handshake was not reached.", false);
     }
     const interruptedDuplicateOperation = await page.evaluate(() => JSON.parse(
-      window.localStorage.getItem("swooshz_dashboard_operation_v1") || "null"
+      window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) || "null"
     ));
     const duplicateOperationIdentityValid = Boolean(
       interruptedDuplicateOperation
@@ -5290,7 +5311,7 @@ async function main() {
     await awaitRecoveryDuplicateRequestPaused();
     recoveryRequestPauseReached = true;
     const recoveryDuplicateOperation = await page.evaluate(() => JSON.parse(
-      window.localStorage.getItem("swooshz_dashboard_operation_v1") || "null"
+      window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) || "null"
     ));
     const recoveryDuplicateOperationContractValid = Boolean(
       recoveryDuplicateOperation
@@ -5320,7 +5341,7 @@ async function main() {
     duplicatedTargetCard = page.locator(`.dashboard-session-card[data-quote-session-id="${interruptedDuplicateOperation.targetSessionId}"]`);
     await duplicatedTargetCard.waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#dashboardLoadingModal").waitFor({ state: "hidden", timeout: 15000 });
-    await page.waitForFunction(() => !window.localStorage.getItem("swooshz_dashboard_operation_v1"));
+    await page.waitForFunction(() => !window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)));
     if (await duplicatedTargetCard.count() !== 1) {
       throw new Error(`Duplicate refresh should create exactly one target ${interruptedDuplicateOperation.targetSessionId}.`);
     }

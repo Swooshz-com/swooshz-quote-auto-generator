@@ -1925,6 +1925,8 @@ class Pr140RegressionTest(unittest.TestCase):
     def test_terminal_forensic_failure_keeps_staged_artifact_unavailable(self):
         class SyntheticStorage(webapp.DatabaseSqagStorage):
             def __init__(self):
+                # The identity every database storage has; a run reads it for the draft version it was admitted on.
+                self.workspace_id, self.user_id = "workspace-test", "user-test"
                 self.published = False
                 self.content = b"synthetic-staged-xlsx"
 
@@ -1933,6 +1935,21 @@ class Pr140RegressionTest(unittest.TestCase):
 
             def _quote_session_editable_by_current_user(self, _metadata):
                 return True
+
+            def generation_admissions(self):
+                # No database behind this storage: admission (tests/test_generation_admission.py) is out of scope
+                # here, so the run is admitted and stays the active one.
+                class SyntheticAdmissions:
+                    def admit(self, session_id, run_id, precondition):
+                        return webapp.AdmittedGeneration(
+                            precondition.expected, session_id=session_id, run_id=run_id,
+                            draft_version="synthetic", admission_seq=1, admissions=self,
+                        )
+
+                    def require_active(self, _admitted, **_checks):
+                        return None
+
+                return SyntheticAdmissions()
 
             def create_or_update_quote_session(self, _payload, **kwargs):
                 self.published = bool(kwargs.get("publish", True))

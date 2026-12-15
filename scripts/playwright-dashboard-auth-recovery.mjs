@@ -33,8 +33,24 @@ const base = await new Promise((resolve, reject) => {
 assert.equal(new URL(base).hostname, "127.0.0.1");
 const browser = await chromium.launch({ headless: true });
 const cases = [];
+let clients = 0;
 async function freshPage() {
-  const context = await browser.newContext();
+  // The app allows 10 sign-ins a minute per client, and this script signs in far more often: each page is its own
+  // client (a documentation address the harness's trusted loopback proxy passes on), as in the sign-in browser test.
+  const context = await browser.newContext({ extraHTTPHeaders: { "X-Forwarded-For": "192.0.2." + (10 + clients++) } });
+  // The synthetic login page does not load app.js, so checks made there read this tab's copies by the names app.js
+  // gives them (the tab id is kept in sessionStorage). On app pages app.js's own declarations replace these, and
+  // the check after sign-in below fails if they ever differ.
+  await context.addInitScript(() => {
+    const tabId = () => sessionStorage.getItem("swooshz_tab_id_v1");
+    const names = {
+      QUOTE_SESSION_STORAGE_KEY: "swooshz_quote_session_v2", DASHBOARD_OPERATION_STORAGE_KEY: "swooshz_dashboard_operation_v2",
+      AUTH_RECOVERY_STORAGE_KEY: "swooshz_auth_recovery_v2", QUOTE_SESSION_FILE_DB_NAME: "swooshz_quote_session_files_v2",
+      tabRecordKey: name => `${name}:${tabId()}`, sessionFileRecordKey: key => `${tabId()}/${key}`,
+    };
+    window.loginPageRecordNames = names;
+    Object.assign(window, names);
+  });
   await context.route("**/*", route => new URL(route.request().url()).origin === new URL(base).origin ? route.fallback() : route.abort("blockedbyclient"));
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -44,6 +60,14 @@ async function freshPage() {
   await signIn(page, base);
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
   await page.waitForFunction(() => !state.quoteSessionDashboardBusy);
+  assert.equal(await page.evaluate(() => {
+    const names = window.loginPageRecordNames;
+    return names.QUOTE_SESSION_STORAGE_KEY === QUOTE_SESSION_STORAGE_KEY
+      && names.DASHBOARD_OPERATION_STORAGE_KEY === DASHBOARD_OPERATION_STORAGE_KEY
+      && names.AUTH_RECOVERY_STORAGE_KEY === AUTH_RECOVERY_STORAGE_KEY && names.QUOTE_SESSION_FILE_DB_NAME === QUOTE_SESSION_FILE_DB_NAME
+      && names.tabRecordKey(QUOTE_SESSION_STORAGE_KEY) === tabRecordKey(QUOTE_SESSION_STORAGE_KEY)
+      && names.sessionFileRecordKey("synthetic-file") === sessionFileRecordKey("synthetic-file");
+  }), true, "the login page's record names no longer match app.js");
   return { page, context };
 }
 async function seed(page) {
@@ -71,6 +95,28 @@ async function rejectedDashboard(page) {
 async function blockedRecovery(page) {
   await page.waitForFunction(() => state.authenticationRecoveryRequested && authenticationRecoveryPromise === null);
   assert.notEqual(new URL(page.url()).pathname, "/login");
+}
+// Requests sent by one direct quote-session POST, then by one draft save queued with no delay, counted at
+// fetch. The probe waits on the save itself, not on the clock (#517 row C): browsers run timers of equal
+// delay in the order they were set, so the queued save has run by the time the probe's own zero-delay timer
+// fires, and any save it started is then awaited.
+async function quoteSessionSends(page) {
+  return page.evaluate(async () => {
+    let sends = 0;
+    const original = window.fetch;
+    window.fetch = async (...args) => { sends++; return original(...args); };
+    try {
+      await postJson("/api/quote-sessions", {});
+      const direct = sends;
+      queueQuoteSessionDraftStateSave({ delay: 0 });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (quoteSessionDraftSaveTimer) throw new Error("The queued draft save did not run before the probe.");
+      await quoteSessionDraftSavePromise?.catch(() => null);
+      return { direct, queued: sends - direct };
+    } finally {
+      window.fetch = original;
+    }
+  });
 }
 async function runAdditionalCases() {
   if (!process.argv.includes("--review-logout-red") && !process.argv.includes("--review-boot-red")) {
@@ -114,10 +160,10 @@ async function runAdditionalCases() {
     assert.equal(typeof releaseDashboard, "function");
     await releaseLogout();
     await page.waitForFunction(() => window.logoutRecoveryTargets.length === 1);
-    assert.equal(await page.evaluate(() => localStorage.getItem("swooshz_quote_session_v1")), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), null);
     await releaseDashboard();
     await page.waitForFunction(() => window.lateDashboardSettled);
-    const after = await page.evaluate(() => ({ quote: localStorage.getItem(QUOTE_SESSION_STORAGE_KEY), workspace: localStorage.getItem(WORKSPACE_VIEW_STORAGE_KEY), selection: localStorage.getItem(LAST_SELECTION_STORAGE_KEY) }));
+    const after = await page.evaluate(() => ({ quote: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)), workspace: localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)), selection: localStorage.getItem(LAST_SELECTION_STORAGE_KEY) }));
     assert.equal(after.quote === null && after.workspace === null && after.selection === null, true, "Late dashboard response repopulated recovery after logout purge");
     assert.equal(login.count, 0);
     cases.push({ id: "production-logout-purge-before-delayed401-no-repopulation", result: "PASS", navigationAdapterOnly: true });
@@ -126,11 +172,11 @@ async function runAdditionalCases() {
   for (const fault of ["403", "500", "network"]) {
     const { page, context } = await freshPage();
     await seed(page);
-    const before = await page.evaluate(() => { saveSessionState(); return localStorage.getItem(QUOTE_SESSION_STORAGE_KEY); });
+    const before = await page.evaluate(() => { saveSessionState(); return localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)); });
     await page.route("**/api/session", route => fault === "network" ? route.abort("connectionfailed") : route.fulfill({ status: Number(fault), contentType: "application/json", body: '{"status":"failed"}' }));
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
-    const failedBoot = await page.evaluate(() => ({ busy: state.quoteSessionDashboardBusy, dashboardDisabled: elements.topbarBrandButton.disabled, customer: elements.clientName.value, scope: currentBrowserRecoveryScope(), stored: localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) }));
+    const failedBoot = await page.evaluate(() => ({ busy: state.quoteSessionDashboardBusy, dashboardDisabled: elements.topbarBrandButton.disabled, customer: elements.clientName.value, scope: currentBrowserRecoveryScope(), stored: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) }));
     assert.equal(failedBoot.busy, false, "Unverified boot left dashboard loading stuck");
     assert.equal(failedBoot.dashboardDisabled, false);
     assert.equal(failedBoot.customer, "");
@@ -142,19 +188,21 @@ async function runAdditionalCases() {
   {
     const { page, context } = await freshPage();
     await seed(page);
-    const before = await page.evaluate(() => { saveSessionState(); return localStorage.getItem(QUOTE_SESSION_STORAGE_KEY); });
+    const before = await page.evaluate(() => { saveSessionState(); return localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)); });
     const login = await loginBoundary(page);
     await authFailure(page, "**/api/session");
     await page.addInitScript(() => {
       window.restoreAuthMarkerStorage = Storage.prototype.setItem;
-      Storage.prototype.setItem = function(key, value) { if (key === "swooshz_auth_recovery_v1") throw new Error("Synthetic quota"); return window.restoreAuthMarkerStorage.call(this, key, value); };
+      Storage.prototype.setItem = function(key, value) { if (String(key).startsWith("swooshz_auth_recovery_v2:")) throw new Error("Synthetic quota"); return window.restoreAuthMarkerStorage.call(this, key, value); };
     });
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && authenticationRecoveryPromise === null);
     assert.equal(login.count, 0);
-    assert.equal(await page.evaluate(() => localStorage.getItem(QUOTE_SESSION_STORAGE_KEY)), before);
-    const guidance = await page.evaluate(() => document.body.textContent);
-    assert(guidance.includes("Keep this page open") && guidance.includes("browser storage") && guidance.includes("try Dashboard again"));
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), before);
+    // The refused recovery stays on the Dashboard, which shows no step messages (2215c8d), so the recovery's own
+    // state is checked instead of its quote-step guidance text.
+    assert.equal(await page.evaluate(() => state.authenticationRecoveryRequested && state.activeAppView === "dashboard"
+      && localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === null), true);
     assert.equal(await page.locator("#topbarBrandButton").isEnabled(), true);
     await page.evaluate(() => {
       Storage.prototype.setItem = window.restoreAuthMarkerStorage;
@@ -165,12 +213,12 @@ async function runAdditionalCases() {
     await blockedRecovery(page);
     assert.equal(login.count, 0);
     assert.equal(await page.evaluate(() => state.images.length), 1);
-    assert.equal(await page.evaluate(() => localStorage.getItem(QUOTE_SESSION_STORAGE_KEY)), before);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), before);
     await page.evaluate(() => { state.images = []; setInputValue(elements.clientName, ""); });
     await page.locator("#topbarBrandButton").click({ noWaitAfter: true });
     await page.waitForURL(base + "/login");
     assert.equal(login.count, 1);
-    assert.equal(await page.evaluate(() => localStorage.getItem("swooshz_quote_session_v1")), before);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), before);
     cases.push({ id: "initial401-marker-storage-failure-existing-control-retry", result: "PASS" });
     await context.close();
   }
@@ -181,7 +229,7 @@ async function runAdditionalCases() {
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy);
     assert.equal(await page.locator("#clientName").inputValue(), "Synthetic unsaved customer");
-    assert.equal(await page.evaluate(() => localStorage.getItem(AUTH_RECOVERY_STORAGE_KEY)), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY))), null);
     cases.push({ id: "ordinary-refresh-retains-draft-without-auth-marker", result: "PASS" });
     await context.close();
   }
@@ -208,7 +256,9 @@ async function runAdditionalCases() {
       duplicatePosts++;
       const payload = JSON.parse(route.request().postData());
       assert.equal(payload.session_id, "quote-auth-ordinary-copy");
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "saved", quote_session: { session_id: payload.session_id } }) });
+      // The app takes a save only with a verified acknowledgement: a draft version and a pricing ledger receipt.
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "saved", quote_session: {
+        session_id: payload.session_id, draft_version: "a".repeat(64), pricing_ledger: { revision: 0, rows: {} } } }) });
     });
     await page.evaluate(() => {
       saveSessionState();
@@ -218,7 +268,7 @@ async function runAdditionalCases() {
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionRestoreBusy && state.dashboardActiveSessionId === "quote-auth-ordinary-copy");
     assert.equal(normalizePosts, 1);
     assert.equal(duplicatePosts, 1);
-    assert.equal(await page.evaluate(() => localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY)), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY))), null);
     cases.push({ id: "ordinary-refresh-resumes-owned-duplicate-once", result: "PASS", duplicatePosts, normalizePosts });
     await context.close();
   }
@@ -250,17 +300,19 @@ async function runAdditionalCases() {
       state.images = [{ name: "synthetic.png", type: "image/png", size: 68,
         data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=" }];
       state.activeSidePanel = "customer";
+      // A new quote not yet on the server saves as "create"; without it the save is refused before any request.
+      state.pricingDraftVersion = "create";
       void returnToDashboard();
     });
     await page.waitForURL(base + "/login");
     assert.equal(posts, 1);
     assert.equal(login.count, 1);
     const durable = await page.evaluate(async () => {
-      const saved = JSON.parse(localStorage.getItem("swooshz_quote_session_v1"));
-      const db = await new Promise((resolve, reject) => { const r = indexedDB.open("swooshz_quote_session_files_v1"); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      const saved = JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)));
+      const db = await new Promise((resolve, reject) => { const r = indexedDB.open(QUOTE_SESSION_FILE_DB_NAME); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
       const record = await new Promise((resolve, reject) => {
         const transaction = db.transaction("reference_files", "readonly");
-        const request = transaction.objectStore("reference_files").get(saved.images[0].session_file_key);
+        const request = transaction.objectStore("reference_files").get(sessionFileRecordKey(saved.images[0].session_file_key));
         request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
       });
       return { customer: saved.quoteDetails.client.name, images: saved.images.length,
@@ -282,11 +334,28 @@ async function runAdditionalCases() {
   for (const storage of ["localStorage", "indexedDB"]) {
     const { page, context } = await freshPage();
     await seed(page);
+    // A new draft that saves (as in the 401 no-replay case), so the blocked check below cannot pass only
+    // because this draft never saves. Positive control: before the block, the same probe sees both sends.
+    // The control's save reads this route's synthetic list reply, so the draft is made saveable again after.
+    const saveableDraft = () => page.evaluate(() => {
+      state.quoteSessionDraftSaveStarted = true;
+      state.images = [{ name: "synthetic.png", type: "image/png", size: 68,
+        data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=" }];
+      state.activeSidePanel = "customer";
+      state.pricingDraftVersion = "create";
+    });
+    await saveableDraft();
+    const openSends = await quoteSessionSends(page);
+    assert.equal(openSends.direct, 1, "the send probe did not see the direct POST");
+    assert(openSends.queued > 0, "the send probe did not see the queued draft save");
+    await saveableDraft();
+    assert.equal(await page.evaluate(() => quoteSessionDraftStateCanSave() && !quoteSaveConflict.held()), true,
+      "the draft cannot save before the block, so the blocked check would prove nothing");
     const login = await loginBoundary(page);
     await page.evaluate(kind => {
       if (kind === "localStorage") {
         window.restoreCheckpointStorage = Storage.prototype.setItem;
-        Storage.prototype.setItem = function(key, value) { if (key === AUTH_RECOVERY_STORAGE_KEY) throw new Error("Synthetic quota"); return window.restoreCheckpointStorage.call(this, key, value); };
+        Storage.prototype.setItem = function(key, value) { if (String(key).startsWith("swooshz_auth_recovery_v2:")) throw new Error("Synthetic quota"); return window.restoreCheckpointStorage.call(this, key, value); };
       } else {
         window.restoreCheckpointStorage = persistSessionFiles;
         persistSessionFiles = () => Promise.reject(new Error("Synthetic IDB failure"));
@@ -295,17 +364,8 @@ async function runAdditionalCases() {
     await rejectedDashboard(page);
     await blockedRecovery(page);
     assert.equal(login.count, 0);
-    const noWrite = await page.evaluate(async () => {
-      let sends = 0;
-      const original = window.fetch;
-      window.fetch = async (...args) => { sends++; return original(...args); };
-      await postJson("/api/quote-sessions", {});
-      queueQuoteSessionDraftStateSave({ delay: 0 });
-      await new Promise(resolve => setTimeout(resolve, 30));
-      window.fetch = original;
-      return sends;
-    });
-    assert.equal(noWrite, 0);
+    const noWrite = await quoteSessionSends(page);
+    assert.deepEqual(noWrite, { direct: 0, queued: 0 });
     await page.evaluate(kind => {
       if (kind === "localStorage") Storage.prototype.setItem = window.restoreCheckpointStorage;
       else persistSessionFiles = window.restoreCheckpointStorage;
@@ -313,7 +373,7 @@ async function runAdditionalCases() {
     }, storage);
     await page.waitForURL(base + "/login");
     assert.equal(login.count, 1);
-    cases.push({ id: storage + "-checkpoint-block-explicit-retry", result: "PASS", blockedNewSends: noWrite });
+    cases.push({ id: storage + "-checkpoint-block-explicit-retry", result: "PASS", openSends, blockedNewSends: noWrite });
     await context.close();
   }
   {
@@ -357,7 +417,7 @@ async function runAdditionalCases() {
       void handleTopbarBrandClick();
     });
     await page.waitForURL(base + "/login");
-    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1")));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))));
     assert.equal(saved.outputRows[0].description, "Synthetic pending edit");
     cases.push({ id: "invalid-editor-block-valid-pending-editor-durable", result: "PASS" });
     await context.close();
@@ -397,7 +457,7 @@ async function runAdditionalCases() {
     await page.waitForFunction(() => state.browserRecoveryFileOperations === 0 && Boolean(state.headerLogo));
     await page.evaluate(() => { void handleTopbarBrandClick(); });
     await page.waitForURL(base + "/login");
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1")).quoteDetails.company.logo_name), "pending-logo.png");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))).quoteDetails.company.logo_name), "pending-logo.png");
     cases.push({ id: "inflight-logo-blocks-login-until-durable-retry", result: "PASS" });
     await context.close();
   }
@@ -421,7 +481,7 @@ async function runAdditionalCases() {
     assert.equal(login.count, 0);
     await page.evaluate(() => { void handleTopbarBrandClick(); });
     await page.waitForURL(base + "/login");
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1")).quoteDetails.client.name), "Synthetic edit during checkpoint");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))).quoteDetails.client.name), "Synthetic edit during checkpoint");
     cases.push({ id: "edit-during-IDB-refuses-stale-checkpoint-explicit-retry", result: "PASS" });
     await context.close();
   }
@@ -441,7 +501,7 @@ async function runAdditionalCases() {
     await page.waitForFunction(() => state.browserRecoveryFileOperations === 0 && state.images.length === 1);
     await page.evaluate(() => { void handleTopbarBrandClick(); });
     await page.waitForURL(base + "/login");
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1")).images[0].name), "pending.png");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))).images[0].name), "pending.png");
     cases.push({ id: "inflight-upload-blocks-login-until-durable-retry", result: "PASS" });
     await context.close();
   }
@@ -467,7 +527,7 @@ async function runAdditionalCases() {
     await page.waitForFunction(() => state.browserRecoveryFileOperations === 0);
     await page.evaluate(() => { void handleTopbarBrandClick(); });
     await page.waitForURL(base + "/login");
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1")).images.length), 2);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))).images.length), 2);
     cases.push({ id: "upload-during-IDB-refuses-stale-checkpoint-explicit-retry", result: "PASS" });
     await context.close();
   }
@@ -486,7 +546,7 @@ async function runAdditionalCases() {
     await page.evaluate(() => { void purgeBrowserRecoveryState(); window.releaseAuthDatabase(); });
     await page.waitForFunction(() => authenticationRecoveryPromise === null);
     assert.equal(login.count, 0);
-    assert.equal(await page.evaluate(() => localStorage.getItem("swooshz_quote_session_v1")), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), null);
     cases.push({ id: "purge-during-IDB-checkpoint-cancels-navigation", result: "PASS" });
     await context.close();
   }
@@ -504,7 +564,7 @@ async function runAdditionalCases() {
     assert.equal(login.count, 0);
     await releaseLogout();
     await page.waitForURL(base + "/signed-out");
-    assert.equal(await page.evaluate(() => localStorage.getItem("swooshz_quote_session_v1")), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))), null);
     cases.push({ id: "logout-inflight-suppresses-auth-checkpoint", result: "PASS" });
     await context.close();
   }
@@ -530,15 +590,15 @@ async function runAdditionalCases() {
       snapshot.workflowStage = kind === "draft" ? "analyzing" : "generating";
       snapshot.activeJob = { id: kind === "confirm_basis" ? "operation-auth-synthetic" : "job-auth-synthetic", type: kind, phase: "starting", startedAt: new Date().toISOString(), browserRecoveryScope: currentBrowserRecoveryScope() };
       const text = JSON.stringify(snapshot);
-      localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, text);
+      localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), text);
       saveDashboardOperation({ type: "duplicate", sourceSessionId: "quote-auth-source", targetSessionId: "quote-auth-copy" });
-      return { snapshot: text, operation: localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY) };
+      return { snapshot: text, operation: localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) };
     }, type);
     const login = await loginBoundary(page);
     await authFailure(page, "**/api/session");
     await page.reload();
     await page.waitForURL(base + "/login");
-    const retained = await page.evaluate(() => ({ snapshot: localStorage.getItem("swooshz_quote_session_v1"), operation: localStorage.getItem("swooshz_dashboard_operation_v1"), marker: localStorage.getItem("swooshz_auth_recovery_v1") }));
+    const retained = await page.evaluate(() => ({ snapshot: localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)), operation: localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)), marker: localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) }));
     assert.equal(retained.snapshot, original.snapshot);
     assert.equal(retained.operation, original.operation);
     assert.equal(retained.marker, "1");
@@ -551,7 +611,7 @@ async function runAdditionalCases() {
     });
     await signIn(page, base);
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy);
-    const recovered = await page.evaluate(() => ({ scope: currentBrowserRecoveryScope(), job: state.activeJob, stage: state.workflowStage, customer: elements.clientName.value, operation: state.dashboardOperation, marker: localStorage.getItem("swooshz_auth_recovery_v1") }));
+    const recovered = await page.evaluate(() => ({ scope: currentBrowserRecoveryScope(), job: state.activeJob, stage: state.workflowStage, customer: elements.clientName.value, operation: state.dashboardOperation, marker: localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) }));
     assert.equal(recovered.scope, scope);
     assert.equal(recovered.customer, "Synthetic unsaved customer");
     assert.equal(recovered.job, null);
@@ -586,13 +646,14 @@ async function runAdditionalCases() {
     await page.waitForFunction(() => typeof window.releaseRecoveryRace === "function");
     await releaseSession();
     await page.waitForFunction(() => state.authenticated);
+    // The refused mutation is never sent again. The 401's recovery then goes on to sign-in: the refresh found the
+    // same signed-in staff member (the password sign-in's session names no user object, so nothing changed), and
+    // only a change of who is signed in stops a recovery part-way.
     await page.evaluate(() => window.releaseRecoveryRace());
-    await blockedRecovery(page);
-    assert.equal(mutationPosts, 1);
-    assert.equal(login.count, 0);
-    await page.evaluate(() => { persistSessionFiles = window.originalRacePersistence; void handleTopbarBrandClick(); });
     await page.waitForURL(base + "/login");
-    cases.push({ id: "concurrent401-fences-inflight403-refresh-replay", result: "PASS", originalPosts: mutationPosts });
+    assert.equal(mutationPosts, 1);
+    assert.equal(login.count, 1);
+    cases.push({ id: "concurrent401-no-inflight403-refresh-replay", result: "PASS", originalPosts: mutationPosts });
     await context.close();
   }
   {
@@ -634,7 +695,8 @@ try {
   } else {
     await page.waitForURL(base + "/login", { timeout: 5000 });
     assert.equal(loginCount, 1);
-    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("swooshz_quote_session_v1")));
+    // The login page does not load app.js: read this tab's copy by the tab id the app keeps in sessionStorage.
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem(`swooshz_quote_session_v2:${sessionStorage.getItem("swooshz_tab_id_v1")}`)));
     assert.equal(saved.browserRecoveryScope, scope);
     assert.equal(saved.quoteDetails.client.name, "Synthetic unsaved customer");
     assert.equal(saved.quoteDetails.project.title, "Synthetic unsaved project");

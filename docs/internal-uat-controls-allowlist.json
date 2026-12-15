@@ -1,18 +1,30 @@
 {
   "unlisted": {},
   "stale": {},
+  "no_control": {
+    "[data-basis-chat-close]": "The Revise basis line panel's backdrop (a div, not a control): clicking outside the panel closes it. RE-01 uses it.",
+    "[data-pricing-reference-close]": "The Settings dialog's backdrop (a div, not a control): clicking outside the dialog closes it. PR-01 uses it."
+  },
   "unnamed": {
+    "<button> named only by its form #clarificationForm in webapp/static/app.js": {
+      "count": 1,
+      "reason": "Generate final Quote Basis, the clarification form's submit button; it has no id, data attribute or own class. AN-06 uses it."
+    },
     "<input> with no name in webapp/static/app.js": {
       "count": 2,
-      "reason": "The Output table's quantity and price editors: their attributes are joined from a string variable, so the scan cannot read them. They open from the cells named [data-output-edit-field]; OUT-03, OUT-07 and OUT-08 use them."
+      "reason": "The Output table's cell editors: the unit price box and the box for Section, Quantity and Unit. Their attributes are joined from a string variable, so the scan cannot read them. They open from the cells named [data-output-edit-field]; OUT-03, OUT-07 and OUT-08 use them."
     },
     "<textarea> with no name in webapp/static/app.js": {
       "count": 1,
-      "reason": "The Output table's description editor, built the same way as the quantity and price editors; OUT-03 uses it."
+      "reason": "The Output table's Description editor, built the same way as the other cell editors; OUT-03 uses it."
     },
     "document.createElement(\"a\") in webapp/static/app.js": {
       "count": 6,
       "reason": "Hidden links the page makes, clicks and removes to save or open a file (Excel, PDF, the Dashboard's file links, profile export, quote template previews, pricing reference export and template); nobody sees or clicks them. The buttons that start them have their own lines (XP-01, XP-02, DB-09, QC-03, QT-06, PR-07)."
+    },
+    "document.createElement(\"button\") in webapp/static/app.js": {
+      "count": 1,
+      "reason": "The What's new panel's older-update rows (class whats-new-row, data-whats-new-date): each opens the full changelog at that update. SI-09 uses them; the bell, the X and Full changelog have their own ids."
     },
     "qtNode(\"button\") with no name in webapp/static/app.js": {
       "count": 8,

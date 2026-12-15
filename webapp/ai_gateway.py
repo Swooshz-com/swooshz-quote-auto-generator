@@ -31,6 +31,10 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_ERROR_BODY_BYTES = 128 * 1024
 MAX_CHUNK_FRAMING_BYTES = 128 * 1024
 MAX_REQUEST_BYTES = 300 * 1024 * 1024
+# The draft routes also name their model's input size in tokens (OPENROUTER_<SUFFIX>_INPUT_TOKENS), which
+# sets the draft's pricing reference size stop (#446). A whole number from 1 to 999,999,999, no leading zero.
+DRAFT_INPUT_TOKEN_ROUTES = frozenset({"draft", "draft_high_quality"})
+INPUT_TOKENS_PATTERN = re.compile(r"[1-9][0-9]{0,8}")
 MODEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._/-]{0,134}")
 SUPPORTED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 PROVIDER_PATTERN = re.compile(r"[a-z0-9][a-z0-9_/-]{0,99}")
@@ -199,6 +203,7 @@ class GatewayRoute:
     model: str
     effort: str
     provider: str
+    input_tokens: int | None = None
 
 @dataclasses.dataclass(frozen=True, repr=False)
 class GatewayConfiguration:
@@ -225,7 +230,13 @@ class GatewayConfiguration:
                 raise GatewayError("provider_policy") from None
             if not isinstance(providers,list) or len(providers)!=1 or not isinstance(providers[0],str) or not PROVIDER_PATTERN.fullmatch(providers[0]):
                 raise GatewayError("provider_policy")
-            routes.append(GatewayRoute(operation,model,effort,providers[0]))
+            input_tokens = None
+            if operation in DRAFT_INPUT_TOKEN_ROUTES:
+                raw_tokens = reader("OPENROUTER_"+suffix+"_INPUT_TOKENS")
+                if not isinstance(raw_tokens,str) or not INPUT_TOKENS_PATTERN.fullmatch(raw_tokens):
+                    raise GatewayError("routing_configuration")
+                input_tokens = int(raw_tokens)
+            routes.append(GatewayRoute(operation,model,effort,providers[0],input_tokens))
         expected = {"OPENROUTER_REQUIRE_PARAMETERS":"true", "OPENROUTER_ALLOW_FALLBACKS":"false",
                     "OPENROUTER_DATA_COLLECTION":"deny"}
         if any(reader(key) != value for key,value in expected.items()):
@@ -734,21 +745,27 @@ class AiGateway:
             data = None
             if send_budget is not None:
                 send_budget.claim(operation, route.model)
-            ordinal = spend.reserve() if spend is not None else None
+            ordinal = spend.reserve(operation=operation, model=route.model) if spend is not None else None
             cost = None
+            # Answered: the provider returned a body, or a complete HTTP error response. Anything
+            # else (no response, a cut-off or malformed one, a local failure) is no answer.
+            answered = False
             try:
                 try:
                     data = self._transport.send(encoded, credential=credential, timeout=self.configuration.timeout_seconds)
+                    answered = True
                     cost = reported_response_cost_usd(data, route.model)
                     result = admit_response(data, route, strict_image_observations=strict_image_observations)
                 except GatewayError as exc:
+                    answered = answered or exc.reason == "http_error"
                     billed_model, billed_cost = getattr(exc, "reported_cost", (None, None))
                     if billed_model == route.model:
                         cost = billed_cost
                     raise
                 finally:
                     if spend is not None:
-                        spend.settle(ordinal, cost)
+                        spend.settle(ordinal, cost, outcome="answered" if answered else "no_answer",
+                                     usage=admitted_usage(data.get("usage")) if isinstance(data, dict) else None)
             except GatewayError as exc:
                 if gateway_owns_contract:
                     exc.diagnostics.setdefault("response_contract_name", contract.name)

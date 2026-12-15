@@ -9,7 +9,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from tests.gateway_test_support import synthetic_configuration, responses_envelope
+from tests.gateway_test_support import assert_one_send_settled, synthetic_configuration, responses_envelope
 from tests.test_basis_quantity_retention import draft
 from tests.test_openrouter_gateway import RecordingTransport, envelope
 from tests import field_shape_support
@@ -209,7 +209,7 @@ class ContractDefinitionTest(unittest.TestCase):
              mock.patch.object(server, 'read_dotenv_value', side_effect=existing.env_only_dotenv_value), \
              mock.patch.object(server, 'profiles_root', return_value=existing.QUOTE_GENERATOR_FIXTURE_ROOT/'profiles'), \
              mock.patch.object(server, 'pricing_references_root', return_value=pricing_root):
-            prompt = server.build_quote_draft_prompt(existing.valid_payload(), response_contract=contracts.DRAFT_SYNTHESIS)
+            prompt = existing.draft_prompt(existing.valid_payload(), response_contract=contracts.DRAFT_SYNTHESIS)
         self.assertIn(contracts.DRAFT_SYNTHESIS.field_instructions(), prompt)
         self.assertNotIn('Omit analysis_findings', prompt)
         self.assertNotIn('Pure informational notes may omit', prompt)
@@ -305,7 +305,8 @@ class GatewayContractTest(unittest.TestCase):
             self.assertEqual(caught.exception.diagnostics['attempt_number'], 1)
             self.assertNotIn(CANARY, str(caught.exception)+json.dumps(caught.exception.diagnostics))
             opener.open.assert_called_once(); sleep.assert_not_called()
-            spend.settle.assert_called_once_with(1, 0.125)
+            # A complete HTTP error is an answer, even when read as a schema rejection.
+            assert_one_send_settled(self, spend, 'draft', route, 0.125, 'answered', usage=None)
             self.assertEqual(telemetry.call_count, 1)
         self.assertEqual(ai_gateway.safe_draft_error_param('text.format.schema.'+CANARY), '')
 
@@ -347,7 +348,7 @@ class GatewayContractTest(unittest.TestCase):
             self.assertEqual(caught.exception.reason, 'response_schema_rejected')
             self.assertFalse(caught.exception.retryable)
             self.assertNotIn(CANARY, str(caught.exception)+json.dumps(caught.exception.diagnostics))
-            spend.settle.assert_called_once_with(spend.reserve.return_value, None)
+            assert_one_send_settled(self, spend, 'draft', route, None, 'answered', usage=None)
             self.assertEqual(len(transport.calls), 1)
 
     def test_gateway_schema_size_limit_before_credential_access(self):

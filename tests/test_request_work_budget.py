@@ -185,12 +185,20 @@ class RouteBudget:
         # 116 statements and 60 ends, was 114 and 58 before #167 S7a: every quote uses a template, so the
         # workspace default is read once (S7a), and since S7b the quote's company pricing reference's tag is
         # read once from its live row (one statement, one end).
-        "job worker, both stages": (None, 3, 5, 116, 60, 4),
+        # 117 statements and 61 ends, was 116 and 60 before #334 R2: the brief reads the pricing reference
+        # once more when a row with no catalogue grant still names a keyword (this fixture's row does), to
+        # clear one the reference cannot resolve (PR 516 G2 L1). Briefs without such a row read nothing more.
+        # 123 statements and 62 ends, was 117 and 61 before #209 row 6: the worker admits its run on the saved quote
+        # in one new transaction (draft version check, admission upsert and read back), and staging and promotion
+        # read the admission inside the transactions they already run.
+        "job worker, both stages": (None, 3, 5, 123, 62, 4),
         "job poll": (200, 1, 2, 19, 15, 1),
         # A tick or X (#429) sends a few hundred bytes, not the whole quote; the server reads the saved draft under the
         # version check and saves it as "save draft" does, with the same database work.
         "save tick or X lines": (200, 2, 3, 20, 13, 1),
         "list that fails after reading": (500, 1, 2, 67, 51, 4),
+        # The staff release notes come from a repository file (#198): no database or object read.
+        "what's new": (200, 0, 0, 0, 0, 0),
     }
 
     def setUp(self):
@@ -252,6 +260,7 @@ class RouteBudget:
 
             self.measure(meter, "list signed out", get("/api/quote-sessions", auth=False))
             self.measure(meter, "profiles", get("/api/profiles"))
+            self.measure(meter, "what's new", get("/api/whats-new"))
             self.measure(meter, "list, 2 exported and 1 draft", get("/api/quote-sessions"))
             meter.settled()
             self.add_quote(fixture, "d", exported=True)
@@ -359,11 +368,12 @@ class RouteBudget:
     # Draft: the staff draft guards and the analysis's own reads, the stage ended right before the
     # paid call (no connection open there), then a second connection for the drafted result; no
     # job, spend claim or forensic run. Price: the normalize route's chain without the
-    # route's session reads (16 statements against 22). Export: the generate job's checks and render
+    # route's session reads, plus the price-later offer's own authoritative reference read, as the
+    # staff offer does (17 statements against 22). Export: the generate job's checks and render
     # with no quote-session publication or forensic run (32 statements against the worker's 116).
     SERVICE_EXPECTED = {
         "service draft step": ("ok", 2, 4, 11, 11, 0),
-        "service price step": ("ok", 1, 2, 16, 16, 0),
+        "service price step": ("ok", 1, 2, 17, 17, 0),
         # The renderer reads the selected company pricing reference's current template tag once.
         "service export step": ("ok", 1, 2, 32, 32, 2),
     }

@@ -131,7 +131,9 @@ class DeclaredPolicyTest(unittest.TestCase):
                 self.assertEqual(op.stability, "stable")
                 self.assertNotIn("platform", op.audiences)
                 if op.name in ("price", "export"):
-                    self.assertEqual(op.audiences, {"staff"})
+                    # Owner E5 Q1 A: confirm-first service keys price and export; straight-through
+                    # keys never call them (their flow prices and exports with no confirm call).
+                    self.assertEqual(op.audiences, {"service", "staff"})
                     self.assertEqual(op.caller_policies, {"confirm_first"})
                 else:
                     self.assertEqual(op.audiences, {"service", "staff"})

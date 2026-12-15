@@ -34,8 +34,8 @@ create, test, delete, with no new decisions per run.
   storage or other third-party container. Its files go to a rehearsal-only
   Cloudflare R2 bucket that each run empties.
 - **Release settings:** `deploy/internal/release-settings.json` records the
-  non-secret settings both apps share (modes and AI model, effort and provider
-  settings) and every secret by name only. The app never reads this file.
+  non-secret settings both apps share (modes and AI model, effort, provider
+  and draft input size settings) and every secret by name only. The app never reads this file.
 - **Scripts:** `scripts/build_internal_image.sh` (archive and image build),
   `scripts/check_rehearsal_map.py` and `scripts/check_release_settings.py`
   (offline checks), `scripts/clear_rehearsal_bucket.py` (empties the
@@ -559,7 +559,16 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      the three `OPENROUTER_BASIS_ANSWER_*` names as must-be-unset: removing
      them from live is an env change for the owner's own OK, and the deploy
      summary asks for it together with putting them back on a rollback
-     (8.5).
+     (8.5). The first deploy of the change that ties the draft's pricing
+     reference size stop to each draft model's input size reports
+     `OPENROUTER_DRAFT_INPUT_TOKENS` and
+     `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS` as missing: each draft
+     model's maximum input tokens, from the owner-approved values recorded in
+     the settings file (the preflight `--require-complete` check fails until
+     they are). Adding them to live is an env change for the owner's own OK,
+     made before the switch: the candidate stops every AI feature at
+     configuration without them. An earlier image ignores them, so a rollback
+     can leave them set.
    - Commit the one-line image pin and its source comment on the
      `deployment/internal` branch and deploy in Coolify. Record the UTC time
      the deployment finished as `$switchedAt` (for example
@@ -622,7 +631,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - When a live migration is applied, move `LIVE_MIGRATION_HEAD` in
      `tests/disposable_database_mode.py` and the expected head in
      `tests/test_disposable_database_mode.py` in the next change, so CI keeps
-     testing live's schema.
+     recording live's schema. The app's database mode runs on
+     `APP_MIGRATION_HEAD` there: the oldest head the app's quote storage works on, which the
+     release applies on live before its deploy.
 
 9. **Delete and record.** Runs after the live deploy (8.4 passed or 8.5
    finished), or when the owner abandons the candidate or its 24 hours run

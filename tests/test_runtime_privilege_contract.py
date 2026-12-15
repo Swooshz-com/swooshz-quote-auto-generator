@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -106,31 +107,70 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
                 contract.validate_manifest(candidate)
 
     def test_admission_explicit_and_effective_column_checks_detect_missing_extra_and_grantable_acl(self):
-        expected = [dict(table_name=table, column_name=column, grantee="sqag_runtime",
+        column_grants = {
+            "sqag_runtime": contract.RUNTIME_COLUMN_PRIVILEGES,
+            "sqag_maintenance": contract.MAINTENANCE_COLUMN_PRIVILEGES,
+        }
+        table_grants = {
+            "sqag_runtime": contract.RUNTIME_TABLE_PRIVILEGES,
+            "sqag_maintenance": contract.MAINTENANCE_TABLE_PRIVILEGES,
+        }
+        expected = [dict(table_name=table, column_name=column, grantee=role,
                          privilege_type=privilege, is_grantable=False)
-                    for table, grants in contract.RUNTIME_COLUMN_PRIVILEGES.items()
+                    for role, tables in column_grants.items() for table, grants in tables.items()
                     for privilege, columns in grants.items() for column in columns]
+
         class Cursor:
-            def __init__(self, rows): self.rows=rows
-            def fetchall(self): return self.rows
+            def __init__(self, rows):
+                self.rows = rows
+
+            def fetchall(self):
+                return self.rows
+
         class Connection:
-            def __init__(self, rows, effective_mutant=False): self.rows=rows; self.effective_mutant=effective_mutant
+            def __init__(self, rows, extra_effective=None):
+                self.rows = rows
+                self.extra_effective = extra_effective
+
             def execute(self, sql, params=()):
-                if 'aclexplode(a.attacl)' in sql: return Cursor(self.rows)
-                role,table,column,privilege=params[:4]
-                allowed=role=='sqag_runtime' and column in contract.RUNTIME_COLUMN_PRIVILEGES[table[7:]].get(privilege,())
-                if self.effective_mutant and column=='verifier' and role=='sqag_runtime' and privilege=='SELECT': allowed=True
-                return Cursor([dict(effective=allowed,grantable=False)])
-        errors=[]; contract._check_columns(Connection(expected),errors); self.assertEqual(errors,[])
-        variants=[expected[:-1], expected+[dict(table_name='sqag_quote_api_callers',column_name='verifier',grantee='sqag_runtime',privilege_type='SELECT',is_grantable=False)]]
-        for role,column,privilege,grantable in (("sqag_runtime","state","UPDATE",False),
-                ("sqag_maintenance","caller_id","SELECT",False),("PUBLIC","caller_id","SELECT",False),
-                ("unknown","caller_id","SELECT",False),("sqag_runtime","caller_id","SELECT",True)):
-            variants.append(expected+[dict(table_name='sqag_quote_api_callers',column_name=column,grantee=role,privilege_type=privilege,is_grantable=grantable)])
+                if "aclexplode(a.attacl)" in sql:
+                    return Cursor(self.rows)
+                role, qualified, column, privilege = params[:4]
+                table = qualified.removeprefix("public.")
+                allowed = (
+                    privilege in table_grants[role].get(table, ())
+                    or column in column_grants[role].get(table, {}).get(privilege, ())
+                    or (role, table, column, privilege) == self.extra_effective
+                )
+                return Cursor([dict(effective=allowed, grantable=False)])
+
+        errors = []
+        contract._check_columns(Connection(expected), errors)
+        self.assertEqual(errors, [])
+        variants = [expected[:-1]]
+        for table, role, column, privilege, grantable in (
+            ("sqag_quote_api_callers", "sqag_runtime", "verifier", "SELECT", False),
+            ("sqag_quote_api_callers", "sqag_runtime", "state", "UPDATE", False),
+            ("sqag_quote_api_callers", "sqag_maintenance", "caller_id", "SELECT", False),
+            ("sqag_quote_api_callers", "PUBLIC", "caller_id", "SELECT", False),
+            ("sqag_quote_api_callers", "unknown", "caller_id", "SELECT", False),
+            ("sqag_quote_api_callers", "sqag_runtime", "caller_id", "SELECT", True),
+            ("sqag_quote_upload_attempts", "sqag_maintenance", "attached_request_id", "UPDATE", False),
+            ("sqag_quote_upload_files", "sqag_runtime", "storage_key", "UPDATE", False),
+        ):
+            variants.append(expected + [dict(table_name=table, column_name=column, grantee=role,
+                                             privilege_type=privilege, is_grantable=grantable)])
         for rows in variants:
-            errors=[]; contract._check_columns(Connection(rows),errors); self.assertTrue(errors)
-        errors=[]; contract._check_columns(Connection(expected,True),errors)
-        self.assertIn('effective_column_privilege:sqag_quote_api_callers:verifier:sqag_runtime:SELECT',errors)
+            errors = []
+            contract._check_columns(Connection(rows), errors)
+            self.assertTrue(errors)
+        for role, table, column, privilege in (
+            ("sqag_runtime", "sqag_quote_api_callers", "verifier", "SELECT"),
+            ("sqag_maintenance", "sqag_quote_upload_attempts", "attached_request_id", "UPDATE"),
+        ):
+            errors = []
+            contract._check_columns(Connection(expected, (role, table, column, privilege)), errors)
+            self.assertIn(f"effective_column_privilege:{table}:{column}:{role}:{privilege}", errors)
 
     def test_manifest_is_strict_a25_contract_without_source_digest_mirrors(self):
         manifest = contract.validate_manifest()
@@ -231,6 +271,10 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
                 "public.sqag_quote_session_deletion_hold_blocked(text, text)",
                 "public.sqag_quote_session_deletion_hold_blocked_v2(text, text)",
                 "public.sqag_quote_api_startup_ready(text)",
+                "public.sqag_quote_api_uploads_ready(text)",
+                "public.sqag_quote_api_results_ready(text)",
+                "public.sqag_quote_api_lock_active_workspace(text)",
+                "public.sqag_quote_api_service_custody_ready(text)",
             ],
         )
         self.assertEqual(contract.validate_source_bindings(manifest), [])
@@ -432,6 +476,18 @@ class RuntimePrivilegeContractStaticTest(unittest.TestCase):
         duplicate = '{"a": 1, "a": 2}'
         with self.assertRaises(contract.DuplicateKeyError):
             json.loads(duplicate, object_pairs_hook=contract._reject_duplicate_keys)
+
+    def test_the_service_spend_writer_is_source_bound(self):
+        # PR 523 G2 L3: the spend ledger's and event log's SQL is checked like every other writer's.
+        path = "webapp/quote_service_spend.py"
+        manifest = contract.load_manifest()
+        self.assertIn(path, contract.SOURCE_SQL_FILES)
+        self.assertEqual(contract.validate_source_bindings(manifest), [])
+        text = (ROOT / path).read_text(encoding="utf-8")
+        for relation in ("sqag_quote_api_spend_attempts", "sqag_quote_api_events"):
+            self.assertIn(f"public.{relation}", text)
+        unreviewed = text + '\n_UNREVIEWED = "delete from public.sqag_unreviewed"\n'
+        self.assertTrue(contract.validate_source_bindings(manifest, source_texts={path: unreviewed}))
 
     def test_maintenance_projection_never_falls_back_to_runtime_database_url(self):
         values = {
@@ -1335,7 +1391,8 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         adapter=PostgresCredentialRegistry(connection_factory=runtime,audit_sink=FailingSink())
         ctx=context(adapter.lookup(CID))
         with runtime() as c:
-            with self.assertRaisesRegex(RegistryError,'^Quote registry unavailable$'): adapter.reserve(c,ctx,'create')
+            with self.assertRaisesRegex(RegistryError,'^Quote registry unavailable$'):
+                adapter.reserve(c,ctx,'create',active_jobs=lambda connection: 0)
             c.commit()  # The failed primitive must not rely on caller rollback.
         with self._role_connection('sqag_migrator') as raw:
             row=raw.execute('select create_minute_count,create_day_count,active_jobs,counter_revision from public.sqag_quote_api_tenants').fetchone()
@@ -1347,7 +1404,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         for role in ("sqag_runtime", "sqag_maintenance"):
             with self._role_connection(role) as raw:
                 c=webapp.PostgresConnectionAdapter(raw)
-                for table, grants in contract.RUNTIME_COLUMN_PRIVILEGES.items():
+                for table, grants in contract.API_RUNTIME_COLUMN_PRIVILEGES.items():
                     for column in migration_contract.TABLE_SPECS_BY_NAME[table].columns:
                         for privilege in ("SELECT","INSERT","UPDATE","REFERENCES"):
                             row=c.execute("select has_column_privilege(?, ?, ?, ?) as effective, has_column_privilege(?, ?, ?, ?) as grantable",
@@ -1381,7 +1438,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
 
     def test_admission_two_runtime_workers_and_operator_cas_keep_caps_and_committed_revocation(self):
         from tests.test_quote_api_registry import seed, operator_change, context, CID
-        from webapp.quote_api_registry import PostgresCredentialRegistry, RegistryError
+        from webapp.quote_api_registry import PostgresCredentialRegistry, RegistryError, RegistryLimited
         import contextlib
         with self._role_connection('sqag_migrator') as raw:
             c=webapp.PostgresConnectionAdapter(raw); seed(c); raw.commit()
@@ -1392,25 +1449,29 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
         class AuditFake:
             def stage(self,c,event): c.execute('select 1')
         adapter=PostgresCredentialRegistry(connection_factory=runtime,audit_sink=AuditFake())
-        # Match current database time, not a client-controlled bucket clock.
+        # Match current database time, not a client-controlled bucket clock: one creates slot is left
+        # in this minute, so two racing workers under the tenant lock get exactly one.
         with self._role_connection('sqag_migrator') as raw:
-            raw.execute("update public.sqag_quote_api_tenants set expires_at=253402300799,active_jobs=1")
+            now=raw.execute("select floor(extract(epoch from clock_timestamp()))::bigint as now").fetchone()['now']
+            if now%60>=45: time.sleep(61-now%60); now=raw.execute("select floor(extract(epoch from clock_timestamp()))::bigint as now").fetchone()['now']
+            raw.execute("update public.sqag_quote_api_tenants set expires_at=253402300799,"
+                        "create_minute_start=%s,create_minute_count=14",(now//60*60,))
             raw.execute("update public.sqag_quote_api_callers set expires_at=253402300799"); raw.commit()
         ctx=context(adapter.lookup(CID)); barrier=threading.Barrier(2); outcomes=[]; errors=[]
         def worker():
             try:
                 barrier.wait(timeout=5)
-                with runtime() as c: adapter.reserve(c,ctx,'create'); c.commit()
+                with runtime() as c: adapter.reserve(c,ctx,'create',active_jobs=lambda connection: 1); c.commit()
                 outcomes.append('reserved')
-            except RegistryError: outcomes.append('denied')
+            except RegistryLimited as e: outcomes.append(e.code)
             except BaseException as e: errors.append(type(e).__name__)
         workers=[threading.Thread(target=worker) for _ in range(2)]
         for w in workers: w.start()
         for w in workers: w.join(15); self.assertFalse(w.is_alive())
-        self.assertEqual(errors,[]); self.assertCountEqual(outcomes,['reserved','denied'])
+        self.assertEqual(errors,[]); self.assertCountEqual(outcomes,['reserved','RATE_LIMITED'])
         with self._role_connection('sqag_migrator') as raw:
             row=raw.execute('select active_jobs,create_minute_count,create_day_count from public.sqag_quote_api_tenants').fetchone()
-            self.assertEqual(tuple(row.values()),(2,1,1))
+            self.assertEqual(tuple(row.values()),(0,15,1))
         outcomes.clear(); barrier=threading.Barrier(2)
         def rotate():
             try:
@@ -1720,7 +1781,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
             connection.execute("grant usage, create on schema public to sqag_migrator")
             for table in tables:
                 # Migration 012 ACLs must stand without post-apply fixture repair.
-                if table in contract.RUNTIME_COLUMN_PRIVILEGES:
+                if table in contract.RUNTIME_COLUMN_PRIVILEGES or table in migration_contract.QUOTE_API_UPLOAD_TABLES:
                     continue
                 identifier = self.sql.Identifier(table)
                 for grantee in ("PUBLIC", "sqag_runtime", "sqag_maintenance"):
@@ -1748,7 +1809,7 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
             connection.execute("revoke all privileges on all sequences in schema public from PUBLIC, sqag_runtime, sqag_maintenance")
             canonical_api_acl = {
                 "sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change",
-                migration_contract.QUOTE_API_READINESS_ROUTINE,
+                migration_contract.QUOTE_API_READINESS_ROUTINE, migration_contract.QUOTE_API_UPLOADS_ROUTINE,
             }
             for schema, routine, identity_arguments in sorted(routine_keys):
                 if routine in canonical_api_acl:
@@ -2475,7 +2536,7 @@ order by object_kind, object_schema, object_name, object_type
                     with self.assertRaises(webapp.SqagStorageAccessError):
                         webapp.require_postgres_session_role(adapter, expected_role)
 
-    def test_real_pg17_011_only_boot_health_and_requests_with_current_manifest(self):
+    def test_real_pg17_011_only_is_not_ready_until_019_then_boots_with_current_manifest(self):
         from tests.test_admission_schema_compatibility import assert_runtime_surfaces, LEGACY_LINKS
 
         prefix = tuple(m for m in self.migrations if m.sequence_no <= 10)
@@ -2489,9 +2550,24 @@ order by object_kind, object_schema, object_name, object_type
         self.assertEqual(report["blockers"], [])
         self.assertEqual(report["pendingMigrationIds"],
                          ["012_quote_api_admission_postgres.sql", "013_quote_templates_postgres.sql",
-                          "014_quote_service_postgres.sql", migration_contract.QUOTE_API_READINESS_MIGRATION_ID])
+                          "014_quote_service_postgres.sql", migration_contract.QUOTE_API_READINESS_MIGRATION_ID,
+                          migration_contract.QUOTE_API_UPLOADS_MIGRATION_ID,
+                          migration_contract.QUOTE_API_RESULTS_MIGRATION_ID,
+                          migration_contract.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+                          migration_contract.QUOTE_GENERATION_ADMISSION_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
-        assert_runtime_surfaces(self, url)
+        # The app needs 019's generation admissions in database mode (owner decision INT-SQAG-202612140023 on #209:
+        # the next release applies 014 to 019 together), so below 019 quote storage refuses and health fails.
+        storage = webapp.DatabaseSqagStorage(url, "test-workspace", expected_session_role="sqag_runtime")
+        with self.assertRaises(webapp.SqagStorageAccessError) as refused:
+            storage.ensure_ready()
+        self.assertEqual(refused.exception.reason, "storage_database_not_migrated")
+        with (mock.patch.object(webapp, "configured_database_url", return_value=url),
+              mock.patch.object(webapp, "configured_storage_mode", return_value="database"),
+              mock.patch.object(webapp, "configured_artifact_storage_mode", return_value="local"),
+              mock.patch.object(webapp, "configured_app_mode", return_value="local")):
+            checks = {row["name"]: row["ok"] for row in webapp.uncached_health_status()["checks"]}
+        self.assertFalse(checks["database_metadata_schema"])
         # Forward application is explicit and confined to this disposable fixture.
         with webapp.postgres_storage_connection(safe_postgres_url("sqag_migrator", database),
                                                 expected_role="sqag_migrator") as connection:

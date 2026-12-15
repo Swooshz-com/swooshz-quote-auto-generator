@@ -33,6 +33,7 @@ SQAG_TABLES = (
     "sqag_pricing_references",
     "sqag_quote_sessions",
     "sqag_quote_ai_spend",
+    "sqag_quote_generation_admissions",
     "sqag_quote_templates",
     "sqag_quote_artifacts",
     "sqag_file_artifacts",
@@ -212,6 +213,12 @@ def seed_synthetic_database(database_path: Path) -> None:
             "values (?, ?, ?, ?, ?, ?, ?, ?)",
             ("workspace-alpha", "job-synthetic-analysis", "quote-synthetic-alpha", "synthetic-user-alpha",
              now, "synthetic-claim", "draft", '["0.025", null]'),
+        )
+        connection.execute(
+            "insert into sqag_quote_generation_admissions "
+            "(workspace_id, session_id, admission_seq, active_run_id, draft_version, admitted_at) "
+            "values (?, ?, ?, ?, ?, ?)",
+            ("workspace-alpha", "quote-synthetic-alpha", 1, "run-synthetic-alpha", "synthetic-draft-version", now),
         )
         connection.execute(
             "insert into sqag_quote_artifacts (workspace_id, session_id, artifact_kind, filename, content_type, size_bytes, content_blob, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",

@@ -10,12 +10,39 @@ Admission order for a command: catalogue scope, audience and caller policy (SCOP
 before any lookup) -> workspace open (AUTH_REQUIRED) -> authority fence (AUTH_REQUIRED) ->
 receipt replay (same body: the original receipt, no work; other body: IDEMPOTENCY_CONFLICT;
 expired receipt: RESULT_EXPIRED) -> owner lookup (NOT_FOUND) -> expiry (RESULT_EXPIRED) ->
-state rule (STATE_CONFLICT, BASIS_STALE) -> compare-and-swap on state_revision, with the
-receipt written in the same transaction.
+state rule (STATE_CONFLICT, BASIS_STALE) -> capture of the tenant's current pricing reference,
+profile and tax (every job-creating command) -> quota charge (service callers: QUOTA_EXCEEDED or
+RATE_LIMITED with a retry delay) -> compare-and-swap on state_revision, with the quota counters,
+job and receipt written in the same transaction. A replay charges nothing.
+
+Admission order for a read: catalogue scope -> id grammar and file kind (NOT_FOUND, not charged)
+-> workspace -> authority fence (AUTH_REQUIRED) ->
+one unit of the caller's read quota (RATE_LIMITED) -> owner, expiry and payload. A NOT_FOUND,
+RESULT_EXPIRED or RESULT_NOT_READY after the charge keeps the charge.
+
+Lock order, every transaction that takes more than one: claim lock (claims only) -> workspace ->
+tenant -> caller -> request -> job -> upload, result or spend attempt. The only runner
+transactions that take registry rows are the paid mark and each spend reservation (workspace,
+then tenant, then caller FOR SHARE, before request and job).
+
+Service job authority (#306 E4, migration 018): every service command records the authority
+its job is admitted under (ServiceJobAuthority.bind, in the command's transaction). The worker
+checks it again at claim (plain reads, never waiting), before the paid mark and before every
+provider send (locked). A job whose tenant or caller was revoked, disabled or expired, whose
+authority revision or client settings changed, whose operation left the caller's scopes, whose
+workspace is not an active sandbox, or whose authority row is missing ends failed AUTH_REQUIRED
+with no paid call and no attempt counted. Key rotation alone does not stop it. Claims, refusals,
+spend attempts and job ends of service jobs write content-free events
+(webapp.quote_service_spend.ServiceEvents) in the same transaction.
 
 Paid step rule: the runner records the paid draft step and commits before calling the
-drafter. A job reclaimed while that mark is set, or a drafter that raised, ends
-RECOVERY_REQUIRED and never makes a second paid call. Unpaid steps rerun, three claims at most.
+drafter. A service draft reserves every provider send first (ServiceSpendLedger, one committed
+`reserved` row per send under the locked fence) and settles it after. A job reclaimed while the
+mark is set, or a drafter that raised, ends RECOVERY_REQUIRED and never makes a second paid call,
+unless it is a service job with no spend attempt at all: then no send was made, so the mark is
+cleared and the job reruns as unpaid work. Staff jobs have no ledger and always end
+RECOVERY_REQUIRED. Unpaid steps rerun, three claims at most. At most max_running jobs run at once
+under an unexpired lease, across every runner.
 """
 from __future__ import annotations
 
@@ -25,12 +52,15 @@ import json
 import re
 import secrets
 import time
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from webapp.api_catalogue import CATALOGUE, PATH_ID, API_LIMITS
 from webapp.quote_api_auth import ERROR_STATUS
-from webapp.quote_api_registry import RegistryDenied, RegistryError, validate_policy
+from webapp.quote_api_registry import (JOB_OPERATIONS, JobBinding, RegistryDenied, RegistryError, RegistryLimited,
+                                       validate_policy)
 from webapp.quote_context import QuoteContext
+from webapp.quote_service_spend import ServiceSpendLedger, ServiceSpendOperation
 from webapp.quote_states import JOB_TRANSITIONS, POLICY_TRANSITIONS
 
 
@@ -42,6 +72,10 @@ MAX_ATTEMPTS = 3
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_INPUTS_BYTES = 65536
 ACTIVE_STATES = ("drafting", "pricing", "generating")
+# Jobs running at once across every runner: the qualified hosted number is measured at release.
+DEFAULT_MAX_RUNNING = 1
+CLAIM_LOCK_KEY = int.from_bytes(hashlib.sha256(b"sqag_quote_jobs\x1frunning_claims").digest()[:8],
+                                byteorder="big", signed=True)
 FORMATS = ("xlsx", "pdf")
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
 _ID = re.compile(PATH_ID, re.ASCII)
@@ -62,21 +96,38 @@ JOB_COLUMNS = (
     "attempts", "lease_token", "lease_expires_at", "paid_step", "error_code", "created_at", "updated_at",
 )
 RECEIPT_COLUMNS = ("body_digest", "operation", "request_id", "job_id", "expires_at")
+JOB_AUTHORITY_COLUMNS = ("workspace_id", "job_id", "tenant_id", "caller_id", "operation", "authority_revision",
+                         "settings_digest")
 
 
 class ServiceError(Exception):
-    """A published v1 error code; the adapter maps it to its HTTP status."""
+    """A published v1 error code; the adapter maps it to its HTTP status. retry_after: whole
+    seconds for a 429 cap (1 to 86400), computed from the database clock; None otherwise."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, retry_after: int | None = None):
         if code not in ERROR_STATUS:
             raise ValueError("Unknown error code")
+        if retry_after is not None and (type(retry_after) is not int or not 1 <= retry_after <= 86400
+                                        or ERROR_STATUS[code] != 429):
+            raise ValueError("Invalid retry delay")
         self.code = code
         self.status = ERROR_STATUS[code]
+        self.retry_after = retry_after
         super().__init__(code)
 
 
 class _Conflict(Exception):
     """A compare-and-swap lost a race; the transaction rolls back."""
+
+
+# A read that passed the authority fence and was charged ends with one of these after its
+# transaction commits, so the charge stands (it bounds id guessing). Other errors roll back.
+_CHARGED_READ_REFUSALS = frozenset({"NOT_FOUND", "RESULT_EXPIRED", "RESULT_NOT_READY"})
+
+
+@dataclass(frozen=True)
+class _Refused:
+    error: ServiceError
 
 
 @dataclass(frozen=True)
@@ -133,6 +184,10 @@ class RequestRecord:
         text = getattr(self, name)
         return None if text is None else json.loads(text)
 
+    def has_private_uploads(self) -> bool:
+        inputs = self.json("inputs_json")
+        return isinstance(inputs, dict) and inputs.get("private_uploads") is True
+
 
 @dataclass(frozen=True)
 class JobRecord:
@@ -160,6 +215,7 @@ class JobClaim:
     request_id: str
     kind: str
     lease_token: str
+    generation: int
 
 
 @dataclass(frozen=True)
@@ -181,7 +237,9 @@ class StepOutcome:
 class QuoteSteps(Protocol):
     """The feature code the jobs run. draft is the paid AI step; price and export are not paid."""
 
-    def draft(self, request: RequestRecord) -> StepOutcome: ...
+    def draft(self, request: RequestRecord, *, spend=None) -> StepOutcome:
+        """spend: a service job's ServiceSpendOperation, bound to every provider send the draft
+        makes; None for a staff job."""
 
     def price(self, request: RequestRecord) -> StepOutcome: ...
 
@@ -193,6 +251,9 @@ class Authority(Protocol):
 
     def capture(self, connection, context: QuoteContext) -> CapturedAuthority: ...
 
+    def charge(self, connection, context: QuoteContext, operation: str, *, check_only: bool = False) -> None:
+        """Charge an admitted call to its quotas in this transaction, or raise. check_only: no writes."""
+
 
 class PostgresDialect:
     """PostgreSQL through an adapter that takes `?` placeholders; sessions run as sqag_runtime."""
@@ -200,32 +261,86 @@ class PostgresDialect:
     def sql(self, text: str) -> str:
         return text
 
-    def begin(self, connection) -> None:
+    def begin(self, connection, role="sqag_runtime") -> None:
         row = _row(connection.execute(
             "select session_user as session_role, current_user as active_role").fetchone(),
             ("session_role", "active_role"))
         isolation = _row(connection.execute("show transaction_isolation").fetchone(), ("transaction_isolation",))
-        if (row != {"session_role": "sqag_runtime", "active_role": "sqag_runtime"}
+        if (row != {"session_role": role, "active_role": role}
                 or isolation["transaction_isolation"] != "read committed"):
             raise ServiceError("CAPACITY_UNAVAILABLE")
 
     def unique_violation(self, exc: BaseException) -> bool:
         return getattr(exc, "sqlstate", None) == "23505"
 
+    def lock_active_result_workspace(self, connection, workspace_id):
+        row = connection.execute("select public.sqag_quote_api_lock_active_workspace(?) as active",
+                                 (workspace_id,)).fetchone()
+        return _row(row, ("active",))["active"] is True
+
+    def lock_claims(self, connection) -> None:
+        """Serialise job claims until commit. Only claims take this key, before any row lock."""
+        connection.execute("select pg_catalog.pg_advisory_xact_lock(?)", (CLAIM_LOCK_KEY,))
+
+    def require_result_custody(self, connection):
+        from webapp.quote_api_readiness import verify_quote_api_readiness
+
+        if not verify_quote_api_readiness(connection, Path(__file__).resolve().parents[1] / "migrations",
+                                          require_results=True):
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def require_service_custody(self, connection):
+        from webapp.quote_api_readiness import verify_quote_api_readiness
+
+        if not verify_quote_api_readiness(connection, Path(__file__).resolve().parents[1] / "migrations",
+                                          require_service_custody=True):
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+
 
 class SQLiteDialect(PostgresDialect):
     """Synthetic fixtures only: tables in main, transactions opened with `begin immediate`."""
 
     def sql(self, text: str) -> str:
-        return text.replace("public.", "").replace(" for update skip locked", "").replace(" for update", "")
+        return (text.replace("public.", "").replace(" for update of r skip locked", "")
+                .replace(" for update skip locked", "").replace(" for update", ""))
 
-    def begin(self, connection) -> None:
+    def begin(self, connection, role="sqag_runtime") -> None:
         if not connection.in_transaction:
             raise ServiceError("CAPACITY_UNAVAILABLE")
 
     def unique_violation(self, exc: BaseException) -> bool:
         import sqlite3
         return isinstance(exc, sqlite3.IntegrityError) and "UNIQUE" in str(exc)
+
+    def lock_active_result_workspace(self, connection, workspace_id):
+        # BEGIN IMMEDIATE already serialises the test transaction with workspace changes.
+        return connection.execute(
+            "select 1 from sqag_quote_workspaces where workspace_id=? and state='active' and sandbox=1",
+            (workspace_id,),
+        ).fetchone() is not None
+
+    def lock_claims(self, connection) -> None:
+        # BEGIN IMMEDIATE already serialises claim transactions.
+        if not connection.in_transaction:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def require_result_custody(self, connection):
+        from webapp.postgres_migrations import QUOTE_API_RESULT_TABLES, QUOTE_API_UPLOAD_TABLES
+
+        names = sorted((*QUOTE_API_UPLOAD_TABLES, *QUOTE_API_RESULT_TABLES))
+        rows = connection.execute("select name from sqlite_schema where type='table' and name in "
+                                  f"({','.join('?' for _ in names)})", names)
+        if sorted(row[0] for row in rows) != names:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def require_service_custody(self, connection):
+        from webapp.postgres_migrations import QUOTE_API_SERVICE_CUSTODY_TABLES
+
+        names = sorted(QUOTE_API_SERVICE_CUSTODY_TABLES)
+        rows = connection.execute("select name from sqlite_schema where type='table' and name in "
+                                  f"({','.join('?' for _ in names)})", names)
+        if sorted(row[0] for row in rows) != names:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
 
 
 def _row(row, columns) -> dict[str, Any]:
@@ -246,10 +361,15 @@ def body_digest(body: dict[str, Any]) -> str:
 
 
 class _Store:
-    """SQL shared by the service and the runner; every write is a compare-and-swap."""
+    """SQL shared by the service and the runner; every write is a compare-and-swap.
+    jobs (a JobAuthority), when given: its released(connection, job) runs in the transaction that
+    ends a job or clears its paid mark (spend attempts still `reserved` become `uncertain`), then
+    its ended(connection, job, state, error_code) in the transaction that moves a job to completed
+    or failed, so a job's end and its events commit together."""
 
-    def __init__(self, dialect):
+    def __init__(self, dialect, *, jobs=None):
         self.d = dialect
+        self._jobs = jobs
 
     def x(self, connection, text, params=()):
         return connection.execute(self.d.sql(text), tuple(params))
@@ -264,6 +384,10 @@ class _Store:
             raise ServiceError("AUTH_REQUIRED")
         row = _row(rows[0], ("state", "sandbox"))
         if row["state"] != "active" or (context.auth_mode == "service" and row["sandbox"] != 1):
+            raise ServiceError("AUTH_REQUIRED")
+
+    def lock_result_workspace(self, connection, workspace_id):
+        if not self.d.lock_active_result_workspace(connection, workspace_id):
             raise ServiceError("AUTH_REQUIRED")
 
     def request(self, connection, workspace_id, request_id, *, lock=False) -> RequestRecord | None:
@@ -318,7 +442,40 @@ class _Store:
                         [job.workspace_id, job.job_id, job.state, job.attempts, job.lease_token or ""])
         if cursor.rowcount != 1:
             raise _Conflict()
+        ended = state != job.state and state in ("completed", "failed")
+        if self._jobs is not None and (ended or (job.paid_step is not None and changes.get("paid_step", 1) is None)):
+            # No job leaves running or its paid mark with a send whose outcome was never recorded.
+            self._jobs.released(connection, job)
+        if self._jobs is not None and ended:
+            self._jobs.ended(connection, job, state, changes.get("error_code"))
         return JobRecord(**{**job.__dict__, **changes})
+
+    def job_authority(self, connection, workspace_id, job_id) -> JobBinding | None:
+        rows = self.x(connection, "select " + ", ".join(JOB_AUTHORITY_COLUMNS) +
+                      " from public.sqag_quote_job_authority where workspace_id=? and job_id=?",
+                      (workspace_id, job_id)).fetchall()
+        if len(rows) > 1:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        if not rows:
+            return None
+        row = _row(rows[0], JOB_AUTHORITY_COLUMNS)
+        return JobBinding(**{name: row[name] for name in JOB_AUTHORITY_COLUMNS if name != "job_id"})
+
+    def active_service_jobs(self, connection, context: QuoteContext) -> int:
+        """The tenant's active service jobs. Callers hold the tenant row lock first, so every job
+        an earlier admission inserted has committed; a stale read over-counts, never under-counts."""
+        row = self.x(connection, "select count(*) as n from public.sqag_quote_jobs j "
+                     "join public.sqag_quote_requests r on r.workspace_id=j.workspace_id "
+                     "and r.request_id=j.request_id where j.workspace_id=? and j.active=1 "
+                     "and r.auth_mode='service' and r.tenant_id=?",
+                     (context.workspace_id, context.tenant_id)).fetchone()
+        return int(_row(row, ("n",))["n"])
+
+    def running_jobs(self, connection, now: int) -> int:
+        """Jobs running under an unexpired lease, in every workspace. An elapsed lease is reclaimable."""
+        row = self.x(connection, "select count(*) as n from public.sqag_quote_jobs "
+                     "where state='running' and lease_expires_at > ?", (now,)).fetchone()
+        return int(_row(row, ("n",))["n"])
 
     def insert_job(self, connection, record: RequestRecord, job_id: str, kind: str, formats: str | None,
                    now: int) -> None:
@@ -342,16 +499,17 @@ class _Store:
 
 
 class _Transactions:
-    def __init__(self, connections, dialect):
+    def __init__(self, connections, dialect, *, role="sqag_runtime"):
         self._connections = connections
         self._dialect = dialect
+        self._role = role
 
     def run(self, work: Callable[[Any], Any], *, retry_unique: bool = False) -> Any:
         """Run work in one transaction. A unique violation (a racing twin) retries once."""
         for attempt in range(2 if retry_unique else 1):
             try:
                 with self._connections() as connection:
-                    self._dialect.begin(connection)
+                    self._dialect.begin(connection, self._role)
                     return work(connection)
             except ServiceError:
                 raise
@@ -379,6 +537,23 @@ class RegistryAuthority:
         except RegistryDenied:
             raise ServiceError("AUTH_REQUIRED") from None
         except RegistryError:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+
+    def charge(self, connection, context, operation, *, check_only=False):
+        """Sandbox quotas: the registry locks tenant then caller, rechecks authority, counts this
+        tenant's active jobs from durable job rows under that lock, then charges or refuses."""
+        if context.auth_mode != "service":
+            raise ServiceError("AUTH_REQUIRED")
+        try:
+            self._registry.reserve(connection, context, operation, check_only=check_only,
+                                   active_jobs=(lambda c: self._store.active_service_jobs(c, context))
+                                   if operation in JOB_OPERATIONS else None)
+        except RegistryLimited as limited:
+            raise ServiceError(limited.code, retry_after=limited.retry_after) from None
+        except RegistryDenied:
+            raise ServiceError("AUTH_REQUIRED") from None
+        except RegistryError:
+            # A database or audit failure is unknown capacity, never a 429.
             raise ServiceError("CAPACITY_UNAVAILABLE") from None
 
     def capture(self, connection, context):
@@ -412,17 +587,141 @@ class AuthorityByMode:
     def capture(self, connection, context):
         return self._pick(context).capture(connection, context)
 
+    def charge(self, connection, context, operation, *, check_only=False):
+        self._pick(context).charge(connection, context, operation, check_only=check_only)
+
+
+@dataclass(frozen=True)
+class JobVerdict:
+    """The worker fence's answer for one job. binding: the job's admitted authority, None for a
+    staff job or a service job without its row. refused: the job must not run."""
+    binding: JobBinding | None
+    refused: bool
+
+
+class JobAuthority(Protocol):
+    """Service jobs' admitted authority, worker fence, spend ledger and events (ServiceJobAuthority).
+    spend: the ServiceSpendLedger every service send is reserved in; None refuses service drafts."""
+
+    spend: Any
+
+    def released(self, connection, job: JobRecord) -> None: ...
+
+    def bind(self, connection, context: QuoteContext, operation: str, job_id: str, now: int) -> None: ...
+
+    def check(self, connection, record: RequestRecord, job_id: str, *, lock: bool) -> JobVerdict: ...
+
+    def claimed(self, connection, record: RequestRecord, job_id: str, binding: JobBinding) -> None: ...
+
+    def refused(self, connection, record: RequestRecord, job_id: str, binding: JobBinding | None) -> None: ...
+
+    def ended(self, connection, job: JobRecord, state: str, error_code: str | None) -> None: ...
+
+
+class ServiceJobAuthority:
+    """Service jobs: the authority each was admitted under, the worker's fence and the job events.
+
+    bind() records the admitting authority with the job, inside the command's locked fence.
+    check() is the worker fence: lock=False at claim (plain reads, so a claim never waits on
+    registry rows), lock=True before the paid mark and before every send (the workspace share
+    lock, then tenant then caller FOR SHARE, before the request and job locks), so a suspension,
+    revoke or policy change either commits first and the check refuses, or waits for it. `spend`
+    is the job ledger every service send is reserved in. Staff jobs have no registry, no binding,
+    no ledger and no events; check() passes them, and the runner asks its own staff fence (none
+    is composed, so the runner refuses them). It refuses to start until migration 018 is applied
+    and its runtime grants are exact."""
+
+    def __init__(self, *, connections, registry, dialect, events, spend: ServiceSpendLedger | None = None):
+        self._registry = registry
+        self._dialect = dialect
+        self._store = _Store(dialect)
+        self._events = events
+        self.spend = spend if spend is not None else ServiceSpendLedger(dialect=dialect, events=events)
+        try:
+            _Transactions(connections, dialect).run(dialect.require_service_custody)
+        except Exception:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+
+    def bind(self, connection, context, operation, job_id, now):
+        try:
+            binding = self._registry.job_binding(connection, context, operation)
+        except RegistryDenied:
+            raise ServiceError("AUTH_REQUIRED") from None
+        except RegistryError:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+        if binding.workspace_id != context.workspace_id:
+            raise ServiceError("AUTH_REQUIRED")
+        values = {**binding.__dict__, "job_id": job_id, "created_at": now}
+        names = (*JOB_AUTHORITY_COLUMNS, "created_at")
+        self._store.x(connection, "insert into public.sqag_quote_job_authority (" + ", ".join(names) +
+                      ") values (" + ",".join("?" for _ in names) + ")", tuple(values[name] for name in names))
+
+    def check(self, connection, record, job_id, *, lock):
+        if record.auth_mode != "service":
+            return JobVerdict(None, False)
+        binding = self._store.job_authority(connection, record.workspace_id, job_id)
+        if binding is None or (binding.tenant_id, binding.caller_id) != (record.tenant_id, record.caller_id):
+            return JobVerdict(binding, True)
+        if lock:
+            # The workspace share lock first (global order workspace, tenant, caller): an active sandbox only.
+            workspace_open = self._dialect.lock_active_result_workspace(connection, record.workspace_id)
+        try:
+            self._registry.revalidate_job(
+                connection, binding, caller_policy=record.caller_policy, lock="share" if lock else None)
+        except RegistryDenied:
+            return JobVerdict(binding, True)
+        except RegistryError:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+        if not lock:
+            # The claim reads the workspace after the registry rows: a service job needs an active sandbox row.
+            rows = self._store.x(connection, "select state, sandbox from public.sqag_quote_workspaces "
+                                 "where workspace_id=?", (record.workspace_id,)).fetchall()
+            workspace_open = len(rows) == 1 and _row(rows[0], ("state", "sandbox")) == {"state": "active", "sandbox": 1}
+        return JobVerdict(binding, workspace_open is not True)
+
+    def _job_event(self, kind, outcome, record, job_id, binding):
+        return {"kind": kind, "outcome": outcome, "workspace_id": record.workspace_id,
+                "tenant_id": record.tenant_id, "caller_id": record.caller_id, "request_id": record.request_id,
+                "job_id": job_id, "operation": None if binding is None else binding.operation}
+
+    def claimed(self, connection, record, job_id, binding):
+        self._events.stage(connection, self._job_event("job.claimed", "claimed", record, job_id, binding))
+
+    def refused(self, connection, record, job_id, binding):
+        self._events.stage(connection, self._job_event("authority.refused", "AUTH_REQUIRED", record, job_id, binding))
+
+    def ended(self, connection, job, state, error_code):
+        record = self._store.request(connection, job.workspace_id, job.request_id)
+        if record is None or record.auth_mode != "service":
+            return
+        binding = self._store.job_authority(connection, job.workspace_id, job.job_id)
+        outcome = "completed" if state == "completed" else error_code
+        self._events.stage(connection, self._job_event("job.ended", outcome, record, job.job_id, binding))
+
+    def released(self, connection, job):
+        record = self._store.request(connection, job.workspace_id, job.request_id)
+        if record is None or record.auth_mode != "service":
+            return
+        binding = self._store.job_authority(connection, job.workspace_id, job.job_id)
+        self.spend.quarantine(connection, record=record, job_id=job.job_id, binding=binding)
+
 
 class QuoteService:
     """Commands and reads for quote requests. Owns admission order, state rules and receipts."""
 
     def __init__(self, *, connections, dialect, authority: Authority, clock=time.time,
-                 new_id: Callable[[str], str] | None = None):
+                 new_id: Callable[[str], str] | None = None, uploads=None, results=None,
+                 jobs: JobAuthority | None = None):
+        if results is not None and uploads is None:
+            raise ValueError("Private result custody requires private inputs")
         self._tx = _Transactions(connections, dialect)
-        self._store = _Store(dialect)
+        self._jobs = jobs
+        self._store = _Store(dialect, jobs=jobs)
         self._authority = authority
         self._clock = clock
         self._new_id = new_id or (lambda prefix: prefix + secrets.token_hex(16))
+        self._uploads = uploads
+        self._results = results
 
     def _now(self) -> int:
         return int(self._clock())
@@ -437,39 +736,136 @@ class QuoteService:
     # Commands --------------------------------------------------------------------------
 
     def create(self, context, *, idempotency_key, inputs, notes=None, client_reference=None) -> Accepted:
-        """inputs: metadata of the stored design files (name, media type, size, SHA-256); never file bytes."""
+        """Create from metadata for a staff-owned design that is already stored."""
+        self._admit(context, "create")
+        if context.auth_mode != "staff":
+            raise ServiceError("DESIGN_REQUIRED")
+        return self._create_with_stored_inputs(context, idempotency_key, inputs, notes, client_reference)
+
+    def _create_with_stored_inputs(self, context, idempotency_key, inputs, notes, client_reference):
         self._admit(context, "create")
         if not isinstance(inputs, dict) or not isinstance(inputs.get("designs"), list) or not inputs["designs"]:
             raise ServiceError("DESIGN_REQUIRED")
-        inputs_json = _dump(inputs)
-        if len(inputs_json.encode("utf-8")) > MAX_INPUTS_BYTES:
+        if "private_uploads" in inputs:
             raise ServiceError("INVALID_REQUEST")
-        notes = self._notes(notes)
-        if client_reference is not None and (type(client_reference) is not str
-                                             or not 1 <= len(client_reference) <= 128):
-            raise ServiceError("INVALID_REQUEST")
+        notes, client_reference = self._create_text(notes, client_reference)
         body = {"inputs": inputs, "notes": notes, "client_reference": client_reference}
 
         def apply(connection, now):
-            captured = self._authority.capture(connection, context)
-            request_id, job_id = self._new_id("qr_"), self._new_id("qj_")
-            straight = context.caller_policy == "straight_through"
-            self._store.x(connection, "insert into public.sqag_quote_requests (workspace_id, request_id, auth_mode, "
-                          "tenant_id, owner_subject, caller_id, caller_policy, state, active_job_id, "
-                          "authority_revision, pricing_reference_id, profile_id, tax_rate, inputs_json, notes, "
-                          "client_reference, created_at, uploads_expire_at, expires_at, updated_at) "
-                          "values (?,?,?,?,?,?,?,'drafting',?,?,?,?,?,?,?,?,?,?,?,?)",
-                          (context.workspace_id, request_id, context.auth_mode, context.tenant_id,
-                           context.owner_subject, context.caller_id, context.caller_policy, job_id,
-                           captured.authority_revision, captured.pricing_reference_id, captured.profile_id,
-                           captured.tax_rate, inputs_json, notes, client_reference, now, now + UPLOAD_SECONDS,
-                           now + RESULT_SECONDS, now))
-            record = self._store.request(connection, context.workspace_id, request_id)
-            self._store.insert_job(connection, record, job_id, "straight_through" if straight else "draft",
-                                   "xlsx" if straight else None, now)
-            return request_id, job_id
+            return self._insert_create(connection, context, self._new_id("qr_"), inputs, notes, client_reference, now)
 
         return self._mutate(context, "create", None, idempotency_key, body, apply)
+
+    def create_from_uploads(self, context, *, idempotency_key, raw_body) -> Accepted:
+        """Dormant service entry point for the bounded v1 create body with original bytes.
+
+        The body's shape is checked and its receipt looked up before any file is decoded: the
+        digest covers each file as the SHA-256 of its base64 text, so a replay answers from its
+        receipt, and a reused key with another body is IDEMPOTENCY_CONFLICT, with no decode
+        (PR 510 G2 L6). Only a new command decodes and checks its files."""
+        from webapp.quote_uploads import parse_upload_body
+
+        self._admit(context, "create")
+        if context.auth_mode != "service":
+            raise ServiceError("SCOPE_DENIED")
+        if self._uploads is None:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        scope = self._mutation_scope(context, "create", None, idempotency_key)
+        envelope = parse_upload_body(raw_body)
+        notes, client_reference = self._create_text(envelope.notes, envelope.client_reference)
+        body = {"designs": envelope.designs(), "notes": notes, "client_reference": client_reference}
+        digest = body_digest(body)
+
+        def readback(connection):
+            self._authorise(connection, context, "create")
+            return self._existing_receipt(connection, scope, digest, "create", self._now())
+
+        try:
+            receipt = self._tx.run(readback)
+        except ServiceError:
+            raise
+        except Exception:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+        if receipt is not None:
+            return receipt
+        sources = envelope.decode()
+
+        def reserve(connection):
+            receipt = readback(connection)
+            if receipt is not None:
+                return receipt
+            # A capped tenant is refused before any upload reservation or storage write. The
+            # binding charge is the second transaction's; a cap reached in between refuses there
+            # and leaves this attempt unattached for the abandoned-upload cleanup.
+            self._authority.charge(connection, context, "create", check_only=True)
+            return self._uploads.reserve(connection, context, body_digest({"scope": scope}), digest,
+                                         self._new_id("qr_"), sources, self._now())
+
+        try:
+            staged = self._tx.run(reserve, retry_unique=True)
+            if isinstance(staged, Accepted):
+                return staged
+            self._uploads.transfer(staged, sources)
+        except ServiceError:
+            raise
+        except Exception:
+            raise ServiceError("CAPACITY_UNAVAILABLE") from None
+        inputs = staged.inputs(sources)
+
+        def apply(connection, now):
+            request_id, job_id = self._insert_create(
+                connection, context, staged.request_id, inputs, notes, client_reference, staged.admitted_at)
+            self._uploads.attach(connection, context, staged, inputs)
+            return request_id, job_id
+
+        try:
+            return self._mutate(context, "create", None, idempotency_key, body, apply,
+                                admitted_at=staged.admitted_at)
+        except ServiceError:
+            raise
+        except Exception:
+            # The commit may have reached the database even though the connection failed.
+            # Read back before returning a retryable outcome. The lease keeps the keys discoverable.
+            try:
+                receipt = self._tx.run(readback)
+            except ServiceError:
+                raise
+            except Exception:
+                receipt = None
+            if receipt is None:
+                raise ServiceError("CAPACITY_UNAVAILABLE") from None
+            return receipt
+
+    def _create_text(self, notes, client_reference):
+        notes = self._notes(notes)
+        if client_reference is not None and (
+                type(client_reference) is not str or not 1 <= len(client_reference) <= 128
+                or "\x00" in client_reference or any(0xD800 <= ord(char) <= 0xDFFF for char in client_reference)):
+            raise ServiceError("INVALID_REQUEST")
+        return notes, client_reference
+
+    def _insert_create(self, connection, context, request_id, inputs, notes, client_reference, now):
+        inputs_json = _dump(inputs)
+        if len(inputs_json.encode("utf-8")) > MAX_INPUTS_BYTES:
+            raise ServiceError("INVALID_REQUEST")
+        captured = self._authority.capture(connection, context)
+        self._authority.charge(connection, context, "create")
+        job_id = self._new_id("qj_")
+        straight = context.caller_policy == "straight_through"
+        self._store.x(connection, "insert into public.sqag_quote_requests (workspace_id, request_id, auth_mode, "
+                      "tenant_id, owner_subject, caller_id, caller_policy, state, active_job_id, "
+                      "authority_revision, pricing_reference_id, profile_id, tax_rate, inputs_json, notes, "
+                      "client_reference, created_at, uploads_expire_at, expires_at, updated_at) "
+                      "values (?,?,?,?,?,?,?,'drafting',?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (context.workspace_id, request_id, context.auth_mode, context.tenant_id,
+                       context.owner_subject, context.caller_id, context.caller_policy, job_id,
+                       captured.authority_revision, captured.pricing_reference_id, captured.profile_id,
+                       captured.tax_rate, inputs_json, notes, client_reference, now, now + UPLOAD_SECONDS,
+                       now + RESULT_SECONDS, now))
+        record = self._store.request(connection, context.workspace_id, request_id)
+        self._store.insert_job(connection, record, job_id, "straight_through" if straight else "draft",
+                               "xlsx" if straight else None, now)
+        return request_id, job_id
 
     def draft(self, context, request_id, *, idempotency_key, notes=None) -> Accepted:
         """Queue a new basis revision (new notes for a changed design)."""
@@ -478,14 +874,21 @@ class QuoteService:
 
         def apply(connection, now):
             record = self._locked_request(connection, context, request_id, now)
+            if now >= record.uploads_expire_at:
+                raise ServiceError("RESULT_EXPIRED")
             transitions = POLICY_TRANSITIONS[record.caller_policy][record.state]
             if record.state not in CATALOGUE.get("draft").from_states or "drafting" not in transitions:
                 raise ServiceError("STATE_CONFLICT")
+            # A redraft is a new analysis: it captures the tenant's current pricing reference,
+            # profile and tax, so a client can redraft after an admin changed them (owner Q2).
+            captured = self._authority.capture(connection, context)
+            # A redraft reruns the paid analysis, so it counts toward the day's accepted requests.
+            self._authority.charge(connection, context, "draft")
             job_id = self._new_id("qj_")
             straight = record.caller_policy == "straight_through"
             changes = {"state": "drafting", "active_job_id": job_id, "basis_revision": record.basis_revision + 1,
                        "confirmed_basis_revision": None, "priced_basis_revision": None, "basis_json": None,
-                       "priced_json": None, "result_json": None}
+                       "priced_json": None, "result_json": None, **self._captured(captured)}
             if notes is not None:
                 changes["notes"] = notes
             record = self._store.update_request(connection, record, now, **changes)
@@ -496,7 +899,10 @@ class QuoteService:
         return self._mutate(context, "draft", request_id, idempotency_key, {"notes": notes}, apply)
 
     def price(self, context, *, idempotency_key, quote_request_id, basis_revision, confirmed_basis_revision):
-        """Confirm the current basis revision and queue pricing."""
+        """Confirm the current basis revision and queue pricing. Like create and redraft, it
+        recaptures the tenant's current pricing reference, profile and tax in its locked admission,
+        so the job runs on today's settings with no redraft (owner E5 Q2 B, INT-SQAG-202612140018);
+        the job's authority row records the digest of those same settings."""
         self._admit(context, "price")
         revisions = self._revisions(basis_revision, confirmed_basis_revision)
         body = {"quote_request_id": quote_request_id, "basis_revision": revisions[0],
@@ -509,10 +915,13 @@ class QuoteService:
                 raise ServiceError("STATE_CONFLICT")
             if not revisions[0] == revisions[1] == record.basis_revision or record.basis_json is None:
                 raise ServiceError("BASIS_STALE")
+            captured = self._authority.capture(connection, context)
+            self._authority.charge(connection, context, "price")
             job_id = self._new_id("qj_")
             record = self._store.update_request(connection, record, now, state="pricing", active_job_id=job_id,
                                                 confirmed_basis_revision=record.basis_revision,
-                                                priced_basis_revision=None, priced_json=None)
+                                                priced_basis_revision=None, priced_json=None,
+                                                **self._captured(captured))
             self._store.insert_job(connection, record, job_id, "price", None, now)
             return record.request_id, job_id
 
@@ -520,7 +929,9 @@ class QuoteService:
                             path_has_id=False)
 
     def export(self, context, request_id, *, idempotency_key, basis_revision, confirmed_basis_revision, formats):
-        """Queue the estimate files for the priced, confirmed revision."""
+        """Queue the estimate files for the priced, confirmed revision. It recaptures the current
+        settings as price does: the files use today's profile, tax and pricing reference (layout and
+        tax label), while the line prices stay those of the price job (owner E5 Q2 B)."""
         self._admit(context, "export")
         revisions = self._revisions(basis_revision, confirmed_basis_revision)
         if (type(formats) not in (list, tuple) or not formats or len(set(formats)) != len(formats)
@@ -537,18 +948,29 @@ class QuoteService:
             if not (revisions[0] == revisions[1] == record.basis_revision == record.confirmed_basis_revision
                     == record.priced_basis_revision) or record.priced_json is None:
                 raise ServiceError("BASIS_STALE")
+            captured = self._authority.capture(connection, context)
+            self._authority.charge(connection, context, "export")
             job_id = self._new_id("qj_")
-            record = self._store.update_request(connection, record, now, state="generating", active_job_id=job_id)
+            record = self._store.update_request(connection, record, now, state="generating", active_job_id=job_id,
+                                                **self._captured(captured))
             self._store.insert_job(connection, record, job_id, "export", " ".join(canonical), now)
             return record.request_id, job_id
 
         return self._mutate(context, "export", request_id, idempotency_key, body, apply)
 
     @staticmethod
+    def _captured(captured: CapturedAuthority) -> dict[str, Any]:
+        """The request columns a recapture sets: the settings the next job runs on."""
+        return {"authority_revision": captured.authority_revision,
+                "pricing_reference_id": captured.pricing_reference_id, "profile_id": captured.profile_id,
+                "tax_rate": captured.tax_rate}
+
+    @staticmethod
     def _notes(notes):
         if notes is None:
             return None
-        if (type(notes) is not str or not notes
+        if (type(notes) is not str or not notes or "\x00" in notes
+                or any(0xD800 <= ord(char) <= 0xDFFF for char in notes)
                 or len(notes.encode("utf-8")) > API_LIMITS["notes_utf8_bytes"]):
             raise ServiceError("INVALID_REQUEST")
         return notes
@@ -565,7 +987,8 @@ class QuoteService:
             raise ServiceError("RESULT_EXPIRED")
         return record
 
-    def _mutate(self, context, operation, request_id, idempotency_key, body, apply, *, path_has_id=True):
+    @staticmethod
+    def _mutation_scope(context, operation, request_id, idempotency_key, path_has_id=True):
         if type(idempotency_key) is not str or not _KEY.fullmatch(idempotency_key):
             raise ServiceError("INVALID_REQUEST")
         if request_id is not None and (type(request_id) is not str or not _ID.fullmatch(request_id)):
@@ -573,37 +996,79 @@ class QuoteService:
         path = CATALOGUE.get(operation).path
         if path_has_id and request_id is not None:
             path = path.replace("{id}", request_id)
+        return (context.workspace_id, context.tenant_id, context.auth_mode, context.owner_subject,
+                context.caller_id, "POST", path, idempotency_key)
+
+    def _authorise(self, connection, context, operation, *, lock_result_workspace=False):
+        if lock_result_workspace:
+            self._store.lock_result_workspace(connection, context.workspace_id)
+        else:
+            self._store.workspace_open(connection, context)
+        self._authority.fence(connection, context, operation)
+
+    def _existing_receipt(self, connection, scope, digest, operation, now):
+        rows = self._store.x(connection, "select " + ", ".join(RECEIPT_COLUMNS) +
+                             " from public.sqag_quote_receipts where workspace_id=? and tenant_id=? and "
+                             "auth_mode=? and owner_subject=? and caller_id=? and method=? and "
+                             "resource_path=? and idempotency_key=?", scope).fetchall()
+        if not rows:
+            return None
+        receipt = _row(rows[0], RECEIPT_COLUMNS)
+        if now >= receipt["expires_at"]:
+            raise ServiceError("RESULT_EXPIRED")
+        if receipt["body_digest"] != digest or receipt["operation"] != operation:
+            raise ServiceError("IDEMPOTENCY_CONFLICT")
+        return Accepted(receipt["request_id"], receipt["job_id"], operation, replayed=True)
+
+    def _mutate(self, context, operation, request_id, idempotency_key, body, apply, *, path_has_id=True,
+                admitted_at=None):
+        scope = self._mutation_scope(context, operation, request_id, idempotency_key, path_has_id)
         digest = body_digest(body)
-        scope = (context.workspace_id, context.tenant_id, context.auth_mode, context.owner_subject,
-                 context.caller_id, "POST", path, idempotency_key)
 
         def work(connection):
+            self._authorise(connection, context, operation)
             now = self._now()
-            self._store.workspace_open(connection, context)
-            self._authority.fence(connection, context, operation)
-            rows = self._store.x(connection, "select " + ", ".join(RECEIPT_COLUMNS) +
-                                 " from public.sqag_quote_receipts where workspace_id=? and tenant_id=? and "
-                                 "auth_mode=? and owner_subject=? and caller_id=? and method=? and "
-                                 "resource_path=? and idempotency_key=?", scope).fetchall()
-            if rows:
-                receipt = _row(rows[0], RECEIPT_COLUMNS)
-                if now >= receipt["expires_at"]:
-                    raise ServiceError("RESULT_EXPIRED")
-                if receipt["body_digest"] != digest or receipt["operation"] != operation:
-                    raise ServiceError("IDEMPOTENCY_CONFLICT")
-                return Accepted(receipt["request_id"], receipt["job_id"], operation, replayed=True)
+            receipt = self._existing_receipt(connection, scope, digest, operation, now)
+            if receipt is not None:
+                return receipt
             new_request_id, job_id = apply(connection, now)
+            if context.auth_mode == "service":
+                # The job's admitted authority, read under this command's fence, commits with it.
+                # Without a job authority the worker could not fence the job: refuse.
+                if self._jobs is None:
+                    raise ServiceError("CAPACITY_UNAVAILABLE")
+                self._jobs.bind(connection, context, operation, job_id, now)
+            received = now if admitted_at is None else admitted_at
             self._store.x(connection, "insert into public.sqag_quote_receipts (workspace_id, tenant_id, auth_mode, "
                           "owner_subject, caller_id, method, resource_path, idempotency_key, body_digest, operation, "
                           "request_id, job_id, authority_revision, created_at, expires_at) "
                           "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                           (*scope, digest, operation, new_request_id, job_id, context.authority_revision,
-                           now, now + RECEIPT_SECONDS))
+                           received, received + RECEIPT_SECONDS))
             return Accepted(new_request_id, job_id, operation)
 
         return self._tx.run(work, retry_unique=True)
 
     # Reads -----------------------------------------------------------------------------
+
+    def _charged_read(self, context, operation, work, *, lock_result_workspace=False, charge=True):
+        """Every read: workspace, fresh authority, one unit of the caller's read quota, then the
+        read. A refusal after the charge commits with it; any other failure rolls it back."""
+        def run(connection):
+            self._authorise(connection, context, operation, lock_result_workspace=lock_result_workspace)
+            if charge:
+                self._authority.charge(connection, context, operation)
+            try:
+                return work(connection)
+            except ServiceError as error:
+                if error.code in _CHARGED_READ_REFUSALS:
+                    return _Refused(error)
+                raise
+
+        outcome = self._tx.run(run)
+        if isinstance(outcome, _Refused):
+            raise outcome.error
+        return outcome
 
     def _read(self, context, operation, request_id, work):
         self._admit(context, operation)
@@ -611,13 +1076,12 @@ class QuoteService:
             raise ServiceError("NOT_FOUND")
 
         def run(connection):
-            self._store.workspace_open(connection, context)
             record = self._store.owned_request(connection, context, request_id)
             if record.expired(self._now()):
                 raise ServiceError("RESULT_EXPIRED")
             return work(connection, record)
 
-        return self._tx.run(run)
+        return self._charged_read(context, operation, run)
 
     def poll(self, context, job_id) -> dict[str, Any]:
         self._admit(context, "poll")
@@ -625,7 +1089,6 @@ class QuoteService:
             raise ServiceError("NOT_FOUND")
 
         def run(connection):
-            self._store.workspace_open(connection, context)
             job = self._store.job(connection, context.workspace_id, job_id)
             if job is None:
                 raise ServiceError("NOT_FOUND")
@@ -635,12 +1098,15 @@ class QuoteService:
             return {"job_id": job.job_id, "quote_request_id": job.request_id, "kind": job.kind,
                     "state": job.state, "error_code": job.error_code, "request_state": record.state}
 
-        return self._tx.run(run)
+        return self._charged_read(context, "poll", run)
 
     def basis(self, context, request_id) -> RequestRecord:
         return self._read(context, "basis", request_id, lambda connection, record: record)
 
     def result(self, context, request_id) -> Any:
+        if getattr(context, "auth_mode", None) == "service":
+            return self._read_private_result(context, request_id, "result").descriptors()
+
         def work(connection, record):
             if record.state != "completed":
                 raise ServiceError("RESULT_NOT_READY")
@@ -649,8 +1115,11 @@ class QuoteService:
         return self._read(context, "result", request_id, work)
 
     def artifact(self, context, request_id, kind) -> Any:
+        self._admit(context, "artifact")
         if kind not in FORMATS:
             raise ServiceError("NOT_FOUND")
+        if context.auth_mode == "service":
+            return self._read_private_artifact(context, request_id, kind)
 
         def work(connection, record):
             if record.state != "completed":
@@ -661,6 +1130,64 @@ class QuoteService:
             return artifacts[kind]
 
         return self._read(context, "artifact", request_id, work)
+
+    def _read_private_result(self, context, request_id, operation, *, charge=True):
+        self._admit(context, operation)
+        # Before the fence and the read charge, as on every read (PR 510 G2 L5).
+        if type(request_id) is not str or not _ID.fullmatch(request_id):
+            raise ServiceError("NOT_FOUND")
+
+        def work(connection):
+            record = self._store.owned_request(connection, context, request_id, lock=True)
+            if record.expired(self._now()):
+                raise ServiceError("RESULT_EXPIRED")
+            if self._results is None:
+                raise ServiceError("RESULT_NOT_READY")
+            result = self._results.current(connection, record)
+            if record.expired(self._now()):
+                raise ServiceError("RESULT_EXPIRED")
+            return result
+
+        try:
+            return self._charged_read(context, operation, work, charge=charge,
+                                      lock_result_workspace=self._results is not None)
+        except Exception as exc:
+            if isinstance(exc, ServiceError) and exc.code != "CAPACITY_UNAVAILABLE":
+                raise
+            raise self._result_unavailable(operation) from None
+
+    def _read_private_artifact(self, context, request_id, kind):
+        # One file read is one unit: the recheck after storage verification is not charged again.
+        published = self._read_private_result(context, request_id, "artifact")
+        if self._now() >= published.expires_at:
+            raise ServiceError("RESULT_EXPIRED")
+        item = next((item for item in published.files if item.artifact_kind == kind), None)
+        if item is None:
+            raise ServiceError("NOT_FOUND")
+        failure = None
+        try:
+            self._results.verify(item)
+        except ServiceError as exc:
+            failure = exc.code
+        except Exception:
+            failure = "CAPACITY_UNAVAILABLE"
+        if self._read_private_result(context, request_id, "artifact", charge=False) != published:
+            raise ServiceError("RESULT_NOT_READY")
+        if failure == "CAPACITY_UNAVAILABLE":
+            raise self._result_unavailable("artifact")
+        if failure is not None:
+            raise ServiceError(failure)
+        return published.descriptors()["artifacts"][kind]
+
+    @staticmethod
+    def _result_unavailable(operation):
+        from webapp.server import new_error_reference, write_local_log
+
+        error = ServiceError("CAPACITY_UNAVAILABLE")
+        error.error_reference = new_error_reference()
+        write_local_log("quote_service_result_unavailable", {"error_reference": error.error_reference,
+                                                             "operation": operation})
+        return error
 
     # Retention -------------------------------------------------------------------------
 
@@ -683,17 +1210,41 @@ class QuoteService:
         return self._tx.run(run)
 
 
+class StaffJobFence(Protocol):
+    """The worker fence for staff jobs, composed when staff work moves onto the API. Same contract
+    as JobAuthority.check: lock=False at claim, lock=True before the paid mark."""
+
+    def check(self, connection, record: RequestRecord, job_id: str, *, lock: bool) -> JobVerdict: ...
+
+
 class QuoteJobRunner:
-    """Claims durable jobs under a lease and runs their steps; every advance is a fenced CAS."""
+    """Claims durable jobs under a lease and runs their steps; every advance is a fenced CAS.
+
+    jobs: the service jobs' authority; without it every service job is refused at claim.
+    staff_fence: the staff jobs' fence; without it every staff job is refused at claim (failed
+    AUTH_REQUIRED, no step call, no event). The composed service has none (#306 E5, controller
+    decision C2): its real staff fence ships with the move of staff work onto the API."""
 
     def __init__(self, *, connections, dialect, steps: QuoteSteps, clock=time.time,
-                 new_token: Callable[[], str] | None = None, lease_seconds: int = LEASE_SECONDS):
+                 new_token: Callable[[], str] | None = None, lease_seconds: int = LEASE_SECONDS, uploads=None,
+                 results=None, max_running: int = DEFAULT_MAX_RUNNING, jobs: JobAuthority | None = None,
+                 staff_fence: StaffJobFence | None = None):
+        if results is not None and uploads is None:
+            raise ValueError("Private result custody requires private inputs")
+        if type(max_running) is not int or max_running < 1:
+            raise ValueError("A positive running-job bound is required")
+        self._max_running = max_running
         self._tx = _Transactions(connections, dialect)
-        self._store = _Store(dialect)
+        # Without a job authority or a staff fence, that mode's jobs are refused at claim (fail closed).
+        self._jobs = jobs
+        self._staff_fence = staff_fence
+        self._store = _Store(dialect, jobs=jobs)
         self._steps = steps
         self._clock = clock
         self._new_token = new_token or (lambda: secrets.token_hex(16))
         self._lease = lease_seconds
+        self._uploads = uploads
+        self._results = results
 
     def _now(self) -> int:
         return int(self._clock())
@@ -713,22 +1264,33 @@ class QuoteJobRunner:
                 return outcome
 
     def _claim_one(self, connection):
+        # The claim lock comes before any row lock and is held to commit, so two runners cannot
+        # both see room under the bound. A job under an unexpired lease holds a running slot.
+        self._store.d.lock_claims(connection)
         now = self._now()
-        rows = self._store.x(connection, "select workspace_id, job_id from public.sqag_quote_jobs "
-                             "where state='queued' or (state='running' and lease_expires_at <= ?) "
-                             "order by created_at, job_id limit 1 for update skip locked", (now,)).fetchall()
+        if self._store.running_jobs(connection, now) >= self._max_running:
+            return None
+        rows = self._store.x(connection, "select j.workspace_id, j.job_id from public.sqag_quote_jobs j "
+                             "join public.sqag_quote_requests r on r.workspace_id=j.workspace_id "
+                             "and r.request_id=j.request_id "
+                             "where j.state='queued' or (j.state='running' and j.lease_expires_at <= ?) "
+                             "order by j.created_at, j.job_id limit 1 for update of r skip locked", (now,)).fetchall()
         if not rows:
             return None
         key = _row(rows[0], ("workspace_id", "job_id"))
         job = self._store.job(connection, key["workspace_id"], key["job_id"], lock=True)
-        record = self._store.request(connection, job.workspace_id, job.request_id, lock=True)
+        now = self._now()
+        if job is None or not (job.state == "queued" or (job.state == "running" and job.lease_expires_at <= now)):
+            return "closed"
+        record = self._store.request(connection, job.workspace_id, job.request_id)
         if record.active_job_id != job.job_id or record.state not in ACTIVE_STATES:
             self._store.update_job(connection, job, now, state="failed", error_code="STATE_CONFLICT")
             return "closed"
         if record.expired(now):
             self._store.close(connection, record, job, now, request_state="expired", error_code="RESULT_EXPIRED")
             return "closed"
-        if job.paid_step is not None:
+        unsent = job.paid_step is not None and self._unsent(connection, job, record)
+        if job.paid_step is not None and not unsent:
             # The paid call may have run: never call it again.
             self._store.close(connection, record, job, now, request_state="failed", error_code="RECOVERY_REQUIRED")
             return "closed"
@@ -736,21 +1298,96 @@ class QuoteJobRunner:
             self._store.close(connection, record, job, now, request_state="failed",
                               error_code="CAPACITY_UNAVAILABLE")
             return "closed"
+        # Lock-free authority check: plain registry reads, so a claim never waits on an admission.
+        verdict = self._job_check(connection, record, job.job_id, lock=False)
+        if verdict.refused:
+            self._refuse(connection, record, job, now, verdict)
+            return "closed"
         token = self._new_token()
+        # A service job marked paid with no spend attempt made no send (every send reserves first,
+        # under the job lock this claim holds): clear the mark and rerun it as unpaid work. The old
+        # worker's lease token no longer matches, so it cannot reserve a send.
         self._store.update_job(connection, job, now, state="running", lease_token=token,
-                               lease_expires_at=now + self._lease, attempts=job.attempts + 1)
-        return JobClaim(job.workspace_id, job.job_id, job.request_id, job.kind, token)
+                               lease_expires_at=now + self._lease, attempts=job.attempts + 1,
+                               **({"paid_step": None} if unsent else {}))
+        if verdict.binding is not None:
+            self._jobs.claimed(connection, record, job.job_id, verdict.binding)
+        return JobClaim(job.workspace_id, job.job_id, job.request_id, job.kind, token, job.attempts + 1)
 
-    def _held(self, connection, claim, now):
-        """(job, request) when this claim still holds the job; else None (a late worker)."""
-        job = self._store.job(connection, claim.workspace_id, claim.job_id, lock=True)
-        if job is None or job.state != "running" or job.lease_token != claim.lease_token:
+    def _job_check(self, connection, record, job_id, *, lock) -> JobVerdict:
+        """A staff job asks the staff fence and a service job the job authority; a job whose fence
+        is not composed is refused."""
+        if record.auth_mode != "service":
+            if self._staff_fence is None:
+                return JobVerdict(None, True)
+            return self._staff_fence.check(connection, record, job_id, lock=lock)
+        if self._jobs is None:
+            return JobVerdict(None, True)
+        return self._jobs.check(connection, record, job_id, lock=lock)
+
+    def _unsent(self, connection, job, record) -> bool:
+        """True only for a service job whose ledger holds no spend attempt: it made no provider send.
+        A staff job has no ledger, so its sends cannot be proved absent."""
+        ledger = None if self._jobs is None else self._jobs.spend
+        return (record.auth_mode == "service" and ledger is not None
+                and not ledger.attempts(connection, job.workspace_id, job.job_id))
+
+    def _spend_for(self, claim, record):
+        """The service job's send accounting for one paid draft; None for a staff job."""
+        if record.auth_mode != "service":
             return None
+        ledger = None if self._jobs is None else self._jobs.spend
+        if ledger is None:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        return ServiceSpendOperation(ledger=ledger, transactions=self._tx.run, clock=self._clock,
+                                     fence=lambda connection: self._send_fence(connection, claim))
+
+    def _send_fence(self, connection, claim):
+        """Before each provider send: the locked authority check (workspace, tenant, caller), then
+        the exact claim (request and job locks, lease token, generation, unexpired lease) with the
+        paid mark set. None refuses the send; a refusal by authority commits its event."""
+        ahead = self._store.request(connection, claim.workspace_id, claim.request_id)
+        if ahead is None or ahead.auth_mode != "service":
+            return None
+        verdict = self._job_check(connection, ahead, claim.job_id, lock=True)
+        held = self._held(connection, claim, self._now())
+        if held is None:
+            return None
+        job, record = held
+        if (job.paid_step != "draft"
+                or (record.auth_mode, record.tenant_id, record.caller_id) != (ahead.auth_mode, ahead.tenant_id,
+                                                                              ahead.caller_id)):
+            return None
+        if verdict.refused:
+            if self._jobs is not None:
+                self._jobs.refused(connection, record, job.job_id, verdict.binding)
+            return None
+        return record, job, verdict.binding
+
+    def _refuse(self, connection, record, job, now, verdict):
+        """End a job whose authority changed: no paid call, AUTH_REQUIRED (a claim already made stays counted).
+        The request fails and stays open to a redraft by a caller who has authority. Only service
+        jobs write events."""
+        if self._jobs is not None and record.auth_mode == "service":
+            self._jobs.refused(connection, record, job.job_id, verdict.binding)
+        self._store.close(connection, record, job, now, request_state="failed", error_code="AUTH_REQUIRED")
+
+    def _held(self, connection, claim, now, *, allow_elapsed_lease=False):
+        """Lock request before job and verify the exact current claim."""
         record = self._store.request(connection, claim.workspace_id, claim.request_id, lock=True)
-        if record.active_job_id != job.job_id:
+        if record is None or record.active_job_id != claim.job_id:
             return None
+        job = self._store.job(connection, claim.workspace_id, claim.job_id, lock=True)
+        if (job is None or job.state != "running" or not job.active or job.lease_token != claim.lease_token
+                or job.attempts != claim.generation
+                or job.request_id != record.request_id or job.kind != claim.kind
+                or job.basis_revision != record.basis_revision):
+            return None
+        now = max(now, self._now())
         if record.expired(now):
             self._store.close(connection, record, job, now, request_state="expired", error_code="RESULT_EXPIRED")
+            return None
+        if not allow_elapsed_lease and now >= job.lease_expires_at:
             return None
         return job, record
 
@@ -767,9 +1404,22 @@ class QuoteJobRunner:
             if prepared is None:
                 return
             step, record, formats = prepared
+            if step == "private_draft":
+                if not self._run_private_draft(claim, record):
+                    return
+                continue
+            if step == "private_export":
+                self._run_private_export(claim, record)
+                return
+            spend = None
             try:
                 if step == "draft":
-                    outcome = self._steps.draft(record)
+                    spend = self._spend_for(claim, record)
+                    outcome = self._steps.draft(record, spend=spend)
+                    if spend is not None and spend.failed:
+                        # A refused or failed reservation or settlement, or a send with no answer:
+                        # whatever the draft returned, its paid outcome is not fully recorded.
+                        raise ServiceError("RECOVERY_REQUIRED")
                 elif step == "price":
                     outcome = self._steps.price(record)
                 else:
@@ -784,20 +1434,235 @@ class QuoteJobRunner:
                 return
 
     def _prepare(self, connection, claim):
+        verdict = None
+        ahead = self._store.request(connection, claim.workspace_id, claim.request_id)
+        if ahead is not None and ahead.state == "drafting" and not ahead.has_private_uploads():
+            # The paid mark comes next: the locked authority check (tenant then caller FOR SHARE)
+            # runs first, keeping the global order registry rows -> request -> job.
+            verdict = self._job_check(connection, ahead, claim.job_id, lock=True)
         now = self._now()
         held = self._held(connection, claim, now)
         if held is None:
             return None
         job, record = held
+        now = self._now()
         step = self._step_for(job, record)
         if step is None:
             self._store.update_job(connection, job, now, state="failed", error_code="STATE_CONFLICT")
             return None
         if step == "draft":
+            if job.paid_step is not None:
+                return None
+            if now >= record.uploads_expire_at:
+                self._store.close(connection, record, job, now, request_state="failed", error_code="RESULT_EXPIRED")
+                return None
+            if record.has_private_uploads():
+                return "private_draft", record, job.formats
+            if verdict is None:
+                # The request changed after the read above: no mark without the locked check.
+                return None
+            if verdict.refused:
+                self._refuse(connection, record, job, now, verdict)
+                return None
             # Record the paid step before the paid call; a reclaim then refuses to call again
             # (a claim ends a job with the mark set before it counts an attempt).
             self._store.update_job(connection, job, now, paid_step="draft")
+        if step == "export" and record.has_private_uploads():
+            return "private_export", record, job.formats
         return step, record, job.formats
+
+    def _run_private_export(self, claim, record):
+        """Keep private reads, local renders and provider I/O outside terminal SQL locks."""
+        from webapp.quote_steps import RenderedBatch
+
+        attempt = None
+
+        def locked(connection, *, terminal=False):
+            if terminal:
+                # Order with suspension before locking the request, job and attempt.
+                self._store.lock_result_workspace(connection, record.workspace_id)
+            held = self._held(connection, claim, self._now())
+            if held is None or held[1] != record or held[0].paid_step is not None or record.state != "generating":
+                raise ServiceError("STATE_CONFLICT")
+            if not terminal:
+                self._store.workspace_open(connection, record)
+            return held[0]
+
+        def source_admission(connection):
+            now = self._now()
+            chosen = self._uploads.manifest(connection, record, claim, now, purpose="export")
+            if chosen != source:
+                raise ServiceError("DESIGN_REQUIRED")
+            return now
+
+        def reserve(connection):
+            job = locked(connection)
+            now = source_admission(connection)
+            return self._results.reserve(connection, record, job, source, now)
+
+        def staged_fence(connection, *, terminal=False):
+            job = locked(connection, terminal=terminal)
+            lineage, files = self._uploads.attached_source(connection, record)
+            if lineage["attempt_id"] != source.attempt_id or files != source.files:
+                raise ServiceError("DESIGN_REQUIRED")
+            self._results.check_staged(connection, attempt, record, job, source, self._now())
+            return job
+
+        def before_render():
+            def fence(connection):
+                staged_fence(connection)
+                source_admission(connection)
+
+            self._tx.run(fence)
+            now = self._now()
+            if now >= record.uploads_expire_at:
+                raise ServiceError("RESULT_EXPIRED")
+            if now >= attempt.lease_until:
+                raise ServiceError("STATE_CONFLICT")
+
+        def publish(connection):
+            job = staged_fence(connection, terminal=True)
+            marker, now = self._results.publish(connection, attempt, files, self._now())
+            current = self._store.update_request(connection, record, now, result_json=_dump(marker))
+            self._store.close(connection, current, job, now, request_state="completed", error_code=None)
+
+        try:
+            if self._results is None:
+                raise ServiceError("CAPACITY_UNAVAILABLE")
+            source, contents = self._uploads.load_for_export(record, claim)
+            attempt = self._tx.run(reserve)
+            rendered = self._steps.export_private(record, attempt.formats, contents,
+                                                  attempt_id=attempt.attempt_id, before_render=before_render)
+            if type(rendered) is StepOutcome and rendered.status != "ok":
+                self._tx.run(lambda connection: self._private_export_failed(
+                    connection, claim, attempt, rendered.error_code, state=rendered.status))
+                return
+            if type(rendered) is not RenderedBatch:
+                raise ServiceError("CAPACITY_UNAVAILABLE")
+            files = self._results.stage(attempt, rendered, staged_fence)
+        except ServiceError as exc:
+            self._tx.run(lambda connection: self._private_export_failed(connection, claim, attempt, exc.code))
+            return
+        except Exception:
+            self._tx.run(lambda connection: self._private_export_failed(
+                connection, claim, attempt, "CAPACITY_UNAVAILABLE"))
+            return
+        try:
+            self._tx.run(publish)
+        except Exception as exc:
+            # A lost terminal acknowledgement does not authorise another attempt.
+            try:
+                committed = self._tx.run(lambda connection: self._results.committed(connection, attempt, claim.job_id))
+            except Exception:
+                # Leave the job and exact candidates for ordinary claim recovery.
+                QuoteService._result_unavailable("publish")
+                return
+            if not committed:
+                code = exc.code if isinstance(exc, ServiceError) else "CAPACITY_UNAVAILABLE"
+                self._tx.run(lambda connection: self._private_export_failed(connection, claim, attempt, code))
+
+    def _private_export_failed(self, connection, claim, attempt, code, *, state=None):
+        now = self._now()
+        held = self._held(connection, claim, now)
+        if held is None or code == "STATE_CONFLICT":
+            return
+        job, request = held
+        now = self._now()
+        if attempt is not None:
+            self._results.abandon(connection, request.workspace_id, attempt.attempt_id, now)
+        if code == "CAPACITY_UNAVAILABLE":
+            self._store.update_job(connection, job, now, lease_expires_at=now)
+            return
+        if state is None:
+            state = "needs_input" if code == "DESIGN_REQUIRED" else "failed"
+        self._store.close(connection, request, job, now, request_state=state, error_code=code)
+
+    def _run_private_draft(self, claim, record):
+        marked = False
+
+        def check_deadlines(lease_expires_at):
+            now = self._now()
+            if now >= record.uploads_expire_at:
+                raise ServiceError("RESULT_EXPIRED")
+            if now >= lease_expires_at:
+                raise ServiceError("STATE_CONFLICT")
+            return now
+
+        def fence(connection, manifest, *, mark=False):
+            # Before the paid mark: the locked authority check, ahead of the request and job locks.
+            verdict = self._job_check(connection, record, claim.job_id, lock=True) if mark else None
+            held = self._held(connection, claim, self._now())
+            if held is None or held[1] != record or held[0].paid_step is not None:
+                raise ServiceError("STATE_CONFLICT")
+            job, _ = held
+            now = check_deadlines(job.lease_expires_at)
+            if verdict is not None and verdict.refused:
+                # Commit the refusal; the caller then stops before analysis.
+                self._refuse(connection, record, job, now, verdict)
+                return None
+            selected = self._uploads.manifest(connection, record, claim, now)
+            now = check_deadlines(job.lease_expires_at)
+            if selected.files != manifest:
+                raise ServiceError("DESIGN_REQUIRED")
+            if mark:
+                self._store.update_job(connection, job, now, paid_step="draft")
+            return job.lease_expires_at
+
+        def before_analysis():
+            nonlocal marked
+            lease_expires_at = self._tx.run(lambda connection: fence(connection, manifest, mark=True))
+            if lease_expires_at is None:
+                raise ServiceError("AUTH_REQUIRED")
+            marked = True
+            try:
+                # The marker's commit may itself have taken us past a deadline.
+                check_deadlines(lease_expires_at)
+            except ServiceError:
+                # This callback has not let analysis begin. Release only its own unused marker.
+                self._tx.run(lambda connection: self._release_unspent_draft(connection, claim))
+                marked = False
+                raise
+
+        try:
+            if self._uploads is None:
+                raise ServiceError("CAPACITY_UNAVAILABLE")
+            manifest, contents = self._uploads.load(record, claim)
+            self._tx.run(lambda connection: fence(connection, manifest))
+            spend = self._spend_for(claim, record)
+            outcome = self._steps.draft_private(record, contents, before_analysis=before_analysis, spend=spend)
+            if type(outcome) is not StepOutcome or (outcome.status == "ok" and not marked):
+                raise TypeError("Invalid private draft outcome")
+            if spend is not None and spend.failed:
+                # A send's outcome is not fully recorded, whatever the draft returned.
+                raise ServiceError("RECOVERY_REQUIRED")
+        except Exception as exc:
+            if marked:
+                self._tx.run(lambda connection: self._step_raised(connection, claim, "draft"))
+            else:
+                code = exc.code if isinstance(exc, ServiceError) else "CAPACITY_UNAVAILABLE"
+                self._tx.run(lambda connection: self._private_draft_failed(connection, claim, code))
+            return False
+        return self._tx.run(lambda connection: self._finish(connection, claim, "draft", outcome,
+                                                             private_mark=marked))
+
+    def _release_unspent_draft(self, connection, claim):
+        now = self._now()
+        held = self._held(connection, claim, now, allow_elapsed_lease=True)
+        if held is not None and held[0].paid_step == "draft":
+            self._store.update_job(connection, held[0], now, paid_step=None)
+
+    def _private_draft_failed(self, connection, claim, code):
+        now = self._now()
+        held = self._held(connection, claim, now)
+        if held is None or code == "STATE_CONFLICT":
+            return
+        job, record = held
+        if now >= job.lease_expires_at or job.paid_step is not None:
+            return
+        if now >= record.uploads_expire_at:
+            code = "RESULT_EXPIRED"
+        state = "needs_input" if code == "DESIGN_REQUIRED" else "failed"
+        self._store.close(connection, record, job, now, request_state=state, error_code=code)
 
     def _step_raised(self, connection, claim, step):
         now = self._now()
@@ -805,20 +1670,27 @@ class QuoteJobRunner:
         if held is None:
             return
         job, record = held
-        if step == "draft":
+        if step == "draft" and job.paid_step == "draft" and self._unsent(connection, job, record):
+            # A service draft with no spend attempt made no send: clear the mark and give the lease
+            # back, so a later claim reruns it as unpaid work (three claims at most).
+            self._store.update_job(connection, job, now, paid_step=None, lease_expires_at=now)
+        elif step == "draft":
             # The provider outcome is uncertain: never retry a paid call.
             self._store.close(connection, record, job, now, request_state="failed", error_code="RECOVERY_REQUIRED")
         else:
             # Unpaid: give the lease back so a later claim reruns it (three claims at most).
             self._store.update_job(connection, job, now, lease_expires_at=now)
 
-    def _finish(self, connection, claim, step, outcome) -> bool:
+    def _finish(self, connection, claim, step, outcome, *, private_mark=None) -> bool:
         """Commit a step's outcome. True when the same job has a next step to run."""
         now = self._now()
         held = self._held(connection, claim, now)
         if held is None:
             return False
         job, record = held
+        now = self._now()
+        if private_mark is not None and private_mark != (job.paid_step == "draft"):
+            return False
         data = None
         if outcome.status == "ok":
             data = _dump(outcome.data)

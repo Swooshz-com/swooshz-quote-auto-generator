@@ -685,8 +685,9 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
         self.assertEqual(self.inspect()['blockers'], [])
 
     def test_failed_proof_rolls_back_the_ordered_suffix_then_retries_with_canonical_grants(self):
-        service, proof = self.manifest[-2:]
-        for prefix in (self.manifest[:-2], self.manifest[:-1]):
+        readiness_manifest = self.manifest[:14]
+        service, proof = readiness_manifest[-2:]
+        for prefix in (readiness_manifest[:-2], readiness_manifest[:-1]):
             with self.subTest(head=prefix[-1].migration_id), tempfile.TemporaryDirectory() as directory:
                 database = self.create_database()
                 self.apply(prefix, database)
@@ -696,7 +697,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 path.write_bytes(payload)
                 failing = replace(proof, path=path, checksum_sha256=sha256(payload).hexdigest())
                 with self.assertRaises(self.psycopg.errors.DivisionByZero):
-                    self.apply((*self.manifest[:-1], failing), database)
+                    self.apply((*readiness_manifest[:-1], failing), database)
                 self.assertEqual(self.inspect(database_name=database), previous)
                 self.assertEqual(self.apply(database_name=database)["appliedNow"], previous["pendingMigrationIds"])
                 self.assertEqual(self.apply(database_name=database)["appliedNow"], [])
@@ -1130,6 +1131,38 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             connection.rollback()
             connection.close()
 
+    def test_quote_generation_admission_upgrade_and_transactional_cascade(self):
+        self.apply(self.manifest[:-1])
+        connection = self.connect()
+        try:
+            connection.execute(
+                "insert into public.sqag_quote_sessions "
+                "(workspace_id, session_id, metadata_json, created_at, updated_at) "
+                "values ('workspace-test', 'quote-test', '{}', 'created', 'updated')"
+            )
+            connection.commit()
+            applied = self.apply()
+            self.assertEqual(applied["appliedNow"], ["019_quote_generation_admission_postgres.sql"])
+            self.assertEqual(connection.execute(
+                "select count(*) as n from public.sqag_quote_sessions"
+            ).fetchone()["n"], 1)
+            connection.execute(
+                "insert into public.sqag_quote_generation_admissions "
+                "values ('workspace-test', 'quote-test', 1, 'run-test', 'draft-version-test', 'admitted')"
+            )
+            connection.commit()
+            connection.execute("delete from public.sqag_quote_sessions")
+            self.assertEqual(connection.execute(
+                "select count(*) as n from public.sqag_quote_generation_admissions"
+            ).fetchone()["n"], 0)
+            connection.rollback()
+            self.assertEqual(connection.execute(
+                "select count(*) as n from public.sqag_quote_generation_admissions"
+            ).fetchone()["n"], 1)
+        finally:
+            connection.rollback()
+            connection.close()
+
     def test_fresh_apply_complete_ledger_and_second_run_noop(self):
         first = self.apply()
         second = self.apply()
@@ -1216,6 +1249,10 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             {
                 ("sqag_quote_api_admission_lookup", "text"),
                 ("sqag_quote_api_startup_ready", "text"),
+                ("sqag_quote_api_uploads_ready", "text"),
+                ("sqag_quote_api_results_ready", "text"),
+                ("sqag_quote_api_lock_active_workspace", "text"),
+                ("sqag_quote_api_service_custody_ready", "text"),
                 ("sqag_quote_session_deletion_hold_blocked", "text, text"),
                 ("sqag_quote_session_deletion_hold_blocked_v2", "text, text"),
             },

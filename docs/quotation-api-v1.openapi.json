@@ -399,6 +399,7 @@
         "operationId": "price",
         "x-scope": "quote.write",
         "x-audiences": [
+          "service",
           "staff"
         ],
         "x-caller-policies": [
@@ -530,6 +531,7 @@
         "operationId": "export",
         "x-scope": "quote.write",
         "x-audiences": [
+          "service",
           "staff"
         ],
         "x-caller-policies": [
@@ -796,7 +798,9 @@
                         "status": "priced",
                         "unit_price": "10.00",
                         "amount": "120.00"
-                      }
+                      },
+                      "bucket": "matched",
+                      "price_status": "priced"
                     },
                     {
                       "description": "Synthetic custom feature",
@@ -808,7 +812,9 @@
                         "unit_price": null,
                         "amount": null,
                         "display": "price to be discussed"
-                      }
+                      },
+                      "bucket": "unmatched",
+                      "price_status": "deferred"
                     }
                   ],
                   "totals": {
@@ -1560,6 +1566,23 @@
                 "$ref": "#/components/schemas/UnresolvedPrice"
               }
             ]
+          },
+          "bucket": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "review",
+              "unmatched"
+            ]
+          },
+          "price_status": {
+            "type": "string",
+            "enum": [
+              "priced",
+              "included",
+              "deferred",
+              "unresolved"
+            ]
           }
         },
         "required": [
@@ -1567,7 +1590,9 @@
           "unit",
           "description",
           "needs_confirmation",
-          "price"
+          "price",
+          "bucket",
+          "price_status"
         ]
       },
       "TaxView": {
@@ -1751,7 +1776,9 @@
                   "status": "priced",
                   "unit_price": "10.00",
                   "amount": "120.00"
-                }
+                },
+                "bucket": "matched",
+                "price_status": "priced"
               },
               {
                 "description": "Synthetic custom feature",
@@ -1763,7 +1790,9 @@
                   "unit_price": null,
                   "amount": null,
                   "display": "price to be discussed"
-                }
+                },
+                "bucket": "unmatched",
+                "price_status": "deferred"
               }
             ],
             "totals": {

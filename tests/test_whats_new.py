@@ -1,0 +1,381 @@
+"""Staff release notes ("What's new", #198 S1): the source file, its checker and the signed-in read route.
+
+Synthetic data only. HTTP cases drive the real server in internal password mode (as live runs) and
+the other auth modes; reader cases call the same reader the server and `scripts/check_whats_new.py`
+use. A refusal must name the place and the rule and never echo the entry's text.
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from webapp import server as webapp
+from webapp import whats_new
+from webapp.whats_new import WhatsNewError, WhatsNewSource, parse_whats_new
+# Imported as a module, never by class name: a TestCase class in this namespace would run its tests here again.
+import tests.test_internal_password_auth_webapp as auth_webapp
+
+ROOT = Path(__file__).resolve().parents[1]
+TODAY = dt.date(2026, 12, 13)
+MARKER = "Zebracake"  # appears in every bad value; a refusal must never repeat it
+# Python's json parser raises a plain ValueError (not JSONDecodeError) for an integer past its digit limit.
+HUGE_NUMBER_FILE = b'{"schema": "sqag-whats-new/v1", "entries": [' + b"7" * 5000 + b"]}"
+
+
+def document(*entries, schema=whats_new.SCHEMA):
+    return {"schema": schema, "entries": list(entries)}
+
+
+def entry(date="2026-12-10", title="Faster quote list", points=("Saved quotes open faster.",)):
+    return {"date": date, "title": title, "points": list(points)}
+
+
+def encoded(value) -> bytes:
+    return json.dumps(value).encode("utf-8")
+
+
+class ReaderRulesTest(unittest.TestCase):
+    """A3, A4, A6 and the hostile shapes: refused with a plain reason naming the entry, nothing echoed."""
+
+    def refused(self, raw: bytes, expected: str):
+        with self.assertRaises(WhatsNewError) as caught:
+            parse_whats_new(raw, TODAY)
+        message = str(caught.exception)
+        self.assertIn(expected, message)
+        self.assertNotIn(MARKER, message)
+        return message
+
+    def test_good_file_reads_newest_first_with_only_date_title_points(self):
+        entries = parse_whats_new(encoded(document(
+            entry("2026-12-13", f"Newest {MARKER}", ["One.", "Two – “quoted” & <b>kept</b> as text."]),
+            entry("2026-11-26", "Older", ["Three."]),
+        )), TODAY)
+        self.assertEqual([item.date for item in entries], ["2026-12-13", "2026-11-26"])
+        self.assertEqual(entries[0].public(), {"date": "2026-12-13", "title": f"Newest {MARKER}",
+                                               "points": ["One.", "Two – “quoted” & <b>kept</b> as text."]})
+
+    def test_A6_empty_entries_are_fine(self):
+        self.assertEqual(parse_whats_new(encoded(document()), TODAY), ())
+
+    def test_A3_order_dates_shape_and_lengths(self):
+        cases = {
+            "unsorted": (document(entry("2026-11-01"), entry("2026-12-01")), "Entry 2: its date must be older than entry 1's"),
+            "duplicate date": (document(entry("2026-12-01"), entry("2026-12-01")), "Entry 2: its date must be older"),
+            "future date": (document(entry("2026-12-14")), "Entry 1: the date is in the future."),
+            "impossible date": (document(entry("2026-02-30")), "Entry 1: the date must be a real date"),
+            "short date": (document(entry("2026-1-5")), "Entry 1: the date must be a real date"),
+            "number date": (document(entry(20261210)), "Entry 1: the date must be a real date"),
+            "blank title": (document(entry(title="   ")), "Entry 1: the title is blank."),
+            "padded title": (document(entry(title=f" {MARKER}")), "Entry 1: the title has extra spaces."),
+            "long title": (document(entry(title=MARKER + "x" * 80)), "Entry 1: the title is longer than 80 characters."),
+            "no points": (document(entry(points=[])), 'Entry 1: "points" must be a list of 1 to 6 items.'),
+            "seven points": (document(entry(points=[f"{MARKER} {n}." for n in range(7)])), "list of 1 to 6 items"),
+            "points as text": (document({**entry(), "points": MARKER}), "list of 1 to 6 items"),
+            "long point": (document(entry(points=["ok", MARKER + "y" * 240])), "Entry 1: point 2 is longer than 240"),
+            "blank point": (document(entry(), entry("2026-12-01", points=["ok", ""])), "Entry 2: point 2 is blank."),
+            "number title": (document(entry(title=5)), "Entry 1: the title must be text."),
+            "bool point": (document(entry(points=[True])), "Entry 1: point 1 must be text."),
+            "null point": (document(entry(points=[None])), "Entry 1: point 1 must be text."),
+            "unknown entry key": (document({**entry(), "link": MARKER}), 'Entry 1: it must have exactly "date", "title" and "points".'),
+            "missing entry key": (document({"date": "2026-12-10", "title": MARKER}), "Entry 1: it must have exactly"),
+            "entry not object": (document(MARKER), "Entry 1: it must have exactly"),
+            "unknown top key": ({**document(), "extra": MARKER}, 'exactly "schema" and "entries"'),
+            "wrong schema": (document(schema=MARKER), "The schema must be"),
+            "entries not list": ({"schema": whats_new.SCHEMA, "entries": {MARKER: 1}}, '"entries" must be a list.'),
+            "top not object": ([MARKER], 'exactly "schema" and "entries"'),
+        }
+        for name, (value, expected) in cases.items():
+            with self.subTest(name):
+                self.refused(encoded(value), expected)
+
+    def test_A4_internal_content_is_refused_in_titles_and_points(self):
+        cases = {
+            "short hash": (f"{MARKER} 6edbdc4", "a commit hash"),
+            "full hash": (f"{MARKER} " + "28b7755" + "0" * 33, "a commit hash"),
+            "hash number": (f"{MARKER} #198", "an issue or pull request number"),
+            "pr number": (f"{MARKER} PR 504", "an issue or pull request number"),
+            "issue number": (f"{MARKER} issue 12", "an issue or pull request number"),
+            "url": (f"{MARKER} https://quote.example.test/x", "a link"),
+            "bare domain": (f"{MARKER} see quote.example.com", "a link"),
+            "www": (f"{MARKER} www.example", "a link"),
+            "email": (f"{MARKER} " + "staff" + "@" + "example.test", "an email address or handle"),
+            "env name": (f"{MARKER} set SQAG_AUTH_MODE", "a setting or code name"),
+            "code name": (f"{MARKER} quote_session", "a setting or code name"),
+            "record code": (f"{MARKER} INT-SQAG-202612130004", "a record, error or release code"),
+            "error reference": (f"{MARKER} ERR-1A2B3C4D", "a record, error or release code"),
+            "version": (f"{MARKER} v1.2.3", "a record, error or release code"),
+            "gate label": (f"{MARKER} after G2", "a record, error or release code"),
+            "provider": (f"{MARKER} via OpenRouter", "an internal name"),
+            "model": (f"{MARKER} Claude drafts", "an internal name"),
+            "host": (f"{MARKER} on Coolify", "an internal name"),
+            "database": (f"{MARKER} the Postgres move", "an internal name"),
+            "neon database": (f"{MARKER} Neon database", "an internal name"),
+            "storage": (f"{MARKER} files in R2", "an internal name"),
+        }
+        for name, (text, label) in cases.items():
+            for where, value, place in (("title", entry(title=text[:80]), "Entry 1: the title"),
+                                        ("point", entry(points=["Fine.", text]), "Entry 1: point 2")):
+                with self.subTest(name, where=where):
+                    message = self.refused(encoded(document(value)), f"{place} contains {label}.")
+                    self.assertNotIn(text.split(" ", 1)[1], message)
+
+    def test_product_wording_is_not_refused(self):
+        fine = [
+            "Booth floors priced per sqm now show 2 decimal places.",
+            "Neon sign lines keep their LED price.",
+            "Quotes with 10 or more lines open faster — about 3× quicker…",
+            "Excel files keep the company logo inside its box (A4 page).",
+            "Prices like S$1,250.00 and 12.5 sqm are unchanged.",
+        ]
+        self.assertEqual(len(parse_whats_new(encoded(document(entry(points=fine))), TODAY)[0].points), 5)
+
+    def test_hostile_characters_and_shapes(self):
+        hidden = {
+            "carriage return": "\r", "line feed": "\n", "next line": "\u0085", "line separator": " ",
+            "paragraph separator": " ", "tab": "\t", "zero width space": "​", "byte order mark": "﻿",
+            "no-break space": " ", "ideographic space": "　", "right-to-left override": "‮",
+            "nul": "\u0000", "cyrillic look-alike": "С", "fullwidth number sign": "＃",
+            "non-breaking hyphen": "‑",
+        }
+        for name, char in hidden.items():
+            with self.subTest(name):
+                # The hidden character splits a refused word, so a reader that drops it would let the word through.
+                self.refused(encoded(document(entry(points=[f"{MARKER} Clau{char}de"]))),
+                             "Entry 1: point 1 has a character outside plain text.")
+        raw_cases = {
+            "byte order mark before the file": (b"\xef\xbb\xbf" + encoded(document()), "not valid JSON"),
+            "not utf-8": (b'{"schema": "\xff"}', "not UTF-8"),
+            "trailing text": (encoded(document()) + MARKER.encode(), "not valid JSON (line 1)"),
+            "duplicate key": (b'{"schema": "sqag-whats-new/v1", "entries": [], "entries": []}', "repeats a field name"),
+            "duplicate entry key": (('{"schema": "sqag-whats-new/v1", "entries": [{"date": "2026-12-10", "title": "A",'
+                                     ' "title": "' + MARKER + '", "points": ["B"]}]}').encode(), "repeats a field name"),
+            "nan": (b'{"schema": "sqag-whats-new/v1", "entries": [NaN]}', "NaN or Infinity"),
+            "deep nesting": (b'{"schema": "sqag-whats-new/v1", "entries": ' + b"[" * 50000 + b"]" * 50000 + b"}",
+                             "too deeply"),
+            "number past the digit limit": (HUGE_NUMBER_FILE, "The file is not valid JSON."),
+        }
+        for name, (raw, expected) in raw_cases.items():
+            with self.subTest(name):
+                self.refused(raw, expected)
+
+    def test_size_and_entry_limits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "whats_new.json"
+            path.write_bytes(encoded(document(entry(points=[MARKER]))) + b" " * whats_new.MAX_FILE_BYTES)
+            with self.assertRaises(WhatsNewError) as caught:
+                WhatsNewSource(path, today=lambda: TODAY).entries()
+            self.assertIn("larger than 64 KB", str(caught.exception))
+            with self.assertRaises(WhatsNewError) as caught:
+                WhatsNewSource(Path(folder) / "missing.json", today=lambda: TODAY).entries()
+            self.assertEqual(str(caught.exception), "The release notes file is missing.")
+        start = dt.date(2025, 1, 1)
+        many = [{"date": (start - dt.timedelta(days=n)).isoformat(), "title": "T", "points": ["P"]}
+                for n in range(whats_new.MAX_ENTRIES + 1)]
+        self.refused(encoded(document(*many)), "more than 500 entries")
+
+    def test_dates_are_singapore_days(self):
+        # A CI runner on UTC must agree with the Singapore day the entry was written on.
+        self.assertEqual(whats_new.SINGAPORE.utcoffset(None), dt.timedelta(hours=8))
+        before = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+        self.assertIn(whats_new.singapore_today(), {before, before + dt.timedelta(days=1)})
+
+
+class CheckerTest(unittest.TestCase):
+    """A5: the repository's own file passes; a bad file fails without quoting it."""
+
+    def run_checker(self, *args):
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "check_whats_new.py"), *args],
+                              capture_output=True, text=True, cwd=ROOT, timeout=60)
+
+    def test_A5_repository_file_passes(self):
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"^Release notes OK: \d+ entr(y|ies)\.$")
+        self.assertEqual(whats_new.DEFAULT_PATH, ROOT / "webapp" / "whats_new.json")
+
+    def test_bad_file_fails_naming_the_place_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "notes.json"
+            path.write_bytes(encoded(document(entry(points=["Fine.", f"{MARKER} via OpenRouter"]))))
+            result = self.run_checker("--file", str(path))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.strip(), "Release notes refused: Entry 1: point 2 contains an internal name.")
+        self.assertNotIn(MARKER, result.stdout + result.stderr)
+
+    def test_number_past_the_digit_limit_gives_one_refusal_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "notes.json"
+            path.write_bytes(HUGE_NUMBER_FILE)
+            result = self.run_checker("--file", str(path))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.strip(), "Release notes refused: The file is not valid JSON.")
+        self.assertEqual(result.stderr, "")
+
+
+PLATFORM_ENV = {
+    "SQAG_DISABLE_DOTENV": "1", "SQAG_TRUSTED_PROXY_CIDRS": "127.0.0.1/32", "APP_MODE": "deploy",
+    "AUTH_REQUIRED": "true", "SQAG_AUTH_MODE": "platform",
+    "SESSION_SECRET": "synthetic-session-secret-with-enough-entropy", "SQAG_PLATFORM_LAUNCH_MODE": "platform",
+    "SQAG_PLATFORM_SERVICE_SECRET": "synthetic-platform-service-secret",
+    "SQAG_TRACKING_HMAC_KEY": "synthetic-dedicated-tracking-key", "SQAG_TRACKING_HMAC_KEY_VERSION": "test-v1",
+    "SQAG_PLATFORM_BASE_URL": webapp.PRODUCTION_PLATFORM_ORIGIN, "SQAG_PUBLIC_BASE_URL": webapp.PRODUCTION_SQAG_ORIGIN,
+}
+
+
+class WhatsNewRouteTest(unittest.TestCase):
+    """A1, A2, A7, A9 and the rate limit over real HTTP."""
+
+    http = auth_webapp.InternalPasswordAuthWebappTest.http
+    cookie = auth_webapp.InternalPasswordAuthWebappTest.cookie
+    start = auth_webapp.InternalPasswordAuthWebappTest.start
+    login = auth_webapp.InternalPasswordAuthWebappTest.login
+    stop = auth_webapp.InternalPasswordAuthWebappTest.stop
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.notes = self.folder / "whats_new.json"
+        self.notes.write_bytes(encoded(document(
+            entry("2026-12-10", "Faster quote list", ["Saved quotes open faster.", "The list keeps its order."]),
+            entry("2026-11-26", "Clearer prices", ["Square-metre prices show sqm."]),
+        )))
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(mock.patch.dict(os.environ, auth_webapp.internal_env(), clear=True))
+        self.logs = self.stack.enter_context(mock.patch.object(webapp, "write_local_log"))
+        webapp.RATE_LIMIT_BUCKETS.clear()
+        webapp.RATE_LIMIT_OVERFLOW_BUCKETS.clear()
+        self.addCleanup(webapp.RATE_LIMIT_BUCKETS.clear)
+        self.addCleanup(webapp.RATE_LIMIT_OVERFLOW_BUCKETS.clear)
+        self.serve()
+
+    def serve(self):
+        self.server = webapp.ThreadingHTTPServer(
+            ("127.0.0.1", 0), webapp.QuoteRunnerHandler, whats_new=WhatsNewSource(self.notes, today=lambda: TODAY))
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop)
+
+    def signed_in(self):
+        status, headers, _ = self.login()
+        self.assertEqual(status, 302)
+        return {"Cookie": webapp.SESSION_COOKIE_NAME + "=" + self.cookie(headers, webapp.SESSION_COOKIE_NAME)}
+
+    def get_notes(self, headers=None):
+        status, response_headers, body = self.http("GET", "/api/whats-new", headers)
+        return status, response_headers, json.loads(body)
+
+    def test_A1_signed_in_reads_entries_newest_first_with_only_their_fields(self):
+        status, headers, body = self.get_notes(self.signed_in())
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"].split(";")[0], "application/json")
+        self.assertEqual(body, {"entries": [
+            {"date": "2026-12-10", "title": "Faster quote list", "points": ["Saved quotes open faster.", "The list keeps its order."]},
+            {"date": "2026-11-26", "title": "Clearer prices", "points": ["Square-metre prices show sqm."]},
+        ]})
+
+    def test_A6_empty_file_answers_an_empty_list(self):
+        self.notes.write_bytes(encoded(document()))
+        self.assertEqual(self.get_notes(self.signed_in())[::2], (200, {"entries": []}))
+
+    def test_A2_signed_out_gets_the_same_refusal_as_other_api_routes_in_each_auth_mode(self):
+        # name: (settings, status). Signed out answers 401; a deploy with no sign-in setup refuses every host first.
+        modes = {
+            "internal password": (auth_webapp.internal_env(), 401),
+            "platform launch": (PLATFORM_ENV, 401),
+            "local with sign-in required": ({"SQAG_DISABLE_DOTENV": "1", "APP_MODE": "local", "AUTH_REQUIRED": "true",
+                                             "SESSION_SECRET": "synthetic-session-secret-with-enough-entropy"}, 401),
+            "deploy without a sign-in setup": ({"SQAG_DISABLE_DOTENV": "1", "APP_MODE": "deploy", "AUTH_REQUIRED": "true",
+                                                "SQAG_TRUSTED_PROXY_CIDRS": "127.0.0.1/32",
+                                                "SQAG_PUBLIC_BASE_URL": "https://internal-alpha.example.test"}, 403),
+        }
+        for name, (env, expected) in modes.items():
+            # Each mode answers only its own host: loopback in local mode, the public base URL's host in deploy.
+            public = env.get("SQAG_PUBLIC_BASE_URL", "")
+            host = {"Host": f"127.0.0.1:{self.server.server_port}" if env["APP_MODE"] == "local"
+                    else public.split("://", 1)[1]}
+            with self.subTest(name), mock.patch.dict(os.environ, env, clear=True):
+                webapp.RATE_LIMIT_BUCKETS.clear()
+                status, _, body = self.http("GET", "/api/whats-new", host)
+                other_status, _, other_body = self.http("GET", "/api/profiles", host)
+                self.assertEqual(status, expected)
+                self.assertEqual((status, json.loads(body)), (other_status, json.loads(other_body)))
+                self.assertNotIn(b"Faster quote list", body)
+
+    def test_A7_broken_file_answers_a_generic_error_whose_reference_is_in_the_server_log(self):
+        cookie = self.signed_in()
+        broken = {
+            "rule broken": (encoded(document(entry(points=[f"{MARKER} via OpenRouter"]))),
+                            "Entry 1: point 1 contains an internal name."),
+            "not json": (b'{"schema": "sqag-whats-new/v1", "entries": [' + MARKER.encode(), "The file is not valid JSON (line 1)."),
+        }
+        for name, (raw, reason) in broken.items():
+            with self.subTest(name):
+                self.notes.write_bytes(raw)
+                self.logs.reset_mock()
+                status, _, body = self.get_notes(cookie)
+                self.assertEqual(status, 500)
+                self.assertEqual(body["status"], "failed")
+                self.assertNotIn("entries", body)
+                self.assertNotIn(MARKER, json.dumps(body))
+                reference = body["error_reference"]
+                self.assertRegex(reference, r"^ERR-[0-9A-F]{8}$")
+                self.assertIn(f"Reference: {reference}.", body["errors"][0])
+                self.logs.assert_any_call("whats_new_failed", {
+                    "error_reference": reference, "error_type": "WhatsNewError", "reason": reason})
+                self.assertNotIn(MARKER, repr(self.logs.call_args_list))
+        self.notes.unlink()
+        self.logs.reset_mock()
+        status, _, body = self.get_notes(cookie)
+        self.assertEqual(status, 500)
+        self.logs.assert_any_call("whats_new_failed", {
+            "error_reference": body["error_reference"], "error_type": "WhatsNewError",
+            "reason": "The release notes file is missing."})
+        # Any other failure is generic too, with no reason text logged.
+        self.notes.write_bytes(encoded(document()))
+        self.logs.reset_mock()
+        with mock.patch.object(WhatsNewSource, "public_payload", side_effect=RuntimeError(MARKER)):
+            status, _, body = self.get_notes(cookie)
+        self.assertEqual(status, 500)
+        self.logs.assert_any_call("whats_new_failed", {"error_reference": body["error_reference"], "error_type": "RuntimeError"})
+        self.assertNotIn(MARKER, json.dumps(body) + repr(self.logs.call_args_list))
+
+    def test_A9_the_file_is_not_served_as_a_static_file(self):
+        self.assertFalse((webapp.STATIC_DIR / "whats_new.json").exists())
+        self.assertFalse(any(path.name == "whats_new.json" for path in webapp.STATIC_DIR.rglob("*")))
+        for path in ("/static/whats_new.json", "/static/../whats_new.json", "/static/%2e%2e/whats_new.json",
+                     "/static/..%2fwhats_new.json", "/whats_new.json", "/webapp/whats_new.json"):
+            with self.subTest(path):
+                status, _, body = self.http("GET", path)
+                self.assertNotEqual(status, 200)
+                self.assertNotIn(b"sqag-whats-new", body)
+
+    def test_reads_are_rate_limited_per_client(self):
+        cookie = self.signed_in()
+        with mock.patch.dict(webapp.POST_RATE_LIMITS, {"/api/whats-new": 3}):
+            statuses = [self.get_notes(cookie)[0] for _ in range(4)]
+        self.assertEqual(statuses, [200, 200, 200, 429])
+        self.logs.assert_any_call("abuse_signal", {"reason": "rate_limit", "path": "/api/whats-new", "status": 429})
+        self.assertEqual(webapp.POST_RATE_LIMITS["/api/whats-new"], 60)
+
+    def test_default_server_reads_the_repository_file(self):
+        default = WhatsNewSource()
+        self.assertEqual(default.path, ROOT / "webapp" / "whats_new.json")
+        server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), webapp.QuoteRunnerHandler)
+        try:
+            self.assertEqual(server.whats_new.path, default.path)
+        finally:
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,6 +8,74 @@ authority, captures the selected catalogue and provider configuration, and
 prepares the prompt and media. It passes those inputs through
 `OpenAIDraftRequest` to `webapp/quote_engine.py::QuoteDraftRunner`.
 
+The prompt carries every row of the selected pricing reference, with no row
+limit (owner decision, 13 Dec 2026). `prompt_catalog_for_payload` builds those rows once for the
+single-pass and batched drafts, which share the prompt. `build_quote_draft_prompt`
+takes that catalogue and the draft route's input size as required arguments
+and runs its size stop itself: a reference whose rows are too large for the
+draft model's input (`OPENROUTER_DRAFT_INPUT_TOKENS` or
+`OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`, less a reserve for the rest of
+the request) stops the draft before any AI call with a fixed staff message;
+rows are never left out to make it fit. The draft's forensic
+counts record `catalog_rows_sent` and `catalog_rows_omitted`.
+
+The draft prompt also carries the active industry trade know-how pack
+(`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in
+[trade-know-how-pack.md](trade-know-how-pack.md)): general trade tips and tips
+for counting each physical object once (owner decision INT-SQAG-202611270004:
+know-how comes with the product as a swappable pack per industry, exhibition
+first). The batched synthesis starts from the same prompt, so it reads the pack
+too. A missing or broken pack stops the draft before any AI call; forensic
+evidence keeps the pack id and file digest only. A pack never sets or grants a
+price.
+
+`normalize_ai_draft` also runs `DuplicateRowCheck` (`webapp/duplicate_rows.py`):
+lines that share a pricing reference row (or none), their words and
+their quantity and unit are flagged, never merged or dropped. Each keeps its
+row; its AI confidence drops to 50 and one note per group goes to the draft's
+`analysis_findings`, which the Quote Basis card lists under Analysis Findings.
+
+Only a row of the selected pricing reference can grant a price, so a draft row
+whose `pricing_keyword` names any other id is already unmatched. The completion
+step every draft leaves through (`completed_draft_with_pricing_reference_snapshot`)
+also clears that id, in the row's pricing authority context too, so no new
+draft holds an id from outside the reference. The row then gets the same
+deferral offer as an unmatched row sent without an id. A staff Manual or
+Included price on it carries over on Re-analyse when the AI repeats the
+invented id, names another id outside the reference or names none. Rows saved
+from drafts made before this rule lose such an id on the normalize route, the
+pricing-selections answer and the generator brief
+(`line_items_within_pricing_reference_lookup`), with their price unchanged; an
+id or legacy alias the reference lookup still resolves is left to
+normalisation.
+
+Design files are read by `webapp/model_intake.py::read_design` into `DesignEvidence`:
+a design package or a `.glb` directly, a `.blend`, `.fbx`, `.3ds` or `.obj` through a
+`webapp/design_converter.py` converter. `HelperConverter` sends the file to the Blender
+helper (`blender_helper/`, signed with its own `client.py`, one deadline for the whole
+call), checks the answer again and reads its `.glb` like any other; `NoConverter`
+refuses in plain words. A conversion can take minutes, so only a background job may
+pass a converter; no app path does yet.
+
+## Quote outcome
+
+`webapp/quote_outcome.py` turns a draft into its outcome: Detected booth facts,
+then each line in Matched, Review or Unmatched with its price-ref id (from a
+catalogue grant only), size, quantity rule, evidence references (empty until
+the drafts supply them), confidence and price status (`priced`, `included`,
+`deferred` or `unresolved`), and totals over the lines bound for Output:
+the known subtotal of priced lines, the deferred and unresolved line counts and
+a `complete` flag. A price no grant gave is unresolved, never zero, and a line
+in a second currency is never summed. The outcome is built on demand
+(`webapp/server.py::draft_quote_outcome`) and stored only with a service
+request's priced rows, where the caller's estimate money is read from it
+(`webapp/api_projection.py::estimate_money`); a draft's forensic
+summary records its lines per bucket and price status as numbers only
+(`quote_outcome_counts`). The Quote Basis keeps its own copy of the bucket rule
+(`basisPricingGroup` in `webapp/static/app.js`); `tests/test_quote_outcome.py`
+runs both copies on the same drafts. API callers may see only a line's bucket
+and price status (`caller_line_view`).
+
 The runner sends a single prepared draft or coordinates observations and
 synthesis. The server adapter builds and validates the existing provider
 requests and admits their responses. The existing batch runner, send budget
@@ -66,7 +134,24 @@ compare-and-swap on the request's `state_revision`. `QuoteJobRunner` claims
 jobs under a lease token, records the paid draft step and commits before the
 paid call, and ends a job whose paid mark survives a reclaim, or whose drafter
 raised, as `RECOVERY_REQUIRED` instead of calling again. Unpaid steps rerun, three
-claims at most. The feature code runs behind the injected `QuoteSteps` (draft,
+claims at most. Each service command records the authority its job was admitted
+under (`sqag_quote_job_authority`, migration 018: authority revision and a digest
+of the client's settings); `ServiceJobAuthority` checks it again at claim (plain
+reads) and, holding the workspace, tenant and caller share locks, before the
+paid mark and before every provider send, so a suspended workspace or a revoked,
+disabled, expired or changed client stops a queued job before any paid call.
+It refuses to start until 018 and its runtime grants pass the readiness check.
+Every provider send a service job makes is reserved first: the runner hands the
+draft a `ServiceSpendOperation` (`webapp/quote_service_spend.py`), which
+`FeatureSteps` binds to the AI gateway's spend seam; each send commits one
+`reserved` row in `sqag_quote_api_spend_attempts` and is settled after
+(`answered` with cost and tokens, or `uncertain` when no complete response came).
+No send follows an uncertain one, and a job that ends with a send still
+`reserved` turns it `uncertain`. A service job with no spend attempt made no
+send, so a reclaim or a raised draft reruns it as unpaid work instead of
+`RECOVERY_REQUIRED`. Claims, refusals, spend attempts, job ends and every quota
+charge write content-free events (`ServiceEvents`, `sqag_quote_api_events`) in
+the transaction they record. The feature code runs behind the injected `QuoteSteps` (draft,
 price, export); export receives the tenant's captured tax, `None` meaning blank
 tax and no tax line (`scripts/generate_quote.py` `"tax": {"blank": true}`).
 `webapp/quote_steps.py` (`FeatureSteps`) implements those steps over the staff
@@ -90,10 +175,26 @@ a malformed credential), the draft core raises
 `ProviderUnavailableError` and the runner ends the request
 `RECOVERY_REQUIRED`, never calling again; a reply that arrived but cannot be
 used is `ANALYSIS_FAILED`. Each step runs in one `RequestWork` scope. Export writes no
-staff quote session, publication or forensic run. Nothing in the app composes
-the service or the steps yet: slice E supplies the durable design-file reader,
-artifact store, spend recorder, workspace auth-session view and quote details,
-and the v1 adapter. Until a service request can carry confirmed catalogue
+staff quote session, publication or forensic run. The dormant private worker
+loads its own verified originals before the seven-day upload deadline. It uses
+the captured workspace and a shared, readable profile. After the renderer
+starts, the job lease and the 30-day request deadline govern staging and
+finalisation. The worker registers the whole batch, writes immutable objects
+and verifies them before a single transaction selects the manifest and
+completes the request and job.
+
+`webapp/quote_results.py` owns the manifests and the exact-version
+maintenance primitive. A staged or superseded result offers no metadata.
+Only an owned current committed result yields scoped internal descriptors.
+An artifact lookup verifies the bytes privately and rechecks read authority
+before returning metadata. An uncertain write needs positive evidence that
+the writer can no longer finish. After a possible deletion, maintenance only
+observes the exact version until authoritative absence. Interrupted render
+scratch requires positive custody and writer-exit evidence before the exact
+directory can be removed. There is no automatic cleanup scheduler.
+
+The HTTP adapter remains disabled and the app does not compose the worker.
+Until a service request can carry confirmed catalogue
 prices (staff keep them in a quote session's pricing ledger), its rows price as
 unmatched and the real generator asks for confirmation (`NEEDS_INPUT`). Staff
 jobs stay on the in-memory `JOBS` dict until the staff screens move onto the

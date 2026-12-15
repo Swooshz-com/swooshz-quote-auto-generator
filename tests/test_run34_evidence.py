@@ -234,7 +234,8 @@ class RetrospectiveFixtureIntegrityTest(unittest.TestCase):
         retrospective = workflow.split("  secret-scan:", 1)[0]
         self.assertIn("pull_request:", workflow)
         self.assertIn("branches:\n      - main", workflow)
-        self.assertIn("workflow_dispatch:", workflow)
+        # A manual run would give a commit a second run of the required checks in ci.yml.
+        self.assertNotIn("workflow_dispatch:", workflow)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", retrospective)
         self.assertIn("fetch-depth: 1", retrospective)
@@ -246,9 +247,11 @@ class RetrospectiveFixtureIntegrityTest(unittest.TestCase):
 
     def test_general_validate_job_is_pinned_to_exact_python_patch(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        validate_section = workflow.split("  validate:", 1)[1]
-        self.assertIn('python-version: "3.12.13"', validate_section)
-        self.assertNotIn('python-version: "3.12"\n', validate_section)
+        jobs = re.split(r"^  ([\w-]+):\n", workflow.split("\njobs:\n", 1)[1], flags=re.M)
+        sections = dict(zip(jobs[1::2], jobs[2::2]))
+        for name in ("validate-checks", "validate-python", "validate-rehearsal", "validate"):
+            with self.subTest(job=name):
+                self.assertEqual(re.findall(r'python-version: "([^"]+)"', sections[name]), ["3.12.13"])
 
     def test_non_matching_general_interpreter_does_not_crash_unrelated_checks(self) -> None:
         manifest = red._validate_fixture()

@@ -8,7 +8,7 @@ PostgreSQL service. Synthetic data only; never point it at a real database.
 The bootstrap connection comes from SQAG_TEST_POSTGRES_HOST, _PORT and _USER
 (trust auth, the CI service's superuser). It creates one uniquely named
 database, the three application roles when they are missing, applies the
-migrations live has (through 011; 012 stays unapplied there), grants the
+migrations live has (through 013; 014 and later stay unapplied there), grants the
 runtime contract's table and routine privileges, and drops what it created.
 """
 from __future__ import annotations
@@ -22,8 +22,12 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 APP_ROLES = ("sqag_runtime", "sqag_migrator", "sqag_maintenance")
 DATABASE_PREFIX = "sqag_ci_database_mode_"
-# Live has migrations 001 to 011 applied; 012 (quote API admission) is not.
-LIVE_MIGRATION_HEAD = "011_quote_ai_spend_postgres.sql"
+# Live has migrations 001 to 013 applied; 014 (quote service) and later are not.
+LIVE_MIGRATION_HEAD = "013_quote_templates_postgres.sql"
+# The oldest head the app's quote storage works on in database mode: 019's generation admissions are required (#209 row 6). The next
+# release applies 014 to 019 on live together before its deploy (owner decision INT-SQAG-202612140023), so the app's
+# database mode runs on this head; once live has it, LIVE_MIGRATION_HEAD catches up.
+APP_MIGRATION_HEAD = "019_quote_generation_admission_postgres.sql"
 ROLE_OPTIONS = (
     "login nosuperuser nocreatedb nocreaterole noreplication nobypassrls noinherit connection limit -1"
 )
@@ -71,8 +75,8 @@ class DisposableDatabase:
     name: str = field(default_factory=lambda: DATABASE_PREFIX + uuid.uuid4().hex)
     created_roles: list[str] = field(default_factory=list)
     created: bool = False
-    # Later heads are for tests of unreleased migrations; the app's database mode keeps live's head.
-    migration_head: str = LIVE_MIGRATION_HEAD
+    # Other heads are for tests of particular migrations; the app's database mode runs on the head it requires.
+    migration_head: str = APP_MIGRATION_HEAD
 
     def _connect(self, database: str = "postgres"):
         import psycopg
@@ -137,7 +141,7 @@ class DisposableDatabase:
                 tables.update(table.name for table in item.tables)
                 routines.update(routine.key for routine in item.routines)
         with self._connect(self.name) as connection:
-            for table in sorted(tables):
+            for table in sorted(tables - set(migration_contract.QUOTE_API_UPLOAD_TABLES)):
                 for role, grants in (
                     ("sqag_runtime", contract.RUNTIME_TABLE_PRIVILEGES),
                     ("sqag_maintenance", contract.MAINTENANCE_TABLE_PRIVILEGES),
@@ -159,7 +163,8 @@ class DisposableDatabase:
                         )
                     )
             for routine, arguments in sorted(contract.EXPECTED_CALLABLE_ROUTINE_KEYS):
-                if ("public", routine, arguments) in routines:
+                if (("public", routine, arguments) in routines
+                        and routine != migration_contract.QUOTE_API_UPLOADS_ROUTINE):
                     connection.execute(
                         sql.SQL("grant execute on function public.{}({}) to sqag_runtime").format(
                             sql.Identifier(routine), sql.SQL(arguments)

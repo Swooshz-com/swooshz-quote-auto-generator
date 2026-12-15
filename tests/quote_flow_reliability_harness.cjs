@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+// The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
+const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', version: '', fingerprint: '' }; function rememberRecoveryAcknowledgedDraft() {}";
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -19,7 +21,7 @@ async function generationOutputCases() {
   const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
-    + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; } };';
+    + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };';
   const productionSource = constants + '\n' + functions.join('\n');
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });
@@ -262,7 +264,7 @@ async function resumedPdfStatusCases() {
     });
     vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages',
       'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement',
-      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n'), context);
+      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB, context);
     await context.resumeSavedJob();
     assert.equal(state.pricingDraftVersion, scenario === 'stale_no_entry' ? anotherVersion
       : scenario === 'postcommit_warning' ? submittedVersion : committedVersion, 'Generation can only acknowledge its submitted draft');
@@ -314,7 +316,7 @@ function fixture(names) {
   const state = { isPreparingOutput: false, activeSidePanel: "customer", quoteSessionLoadError: "" };
   const context = vm.createContext({ state, elements, calls, Promise,
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
-    quoteSaveConflict: { held: () => false, report: () => false, offerChoices: () => false },
+    quoteSaveConflict: { held: () => false, report: () => false, offerChoices: () => false, beginRun: () => {}, reportAfterRun: () => false },
     QUOTE_SAVE_CONFLICT_MESSAGE: source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = "(.*)";$/m)[1],
     appIsBusy: () => state.isPreparingOutput,
     GENERIC_FAILURE_MESSAGE: "Failed. Please try again.",
@@ -618,7 +620,7 @@ async function lifecycleCases() {
       "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
       "setDownloadFiles", "clearActiveJob", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
       "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage",
-    ].map(extract).join("\n"), c);
+    ].map(extract).join("\n") + "\n" + RECOVERY_ACK_STUB, c);
     state.activeSidePanel = "output";
     state.basisConfirmed = true;
     state.outputRows = [{ description: "Synthetic row" }];

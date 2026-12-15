@@ -41,12 +41,18 @@ function editorButtons(draft) {
 }
 """
 LINES = (
-    ("UP-01", "`button[data-side-panel]`, `#customerDetailsButton`"),
+    ("UP-01", "`[data-side-panel=\"images\"]`, `#customerDetailsButton`"),
     ("FB-01", "`#feedbackForm`, `#feedbackShortTitle`"),
     ("DB-08", "`[data-quote-session-id]`, `[data-dashboard-panel-action=\"duplicate-session\"]`"),
     ("QT-04", "`#qtAddColumn`"),
     ("SI-06", "`/privacy`"),
 )
+
+
+# The feedback form's submit button has no id, data attribute or own class: only its form names it,
+# so it is pinned by kind like the app's own form-only controls.
+FORM_KIND = "<button> named only by its form #feedbackForm in webapp/static/index.html"
+BASE_ALLOWLIST = {"unnamed": {FORM_KIND: {"count": 1, "reason": "The feedback form's submit button."}}}
 
 
 def checklist(*rows: tuple[str, str]) -> str:
@@ -76,7 +82,10 @@ class SyntheticRepo:
 
 class CheckTestCase(unittest.TestCase):
     def run_check(self, html: str = PAGE, js: str = SCRIPT_JS, uat: str | None = None, allowlist: dict | None = None):
-        repo = SyntheticRepo(html, js, checklist(*LINES) if uat is None else uat, allowlist)
+        merged = {section: dict(entries) for section, entries in BASE_ALLOWLIST.items()}
+        for section, entries in (allowlist or {}).items():
+            merged.setdefault(section, {}).update(entries)
+        repo = SyntheticRepo(html, js, checklist(*LINES) if uat is None else uat, merged)
         self.addCleanup(repo.close)
         return repo.run()
 
@@ -89,7 +98,8 @@ class BaselineTests(CheckTestCase):
     def test_synthetic_page_with_every_control_listed_passes(self):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("names all 8 app controls the check can read", result.stdout)
+        # Review R2-L2: pinned controls are counted apart from named ones.
+        self.assertIn("names all 7 app controls the check can name; 1 more is pinned by kind", result.stdout)
 
     def test_unlisted_button_on_a_synthetic_page_fails(self):
         html = PAGE + '<button type="button" id="exportButton">Export</button>\n'
@@ -100,6 +110,8 @@ class BaselineTests(CheckTestCase):
         result = self.run_check(uat=uat)
         self.assertFailsNaming(result, "Stale control #oldButton on line XX-01")
         self.assertIn("Stale control [data-gone-action] on line XX-01", result.stdout)
+        # A name the app no longer has is stale, not also a listing that names no control.
+        self.assertNotIn("is no control's name", result.stdout)
 
 
 class MostSpecificNameTests(CheckTestCase):
@@ -125,11 +137,123 @@ class MostSpecificNameTests(CheckTestCase):
         self.assertFailsNaming(self.run_check(uat=uat), 'Unlisted control [data-dashboard-panel-action="duplicate-session"]')
 
     def test_shared_style_class_does_not_name_a_control(self):
-        # .primary-button also sits on controls with better names, so it cannot name the submit button;
-        # the form names it instead, and a listing of the class alone does not cover it.
-        names = [c.names for c in checker.app_controls({"index.html": PAGE + '<button class="primary-button" id="x">x</button>'})]
-        self.assertIn(("#feedbackForm",), names)
-        self.assertNotIn((".primary-button",), names)
+        # A control in a form is never named by its class or by its form: the submit button is pinned by kind,
+        # and .primary-button names no control even where no better-named control wears it.
+        controls = checker.app_controls({"index.html": PAGE})
+        self.assertNotIn((".primary-button",), [c.names for c in controls])
+        self.assertNotIn(("#feedbackForm",), [c.names for c in controls])
+        self.assertIn("<button> named only by its form #feedbackForm in index.html", [c.kind for c in controls])
+
+
+class SharedNameTests(CheckTestCase):
+    """Review round 2 R2-M1 (probes N1 to N7) and R2-L1 (probe N8): a shared name never covers a new control."""
+
+    def test_n1_editor_field_with_a_new_fixed_value_fails(self):
+        js = SCRIPT_JS.replace(
+            '["Add column"])];',
+            '["Add column"]), qtNode("input", { type: "checkbox", "data-fk": "cbold", onchange: () => draft.bold() })];',
+        )
+        uat = checklist(*LINES, ("QT-04", '`[data-fk="chid"]`'))
+        js = js + 'const hidden = qtNode("input", { type: "checkbox", "data-fk": "chid" });\n'
+        result = self.run_check(js=js, uat=uat)
+        self.assertFailsNaming(result, 'Unlisted control [data-fk="cbold"]')
+        self.assertNotIn('[data-fk="chid"]', result.stdout)
+
+    def test_n2_new_step_button_without_an_id_fails(self):
+        html = PAGE.replace("</nav>", '  <button class="rail-button" type="button" data-side-panel="approval">Approval</button>\n</nav>')
+        self.assertFailsNaming(self.run_check(html=html), 'Unlisted control [data-side-panel="approval"]')
+
+    def test_valueless_listing_does_not_cover_a_fixed_value(self):
+        uat = checklist(("UP-01", "`button[data-side-panel]`, `#customerDetailsButton`"), *LINES[1:])
+        self.assertFailsNaming(self.run_check(uat=uat), 'Unlisted control [data-side-panel="images"]')
+
+    def test_n3_n7_new_value_beside_listed_values_fails(self):
+        js = SCRIPT_JS + (
+            'const tags = `<button type="button" data-basis-tag="Include">Include</button>'
+            '<button type="button" data-basis-tag="Later">Later</button>`;\n'
+        )
+        uat = checklist(*LINES, ("QB-02", '`[data-basis-tag="Include"]`'))
+        self.assertFailsNaming(self.run_check(js=js, uat=uat), 'Unlisted control [data-basis-tag="Later"]')
+
+    def test_n6_computed_action_value_needs_a_valueless_listing(self):
+        js = SCRIPT_JS.replace(
+            ">Duplicate Quote</button>",
+            '>Duplicate Quote</button>\n    <button type="button" data-dashboard-panel-action="${extraAction}">More</button>',
+        )
+        self.assertFailsNaming(self.run_check(js=js), "Unlisted control [data-dashboard-panel-action] (webapp/static/app.js:")
+        uat = checklist(*LINES, ("DB-10", "`[data-dashboard-panel-action]`"))
+        self.assertEqual(self.run_check(js=js, uat=uat).returncode, 0)
+
+    def test_n4_nameless_button_inside_a_listed_form_fails(self):
+        html = PAGE.replace("</form>", '  <button type="button">Skip questions</button>\n</form>')
+        self.assertFailsNaming(self.run_check(html=html), f"Control the check cannot name: {FORM_KIND} (the allow-list counts 1, the app has 2")
+
+    def test_n8_qtnode_button_with_no_attributes_fails(self):
+        js = SCRIPT_JS + 'function reset() { const button = qtNode("button"); button.textContent = "Reset columns"; return button; }\n'
+        self.assertFailsNaming(self.run_check(js=js), 'Control the check cannot name: qtNode("button") with no name in webapp/static/app.js')
+
+
+class NoControlListingTests(CheckTestCase):
+    """PR 503 review L4: a data attribute listing that is no control's name fails, so it cannot cover a new control."""
+
+    def test_valueless_listing_that_names_no_control_fails(self):
+        # Every step button has a fixed value, so `[data-side-panel]` alone names none of them.
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"))
+        result = self.run_check(uat=uat)
+        self.assertFailsNaming(result, "Listing [data-side-panel] on line RO-08 of docs/internal-uat.md is no control's name")
+        self.assertNotIn("Stale control [data-side-panel]", result.stdout)
+
+    def test_listing_on_two_lines_names_both(self):
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"), ("RU-06", "`[data-side-panel]`"))
+        self.assertFailsNaming(self.run_check(uat=uat), "Listing [data-side-panel] on lines RO-08, RU-06 of")
+
+    def test_fixed_value_listing_that_names_no_control_fails(self):
+        # The step button with its own id is named by the id, so its data value names no control.
+        uat = checklist(*LINES, ("RO-08", '`[data-side-panel="customer"]`'))
+        self.assertFailsNaming(self.run_check(uat=uat), 'Listing [data-side-panel="customer"] on line RO-08')
+
+    def test_allow_listed_listing_fails_once_a_control_takes_it(self):
+        html = PAGE + '<div class="backdrop" data-side-panel></div>\n'
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"))
+        allowed = {"no_control": {"[data-side-panel]": "The rail's backdrop; clicking it closes the rail."}}
+        result = self.run_check(html=html, uat=uat, allowlist=allowed)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Review probe: a computed step button would otherwise be covered by the listing without anyone looking.
+        js = SCRIPT_JS + 'const more = `<button type="button" data-side-panel="${extraStep}">More</button>`;\n'
+        self.assertFailsNaming(
+            self.run_check(html=html, js=js, uat=uat, allowlist=allowed),
+            "Allow-list entry no_control [data-side-panel] is no longer needed",
+        )
+
+    def test_no_control_entry_needs_a_reason(self):
+        uat = checklist(*LINES, ("RO-08", "`[data-side-panel]`"))
+        result = self.run_check(uat=uat, allowlist={"no_control": {"[data-side-panel]": ""}})
+        self.assertFailsNaming(result, "no_control entry [data-side-panel] has no reason")
+
+
+class EveryTopNameTests(CheckTestCase):
+    """PR 503 review L4: a control with several most specific names needs every one listed."""
+
+    PRICE_CELL = 'const cell = `<td data-output-edit-field="unit_price_override" data-output-price-entry="reference" tabindex="0">0.00</td>`;\n'
+
+    def test_new_value_beside_a_listed_name_fails(self):
+        uat = checklist(*LINES, ("OUT-03", '`[data-output-edit-field="unit_price_override"]`'))
+        self.assertFailsNaming(
+            self.run_check(js=SCRIPT_JS + self.PRICE_CELL, uat=uat),
+            'Unlisted control [data-output-edit-field="unit_price_override"] [data-output-price-entry="reference"] '
+            '(webapp/static/app.js:8): no line lists [data-output-price-entry="reference"]: name it',
+        )
+
+    def test_every_name_listed_passes(self):
+        uat = checklist(*LINES, ("OUT-03", '`[data-output-edit-field="unit_price_override"]`, `[data-output-price-entry="reference"]`'))
+        result = self.run_check(js=SCRIPT_JS + self.PRICE_CELL, uat=uat)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_allow_list_excuses_one_of_the_names(self):
+        uat = checklist(*LINES, ("OUT-03", '`[data-output-edit-field="unit_price_override"]`'))
+        allowed = {"unlisted": {'[data-output-price-entry="reference"]': "Set on every price cell; the edit field names it."}}
+        result = self.run_check(js=SCRIPT_JS + self.PRICE_CELL, uat=uat, allowlist=allowed)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class UnnamedControlTests(CheckTestCase):

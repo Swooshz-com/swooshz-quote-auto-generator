@@ -1,4 +1,7 @@
-"""Design model intake: turn a design package or a binary glTF (.glb) into DesignEvidence.
+"""Design model intake: turn a design package, a binary glTF (.glb) or a converted 3D file into DesignEvidence.
+
+.blend, .fbx, .3ds and .obj files are converted to a .glb and four pictures by a converter the caller
+passes in (webapp/design_converter.py: the Blender helper); that .glb is then read like any other.
 
 Standard library only. Every input is untrusted: sizes, counts and nesting are bounded
 before anything is parsed, paths outside the package are refused, outside files named by
@@ -45,12 +48,21 @@ LIMITS = {
     "parts": 500,
     "views": 8,
     "label_chars": 120,
+    # One 3D file sent to the converter (owner answer 2B, INT-SQAG-202612140004): the helper's own input cap.
+    "converted_bytes": 128 * 1024 * 1024,
 }
 EVIDENCE_KEY = "_design_evidence"
 CHECKS_KEY = "_design_model_checks"
 _MESSAGES = {
     "model_unsupported": "This file is not a design package or a .glb 3D model.",
     "model_needs_converter": "This 3D file type is not supported yet. Send the design package or a .glb export.",
+    "converter_missing": "3D files of this type need the 3D converter, which is not set up here. "
+                         "Send the design package or a .glb export.",
+    "converter_busy": "The 3D converter is busy with other files. Try again in a few minutes.",
+    "converter_failed": "The 3D converter could not convert this file right now. "
+                        "Try again later, or send the design package or a .glb export.",
+    "model_too_complex": "The 3D file is too large or too complex to convert. "
+                         "Send a simpler file or a .glb export.",
     "model_mismatch": "The file name does not match what the file contains.",
     "model_too_large": "The 3D model is too large or too complex to read.",
     "model_unreadable": "The 3D model could not be read.",
@@ -69,7 +81,16 @@ _MESSAGES = {
 # an additive change.
 DESIGN_FORMATS = MappingProxyType({"zip": ("application/zip", "package_bytes"),
                                    "glb": ("model/gltf-binary", "glb_bytes")})
-_EXTENSION_KINDS = {".glb": "glb", ".zip": "zip", ".blend": "blend", ".fbx": "fbx", ".3ds": "3ds", ".gltf": "gltf"}
+# The 3D files read through a converter (read_design's converter), by sniffed kind: the LIMITS key capping
+# the file's size before it is sent. Not in DESIGN_FORMATS, so the Quotation API does not take them yet.
+CONVERTED_FORMATS = MappingProxyType({"blend": "converted_bytes", "fbx": "converted_bytes",
+                                      "3ds": "converted_bytes", "obj": "converted_bytes"})
+_EXTENSION_KINDS = {".glb": "glb", ".zip": "zip", ".blend": "blend", ".fbx": "fbx", ".3ds": "3ds", ".gltf": "gltf",
+                    ".obj": "obj"}
+# The first words a Wavefront .obj line can start with. The Blender helper checks .obj files with the same rule
+# (blender_helper/service.py, kind_matches); tests/test_design_converter.py keeps the two in step.
+_OBJ_KEYWORDS = frozenset(
+    b"v vt vn vp f l p o g s mtllib usemtl cstype deg curv curv2 surf parm trim hole scrv sp end".split())
 _IMAGE_EXTENSIONS = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
 _IMAGE_MIME = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
 _SAFE_TYPE = re.compile(r"[a-z0-9][a-z0-9_]{0,39}", re.ASCII)
@@ -83,10 +104,13 @@ _IDENTITY = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.
 
 
 class IntakeRefused(ValueError):
-    """A design file this app will not read. The message is plain and never echoes file content."""
+    """A design file this app will not read. The message is plain and never echoes file content.
 
-    def __init__(self, code):
+    cause: an optional content-free code for logs and support (which check failed), never shown to staff."""
+
+    def __init__(self, code, cause=None):
         self.code = code
+        self.cause = cause
         self.message = _MESSAGES[code]
         super().__init__(self.message)
 
@@ -166,11 +190,29 @@ def sniff(data: bytes) -> str | None:
         return "3ds"
     if data[:1024].lstrip()[:1] == b"{" and b'"asset"' in data[:65536]:
         return "gltf"
+    if _looks_like_obj(data[:65536]):
+        return "obj"
     return None
 
 
-def read_design(data: bytes, *, name: str | None = None) -> DesignEvidence:
-    """Read one design upload (a design package zip or a .glb) into DesignEvidence, or refuse it."""
+def _looks_like_obj(head: bytes) -> bool:
+    """Text whose first line that is not blank or a comment starts with an .obj keyword (the helper's rule)."""
+    if b"\x00" in head:
+        return False
+    for line in head.splitlines()[:-1] or head.splitlines():
+        words = line.split()
+        if not words or words[0].startswith(b"#"):
+            continue
+        return words[0] in _OBJ_KEYWORDS
+    return False
+
+
+def read_design(data: bytes, *, name: str | None = None, converter=None) -> DesignEvidence:
+    """Read one design upload into DesignEvidence, or refuse it.
+
+    A design package zip or a .glb is read here. A .blend, .fbx, .3ds or .obj goes to converter (a
+    design_converter.DesignConverter) when one is given; without one it is refused as not supported. A
+    conversion can take minutes: pass a converter only from a background job, never a request thread."""
     if type(data) is not bytes:
         raise IntakeRefused("model_unsupported")
     kind = sniff(data)
@@ -181,8 +223,12 @@ def read_design(data: bytes, *, name: str | None = None) -> DesignEvidence:
     reader = {"glb": _evidence_from_glb, "zip": _read_package}.get(kind) if kind in DESIGN_FORMATS else None
     if reader is not None:
         return reader(data)
-    if kind in ("blend", "fbx", "3ds"):
-        raise IntakeRefused("model_needs_converter")
+    if kind in CONVERTED_FORMATS:
+        if converter is None:
+            raise IntakeRefused("model_needs_converter")
+        if len(data) > LIMITS[CONVERTED_FORMATS[kind]]:
+            raise IntakeRefused("model_too_large")
+        return _evidence_from_converted(kind, data, converter.convert(kind, data))
     raise IntakeRefused("model_unsupported")
 
 
@@ -535,6 +581,29 @@ def _model_evidence(raw, sha256, up):
 
 def _evidence_from_glb(data):
     return _model_evidence(read_glb(data), hashlib.sha256(data).hexdigest(), None)
+
+
+UNITS_UNKNOWN = "The 3D file does not say what unit it uses, so its sizes need confirmation."
+# The converter's note codes (docs/blender-helper.md) in plain words; other codes are dropped.
+_CONVERTER_NOTES = MappingProxyType({
+    "linked_file_missing": "The 3D file links to other files that were not sent, so parts may be missing.",
+    "image_file_missing": "The 3D file names pictures that were not sent, so some surfaces show no picture.",
+    "text_file_missing": "The 3D file names text files that were not sent.",
+    "objects_truncated": "The 3D file has more parts or details than are listed; the rest were left out.",
+})
+
+
+def _evidence_from_converted(kind, data, converted):
+    """Evidence from a converter's answer: its .glb read like any other (the converter exports +Y up), its
+    pictures as views. Sizes count only when the file states its unit."""
+    if converted.kind != kind:
+        raise IntakeRefused("converter_failed", cause="answer_kind")
+    evidence = _model_evidence(read_glb(converted.glb), hashlib.sha256(data).hexdigest(), "y")
+    notes = set(evidence.notes) | {_CONVERTER_NOTES[code] for code in converted.notes if code in _CONVERTER_NOTES}
+    if not converted.units_known:
+        notes.add(UNITS_UNKNOWN)
+    return replace(evidence, source=replace(evidence.source, kind=kind), views=tuple(converted.views[:LIMITS["views"]]),
+                   notes=tuple(sorted(notes)), sizes_trusted=evidence.sizes_trusted and converted.units_known)
 
 
 def _fits(box, axis, booth):

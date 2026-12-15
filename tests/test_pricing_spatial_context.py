@@ -551,6 +551,8 @@ const postJson = async (path, payload) => {
   calls.push(payload);
   return response;
 };
+// The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
+function rememberRecoveryAcknowledgedDraft() {}
 function extract(start, end) {
   const first = app.indexOf(start);
   const last = app.indexOf(end, first);
@@ -848,7 +850,8 @@ function setup(count, ordinary = 0, version = baseline) {
             + [{'id': 'late-sculpture', 'section': row['section'], 'description': row['description'],
                 'unit_hint': 'nos', 'sale_unit_price': 80}],
         }
-        self.assertFalse(any(entry['id'] == 'late-sculpture' for entry in webapp.pricing_catalog_prompt_rows_from_reference(late_catalogue)))
+        # Row 500 now reaches the prompt too (#446: no row limit), and the server still finds it, so no offer is made.
+        self.assertTrue(any(entry['id'] == 'late-sculpture' for entry in webapp.pricing_catalog_prompt_rows_from_reference(late_catalogue)))
         reader = lambda *_args, **_kwargs: late_catalogue
         self.assertNotIn('unmatched_pricing_offer', webapp.project_deferred_pricing(payload, [row], offer=True, reference_reader=reader)[0])
         self.assertNotIn('deferred_pricing', webapp.project_deferred_pricing(payload, [row], reference_reader=reader)[0])

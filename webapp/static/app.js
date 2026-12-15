@@ -4,10 +4,27 @@ const DEFAULT_PRICING_REFERENCE_ID = "";
 const CSRF_HEADER_NAME = "X-Swooshz-CSRF";
 const LEGACY_QUOTE_PRESETS_STORAGE_KEY = "swooshz_quote_detail_presets_v1";
 const LAST_SELECTION_STORAGE_KEY = "swooshz_last_selection_v1";
-const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v1";
-const WORKSPACE_VIEW_STORAGE_KEY = "swooshz_workspace_view_v1";
-const DASHBOARD_OPERATION_STORAGE_KEY = "swooshz_dashboard_operation_v1";
-const AUTH_RECOVERY_STORAGE_KEY = "swooshz_auth_recovery_v1";
+// Each tab keeps its own browser copy (#209): these names are joined with the tab's id by tabRecordKey().
+const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
+const WORKSPACE_VIEW_STORAGE_KEY = "swooshz_workspace_view_v2";
+const DASHBOARD_OPERATION_STORAGE_KEY = "swooshz_dashboard_operation_v2";
+const AUTH_RECOVERY_STORAGE_KEY = "swooshz_auth_recovery_v2";
+// The earlier build's one shared copy of each, adopted once by the first new tab that opens after the update.
+const LEGACY_TAB_RECORD_KEYS = Object.freeze({
+  [QUOTE_SESSION_STORAGE_KEY]: "swooshz_quote_session_v1",
+  [WORKSPACE_VIEW_STORAGE_KEY]: "swooshz_workspace_view_v1",
+  [DASHBOARD_OPERATION_STORAGE_KEY]: "swooshz_dashboard_operation_v1",
+  [AUTH_RECOVERY_STORAGE_KEY]: "swooshz_auth_recovery_v1",
+});
+const TAB_SEEN_STORAGE_KEY = "swooshz_tab_seen_v1";
+const TAB_ID_SESSION_KEY = "swooshz_tab_id_v1";
+const TAB_LIVE_SESSION_KEY = "swooshz_tab_live_v1";
+const TAB_CHANNEL_NAME = "swooshz_tab_identity_v1";
+// How long a tab that opens with a copied id waits for its source tab to answer before it keeps the id.
+const TAB_DUPLICATE_PROBE_MS = 400;
+// Copies of tabs not seen for a day are removed when another tab opens; open tabs refresh their mark meanwhile.
+const TAB_RECORD_MAX_IDLE_MS = 24 * 60 * 60 * 1000;
+const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // Recovery windows are deliberately phase/type specific: a request that never received a
 // server acknowledgement is retried only briefly, while 10-15 minute draft analysis gets
@@ -26,7 +43,9 @@ const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
 // Starting work should survive only an immediate refresh. Draft analysis gets 30 minutes
 // for the documented 10-15 minute AI window; chat, local normalization, and exports use
 // shorter limits that cover realistic completion without replaying abandoned work later.
-const QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v1";
+// Files are stored per tab: each record's key is the tab id and the file's own key (sessionFileRecordKey).
+const QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v2";
+const LEGACY_QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v1";
 const QUOTE_SESSION_FILE_STORE_NAME = "reference_files";
 const QUOTE_SESSION_FILE_DB_VERSION = 1;
 const QUOTE_SESSION_STATE_VERSION = 5;
@@ -462,6 +481,19 @@ const elements = {
   topbarAuthText: qs("#topbarAuthText"),
   topbarLogoutLink: qs("#topbarLogoutLink"),
   feedbackButton: qs("#feedbackButton"),
+  whatsNewAnchor: qs("#whatsNewAnchor"),
+  whatsNewButton: qs("#whatsNewButton"),
+  whatsNewPanel: qs("#whatsNewPanel"),
+  whatsNewTitle: qs("#whatsNewTitle"),
+  whatsNewSummary: qs("#whatsNewSummary"),
+  whatsNewBody: qs("#whatsNewBody"),
+  whatsNewFooter: qs("#whatsNewFooter"),
+  whatsNewViewButton: qs("#whatsNewViewButton"),
+  whatsNewViewLabel: qs("#whatsNewViewLabel"),
+  whatsNewBackMark: qs("#whatsNewBackMark"),
+  whatsNewForwardMark: qs("#whatsNewForwardMark"),
+  whatsNewCloseButton: qs("#whatsNewCloseButton"),
+  whatsNewBackdrop: qs("#whatsNewBackdrop"),
   feedbackModal: qs("#feedbackModal"),
   feedbackForm: qs("#feedbackForm"),
   feedbackCategory: qs("#feedbackCategory"),
@@ -1633,10 +1665,13 @@ const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
 const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
 const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way.";
+// #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
+const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
   "This line has changed since it was selected. Close Re, open it again on the line and resend.",
+  BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE,
 ]);
 
 function errorReferenceFrom(data = {}) {
@@ -1665,6 +1700,8 @@ function newClientErrorReference() {
 const PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.";
 // A save refused because another tab or session saved the quote first (#209). The page keeps its work until staff choose.
 const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, or save your work as a new quote. Reopen drops the changes on this page. Save as a new quote keeps them and leaves the other quote as it is.";
+// A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
+const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
 function genericFailureMessage(data = {}) {
   const reference = typeof data === "string" ? "" : errorReferenceFrom(data);
@@ -4115,9 +4152,223 @@ function applyDefaultQuoteCompanyFields() {
   restoreRichTextDetails(DEFAULT_QUOTE_COMPANY_RICH_TEXT, { partial: true });
 }
 
+// The browser copy of a quote belongs to one tab (#209 row 4). The tab keeps an opaque id in its own sessionStorage,
+// which survives a refresh and a new sign-in in that tab; every localStorage record and stored file carries the id,
+// so a refresh brings back only this tab's quote. A new tab has no id and opens the Dashboard. A browser's "Duplicate
+// tab" copies the id: the copy asks on a BroadcastChannel and, when the source tab answers, takes a new id and opens
+// the Dashboard. Logout and a change of signed-in user remove every tab's records (removeAllRecords).
+class BrowserTabRecovery {
+  constructor({ recordKeys, legacyKeys, windowRef = window, now = () => Date.now() }) {
+    this.recordKeys = recordKeys;
+    this.legacyKeys = legacyKeys;
+    this.window = windowRef;
+    this.now = now;
+    this.tabId = "";
+    this.channel = null;
+    this.seenTimer = null;
+  }
+
+  get id() {
+    return this.tabId;
+  }
+
+  key(name) {
+    return `${name}:${this.tabId}`;
+  }
+
+  // Sets this tab's id before anything reads a record. Returns whether this tab opened as a duplicate.
+  async start() {
+    const session = this.sessionStore();
+    let id = BrowserTabRecovery.validId(this.read(session, TAB_ID_SESSION_KEY));
+    let duplicate = false;
+    // A tab whose page unloaded (a refresh) left "0"; a copied tab still says "1" while its source page runs.
+    if (id && this.read(session, TAB_LIVE_SESSION_KEY) === "1" && await this.answeredElsewhere(id)) {
+      id = "";
+      duplicate = true;
+    }
+    this.tabId = id || BrowserTabRecovery.newId(this.window);
+    this.write(session, TAB_ID_SESSION_KEY, this.tabId);
+    this.write(session, TAB_LIVE_SESSION_KEY, "1");
+    this.window.addEventListener("pagehide", () => this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "0"));
+    this.window.addEventListener("pageshow", (event) => {
+      if (!event.persisted) return;
+      this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "1");
+      this.touch();
+    });
+    this.answerProbes();
+    this.touch();
+    this.seenTimer = this.window.setInterval(() => this.touch(), TAB_SEEN_INTERVAL_MS);
+    return { duplicate };
+  }
+
+  // Marks this tab as open, so another tab's clean-up keeps its records.
+  touch() {
+    try { this.window.localStorage.setItem(this.key(TAB_SEEN_STORAGE_KEY), String(this.now())); } catch { /* Best-effort mark. */ }
+  }
+
+  // The earlier build kept one shared copy; a new tab without a quote of its own adopts it once and removes it.
+  adoptLegacyRecords() {
+    const storage = this.window.localStorage;
+    let adoptedQuote = false;
+    try {
+      if (storage.getItem(this.key(QUOTE_SESSION_STORAGE_KEY)) !== null) return false;
+      for (const [name, legacyKey] of Object.entries(this.legacyKeys)) {
+        const value = storage.getItem(legacyKey);
+        if (value === null) continue;
+        if (storage.getItem(this.key(name)) === null) storage.setItem(this.key(name), value);
+        storage.removeItem(legacyKey);
+        if (name === QUOTE_SESSION_STORAGE_KEY) adoptedQuote = true;
+      }
+    } catch {
+      // A copy that cannot be moved stays where it was; this tab opens without it.
+    }
+    return adoptedQuote;
+  }
+
+  // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too.
+  removeIdleTabRecords() {
+    const storage = this.window.localStorage;
+    const idle = new Set();
+    try {
+      const byTab = new Map();
+      for (const key of BrowserTabRecovery.storageKeys(storage)) {
+        const tabId = this.tabIdOfKey(key);
+        if (!tabId || tabId === this.tabId) continue;
+        if (!byTab.has(tabId)) byTab.set(tabId, []);
+        byTab.get(tabId).push(key);
+      }
+      for (const [tabId, keys] of byTab) {
+        const seen = Number(storage.getItem(`${TAB_SEEN_STORAGE_KEY}:${tabId}`));
+        if (Number.isFinite(seen) && seen > 0 && this.now() - seen <= TAB_RECORD_MAX_IDLE_MS) continue;
+        keys.forEach((key) => storage.removeItem(key));
+        idle.add(tabId);
+      }
+    } catch {
+      // Clean-up is best-effort; every read still checks its own tab id and scope.
+    }
+    return [...idle];
+  }
+
+  // Every tab's records and the earlier build's copy: Logout and a change of signed-in user.
+  removeAllRecords() {
+    const storage = this.window.localStorage;
+    try {
+      for (const key of BrowserTabRecovery.storageKeys(storage)) {
+        if (this.tabIdOfKey(key)) storage.removeItem(key);
+      }
+      Object.values(this.legacyKeys).forEach((key) => storage.removeItem(key));
+    } catch {
+      // Scope checks still deny restoring anything left behind.
+    }
+  }
+
+  // True when any tab's record, or the earlier build's copy, was saved under another sign-in's scope.
+  holdsOtherScope(scope) {
+    const storage = this.window.localStorage;
+    const legacy = new Set(Object.values(this.legacyKeys));
+    try {
+      for (const key of BrowserTabRecovery.storageKeys(storage)) {
+        if (!legacy.has(key) && !this.tabIdOfKey(key)) continue;
+        let record = null;
+        try { record = JSON.parse(storage.getItem(key)); } catch { continue; }
+        const recordScope = record && typeof record === "object" ? record.browserRecoveryScope : "";
+        if (typeof recordScope === "string" && recordScope && recordScope !== scope) return true;
+      }
+    } catch {
+      // Unreadable storage restores nothing either; each read still checks its own scope.
+    }
+    return false;
+  }
+
+  tabIdOfKey(key) {
+    for (const name of [...this.recordKeys, TAB_SEEN_STORAGE_KEY]) {
+      if (key.startsWith(`${name}:`)) return BrowserTabRecovery.validId(key.slice(name.length + 1));
+    }
+    return "";
+  }
+
+  answerProbes() {
+    if (typeof this.window.BroadcastChannel !== "function") return;
+    try {
+      this.channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
+      this.channel.onmessage = (event) => {
+        const message = event.data;
+        if (message?.type === "tab-probe" && message.id === this.tabId && typeof message.nonce === "string") {
+          this.channel.postMessage({ type: "tab-live", id: this.tabId, nonce: message.nonce });
+        }
+      };
+    } catch {
+      this.channel = null;
+    }
+  }
+
+  // True when another open tab answers that it holds this id (this tab is its copy).
+  answeredElsewhere(id) {
+    if (typeof this.window.BroadcastChannel !== "function") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let channel = null;
+      const nonce = BrowserTabRecovery.newId(this.window);
+      const finish = (answered) => {
+        this.window.clearTimeout(timer);
+        try { channel?.close(); } catch { /* Already closed. */ }
+        resolve(answered);
+      };
+      const timer = this.window.setTimeout(() => finish(false), TAB_DUPLICATE_PROBE_MS);
+      try {
+        channel = new this.window.BroadcastChannel(TAB_CHANNEL_NAME);
+        channel.onmessage = (event) => {
+          if (event.data?.type === "tab-live" && event.data.id === id && event.data.nonce === nonce) finish(true);
+        };
+        channel.postMessage({ type: "tab-probe", id, nonce });
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  sessionStore() {
+    try { return this.window.sessionStorage; } catch { return null; }
+  }
+
+  read(store, key) {
+    try { return store?.getItem(key) ?? ""; } catch { return ""; }
+  }
+
+  write(store, key, value) {
+    try { store?.setItem(key, value); } catch { /* Without sessionStorage each page load is a new tab. */ }
+  }
+
+  static storageKeys(storage) {
+    const keys = [];
+    for (let index = 0; index < storage.length; index += 1) keys.push(storage.key(index));
+    return keys.filter((key) => typeof key === "string");
+  }
+
+  static validId(value) {
+    return typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : "";
+  }
+
+  static newId(windowRef) {
+    const bytes = new Uint8Array(16);
+    if (windowRef.crypto?.getRandomValues) windowRef.crypto.getRandomValues(bytes);
+    else bytes.forEach((_byte, index) => { bytes[index] = Math.floor(Math.random() * 256); });
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+}
+
+const browserTabRecovery = new BrowserTabRecovery({
+  recordKeys: [QUOTE_SESSION_STORAGE_KEY, WORKSPACE_VIEW_STORAGE_KEY, DASHBOARD_OPERATION_STORAGE_KEY, AUTH_RECOVERY_STORAGE_KEY],
+  legacyKeys: LEGACY_TAB_RECORD_KEYS,
+});
+
+// This tab's localStorage key for one of the record names above.
+function tabRecordKey(name) {
+  return browserTabRecovery.key(name);
+}
+
 function safeSessionJson() {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) || "null");
+    const parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
@@ -4151,7 +4402,7 @@ function buildWorkspaceViewSnapshot() {
 
 function safeWorkspaceViewJson() {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(WORKSPACE_VIEW_STORAGE_KEY) || "null");
+    const parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)) || "null");
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
@@ -4162,7 +4413,7 @@ function saveWorkspaceViewState() {
   if (state.authenticationRecoveryRequested || state.isSigningOut || state.isRecoveryScopeTransitioning) return;
   if (state.isBooting || !currentBrowserRecoveryScope()) return;
   try {
-    window.localStorage.setItem(WORKSPACE_VIEW_STORAGE_KEY, JSON.stringify(buildWorkspaceViewSnapshot()));
+    window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), JSON.stringify(buildWorkspaceViewSnapshot()));
   } catch {
     // Exact screen recovery is best-effort; quote data remains in its separate recovery record.
   }
@@ -4170,7 +4421,7 @@ function saveWorkspaceViewState() {
 
 function clearWorkspaceViewState() {
   try {
-    window.localStorage.removeItem(WORKSPACE_VIEW_STORAGE_KEY);
+    window.localStorage.removeItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY));
   } catch {
     // Ignore storage failures during logout or recovery-scope changes.
   }
@@ -4229,7 +4480,7 @@ function openSessionFileDb() {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(QUOTE_SESSION_FILE_STORE_NAME)) {
-        db.createObjectStore(QUOTE_SESSION_FILE_STORE_NAME, { keyPath: "session_file_key" });
+        db.createObjectStore(QUOTE_SESSION_FILE_STORE_NAME, { keyPath: "record_key" });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -4240,6 +4491,98 @@ function openSessionFileDb() {
     throw error;
   });
   return sessionFileDbPromise;
+}
+
+// A stored file belongs to one tab: two tabs with the same quote open keep separate copies of its files.
+function sessionFileRecordKey(sessionFileKey, tabId = browserTabRecovery.id) {
+  return `${tabId}/${sessionFileKey}`;
+}
+
+function sessionFileTabRange(tabId = browserTabRecovery.id) {
+  return IDBKeyRange.bound(`${tabId}/`, `${tabId}/\uffff`);
+}
+
+// Removes the stored files of the given tabs (this tab by default).
+function clearSessionFiles(tabIds = [browserTabRecovery.id]) {
+  const ids = tabIds.filter(Boolean);
+  if (!ids.length) return Promise.resolve();
+  return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
+    const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    ids.forEach((tabId) => store.delete(sessionFileTabRange(tabId)));
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
+    transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
+  }));
+}
+
+// True when any tab's stored file was saved under another sign-in's scope.
+function sessionFilesHoldOtherScope(scope) {
+  return openSessionFileDb().then((db) => new Promise((resolve) => {
+    let found = false;
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+    const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const recordScope = cursor.value?.browserRecoveryScope;
+      if (typeof recordScope === "string" && recordScope && recordScope !== scope) found = true;
+      else cursor.continue();
+    };
+    transaction.oncomplete = () => resolve(found);
+    transaction.onerror = () => resolve(found);
+    transaction.onabort = () => resolve(found);
+  })).catch(() => false);
+}
+
+// Every tab's stored files and the earlier build's file store: Logout and a change of signed-in user.
+function clearAllSessionFiles() {
+  deleteLegacySessionFileDb();
+  return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
+    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
+    transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
+    transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
+  }));
+}
+
+function deleteLegacySessionFileDb() {
+  try { window.indexedDB?.deleteDatabase(LEGACY_QUOTE_SESSION_FILE_DB_NAME); } catch { /* Nothing to remove. */ }
+}
+
+// The earlier build's files for the copy this tab adopted (adoptLegacyRecords) move to this tab's store, then the
+// earlier build's store is removed. Opening it never creates it.
+async function adoptLegacySessionFiles() {
+  const saved = safeSessionJson();
+  const keys = [
+    ...(Array.isArray(saved?.images) ? saved.images.map((image) => image?.session_file_key) : []),
+    saved?.quoteDetails?.company?.logo_session_file_key,
+  ].map((key) => String(key || "").trim()).filter(Boolean);
+  const records = await new Promise((resolve) => {
+    if (!window.indexedDB || !keys.length) { resolve([]); return; }
+    const request = window.indexedDB.open(LEGACY_QUOTE_SESSION_FILE_DB_NAME);
+    request.onupgradeneeded = () => request.transaction.abort();
+    request.onerror = () => resolve([]);
+    request.onsuccess = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(QUOTE_SESSION_FILE_STORE_NAME)) { db.close(); resolve([]); return; }
+      const found = [];
+      const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
+      const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+      keys.forEach((key) => {
+        const read = store.get(key);
+        read.onsuccess = () => { if (read.result?.data_url) found.push(read.result); };
+      });
+      transaction.oncomplete = () => { db.close(); resolve(found); };
+      transaction.onerror = () => { db.close(); resolve([]); };
+      transaction.onabort = () => { db.close(); resolve([]); };
+    };
+  });
+  const scope = currentBrowserRecoveryScope();
+  const ownRecords = records.filter((record) => scope && record.browserRecoveryScope === scope);
+  if (ownRecords.length) await persistSessionFiles(ownRecords).catch(() => {});
+  deleteLegacySessionFileDb();
 }
 
 function sessionFileKeyForImage(image = {}, index = 0) {
@@ -4353,10 +4696,16 @@ function persistSessionFiles(records = []) {
   if (state.isSigningOut || state.isRecoveryScopeTransitioning) return Promise.reject(new Error("Browser recovery is leaving this session."));
   const currentScope = currentBrowserRecoveryScope();
   const recoveryEpoch = browserRecoveryEpoch;
-  if (!currentScope) return Promise.resolve();
+  const tabId = browserTabRecovery.id;
+  if (!currentScope || !tabId) return Promise.resolve();
   const validRecords = records
     .filter((record) => record?.session_file_key && record?.data_url)
-    .map((record) => ({ ...record, browserRecoveryScope: currentScope }));
+    .map((record) => ({
+      ...record,
+      browserRecoveryScope: currentScope,
+      browserRecoveryTabId: tabId,
+      record_key: sessionFileRecordKey(record.session_file_key, tabId),
+    }));
   if (!validRecords.length) return Promise.resolve();
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     if (recoveryEpoch !== browserRecoveryEpoch || currentScope !== currentBrowserRecoveryScope()
@@ -4376,7 +4725,7 @@ function persistSessionFiles(records = []) {
         return;
       }
       // Another tab may have cleared the store; a missing record is written again.
-      const stored = store.getKey(record.session_file_key);
+      const stored = store.getKey(record.record_key);
       stored.onsuccess = () => { if (stored.result === undefined) store.put(record); };
     });
     transaction.oncomplete = () => {
@@ -4391,17 +4740,19 @@ function persistSessionFiles(records = []) {
 
 function loadSessionFileMap(keys = []) {
   const currentScope = currentBrowserRecoveryScope();
+  const tabId = browserTabRecovery.id;
   const uniqueKeys = [...new Set(keys.map((key) => String(key || "").trim()).filter(Boolean))];
-  if (!currentScope || !uniqueKeys.length) return Promise.resolve(new Map());
+  if (!currentScope || !tabId || !uniqueKeys.length) return Promise.resolve(new Map());
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     const found = new Map();
     const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
     const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
     uniqueKeys.forEach((key) => {
-      const request = store.get(key);
+      const request = store.get(sessionFileRecordKey(key, tabId));
       request.onsuccess = () => {
-        if (request.result?.data_url && request.result.browserRecoveryScope === currentScope) {
-          found.set(key, request.result);
+        const { record_key: _recordKey, browserRecoveryTabId, ...record } = request.result || {};
+        if (record.data_url && record.browserRecoveryScope === currentScope && browserRecoveryTabId === tabId) {
+          found.set(key, record);
         }
       };
     });
@@ -4435,13 +4786,38 @@ function activeJobBrowserSnapshot() {
   return JSON.parse(JSON.stringify(activeJob));
 }
 
+// The server job that asked the question and the basis it was asked on (#430 R3). The server alone decides
+// whether a reply may still continue it; the browser sends it only while that basis is current.
+function canonicalBasisChatContinuation(continuation) {
+  const supplied = detachedBasisChatAuthorityValue(continuation);
+  basisChatRequireExactKeys(supplied, ["jobId", "origin"], "Basis continuation");
+  if (typeof supplied.jobId !== "string" || !/^job-[A-Za-z0-9_-]{8,80}$/.test(supplied.jobId)) throw new TypeError("Basis continuation is invalid.");
+  supplied.origin = canonicalBasisChatProposalOrigin(supplied.origin);
+  return recursivelyFreezeBasisChatAuthority(supplied);
+}
+
 function canonicalBasisChatCompletionNotice(notice) {
   const supplied = detachedBasisChatAuthorityValue(notice);
-  basisChatRequireExactKeys(supplied, ["lineageId", "kind", "message"], "Basis completion notice");
+  const hasContinuation = Boolean(supplied) && Object.prototype.hasOwnProperty.call(supplied, "continuation");
+  basisChatRequireExactKeys(supplied, hasContinuation ? ["lineageId", "kind", "message", "continuation"] : ["lineageId", "kind", "message"], "Basis completion notice");
   if (typeof supplied.lineageId !== "string" || !/^lineage-[A-Za-z0-9_-]{8,80}$/.test(supplied.lineageId)
-    || !["answer", "error"].includes(supplied.kind)
+    || !["answer", "error", "clarification"].includes(supplied.kind)
+    || (supplied.kind === "clarification" && !hasContinuation) || (supplied.kind === "answer" && hasContinuation)
     || typeof supplied.message !== "string" || !supplied.message) throw new TypeError("Basis completion notice is invalid.");
+  if (hasContinuation) supplied.continuation = canonicalBasisChatContinuation(supplied.continuation);
   return recursivelyFreezeBasisChatAuthority(supplied);
+}
+
+// The open question a new message replies to: only the latest result's, only on the basis it was asked on.
+function currentBasisChatContinuation() {
+  const notice = state.basisChat?.completionNotice;
+  if (!notice?.continuation || state.basisChat.authorityOwner !== null || state.basisChat.busyOwnerId !== null) return null;
+  try {
+    const continuation = canonicalBasisChatContinuation(notice.continuation);
+    return basisChatOriginIsCurrent(continuation.origin) ? continuation : null;
+  } catch (_error) {
+    return null;
+  }
 }
 
 function restoreBasisChatTransientAuthority(savedBasisChat, savedActiveJob) {
@@ -4506,16 +4882,6 @@ function restoreBasisChatTransientAuthority(savedBasisChat, savedActiveJob) {
   return active;
 }
 
-function clearSessionFiles() {
-  return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
-    const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
-    transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
-    transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
-  }));
-}
-
 function buildSessionSnapshot() {
   const persistedBasis = quoteBasisPersistenceProjection();
   return {
@@ -4577,27 +4943,107 @@ function buildSessionSnapshot() {
   };
 }
 
+// What the server holds for this tab's quote, as far as this page knows: a fingerprint of its draft (comparison key)
+// at a version. A browser copy whose draft still has that fingerprint holds nothing the server lacks, so on refresh a
+// newer server copy replaces it (#209). Only the fingerprint is kept, so writing the copy never serialises the draft.
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+
+// A short fingerprint of a draft comparison key (JSON): the length of what it hashed and two 32-bit FNV-1a style
+// hashes. Object fields are taken in sorted order, so a draft gives the same fingerprint whatever order its fields
+// were set in (a quote restored after a refresh can list a row's fields in another order than the page that saved it).
+// Only what a restore keeps counts: with output rows, a restore rebuilds the pricing matches from them
+// (applyQuoteSessionSnapshot), so that rendered copy is left out and Output re-rendering it after a save is no change.
+function recoveryDraftFingerprint(key) {
+  let value;
+  try { value = JSON.parse(String(key || "")); } catch { value = String(key || ""); }
+  if (isPlainObject(value) && Array.isArray(value.outputRows) && value.outputRows.length) delete value.pricingMatches;
+  let length = 0;
+  let first = 0x811c9dc5;
+  let second = 0x9747b28c;
+  const feed = (text) => {
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      first = Math.imul(first ^ code, 0x01000193);
+      second = Math.imul(second ^ code, 0x5bd1e995);
+    }
+    length += text.length;
+  };
+  const visit = (item) => {
+    if (Array.isArray(item)) {
+      feed("[");
+      item.forEach((entry) => { visit(entry); feed(","); });
+      feed("]");
+    } else if (item && typeof item === "object") {
+      feed("{");
+      Object.keys(item).sort().forEach((name) => { feed(`${name.length}:${name}=`); visit(item[name]); feed(","); });
+      feed("}");
+    } else if (typeof item === "string") {
+      feed(`s${item.length}:`);
+      feed(item);
+    } else {
+      feed(`${typeof item}:${String(item)}`);
+    }
+  };
+  visit(value);
+  return `${length.toString(36)}.${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
+}
+
+function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint) {
+  const safeSessionId = safeQuoteSessionId(sessionId || "");
+  if (!safeSessionId || !validQuoteDraftVersion(version) || typeof fingerprint !== "string" || !fingerprint) {
+    forgetRecoveryAcknowledgedDraft();
+    return;
+  }
+  recoveryAcknowledgedDraft = { sessionId: safeSessionId, version, fingerprint };
+}
+
+function rememberRecoveryAcknowledgedDraft(sessionId, version, key) {
+  setRecoveryAcknowledgedDraft(sessionId, version, key ? recoveryDraftFingerprint(key) : "");
+}
+
+function forgetRecoveryAcknowledgedDraft() {
+  recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+}
+
+// The acknowledgement for the quote and version on screen, or null (none, another quote or version, a job running).
+function recoveryCleanMarker() {
+  const acknowledged = recoveryAcknowledgedDraft;
+  if (!acknowledged.fingerprint || acknowledged.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
+    || acknowledged.version !== state.pricingDraftVersion || state.activeJob) return null;
+  return { version: acknowledged.version, draft: acknowledged.fingerprint };
+}
+
+// The version this tab's draft matches on the server, or "" when it may hold something the server lacks: an edit not
+// yet acknowledged, a refused save, or a job still running. Serialises the draft once; used after a refresh only.
+function recoveryCleanDraftVersion() {
+  const marker = recoveryCleanMarker();
+  return marker && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === marker.draft ? marker.version : "";
+}
+
+// The browser copy written to this tab's record: the snapshot and what the server last acknowledged for it.
+function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
+  return { ...snapshot, cleanAt: recoveryCleanMarker() };
+}
+
+// This tab's quote copy and files only: other tabs keep theirs (#209).
 function clearSessionState() {
   browserRecoveryEpoch += 1;
+  forgetRecoveryAcknowledgedDraft();
   try {
-    window.localStorage.removeItem(QUOTE_SESSION_STORAGE_KEY);
+    window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
   } catch {
     // Ignore storage failures; the local workflow can continue without refresh recovery.
   }
   clearSessionFiles().catch(() => {});
 }
 
+// Every tab's copies, views, unfinished Dashboard actions, sign-in markers and files, and the earlier build's.
 async function purgeBrowserRecoveryState() {
   browserRecoveryEpoch += 1;
-  try {
-    window.localStorage.removeItem(QUOTE_SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore storage failures; scope mismatches still remain blocked from restoration.
-  }
-  clearWorkspaceViewState();
+  forgetRecoveryAcknowledgedDraft();
+  browserTabRecovery.removeAllRecords();
   clearLastSelectionState();
-  try { window.localStorage.removeItem(AUTH_RECOVERY_STORAGE_KEY); } catch { /* Scope checks still deny stale restoration. */ }
-  await clearSessionFiles().catch(() => {});
+  await clearAllSessionFiles().catch(() => {});
 }
 
 function saveSessionState() {
@@ -4606,13 +5052,13 @@ function saveSessionState() {
   if (state.isBooting || !currentBrowserRecoveryScope()) return;
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
-      window.localStorage.removeItem(QUOTE_SESSION_STORAGE_KEY);
+      window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       saveWorkspaceViewState();
       return;
     }
     const fileRecords = sessionFileRecordsFromDraft();
-    const snapshot = buildSessionSnapshot();
-    window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+    const snapshot = buildRecoverySnapshot();
+    window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot));
     saveWorkspaceViewState();
     persistSessionFiles(fileRecords).catch(() => {});
   } catch {
@@ -5270,8 +5716,26 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const restoredPanel = restoredQuoteSessionSidePanel(restoredState, { ...options, viewOnly: state.quoteViewOnly });
   setSidePanel(restoredPanel, { force: true });
   renderQuoteCommercialReviewState();
+  // The server's own copy holds nothing unsaved. This tab's copy holds nothing unsaved when the draft it stored is the
+  // one the server acknowledged (its marker), compared as saved, before restoring normalised it. Either way the
+  // acknowledgement is then taken from the draft as restored, which recoveryCleanDraftVersion compares against.
+  const restoredVersion = state.pricingDraftVersion;
+  const loadedFromServer = Boolean(options.sessionId) && validQuoteDraftVersion(restoredVersion) && restoredVersion === options.serverDraftVersion;
+  const savedMarker = isOwnedBrowserSnapshot && isPlainObject(savedState.cleanAt) ? savedState.cleanAt : null;
+  let copyMatchesMarker = false;
+  if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string") {
+    try {
+      copyMatchesMarker = recoveryDraftFingerprint(quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: savedState })))
+        === savedMarker.draft;
+    } catch {
+      copyMatchesMarker = false;
+    }
+  }
+  if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
+  else forgetRecoveryAcknowledgedDraft();
+  if (loadedFromServer && Array.isArray(options.serverFiles)) confirmServerLoadedQuoteSessionDraft(targetSessionId, options.serverFiles);
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
-    window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, JSON.stringify(buildSessionSnapshot()));
+    window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(buildRecoverySnapshot()));
     persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {});
   } catch {
     // Restored state remains valid in memory when upgraded metadata cannot be persisted.
@@ -5318,6 +5782,41 @@ function showOlderRecoveryCopyHoldNotice() {
   if (!sessionId || state.activeAppView !== "quote" || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId
     || state.pricingDraftVersion !== false) return;
   showQuoteNotSavedModal(quoteSessionDraftSynchronizationFailureMessage({ draft_stale: true }));
+}
+
+// After a refresh or a new sign-in in this tab, the server's copy of the restored quote wins (#209 row 4). The same
+// version keeps this tab's copy. A newer server version replaces a copy that holds nothing the server lacks, as Modify
+// quote opens it. A copy with changes the server never acknowledged, or a job still running, is kept and held: the quote
+// opens with "Quote not saved" and its two ways out. A copy already held keeps its hold where it opened, except one the
+// earlier build left over the Dashboard: it opens on the quote, so the dialog is shown instead of the copy being
+// replaced unseen. A copy older than draft versions keeps its own quiet hold (holdOlderRecoveryCopyOfSavedQuote).
+async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = {}) {
+  const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+  if (!sessionId || state.olderRecoveryCopyHoldNotice === sessionId) return;
+  if (quoteSaveConflict.held()) {
+    if (adoptedLegacyCopy) state.activeAppView = "quote";
+    return;
+  }
+  const version = state.pricingDraftVersion;
+  if (!validQuoteDraftVersion(version)) return;
+  const clean = recoveryCleanDraftVersion() === version;
+  const recoveryEpoch = browserRecoveryEpoch;
+  const { ok, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`, { persistSession: false, sessionId, expectedStatus: 404 });
+  const session = isPlainObject(data?.quote_session) ? data.quote_session : null;
+  if (!ok || !session || safeQuoteSessionId(session.session_id || "") !== sessionId || recoveryEpoch !== browserRecoveryEpoch
+    || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || state.pricingDraftVersion !== version
+    || !validQuoteDraftVersion(session.draft_version) || session.draft_version === version) return;
+  if (clean) {
+    const view = state.activeAppView;
+    if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote" }) === true) {
+      mergeDashboardQuoteSession({ ...session, has_draft_state: true });
+      rememberRestoredQuoteSessionBaseline(sessionId);
+      state.activeAppView = view;
+      return;
+    }
+  }
+  requireQuoteDraftReopen();
+  state.activeAppView = "quote";
 }
 
 function clearLegacyLocalCompanyPresets() {
@@ -9231,8 +9730,6 @@ async function editSelectedPricingReference(options = {}) {
 
 async function savePricingReferenceFromModal(event) {
   event.preventDefault();
-  // Enter in a Quote Templates field submits this form too; only Save Reference saves a reference.
-  if (quoteTemplatesSettings.sectionActive()) return;
   if (!canManagePricingReferences()) {
     setPricingReferenceSaveButtonState({
       canSave: false,
@@ -10387,14 +10884,15 @@ async function handleViewPdf(event) {
   if (pdfFileIsFresh(state.pdfFile)) return showGeneratedExportReadyModal(true);
   let pdfReady = false;
   showExcelGeneratingModal(generationLoadingModalOptions(true));
+  quoteSaveConflict.beginRun();
   try {
     await waitForUiPaint();
     const generated = await handleGenerate({ viewPdf: true });
     if (generated) pdfReady = showGeneratedExportReadyModal(true);
   } finally {
     if (!pdfReady) hideExcelGeneratingModal();
-    // A refused save during generation is said once "Generating PDF" closes (#209).
-    if (!pdfReady) quoteSaveConflict.report();
+    // A refused save or a stopped run is said once "Generating PDF" closes (#209).
+    if (!pdfReady) quoteSaveConflict.reportAfterRun();
   }
 }
 
@@ -14129,7 +14627,7 @@ function completeBasisChatOwner(origin, lineage, token, options = {}) {
   return true;
 }
 
-function finishBasisChatNotice(operation, kind, message, typingMessage = null, token) {
+function finishBasisChatNotice(operation, kind, message, typingMessage = null, token, continuation = null) {
   if (!basisChatOperationIsCurrent(operation, token)) return false;
   stopElapsedTimer("basisChatElapsed");
   removeBasisChatTyping(typingMessage);
@@ -14139,6 +14637,7 @@ function finishBasisChatNotice(operation, kind, message, typingMessage = null, t
     lineageId: operation.lineage.lineageId,
     kind,
     message,
+    ...(continuation ? { continuation } : {}),
   });
   if (!elements.basisChatOverlay.hidden) appendBasisChatMessage("assistant", message);
   syncControlStates();
@@ -14519,10 +15018,11 @@ function closeBasisChatOverlay() {
   }
 }
 
-function basisChatPayload(text) {
+function basisChatPayload(text, continuation = null) {
   return {
     ...buildPayload(),
     basis_chat: {
+      ...(continuation ? { continues_job_id: continuation.jobId } : {}),
       question: text,
       scope: state.basisChat.scope,
       field: state.basisChat.sectionId || state.basisChat.field,
@@ -14580,6 +15080,9 @@ async function pollBasisChatOperation(operation, token) {
 
 async function buildAiBasisChatResponse(text, options = {}) {
   let token = options.token || null;
+  const continuation = options.resume === true || !options.continuation ? null : canonicalBasisChatContinuation(options.continuation);
+  // A failed reply leaves its question open (the server keeps it until expiry); a refused one does not.
+  const failedNotice = (message) => [message, message === BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE ? null : continuation];
   let operation = options.resume === true
     ? normalizeActiveJob(options.operation || state.activeJob || {}, { restoring: true })
     : null;
@@ -14635,7 +15138,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
       saveSessionState();
     } else if (operation.phase === "starting") {
-      const requestPayload = basisChatPayload(text);
+      const requestPayload = basisChatPayload(text, continuation);
       const started = await startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId });
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
       if (!started.ok) {
@@ -14643,7 +15146,8 @@ async function buildAiBasisChatResponse(text, options = {}) {
           preserveOwnership = true;
           return { preserved: true };
         }
-        finishBasisChatNotice(operation, "error", basisChatFriendlyError(started.data), typingMessage, token);
+        const [message, kept] = failedNotice(basisChatFriendlyError(started.data));
+        finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
       }
       operation = bindBasisChatServerOperation(operation, started.data, token);
@@ -14657,29 +15161,32 @@ async function buildAiBasisChatResponse(text, options = {}) {
       return { preserved: true };
     }
     if (!basisChatOperationIsCurrent(operation, token) || polled.invalid) {
-      if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token);
+      if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation);
       return { errorDisplayed: true };
     }
     const job = polled.job;
     const result = job.result && !Array.isArray(job.result) ? job.result : Object.create(null);
     if (["blocked", "failed"].includes(job.status)) {
-      const message = basisChatFriendlyError(result);
-      if (!finishBasisChatNotice(operation, "error", message, typingMessage, token)) return { superseded: true };
+      const [message, kept] = failedNotice(basisChatFriendlyError(result));
+      if (!finishBasisChatNotice(operation, "error", message, typingMessage, token, kept)) return { superseded: true };
       return { errorDisplayed: true };
     }
     if (Object.prototype.hasOwnProperty.call(result, "proposal")) {
       const proposal = normalizeServerBasisChatProposal(result.proposal, operation, job, token);
       return { proposal, lineage: operation.lineage, token };
     }
-    // A clarification is the AI's question back, shown like an answer; Apply stays off.
-    const replyText = result.type === "clarification" ? result.question : result.answer;
+    // A clarification is the AI's question back, shown like an answer; Apply stays off. The operator's next
+    // message replies to it (#430 R3): the notice keeps this server job and the basis it was asked on.
+    const isQuestion = result.type === "clarification";
+    const replyText = isQuestion ? result.question : result.answer;
     const answer = typeof replyText === "string" && replyText ? replyText : null;
-    if (answer && !finishBasisChatNotice(operation, "answer", answer, typingMessage, token)) return { superseded: true };
-    if (!answer && !finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token)) return { superseded: true };
+    const asked = isQuestion ? { jobId: operation.lineage.serverJobId, origin: operation.proposalOrigin } : null;
+    if (answer && !finishBasisChatNotice(operation, isQuestion ? "clarification" : "answer", answer, typingMessage, token, asked)) return { superseded: true };
+    if (!answer && !finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation)) return { superseded: true };
     return answer ? { answer, noticeDisplayed: true } : { errorDisplayed: true };
   } catch (_error) {
     if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
-    finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token);
+    finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation);
     return { errorDisplayed: true };
   } finally {
     if (!preserveOwnership && basisChatOperationIsCurrent(operation, token)) {
@@ -14694,12 +15201,14 @@ async function handleBasisChatSubmit(event) {
   const text = elements.basisChatPrompt.value.trim();
   if (!text) return;
   elements.basisChatPrompt.value = "";
+  // Read before the send clears the notice: a reply to the AI's open question goes with it (#430 R3).
+  const continuation = currentBasisChatContinuation();
   invalidateBasisChatAuthority();
   resetBasisChatProposal();
   appendBasisChatMessage("user", text);
 
   // Every Re message goes to the one AI route: answer, question back, or a full-row preview (#430 R2).
-  const aiPromise = buildAiBasisChatResponse(text);
+  const aiPromise = buildAiBasisChatResponse(text, { continuation });
   const submissionToken = basisChatRuntimeToken();
   const aiResult = await aiPromise;
   if (aiResult?.superseded || aiResult?.preserved) return;
@@ -15017,6 +15526,7 @@ function rememberPricingSelectionAcknowledgement({ session }, draftKey) {
   state.pricingLedgerRevisions = { [session.session_id]: session.pricing_ledger.rows };
   state.pricingDraftVersion = session.draft_version;
   if (draftKey) rememberConfirmedQuoteSessionDraft(session.session_id, draftKey);
+  rememberRecoveryAcknowledgedDraft(session.session_id, session.draft_version, draftKey);
 }
 
 function requireQuoteDraftReopen() {
@@ -15030,7 +15540,12 @@ function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
   if (!validQuoteDraftVersion(submittedVersion) || state.pricingDraftVersion !== submittedVersion || session?.session_id !== sessionId
     || !validQuoteDraftVersion(session.draft_version) || !validPricingLedgerReceipt(session.pricing_ledger)
     || !unchangedDraftLedgerMatches(session, submittedVersion)) return;
+  // Generating changes the quote's version, not its draft: a copy that matched it still does.
+  const acknowledged = recoveryAcknowledgedDraft;
   rememberPricingSelectionAcknowledgement({ session }, "");
+  if (acknowledged.sessionId === sessionId && acknowledged.version === submittedVersion) {
+    setRecoveryAcknowledgedDraft(sessionId, session.draft_version, acknowledged.fingerprint);
+  }
 }
 
 async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
@@ -15668,7 +16183,7 @@ async function refreshSessionToken(options = {}) {
 }
 
 function authenticationRecoveryMarkerPresent() {
-  try { return window.localStorage.getItem(AUTH_RECOVERY_STORAGE_KEY) === "1"; } catch { return true; }
+  try { return window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === "1"; } catch { return true; }
 }
 
 function authenticationRecoveryDraftSnapshot() {
@@ -15683,12 +16198,12 @@ function authenticationRecoveryDraftSnapshot() {
 function finishAuthenticationRecovery() {
   if (!authenticationRecoveryMarkerPresent()) return;
   try {
-    const raw = window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY);
+    const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
       || saved.activeJob || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
-    if (window.localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY) !== null) return;
-    window.localStorage.removeItem(AUTH_RECOVERY_STORAGE_KEY);
+    if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
+    window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
 }
 
@@ -15752,22 +16267,22 @@ async function recoverRequiredAuthentication(status, data = {}) {
         || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
       if (!isCurrent()) return false;
-      window.localStorage.setItem(AUTH_RECOVERY_STORAGE_KEY, "1");
-      if (window.localStorage.getItem(AUTH_RECOVERY_STORAGE_KEY) !== "1") throw new Error("Recovery marker failed.");
+      window.localStorage.setItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY), "1");
+      if (window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) !== "1") throw new Error("Recovery marker failed.");
       if (!cleanBoot) {
         const snapshot = authenticationRecoveryDraftSnapshot();
         const draftKey = JSON.stringify({ ...snapshot, savedAt: "" });
         const fileRecords = sessionFileRecordsFromDraft();
         const fileKey = JSON.stringify(fileRecords);
         const basisPromptText = elements.basisChatPrompt?.value;
-        const snapshotText = JSON.stringify(snapshot);
+        const snapshotText = JSON.stringify(buildRecoverySnapshot(snapshot));
         const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: "" });
-        window.localStorage.setItem(QUOTE_SESSION_STORAGE_KEY, snapshotText);
-        window.localStorage.setItem(WORKSPACE_VIEW_STORAGE_KEY, workspaceText);
-        window.localStorage.removeItem(DASHBOARD_OPERATION_STORAGE_KEY);
-        if (window.localStorage.getItem(QUOTE_SESSION_STORAGE_KEY) !== snapshotText
-          || window.localStorage.getItem(WORKSPACE_VIEW_STORAGE_KEY) !== workspaceText
-          || window.localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY) !== null) throw new Error("Recovery storage failed.");
+        window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
+        window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), workspaceText);
+        window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
+        if (window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) !== snapshotText
+          || window.localStorage.getItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY)) !== workspaceText
+          || window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) throw new Error("Recovery storage failed.");
         await persistSessionFiles(fileRecords);
         if (!isCurrent()) return false;
         if (activeOutputEditor || state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload()
@@ -16015,8 +16530,8 @@ function quoteDraftShouldPersistToDashboard() {
   return quoteSessionDraftStateCanSave() && (quoteDraftHasReferenceFiles() || quoteDraftHasAiAnalysis() || quoteDraftHasOutputState());
 }
 
-function currentQuoteSessionDraftState({ admitReinclusions = false } = {}) {
-  const snapshot = buildSessionSnapshot();
+// The quote draft as saved to the server, from the page or from a stored browser copy (snapshot).
+function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = buildSessionSnapshot() } = {}) {
   const savedBasis = admitReinclusions ? snapshot : pendingReinclusionDraftBasis(snapshot);
   return {
     version: snapshot.version,
@@ -16090,6 +16605,17 @@ function rememberConfirmedQuoteSessionDraft(sessionId, draftKey, draftFileKey = 
   } else if (!sameSession) {
     quoteSessionConfirmedDraftFileKey = "";
   }
+}
+
+// A quote opened from the server's own copy holds nothing unsaved, so a step tab or Back to Dashboard does not save
+// it again and its version stays (#517, owner Q2 A). Its files count as saved only when the page holds exactly the
+// files the server listed, so a file the server lacks is still sent with the next save. The server's list carries no
+// content fingerprints, so they are left out of that comparison.
+function confirmServerLoadedQuoteSessionDraft(sessionId, serverFiles) {
+  const pageFiles = sessionFileRecordsFromDraft();
+  const withoutFingerprints = (files) => quoteSessionDraftFileComparisonKey(files.map((file) => ({ ...file, content_fingerprint: "" })));
+  if (withoutFingerprints(pageFiles) !== withoutFingerprints(serverFiles)) return;
+  rememberConfirmedQuoteSessionDraft(sessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey(pageFiles));
 }
 
 function quoteSessionDraftFilesAreConfirmed(sessionId, draftFileKey) {
@@ -16266,6 +16792,10 @@ async function saveCurrentQuoteSession(options = {}) {
     if (payloadDraftKey) {
       rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey, payloadDraftFileKey);
     }
+    // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
+    if (payloadDraftKey) rememberRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, payloadDraftKey);
+    else setRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, recoveryAcknowledgedDraft.sessionId === savedSessionId
+      && recoveryAcknowledgedDraft.version === expectedVersion ? recoveryAcknowledgedDraft.fingerprint : "");
     if (currentQuoteSessionIsRestoredFromDashboard()) {
       state.quoteSessionRestoredDraftKey = payloadDraftKey || state.quoteSessionRestoredDraftKey;
     }
@@ -16574,6 +17104,8 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     state.pricingDraftVersion = session.draft_version;
     // The saved draft is no longer the one last sent whole, so the next whole-quote save is never skipped.
     quoteSessionConfirmedDraftKey = "";
+    // Nor is it known to equal this page's draft: a refresh keeps the copy and asks until a whole-quote save.
+    forgetRecoveryAcknowledgedDraft();
     saveSessionState();
     return session;
   })();
@@ -17362,7 +17894,7 @@ function saveDashboardOperation(operation = {}) {
   const normalized = normalizeDashboardOperation({ ...operation, browserRecoveryScope: currentBrowserRecoveryScope(), startedAt: operation.startedAt || new Date().toISOString() });
   state.dashboardOperation = normalized;
   try {
-    if (normalized) window.localStorage.setItem(DASHBOARD_OPERATION_STORAGE_KEY, JSON.stringify(normalized));
+    if (normalized) window.localStorage.setItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY), JSON.stringify(normalized));
   } catch {
     // Refresh recovery is best-effort; the active operation still continues in this page.
   }
@@ -17372,7 +17904,7 @@ function saveDashboardOperation(operation = {}) {
 function clearDashboardOperation() {
   state.dashboardOperation = null;
   try {
-    window.localStorage.removeItem(DASHBOARD_OPERATION_STORAGE_KEY);
+    window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
   } catch {
     // Ignore storage failures after a terminal dashboard operation.
   }
@@ -17381,7 +17913,7 @@ function clearDashboardOperation() {
 function restoredDashboardOperation() {
   let parsed = null;
   try {
-    parsed = JSON.parse(window.localStorage.getItem(DASHBOARD_OPERATION_STORAGE_KEY) || "null");
+    parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) || "null");
   } catch {
     parsed = null;
   }
@@ -17443,31 +17975,13 @@ async function modifyDashboardQuote(sessionId, options = {}) {
       finishDashboardOperation();
       return false;
     }
-    let draftState = detailedSession?.draft_state && typeof detailedSession.draft_state === "object" ? detailedSession.draft_state : {};
-    const hasServerDraft = Object.keys(draftState).length > 0;
-    if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
-    if (!Object.keys(draftState).length) {
+    const restored = await applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView: true });
+    if (restored === "no_draft") {
       mergeDashboardQuoteSession({ ...(detailedSession || {}), session_id: safeSessionId, has_draft_state: false });
       finishDashboardOperation();
       dashboardRestoreError("This quote session does not have saved draft data to modify.");
       return false;
     }
-    const draftFiles = Array.isArray(detailedSession?.draft_files) ? detailedSession.draft_files.filter(isPlainObject) : [];
-    if (draftFiles.length) {
-      await persistSessionFiles(draftFiles).catch(() => {});
-      draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
-    }
-    draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
-    // Local recovery can contain added or replaced files. Only use it when
-    // there is no server draft, in which case this view gets no write baseline.
-    if (!hasServerDraft) draftState = hydrateDashboardDraftImagePayloads(draftState, safeSessionId);
-    const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: safeSessionId }, {
-      sessionId: safeSessionId, forceQuoteView: true, restoreFurthestPanel: true,
-      serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
-      serverPricingLedger: detailedSession.pricing_ledger,
-      serverFiles: hasServerDraft ? draftFiles : null,
-      viewOnly: detailedSession.view_only === true,
-    });
     if (!restored) {
       finishDashboardOperation();
       dashboardRestoreError("This quote session was saved with an incompatible draft format.");
@@ -17485,6 +17999,32 @@ async function modifyDashboardQuote(sessionId, options = {}) {
     state.quoteSessionRestoreBusy = false;
     setDashboardLoadingState(false);
   }
+}
+
+// Opens a saved quote as Modify quote does: the server's draft, files and version (view only when the server says so).
+// Returns true, false for a draft this page cannot read, or "no_draft".
+async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuoteView = true } = {}) {
+  let draftState = detailedSession?.draft_state && typeof detailedSession.draft_state === "object" ? detailedSession.draft_state : {};
+  const hasServerDraft = Object.keys(draftState).length > 0;
+  if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
+  if (!Object.keys(draftState).length) return "no_draft";
+  const draftFiles = Array.isArray(detailedSession?.draft_files) ? detailedSession.draft_files.filter(isPlainObject) : [];
+  if (draftFiles.length) {
+    await persistSessionFiles(draftFiles).catch(() => {});
+    draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
+  }
+  draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
+  // Local recovery can contain added or replaced files. Only use it when
+  // there is no server draft, in which case this view gets no write baseline.
+  if (!hasServerDraft) draftState = hydrateDashboardDraftImagePayloads(draftState, safeSessionId);
+  const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: safeSessionId }, {
+    sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true,
+    serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
+    serverPricingLedger: detailedSession.pricing_ledger,
+    serverFiles: hasServerDraft ? draftFiles : null,
+    viewOnly: detailedSession.view_only === true,
+  });
+  return restored;
 }
 
 // The copied Customer checkpoint still names its source quote and its owner's service (the recovery scope), which
@@ -19141,6 +19681,12 @@ async function handleGenerate(options = {}) {
 }
 
 function generationFailureMessages(data, submittedVersion, blocked = false) {
+  if (data?.reason_code === "superseded_generation") {
+    // The newer run publishes to the quote; Reopen loads it.
+    if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
+    return quoteSaveConflict.reportRun({ message: GENERATION_SUPERSEDED_MESSAGE, title: "Excel stopped" })
+      ? [] : [GENERATION_SUPERSEDED_MESSAGE];
+  }
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
@@ -19926,8 +20472,291 @@ const resetDraftConfirm = new ResetDraftConfirm({
   confirmButton: elements.confirmResetDraftButton,
 });
 
-function showQuoteNotSavedModal(message) {
-  showExcelGeneratingModal({ eyebrow: "Quote workspace", title: "Quote not saved", message });
+// What's new (#198): the bell in the top bar opens the staff release notes, newest first, from /api/whats-new (served
+// only after sign-in). This browser remembers the newest date it has shown (owner, INT-SQAG-202612130004), so the dot
+// shows only when a newer note arrives; the first visit marks only the newest note New. A list the server refuses, or
+// one that is not in the expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet",
+// never part of a list. Note text is set with textContent only, so it never becomes markup.
+class WhatsNewPanel {
+  static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";
+  static DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+  static REFERENCE = /^ERR-[0-9A-F]{4,}$/;
+  static OLDER_ROWS = 2;
+  static MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  // storage returns the browser's local storage; reaching it can throw (blocked storage), so every use is guarded.
+  constructor(nodes, { storage = () => window.localStorage, request = (url) => fetch(url, { headers: { Accept: "application/json" } }) } = {}) {
+    this.nodes = nodes;
+    this.storage = storage;
+    this.request = request;
+    this.status = "idle"; // idle (not loaded yet), ready or error
+    this.entries = [];
+    this.errorReference = "";
+    this.loading = null;
+    this.view = "latest";
+    this.baseline = "";
+    // A seen date this page wrote, kept for when storage refuses it.
+    this.seenHere = "";
+  }
+
+  bind() {
+    const { button, closeButton, viewButton, body, backdrop } = this.nodes;
+    if (!button) return;
+    button.addEventListener("click", () => (this.isOpen() ? this.close() : this.open()));
+    closeButton?.addEventListener("click", () => this.close({ focusButton: true }));
+    backdrop?.addEventListener("click", () => this.close({ focusButton: true }));
+    viewButton?.addEventListener("click", () => this.showView(this.view === "full" ? "latest" : "full"));
+    body?.addEventListener("click", (event) => {
+      const row = event.target.closest?.("[data-whats-new-date]");
+      if (row) this.showView("full", row.dataset.whatsNewDate);
+    });
+    // A click anywhere else closes the panel and still does what it was for. The click's path, not its target, says
+    // where it was: a row pressed in the panel is already replaced by the time the click reaches the page.
+    document.addEventListener("click", (event) => {
+      if (this.isOpen() && this.nodes.anchor && !event.composedPath().includes(this.nodes.anchor)) this.close();
+    });
+    // Another tab that showed the notes clears the dot here too.
+    window.addEventListener("storage", (event) => {
+      if (event.key === WhatsNewPanel.SEEN_STORAGE_KEY) this.syncDot();
+    });
+  }
+
+  isOpen() {
+    return Boolean(this.nodes.panel && !this.nodes.panel.hidden);
+  }
+
+  load() {
+    this.loading ||= this.fetchEntries().finally(() => { this.loading = null; });
+    return this.loading;
+  }
+
+  async fetchEntries() {
+    let entries = null;
+    let reference = "";
+    try {
+      const response = await this.request("/api/whats-new");
+      const data = await response.json().catch(() => null);
+      if (response.ok) entries = WhatsNewPanel.validEntries(data);
+      else if (WhatsNewPanel.REFERENCE.test(data?.error_reference || "")) reference = data.error_reference;
+    } catch {
+      entries = null;
+    }
+    this.status = entries ? "ready" : "error";
+    this.entries = entries || [];
+    this.errorReference = entries ? "" : reference;
+    this.syncDot();
+    if (this.isOpen()) this.render();
+  }
+
+  // The whole list or nothing: one entry out of shape refuses it all.
+  static validEntries(data) {
+    if (!data || !Array.isArray(data.entries)) return null;
+    const entries = data.entries.map((entry) => {
+      if (!entry || typeof entry.title !== "string" || !entry.title.trim() || !WhatsNewPanel.DATE.test(entry.date)
+        || !Array.isArray(entry.points) || entry.points.some((point) => typeof point !== "string")) return null;
+      return { date: entry.date, title: entry.title, points: [...entry.points] };
+    });
+    return entries.includes(null) ? null : entries;
+  }
+
+  static formatDate(date) {
+    const [year, month, day] = date.split("-").map(Number);
+    return `${day} ${WhatsNewPanel.MONTHS[month - 1]} ${year}`;
+  }
+
+  readSeen() {
+    let stored = "";
+    try {
+      stored = this.storage()?.getItem(WhatsNewPanel.SEEN_STORAGE_KEY) || "";
+    } catch {
+      stored = "";
+    }
+    if (!WhatsNewPanel.DATE.test(stored)) stored = "";
+    return stored > this.seenHere ? stored : this.seenHere;
+  }
+
+  writeSeen(date) {
+    if (date <= this.readSeen()) return;
+    this.seenHere = date;
+    try {
+      this.storage()?.setItem(WhatsNewPanel.SEEN_STORAGE_KEY, date);
+    } catch {
+      // Storage refused: this page still remembers it.
+    }
+  }
+
+  newest() {
+    return this.status === "ready" ? this.entries[0]?.date || "" : "";
+  }
+
+  syncDot() {
+    const { anchor, button } = this.nodes;
+    const newest = this.newest();
+    const unseen = Boolean(newest) && newest > this.readSeen();
+    if (anchor) anchor.dataset.unseen = String(unseen);
+    button?.setAttribute("aria-label", unseen ? "What's new, new update" : "What's new");
+  }
+
+  // Not over a dialog that is already open.
+  static dialogOpen() {
+    return [...document.querySelectorAll('[aria-modal="true"]')].some((dialog) => !dialog.hidden && dialog.getClientRects().length);
+  }
+
+  open() {
+    const { panel, button, backdrop, closeButton } = this.nodes;
+    if (!panel || this.isOpen() || WhatsNewPanel.dialogOpen()) return;
+    // New is judged against what this browser had seen before this opening, for as long as the panel stays open.
+    this.baseline = this.readSeen();
+    this.view = "latest";
+    panel.hidden = false;
+    if (backdrop) backdrop.hidden = false;
+    button?.setAttribute("aria-expanded", "true");
+    this.render();
+    closeButton?.focus();
+    // Try again when the list could not be read before.
+    if (this.status !== "ready") void this.load();
+  }
+
+  close({ focusButton = false } = {}) {
+    const { panel, button, backdrop } = this.nodes;
+    if (!this.isOpen()) return false;
+    panel.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+    button?.setAttribute("aria-expanded", "false");
+    if (focusButton) button?.focus();
+    return true;
+  }
+
+  showView(view, date = "") {
+    this.view = view;
+    this.render();
+    const { body, viewButton } = this.nodes;
+    const card = date ? [...body.querySelectorAll("[data-whats-new-entry]")].find((node) => node.dataset.whatsNewEntry === date) : null;
+    if (card) card.scrollIntoView({ block: "nearest" });
+    else body.scrollTop = 0;
+    // The row pressed is gone; the panel keeps the focus.
+    viewButton?.focus();
+  }
+
+  newCount() {
+    if (!this.baseline) return this.entries.length ? 1 : 0;
+    return this.entries.filter((entry) => entry.date > this.baseline).length;
+  }
+
+  render() {
+    const { title, summary, body, footer, viewLabel, backMark, forwardMark } = this.nodes;
+    if (!title || !body) return;
+    const ready = this.status === "ready" && this.entries.length > 0;
+    let heading = "What's new";
+    let help = "";
+    let content = [];
+    if (this.status === "error") {
+      const detail = "Close this and try again in a moment. Your quotes are not affected."
+        + (this.errorReference ? ` Reference: ${this.errorReference}.` : "");
+      content = [this.notice("Updates could not be loaded.", detail)];
+    } else if (this.status === "ready" && !ready) {
+      content = [this.notice("No updates yet", "Changes show here after each update to the app.")];
+    } else if (ready && this.view === "full") {
+      const fresh = this.newCount();
+      heading = "Full changelog";
+      help = "Every update, newest first.";
+      content = this.entries.map((entry, index) => this.card(entry, index < fresh));
+    } else if (ready) {
+      const fresh = this.newCount();
+      const shown = Math.max(fresh, 1);
+      heading = `Updated ${WhatsNewPanel.formatDate(this.entries[0].date)}`;
+      if (fresh) help = fresh === 1 ? "1 update since your last visit." : `${fresh} updates since your last visit.`;
+      content = [
+        ...this.entries.slice(0, shown).map((entry) => this.card(entry, fresh > 0)),
+        ...this.entries.slice(shown, shown + WhatsNewPanel.OLDER_ROWS).map((entry) => this.row(entry)),
+      ];
+    }
+    title.textContent = heading;
+    if (summary) {
+      summary.textContent = help;
+      summary.hidden = !help;
+    }
+    body.replaceChildren(...content);
+    if (footer) footer.hidden = !ready;
+    const full = this.view === "full";
+    if (viewLabel) viewLabel.textContent = full ? "Back to latest" : "Full changelog";
+    if (backMark) backMark.hidden = !full;
+    if (forwardMark) forwardMark.hidden = full;
+    if (ready) {
+      this.writeSeen(this.entries[0].date);
+      this.syncDot();
+    }
+  }
+
+  notice(heading, text) {
+    const box = document.createElement("div");
+    box.className = "whats-new-empty";
+    const strong = document.createElement("strong");
+    strong.textContent = heading;
+    box.append(strong, text);
+    return box;
+  }
+
+  card(entry, isNew) {
+    const article = document.createElement("article");
+    article.className = isNew ? "whats-new-entry is-new" : "whats-new-entry";
+    article.dataset.whatsNewEntry = entry.date;
+    const meta = document.createElement("div");
+    meta.className = "whats-new-entry-meta";
+    if (isNew) {
+      const badge = document.createElement("span");
+      badge.className = "whats-new-badge";
+      badge.textContent = "New";
+      meta.append(badge);
+    }
+    const time = document.createElement("time");
+    time.dateTime = entry.date;
+    time.textContent = WhatsNewPanel.formatDate(entry.date);
+    meta.append(time);
+    const heading = document.createElement("h4");
+    heading.textContent = entry.title;
+    const list = document.createElement("ul");
+    entry.points.forEach((point) => {
+      const item = document.createElement("li");
+      item.textContent = point;
+      list.append(item);
+    });
+    article.append(meta, heading, list);
+    return article;
+  }
+
+  row(entry) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "whats-new-row";
+    button.dataset.whatsNewDate = entry.date;
+    const name = document.createElement("span");
+    name.textContent = entry.title;
+    const when = document.createElement("span");
+    when.textContent = WhatsNewPanel.formatDate(entry.date);
+    button.append(name, when);
+    return button;
+  }
+}
+
+const whatsNewPanel = new WhatsNewPanel({
+  anchor: elements.whatsNewAnchor,
+  button: elements.whatsNewButton,
+  panel: elements.whatsNewPanel,
+  title: elements.whatsNewTitle,
+  summary: elements.whatsNewSummary,
+  body: elements.whatsNewBody,
+  footer: elements.whatsNewFooter,
+  viewButton: elements.whatsNewViewButton,
+  viewLabel: elements.whatsNewViewLabel,
+  backMark: elements.whatsNewBackMark,
+  forwardMark: elements.whatsNewForwardMark,
+  closeButton: elements.whatsNewCloseButton,
+  backdrop: elements.whatsNewBackdrop,
+});
+
+function showQuoteNotSavedModal(message, title = "Quote not saved") {
+  showExcelGeneratingModal({ eyebrow: "Quote workspace", title, message });
   elements.excelGeneratingSpinner.hidden = true;
   elements.excelGeneratingActions.hidden = false;
   elements.excelGeneratingActionButton.hidden = true;
@@ -19966,10 +20795,28 @@ class QuoteSaveConflict {
   }
 
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
-  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE } = {}) {
+  report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE, title } = {}) {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
-    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE);
+    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE, title);
     return true;
+  }
+
+  // A run that ended for its own reason (a newer Excel stopped it, #209) says that reason, also when the Excel or
+  // PDF button asks again after its "Generating" dialog closes.
+  reportRun(notice) {
+    this.runNotice = notice;
+    return this.report(notice);
+  }
+
+  beginRun() {
+    this.runNotice = null;
+  }
+
+  // Asked once the "Generating" dialog closes: the run's own reason if it gave one, else a refused save.
+  reportAfterRun() {
+    const notice = this.runNotice || {};
+    this.runNotice = null;
+    return this.report(notice);
   }
 
   // The "Quote not saved" dialog offers the two choices while the page holds work it cannot save.
@@ -20394,6 +21241,7 @@ function wireEvents() {
       return;
     }
     showExcelGeneratingModal(generationLoadingModalOptions(false));
+    quoteSaveConflict.beginRun();
     await waitForUiPaint();
     let generated = false;
     try {
@@ -20401,8 +21249,8 @@ function wireEvents() {
       if (generated) await downloadCurrentExcelFile();
     } finally {
       hideExcelGeneratingModal();
-      // A refused save during generation is said once "Generating Excel" closes (#209).
-      if (!generated) quoteSaveConflict.report();
+      // A refused save or a stopped run is said once "Generating Excel" closes (#209).
+      if (!generated) quoteSaveConflict.reportAfterRun();
     }
   });
   elements.sideViewPdfButton.addEventListener("click", handleViewPdf);
@@ -20426,7 +21274,10 @@ function wireEvents() {
     if (handleDashboardListArrowKey(event)) return;
     if (handleDashboardDeleteKey(event)) return;
     if (event.key === "Escape") {
-      if (dismissGeneratedExportReadyModal()) {
+      if (whatsNewPanel.close({ focusButton: true })) {
+        // Escape closes only the What's new panel and gives the bell its focus back.
+        event.preventDefault();
+      } else if (dismissGeneratedExportReadyModal()) {
         event.preventDefault();
       } else if (profileActionsMenuIsOpen()) {
         closeProfileActionsMenu({ focusButton: true });
@@ -20468,6 +21319,7 @@ function wireEvents() {
     }
   });
 
+  whatsNewPanel.bind();
   elements.topbarBrandButton?.addEventListener("click", handleTopbarBrandClick);
   elements.newQuoteButton.addEventListener("click", startNewQuote);
   elements.dashboardEmptyNewQuoteButton?.addEventListener("click", startNewQuote);
@@ -20847,9 +21699,21 @@ async function boot() {
   setDashboardLoadingState(true, { title: "Restoring workspace", message: "Loading your saved quote and returning to the last open menu." });
   wireEvents();
   clearLegacyLocalCompanyPresets();
+  // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
+  const { duplicate } = await browserTabRecovery.start();
+  let adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});
   try {
     sessionReady = await initializeSession();
     if (!sessionReady) return;
+    void whatsNewPanel.load();
+    // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
+    const recoveryScope = currentBrowserRecoveryScope();
+    if (recoveryScope && (browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFilesHoldOtherScope(recoveryScope))) {
+      await purgeBrowserRecoveryState();
+      adoptedLegacyCopy = false;
+    }
+    if (adoptedLegacyCopy) await adoptLegacySessionFiles();
     workspaceView = restoredWorkspaceViewState();
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
@@ -20874,6 +21738,7 @@ async function boot() {
     }
     const quoteRestored = await setInitialValues();
     if (workspaceView) applyWorkspaceViewState(workspaceView, { quoteRestored });
+    if (quoteRestored) await reconcileRestoredQuoteWithServer({ adoptedLegacyCopy });
     if (state.activeAppView === "quote") showQuoteFlow();
     else showDashboard({ load: false });
     checkHealth();
@@ -20951,6 +21816,7 @@ const QT_RULES = Object.freeze({
   logoMin: 5,
   logoMax: 120,
   maxTableColumns: 8, // MAX_TABLE_COLUMNS
+  indentMax: 3, // client details indent_cols
   labelMax: 40,
   nameMax: 60,
   columnKeys: ["position", "quantity", "unit", "description", "unit_price", "amount"], // TABLE_COLUMN_KEYS
@@ -20965,6 +21831,9 @@ const QT_BLOCK_LABELS = Object.freeze({
   item_table: "Item table", totals: "Totals", free_text: "Free text", terms: "Terms", notes: "Notes",
   signature: "Signature", acceptance: "Acceptance",
 });
+const QT_QUOTE_FIELD_LABELS = Object.freeze({ quote_date: "Quote date", project_title: "Project title", project_number: "Project number" });
+// Width of a page column the editor adds (about 9 characters).
+const QT_INSERTED_COLUMN_WIDTH = 10;
 const QT_COLUMN_KINDS = Object.freeze({
   position: "Item number", quantity: "Quantity", unit: "Unit", description: "Description", unit_price: "Unit price", amount: "Amount",
 });
@@ -20986,7 +21855,18 @@ function qtPyRound(value) {
 }
 function qtSpansOverlap(a, b) { return a.col <= b.col + b.span - 1 && b.col <= a.col + a.span - 1; }
 function qtRectsOverlap(a, b) { return a.row <= b.row + b.rows - 1 && b.row <= a.row + a.rows - 1 && qtSpansOverlap(a, b); }
-function qtBlockLabel(block) { return QT_BLOCK_LABELS[block.type] || "Block"; }
+// A quote details block that shows one field is named after that field.
+function qtBlockLabel(block) {
+  const shown = block.type === "quote_details" ? block.fields.filter((field) => field !== "blank") : [];
+  return (shown.length === 1 && QT_QUOTE_FIELD_LABELS[shown[0]]) || QT_BLOCK_LABELS[block.type] || "Block";
+}
+// Quote details showing several fields become one block per field, each on the row it printed on, so the
+// date and the title move apart; the quote prints exactly as before until one of them moves.
+function qtSplitQuoteDetails(block) {
+  if (block.type !== "quote_details" || block.fields.filter((field) => field !== "blank").length < 2) return [block];
+  return block.fields.flatMap((field, offset) => (field === "blank" ? []
+    : [{ ...qtClone(block), row: block.row + offset, rows: 1, fields: [field] }]));
+}
 
 // Checked display text, as the reader's _text: "" when fine, else "empty", "hidden" or "long".
 function qtTextProblem(value, maxLength, allowEmpty = true) {
@@ -21055,6 +21935,7 @@ function qtFieldRows(block) { // _field_rows
 class QuoteTemplateDraft {
   constructor(definition) {
     this.t = qtClone(definition);
+    this.t.blocks = this.t.blocks.flatMap(qtSplitQuoteDetails);
     this.keys = this.t.blocks.map((_, index) => `b${index}`);
   }
 
@@ -21085,17 +21966,42 @@ class QuoteTemplateDraft {
       if (block.currency_col > 0) block.currency_col += delta;
     }
     block.col = next;
+    this.fitTotals();
   }
 
   // Spans: a narrower table pulls its columns in so none runs past its last column.
   setSpan(block, span) {
     block.span = qtClamp(span, 1, this.t.grid.columns.length - block.col + 1);
-    if (block.type !== "item_table") return;
-    const last = block.col + block.span - 1;
-    block.columns.forEach((column) => {
-      if (column.col > last) column.col = last;
-      if (column.col + column.span - 1 > last) column.span = last - column.col + 1;
-    });
+    if (block.type === "item_table") {
+      const last = block.col + block.span - 1;
+      block.columns.forEach((column) => {
+        if (column.col > last) column.col = last;
+        if (column.col + column.span - 1 > last) column.span = last - column.col + 1;
+      });
+    }
+    this.fitTotals();
+  }
+
+  // The totals' label and currency need page columns of their own inside the totals block: columns that
+  // print and are not the amount column. After a move, one that no longer has such a column goes to the
+  // nearest one that is free, so Totals moves wherever its label, currency and amount all still fit. Where
+  // they cannot fit, nothing moves and the problem list says why.
+  fitTotals() {
+    const totals = this.firstOfType("totals");
+    const amount = this.firstOfType("item_table")?.columns.find((column) => column.key === "amount");
+    if (!totals) return;
+    const amountCells = amount ? qtRange(amount.col, amount.col + amount.span - 1) : [];
+    const usable = qtRange(totals.col, totals.col + totals.span - 1)
+      .filter((index) => !this.t.grid.columns[index - 1]?.hidden && !amountCells.includes(index));
+    const nearest = (from, taken) => usable.filter((index) => index !== taken)
+      .sort((a, b) => Math.abs(a - from) - Math.abs(b - from) || a - b)[0];
+    const hasCurrency = totals.currency_col > 0;
+    if (!usable.includes(totals.label_col)) {
+      totals.label_col = nearest(totals.label_col, hasCurrency && usable.includes(totals.currency_col) ? totals.currency_col : 0) ?? totals.label_col;
+    }
+    if (hasCurrency && (!usable.includes(totals.currency_col) || totals.currency_col === totals.label_col)) {
+      totals.currency_col = nearest(totals.currency_col, totals.label_col) ?? totals.currency_col;
+    }
   }
 
   setRow(block, row) { block.row = qtClamp(row, 1, this.t.header.rows - block.rows + 1); }
@@ -21129,7 +22035,7 @@ class QuoteTemplateDraft {
 
   addGridColumn() {
     if (this.t.grid.columns.length >= QT_RULES.gridMax) return `A page can have at most ${QT_RULES.gridMax} columns.`;
-    this.t.grid.columns.push({ width: 10, hidden: false });
+    this.t.grid.columns.push({ width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
     return "";
   }
 
@@ -21156,14 +22062,54 @@ class QuoteTemplateDraft {
     return qtRange(table.col, table.col + table.span - 1).filter((index) => !covered.has(index));
   }
 
-  // Adds the next kind of column the table lacks, on its first free page column; a note says why when it cannot.
+  // Puts a new page column at position `at` (1-based). Everything from there on moves one column right, and a
+  // block, table column or totals part that runs across `at` widens by one, so every block keeps its columns.
+  insertGridColumn(at) {
+    this.t.grid.columns.splice(at - 1, 0, { width: QT_INSERTED_COLUMN_WIDTH, hidden: false });
+    const shift = (part) => {
+      if (part.col >= at) part.col += 1;
+      else if (part.col + part.span - 1 >= at) part.span += 1;
+    };
+    this.t.blocks.forEach((block) => {
+      // Indented client lines keep their page column.
+      if (block.type === "client_details" && block.col < at && at <= block.col + block.indent_cols && block.indent_cols < QT_RULES.indentMax) block.indent_cols += 1;
+      shift(block);
+      if (block.type === "item_table") block.columns.forEach(shift);
+      if (block.type === "totals") {
+        if (block.label_col >= at) block.label_col += 1;
+        if (block.currency_col >= at) block.currency_col += 1;
+      }
+    });
+  }
+
+  // Adds the next kind of column the table lacks beside its neighbour in the usual order (a unit column after
+  // the quantity). When the page column there is taken, a new page column goes in and the rest of the page
+  // moves one column right. A full page uses the table's first free page column; a note says why when it cannot.
   addTableColumn(table) {
     const key = this.nextTableKey(table);
     if (!key || table.columns.length >= QT_RULES.maxTableColumns) return "Every kind of column is already in the table.";
+    const order = QT_RULES.columnKeys;
+    const before = table.columns.filter((column) => order.indexOf(column.key) < order.indexOf(key))
+      .sort((a, b) => order.indexOf(b.key) - order.indexOf(a.key))[0];
+    const after = table.columns.filter((column) => order.indexOf(column.key) > order.indexOf(key))
+      .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))[0];
+    const beside = before ? before.col + before.span : after.col - 1;
+    const at = before ? beside : after.col;
     const free = this.freeTableCells(table);
-    if (!free.length) return "No free page column inside the table. Widen the table or remove a column first.";
+    let col = free.includes(beside) && !this.t.grid.columns[beside - 1].hidden ? beside : 0;
+    if (!col && this.t.grid.columns.length < QT_RULES.gridMax) {
+      const tableEnd = table.col + table.span;
+      this.insertGridColumn(at);
+      // The table takes in the new page column also when it lands just before its first or after its last column.
+      if (table.col === at + 1) { table.col = at; table.span += 1; } else if (at === tableEnd) table.span += 1;
+      col = at;
+    }
+    if (!col) col = free[0] || 0;
+    if (!col) return `No free page column inside the table, and the page already has ${QT_RULES.gridMax} columns. Widen the table or remove a column first.`;
     const align = QT_RULES.defaultAlign[key];
-    table.columns.push({ key, label: QT_RULES.defaultLabel[key], col: free[0], span: 1, align, item_align: align });
+    const next = table.columns.findIndex((column) => column.col > col);
+    table.columns.splice(next < 0 ? table.columns.length : next, 0, { key, label: QT_RULES.defaultLabel[key], col, span: 1, align, item_align: align });
+    this.fitTotals();
     return "";
   }
 
@@ -21180,9 +22126,13 @@ class QuoteTemplateDraft {
     const last = table.col + table.span - 1;
     column.col = qtClamp(col, table.col, last);
     if (column.col + column.span - 1 > last) column.span = last - column.col + 1;
+    this.fitTotals();
   }
 
-  setTableColumnSpan(table, column, span) { column.span = qtClamp(span, 1, table.col + table.span - column.col); }
+  setTableColumnSpan(table, column, span) {
+    column.span = qtClamp(span, 1, table.col + table.span - column.col);
+    this.fitTotals();
+  }
 
   // Heading and item rows share the alignment unless the item rows were set apart (as item numbers are).
   setTableColumnAlign(column, align) {
@@ -21339,7 +22289,17 @@ const QT_ICONS = {
 };
 const QT_MINUS = "−";
 const QT_HIDDEN_TRACK_PX = 16;
+// A block dragged within this distance of an edge of the visible page (or past it) scrolls the page that
+// way, faster the closer it gets, up to the step per frame.
+const QT_EDGE_PX = 40;
+const QT_EDGE_STEP_PX = 16;
+// The page area is never shorter than this, even in a very short window.
+const QT_STAGE_MIN_PX = 280;
 const QT_API = "/api/settings/quote-templates";
+// Quote Templates sits inside the Settings window's pricing reference form. Its fields belong to this
+// separate hidden form instead, so their browser checks (a width of 6.125 against a 0.5 step) and the
+// Enter key never touch a pricing reference save.
+const QT_FIELDS_FORM = "qtFieldsForm";
 // Made-up content drawn on the page preview; nothing here comes from a real company or customer.
 const QT_SAMPLE = {
   company: ["Synthetic Exhibits Pte Ltd", "Sample Street, Sample City"],
@@ -21355,6 +22315,7 @@ const QT_SAMPLE_ROWS = [
 
 function qtNode(tag, attrs, kids) {
   const node = document.createElement(tag);
+  if (tag === "input" || tag === "select" || tag === "textarea") node.setAttribute("form", QT_FIELDS_FORM);
   Object.entries(attrs || {}).forEach(([key, value]) => {
     if (value === null || value === undefined || value === false) return;
     if (key === "text") { node.textContent = value; return; }
@@ -21449,6 +22410,15 @@ class QuoteTemplatesSettings {
   el(id) { return document.getElementById(id); }
 
   bind() {
+    if (!this.el(QT_FIELDS_FORM)) {
+      const form = document.createElement("form");
+      form.id = QT_FIELDS_FORM;
+      form.hidden = true;
+      form.noValidate = true;
+      form.addEventListener("submit", (event) => event.preventDefault());
+      document.body.appendChild(form);
+    }
+    document.querySelectorAll("#settingsTemplatesSection :is(input, select, textarea)").forEach((field) => field.setAttribute("form", QT_FIELDS_FORM));
     document.querySelectorAll("[data-settings-section]").forEach((button) => {
       button.addEventListener("click", () => this.setSection(button.getAttribute("data-settings-section"), { focusTab: false }));
       button.addEventListener("keydown", (event) => this.sectionTabKey(event));
@@ -21471,7 +22441,11 @@ class QuoteTemplatesSettings {
     this.el("qtDeleteCancel")?.addEventListener("click", () => this.closeDelete());
     this.el("qtDeleteConfirm")?.addEventListener("click", () => this.confirmDelete());
     document.querySelectorAll("[data-qt-delete-close]").forEach((node) => node.addEventListener("click", () => this.closeDelete()));
-    if (window.ResizeObserver && this.el("qtStage")) new ResizeObserver(() => this.applyZoom()).observe(this.el("qtStage"));
+    if (window.ResizeObserver && this.el("qtStage")) {
+      const observer = new ResizeObserver(() => this.applyZoom());
+      observer.observe(this.el("qtStage"));
+      if (this.el("pricingReferenceEditorBody")) observer.observe(this.el("pricingReferenceEditorBody"));
+    }
     document.addEventListener("click", (event) => {
       if (this.menuOpen && !event.target.closest(".qt-more")) this.closeRowMenu(false);
     });
@@ -21506,9 +22480,7 @@ class QuoteTemplatesSettings {
     }
     this.closeDeleteModal();
     this.menuOpen = null;
-    this.editor = null;
-    this.selectedKey = null;
-    this.selectedCol = null;
+    this.dropEditor();
     this.showView("list");
     this.setSection("pricing", { focusTab: false });
     return true;
@@ -21940,11 +22912,19 @@ class QuoteTemplatesSettings {
     }
   }
 
-  closeEditor() {
-    const rowId = this.editor?.rowId;
+  // Forgets the open template and removes its page and side panel, so no field of a closed editor stays
+  // in the Settings window.
+  dropEditor() {
     this.editor = null;
     this.selectedKey = null;
     this.selectedCol = null;
+    this.el("qtPaperWrap")?.replaceChildren();
+    this.el("qtSide")?.replaceChildren();
+  }
+
+  closeEditor() {
+    const rowId = this.editor?.rowId;
+    this.dropEditor();
     this.setNotice(this.el("qtNameError"), "");
     this.resetCancel();
     this.showView("list");
@@ -22272,8 +23252,22 @@ class QuoteTemplatesSettings {
     return this.zoom;
   }
 
+  // The page area takes the height left in the Settings window below its top, so both of its scroll bars stay
+  // in view while the page scrolls inside it.
+  fitStage() {
+    const stage = this.el("qtStage");
+    const body = this.el("pricingReferenceEditorBody");
+    if (!stage || !body || !body.clientHeight) return;
+    const space = (node, ...names) => names.reduce((sum, name) => sum + (parseFloat(getComputedStyle(node)[name]) || 0), 0);
+    const below = space(stage.parentElement, "paddingBottom", "borderBottomWidth") + space(body, "paddingBottom");
+    const top = stage.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientTop + body.scrollTop;
+    const height = `${Math.max(QT_STAGE_MIN_PX, Math.floor(body.clientHeight - top - below))}px`;
+    if (stage.style.maxHeight !== height) stage.style.maxHeight = height;
+  }
+
   applyZoom() {
     if (!this.editor) return;
+    this.fitStage();
     const zoom = this.currentZoom();
     const wrap = this.el("qtPaperWrap");
     if (wrap.style.zoom !== String(zoom)) {
@@ -22348,36 +23342,106 @@ class QuoteTemplatesSettings {
     const startRow = block.row;
     const zoom = this.currentZoom();
     const rowPx = qtRowPx(draft.t);
+    const scroller = this.el("pricingReferenceEditorBody");
+    const stage = this.el("qtStage");
+    const scrolled = () => (scroller?.scrollTop || 0) + (stage?.scrollTop || 0);
+    const startTop = scrolled();
+    const pointer = { x: startX, y: startY };
     this.dragMoved = false;
     this.zoomLock = zoom;
     if (mode === "span") event.preventDefault();
+    const follow = () => {
+      const index = this.colIndexAt(pointer.x);
+      if (mode === "span") {
+        draft.setSpan(block, index - block.col + 1);
+      } else {
+        draft.setCol(block, startCol + index - startIdx);
+        if (block.area === "header") {
+          // Rows count from where the drag started on the page, so a scroll during the drag moves the block too.
+          const moved = pointer.y - startY + scrolled() - startTop;
+          draft.setRow(block, startRow + Math.round(moved / (rowPx * zoom)));
+        } else {
+          this.reorderAt(draft, block, pointer.y);
+        }
+      }
+      this.renderPaper();
+      this.renderStatus();
+    };
+    let stopEdge = null;
     const stop = this.onPointerEnd((moveEvent) => {
+      pointer.x = moveEvent.clientX;
+      pointer.y = moveEvent.clientY;
       if (!this.dragMoved && Math.abs(moveEvent.clientX - startX) + Math.abs(moveEvent.clientY - startY) < 5) return;
       if (!this.dragMoved) {
         this.dragMoved = true;
         this.selectedKey = key;
         this.selectedCol = null;
         document.body.classList.add(mode === "span" ? "qt-resizing" : "qt-dragging");
+        stopEdge = this.edgeScroll(pointer, follow, mode === "move");
       }
-      const index = this.colIndexAt(moveEvent.clientX);
-      if (mode === "span") {
-        draft.setSpan(block, index - block.col + 1);
-      } else {
-        draft.setCol(block, startCol + index - startIdx);
-        if (block.area === "header") draft.setRow(block, startRow + Math.round((moveEvent.clientY - startY) / (rowPx * zoom)));
-      }
-      this.renderPaper();
-      this.renderStatus();
+      follow();
     }, () => {
       stop();
+      stopEdge?.();
       this.zoomLock = null;
       document.body.classList.remove("qt-resizing", "qt-dragging");
       if (this.dragMoved) {
         this.renderAll();
         this.focusBlock(key);
+        this.keepInView(key);
         setTimeout(() => { this.dragMoved = false; }, 0);
       }
     });
+  }
+
+  // Moves a block below the top section up or down the order while the pointer is past the middle of the block
+  // before or after it and outside the block itself (so a block beside another cannot flip back and forth).
+  reorderAt(draft, block, y) {
+    const middle = (other) => {
+      const box = other && document.querySelector(`#qtPaperWrap [data-block="${draft.keyOf(other)}"]`)?.getBoundingClientRect();
+      return box ? box.top + box.height / 2 : null;
+    };
+    for (let tries = draft.bodyBlocks().length; tries > 0; tries -= 1) {
+      const body = draft.bodyBlocks();
+      const at = body.indexOf(block);
+      const own = document.querySelector(`#qtPaperWrap [data-block="${draft.keyOf(block)}"]`)?.getBoundingClientRect();
+      if (!own) return;
+      const above = middle(body[at - 1]);
+      const below = middle(body[at + 1]);
+      const direction = above !== null && y < own.top && y < above ? -1 : below !== null && y > own.bottom && y > below ? 1 : 0;
+      if (!direction || !draft.moveInOrder(block, direction)) return;
+      this.renderPaper();
+    }
+  }
+
+  // While a dragged block's pointer is near or past an edge of the visible page, scrolls the page that way
+  // (in the page area, and up and down in the Settings window when it reaches its edge) and calls onScroll so
+  // the block follows. Returns the function that stops it.
+  edgeScroll(pointer, onScroll, vertical) {
+    const stage = this.el("qtStage");
+    const scroller = this.el("pricingReferenceEditorBody");
+    const step = (inside) => (inside < QT_EDGE_PX ? Math.ceil(QT_EDGE_STEP_PX * Math.min(1, (QT_EDGE_PX - inside) / QT_EDGE_PX)) : 0);
+    const push = (low, high, at) => (step(at - low) ? -step(at - low) : step(high - at));
+    let frame = 0;
+    const tick = () => {
+      const view = stage.getBoundingClientRect();
+      const box = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      const before = [stage.scrollLeft, stage.scrollTop, scroller ? scroller.scrollTop : 0];
+      stage.scrollLeft += push(view.left, view.right, pointer.x);
+      if (vertical) {
+        stage.scrollTop += push(view.top, view.bottom, pointer.y);
+        if (scroller) scroller.scrollTop += push(Math.max(box.top, 0), Math.min(box.bottom, window.innerHeight), pointer.y);
+      }
+      if (stage.scrollLeft !== before[0] || stage.scrollTop !== before[1] || (scroller && scroller.scrollTop !== before[2])) onScroll();
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }
+
+  // Scrolls just enough to show the whole block, sideways too.
+  keepInView(key) {
+    document.querySelector(`#qtPaperWrap [data-block="${key}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   startWidthDrag(event, index) {
@@ -22435,6 +23499,7 @@ class QuoteTemplatesSettings {
     this.selectedCol = null;
     this.renderAll();
     this.focusBlock(key);
+    this.keepInView(key);
   }
 
   /* ---------- Side panel ---------- */
@@ -22589,7 +23654,7 @@ class QuoteTemplatesSettings {
     }
     position.appendChild(qtNode("p", { class: "qt-help", text: header
       ? "Drag it on the page, or use the arrow keys. Shift and arrow keys change its size."
-      : "Drag it sideways on the page, or use the arrow keys. Up and down change its order." }));
+      : "Drag it on the page, or use the arrow keys. Up and down change its order." }));
     side.appendChild(position);
 
     if (block.type === "logo") {

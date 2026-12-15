@@ -290,3 +290,80 @@ and the proof of migration 014. It uses a fresh, time-bounded read-only
 transaction with both PostgreSQL roles checked as `sqag_runtime`. A failed check
 exits with status 2 and a support reference before reconciliation or listener
 creation. Flag-off and staff-only startup skip this proof.
+
+### Quotation API private uploads (016)
+
+`sqag_quote_upload_attempts` records the workspace, service owner, scope,
+backend identity and deadline before any object write. Each immutable file
+version lives in `sqag_quote_upload_files`. Runtime reserves versions, advances
+their write state and attaches the complete attempt in the transaction that
+creates the quote request, job and receipt. The workspace-bound foreign keys
+restrict deletion of attached requests and referenced custody rows. Runtime
+has no delete or truncate grant for these tables.
+
+Maintenance can fence an expired attempt and record an exact-version hold
+decision or deletion outcome in `sqag_quote_upload_cleanup`. It cannot attach
+attempts or change file metadata. Runtime cannot read or change cleanup or
+hold state. Cleanup is exercised with a synthetic backend. An unknown hold,
+potentially late PUT or indeterminate DELETE keeps the exact version available
+for reconciliation. Committed objects remain outside physical cleanup.
+
+An interrupted claim can be replaced before it authorises a DELETE. The new
+token prevents the previous worker from issuing the mutation. Once the claim
+authorises the DELETE, a restart can settle it only from authoritative absence
+of that exact file version and a fenced writer. It makes no second DELETE.
+A hold requested during a possible DELETE stays pending until the claim is
+settled.
+
+The later storage composition must supply a stable backend identity bound to
+the actual provider namespace. It must also require the 016 schema and privilege
+inventory and the new `sqag_quote_api_uploads_ready(text)` proof. That function
+exposes only the existence of the exact ID and checksum at ledger sequence 15.
+Runtime has execute permission without a grant option. The ledger stays
+migrator-only.
+
+### Quotation API staged results (017)
+
+`sqag_quote_result_attempts` binds a staged batch to the workspace, request, job,
+source upload attempt, pricing revisions, claim generation and backend identity.
+`sqag_quote_result_files` reserves each output version and its expected size and
+digest before the write. Runtime may update only the attempt's abandonment,
+commit and render-provenance fields and each file's write state. Its readiness
+proof requires the complete 017 schema and exact runtime privilege inventory;
+requiring results also requires the 016 upload schema.
+
+Runtime can execute `sqag_quote_api_lock_active_workspace(text)` to hold a
+shared row lock on the named active sandbox workspace for the current result
+transaction. The function returns a boolean, and workspace writes remain with
+the operator. Only runtime receives an execute grant. Terminal publication
+and result metadata reads take the workspace lock before request locks. The
+two artifact metadata checks each have their own transaction, with storage
+verification between them.
+
+Maintenance reads attempts and files, may mark attempts abandoned, and owns the
+cleanup state. Neither role can delete result rows or read the migration ledger.
+The 017 readiness function exposes only the existence of its exact ID and
+checksum at ledger sequence 16.
+
+### Quotation API service custody (018)
+
+`sqag_quote_job_authority` records the tenant, caller, operation and authority
+revision each service job was admitted under. `sqag_quote_api_spend_attempts`
+reserves each provider send before it happens and settles it afterwards.
+`sqag_quote_api_events` holds content-free service events (ids, closed kinds,
+outcome codes and ordinals only).
+
+Runtime can read and insert authority and spend-attempt rows, and may update
+only the spend attempt's state, outcome, cost, token counts and settled time.
+Runtime can only insert event rows: it cannot read, change or delete them.
+Maintenance has read-only access to all three tables. Neither role can delete
+or truncate them. Its readiness proof requires the complete 018 schema and
+exact runtime privilege inventory; requiring service custody also requires the
+016 upload and 017 result schemas. The 018 readiness function exposes only the
+existence of its exact ID and checksum at ledger sequence 17.
+
+The runtime role may select, insert and update quote generation admission
+records (`sqag_quote_generation_admissions`). The maintenance role has no
+direct grant on them. They hold ids, a counter, a draft version hash and a
+timestamp only. Quote deletion removes them through the composite foreign key
+after the existing quote deletion checks.

@@ -21,7 +21,10 @@ table use the workspace default. A tagged template that was deleted falls back
 to the workspace default and the quote says so. Profiles do not choose a
 template: a choice stored by an earlier release is kept but never read, and a
 profile's own layout workbook is never used for the layout (it stays stored
-with the profile, and the publication proof still records its digest). A quote
+with the profile, and the publication proof still records its digest). The
+publication proof and the run record's input binding also name the template a
+quote used by id, save number and digest (the run record keeps the full
+definition beside it). A quote
 made earlier with a profile workbook is laid out with its pricing reference's
 template when it is generated again.
 
@@ -168,7 +171,7 @@ in half-point steps, `bold`, `italic`, `color`, `align`: `left`, `center` or
 | `logo` | header | `logo`: `width_mm` 5 to 120 and no wider than the block, `height_mm` 5 to 80 (the picture's box, which may extend below the block's rows), `align`, `valign` (`top`, `middle`, `bottom`: place the box inside the block's cells), `keep_aspect`, `repeat` (also show it at the same place on every later page) | at most 1 |
 | `company_details` | header | `fields` from `header_lines`, `project_number`, `blank` | at most 1 |
 | `client_details` | header | `fields` from `client_name`, `client_address`, `attention`, `client_title`, `blank`; `address_rows` 1 to 6; `indent_cols` 0 to span-1 | at most 1 |
-| `quote_details` | header | `fields` from `quote_date`, `project_title`, `project_number`, `blank` | at most 1 |
+| `quote_details` | header | `fields` from `quote_date`, `project_title`, `project_number`, `blank`; each field in at most one `quote_details` block, so the date and the title can be separate blocks | at most 3 |
 | `item_table` | body | `currency_row` (bool); `columns`: 2 to 8 of `{key, label (0 to 40), col, span, align}` | exactly 1 |
 | `totals` | body | `label_col` and `currency_col` (0 for none) inside the block | exactly 1 |
 | `terms`, `notes` | body | none; span at least 2 (number column and text) | at most 1 each |

@@ -1,12 +1,19 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-02
+Last updated: 2026-12-13
+
+Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
 Sources of truth: `.github/workflows/ci.yml`, `.github/workflows/plain-text.yml`,
-and the two Toolkit Programme Sweep workflows
-(`toolkit-programme-sweep-gate.yml` and `toolkit-programme-sweep.yml`).
+the three personal-data workflows (`personal-data-guard.yml`,
+`personal-data-push.yml` and `personal-data-sweep.yml`),
+`dependency-auto-merge.yml`, and the two Toolkit
+Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
+`toolkit-programme-sweep.yml`).
 
-The cloud programme sweep runs on pushes to `main` or by dispatch. The hourly
+The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
+night on its own schedule (cron `23 19 * * *` UTC, 03:23 SGT) as the drift
+audit, a full pass (`refresh --full`) that rereads every task. The hourly
 gate also starts it on `main` after eligible repository activity or CI.
 When no sweep is running, most activity waits an hour after the latest sweep
 run. Closing an issue can start a sweep immediately unless one is already queued
@@ -108,10 +115,13 @@ or deployment behaviour changes accompany this test.
 ## Active Workflow
 
 - Workflow name: `CI`
-- Triggers: pull requests, pushes to `main`, and manual `workflow_dispatch`
+- Triggers: pull requests and pushes to `main` only, so each commit gets one run
+  of its required check (`Quote Basis click budget`). There is no manual start:
+  a manual run could give a pull request's commit a second run whose result hides
+  the first. To rerun CI, use "Re-run jobs" on the pull request's own run.
 - Permissions: read-only repository contents
 - Every checkout binds to the pull request's exact `pull_request.head.sha`, or
-  to `github.sha` for push/manual runs; hosted results therefore identify the
+  to `github.sha` for pushes to `main`; hosted results therefore identify the
   tested source head instead of relying on a synthetic pull-request merge ref.
 - Every action is pinned to the full commit SHA of its release, with the version
   in a comment; Dependabot's GitHub Actions updates move both together.
@@ -122,13 +132,30 @@ or deployment behaviour changes accompany this test.
 
 ## Plain-Text Check
 
-- Workflow: `.github/workflows/plain-text.yml`; runs on pull requests and pushes to every branch.
+- Workflow: `.github/workflows/plain-text.yml`; runs on pull requests and pushes to `main` only, so each commit gets one run of this required check.
 - Uses read-only repository contents, pinned checkout and Node actions, no persisted checkout credentials, and a ten-minute timeout.
 - Checks the exact pull-request head or pushed commit with Node 22 and no additional dependencies or secrets.
 - Runs `.github/scripts/plain-text-check.cjs` using `.github/plain-text.json` with the default reference rules and no custom banned terms.
 - Existing documentation references are recorded once in `.github/plain-text-baseline.json`; new references fail and the baseline can only shrink.
 - Rewrite failures in plain English, then run `node .github/scripts/plain-text-check.cjs`; use `--prune-baseline` after removing old references.
-- The existing application workflow and its security gates are unchanged. No deployment job or required branch-protection check is added.
+- The existing application workflow and its security gates are unchanged. No deployment job is added. Its `plain-text` check is required by the rulesets (see Required Checks).
+
+## Personal Data Checks
+
+All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with Node 22, pinned checkout and Node actions, full history, no persisted checkout credentials and a read-only token. They look for an email address, a phone number or a WhatsApp number link, and their output names the place and the kind only, never the value.
+
+- `Personal data guard` (`.github/workflows/personal-data-guard.yml`, job `personal-data`): runs on pull requests (opened, edited, reopened, synchronize) and on pushes to `main`. Checks every commit's file content, file names, commit and tag messages and branch name, and the pull request title and body (also for real home-folder paths and AI attribution); editing the title or body runs it again. A newer run for the same pull request cancels the older one. Fifteen-minute timeout. Required by the rulesets.
+- `Personal data push scan` (`.github/workflows/personal-data-push.yml`, job `personal-data-push`): runs on pushes to every branch except `main` and on every tag, checking only the commits the push added. An early warning under its own job name, so it never counts as the required `personal-data` check. Fifteen-minute timeout. Not required.
+- `Personal data sweep` (`.github/workflows/personal-data-sweep.yml`, job `sweep`): started by hand only (`workflow_dispatch`). A report-only look at every tracked file, commit message, pull request title and body, and issue, pull request and review comment; its token reads contents, issues and pull requests and it changes or posts nothing. Sixty-minute timeout. Not required.
+
+## Dependency Auto-Merge
+
+- Workflow: `.github/workflows/dependency-auto-merge.yml` (a Toolkit copy; change the Toolkit template, not this file).
+- Current setting (since 2026-12-04): `.github/toolkit-programme.json` sets `dependency_updates` to `{"auto_merge": "patch-minor", "github_actions": "owner"}` with no held packages, and the repository allows auto-merge. So pip, npm and Docker patch and minor updates merge on their own once the required checks pass (the botocore update on 2026-12-07 and the grouped pip update on 2026-12-13 merged this way), and GitHub Actions updates wait for the owner.
+- Triggers: pull requests (opened, reopened, synchronize, edited). Both jobs run only on pull requests Dependabot opened, and never check out the pull request's code; they use only the built-in token, with contents and pull-request write rights for these jobs alone.
+- `Dependency auto-merge`: when Dependabot itself pushed, turns on GitHub auto-merge (merge commit, pinned to the head it checked) for a patch or minor update only when the pull request targets the default branch, the programme binding there sets `dependency_updates.auto_merge` to `patch-minor`, an active ruleset requires a status check, every commit is Dependabot's and signed, and the package is not held. Otherwise it leaves one comment naming why and keeps the pull request for the owner. Major updates, minor updates from a 0.x version, any update from a 0.0.x version, updates whose maintainers changed and GitHub Actions updates (unless the binding sets `github_actions` to `auto-merge`) always wait for the owner; a patch update from a 0.x version (for example 0.4.1 to 0.4.2) can auto-merge. GitHub then merges only after every required check passes. Five-minute timeout.
+- `Dependency auto-merge off after a change by someone else`: when anyone but Dependabot pushes to or re-runs the pull request, or its base branch changes, turns auto-merge off again, confirms it is off (or fails) and comments once. Five-minute timeout.
+- Not a required check.
 
 ## Active Jobs
 
@@ -193,16 +220,39 @@ or deployment behaviour changes accompany this test.
   no line naming it by its most specific name in the Controls column of
   `docs/internal-uat.md`, when a line names an id, data attribute or class the
   app no longer has or a name the check cannot read, or when
-  `docs/internal-uat-controls-allowlist.json` is out of date. Controls it cannot
-  name (made with `document.createElement`, with attributes joined from a string
-  variable, or with no id, data attribute or own class) are listed there by kind
-  with their exact count and a reason, so a new one fails. Messages and the
-  testing plan are not read. Not a required check. Its unit tests
+  `docs/internal-uat-controls-allowlist.json` is out of date. A data attribute
+  with a fixed value is named with it, a listing covers only the same name, so
+  a new value of a listed attribute fails, and a control with several most
+  specific names needs every one listed. A listed data attribute that is no
+  control's name fails unless the allow-list gives a reason. Controls it cannot name (made with
+  `document.createElement`, with attributes joined from a string variable, named
+  only by the form they sit in, or with no id, data attribute or own class) are
+  listed there by kind with their exact count and a reason, so a new one fails.
+  It does not catch a new control whose names a line already lists for another
+  control (a second button with the same fixed value, or the same data attribute
+  with a computed value), a listed id, class or link path that names a screen or
+  panel and is later taken by a new control, a control that replaces another of
+  the same counted kind, or a helper called again with new arguments. Messages and the testing plan are
+  not read. Not a required check. Its unit tests
   (`tests.test_uat_checklist_controls`, synthetic pages only) run in
   `Validate app`'s unit step; the repository itself is checked only here.
 - Before the readiness check, `Validate app` provisions the hosted Ubuntu
   runtime with `libreoffice-calc`, `fontconfig`, `fonts-liberation`, and
   `fonts-crosextra-carlito` using the runner's package manager.
+- Runner apt sources: the `ubuntu-24.04` runner image ships a
+  `packages.microsoft.com` apt source that no CI job installs from. On 14 Dec
+  2026 it answered 403 on at least nine CI runs, and `apt-get update` then failed the job
+  before any test ran. So each job that runs apt-get or
+  `playwright install --with-deps` (the three `Validate app` work jobs and the
+  click budget test) first runs `sudo "$(command -v python)"
+  scripts/ci_drop_apt_source.py --host packages.microsoft.com`. It deletes each
+  file in `/etc/apt/sources.list.d` whose every active entry fetches from that
+  host, refuses (deleting nothing) when the host is in `sources.list` or shares
+  a file with another host, and fails if any entry still uses it afterwards.
+  Ubuntu's own sources stay, so a real install failure still fails the job; there
+  is no retry. `tests/test_ci_apt_sources.py` runs the script on runner-shaped
+  apt folders and fails when any workflow job runs apt-get, `apt` or a Playwright
+  system-dependency install without that exact step earlier in the job.
 - Deployed Nixpacks uses the already-pinned Nixpkgs archive and Nix package
   attributes, rather than the Ubuntu Apt names used by CI:
 
@@ -228,19 +278,101 @@ or deployment behaviour changes accompany this test.
   fontconfig resolution for the canonical Arial/Calibri presentation families
   (including the pinned Linux metric-compatible Liberation Sans/Carlito
   providers) before the real rendered-PDF regression runs.
-- `Validate app`: runs after retrospective fixture integrity/result and security gates pass.
-- `Quote Basis click budget`: runs after the retrospective fixture and security
-  gates pass, on `ubuntu-24.04` with a 20-minute timeout and no secrets. It
-  installs the locked Node and Python dependencies and Playwright Chromium, then
-  runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
+- `Validate app` is split into three work jobs that run side by side, plus a
+  final job that keeps the `Validate app` name. The three work jobs start after
+  the retrospective fixture and security gates pass (`!cancelled()` with those
+  three results, so they also start when `nixpacks-contract` failed), each on
+  `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
+  disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, the runner apt source drop, LibreOffice and fonts with the readiness check,
+  `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
+  assertion). Each has its own service container, so database tests stay one at
+  a time inside a job and never share a database server.
+  - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
+    JavaScript and Python syntax, the three guards, the runtime privilege
+    contract, then the seven browser smokes.
+  - `Validate app: Python tests (N/4)` (`validate-python`): a matrix of four
+    legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
+    N --of 4`, which discovers exactly as `python -m unittest discover -s tests`
+    does, refuses when the discovered files differ from
+    `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
+    to legs by the measured times in `tests/test-times.json` (longest first into
+    the lightest leg; new files spread by the median time) and runs its own files
+    in one process. Each leg uploads a JSON report of every test id it started
+    and the seconds per file (artifact `python-test-report-N`, kept 30 days).
+  - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
+    contract, then `npm run playwright:rehearsal-check`.
+  - `Validate app` (`validate`): a required check on `main` (see Required
+    Checks below). It waits for the three work jobs with
+    `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
+    run was cancelled (see Waiting checks below). Right after checkout its wait
+    step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
+    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all three succeeded. It
+    then runs `python scripts/check_ci_test_shards.py --of 4`, which fails unless
+    every leg reported, all legs ran this commit with the same discovered tests
+    and the same plan, each leg ran exactly its planned files, the legs together
+    started every discovered test exactly once (tests a class or module set-up
+    skipped count once), each file ran only tests whose class it defines (a
+    TestCase class one test file imports from another would run again there
+    under another module name, with ids that differ only in that name), no test
+    failed, every file ran at least one test, and each file and leg stayed within
+    its time budget. The summary lists the leg times, the slowest files and every
+    skipped test.
+  - Time budgets: `tests/test-times.json` holds the measured seconds per file,
+    a 900-second test-time budget per leg and a 300-second budget per file,
+    raised for a named file only with a recorded reason. `.github/ci-checkup.json`
+    sets a 20-minute job budget for the CI check-up.
+- `ci.yml` has a concurrency group per pull request (each push to `main` gets
+  its own). A new push to a pull request (or reopening
+  it) cancels the older run of that pull request: GitHub stops its queued and
+  running jobs, including the three `Validate app` work jobs and the click budget
+  test, and skips their remaining browser steps. The new run starts once that
+  cancel completes (about 30 seconds when measured on 13 Dec 2026, 20 before the
+  waiting checks below ran on cancel) instead of waiting for the old work to end.
+  This works because no Validate app job, click budget job or any of their steps
+  uses `always()`, except the job condition of the two waiting checks (the
+  coverage guard rejects it there): GitHub never cancels a running job or step whose
+  condition is still true, and `always()` always is (a click budget test that
+  ran in the same `always()` job as its wait step kept running 1m50s after a
+  cancel). The three Validate app work jobs use `!cancelled()` and the click
+  budget test the default condition instead; both turn false once the run is
+  cancelled. A title or body edit starts no `ci.yml` run.
+- Waiting checks: `Validate app` and `Quote Basis click budget` are the only
+  jobs with `if: ${{ always() }}`, and they only wait (the click budget's wait
+  is its whole job; `Validate app` adds the short exactly-once check). GitHub
+  counts a skipped job as passed, and `!cancelled()` would skip them when their
+  run is cancelled before they start. With `always()` they start even then, and
+  their wait step fails on the cancelled jobs: in a run cancelled before they
+  started, and in one cancelled while the click budget test ran, both ended as
+  failed on the older commit within about 30 seconds. A cancelled run can no
+  longer report either check as passed; the new commit gets its own run and its
+  own results. The coverage guard requires exactly `if: ${{ always() }}` on both
+  and rejects `always()` in any of their steps.
+- `Quote Basis click budget: test` (`quote-basis-click-budget-test`): runs after
+  the retrospective fixture and security gates pass (the default condition, so a
+  failed gate skips it and a cancel stops it), on `ubuntu-24.04` with a 20-minute
+  timeout and no secrets. It installs the locked Node and Python dependencies,
+  drops the runner's Microsoft apt source and installs Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
   in `scripts/lib/basis-click-probe.mjs`, shared with Pass A of the live-data test). It
   fails when a Quote Basis tick or X writes the browser copy more than once,
   rewrites unchanged reference files, re-renders or rebuilds the list, saves the
   quote more than once per burst or later than 1.5 s after the click, sends files the server already has, or goes
   over its byte, long-frame or input-to-paint budget. It does the same on that
   quote reopened at the largest real quote's size, where the byte budgets come
-  from the quote's own browser copy. It is a required check on
-  `main` (see Required Checks below).
+  from the quote's own browser copy.
+- `Quote Basis click budget` (`quote-basis-click-budget`): a required check
+  on `main` (see Required Checks below). It waits for the three gates and the
+  test job with `if: ${{ always() }}` and a 5-minute timeout, checks out, and
+  runs only its wait step, so a failed or cancelled job can never skip it into
+  a pass.
+- Both waiting checks run the same wait step, `node repo/scripts/run-tests.cjs
+  --verify-jobs <job id>` with `TEST_LEGS: ${{ toJSON(needs) }}`: it exits 1 when
+  any job the check waits for failed, was skipped or cancelled, or is missing
+  from `needs`, and 2 on unreadable input. Each set in the script equals its
+  job's `needs`. This is the one wait command Toolkit's governance check accepts
+  as proof, hence the `repo/scripts/` path; the file runs no tests.
+  `tests/test_ci_coverage_matrix.py` pins both steps, checks each set against
+  its job's `needs` and runs the command on passing, failing, skipped,
+  cancelled and missing jobs.
 
 ## Validate App Checks
 
@@ -274,14 +406,16 @@ or deployment behaviour changes accompany this test.
   does not prove live PDF success. The hosted readiness step and the real
   workbook-to-PDF/render regression provide the converter/runtime proof; the
   Nixpacks contract job separately verifies the locked `libreoffice` binding.
-- Runs `python scripts/validate_dynamic_pricing_reference_rules.py` to keep pricing-reference matching data-driven and block source-code semantic family/synonym packs.
+- Runs `python scripts/validate_dynamic_pricing_reference_rules.py` to keep pricing-reference matching data-driven and block source-code semantic family/synonym packs. It also scans every industry trade know-how pack (`templates/trade-know-how/*.json`): pack schema, and no pricing reference or profile ids, id-shaped tokens, word-to-row mappings, or row, fixture, profile or company names.
 - Runs `python scripts/scan_sensitive_fixtures.py --fail-on-review` so review-level sensitive fixture findings fail CI.
 - Runtime privilege-contract static validation runs `python scripts/validate_runtime_privilege_contract.py`; the canonical manifest, complete unfiltered protected-role membership evaluation across parent/member/grantor positions, closed runtime-as-member/provider-control schema, exact six-column membership tuple, fourteen-key bounded verification-query set, independent executable-token contracts, exact publication-artifact column authority, the legacy `sqag_quote_artifacts` view read, the Boundary B owner-authority model, complete `r`/`S`/`f`/`n`/`T` default-ACL object-class binding, and repository requirement binding fail closed.
 - Disposable PostgreSQL 17 runtime privilege-contract tests exercise the fourteen canonical query keys, exact result shapes, the automatic creator-admin control edge with ADMIN true, INHERIT false, and SET false, creator REVOKE non-removability, absence of inherited/SET/effective runtime authority, the real publication checksum-backfill path and its prescribed legacy `sqag_quote_artifacts` view read, the exact Boundary B owner authority split for database/schema ACL and PUBLIC TEMPORARY operations, complete table/column privilege matrices, complete default-ACL object classes, and database/schema grant-option semantics with disposable service databases and roles only. The hosted exact-head evidence must report zero skips.
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
-- Runs `python -m unittest discover -s tests` without validation-scope overrides,
-  including fresh and saved Modify/restoration browser pricing checks.
+- Runs the whole `python -m unittest discover -s tests` set without
+  validation-scope overrides, split into the four Python test legs and proved
+  complete by the `Validate app` job, including fresh and saved
+  Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
   geometry regression, including canonical workbook styles, dimensions, bold
   headers, merges/header placement, logo aspect/no-overlap, print area,
@@ -298,11 +432,11 @@ or deployment behaviour changes accompany this test.
   its argument, base-URL and read-only refusals. It runs every profile twice: once on a file-storage server,
   and once on a database-storage server in live's modes (`SQAG_STORAGE_MODE=database`,
   `SQAG_ARTIFACT_STORAGE_MODE=object`) built by `tests/disposable_database_mode.py`: a uniquely named
-  database on the job's disposable PostgreSQL 17 service, migrations through 011 as on live, the runtime
+  database on the job's disposable PostgreSQL 17 service, migrations through 019 (live's 013 plus the 014 to 019 batch the next release applies first; the app needs 019), the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
   created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All eight browser steps remain gated by the successful
-  `runtime_prerequisites` privilege-contract validation, including after a
-  Python test failure.
+  `runtime_prerequisites` privilege-contract validation in their own job (the
+  seven smokes in the checks job, the rehearsal check in its own job).
 - The default app smoke covers reload, saved reopen and generation recovery,
   then runs the isolated mocked-provider pricing/current-XLSX checks. The separate
   recovery step also checks expired jobs do not resume and pricing-reference
@@ -333,17 +467,9 @@ or deployment behaviour changes accompany this test.
 - Last CI check-up: 2026-11-25, against e8af155 with job times and required
   checks read from GitHub. It found 13 unpinned action references in `ci.yml`,
   now pinned. Left as they are, each with its reason:
-  - No job-time budget: `Validate app` took 38 minutes on average and 46 at most
-    over the last ten green runs on `main`, every other job at most about three. A
-    budget set to fit that would hide it; splitting the job comes first.
   - Three browser scripts no test reaches (`playwright-dashboard-auth-recovery`,
     `playwright-forensics-feedback`, `playwright-live-seeded-ai-check`): run by hand,
     not package scripts, and too large to test or retire in passing.
-  - No concurrency group on `ci.yml`: `Validate app` and its browser steps keep
-    `always()`, so GitHub does not cancel that job while it runs. A group would
-    make a new push wait for the old job instead of replacing it. Dropping
-    `always()` for speed alone would loosen the gate: a cancelled run could skip
-    `Validate app`.
   - No concurrency group on the plain-text check: the workflow follows Toolkit's
     template, which has none, and it takes seconds.
   - `continue-on-error` on the sweep's two token steps: Toolkit-managed workflow.
@@ -359,10 +485,13 @@ or deployment behaviour changes accompany this test.
 - GitHub repository settings (free on a public repository): Dependabot security
   updates, secret scanning with push protection, CodeQL default setup and private
   vulnerability reporting are on.
-- Dependabot opens weekly version updates for pip, npm and GitHub Actions. npm
-  and GitHub Actions group patch and minor updates after a short cooldown (three
-  days for npm, seven for GitHub Actions); pip has neither. Nothing merges on its own: every update PR waits
-  for review.
+- Dependabot opens weekly version updates for pip, npm, GitHub Actions and the
+  `blender_helper` Docker image. pip, npm and GitHub Actions group patch and
+  minor updates; npm, GitHub Actions and Docker wait a short cooldown first
+  (three days for npm, seven for GitHub Actions and Docker); pip has no
+  cooldown. pip, npm and Docker patch and minor updates merge on their own once
+  the required checks pass; GitHub Actions, major, early-version (see Dependency
+  Auto-Merge) and held updates wait for the owner's review.
 
 ## Deploy Runtime Gate
 
@@ -391,7 +520,10 @@ or deployment behaviour changes accompany this test.
 - All five maintained inference operations require `OPENROUTER_API_KEY` and
   explicit `OPENROUTER_<SUFFIX>_MODEL`,
   `OPENROUTER_<SUFFIX>_REASONING_EFFORT` and
-  `OPENROUTER_<SUFFIX>_PROVIDER_ONLY` settings in the deployed process environment.
+  `OPENROUTER_<SUFFIX>_PROVIDER_ONLY` settings in the deployed process environment,
+  and the two draft routes also need `OPENROUTER_DRAFT_INPUT_TOKENS` and
+  `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS` (each model's input size, which sets the
+  draft's pricing reference size stop).
   The suffixes, timeout and required privacy/routing settings are defined in
   [the gateway contract](ai-gateway.md). Each operation captures one immutable
   configuration for payload validation, transport and telemetry. Missing, blank
@@ -514,16 +646,39 @@ or deployment behaviour changes accompany this test.
 
 ## Required Checks
 
-The `protect-main` repository ruleset on the default branch requires changes to
-arrive through a pull request, blocks deleting the branch, and requires one
-status check from GitHub Actions to pass before a merge:
+Three active repository rulesets (read 2026-12-14):
 
-- `Quote Basis click budget` (owner approval 2026-11-19). Branches do not need
-  to be up to date with `main` before merging.
+- `protect-main` (default branch): changes arrive through a pull request (merge
+  commits only), the branch cannot be deleted, and four status checks from
+  GitHub Actions must pass.
+- `Toolkit: protected default branch` (default branch): the same pull request
+  rule and the same four checks.
+- `Toolkit: no force pushes` (every branch): blocks force pushes.
 
-No other check is required by GitHub; the remaining CI jobs are checked green on
+The required checks, on both default-branch rulesets:
+
+- `Quote Basis click budget` (owner approval 2026-11-19).
+- `personal-data` (the Personal data guard).
+- `plain-text` (the Plain-Text Check).
+- `Validate app` (the full app test suite; owner approval 2026-12-14, after it
+  was green on `main` six runs in a row).
+
+Both rulesets require branches to be up to date with `main` before merging. No
+other check is required by GitHub; the remaining CI jobs are checked green on
 the exact pull request head before every merge but are not enforced by the
-ruleset.
+rulesets.
+
+`Validate app` became required on 14 Dec 2026 (owner step 1A on the CI task), on both
+default-branch rulesets and in `.github/toolkit-programme.json`'s
+`required_checks`.
+
+## CI Check-up
+
+Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
+
+- CHECK `speed.slots`: a run starts 16 jobs (15 read from past runs, plus the click budget test job), so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+
+The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 
 ## Not Configured
 

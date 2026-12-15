@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import csv
 import dataclasses
 import hashlib
 import inspect
@@ -27,6 +28,8 @@ from tests import quote_steps_support as sup
 from tests import test_runtime_privilege_contract as runtime
 from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.publication_storage_support import s
+from tests.test_api_projection import money_draft
+from webapp import api_projection, quote_outcome
 from webapp import quote_service as qs
 from webapp import quote_steps
 from webapp.ai_gateway import OPENROUTER_RESPONSES_URL
@@ -76,6 +79,26 @@ def last_job(world, request_id):
     return qs._row(rows[0], ("job_id",))["job_id"]
 
 
+def deferral_draft():
+    """A synthetic analysis: one line the reference prices by catalogue row, one it has no row for."""
+    return {
+        "quote_basis_sections": [
+            {"id": "sec-floor", "title": "Floor Design", "lines": [
+                {"id": "b1", "tag": "Include", "text": "Synthetic raised platform", "confidence_pct": 90,
+                 "quantity": 36, "unit": "sqm"}]},
+            {"id": "sec-gfx", "title": "Graphics", "lines": [
+                {"id": "b2", "tag": "Confirm", "text": "Workspace printed graphics", "confidence_pct": 95,
+                 "pricing_keyword": "workspace-row", "quantity": 12, "unit": "sqm"}]},
+        ],
+        "line_items": [
+            {"section": "Floor Design", "description": "Synthetic raised platform", "quantity": 36, "unit": "sqm",
+             "source_basis_line_id": "b1"},
+            {"section": "Graphics", "description": "Workspace printed graphics", "quantity": 12, "unit": "sqm",
+             "pricing_keyword": "workspace-row", "source_basis_line_id": "b2"},
+        ],
+    }
+
+
 def priced(world, **create):
     accepted = world.create(**create)
     world.runner.run_once()
@@ -95,6 +118,62 @@ class StepsCases:
     def admin_opener(self):
         return None
 
+    def test_private_upload_runs_through_the_real_draft_core_before_synthetic_analysis(self):
+        from tests.test_quote_upload_storage import RecordingProvider, create_body
+        from webapp.object_storage import S3CompatibleObjectStorageBackend
+        from webapp.quote_uploads import PrivateUploads
+
+        with self.world() as world:
+            world.share_profile_with_workspace()
+            provider = RecordingProvider(lambda: None)
+            backend = S3CompatibleObjectStorageBackend(
+                bucket="synthetic-uploads", client=provider, private_get_object=provider.get_object,
+            )
+            config = {"connections": world.connections, "dialect": world.dialect, "clock": lambda: world.now}
+            uploads = PrivateUploads(**config, backend=backend, backend_id="synthetic-uploads")
+            service = qs.QuoteService(**config, authority=world.authority, new_id=world.new_id, uploads=uploads,
+                                      jobs=world.jobs)
+            runner = qs.QuoteJobRunner(**config, steps=world.steps, uploads=uploads, jobs=world.jobs)
+            context = dataclasses.replace(world.straight(), caller_policy="confirm_first")
+            receipt = service.create_from_uploads(
+                context, idempotency_key="synthetic-accept", raw_body=create_body(notes="Synthetic booth notes."),
+            )
+            self.assertTrue(runner.run_once())
+            self.assertEqual(world.request(receipt.request_id).state, "awaiting_confirmation")
+            self.assertEqual(world.provider.call_count, 1)
+            self.assertEqual(world.provider.call_args.args[0]["project"]["known_details"], "Synthetic booth notes.")
+            self.assertEqual(world.designs.reads, 0)
+
+            expired = service.create_from_uploads(
+                context, idempotency_key="synthetic-expiry", raw_body=create_body(),
+            )
+            deadline = world.request(expired.request_id).uploads_expire_at
+            world.now = deadline - 1
+            read_manifest = uploads.manifest
+            real_draft = world.steps.draft_private
+            entering_analysis = False
+
+            def read_at_deadline(*args):
+                files = read_manifest(*args)
+                if entering_analysis:
+                    world.now = deadline
+                return files
+
+            def draft_with_clock(request, contents, *, before_analysis, spend):
+                def analyse():
+                    nonlocal entering_analysis
+                    entering_analysis = True
+                    before_analysis()
+
+                return real_draft(request, contents, before_analysis=analyse, spend=spend)
+
+            with (mock.patch.object(uploads, "manifest", side_effect=read_at_deadline),
+                  mock.patch.object(world.steps, "draft_private", side_effect=draft_with_clock)):
+                self.assertTrue(runner.run_once())
+            self.assertEqual(world.job(expired.job_id).error_code, "RESULT_EXPIRED")
+            self.assertIsNone(world.job(expired.job_id).paid_step)
+            self.assertEqual(world.provider.call_count, 1)
+
     def test_confirm_first_walk_runs_the_real_cores_and_writes_no_staff_rows(self):
         with self.world() as world:
             staff_rows = world.staff_rows()
@@ -106,9 +185,8 @@ class StepsCases:
             basis = record.json("basis_json")
             self.assertEqual(basis["status"], "drafted")
             self.assertFalse([key for key in basis if key.startswith("_")])
-            # One paid call, marked before it ran; the notes reached the analysis as known details.
+            # One paid call; the notes reached the analysis as known details.
             self.assertEqual(world.provider.call_count, 1)
-            self.assertEqual(world.spend.marks, [(rid, 0)])
             sent = world.provider.call_args.args[0]
             self.assertEqual(sent["project"]["known_details"], "Synthetic note: confirm the back wall graphics.")
             self.assertEqual(len(sent["images"]), 1)
@@ -164,6 +242,110 @@ class StepsCases:
             self.assertEqual(world.renders, 1)
             self.assertEqual(set(record.json("result_json")["artifacts"]), {"xlsx"})
 
+    def test_straight_through_accepts_price_later_offers_and_exports_with_no_confirm_call(self):
+        # S7-3 (#334 Gap A): a line the reference has no row for is accepted as priced later, as the
+        # staff page's accept does, so the request reaches export in one run with that line "to be
+        # discussed", never dropped and never priced.
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            staff_rows = world.staff_rows()
+            rid = world.create(world.straight()).request_id
+            world.runner.run_once()
+            record = world.request(rid)
+            self.assertEqual(record.state, "completed")
+            # The receipt's binding names no stored quote session: nothing staff-side was written.
+            self.assertEqual(world.staff_rows(), staff_rows)
+            self.assertEqual(world.provider.call_count, 1)
+            priced = record.json("priced_json")
+            rows = {row["source_basis_line_id"]: row for row in priced["line_items"]}
+            self.assertRegex(rows["b1"].get("deferred_pricing") or "", "^[0-9a-f]{64}$")
+            self.assertNotIn("deferred_pricing", rows["b2"], "a catalogue line was deferred instead of left for a price")
+            accepted = {line["id"]: line for section in priced["quote_basis_sections"] for line in section["lines"]}
+            self.assertEqual({key: accepted["b1"].get(key) for key in ("tag", "custom_pricing", "custom_confirmed")},
+                             {"tag": "Custom", "custom_pricing": True, "custom_confirmed": True})
+            brief_rows = {row["source_basis_line_id"]: row for row in world.briefs[-1]["line_items"]}
+            self.assertEqual(brief_rows["b1"].get("deferred_pricing"), rows["b1"]["deferred_pricing"])
+            entries = {entry["line_id"]: entry for bucket in ("matched", "review", "unmatched")
+                       for entry in priced["outcome"][bucket]}
+            self.assertEqual(quote_outcome.caller_line_view(entries["b1"]),
+                             {"bucket": "unmatched", "price_status": "deferred"})
+            money = api_projection.estimate_money(priced["outcome"], priced["line_items"], currency="SGD", tax=None)
+            self.assertEqual(money["totals"]["unresolved_line_count"], 2)
+            self.assertIn({"status": "unresolved", "unit_price": None, "amount": None, "display": "price to be discussed"},
+                          [line["price"] for line in money["lines"]])
+
+            # The real generator reads the receipt the export passed: the line is priced later, not unmatched.
+            statuses = {}
+
+            def generator(command, **kwargs):
+                done = sup.real_generator(command, **kwargs)
+                matches = Path(command[command.index("--out") + 1]) / "pricing_matches.csv"
+                with matches.open(encoding="utf-8", newline="") as stream:
+                    statuses.update({row["source_basis_line_id"]: row["status"] for row in csv.DictReader(stream)})
+                return done
+            world.fixture.generator.side_effect = generator
+            world.create(world.straight())
+            world.runner.run_once()
+            self.assertEqual(statuses.get("b1"), "deferred-pricing")
+
+    def test_the_stored_outcome_is_the_staff_outcome_of_the_same_priced_rows(self):
+        # S7-5: the price step's outcome is the one the staff app builds for the same basis, with the
+        # same lines accepted to be priced later, and the rows its own normalize route prices.
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            rid = world.create().request_id
+            world.runner.run_once()
+            world.price(rid)
+            world.runner.run_once()
+            record = world.request(rid)
+            priced = record.json("priced_json")
+            basis = record.json("basis_json")
+            confirmed = quote_steps.confirmed_basis(basis)
+            receipts = {row["source_basis_line_id"]: row["deferred_pricing"] for row in priced["line_items"]
+                        if row.get("deferred_pricing")}
+            self.assertEqual(set(receipts), {"b1"})
+            # What the staff page sends once it has accepted the same offers.
+            accepted = {**world.steps._payload(record), **confirmed,
+                        "session_id": quote_steps.deferral_session_id(record),
+                        "quote_basis_sections": priced["quote_basis_sections"],
+                        "line_items": [{**row, "deferred_pricing": receipts[row["source_basis_line_id"]]}
+                                       if row.get("source_basis_line_id") in receipts else row
+                                       for row in confirmed["line_items"]]}
+            status, response = self.normalize(world, accepted)
+            self.assertEqual(status, 200, response)
+            self.assertEqual(priced["line_items"], json.loads(response)["line_items"])
+            staff = s.draft_quote_outcome({"project": basis.get("project") or {},
+                                           "quote_basis_sections": priced["quote_basis_sections"],
+                                           "line_items": json.loads(response)["line_items"]})
+            self.assertEqual(priced["outcome"], staff)
+
+    def test_a_confirm_first_caller_accepts_price_later_offers_when_it_confirms_the_basis(self):
+        # Controller answer A (INT-SQAG-202612140022): a confirm-first caller's confirmed basis accepts
+        # the server's price-later offers too, so no unmatched line drops out of the quote. Price and
+        # export admit staff callers only today, so the confirm-first caller here is a staff one.
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            staff_rows = world.staff_rows()
+            rid = world.create().request_id
+            world.runner.run_once()
+            self.assertEqual(world.request(rid).caller_policy, "confirm_first")
+            world.price(rid)
+            world.runner.run_once()
+            priced = world.request(rid).json("priced_json")
+            rows = {row["source_basis_line_id"]: row for row in priced["line_items"]}
+            self.assertRegex(rows["b1"].get("deferred_pricing") or "", "^[0-9a-f]{64}$")
+            self.assertNotIn("deferred_pricing", rows["b2"])
+            entries = {entry["line_id"]: entry for bucket in ("matched", "review", "unmatched")
+                       for entry in priced["outcome"][bucket]}
+            self.assertEqual(quote_outcome.caller_line_view(entries["b1"]),
+                             {"bucket": "unmatched", "price_status": "deferred"})
+            world.export(rid)
+            world.runner.run_once()
+            self.assertEqual(world.request(rid).state, "completed")
+            brief_rows = {row["source_basis_line_id"]: row for row in world.briefs[-1]["line_items"]}
+            self.assertEqual(brief_rows["b1"].get("deferred_pricing"), rows["b1"]["deferred_pricing"])
+            self.assertEqual(world.staff_rows(), staff_rows)
+
     def test_unusable_design_files_stop_before_any_spend_or_provider_call(self):
         with self.world() as world:
             digest = hashlib.sha256(sup.DESIGN).hexdigest()
@@ -181,7 +363,7 @@ class StepsCases:
                     world.runner.run_once()
                     self.assertEqual(outcome(world, accepted.request_id), ("needs_input", "DESIGN_REQUIRED"))
                     world.designs.add(sup.DESIGN)
-            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+            self.assertEqual(world.provider.call_count, 0)
             # A design file gone by export time stops the export before the generator runs.
             rid = priced(world)
             world.designs.files.clear()
@@ -202,7 +384,7 @@ class StepsCases:
             rid = world.create().request_id
             world.runner.run_once()
             self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
-            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+            self.assertEqual(world.provider.call_count, 0)
 
     def test_a_provider_that_gave_no_answer_needs_recovery_and_is_never_called_again(self):
         # The real analysis, gateway and transport; only the HTTPS opener is fake. No reply (a
@@ -271,6 +453,49 @@ class StepsCases:
             self.assertEqual((outcome(world, rid), opener.sends, opener.open_at_send),
                              (("failed", "ANALYSIS_FAILED"), 3, [0, 0, 0]))
 
+    def test_every_service_send_is_reserved_before_it_leaves_and_settled_by_its_answer(self):
+        # The real analysis, gateway and transport for a service job; only the HTTPS opener is fake.
+        # Each send finds its own attempt already reserved, and a complete reply settles it answered:
+        # a single send, and a 13-page render PDF (3 page batches in flight, then the synthesis).
+        with self.world() as world:
+            for name, design, reply, ordinals in (
+                    ("single send", sup.DESIGN, unusable_reply, [1]),
+                    ("page batches", sup.synthetic_pdf(13), batches_answer(unusable_reply), [1, 2, 3, 4])):
+                with self.subTest(draft=name):
+                    seen, current = [], {}
+
+                    def recording(request, reply=reply):
+                        seen.append(sorted(state for _, state, _ in world.attempts(current["rid"])))
+                        return reply(request)
+                    with sup.real_provider_path(world, recording) as opener:
+                        current["rid"] = rid = world.create(world.straight(), design=design).request_id
+                        world.runner.run_once()
+                    self.assertEqual(outcome(world, rid), ("failed", "ANALYSIS_FAILED"))
+                    self.assertEqual(opener.sends, len(ordinals))
+                    # Each send saw its own reservation already committed: the n-th send to go saw at
+                    # least n attempts. Page batches run in parallel, so another batch may reserve
+                    # between a batch's reservation and its send (the counts are not exact).
+                    counts = sorted(len(states) for states in seen)
+                    self.assertTrue(all(count >= n for n, count in enumerate(counts, 1)), counts)
+                    self.assertEqual(counts[-1], len(ordinals))
+                    self.assertTrue(all("reserved" in states for states in seen))
+                    self.assertEqual(world.attempts(rid), [(n, "settled", "answered") for n in ordinals])
+
+    def test_a_service_send_with_no_answer_is_uncertain_and_never_sent_again(self):
+        # A timeout gives no answer: the attempt is uncertain, the job needs recovery and the reclaim
+        # never sends. A complete HTTP error is an answer (billed or not): settled, and still recovery.
+        with self.world() as world:
+            for name, reply, attempt in (("timeout", timed_out, (1, "uncertain", "no_answer")),
+                                         ("upstream 503", http_status(503), (1, "settled", "answered"))):
+                with self.subTest(provider=name), sup.real_provider_path(world, reply) as opener:
+                    rid = world.create(world.straight()).request_id
+                    world.runner.run_once()
+                    world.now += qs.LEASE_SECONDS
+                    while world.runner.run_once():
+                        pass
+                    self.assertEqual((outcome(world, rid), opener.sends, world.attempts(rid)),
+                                     (("failed", "RECOVERY_REQUIRED"), 1, [attempt]))
+
     def test_a_worker_dying_in_the_paid_call_is_never_called_again(self):
         with self.world() as world:
             world.provider.side_effect = Crash()
@@ -282,14 +507,14 @@ class StepsCases:
             while world.runner.run_once():
                 pass
             self.assertEqual(outcome(world, rid), ("failed", "RECOVERY_REQUIRED"))
-            self.assertEqual((world.provider.call_count, [mark[1] for mark in world.spend.marks]), (1, [0]))
+            self.assertEqual(world.provider.call_count, 1)
 
     def test_known_details_past_the_staff_limit_need_input_before_the_paid_call(self):
         with self.world() as world:
             rid = world.create(notes="Synthetic booth note. " * 100).request_id
             world.runner.run_once()
             self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
-            self.assertEqual((world.provider.call_count, world.spend.marks), (0, []))
+            self.assertEqual(world.provider.call_count, 0)
 
     def test_export_outcomes_and_reruns(self):
         with self.world() as world:
@@ -419,7 +644,7 @@ class StepTableTest(unittest.TestCase):
         self.inputs = {"designs": [designs.add(sup.DESIGN)]}
         return quote_steps.FeatureSteps(
             cores=dataclasses.replace(quote_steps.FeatureCores.from_server(s), **cores), designs=designs,
-            artifacts=sup.Artifacts(), spend=mock.Mock(), session_view=lambda request: None,
+            artifacts=sup.Artifacts(), session_view=lambda request: None,
             quote_details=lambda request: {})
 
     def record(self, **values):
@@ -444,12 +669,13 @@ class StepTableTest(unittest.TestCase):
         )
         for result, expected in cases:
             with self.subTest(result=result):
-                spend = []
+                # The job's spend operation is bound around the analysis, and only there.
+                spend, seen = object(), []
                 steps = self.steps(draft=lambda payload, auth, before_analysis, result=result, **kwargs: (
-                    before_analysis(), s.QuoteDraft(result))[1])
-                steps._spend = mock.Mock(record=spend.append)
-                self.assertEqual(steps.draft(self.record()), expected)
-                self.assertEqual(len(spend), 1)
+                    before_analysis(), seen.append(s.QUOTE_SPEND_CONTEXT.get()), s.QuoteDraft(result))[2])
+                self.assertEqual(steps.draft(self.record(), spend=spend), expected)
+                self.assertEqual(seen, [spend])
+                self.assertIsNone(s.QUOTE_SPEND_CONTEXT.get())
 
     def test_design_digest_and_size_are_checked_whatever_the_media_check_says(self):
         for name, content in (("same size", b"\x00" + sup.DESIGN[1:]), ("other size", sup.DESIGN + b"\x00"),
@@ -476,8 +702,29 @@ class StepTableTest(unittest.TestCase):
             with self.subTest(refusal=category):
                 steps = self.steps(draft=lambda *a, category=category, **k: s.QuoteDraft(
                     {"status": "blocked", "errors": ["Synthetic refusal"]}, category))
-                self.assertEqual(steps.draft(self.record()), qs.StepOutcome("needs_input", error_code=code))
-                steps._spend.record.assert_not_called()
+                spend = mock.Mock()
+                self.assertEqual(steps.draft(self.record(), spend=spend), qs.StepOutcome("needs_input", error_code=code))
+                self.assertEqual(spend.mock_calls, [])
+
+    def test_the_price_step_stores_the_quote_outcome_of_its_priced_rows(self):
+        # S7-1 at the step: the outcome of the rows the price core returned is stored with them, and
+        # the caller's money is read from it: unresolved lines null and "to be discussed", known
+        # subtotal of priced lines, no full total or tax amount, exact unresolved count.
+        draft = money_draft()
+        steps = self.steps(price=lambda payload, auth: s.LineItemPricing(copy.deepcopy(draft["line_items"])))
+        done = steps.price(self.record(basis_json=json.dumps({key: draft[key] for key in (
+            "project", "quote_basis_sections", "line_items")})))
+        self.assertEqual(done.status, "ok")
+        self.assertEqual(done.data["line_items"], draft["line_items"])
+        self.assertEqual(done.data["outcome"], s.draft_quote_outcome(draft))
+        money = api_projection.estimate_money(done.data["outcome"], done.data["line_items"], currency="SGD",
+                                              tax={"label": "GST", "rate": "0.09"})
+        self.assertEqual([line["price"]["status"] for line in money["lines"]],
+                         ["priced", "priced", "priced", "unresolved", "unresolved"])
+        self.assertEqual({key: money["totals"][key] for key in ("known_subtotal", "subtotal", "total",
+                                                                "unresolved_line_count")},
+                         {"known_subtotal": "576.00", "subtotal": None, "total": None, "unresolved_line_count": 2})
+        self.assertIsNone(money["tax"]["amount"])
 
     def test_export_pricing_refusals_are_the_pricing_reference_and_other_gaps_need_input(self):
         basis = json.dumps({"quote_basis_sections": [], "line_items": []})

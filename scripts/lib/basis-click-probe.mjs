@@ -2,7 +2,7 @@
 // Shared by the CI click-budget job (scripts/playwright-basis-click-budget.mjs, on a synthetic
 // real-sized quote) and Pass A of the live-data test (scripts/rehearsal-check.mjs --click-budget,
 // on the copy of live). The page functions it reads (state, renderQuoteBasisMessage,
-// QUOTE_SESSION_STORAGE_KEY) are the app's own globals in webapp/static/app.js.
+// QUOTE_SESSION_STORAGE_KEY, tabRecordKey) are the app's own globals in webapp/static/app.js.
 
 // A deferred quote save is armed 650 ms after a click, so it must be sent within 1.5 s of the last
 // click; only its answer may come later (a slow server), and the sample waits for that. Work before
@@ -101,8 +101,10 @@ export function installClickProbe(page) {
     const setItem = Storage.prototype.setItem;
     // Name the code that wrote, so a failure says where an extra write came from.
     const caller = () => (new Error().stack || "").split("\n").slice(3, 7).map((frame) => (frame.match(/at (\S+)/) || [])[1] || "?").join("<");
+    // The tab's own browser copy (#209); an app from before per-tab copies writes the plain key.
+    const quoteKey = typeof tabRecordKey === "function" ? tabRecordKey(QUOTE_SESSION_STORAGE_KEY) : QUOTE_SESSION_STORAGE_KEY;
     Storage.prototype.setItem = function (key, value) {
-      if (key === QUOTE_SESSION_STORAGE_KEY && probe.armed) { log("quoteLocalStorageWrite"); probe.writers.push(caller()); }
+      if (key === quoteKey && probe.armed) { log("quoteLocalStorageWrite"); probe.writers.push(caller()); }
       return setItem.call(this, key, value);
     };
     const put = IDBObjectStore.prototype.put;
