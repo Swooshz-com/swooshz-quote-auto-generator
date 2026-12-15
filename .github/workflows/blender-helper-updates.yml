@@ -1,0 +1,42 @@
+name: Blender helper updates
+
+# Once a week (and on demand): is there a newer Blender patch in the series blender_helper/dist.lock pins,
+# or a newer .3ds add-on, than the Blender helper uses? If so it opens one tracking issue, or updates the
+# open one; if not it writes nothing. A listing it cannot read fails the run, never "up to date".
+# Reads only public pages (download.blender.org, extensions.blender.org). This one job is the only thing
+# here allowed to write issues; it runs no pull request code. Script: scripts/check_blender_helper_updates.py.
+on:
+  schedule:
+    - cron: "17 1 * * 1"  # Mondays 01:17 UTC (09:17 SGT)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: blender-helper-updates
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Blender helper updates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+
+      - name: Check for newer Blender and add-on versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python scripts/check_blender_helper_updates.py --issue

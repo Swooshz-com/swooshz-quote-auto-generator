@@ -14519,9 +14519,16 @@ function basisChatIsoTimestamp(value) {
   return { value, milliseconds };
 }
 
+// `continuesJobId` (optional, #430 L1) is the job whose question this message replies to, so a reload keeps the
+// question; an operation saved without it (no question, or the earlier build) reads as no question.
 function canonicalBasisChatOperation(operation, options = {}) {
   const supplied = detachedBasisChatAuthorityValue(operation);
-  basisChatRequireExactKeys(supplied, ["_operationVersion", "id", "type", "phase", "startedAt", "browserRecoveryScope", "text", "proposalOrigin", "lineage"], "Basis operation");
+  const keys = ["_operationVersion", "id", "type", "phase", "startedAt", "browserRecoveryScope", "text", "proposalOrigin", "lineage"];
+  const isReply = Boolean(supplied) && Object.prototype.hasOwnProperty.call(supplied, "continuesJobId");
+  basisChatRequireExactKeys(supplied, isReply ? [...keys, "continuesJobId"] : keys, "Basis operation");
+  if (isReply && (typeof supplied.continuesJobId !== "string" || !/^job-[A-Za-z0-9_-]{8,80}$/.test(supplied.continuesJobId))) {
+    throw new TypeError("Basis operation is invalid.");
+  }
   const origin = canonicalBasisChatProposalOrigin(supplied.proposalOrigin);
   const lineage = canonicalBasisChatLineage(supplied.lineage);
   const timestamp = basisChatIsoTimestamp(supplied.startedAt);
@@ -15101,13 +15108,17 @@ async function pollBasisChatOperation(operation, token) {
 
 async function buildAiBasisChatResponse(text, options = {}) {
   let token = options.token || null;
-  const continuation = options.resume === true || !options.continuation ? null : canonicalBasisChatContinuation(options.continuation);
-  // A failed reply leaves its question open (the server keeps it until expiry); a refused one does not.
-  const failedNotice = (message) => [message, message === BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE ? null : continuation];
   let operation = options.resume === true
     ? normalizeActiveJob(options.operation || state.activeJob || {}, { restoring: true })
     : null;
   if (options.resume === true && (!operation || !basisChatRuntimeTokenIsCurrent(token))) return { errorDisplayed: true };
+  // A resumed reply rebuilds its question from the saved operation: the question was asked on the basis the
+  // reply was sent on, and the restore has already refused an operation whose basis is no longer current.
+  const continuation = options.resume === true
+    ? (operation.continuesJobId ? canonicalBasisChatContinuation({ jobId: operation.continuesJobId, origin: operation.proposalOrigin }) : null)
+    : (options.continuation ? canonicalBasisChatContinuation(options.continuation) : null);
+  // A failed reply leaves its question open (the server keeps it until expiry); a refused one does not.
+  const failedNotice = (message) => [message, message === BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE ? null : continuation];
   if (!operation && !canStartAnalysis()) return null;
   if (!operation) {
     const origin = basisChatProposalOrigin();
@@ -15126,6 +15137,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
       text,
       proposalOrigin: origin,
       lineage,
+      ...(continuation ? { continuesJobId: continuation.jobId } : {}),
     });
     state.activeJob = operation;
     if (!bindBasisChatRuntimeOperation(token, operation)) return { superseded: true };
@@ -15152,7 +15164,8 @@ async function buildAiBasisChatResponse(text, options = {}) {
           preserveOwnership = true;
           return { preserved: true };
         }
-        finishBasisChatNotice(operation, "error", basisChatFriendlyError(lookup.data), typingMessage, token);
+        const [message, kept] = failedNotice(basisChatFriendlyError(lookup.data));
+        finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
       }
       operation = bindBasisChatServerOperation(operation, lookup.data, token);
