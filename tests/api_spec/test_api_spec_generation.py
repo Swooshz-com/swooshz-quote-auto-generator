@@ -57,6 +57,15 @@ class GeneratedSpecTest(unittest.TestCase):
         self.assertEqual(differences(before, after), [
             "/components/schemas/CreateQuoteRequest/properties/design_files/maxItems", "/x-limits/files"])
 
+    def test_committed_spec_opens_price_and_export_to_confirm_first_service_keys_only(self):
+        # Owner E5 Q1 A: the published contract says who may call price and export.
+        committed = json.loads(api_spec.SPEC_PATH.read_text(encoding="utf-8"))
+        for path, method in (("/api/v1/quote-steps/price", "post"), ("/api/v1/quote-requests/{id}/exports", "post")):
+            with self.subTest(path=path):
+                operation = committed["paths"][path][method]
+                self.assertEqual((operation["x-audiences"], operation["x-caller-policies"]),
+                                 (["service", "staff"], ["confirm_first"]))
+
     def test_error_states_and_entries_come_from_their_owners(self):
         table = dict(api_spec.ERROR_STATUS, SLOW_DOWN=429)
         with mock.patch.object(api_spec, "ERROR_STATUS", table):

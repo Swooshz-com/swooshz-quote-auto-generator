@@ -260,7 +260,9 @@ class ResultJourneyCases:
                              notes="Synthetic revision.")
             self.assertEqual(len(h.provider.calls), reads_before)
             h.world.now = record.expires_at
-            self.assert_code("RESULT_EXPIRED", h.service.artifact, h.context, rid, "wrong")
+            self.assert_code("RESULT_EXPIRED", h.service.artifact, h.context, rid, "xlsx")
+            # An unpublished kind is refused before the fence, expired request or not (PR 510 G2 L5).
+            self.assert_code("NOT_FOUND", h.service.artifact, h.context, rid, "wrong")
             self.assertEqual(h.service.expire_due(), 1)
             self.assertEqual(h.rows("attempts")[0]["committed_at"], attempt["committed_at"])
             self.assertEqual(h.cleanup.reconcile(h.world.workspace_id, attempt["attempt_id"], file["version_id"]),
@@ -592,7 +594,7 @@ class ResultJourneyCases:
             h.provider.hooks["GET"] = lambda _: setattr(h.world, "now", h.world.request(rid).expires_at)
             self.assert_code("RESULT_EXPIRED", h.service.artifact, h.context, rid, "xlsx")
 
-    def test_pdf_only_and_service_confirm_first_controls(self):
+    def test_pdf_only_and_service_confirm_first_price_and_export(self):
         with self.result_world() as h:
             accepted = h.create(formats=("pdf",))
             self.assertTrue(h.runner.run_once())
@@ -603,12 +605,23 @@ class ResultJourneyCases:
             confirm = dataclasses.replace(h.context, caller_policy="confirm_first")
             accepted = h.create(confirm)
             self.assertTrue(h.runner.run_once())
-            self.assertEqual(h.world.request(accepted.request_id).state, "awaiting_confirmation")
-            self.assert_code("SCOPE_DENIED", h.service.export, confirm, accepted.request_id,
-                             idempotency_key="fixture-export", basis_revision=1, confirmed_basis_revision=1,
-                             formats=("xlsx",))
-            self.assert_code("SCOPE_DENIED", h.service.price, confirm, quote_request_id=accepted.request_id,
-                             idempotency_key="fixture-price", basis_revision=1, confirmed_basis_revision=1)
+            rid = accepted.request_id
+            self.assertEqual(h.world.request(rid).state, "awaiting_confirmation")
+            # A straight-through key never prices or exports (owner E5 Q1 A).
+            self.assert_code("SCOPE_DENIED", h.service.price, h.context, quote_request_id=rid,
+                             idempotency_key="fixture-straight-price", basis_revision=1, confirmed_basis_revision=1)
+            # A confirm-first key exports only a priced revision, then prices, exports and gets its file.
+            self.assert_code("BASIS_STALE", h.service.export, confirm, rid, idempotency_key="fixture-early-export",
+                             basis_revision=1, confirmed_basis_revision=1, formats=("xlsx",))
+            h.service.price(confirm, quote_request_id=rid, idempotency_key="fixture-price", basis_revision=1,
+                            confirmed_basis_revision=1)
+            self.assertTrue(h.runner.run_once())
+            self.assertEqual(h.world.request(rid).priced_basis_revision, 1)
+            h.service.export(confirm, rid, idempotency_key="fixture-export", basis_revision=1,
+                             confirmed_basis_revision=1, formats=("xlsx",))
+            self.assertTrue(h.runner.run_once())
+            self.assertEqual(h.world.request(rid).state, "completed")
+            self.assertEqual(set(h.service.result(confirm, rid)["artifacts"]), {"xlsx"})
 
     def test_lost_lease_or_suspended_workspace_during_verification_cannot_publish(self):
         with self.result_world() as h:

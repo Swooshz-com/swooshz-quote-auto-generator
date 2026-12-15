@@ -64,6 +64,9 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - name: Drop the runner's Microsoft apt source
+        run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
+
       - name: Provision hosted LibreOffice and fonts
         run: |
           sudo apt-get update
@@ -226,6 +229,9 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - name: Drop the runner's Microsoft apt source
+        run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
+
       - name: Provision hosted LibreOffice and fonts
         run: |
           sudo apt-get update
@@ -336,6 +342,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+
+      - name: Drop the runner's Microsoft apt source
+        run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
 
       - name: Provision hosted LibreOffice and fonts
         run: |

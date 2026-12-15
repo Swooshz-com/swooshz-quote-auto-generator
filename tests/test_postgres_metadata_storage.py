@@ -65,6 +65,7 @@ class FakePostgresConnection:
         "sqag_quote_publication_versions",
         "sqag_quote_sessions",
         "sqag_quote_ai_spend",
+        "sqag_quote_generation_admissions",
         "sqag_object_artifacts",
     }
 
@@ -97,6 +98,9 @@ class FakePostgresConnection:
                 "sqag_quote_ai_spend": {
                     "workspace_id", "job_id", "session_id", "actor_id", "incarnation",
                     "claim_token", "category", "attempts_json",
+                },
+                "sqag_quote_generation_admissions": {
+                    "workspace_id", "session_id", "admission_seq", "active_run_id", "draft_version", "admitted_at",
                 },
                 "sqag_object_artifacts": {
                     "artifact_id",
@@ -413,6 +417,7 @@ class SqliteSqagMigrationTest(unittest.TestCase):
             "009_telemetry_events_postgres.sql",
             "010_telemetry_attempt_semantics_postgres.sql",
             "011_quote_ai_spend_postgres.sql",
+            "019_quote_generation_admission_postgres.sql",
         ]
 
         with mock.patch(

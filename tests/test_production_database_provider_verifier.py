@@ -887,6 +887,7 @@ class ProductionDatabaseProviderVerifierTest(unittest.TestCase):
 
         """
         sql += (ROOT / "migrations" / "011_quote_ai_spend_postgres.sql").read_text(encoding="utf-8")
+        sql += (ROOT / "migrations" / "019_quote_generation_admission_postgres.sql").read_text(encoding="utf-8")
         status = migration_status_for_sql(sql)
 
         self.assertFalse(status["metadata_tables_declared"])
