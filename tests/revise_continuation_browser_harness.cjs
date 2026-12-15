@@ -74,7 +74,6 @@ function removeBasisChatTyping() {}
 function resetBasisChatProposal() { state.basisChat.proposal = null; }
 function canStartAnalysis() { return true; }
 function buildPayload() { return { quote_session: { session_id: state.quoteSessionId } }; }
-function normalizeActiveJob() { return null; }
 async function delay() {}
 let counter = 0;
 function token() { counter += 1; return `r3proof${String(counter).padStart(4, "0")}`; }
@@ -123,7 +122,7 @@ eval([
   "normalizeServerBasisChatProposal", "pollBasisChatOperation", "buildAiBasisChatResponse", "handleBasisChatSubmit",
   "basisChatPayload", "basisChatFriendlyError", "genericFailureMessage", "errorReferenceFrom",
   "canonicalBasisChatContinuation", "canonicalBasisChatCompletionNotice", "currentBasisChatContinuation",
-  "basisChatBrowserSnapshot", "restoreBasisChatTransientAuthority",
+  "basisChatBrowserSnapshot", "restoreBasisChatTransientAuthority", "normalizeActiveJob", "activeJobBrowserSnapshot",
 ].map(extract).join("\n"));
 if (typeof currentBasisChatContinuation !== "function") var currentBasisChatContinuation = () => null;
 
@@ -140,6 +139,48 @@ async function send(text, outcome) {
   return sent[sent.length - 1];
 }
 function lastJobId() { return [...pending.values()].pop().jobId; }
+// A reload while a Re message runs (PR 529 G2 L1): the page saves its browser copy as the real save does, unloads
+// before the POST answered ("starting") or while the job is polled ("running"), then a fresh runtime restores
+// that copy and resumes. `lookup` answers the resumed "starting" lookup instead of the server; `edit` changes
+// the saved operation first. Returns the saved copy.
+async function sendThenReload(text, phase, outcome, { lookup = null, edit = null } = {}) {
+  let saved = null;
+  const save = () => {
+    saved = { chat: JSON.parse(JSON.stringify(basisChatBrowserSnapshot())), job: JSON.parse(JSON.stringify(activeJobBrowserSnapshot())) };
+  };
+  const realStartJob = startJob;
+  const realGetJson = getJson;
+  outcomes.push(outcome);
+  if (phase === "starting") {
+    startJob = async (type, payload, options) => {
+      save();
+      await realStartJob(type, payload, options);
+      return { ok: false, data: { page_unloading: true } };
+    };
+  } else {
+    getJson = async () => { save(); return { ok: false, data: { page_unloading: true } }; };
+  }
+  elements.basisChatPrompt.value = text;
+  try {
+    await handleBasisChatSubmit({ preventDefault() {} });
+  } finally {
+    startJob = realStartJob;
+    getJson = realGetJson;
+  }
+  assert.strictEqual(outcomes.length, 0, "every queued reply was used");
+  assert.ok(saved && saved.job && saved.job.phase === phase, `the page unloaded with a ${phase} Re operation`);
+  if (edit) edit(saved.job);
+  revokeBasisChatRuntimeAuthority();
+  state.activeJob = null;
+  const active = restoreBasisChatTransientAuthority(saved.chat, saved.job);
+  if (lookup) getJson = async () => { getJson = realGetJson; return lookup; };
+  try {
+    await buildAiBasisChatResponse(active.text, { resume: true, operation: active, token: basisChatRuntimeToken() });
+  } finally {
+    getJson = realGetJson;
+  }
+  return saved;
+}
 function resetBasis() {
   state.quoteBasisSections[0].lines[1].text = "White hinged door";
   state.quoteBasis = quoteBasisFromSections(state.quoteBasisSections);
@@ -241,6 +282,79 @@ function resetBasis() {
   assert.strictEqual(currentBasisChatContinuation(), null);
   state.basisChat.busyOwnerId = null;
   assert.ok(currentBasisChatContinuation());
+
+  // 8. A reload while a reply to the question runs (PR 529 G2 L1). The saved Re operation keeps the question's
+  // job, so a reply that then fails leaves the question open, as without a reload; the server's refusal text and
+  // an answer end it. The reply is sent once: resuming never sends it again.
+  const REFUSED = { status: "blocked", errors: [BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE] };
+  const NOT_FOUND = { ok: false, data: { errors: ["Job not found."] } };
+  for (const [phase, ending, outcome, lookup, keeps] of [
+    ["running", "fails", { status: "failed", result: UNUSABLE }, null, true],
+    ["starting", "fails", { status: "failed", result: UNUSABLE }, null, true],
+    ["starting", "is not found", { status: "failed", result: UNUSABLE }, NOT_FOUND, true],
+    ["running", "is refused", { status: "blocked", result: REFUSED }, null, false],
+    ["starting", "is refused at the lookup", { status: "failed", result: UNUSABLE }, { ok: false, data: REFUSED }, false],
+    ["running", "is answered", { result: ANSWER }, null, false],
+    ["starting", "is answered", { result: ANSWER }, null, false],
+  ]) {
+    const label = `reload while the reply is ${phase}, then it ${ending}`;
+    resetBasis();
+    await send("size not correct", { result: QUESTION });
+    const asked = lastJobId();
+    const sends = sent.length;
+    const saved = await sendThenReload("5 m wide", phase, outcome, { lookup });
+    assert.strictEqual(sent.length, sends + 1, `${label}: the reply was sent once`);
+    assert.strictEqual(sent[sent.length - 1].continues_job_id, asked, `${label}: the reply went with the question`);
+    const notice = state.basisChat.completionNotice;
+    assert.ok(notice, `${label}: the resumed reply shows a result`);
+    assert.strictEqual(notice.kind, outcome.result === ANSWER ? "answer" : "error", label);
+    if (keeps) assert.strictEqual(notice.continuation && notice.continuation.jobId, asked, `${label}: the question stays open`);
+    else assert.strictEqual(notice.continuation, undefined, `${label}: the question is closed`);
+    const next = await send("5 m wide please", { result: ANSWER });
+    if (keeps) assert.strictEqual(next.continues_job_id, asked, `${label}: the next message still goes with the question`);
+    else assert.ok(!("continues_job_id" in next), `${label}: the next message goes alone`);
+    assert.strictEqual(saved.job.continuesJobId, asked, `${label}: the saved operation keeps the question`);
+  }
+  // A message that is not a reply saves no question, and resuming it carries none.
+  resetBasis();
+  let reloaded = await sendThenReload("size not correct", "running", { result: QUESTION });
+  assert.ok(!("continuesJobId" in reloaded.job), "a first message saved a question");
+  assert.strictEqual(state.basisChat.completionNotice.kind, "clarification");
+  const resumedQuestion = lastJobId();
+  request = await send("5 m wide", { result: ANSWER });
+  assert.strictEqual(request.continues_job_id, resumedQuestion, "a question asked across a reload is replied to");
+
+  // 9. Saved operation shape: one optional question job id. An operation saved by the earlier build (no key)
+  // still restores and resumes with no question; a malformed id or any other key is refused like any invalid
+  // saved authority, so the resume never runs on it.
+  resetBasis();
+  await send("size not correct", { result: QUESTION });
+  reloaded = await sendThenReload("5 m wide", "running", { status: "failed", result: UNUSABLE }, { edit: (job) => { delete job.continuesJobId; } });
+  assert.strictEqual(state.basisChat.completionNotice.kind, "error");
+  assert.strictEqual(state.basisChat.completionNotice.continuation, undefined, "an old saved operation invented a question");
+  request = await send("5 m wide please", { result: ANSWER });
+  assert.ok(!("continues_job_id" in request), "an old saved operation sent a question");
+  resetBasis();
+  await send("size not correct", { result: QUESTION });
+  const shapeQuestion = lastJobId();
+  reloaded = await sendThenReload("5 m wide", "running", { result: ANSWER });
+  const oldOperation = { ...reloaded.job };
+  delete oldOperation.continuesJobId;
+  assert.strictEqual(canonicalBasisChatOperation(oldOperation).continuesJobId, undefined);
+  assert.strictEqual(canonicalBasisChatOperation({ ...oldOperation, continuesJobId: shapeQuestion }).continuesJobId, shapeQuestion);
+  for (const [name, operation] of [
+    ["path-like id", { ...oldOperation, continuesJobId: "../job" }],
+    ["short id", { ...oldOperation, continuesJobId: "job-abc" }],
+    ["id with a space", { ...oldOperation, continuesJobId: "job-abcdefgh ij" }],
+    ["number", { ...oldOperation, continuesJobId: 42 }],
+    ["null", { ...oldOperation, continuesJobId: null }],
+    ["empty", { ...oldOperation, continuesJobId: "" }],
+    ["whole continuation", { ...oldOperation, continuesJobId: { jobId: shapeQuestion, origin: oldOperation.proposalOrigin } }],
+    ["unknown key", { ...oldOperation, continuesJobId: shapeQuestion, continuation: shapeQuestion }],
+  ]) {
+    assert.throws(() => canonicalBasisChatOperation(operation), TypeError, name);
+    assert.strictEqual(normalizeActiveJob(operation, { restoring: true }), null, name);
+  }
 
   process.stdout.write(JSON.stringify({ ok: true, sends: sent.length }));
 })().catch((error) => {

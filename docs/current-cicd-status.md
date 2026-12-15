@@ -1,13 +1,13 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
 Sources of truth: `.github/workflows/ci.yml`, `.github/workflows/plain-text.yml`,
 the three personal-data workflows (`personal-data-guard.yml`,
 `personal-data-push.yml` and `personal-data-sweep.yml`),
-`dependency-auto-merge.yml`, and the two Toolkit
+`dependency-auto-merge.yml`, `blender-helper-updates.yml`, and the two Toolkit
 Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
 `toolkit-programme-sweep.yml`).
 
@@ -156,6 +156,15 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - `Dependency auto-merge`: when Dependabot itself pushed, turns on GitHub auto-merge (merge commit, pinned to the head it checked) for a patch or minor update only when the pull request targets the default branch, the programme binding there sets `dependency_updates.auto_merge` to `patch-minor`, an active ruleset requires a status check, every commit is Dependabot's and signed, and the package is not held. Otherwise it leaves one comment naming why and keeps the pull request for the owner. Major updates, minor updates from a 0.x version, any update from a 0.0.x version, updates whose maintainers changed and GitHub Actions updates (unless the binding sets `github_actions` to `auto-merge`) always wait for the owner; a patch update from a 0.x version (for example 0.4.1 to 0.4.2) can auto-merge. GitHub then merges only after every required check passes. Five-minute timeout.
 - `Dependency auto-merge off after a change by someone else`: when anyone but Dependabot pushes to or re-runs the pull request, or its base branch changes, turns auto-merge off again, confirms it is off (or fails) and comments once. Five-minute timeout.
 - Not a required check.
+
+## Blender Helper Updates
+
+- Workflow: `.github/workflows/blender-helper-updates.yml`, job `check` (`Blender helper updates`); script `scripts/check_blender_helper_updates.py` (standard library only), tests `tests/test_check_blender_helper_updates.py` (run with the Python tests).
+- Triggers: once a week (cron `17 1 * * 1`, Mondays 01:17 UTC, 09:17 SGT) and by hand (`workflow_dispatch`). Never on pull requests, so it runs no pull request code.
+- What it does: reads `blender_helper/dist.lock`, then download.blender.org's folder for the pinned Blender series and extensions.blender.org's add-on list for the pinned Blender on linux-x64. When there is a newer Blender patch in that series, a newer `.3ds` add-on, the add-on on the extensions site's block list (the site then leaves it out of the add-on list), or a pinned version no longer listed (pulled), it opens one tracking issue ("Blender helper: newer Blender or 3D add-on version available") or updates the open one when its text changed. Up to date: it writes nothing. A newer Blender series is not reported; moving series is a planned change.
+- Failure: a listing or the lock it cannot read, or a failed issue step, fails the run (exit 2) with a one-line reason; it is never reported as up to date. A failed scheduled run is shown in the Actions tab and GitHub's usual failed-workflow notice.
+- Permissions: nothing at workflow level; the one job gets read-only contents and issue write, nothing else. Pinned checkout and Python actions, no persisted checkout credentials, the built-in token only (`GH_TOKEN` for the GitHub CLI), ten-minute timeout, one run at a time.
+- Not a required check. The update itself follows `docs/blender-helper.md` (Pinned outside files).
 
 ## Active Jobs
 
@@ -512,7 +521,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   (three days for npm, seven for GitHub Actions and Docker); pip has no
   cooldown. pip, npm and Docker patch and minor updates merge on their own once
   the required checks pass; GitHub Actions, major, early-version (see Dependency
-  Auto-Merge) and held updates wait for the owner's review.
+  Auto-Merge) and held updates wait for the owner's review. Blender and the
+  `.3ds` add-on are not Dependabot packages: the weekly `Blender helper updates`
+  workflow opens a tracking issue when either has a newer version.
 
 ## Deploy Runtime Gate
 

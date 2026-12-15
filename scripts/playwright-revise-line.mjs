@@ -115,6 +115,60 @@ const revise = async (page, id, message, replacement, { apply = true, shot = "",
   }
   return card;
 };
+// A reload while the reply to the AI's question runs (#430, PR 529 G2 L1). The page is kept from seeing the reply's
+// result until the server has failed it (the AI repeats the line unchanged), then the page reloads, resumes the
+// saved reply and shows the failure. The question stays open: the next message still goes with it.
+const reviseAcrossReload = async (page, id, ask, message, replacement) => {
+  await run.openPanel(page, "basis");
+  const at = await target(page, id);
+  assert(at, "basis line missing", id);
+  await page.locator(`#basisReviewSurface [data-revise-section="${at[0]}"][data-revise-line-index="${at[1]}"]`).first().click();
+  await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
+  await reply({ question: ask.question });
+  const askedJob = (await sendRe(page, ask.message)).job_id;
+  await page.locator("#basisChatMessages", { hasText: ask.question }).waitFor({ timeout: 30000 });
+  await idle(page);
+  await reply({ text: (await basisLine(page, id)).text });
+  // Until the reload, the page's reads of the reply's job never answer; the reload drops them.
+  let holding = true;
+  const held = (url) => url.pathname.startsWith("/api/jobs/") && url.pathname !== `/api/jobs/${askedJob}`;
+  const hold = (route) => (holding && route.request().method() === "GET" ? undefined : route.fallback());
+  await page.route(held, hold);
+  const failing = await sendRe(page, message);
+  assert(failing.payload.basis_chat.continues_job_id === askedJob, "the reply did not go with the open question", failing.payload.basis_chat);
+  let job = null;
+  for (let tries = 0; tries < 100 && !["failed", "blocked", "completed"].includes(job?.status); tries += 1) {
+    if (tries) await page.waitForTimeout(200);
+    job = await (await page.context().request.get(`${run.server.baseUrl}/api/jobs/${failing.job_id}`)).json();
+  }
+  assert(job.status === "failed" && job.result?.failure_code === "basis_chat_reply_unusable", "the held reply did not fail", job);
+  assert(await page.evaluate(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running"
+    && state.basisChat.busyOwnerId !== null && state.basisChat.completionNotice === null), "the page saw the reply before the reload");
+  holding = false;
+  // The reloaded page itself reads the failed reply: it resumes the saved operation.
+  const resumed = page.waitForRequest((request) => request.method() === "GET"
+    && new URL(request.url()).pathname === `/api/jobs/${failing.job_id}`, { timeout: 60000 });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await resumed;
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && !state.activeJob, null, { timeout: 60000 });
+  await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
+  const notice = await page.evaluate(() => ({ ...state.basisChat.completionNotice,
+    unusable: Boolean(state.basisChat.completionNotice?.message?.startsWith(BASIS_CHAT_REPLY_UNUSABLE_MESSAGE)) }));
+  assert(notice.kind === "error" && notice.unusable, "the reload did not show the failed reply", notice);
+  await reply(replacement);
+  const sent = await sendRe(page, message);
+  assert(sent.payload.basis_chat.continues_job_id === askedJob, "after a reload the failed reply dropped the open question",
+    { sent: sent.payload.basis_chat.continues_job_id, askedJob });
+  await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 });
+  assert(JSON.stringify(await seenTurns()) === JSON.stringify([{ operator: ask.message, assistant: ask.question }]),
+    "the reply after the reload reached the AI without the question", await seenTurns());
+  const card = (await page.locator("#basisChatProposal").innerText()).replace(/\s+/g, " ").trim();
+  await page.locator("#basisChatApplyButton").click();
+  await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
+  await idle(page);
+  await page.unroute(held, hold);
+  return card;
+};
 const toDashboard = async (page) => {
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 20000 });
@@ -172,7 +226,8 @@ try {
   cards.table = await revise(page, "rv-table", "should be bar table", { text: "bar table" });
   cards.cover = await revise(page, "rv-cover", "colour should be blue", { text: "[ sqm synthetic reusable floor cover ] - blue colour", tag: "Exclude" });
   cards.counter = await revise(page, "rv-counter", "top should be marble", { text: "Reception counter with marble top" });
-  cards.door = await revise(page, "rv-door", "door should be glass", { text: "Storage room glass door with lock" });
+  cards.door = await reviseAcrossReload(page, "rv-door", { message: "door not right", question: "What should change on the door?" },
+    "door should be glass", { text: "Storage room glass door with lock" });
   // Text that starts like a formula stays text in the workbook.
   cards.sign = await revise(page, "rv-sign", "sign should be +65 6123 4567 hotline", { text: "+65 6123 4567 hotline on wall sign" });
   cards.waste = await revise(page, "standard-waste-disposal", "should be recycling at the venue", { text: "Waste disposal and recycling at the venue" });
