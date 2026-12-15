@@ -138,6 +138,8 @@ class Listings:
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 - fixed https hosts
                 data = response.read(LISTING_LIMIT + 1)
+        except urllib.error.HTTPError as error:
+            raise CheckFailed(f"could not read {url} (HTTP {error.code})") from None
         except (urllib.error.URLError, OSError) as error:
             raise CheckFailed(f"could not read {url} ({type(error).__name__})") from None
         if len(data) > LISTING_LIMIT:

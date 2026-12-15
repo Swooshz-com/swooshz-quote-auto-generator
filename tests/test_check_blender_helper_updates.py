@@ -5,6 +5,7 @@ site's JSON list); the GitHub CLI is a recorded stand-in. Nothing here reaches t
 """
 from __future__ import annotations
 
+import email.message
 import io
 import json
 from pathlib import Path
@@ -12,6 +13,8 @@ import re
 import subprocess
 import sys
 import unittest
+import urllib.request
+import urllib.response
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -224,6 +227,50 @@ class UpdateCheckTests(unittest.TestCase):
     def test_listings_are_read_over_https_only(self):
         with self.assertRaises(updates.CheckFailed):
             updates.Listings().get("http://download.blender.org/release/Blender5.2/")
+
+
+class FakeWeb(urllib.request.HTTPSHandler):
+    """Answers HTTPS requests in place of the network; urllib's own status and redirect handling still runs.
+
+    `answers` maps an address to (status, headers, body), or to an error raised while connecting.
+    """
+
+    def __init__(self, answers):
+        super().__init__()
+        self.answers = answers
+        self.asked = []
+
+    def https_open(self, request):
+        self.asked.append((request.full_url, request.get_header("User-agent"), request.timeout))
+        answer = self.answers[request.full_url]
+        if isinstance(answer, Exception):
+            raise answer
+        status, headers, body = answer
+        message = email.message.Message()
+        for name, value in headers.items():
+            message[name] = value
+        response = urllib.response.addinfourl(io.BytesIO(body), message, request.full_url, status)
+        response.msg = "stand-in"
+        return response
+
+
+class WebReaderTests(unittest.TestCase):
+    URL = "https://extensions.blender.org/api/v1/extensions/?blender_version=5.2.5&platform=linux-x64"
+
+    def read(self, answers, url=URL):
+        web = FakeWeb(answers)
+        urllib.request.install_opener(urllib.request.build_opener(web))
+        self.addCleanup(urllib.request.install_opener, None)
+        try:
+            return updates.Listings().get(url)
+        finally:
+            self.asked = web.asked
+
+    def test_a_refusal_names_its_http_status(self):
+        for code in (403, 429, 503):
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(updates.CheckFailed, rf"could not read .*\(HTTP {code}\)"):
+                    self.read({self.URL: (code, {}, b"refused")})
 
 
 class GitHubIssuesTests(unittest.TestCase):
