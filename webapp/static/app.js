@@ -8038,6 +8038,7 @@ function normalizeBasisLines(line = "") {
       const estimate = normalizedQuantityEstimate(line.quantity_estimate);
       if (estimate && next.quantity !== undefined) next.quantity_estimate = estimate;
       if (line.booth_profile === true) next.booth_profile = true;
+      if (line.note === true) next.note = true;
       if (confidence !== null) next.confidence = confidence;
       if (hasCustomPricing || normalizeBasisTag(parsed.tag) === "Custom") next.custom_pricing = true;
       if (line.custom_confirmed) next.custom_confirmed = true;
@@ -11151,7 +11152,16 @@ function outputRowCoversBasisEntry(row = {}, line = {}, sectionTitle = "") {
     || outputRowCoversBasisLine(row, line.catalog_description || "", sectionTitle);
 }
 
+// A line the AI marked as a note (#334 row 5) stays in the Quote Basis and out of Output until staff give it a
+// size; the server drops any size the AI gave a note (server.py `is_unsized_note_line`).
+function basisLineIsUnsizedNote(line = {}) {
+  if (line.note !== true) return false;
+  const quantity = numberOrNull(line.quantity);
+  return !(quantity !== null && quantity > 0 && normalizeUnit(line.unit || ""));
+}
+
 function basisLineAllowsOutput(line = {}) {
+  if (basisLineIsUnsizedNote(line)) return false;
   const basisTag = normalizeBasisTag(line.tag);
   if (basisTag === "Exclude" || basisTag === "Confirm") return false;
   if (basisTag === "Include") return true;
@@ -11308,11 +11318,13 @@ function outputRowFromBasisEntry(basisEntry = null) {
   const text = String(line.text || "").trim();
   if (!text) return null;
   const description = customPricing ? text : outputCatalogDescription(line);
+  // Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size starts at 1 nos, editable like any value.
+  const quantity = numberOrNull(line.quantity);
   return normalizeOutputRow({
     section: normalizeCategoryTitle(section.title || section.id || "Quote Basis"),
     description,
-    quantity: line.quantity ?? "",
-    unit: normalizeUnit(line.unit || ""),
+    quantity: quantity !== null && quantity > 0 ? line.quantity : 1,
+    unit: normalizeUnit(line.unit || "") || "nos",
     price_mode: "Priced",
     unit_price_override: "",
     catalog_unit_price: line.catalog_unit_price ?? "",
@@ -11933,7 +11945,7 @@ function outputRowsValid(rows = state.outputRows) {
     if (!String(row.description || "").trim()) errors.push(`${label}: Description is required.`);
     const quantity = numberOrNull(row.quantity);
     if (!String(row.unit || "").trim()) errors.push(`${label}: Unit is required.`);
-    if (row.price_mode !== "Included" && (quantity === null || quantity <= 0)) {
+    if (quantity === null || quantity <= 0) {
       errors.push(`${label}: Quantity must be greater than 0.`);
     }
     if (row.price_mode !== "Included" && !outputPricingIsDeferred(row)) {
@@ -12156,6 +12168,12 @@ function renderMatchSummary(result = {}) {
   const stats = matchSummaryStats(rows);
   const subtotalValue = formatSubtotalValue(stats);
   const totalValue = formatOutputTotalValue(stats);
+  // Owner answer Q6 (INT-SQAG-202612130012): the total says how many lines it leaves to be priced later.
+  // The label never wraps, so the words stay short enough to fit the card on a 375 px phone.
+  const deferredCount = rows.filter(outputPricingIsDeferred).length;
+  const totalLabel = deferredCount
+    ? `Total excl. ${deferredCount} line${deferredCount === 1 ? "" : "s"}`
+    : "Total";
   elements.matchSummary.innerHTML = `
     <div class="stat-card-row output-stat-card-row">
       <div class="stat-card">
@@ -12176,7 +12194,7 @@ function renderMatchSummary(result = {}) {
       <div class="stat-card">
         <span class="stat-card-icon amber" aria-hidden="true">$</span>
         <span class="stat-card-value">${totalValue}</span>
-        <span class="stat-card-label">Total</span>
+        <span class="stat-card-label">${totalLabel}</span>
       </div>
     </div>
   `;
@@ -13033,7 +13051,7 @@ function basisCatalogueQuantityItem(line = {}) {
 // Owner (18 Nov 2026): no line is ever shown without a size, and there is no "Add qty". The server sizes every
 // new analysis; a line still blank (only quotes saved before that) shows the same booth-size rule the server
 // uses, and Confirm writes it: a per-sqm item in a floor section of the catalogue takes the booth area, anything
-// else 1 in the catalogue unit, its own unit, or lot.
+// else 1 in the catalogue unit, its own unit, or nos (owner answer Q4, INT-SQAG-202612130012).
 const BASIS_FLOOR_SECTION_RE = /\bfloor(?:s|ing)?\b/i;
 
 function basisPredictedQuantity(line = {}) {
@@ -13043,7 +13061,7 @@ function basisPredictedQuantity(line = {}) {
   // A bracketed catalogue reference such as "[ sqm Wall Wrap ]" names its unit even when no item matches it.
   const referenceUnit = normalizeUnit((bracketedCatalogReferenceParts(line.text || "")?.reference || "").split(/\s+/)[0] || "");
   const unit = item?.unit || (ownUnit && ownUnit !== "lot" ? ownUnit : "")
-    || (BASIS_FREE_QUANTITY_UNITS.has(referenceUnit) ? referenceUnit : "lot");
+    || (BASIS_FREE_QUANTITY_UNITS.has(referenceUnit) ? referenceUnit : "nos");
   const area = Number(state.boothDimensions?.booth_width) * Number(state.boothDimensions?.booth_depth);
   const quantity = item && unit === "sqm" && BASIS_FLOOR_SECTION_RE.test(item.section || "") && Number.isFinite(area) && area > 0
     ? Math.round(area * 100) / 100 : 1;
@@ -13080,7 +13098,7 @@ function fillPredictedBasisQuantities() {
 
 // A physical line still missing a quantity (an older quote, or an AI reply without one).
 function basisLineNeedsQuantity(line = {}) {
-  if (!line || basisLineIsInformationalDimension(line)) return false;
+  if (!line || basisLineIsInformationalDimension(line) || basisLineIsUnsizedNote(line)) return false;
   if (normalizeBasisTag(line.tag) === "Exclude") return false;
   return !basisQuantityText(line.quantity);
 }
@@ -13095,9 +13113,12 @@ function basisLineQuantityEditable(line = {}) {
 }
 
 function basisQuantityEditButtonHtml(section, line, index, label) {
-  const shown = label || basisPredictedQuantityLabel(line) || "1 lot";
+  const note = !label && basisLineIsUnsizedNote(line);
+  const shown = label || basisPredictedQuantityLabel(line) || (note ? "Note" : "1 lot");
   const estimated = Boolean(label) && basisQuantityIsEstimate(line);
-  const title = `${estimated ? "Estimated quantity" : "Quantity"} ${String(shown).replace(/\.+$/, "")}. Click to change.`;
+  const title = note
+    ? "Note, not a quote line. Click to give it a quantity and make it one."
+    : `${estimated ? "Estimated quantity" : "Quantity"} ${String(shown).replace(/\.+$/, "")}. Click to change.`;
   const tag = estimated ? ` <span class="basis-quantity-est" data-basis-quantity-est="1" title="Estimated size. Check it.">Est.</span>` : "";
   return `<button class="basis-quantity-edit" type="button" data-basis-quantity-edit="1" data-basis-section="${escapeHtml(section.id)}" data-basis-line-index="${index}" aria-label="${escapeHtml(title)}" title="${escapeHtml(title)}">${escapeHtml(shown)}</button>${tag}`;
 }

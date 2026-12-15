@@ -1111,6 +1111,9 @@ def confirmation_issues(missing: list[str], lines: list[QuoteLine]) -> list[str]
     ):
         issues.append("Resolve pricing for at least one line item before generating Excel.")
     for line in lines:
+        # #334 row 5: every row, Included and display-price rows too, has a positive quantity and a unit.
+        if line.quantity is None or not math.isfinite(line.quantity) or line.quantity <= 0 or not clean_text(line.unit):
+            issues.append(f"Quantity and unit needed: {line.description} / give the row a quantity above 0 and a unit")
         if line.match_status == "unmatched":
             issues.append(f"Unmatched pricing: {line.description} / keyword `{line.pricing_keyword}`")
         display_price = clean_text(line.display_price)

@@ -189,14 +189,33 @@ class QuoteOutcomeContractTest(unittest.TestCase):
             "currency": "SGD", "known_subtotal": 20.02, "priced_line_count": 1, "included_line_count": 0,
             "deferred_line_count": 0, "unresolved_line_count": 1, "billable_line_count": 2, "complete": False,
         })
-        complete = self.build(draft([line("a", "item a", 2, "nos"), line("p", "item p", tag="Include")],
+        complete = self.build(draft([line("a", "item a", 2, "nos"), line("p", "item p", 1, "nos", tag="Include")],
                                     [row("a", "item a", 2, "nos", "manual", price=10),
-                                     row("p", "item p", None, "", "included")]))
+                                     row("p", "item p", 1, "nos", "included")]))
         self.assertEqual(complete["totals"]["known_subtotal"], 20.0)
         self.assertTrue(complete["totals"]["complete"])
         empty = self.build(draft([line("c", "item c", 1, "nos", tag="Confirm")], [row("c", "item c", 1, "nos", "none")]))
         self.assertFalse(empty["totals"]["complete"])
         self.assertIsNone(empty["totals"]["currency"])
+
+    def test_an_included_line_with_no_size_is_unresolved(self):
+        # #334 row 5 and PR 542 G2 L1 (b): the workbook refuses an Included row with no size, so the
+        # outcome never calls it priced at nothing; it keeps its bucket.
+        for name, (size, row_size) in {
+            "no size": ((None, None), (None, "")),
+            "no unit": ((1, None), (1, "")),
+            "zero": ((0, "nos"), (0, "nos")),
+        }.items():
+            with self.subTest(case=name):
+                outcome = self.build(draft([line("a", "item a", 2, "nos"), line("p", "item p", *size)],
+                                           [row("a", "item a", 2, "nos", "manual", price=10),
+                                            row("p", "item p", *row_size, "included")]))
+                entry = by_id(outcome)["p"]
+                self.assertEqual((entry["bucket"], entry["price_status"]), ("matched", "unresolved"))
+                self.assertEqual(outcome["totals"]["unresolved_line_count"], 1)
+                self.assertFalse(outcome["totals"]["complete"])
+        sized = by_id(self.build(draft([line("p", "item p", 1, "nos")], [row("p", "item p", 1, "nos", "included")])))
+        self.assertEqual(sized["p"]["price_status"], "included")
 
     def test_api_callers_see_only_the_bucket_and_price_status(self):
         # Owner answer Q5 (INT-SQAG-202612130012): quantity rule, evidence, confidence and the

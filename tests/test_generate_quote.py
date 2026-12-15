@@ -2830,6 +2830,27 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         )
         self.assertEqual(confirmed_issues, [])
 
+    def test_every_row_needs_a_positive_quantity_and_unit_before_generation(self):
+        # #334 row 5 (owner answer Q4): the webapp refuses a row without a size, and so does the generator.
+        brief = {"line_items": [
+            {"section": "Furniture", "quantity": "", "unit": "", "description": "Synthetic included rug",
+             "price_mode": "Included", "display_price": "Included"},
+            {"section": "Furniture", "quantity": "", "unit": "", "description": "Synthetic venue power",
+             "display_price": "By organiser"},
+            {"section": "Furniture", "quantity": 2, "unit": "", "description": "Synthetic stool",
+             "unit_price_override": "15.00"},
+            {"section": "Furniture", "quantity": 0, "unit": "nos", "description": "Synthetic lamp",
+             "price_mode": "Included", "display_price": "Included"},
+            {"section": "Furniture", "quantity": 1, "unit": "nos", "description": "Synthetic sized table",
+             "price_mode": "Included", "display_price": "Included"},
+        ]}
+        lines = quote.prepare_lines(brief, [], allow_ambiguous=True)
+        issues = quote.confirmation_issues([], lines)
+        for description in ("Synthetic included rug", "Synthetic venue power", "Synthetic stool", "Synthetic lamp"):
+            self.assertIn(f"Quantity and unit needed: {description} / give the row a quantity above 0 and a unit", issues)
+        self.assertFalse(any("Synthetic sized table" in issue for issue in issues))
+        self.assertEqual(quote.confirmation_issues([], lines[-1:]), [])
+
     def test_suspicious_one_metre_structural_rows_require_quantity_review(self):
         rows = [
             quote.PriceRow(

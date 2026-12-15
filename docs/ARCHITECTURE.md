@@ -66,7 +66,14 @@ the drafts supply them), confidence and price status (`priced`, `included`,
 `deferred` or `unresolved`), and totals over the lines bound for Output:
 the known subtotal of priced lines, the deferred and unresolved line counts and
 a `complete` flag. A price no grant gave is unresolved, never zero, and a line
-in a second currency is never summed. The outcome is built on demand
+in a second currency is never summed. Every line bound for Output needs a positive
+quantity and a unit, an Included one too, or it is unresolved: generation refuses
+a row without a size (`validate_generation_payload` and the generator's
+`confirmation_issues`), and an Output row built from a Quote Basis line with no
+size starts at an editable 1 nos. A line the AI marks `note` in the draft
+contract stays in the Quote Basis without a size and never goes to Output
+(`is_unsized_note_line`, mirrored by `basisLineIsUnsizedNote`) until staff give
+it one; the AI's own size on a note is dropped when its reply is read. The outcome is built on demand
 (`webapp/server.py::draft_quote_outcome`) and stored only with a service
 request's priced rows, where the caller's estimate money is read from it
 (`webapp/api_projection.py::estimate_money`); a draft's forensic

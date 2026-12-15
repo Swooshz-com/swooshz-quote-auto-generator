@@ -179,9 +179,11 @@ class QuoteOutcomeBuilder:
         # The id of a catalogue grant on a row of the selected reference, priced yet or not.
         price_ref_id = item_id if isinstance(item_id, str) and item_id and (
             canonical_ids is None or item_id in canonical_ids) else None
+        sized = quantity is not None and quantity > 0 and bool(unit)
         if variant == "included":
-            return "included", None, None, None
-        if variant in _GRANT_VARIANTS and quantity is not None and quantity > 0 and unit:
+            # #334 row 5: the workbook refuses a row with no size, so Included needs one too.
+            return ("included", None, None, None) if sized else ("unresolved", None, None, None)
+        if variant in _GRANT_VARIANTS and sized:
             price = self.rules.authority_price(authority.get("price"))
             if price is not None and (variant == "manual" or price_ref_id):
                 currency = authority.get("currency") if isinstance(authority.get("currency"), str) else None
