@@ -512,7 +512,7 @@ class SQLiteServiceSpendTest(SpendCases, unittest.TestCase):
 
 @unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
 class PostgresServiceSpendTest(SpendCases, unittest.TestCase):
-    migration_head = "018_quote_api_service_custody_postgres.sql"
+    migration_head = "019_quote_generation_admission_postgres.sql"
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin

@@ -165,9 +165,14 @@ confirm that basis before pricing, by sending equal current `basis_revision` and
 from successful analysis. Exports require successful pricing of that same confirmed
 revision. BasisView exposes nullable `priced_basis_revision`: null before pricing,
 then the current revision after success, even when some prices remain unresolved.
-A changed basis, book or layout resets it and invalidates prior confirmation, prices
-and links; stale commands return BASIS_STALE. Revise notes and queue another draft
-to resolve scope; no internal brief file is exposed for user approval.
+A changed basis resets it and invalidates prior confirmation, prices and links;
+stale commands return BASIS_STALE. When the tenant admin changes the active price
+book, profile or tax after a draft, price and export do not refuse: each takes the
+tenant's current book, profile and tax when it is admitted, records them with its
+job and runs on them, with no redraft (owner decision INT-SQAG-202612140018 Q2 B).
+Export keeps the line prices of the price job it follows. A change after a job is
+admitted stops that job at claim with AUTH_REQUIRED. Revise notes and queue another
+draft to resolve scope; no internal brief file is exposed for user approval.
 
 ## Endpoints
 
@@ -188,6 +193,11 @@ Schema checks supplement, never replace, authorisation.
 | GET | `/api/v1/quote-requests/{id}` | Read safe basis. |
 | GET | `/api/v1/quote-requests/{id}/result` | Read committed estimate. |
 | GET | `/api/v1/quote-requests/{id}/artifacts/{kind}` | Read authenticated estimate artifact. |
+
+Service keys call create, draft and the four reads. A confirm-first key also calls
+price and export; a straight-through key never does (SCOPE_DENIED), because its flow
+prices and exports with no confirm call (owner decision INT-SQAG-202612140018 Q1 A).
+The spec's `x-audiences` and `x-caller-policies` carry this per operation.
 
 For service callers the price step accepts only the request ID and persisted basis
 revision with explicit confirmation, never editable rows, prices, grants or catalog
@@ -503,8 +513,10 @@ acceptance or payment obligation. Partial examples above have no full total.
 Every mutation requires a single `Idempotency-Key`: 1 to 128 ASCII characters,
 starting alphanumeric, then alphanumeric, dot, underscore or hyphen. No whitespace,
 commas or duplicate headers. Scope keys by tenant, caller, HTTP method and exact
-resource path. Validate and authorise before checking replay. Canonicalise validated
-JSON with sorted keys and decoded file SHA-256 digests. Persist that digest,
+resource path. Check the body's JSON shape and authorise before checking replay;
+files are decoded and their content checked only after, for a new command, so a
+replay decodes nothing. Canonicalise the JSON with sorted keys, each file given by
+the SHA-256 of its base64 text. Persist that digest,
 captured authority revision and original job/request identity atomically before
 enqueue. Same key/body returns the original 202 receipt without another work quota
 or gateway call; changed body gives 409 IDEMPOTENCY_CONFLICT. Rotation preserves

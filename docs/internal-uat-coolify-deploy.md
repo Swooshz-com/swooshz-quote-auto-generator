@@ -631,7 +631,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - When a live migration is applied, move `LIVE_MIGRATION_HEAD` in
      `tests/disposable_database_mode.py` and the expected head in
      `tests/test_disposable_database_mode.py` in the next change, so CI keeps
-     testing live's schema.
+     recording live's schema. The app's database mode runs on
+     `APP_MIGRATION_HEAD` there: the oldest head the app's quote storage works on, which the
+     release applies on live before its deploy.
 
 9. **Delete and record.** Runs after the live deploy (8.4 passed or 8.5
    finished), or when the owner abandons the candidate or its 24 hours run

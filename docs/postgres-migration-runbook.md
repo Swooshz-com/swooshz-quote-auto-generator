@@ -29,6 +29,7 @@ chat, logs, screenshots, and command history.
 15. `016_quote_api_private_uploads_postgres.sql`
 16. `017_quote_api_staged_results_postgres.sql`
 17. `018_quote_api_service_custody_postgres.sql`
+18. `019_quote_generation_admission_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -147,15 +148,37 @@ the earlier prefixes. A failed apply rolls back its transaction and ledger row
 together. After commit, an application rollback keeps the additive tables and
 the ledger row. Live 018 waits for its own named owner approval and checksum.
 
-Keep `SQAG_QUOTE_API_SERVICE_ENABLED` off and defer 014 through 018 on live before
-the Quotation API go-live slice. At go-live, follow the release runbook's
+Live is at 013. The next release applies 014 through 019 on live together,
+before its deploy, with `SQAG_QUOTE_API_SERVICE_ENABLED` still off (owner
+decision INT-SQAG-202612140023 on the shared quote state task): the app requires 019 in database mode,
+and the ledger applies only an exact ordered prefix, so 014 through 018 no
+longer wait for the Quotation API go-live slice. Follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
-the named migration target and checksums. Run PRE, apply the approved ordered
-suffix, then verify POST and runtime readiness before deploying or enabling the
-service under their respective approvals. On an application rollback after
-commit, keep the schema and ledger entries, restore the previous image and
-flag-off configuration under the rollback approval, and use current tooling
-for preflight.
+the named migration target and each checksum at release time. Run PRE, apply
+the approved ordered suffix, then verify POST and runtime readiness before
+deploying; enabling the service stays a separate approval at the API go-live.
+On an application rollback after commit, keep the schema and ledger entries,
+restore the previous image and flag-off configuration under the rollback
+approval, and use current tooling for preflight.
+
+Migration 019 adds `sqag_quote_generation_admissions`, one row per saved
+quote holding the latest admitted Excel or PDF generation: a counter, the
+active run ID, the quote's draft version hash and the admission time. Each
+generation on a saved quote bumps the counter and becomes the active run, and
+only the active run may stage or publish. Rows hold ids, a counter, a hash and
+a timestamp only, with no customer content. The composite foreign key to
+`sqag_quote_sessions` cascades on quote deletion, after the existing deletion
+and legal hold checks. Runtime can select, insert and update rows; maintenance
+has no direct grant. The SQLite migration adds the corresponding table.
+
+For rollout, use the existing pre-apply and post-apply checks and verify the
+runtime privilege contract. Drain in-flight generation jobs before switching
+app versions, because an old app does not record admissions and cannot be
+fenced by them. Below 019 the app's health check fails, quote storage
+refuses every request in database mode and, in deploy mode, the app refuses to
+start, so apply 014 through 019 before
+deploying it (the next release does both, as the paragraph above says).
+Application rollback can retain the additive table and its ledger entry.
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete
