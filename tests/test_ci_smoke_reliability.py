@@ -78,6 +78,73 @@ const tailEnd = source.indexOf('\n}', tailStart);
 })().catch(error => {console.error(error); process.exitCode = 1;});
 ''')
 
+    def test_failed_smoke_leaves_screenshot_server_output_and_earlier_save_errors(self):
+        self.run_node(r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = fs.readFileSync('scripts/playwright-smoke.mjs', 'utf8');
+const start = source.indexOf('async function writeFailureDiagnostics(');
+assert(start > 0, 'The smoke has no failure diagnostics');
+const end = source.indexOf('\nasync function main()', start);
+(async () => {
+  // CI runs the broad and the --recovery-only smoke in one job, the second even when the
+  // first failed, so each run's files need their own names.
+  const filesByRun = [];
+  for (const [args, shot, log, screenshotFails] of [
+    [[], 'failure-broad.png', 'server-output-broad.log', false],
+    [[], 'failure-broad.png', 'server-output-broad.log', true],
+    [['--recovery-only'], 'failure-recovery.png', 'server-output-recovery.log', false],
+  ]) {
+    const calls = [];
+    const errors = [];
+    const scope = {path, args, outputDir: '/out/playwright-smoke', console: {error: (text) => errors.push(text)},
+      fs: {mkdir: async (dir, options) => calls.push(['mkdir', dir, options.recursive]),
+           writeFile: async (file, text) => calls.push(['write', file, text])}};
+    vm.runInNewContext(source.slice(start, end) + '\nglobalThis.diagnose = writeFailureDiagnostics;', scope);
+    const page = {screenshot: async (options) => {
+      calls.push(['screenshot', options.path, options.timeout]);
+      if (screenshotFails) throw new Error('page closed');
+    }};
+    await scope.diagnose({page, serverInfo: {output: ['GET /api/health 200\n', 'POST /api/quote-sessions 429\n']},
+      networkProblems: ['409 http://127.0.0.1:8765/api/quote-sessions/line-decisions',
+        '429 http://127.0.0.1:8765/api/quote-sessions', '500 http://127.0.0.1:8765/api/pricing-references'],
+      consoleProblems: ['error: Failed to load resource']});
+    assert.deepEqual(calls, [
+      ['mkdir', '/out/playwright-smoke', true],
+      ['screenshot', path.join('/out/playwright-smoke', shot), 10000],
+      ['write', path.join('/out/playwright-smoke', log), 'GET /api/health 200\nPOST /api/quote-sessions 429\n'],
+    ]);
+    const report = errors.join('\n');
+    assert.match(report, /rate limits \(HTTP 429\) before the error: 1/);
+    assert.match(report, /HTTP 400 or more before the error .*: 2/);
+    assert.match(report, /  409 http:\/\/127\.0\.0\.1:8765\/api\/quote-sessions\/line-decisions/);
+    assert.match(report, /  429 http:\/\/127\.0\.0\.1:8765\/api\/quote-sessions\n/);
+    assert.doesNotMatch(report, /pricing-references/);
+    assert.match(report, /  error: Failed to load resource/);
+    assert.equal(report.includes(shot), !screenshotFails);
+    assert(report.includes(log));
+    assert.equal(/Could not save the failure screenshot: page closed/.test(report), screenshotFails);
+    if (!screenshotFails) filesByRun.push(calls.slice(1).map((call) => call[1]));
+  }
+  assert.equal(new Set(filesByRun.flat()).size, 4, 'The broad and recovery smokes overwrite each other\'s failure files');
+  // With no page or own server (an already running server), it still reports the save errors.
+  const errors = [];
+  const scope = {path, args: [], outputDir: '/out', console: {error: (text) => errors.push(text)},
+    fs: {mkdir: async () => {}, writeFile: async () => assert.fail('no server output to write')}};
+  vm.runInNewContext(source.slice(start, end) + '\nglobalThis.diagnose = writeFailureDiagnostics;', scope);
+  await scope.diagnose({page: undefined, serverInfo: null, networkProblems: ['429 http://x/api/quote-sessions?mode=save'], consoleProblems: []});
+  assert.match(errors.join('\n'), /before the error: 1[\s\S]*Failure files: none/);
+  // main() writes them on any failure of the default run, before it closes the browser and server.
+  const main = source.slice(source.indexOf('async function main()'), source.indexOf('\nmain().catch('));
+  const handler = main.indexOf('  } catch (error) {\n    await writeFailureDiagnostics({ page, serverInfo, networkProblems, consoleProblems })');
+  assert(handler > 0 && main.indexOf('    throw error;\n  } finally {\n    try {\n      await browser?.close();', handler) > handler,
+    'main() does not write the failure diagnostics before closing the browser');
+  assert(main.includes('    page = await context.newPage();') && main.includes('  let page;\n'));
+})().catch(error => {console.error(error); process.exitCode = 1;});
+''')
+
     def test_protected_upload_checkpoint_and_included_guards_reject_corruption(self):
         self.run_node(r'''
 const assert = require('node:assert/strict');

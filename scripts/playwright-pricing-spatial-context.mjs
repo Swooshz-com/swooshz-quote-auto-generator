@@ -224,6 +224,18 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
   });
   assert(!editedSelection, "edited row automatically requested its prior catalogue selection");
   const staleRecovery = await page.evaluate(async (rowId) => {
+    // The Include click above queued a line-decisions save (650 ms by default). Clear it, and let a save
+    // already running end, before the second tab saves: a queued save landing after the second tab's
+    // would be refused first and leave refreshLineItemsFromServer() no request to refuse.
+    const queuedSave = clearQuoteSessionDraftSaveTimer() || null;
+    const settle = async () => {
+      const deadline = Date.now() + 15000;
+      while (quoteSessionDraftSaveTimer?.kind === "timer" || quoteSessionDraftSavePromise) {
+        if (Date.now() > deadline) throw new Error("A queued or running draft save did not end within 15 s");
+        await (quoteSessionDraftSavePromise || new Promise((resolve) => setTimeout(resolve, 50))).catch(() => null);
+      }
+    };
+    await settle();
     const url = "/api/quote-sessions/" + encodeURIComponent(state.quoteSessionId);
     const before = (await fetch(url).then((response) => response.json())).quote_session;
     const payload = buildLineItemNormalizePayload();
@@ -232,14 +244,21 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
     const newer = await fetchPostJsonResponse("/api/quote-sessions", payload);
     if (!newer.ok) throw new Error("Second tab could not save");
     const newerSession = (await newer.json()).quote_session;
+    // A slow runner: any save this page still had pending runs before the refresh, never after it.
+    await settle();
     const refused = await refreshLineItemsFromServer();
-    const localPending = state.lineItems.some((row) => row.source_basis_line_id === rowId && row.reincluded_catalog_selection);
     const reread = (await fetch(url).then((response) => response.json())).quote_session;
-    return refused.status === 409 && localPending && state.pricingDraftVersion === false
-      && newerSession.draft_version === reread.draft_version
-      && newerSession.draft_version !== before.draft_version;
+    const checks = {
+      refreshRefusedWith409: refused.status === 409,
+      localRecoveryDraftKept: state.lineItems.some((row) => row.source_basis_line_id === rowId && row.reincluded_catalog_selection),
+      pageKnowsItIsStale: state.pricingDraftVersion === false,
+      newerTabSaveStillCurrent: newerSession.draft_version === reread.draft_version,
+      newerTabSaveIsNew: newerSession.draft_version !== before.draft_version,
+    };
+    return { checks, queuedSave: queuedSave && Object.keys(queuedSave).sort(), refusedStatus: refused.status ?? null };
   }, "u1-excluded-match");
-  assert(staleRecovery, "stale browser overwrote a newer unrelated edit or lost the local recovery draft");
+  assert(Object.values(staleRecovery.checks).every(Boolean),
+    "stale browser overwrote a newer unrelated edit or lost the local recovery draft", staleRecovery);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting);
   assert(await page.evaluate(async () => state.pricingDraftVersion === false
