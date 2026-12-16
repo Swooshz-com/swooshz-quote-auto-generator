@@ -1849,8 +1849,10 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
   and that no receipt bound to the old reference reaches the later quote.
 - Owner decision INT-SQAG-202612160003: the same refusal when the rows of the same
   pricing reference were edited after pricing. The old price key only replays its
-  receipt; a new key prices again with no AI call. A save that changes no row does
-  not refuse, and a deleted reference is `PRICING_REFERENCE_UNAVAILABLE`. An edit
+  receipt; a new key prices again with no AI call. A save that changes no row,
+  matching words included, does not refuse (a staff save can refresh those words, so
+  a rename may ask for a new price), and a deleted reference is
+  `PRICING_REFERENCE_UNAVAILABLE`. An edit
   arriving between the check and the charge waits for the export; an export
   waits for a save already under way (PostgreSQL). An admitted export finishes on
   the rows it was priced on, whether the edit or deletion lands before the claim,

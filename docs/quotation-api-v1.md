@@ -179,10 +179,13 @@ Pricing the same revision again runs on the active book's current rows, unpaid a
 with no redraft, and export then works. That price call needs a new
 `Idempotency-Key`: its body is the same as before, so the old key returns the old
 receipt, prices nothing and leaves export refused. A refused export keeps no
-receipt, so its own key can be sent again. A save that changes only the book's
-name, description, tax label or quote template does not refuse export, and neither
-does an edit that has been put back. A book that was deleted refuses export with
-PRICING_REFERENCE_UNAVAILABLE, also before any work or charge.
+receipt, so its own key can be sent again. A save that leaves every row as it was,
+matching words included, does not refuse export. A staff save can refresh the
+matching words, so even a rename, a tax label change or an edit that was put back
+may ask the client to price again. A book that was deleted refuses export with
+PRICING_REFERENCE_UNAVAILABLE, also before any work or charge. Do not price again
+until the book is back or another one is active: that price job ends in NEEDS_INPUT
+and the request then needs a paid redraft.
 
 A change of active book, profile or tax after a job is admitted but before a worker
 claims it stops that job with AUTH_REQUIRED. A job a worker has already claimed
