@@ -65,9 +65,9 @@ def read_xlsx(path: str) -> dict:
 
 
 def read_pdf(path: str) -> dict:
-    import pypdfium2
+    import pypdfium2 as pdfium
 
-    document = pypdfium2.PdfDocument(path)
+    document = pdfium.PdfDocument(path)
     lines = []
     for page in document:
         text = page.get_textpage()
