@@ -232,6 +232,111 @@ PLATFORM_ENV = {
 }
 
 
+class ReleaseEntryTest(unittest.TestCase):
+    """The release preflight refuses a candidate whose notes have no entry newer than the release live runs."""
+
+    PIN = "deploy/internal/compose.yaml"
+    LIVE_REF = "refs/remotes/origin/deployment/internal"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.git("init", "-q")
+        self.git("config", "core.autocrlf", "false")
+        # 17:00 UTC on 1 December is already 2 December in Singapore, where entries are dated.
+        self.live = self.commit("2026-12-01T17:00:00+00:00", entries=[entry("2026-11-20")])
+        self.pin(self.live)
+
+    def git(self, *args, date="2026-12-01T00:00:00+00:00"):
+        identity = {f"GIT_{who}_{field}": value for who in ("AUTHOR", "COMMITTER")
+                    for field, value in (("NAME", "Synthetic"), ("EMAIL", "synthetic@example.test"), ("DATE", date))}
+        return subprocess.run(["git", "-C", str(self.repo), *args], env={**os.environ, **identity},
+                              capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    def commit(self, date, *, entries=None, files=None):
+        files = dict(files or {})
+        if entries is not None:
+            files["webapp/whats_new.json"] = encoded(document(*entries))
+        for name, content in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "synthetic", date=date)
+        return self.git("rev-parse", "HEAD")
+
+    def pin(self, source, text="# Application image source: {}\nservices: {{}}\n"):
+        """The deployment branch's pin, on its own commit; the checkout goes back to where it was."""
+        head = self.git("rev-parse", "HEAD")
+        pinned = self.commit("2026-12-03T00:00:00+00:00", files={self.PIN: text.format(source).encode()})
+        self.git("update-ref", self.LIVE_REF, pinned)
+        self.git("reset", "-q", "--hard", head)
+
+    def check(self, commit):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "check_whats_new.py"), "--repository", str(self.repo), "--release", commit],
+            capture_output=True, text=True, cwd=ROOT, timeout=60)
+        self.assertEqual(result.stderr, "")
+        return result.returncode, result.stdout.strip()
+
+    def test_entry_after_the_live_release_passes(self):
+        candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-03"), entry("2026-11-20")])
+        self.assertEqual(self.check(candidate), (0, "Release notes OK: 2 entries, the newest (2026-12-03) after the release live runs (2026-12-02)."))
+
+    def test_no_newer_entry_is_refused(self):
+        refusal = ("Release notes refused: no entry is dated after the release live runs (2026-12-02). "
+                   "Add one to webapp/whats_new.json before building.")
+        for name, entries in (
+            ("no entries", []),
+            ("only what live already has", [entry("2026-11-20")]),
+            ("late entry for an older release", [entry("2026-12-01"), entry("2026-11-20")]),
+            ("the live release's own Singapore day", [entry("2026-12-02"), entry("2026-11-20")]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.commit("2026-12-05T00:00:00+00:00", entries=entries)), (1, refusal))
+
+    def test_the_named_commit_is_read_not_the_checkout(self):
+        without = self.commit("2026-12-05T00:00:00+00:00")
+        self.commit("2026-12-06T00:00:00+00:00", entries=[entry("2026-12-06")])
+        self.assertEqual(self.check(without)[0], 1)
+
+    def test_a_bad_entry_in_the_candidate_is_refused(self):
+        bad = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04", title=f"{MARKER} via OpenRouter")])
+        self.assertEqual(self.check(bad), (1, "Release notes refused: Entry 1: the title contains an internal name."))
+
+    def test_what_cannot_be_read_is_refused_never_passed(self):
+        good = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])
+        self.assertEqual(self.check(good)[0], 0)
+        with self.subTest("not a full commit"):
+            self.assertIn("40-character", self.check("HEAD")[1])
+        with self.subTest("unknown candidate"):
+            code, line = self.check("0" * 40)
+            self.assertEqual((code, "could not be read" in line), (1, True), line)
+        for name, source, text in (
+            ("no source line", "", "services: {{}}\n"),
+            ("short source", good[:7], "# Application image source: {}\n"),
+            ("two source lines", good, "# Application image source: {0}\n# Application image source: {0}\n"),
+            ("live commit not fetched", "0" * 40, "# Application image source: {}\n"),
+        ):
+            with self.subTest(name):
+                self.pin(source, text)
+                code, line = self.check(good)
+                self.assertEqual((code, line.startswith("Release notes refused: ")), (1, True), line)
+        with self.subTest("no deployment branch"):
+            self.git("update-ref", "-d", self.LIVE_REF)
+            code, line = self.check(good)
+            self.assertEqual((code, "git fetch origin main deployment/internal" in line), (1, True), line)
+
+    def test_the_runbook_runs_it_before_the_build(self):
+        runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
+        steps = runbook.split("### Per-release order", 1)[1]
+        preflight, build = steps.split("\n2. **Build.**", 1)
+        self.assertIn("python scripts\\check_whats_new.py --release <candidate commit>", preflight)
+        self.assertIn("`webapp/whats_new.json`", preflight)
+        self.assertNotIn("check_whats_new.py", build)
+
+
 class WhatsNewRouteTest(unittest.TestCase):
     """A1, A2, A7, A9 and the rate limit over real HTTP."""
 

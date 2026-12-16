@@ -2,7 +2,7 @@
 // internal password mode live runs. The notes come from a route stub with synthetic text, plus one read of the real
 // /api/whats-new. Covers B1 to B9 of the plan: first visit, a newer note, Full changelog, no notes, a failed read,
 // note text that looks like markup, keyboard and click-outside closing, the top bar at six widths and at every width from 300
-// to 1340 px in both views, blocked storage.
+// to 1340 px in both views, blocked storage. B10: notes still loading, on first load and on retry.
 // Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
@@ -28,11 +28,23 @@ const MARKUP = note("2026-12-12", "<script>window.whatsNewInjected = 1</script> 
 // is answered exactly as given instead (status and raw body).
 let served = { entries: [LATEST, ...OLDER] };
 let reply = null;
-const stub = (page) => page.route("**/api/whats-new", (route) => (reply
-  ? route.fulfill({ status: reply.status, contentType: "application/json", body: reply.body })
-  : served
-    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(served) })
-    : route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Request failed. Reference: ERR-0A1B2C3D."], error_reference: "ERR-0A1B2C3D" }) })));
+// While held, the route keeps every read waiting; release() lets them answer with what is served by then.
+let held = null;
+let reads = 0;
+const hold = () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  held = gate;
+  return () => { held = null; release(); };
+};
+const stub = (page) => page.route("**/api/whats-new", async (route) => {
+  reads += 1;
+  if (held) await held;
+  if (reply === "dropped") return route.abort("connectionreset");
+  if (reply) return route.fulfill({ status: reply.status, contentType: "application/json", body: reply.body });
+  if (served) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(served) });
+  return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Request failed. Reference: ERR-0A1B2C3D."], error_reference: "ERR-0A1B2C3D" }) });
+});
 
 const ready = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy
   && typeof whatsNewPanel !== "undefined" && whatsNewPanel.status !== "idle" && !whatsNewPanel.loading, null, { timeout: 60000 });
@@ -588,6 +600,160 @@ try {
     assert(seen.open && seen.cards.length === 1 && seen.cards[0].isNew && !seen.dot, "B9: blocked storage broke the panel", seen);
     await page.context().close();
     passed("B9-blocked-storage");
+  }
+
+  // B10. A slow reply: the panel says "Loading updates" with the app's typing dots, in the "No updates yet" box, on
+  // first load and on a retry, and gives way to whatever the read brings. It never covers notes already shown.
+  {
+    served = { entries: [] };
+    const page = await freshPage();
+    const problems = [];
+    const check = (name, ok, detail) => { if (!ok) problems.push({ name, detail }); };
+    const LOADING = "Loading updates";
+    const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected.";
+    const look = () => page.evaluate(() => {
+      const box = document.querySelector(".whats-new-empty");
+      const style = box && getComputedStyle(box);
+      const strong = box && getComputedStyle(box.querySelector("strong"));
+      const text = (node) => [node.fontSize, node.fontWeight, node.color, node.lineHeight, node.marginBottom];
+      return box && { border: style.border, radius: style.borderRadius, padding: style.padding, background: style.backgroundColor,
+        box: text(style), strong: text(strong), width: Math.round(box.getBoundingClientRect().width), boxes: document.querySelectorAll(".whats-new-empty").length };
+    });
+    const dots = () => page.evaluate(() => {
+      const group = document.querySelector("#whatsNewBody .basis-chat-typing-dots");
+      return group && { hidden: group.getAttribute("aria-hidden"), live: Boolean(group.closest('[aria-live="polite"]')),
+        nestedLive: document.querySelectorAll("#whatsNewBody [aria-live], #whatsNewBody [role=status], #whatsNewBody [aria-busy=true]").length,
+        dots: [...group.children].map((dot) => {
+          const style = getComputedStyle(dot);
+          return { shown: dot.getBoundingClientRect().width > 0, name: style.animationName, count: style.animationIterationCount, seconds: parseFloat(style.animationDuration) };
+        }) };
+    });
+    // Every text the panel's body shows from now on, one per change.
+    const watch = () => page.evaluate(() => {
+      const body = document.querySelector("#whatsNewBody");
+      window.whatsNewTexts = [];
+      window.whatsNewWatch?.disconnect();
+      window.whatsNewWatch = new MutationObserver(() => window.whatsNewTexts.push(body.textContent));
+      window.whatsNewWatch.observe(body, { childList: true, subtree: true, characterData: true });
+    });
+    const texts = () => page.evaluate(() => window.whatsNewTexts);
+    const settled = () => page.waitForFunction(() => !whatsNewPanel.loading && ["ready", "error"].includes(whatsNewPanel.status));
+    const closeIt = () => page.locator("#whatsNewCloseButton").click();
+    const isLoading = (seen) => seen.open && seen.notice === LOADING && seen.title === "What's new" && !seen.summary && !seen.footer
+      && !seen.cards.length && !seen.rows.length && !seen.dot && seen.name === "What's new";
+    // The page as it stands while its first read still waits.
+    const reloadHeld = async () => {
+      const release = hold();
+      await page.reload();
+      await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy
+        && typeof whatsNewPanel !== "undefined" && Boolean(whatsNewPanel.loading), null, { timeout: 60000 });
+      return release;
+    };
+    await open(page);
+    const emptyLook = await look();
+
+    // First load, slow: loading, the same after closing and opening again, then the notes, still marked New.
+    let release = await reloadHeld();
+    served = { entries: [LATEST, ...OLDER] };
+    const before = reads;
+    await open(page);
+    let seen = await view(page);
+    check("first load", isLoading(seen), seen);
+    check("same box as No updates yet", JSON.stringify(await look()) === JSON.stringify(emptyLook), { loading: await look(), emptyLook });
+    const moving = await dots();
+    check("dots", moving?.hidden === "true" && moving.live && moving.nestedLive === 0 && moving.dots.length === 3
+      && moving.dots.every((dot) => dot.shown && dot.name === "busy-pulse" && dot.count === "infinite" && dot.seconds > 0.5), moving);
+    for (const [name, width, height] of [["desktop", 1440, 900], ["mobile", 375, 812]]) {
+      await page.setViewportSize({ width, height });
+      const fits = await page.evaluate(() => {
+        const panel = document.querySelector("#whatsNewPanel").getBoundingClientRect();
+        return panel.left >= 0 && panel.right <= innerWidth && panel.bottom <= innerHeight && document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+      });
+      check("fits " + name, fits);
+      result.screenshots["loading-" + name] = path.join(run.runRoot, `whats-new-loading-${width}.png`);
+      await page.screenshot({ path: result.screenshots["loading-" + name] });
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    // Less motion: the app's one rule stops these dots too; they stay visible.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const still = await dots();
+    check("reduced motion", still?.dots.length === 3 && still.dots.every((dot) => dot.shown && dot.count === "1" && dot.seconds < 0.001), still);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await closeIt();
+    await open(page);
+    seen = await view(page);
+    check("reopened while loading", isLoading(seen), seen);
+    check("one read for both openings", reads === before, { before, reads });
+    await watch();
+    release();
+    await settled();
+    seen = await view(page);
+    check("notes replace loading", seen.title === "Updated 10 Dec 2026" && seen.cards.length === 1 && seen.cards[0].isNew && !seen.notice
+      && seen.footer === "Full changelog ›", seen);
+    check("focus stays", await page.evaluate(() => document.activeElement?.id) === "whatsNewCloseButton");
+    check("one change to the notes", (await texts()).length === 1, await texts());
+    // Notes already shown: opening again, or reading again behind them, never shows loading.
+    await watch();
+    await closeIt();
+    await open(page);
+    release = hold();
+    const again = page.evaluate(() => whatsNewPanel.load());
+    await page.waitForFunction(() => Boolean(whatsNewPanel.loading));
+    await page.locator("#whatsNewViewButton").click();
+    seen = await view(page);
+    check("notes stay while read again", seen.title === "Full changelog" && seen.cards.length === 4 && !seen.notice, seen);
+    release();
+    await again;
+    check("no loading over notes", !(await texts()).some((text) => text.includes(LOADING)), await texts());
+
+    // Closed while loading: the reply lands unseen (the dot shows for a newer note), and opening shows the notes at once.
+    release = await reloadHeld();
+    served = { entries: [NEWER, LATEST] };
+    await open(page);
+    check("loading before closing", isLoading(await view(page)), await view(page));
+    await closeIt();
+    release();
+    await settled();
+    seen = await view(page);
+    check("dot after a closed load", !seen.open && seen.dot, seen);
+    await watch();
+    await open(page);
+    seen = await view(page);
+    check("opened after a closed load", seen.title === "Updated 20 Dec 2026" && seen.cards.length === 1
+      && !(await texts()).some((text) => text.includes(LOADING)), { seen, texts: await texts() });
+
+    // Failed first load: loading, then the error. Each retry: the old error goes, loading, then what the read brings.
+    release = await reloadHeld();
+    await open(page);
+    check("loading before a failed read", isLoading(await view(page)), await view(page));
+    served = null;
+    release();
+    await settled();
+    seen = await view(page);
+    check("error replaces loading", seen.notice === ERROR_TEXT + " Reference: ERR-0A1B2C3D.", seen);
+    for (const [name, answer, notes, expected] of [
+      ["retry, reply lost", "dropped", null, ERROR_TEXT],
+      ["retry, fails again", null, null, ERROR_TEXT + " Reference: ERR-0A1B2C3D."],
+      ["retry, no notes", null, { entries: [] }, "No updates yetChanges show here after each update to the app."],
+    ]) {
+      await closeIt();
+      release = hold();
+      await watch();
+      await open(page);
+      seen = await view(page);
+      check(name + ": loading", isLoading(seen), seen);
+      check(name + ": no old error", !(await texts()).some((text) => text.includes("could not be loaded")), await texts());
+      reply = answer;
+      served = notes;
+      release();
+      await settled();
+      reply = null;
+      seen = await view(page);
+      check(name + ": result", seen.notice === expected, seen);
+    }
+    assert(!problems.length, "B10: the loading state is wrong", problems);
+    await page.context().close();
+    passed("B10-loading-first-load-and-retry");
   }
 
   // The real route: the repository's own notes file, read after sign-in.
