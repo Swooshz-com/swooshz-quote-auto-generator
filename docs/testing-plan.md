@@ -1821,7 +1821,8 @@ staff ledger unchanged.
 
 ## Quotation API service price and export
 
-Run `python -m unittest tests.test_quote_service tests.test_quote_upload_storage
+Run `python -m unittest tests.test_quote_service tests.test_quote_steps
+tests.test_quote_upload_storage tests.test_quote_result_storage
 tests.test_api_catalogue tests.api_spec.test_api_spec_generation` (SQLite always;
 the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL
 17 service), then `python scripts/build_api_spec.py --check` and
@@ -1834,15 +1835,22 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
   straight-through owners, and the committed spec shows `x-audiences`
   `service, staff` with `x-caller-policies` `confirm_first` for both.
 - Owner decision INT-SQAG-202612140018 Q2 B: after an admin changes the active
-  pricing reference, profile or tax, price and export take the current settings
-  in their locked admission, record them with the job (request columns and the
-  job authority's settings digest) and their steps run on them, with no
-  redraft and no second paid analysis.
+  pricing reference, profile or tax, price takes the current settings, and export
+  the current profile and tax, in their locked admission, record them with the
+  job (request columns and the job authority's settings digest) and their steps
+  run on them, with no redraft and no second paid analysis.
+- Owner decision INT-SQAG-202612140024: an export whose price job ran on another
+  pricing reference than the active one is `BASIS_STALE` with a message to price
+  again, and charges, writes and runs nothing; pricing again, unpaid and with no
+  redraft, makes it work on the new one, and switching back makes the old prices
+  stand. `tests.test_quote_steps` proves on the real cores that nothing renders
+  and that no receipt bound to the old reference reaches the later quote.
 - Model M3, table-driven over price and export, eight changes (none, pricing
   reference, profile, tax, caller policy, operations, authority revision, key
   rotation) and four timings: before the lookup (current settings, or
   `SCOPE_DENIED` when operations or caller policy left), between lookup and
-  fence (`AUTH_REQUIRED` for any authority change), after admission (refused at
+  fence (`AUTH_REQUIRED` for any authority change), in both an export after a
+  pricing reference change is `BASIS_STALE`, after admission (refused at
   claim `AUTH_REQUIRED` with no step call, except rotation) and after the claim
   (the unpaid step finishes on the settings recorded with its job).
 - Malformed ids on reads: an id outside the path grammar on status, basis, result or file

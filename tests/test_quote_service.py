@@ -120,13 +120,14 @@ class StaffAuthority:
 
     def __init__(self):
         self.revoked = False
+        self.book = "book_test"
 
     def fence(self, connection, context, operation):
         if self.revoked:
             raise qs.ServiceError("AUTH_REQUIRED")
 
     def capture(self, connection, context):
-        return qs.CapturedAuthority("book_test", "profile_test", "0.09", context.authority_revision)
+        return qs.CapturedAuthority(self.book, "profile_test", "0.09", context.authority_revision)
 
     def charge(self, connection, context, operation, *, check_only=False):
         # Staff keep their own limits; the sandbox quotas are for service callers.
@@ -1383,6 +1384,69 @@ class ServiceCases:
         self.assertEqual(self.steps.exports[-1], (("xlsx",), None))
         self.assertEqual(self.steps.calls["draft"], 1, "no redraft and no second paid analysis")
 
+    def refused_export(self, context, rid):
+        """The export is refused before any work and tells the caller to price again."""
+        before, calls = (self.quota_state(), self.request(rid)), dict(self.steps.calls)
+        with self.assertRaises(qs.ServiceError) as caught:
+            self.export_call(context, rid)
+        self.assertEqual((caught.exception.code, caught.exception.status), ("BASIS_STALE", 409))
+        self.assertIn("Price it again", caught.exception.message)
+        # No charge, job, receipt or state change, so nothing is left for a worker to render.
+        self.assertEqual((self.quota_state(), self.request(rid)), before)
+        self.assertFalse(self.runner.run_once())
+        self.assertEqual(self.steps.calls, calls)
+
+    def test_export_after_a_pricing_reference_switch_is_refused_until_priced_again(self):
+        # Owner decision INT-SQAG-202612140024 (PR 543 G2 L1): an export is refused when the active
+        # pricing reference is not the one the price job ran on; pricing again, which is unpaid and
+        # needs no redraft, makes it work on the new one.
+        for owner in ("confirm", "staff"):
+            with self.subTest(owner=owner):
+                self.reset_quotas()
+                self.steps.reset()
+                rid = self.make(owner, "priced")
+                seen, drafts = self.seen_settings(), self.steps.calls["draft"]
+                context = self.ctx(owner)
+                self.switch_reference(owner, "book_new")
+                try:
+                    self.refused_export(context, rid)
+                    self.price_call(context, rid)
+                    self.assertTrue(self.runner.run_once())
+                    self.export_call(context, rid)
+                    self.assertTrue(self.runner.run_once())
+                finally:
+                    self.switch_reference(owner, "book_test")
+                self.assertEqual(self.request(rid).state, "completed")
+                settings = ("book_new", "profile_test", "0.09")
+                self.assertEqual(seen, {"price": [settings], "export": [settings]})
+                self.assertEqual(self.steps.calls["draft"], drafts, "no redraft and no second paid analysis")
+
+    def test_export_compares_the_active_reference_with_the_price_jobs_own(self):
+        context = self.ctx("confirm")
+        # Switched after the worker claimed the price job: its prices are the old reference's.
+        rid = self.make("confirm", "pricing")
+        claim = self.runner.claim()
+        self.switch_reference("confirm", "book_new")
+        self.runner.run(claim)
+        self.assertEqual((self.request(rid).priced_basis_revision, self.request(rid).pricing_reference_id),
+                         (1, "book_test"))
+        self.refused_export(context, rid)
+        # Switched back: the active reference is the price job's again, so its prices stand, with
+        # the current profile and tax (owner E5 Q2 B).
+        seen = self.seen_settings()
+        self.set_settings(self.settings_policy("book_test", "profile_new", "0.07"))
+        self.export_call(context, rid)
+        self.assertTrue(self.runner.run_once())
+        self.assertEqual(self.request(rid).state, "completed")
+        self.assertEqual(seen, {"price": [], "export": [("book_test", "profile_new", "0.07")]})
+
+    def switch_reference(self, owner, book):
+        """An admin makes another pricing reference the active one."""
+        if owner == "staff":
+            self.staff_authority.book = book
+        else:
+            self.set_settings(self.settings_policy(book))
+
     def m3_changes(self):
         """Model M3 rows: (name, kind, change, undo); every change an operator could make to the
         confirm-first caller between its draft and its price or export."""
@@ -1412,8 +1476,12 @@ class ServiceCases:
                    "profile": ("book_test", "profile_new", "0.09"), "tax": ("book_test", "profile_test", "0.07")}
 
     @staticmethod
-    def m3_expected(timing, kind):
-        """The G0 model M3 under owner Q2 B, written out independently of the service."""
+    def m3_expected(operation, timing, name, kind):
+        """The G0 model M3 under owner Q2 B, with the owner's pricing-reference switch rule
+        (INT-SQAG-202612140024), written out independently of the service."""
+        if (operation, name) == ("export", "pricing_reference") and timing in ("before_lookup",
+                                                                               "between_lookup_and_fence"):
+            return "BASIS_STALE"  # The price job ran on another reference: price again first.
         if timing == "before_lookup":
             # A fresh lookup carries the caller's current operations and caller policy.
             return "SCOPE_DENIED" if kind in ("policy", "operations") else "ran_current"
@@ -1439,7 +1507,7 @@ class ServiceCases:
                         rid = self.make("confirm", "awaiting_confirmation" if operation == "price" else "priced")
                         seen = self.seen_settings()
                         call = self.price_call if operation == "price" else self.export_call
-                        expected = self.m3_expected(timing, kind)
+                        expected = self.m3_expected(operation, timing, name, kind)
                         before, jobs = self.request(rid), self.count("sqag_quote_jobs")
                         try:
                             if timing == "before_lookup":
@@ -1447,7 +1515,7 @@ class ServiceCases:
                             context = self.ctx("confirm")
                             if timing == "between_lookup_and_fence":
                                 self.admin_sql(change)
-                            if expected in ("SCOPE_DENIED", "AUTH_REQUIRED"):
+                            if expected in ("SCOPE_DENIED", "AUTH_REQUIRED", "BASIS_STALE"):
                                 self.refused(lambda: call(context, rid), expected)
                                 self.assertEqual((self.request(rid), self.count("sqag_quote_jobs")), (before, jobs))
                                 self.assertEqual(seen[operation], [])
