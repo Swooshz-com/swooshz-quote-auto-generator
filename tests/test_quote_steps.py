@@ -346,6 +346,54 @@ class StepsCases:
             self.assertEqual(brief_rows["b1"].get("deferred_pricing"), rows["b1"]["deferred_pricing"])
             self.assertEqual(world.staff_rows(), staff_rows)
 
+    def test_an_export_after_a_reference_switch_renders_nothing_until_priced_on_the_new_one(self):
+        # Owner decision INT-SQAG-202612140024, on the real cores: what the price job bound to the old
+        # reference (here a price-later receipt) never reaches a quote made on the new one. Before the
+        # rule the export ran, lost the receipt and left the caller needing a paid redraft.
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            old_id = world.authority.pricing_reference_id
+            storage = world.fixture.storage
+            switched = storage.pricing_reference_detail(old_id, source="company")
+            switched.update(id="switched-reference", label="Switched synthetic reference")
+            storage.save_pricing_reference(switched)
+            caller = dataclasses.replace(world.straight(), caller_policy="confirm_first")
+            revisions = {"basis_revision": 1, "confirmed_basis_revision": 1}
+
+            def price():
+                world.service.price(caller, idempotency_key=world.key(), quote_request_id=rid, **revisions)
+                self.assertTrue(world.runner.run_once())
+                record = world.request(rid)
+                self.assertEqual((record.state, record.priced_basis_revision), ("awaiting_confirmation", 1))
+                return {row["source_basis_line_id"]: row.get("deferred_pricing")
+                        for row in record.json("priced_json")["line_items"]}["b1"]
+
+            def export():
+                return world.service.export(caller, rid, idempotency_key=world.key(), formats=["xlsx"], **revisions)
+
+            rid = world.create(caller).request_id
+            self.assertTrue(world.runner.run_once())
+            old_receipt = price()
+            world.authority.pricing_reference_id = "switched-reference"
+            with self.assertRaises(qs.ServiceError) as refused:
+                export()
+            self.assertEqual(refused.exception.code, "BASIS_STALE")
+            self.assertFalse(world.runner.run_once())
+            self.assertEqual((world.renders, world.artifacts.files), (0, {}))
+
+            new_receipt = price()
+            self.assertRegex(new_receipt or "", "^[0-9a-f]{64}$")
+            self.assertNotEqual(new_receipt, old_receipt)
+            export()
+            self.assertTrue(world.runner.run_once())
+            self.assertEqual(world.request(rid).state, "completed")
+            self.assertEqual(world.renders, 1)
+            brief = world.briefs[-1]
+            self.assertEqual({row["source_basis_line_id"]: row.get("deferred_pricing")
+                              for row in brief["line_items"]}["b1"], new_receipt)
+            self.assertNotIn(old_receipt, json.dumps(brief))
+            self.assertEqual(world.provider.call_count, 1, "pricing again made a second paid call")
+
     def test_unusable_design_files_stop_before_any_spend_or_provider_call(self):
         with self.world() as world:
             digest = hashlib.sha256(sup.DESIGN).hexdigest()
