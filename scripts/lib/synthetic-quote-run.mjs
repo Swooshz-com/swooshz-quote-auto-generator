@@ -109,9 +109,10 @@ export class SyntheticQuoteRun {
     await this.startServer();
   }
 
-  // A fresh browser, as on another computer.
-  async signedInPage({ operator = false } = {}) {
-    const context = await this.server.boundary.newContext(this.browser, { viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  // A fresh browser, as on another computer. An address makes it its own client for the per-minute request limits.
+  async signedInPage({ operator = false, address = "" } = {}) {
+    const context = await this.server.boundary.newContext(this.browser, { viewport: { width: 1280, height: 900 }, acceptDownloads: true,
+      ...(address ? { extraHTTPHeaders: { "X-Forwarded-For": address } } : {}) });
     const page = await context.newPage();
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
     await signIn(page, this.server.baseUrl, ...(operator ? ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"] : []));

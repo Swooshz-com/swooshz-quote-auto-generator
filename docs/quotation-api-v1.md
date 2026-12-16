@@ -167,12 +167,20 @@ revision. BasisView exposes nullable `priced_basis_revision`: null before pricin
 then the current revision after success, even when some prices remain unresolved.
 A changed basis resets it and invalidates prior confirmation, prices and links;
 stale commands return BASIS_STALE. When the tenant admin changes the active price
-book, profile or tax after a draft, price and export do not refuse: each takes the
-tenant's current book, profile and tax when it is admitted, records them with its
-job and runs on them, with no redraft (owner decision INT-SQAG-202612140018 Q2 B).
-Export keeps the line prices of the price job it follows. A change after a job is
-admitted stops that job at claim with AUTH_REQUIRED. Revise notes and queue another
-draft to resolve scope; no internal brief file is exposed for user approval.
+book, profile or tax after a draft, price does not refuse: it takes the tenant's
+current book, profile and tax when it is admitted, records them with its job and
+runs on them, with no redraft (owner decision INT-SQAG-202612140018 Q2 B). Export
+takes the current profile and tax the same way, and prints the line prices of the
+price job it follows. When the active price book is not the one that price job ran
+on, export is refused before any work or charge with BASIS_STALE and a message
+to price again; `priced_basis_revision` stays set. Pricing the same revision again
+runs on the active book, unpaid and with no redraft, and export then works (owner
+decision INT-SQAG-202612140024). An edit to the rows of the same book is not a
+change of book: export is admitted, but a price or price-later receipt bound to the
+old rows is dropped, so its job ends NEEDS_INPUT instead of printing it. A change
+after a job is admitted but before a worker claims it stops that job with
+AUTH_REQUIRED. Revise notes and queue another draft to resolve scope; no internal
+brief file is exposed for user approval.
 
 ## Endpoints
 
@@ -629,7 +637,8 @@ HTTP codes and meanings are fixed as follows.
 
 Use INVALID_REQUEST for malformed/unknown fields or keys; AUTH_REQUIRED for absent,
 invalid or revoked credentials; SCOPE_DENIED for disallowed operations. CSRF_INVALID
-is reserved for the later staff adapter. BASIS_STALE covers revision mismatch;
+is reserved for the later staff adapter. BASIS_STALE covers revision mismatch, and an
+export whose revision has no price made on the active price book;
 STATE_CONFLICT covers otherwise inadmissible operations. RESULT_EXPIRED is visible
 only to the owner of an expiry receipt; foreign IDs stay NOT_FOUND. Missing design,
 missing scope and missing pricing authority fail before expensive work. Map typed
