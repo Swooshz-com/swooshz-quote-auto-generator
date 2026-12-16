@@ -71,13 +71,27 @@ def plain_pdf(pages):
     return base64.b64decode(synthetic_pdf(pages).partition(",")[2])
 
 
-def updated_pdf(raw, pages):
-    """Saved again by a tool that appends: the newer page tree wins over the older one."""
+def updated_pdf(raw, pages, *, hybrid=False):
+    """Saved again by a tool that appends: the newer page tree wins over the older one.
+
+    hybrid=True puts the new tree in an object stream that a plain table points to, as Word saves.
+    """
     number = int(re.search(rb"/Pages (\d+) 0 R", raw)[1])
     kids = b" ".join([b"%d 0 R" % (number + 1)] * pages)
     size = int(re.search(rb"/Size (\d+)", raw)[1])
     root = re.search(rb"/Root (\d+) 0 R", raw)[1]
     before = re.findall(rb"startxref\s+(\d+)", raw)[-1]
+    if hybrid:
+        packed, index = b"<</Type/Pages/Count %d/Kids[%s]>>" % (pages, kids), b"%d 0 " % number
+        holder, holder_at = size, len(raw)
+        raw += (b"%d 0 obj\n<</Type/ObjStm/N 1/First %d/Length %d>>\nstream\n" % (holder, len(index), len(index + packed))
+                + index + packed + b"\nendstream\nendobj\n")
+        rows = struct.pack(">BIH", 2, holder, 0) + struct.pack(">BIH", 1, holder_at, 0)
+        stream_at = len(raw)
+        raw += (b"%d 0 obj\n<</Type/XRef/Size %d/Index[%d 1 %d 1]/W[1 4 2]/Root %s 0 R/Length %d>>\nstream\n"
+                % (size + 1, size + 2, number, holder, root, len(rows)) + rows + b"\nendstream\nendobj\n")
+        return raw + b"xref\n0 0\ntrailer\n<</Size %d/Root %s 0 R/Prev %s/XRefStm %d>>\nstartxref\n%d\n%%%%EOF\n" % (
+            size + 2, root, before, stream_at, len(raw))
     tree_at = len(raw)
     raw += b"%d 0 obj\n<</Type/Pages/Count %d/Kids[%s]>>\nendobj\n" % (number, pages, kids)
     table_at = len(raw)
@@ -273,7 +287,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         known = {"plain": (plain_pdf(97), 97), "one page": (plain_pdf(1), 1), "compressed": (compressed_pdf(97), 97),
                  "compressed without predictor": (compressed_pdf(5, predictor=False), 5),
                  "padded": (base64.b64decode(padded_pdf(4096).partition(",")[2]), 1),
-                 "saved again": (updated_pdf(plain_pdf(2), 98), 98)}
+                 "saved again": (updated_pdf(plain_pdf(2), 98), 98), "saved by word": (updated_pdf(plain_pdf(2), 97, hybrid=True), 97)}
         whole = compressed_pdf(97)
         unknown = {"not a pdf": b"synthetic" * 200, "empty": b"", "cut short": whole[:-60], "wrong index": whole.replace(b"startxref\n", b"startxref\n9"),
                    "encrypted": compressed_pdf(97, extra=b"/Encrypt 8 0 R"), "endless index": compressed_pdf(97, extra=b"/Prev %d" % whole.index(b"4 0 obj")),

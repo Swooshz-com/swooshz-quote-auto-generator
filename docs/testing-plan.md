@@ -583,9 +583,9 @@ the owner-approved CI lane.
   The app accepts up to 48 MiB per PDF, 128 MiB across reference files and 96 PDF
   pages per quote. PDFs over 96 pages together are refused when they are added
   (the browser reads the count from the file) and again by the quote save and the
-  analysis; a PDF the browser cannot count is left to the server. Draft save and analysis carry base64 JSON, so test both
-  requests through the deployed ingress with a synthetic PDF over 16 MiB before
-  rollout. Check that a multi-batch analysis includes every source page, a failed
+  analysis; a PDF the browser cannot count is left to the server. Draft save and
+  analysis carry base64 JSON, so test both requests through the deployed ingress
+  with a synthetic PDF over 16 MiB before rollout. Check that a multi-batch analysis includes every source page, a failed
   batch returns a support reference without a draft, and usage distinguishes
   measured tokens and OpenRouter-reported cost from sends with unavailable
   usage or cost. Keep this check separate
@@ -1656,7 +1656,7 @@ before expiry. Separate cases cross a deadline during an in-flight GET, during
 the final manifest read, and across the paid-marker commit. An expired upload
 cannot begin analysis. A claim that expires before analysis can be reclaimed
 without repeating a paid call. Intake accepts a PDF at the 48 MiB per-file
-boundary, rejects larger PDFs before any PUT, and applies the 48 MiB image cap
+boundary, rejects larger PDFs before any PUT, and applies the 12 MiB image cap
 and aggregate limits independently.
 
 Private upload composition uses
