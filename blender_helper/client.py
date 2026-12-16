@@ -13,28 +13,52 @@ import hmac
 import http.client
 import json
 import os
+import secrets
 import select
 import socket
 import sys
-import threading
 import time
 import urllib.parse
 
-SIGNATURE_VERSION = "sqag-helper-v1"
+SIGNATURE_VERSION = "sqag-helper-v2"
 CONTINUE_WAIT = 10.0
 CHUNK = 1024 * 1024
 # The largest answer read: four 1 MiB pictures and a 64 MiB .glb in base64 (about 91 MiB), the facts
 # (1 MiB) and room for JSON.
 MAX_ANSWER_BYTES = 100 * 1024 * 1024
 # The most "[", "{" and "," characters an answer may hold. The helper caps its facts at 1 MiB, so a real
-# answer holds far fewer. With it, parsing a 100 MiB answer peaks near 400 MiB (short strings); without
-# it, 100 MiB of empty lists parses to about 2.2 GiB.
+# answer holds far fewer, and the largest one (91 MiB, plain ASCII) peaks at 182 MiB while parsed. The worst
+# 100 MiB answer within this limit peaks at about 1.25 GiB (traced, the 100 MiB itself not counted): one
+# character outside the Basic Multilingual Plane makes Python keep the whole text at 4 bytes a character,
+# with 2 Mi nested objects on top; one such string alone is 850 MiB. Without the limit it would be higher
+# still: 100 MiB of empty lists alone parses to about 2.2 GiB.
 MAX_ANSWER_ITEMS = 2 * 1024 * 1024
 
 
-def sign(key: bytes, timestamp: str, kind: str, digest: str) -> str:
-    message = f"{SIGNATURE_VERSION}\n{timestamp}\n{kind}\n{digest}".encode("ascii")
+def sign(key: bytes, timestamp: str, nonce: str, kind: str, digest: str) -> str:
+    message = f"{SIGNATURE_VERSION}\n{timestamp}\n{nonce}\n{kind}\n{digest}".encode("ascii")
     return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+class _DeadlineSocket(socket.socket):
+    """A connected socket whose every read and send may take only the time left of the whole call: left()
+    gives those seconds, or raises TimeoutError once there are none."""
+
+    def __init__(self, connected, left):
+        super().__init__(connected.family, connected.type, connected.proto, fileno=connected.detach())
+        self._left = left
+
+    def recv(self, *args):
+        self.settimeout(self._left())
+        return super().recv(*args)
+
+    def recv_into(self, *args):  # every read of the answer, its status line and headers included
+        self.settimeout(self._left())
+        return super().recv_into(*args)
+
+    def sendall(self, *args):
+        self.settimeout(self._left())  # one limit for everything sent, not one per part
+        return super().sendall(*args)
 
 
 def _interim_continue(sock, wait):
@@ -64,12 +88,15 @@ def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float
             max_answer_bytes: int = MAX_ANSWER_BYTES):
     """Returns (HTTP status, decoded JSON answer).
 
-    timeout bounds the whole call, every wait included: past it, TimeoutError. A watchdog shuts the
-    connection at the deadline, so header bytes sent slowly cannot keep a read waiting past it. An answer
-    without a length or longer than max_answer_bytes raises ValueError before it is read; one with more than
-    MAX_ANSWER_ITEMS structure characters, or nested too deeply to parse, raises ValueError unparsed."""
+    timeout bounds the whole call: past it, TimeoutError. Each wait gets only what is left of it
+    (_DeadlineSocket), so bytes sent slowly cannot stretch the call. Two waits before the connection is made
+    are outside it: looking the name up, and trying each further address of a name that has several.
+    ValueError, before the answer is read: it has no length, is longer than max_answer_bytes, or closes the
+    connection (Connection: close or HTTP/1.0), which the helper never does. ValueError after: it ended
+    early, has more than MAX_ANSWER_ITEMS structure characters, or is nested too deeply to parse.
+    Every call signs its own random nonce, so the same file can be sent again at once; only a copied request
+    is a replay."""
     deadline = time.monotonic() + timeout
-    expired = threading.Event()
 
     def left():
         remaining = deadline - time.monotonic()
@@ -78,22 +105,11 @@ def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float
         return remaining
 
     url = urllib.parse.urlsplit(base_url)
-    timestamp = str(int(now()))
+    timestamp, nonce = str(int(now())), secrets.token_hex(16)
     connection = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=left())
-
-    def stop():
-        expired.set()
-        sock = connection.sock
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)  # ends a read waiting in the calling thread
-            except OSError:
-                pass
-
-    watchdog = threading.Timer(max(0.0, deadline - time.monotonic()), stop)
-    watchdog.daemon = True
-    watchdog.start()
     try:
+        connection.connect()
+        connection.sock = _DeadlineSocket(connection.sock, left)
         connection.putrequest("POST", url.path.rstrip("/") + "/v1/convert", skip_accept_encoding=True)
         for name, value in (
                 ("Content-Type", "application/octet-stream"),
@@ -101,32 +117,27 @@ def convert(base_url: str, key: bytes, kind: str, data: bytes, *, timeout: float
                 ("Expect", "100-continue"),
                 ("X-Helper-Kind", kind),
                 ("X-Helper-Time", timestamp),
-                ("X-Helper-Signature", sign(key, timestamp, kind, hashlib.sha256(data).hexdigest()))):
+                ("X-Helper-Nonce", nonce),
+                ("X-Helper-Signature", sign(key, timestamp, nonce, kind, hashlib.sha256(data).hexdigest()))):
             connection.putheader(name, value)
         connection.endheaders()
         if _interim_continue(connection.sock, min(CONTINUE_WAIT, left())) or \
                 not select.select([connection.sock], [], [], 0)[0]:
-            connection.sock.settimeout(left())  # sendall: the time limit for the whole body
             connection.send(data)
-        connection.sock.settimeout(left())
         response = connection.getresponse()
         length = response.getheader("Content-Length", "")
         if not (length.isascii() and length.isdigit() and len(length) <= 12) or int(length) > max_answer_bytes:
             raise ValueError("the helper's answer has no length or is too large")
+        if response.will_close:
+            raise ValueError("the answer closes the connection, so it is not the helper's")
         body = bytearray()
         while len(body) < int(length):
-            connection.sock.settimeout(left())
             chunk = response.read1(min(CHUNK, int(length) - len(body)))
             if not chunk:
-                break
+                raise ValueError("the helper's answer ended early")
             body += chunk
         return response.status, _parsed(body)
-    except (OSError, http.client.HTTPException, ValueError):
-        if expired.is_set():
-            raise TimeoutError("the helper call ran past its time limit") from None
-        raise
     finally:
-        watchdog.cancel()
         connection.close()
 
 
