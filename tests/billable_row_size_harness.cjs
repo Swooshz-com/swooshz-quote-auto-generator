@@ -78,7 +78,7 @@ function load(name) {
   vm.runInContext(body, path);
 }
 ["normalizeBasisLines", "basisLineAllowsOutput", "outputRowFromBasisEntry", "outputRowsToLineItems", "normalizeLineItem",
-  "outputRowsValid", "outputHeaderStatus", "matchSummaryStats", "revisedQuoteRowForApply"].forEach(load);
+  "outputRowsValid", "outputHeaderStatus", "matchSummaryStats", "revisedQuoteRowForApply", "leadingQuantityPrefix"].forEach(load);
 vm.runInContext(`
   const size = (row) => row && { description: row.description, quantity: row.quantity, unit: row.unit };
   result = {
@@ -91,6 +91,7 @@ vm.runInContext(`
         row: size(row), sent_row: row && size(normalizeLineItem(outputRowsToLineItems([row])[0])),
       };
     }),
+    leading_sizes: (input.leading_sizes || []).map((text) => leadingQuantityPrefix(text)),
     revised_rows: (input.revisions || []).map(({ row, before, line }) =>
       size(normalizeLineItem(revisedQuoteRowForApply(row, before, line)))),
     headers: (input.headers || []).map((rows) => ({

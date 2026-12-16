@@ -5832,7 +5832,8 @@ LEADING_QUANTITY_PREFIX_RE = re.compile(
     r"|ea"
     r")"
     r"(?=$|[\s:;,\-.])",
-    re.IGNORECASE,
+    # ASCII: only the digits the page's `leadingQuantityPrefix` reads, so both read the same sizes.
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -5843,7 +5844,7 @@ def format_quantity_number(value: float) -> int | float:
 def normalize_quantity_prefix_unit(value: Any) -> str:
     unit = clean_text(value).lower()
     unit = re.sub(r"\s+", " ", unit).strip(". ")
-    if unit in {"sqm", "m2", "m\u00b2", "m^2", "sq m", "sq.m", "sq.m."}:
+    if unit in {"sqm", "m2", "m\u00b2", "m \u00b2", "m^2", "sq m", "sq.m", "sq.m."}:
         return "sqm"
     if unit in {"nos", "no", "pc", "pcs", "piece", "pieces", "unit", "units"}:
         return "nos"
@@ -6057,31 +6058,27 @@ def is_unsized_note_line(line: dict[str, Any]) -> bool:
     return not (quantity is not None and quantity > 0 and clean_text(line.get("unit")))
 
 
-def basis_line_row_text(line: dict[str, Any]) -> Any:
-    """The words a line's Output row holds. Every later read of a row takes a size at the start of its words for
-    its quantity, so the row of a note staff gave a size leaves the one in the note's own words out."""
-    text = line.get("text")
+def basis_line_row_text(line: dict[str, Any], text: Any) -> Any:
+    """The words a line's Output row holds, from the `text` picked for it. Every later read of a row takes a size
+    at the start of its words for its quantity, so the row of a note staff gave a size leaves such a size out."""
     while line.get("note") is True and (prefix := leading_quantity_prefix(text)) is not None:
         text = prefix["text"]
     return text
 
 
-def separate_note_lines(parsed: Any) -> Any:
-    """Keep the lines an AI reply marks as notes in the Quote Basis, with no size and no line_items row.
+def note_lines_with_rows(parsed: dict[str, Any]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Each line an AI reply marks as a note, with its line_items rows.
 
     A note's row is the one linked to it or, where the AI left the link out, the one with its words. A line or
     row the AI matched to the catalogue is a quote line whatever its mark says.
     """
-    if not isinstance(parsed, dict):
-        return parsed
-
     def listed(value: Any) -> list[Any]:
         return value if isinstance(value, list) else []
 
     marked = [line for section in listed(parsed.get("quote_basis_sections")) if isinstance(section, dict)
-              for line in listed(section.get("lines")) if isinstance(line, dict) and line.pop("note", None) is True]
+              for line in listed(section.get("lines")) if isinstance(line, dict) and line.get("note") is True]
     if not marked:
-        return parsed
+        return []
     linked = raw_draft_line_items_by_basis_line(parsed)
     words_of = functools.partial(provider_basis_description_key, catalog_reference_only=False)
     unlinked: dict[str, list[dict[str, Any]]] = {}
@@ -6089,13 +6086,29 @@ def separate_note_lines(parsed: Any) -> Any:
         if isinstance(row, dict) and not any(
                 clean_text(row.get(key)) for key in ("source_basis_line_id", "id", "source_line_item_id")):
             unlinked.setdefault(words_of(row.get("description")), []).append(row)
-    note_rows: set[int] = set()
+    notes = []
     for line in marked:
         line_id, words = clean_text(line.get("id")), words_of(line.get("text"))
         rows = [*(linked.get(line_id, []) if line_id else []),
                 *(unlinked.get(words, []) if words else [])]
-        if any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)):
-            continue
+        if not any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)):
+            notes.append((line, rows))
+    return notes
+
+
+def separate_note_lines(parsed: Any) -> Any:
+    """Keep the lines an AI reply marks as notes in the Quote Basis, with no size and no line_items row."""
+    if not isinstance(parsed, dict):
+        return parsed
+    notes = note_lines_with_rows(parsed)
+    sections = parsed.get("quote_basis_sections")
+    for section in sections if isinstance(sections, list) else []:
+        lines = section.get("lines") if isinstance(section, dict) else None
+        for line in lines if isinstance(lines, list) else []:
+            if isinstance(line, dict):
+                line.pop("note", None)
+    note_rows: set[int] = set()
+    for line, rows in notes:
         for key in ("quantity", "unit", "quantity_estimated", "quantity_estimate"):
             line.pop(key, None)
         line["note"] = True
@@ -24872,12 +24885,9 @@ def line_items_aligned_to_quote_basis(
             or ((catalog_item or {}).get("catalog_description"))
             or ((catalog_item or {}).get("description"))
         )
-        if catalog_reference:
-            return clean_customer_quote_line_text(catalog_reference)
-        bracketed = bracketed_catalog_reference_parts(line.get("text"))
-        if bracketed:
-            return clean_customer_quote_line_text(bracketed[1] or bracketed[0])
-        return clean_customer_quote_line_text(basis_line_row_text(line))
+        bracketed = None if catalog_reference else bracketed_catalog_reference_parts(line.get("text"))
+        text = catalog_reference or (bracketed[1] or bracketed[0] if bracketed else line.get("text"))
+        return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
     aligned: list[dict[str, Any]] = []
     for section in sections:
@@ -24968,7 +24978,7 @@ def line_items_aligned_to_quote_basis(
             ):
                 rejected_row = existing or {
                     "section": section_title,
-                    "description": clean_customer_quote_line_text(line.get("text")),
+                    "description": clean_customer_quote_line_text(basis_line_row_text(line, line.get("text"))),
                     "quantity": parse_float_or_none(line.get("quantity")),
                     "unit": normalize_pricing_unit(line.get("unit") or catalog_item_unit_hint(catalog_item)),
                     "price_mode": "Priced",
@@ -26912,9 +26922,11 @@ def revise_line_sections(
     text = replacement_line.get("text")
     if not isinstance(text, str) or len(text) > REVISE_LINE_TEXT_MAX_CHARS:
         revise_line_refused("text_too_long")
-    # One coherent quantity and unit, from the field or a quantity written at the start of the text.
-    quantity, unit = provider_row_measurement(replacement_line, text)
-    candidate = normalize_basis_line({"text": text, "quantity": replacement_line.get("quantity"), "unit": replacement_line.get("unit")})
+    # One coherent quantity and unit, from the field or, except on a note, a quantity written at the start of the text.
+    note = current_line.get("note") is True
+    quantity, unit = provider_row_measurement(replacement_line, text, note=note)
+    candidate = normalize_basis_line({"text": text, "quantity": replacement_line.get("quantity"),
+                                      "unit": replacement_line.get("unit"), "note": note})
     if not candidate:
         revise_line_refused("text_empty")
 
@@ -27084,12 +27096,16 @@ def provider_quantity(value: Any) -> Decimal | None:
     return number
 
 
-def provider_row_measurement(row: dict[str, Any], text: str) -> tuple[Decimal | None, str]:
+def provider_row_measurement(row: dict[str, Any], text: str, *, note: bool = False) -> tuple[Decimal | None, str]:
+    """The quantity and unit of an AI row: its own fields, checked against a size at the start of its text.
+    A note's words are its own (`normalize_basis_lines`), so a note is measured by its fields alone."""
     quantity = provider_quantity(row.get("quantity"))
     raw_unit = row.get("unit")
     if raw_unit is not None and not isinstance(raw_unit, str):
         provider_quote_response_invalid("unit_type")
     unit = normalize_pricing_unit(raw_unit)
+    if note:
+        return quantity, unit
     # Use the existing prefix grammar, but inspect its original numeric token before
     # legacy parsing can strip punctuation or choose it over contradictory fields.
     pattern = LEADING_QUANTITY_PREFIX_RE.pattern.replace(
@@ -27211,7 +27227,7 @@ def admit_provider_quote_draft(parsed: Any, *, require_confidence: bool, _missin
             if row_id:
                 line["id"] = row_id
             provider_row_confidence(line, required=require_confidence and not _missing_field_probe, path=path)
-            basis_rows.append((row_id, provider_row_measurement(line, text)))
+            basis_rows.append((row_id, line, text))
     raw_rows = result.get("line_items", [])
     item_rows = []
     for row_index, row in enumerate(raw_rows):
@@ -27223,7 +27239,12 @@ def admit_provider_quote_draft(parsed: Any, *, require_confidence: bool, _missin
         row_id = provider_row_identity(row, ("source_basis_line_id", "id", "source_line_item_id"))
         if row_id:
             row["source_basis_line_id"] = row_id
-        item_rows.append((row_id, provider_row_measurement(row, row.get("description", ""))))
+        item_rows.append((row_id, row, row.get("description", "")))
+    # Measured once every row carries its identity: that is how a note's own rows are found.
+    note_entries = {id(entry) for line, rows in note_lines_with_rows(result) for entry in (line, *rows)}
+    basis_rows, item_rows = (
+        [(row_id, provider_row_measurement(row, text, note=id(row) in note_entries)) for row_id, row, text in rows]
+        for rows in (basis_rows, item_rows))
     for rows in (basis_rows, item_rows):
         ids = [row_id for row_id, _ in rows if row_id]
         if len(ids) != len(set(ids)):

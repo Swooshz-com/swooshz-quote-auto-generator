@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import test_ai_basis_chat_stress as re_route
 from tests import test_booth_profile_lines as booth
 from tests import test_known_details as known
 from tests import test_webapp as existing
@@ -31,6 +32,60 @@ LEADING_SIZE_NOTE_TEXTS = (
     "18 sqm provisional storage footprint, to be confirmed",
     "2 nos power points assumed by organiser",
     "1 lot rigging is by organiser",
+)
+
+
+# The other ways a note's words can hold a size that a reader of rows takes for its quantity.
+OTHER_SIZE_NOTE_TEXTS = (
+    "36 m\u00b2 floor area assumed",
+    "1,200 sqm hall area assumed",
+    "0 nos power points assumed by organiser",
+    "2 nos 3 sets of power points assumed",
+    "[ Synthetic plinth ] - 36 sqm assumed",
+    "[ 36 sqm plinth ]",
+)
+
+# One table for both readers of a leading size, the server's and the page's: the words, then what is read.
+LEADING_SIZES = (
+    ("36 sqm carpet", ("carpet", 36, "sqm")),
+    ("36 SQM carpet", ("carpet", 36, "sqm")),
+    ("36 m2 carpet", ("carpet", 36, "sqm")),
+    ("36 m^2 carpet", ("carpet", 36, "sqm")),
+    ("36 m\u00b2 carpet", ("carpet", 36, "sqm")),
+    ("36 M\u00b2 carpet", ("carpet", 36, "sqm")),
+    ("36 m \u00b2 carpet", ("carpet", 36, "sqm")),
+    ("36\u00a0m\u00b2 carpet", ("carpet", 36, "sqm")),
+    ("36 m\u00b2: carpet", ("carpet", 36, "sqm")),
+    ("36 m\u00b2, carpet", ("carpet", 36, "sqm")),
+    ("36 m\u00b2 of carpet", ("carpet", 36, "sqm")),
+    ("36 sq m carpet", ("carpet", 36, "sqm")),
+    ("36 sq.m. carpet", ("carpet", 36, "sqm")),
+    ("1,200.5 sqm carpet", ("carpet", 1200.5, "sqm")),
+    ("6 m length of truss", ("truss", 6, "m length")),
+    ("6 m run truss", ("truss", 6, "m length")),
+    ("2 nos. stools", ("stools", 2, "nos")),
+    ("2 no. stools", ("stools", 2, "nos")),
+    ("2 pcs stools", ("stools", 2, "nos")),
+    ("2 pieces of fabric", ("fabric", 2, "nos")),
+    ("2 units - stools", ("stools", 2, "nos")),
+    ("1 lot rigging", ("rigging", 1, "lot")),
+    ("3 sets of lights", ("lights", 3, "set")),
+    ("3 each stools", ("stools", 3, "each")),
+    ("3 ea stools", ("stools", 3, "each")),
+    ("2 nos 3 sets of lights", ("3 sets of lights", 2, "nos")),
+    # No size to read: no space before the unit, a length, nothing after it, zero, or not at the start.
+    ("36m\u00b2 carpet", None),
+    ("36sqm carpet", None),
+    ("3 m high wall", None),
+    ("6m x 3m wall", None),
+    ("36 sqm", None),
+    ("36 m\u00b2", None),
+    ("0 nos stools", None),
+    ("-2 nos stools", None),
+    ("36 sqms carpet", None),
+    ("Carpet 36 m\u00b2", None),
+    ("[ 36 sqm carpet ]", None),
+    ("\uff13\uff16 sqm carpet", None),
 )
 
 
@@ -83,6 +138,21 @@ class GenerationRefusesRowsWithoutSizeTest(unittest.TestCase):
                     self.assertEqual(list(Path(folder).rglob("*.xlsx")), [])
 
 
+def billed_from_the_page(test, line, **size):
+    """The sizes in the final brief of the row the page builds and sends once staff accept the line."""
+    accepted = {**line, "tag": "Custom", "custom_pricing": True, "custom_confirmed": True, **size}
+    [read] = run_harness(test, {"output_rows": [], "lines": [], "summaries": [], "read_lines": [accepted]})["read_lines"]
+    test.assertEqual(read["allows_output"], bool(read["sent_row"]))
+    if not read["sent_row"]:
+        return []
+    row = {"source_basis_line_id": line["id"], "section": "Flooring", "pricing_keyword": "", "price_mode": "Priced",
+           "unit_price_override": "10", **read["sent_row"]}
+    sections = [{"id": "flooring", "title": "Flooring", "lines": [accepted]}]
+    final = webapp.normalize_line_items_for_final_brief({
+        **existing.valid_payload(), "quote_basis_sections": sections, "line_items": [row]})
+    return [(row["quantity"], row["unit"]) for row in final]
+
+
 class NoteLinesStayOutOfOutputTest(unittest.TestCase):
     """T4: a line the AI marks as a note is never sized, re-asked or billed; a staff size makes it a row."""
 
@@ -109,16 +179,62 @@ class NoteLinesStayOutOfOutputTest(unittest.TestCase):
         self.assertIn("note", prompt)
 
     def test_a_note_whose_words_start_with_a_size_keeps_them_and_is_never_billed(self):
-        for text in LEADING_SIZE_NOTE_TEXTS:
+        for text in (*LEADING_SIZE_NOTE_TEXTS, *OTHER_SIZE_NOTE_TEXTS):
             with self.subTest(text=text):
-                reply = self.reply({"text": text, "note": True, "quantity": None, "unit": None}, linked=False)
-                result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
+                result = self.note_draft(text)
                 line = self.note_line(result)
                 self.assertEqual((line["text"], line.get("quantity"), line.get("unit")), (text, None, None))
                 self.assertFalse(any(row.get("source_basis_line_id") == "extra-0" for row in result["line_items"]))
                 self.assertEqual(self.quote_rows_once_staff_accept(result), [])
                 # Saved and read again (reopen, autosave), it is still the same note.
                 self.assertEqual(webapp.normalize_basis_lines(copy.deepcopy(line)), [line])
+
+    def note_draft(self, text):
+        reply = self.reply({"text": text, "note": True, "quantity": None, "unit": None}, linked=False)
+        result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
+        self.assertEqual(result["status"], "drafted", result.get("errors"))
+        return result
+
+    def test_the_size_staff_type_on_a_note_is_the_one_billed_by_every_route(self):
+        # Confirm and the final brief on the server's own rows, then the final brief on the row the page sends.
+        for text in (*LEADING_SIZE_NOTE_TEXTS, *OTHER_SIZE_NOTE_TEXTS):
+            for quantity, unit in ((40, "sqm"), (2, "nos")):
+                with self.subTest(text=text, typed=(quantity, unit)):
+                    result = self.note_draft(text)
+                    typed = {"quantity": quantity, "unit": unit}
+                    server_rows = self.quote_rows_once_staff_accept(result, **typed)
+                    self.assertEqual([row[1:] for row in server_rows], [(quantity, unit)])
+                    self.assertEqual(billed_from_the_page(self, self.note_line(result), **typed), [(quantity, unit)])
+
+    def test_the_page_sends_the_staff_size_of_a_note_matched_to_the_catalogue(self):
+        # With a match the row takes the words in a leading bracket, and those can start with a size too.
+        lines = [{"id": "n1", "tag": "Include", "note": True, "text": text, "quantity": 40, "unit": "sqm",
+                  "pricing_keyword": known.CARPET} for text in (*LEADING_SIZE_NOTE_TEXTS, *OTHER_SIZE_NOTE_TEXTS)]
+        read = run_harness(self, {"output_rows": [], "lines": [], "summaries": [], "read_lines": lines})["read_lines"]
+        for line, page in zip(lines, read, strict=True):
+            with self.subTest(text=line["text"]):
+                self.assertEqual((page["sent_row"]["quantity"], page["sent_row"]["unit"]), (40, "sqm"))
+
+    def test_a_size_in_the_words_of_a_notes_own_row_never_blocks_the_draft(self):
+        # The AI may still write a row for a note, linked by any of its identity fields or by its words only.
+        text = "1,200 sqm hall area assumed"
+        for link in ("source_basis_line_id", "id", "source_line_item_id", None):
+            with self.subTest(link=link):
+                reply = self.reply({"text": text, "note": True, "quantity": None, "unit": None}, linked=False)
+                row = {"section": "Flooring", "description": text, "quantity": 30, "unit": "sqm"}
+                reply["line_items"].append({**row, link: "extra-0"} if link else row)
+                result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
+                self.assertEqual(result["status"], "drafted", result.get("errors"))
+                self.assertEqual(self.note_line(result)["text"], text)
+                self.assertFalse(any("hall area" in row["description"] for row in result["line_items"]))
+
+    def test_a_matched_line_marked_as_a_note_still_refuses_a_second_size_in_its_words(self):
+        # Control: a catalogue match makes it a quote line, so its words and fields must still agree.
+        reply = self.reply({"text": "36 sqm synthetic carpet", "note": True, "quantity": 30, "pricing_keyword": known.CARPET},
+                           linked=False)
+        with self.assertRaises(webapp.AIModelOutputError) as refused:
+            webapp.admit_provider_quote_draft(reply, require_confidence=True)
+        self.assertEqual(refused.exception.diagnostics["response_contract_reason"], "quantity_conflict")
 
     def unlinked_row_draft(self, text, *more_lines):
         """A draft whose AI reply has a row for a note but left out the link to it."""
@@ -217,6 +333,68 @@ class NoteLinesStayOutOfOutputTest(unittest.TestCase):
             {"id": "s", "title": "S", "lines": [older]}]}))
 
 
+class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
+    """Re on a note: the real job with a synthetic reply, the page's own Apply row, then the final brief."""
+
+    def revise(self, line, message, text, **reply):
+        sections = [{"id": "flooring", "title": "Flooring", "lines": [copy.deepcopy(line)]}]
+        payload = {**existing.valid_payload(), "quote_basis_sections": sections,
+                   "quote_basis": webapp.quote_basis_from_sections(sections),
+                   "basis_chat": {"question": message, "scope": "line", "field": "flooring", "line_index": 0,
+                                  "line": f"{line['tag']}: {line['text']}", "quantity": line.get("quantity"),
+                                  "unit": line.get("unit")}}
+        job, bodies, _claims, logs = self.run_job(payload, [re_route.proposal_reply(text, **reply)])
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual(job["status"], "completed", [details for event, details in logs if event == "basis_chat_failed"])
+        return job["result"]["proposal"]["quote_basis_sections"][0]["lines"][0]
+
+    @staticmethod
+    def drafted(text, **size):
+        """The line the server returns for a note the AI drafted, with the size staff typed on it, if any."""
+        [line] = webapp.normalize_basis_lines({"id": "n1", "tag": "Confirm", "text": text, "note": True, "confidence": 60})
+        return {**line, **size}
+
+    def test_re_on_a_note_takes_a_size_only_from_the_replys_own_fields(self):
+        assumed, provisional = "36 sqm floor area assumed", "36 sqm floor area provisional"
+        square, hall = "36 m\u00b2 floor area", "1,200 sqm hall area"
+        reword, two = "say provisional instead of assumed", {"quantity": 2, "unit": "nos"}
+        cases = {
+            # name: (note, typed size, message, reply, size after Re)
+            "wording only": (assumed, {}, reword, {"text": provisional}, None),
+            "include only": (assumed, {}, "include this line", {"text": assumed, "tag": "Include"}, None),
+            "wording only, staff typed 2 nos": (assumed, two, reword, {"text": provisional}, (2, "nos")),
+            "make it 3, staff typed 2 nos": (assumed, two, "make it 3", {"text": assumed, "quantity": 3}, (3, "nos")),
+            "a size given in the fields": (assumed, {}, "quote it as 40 sqm", {"text": assumed, "quantity": 40, "unit": "sqm"},
+                                           (40, "sqm")),
+            # New words alone stay words: the note is not billed until a size is typed or given in the fields.
+            "a size given only in the words": (assumed, {}, "change it to 40 sqm", {"text": "40 sqm floor area assumed"}, None),
+            "superscript unit": (f"{square} assumed", {"quantity": 40, "unit": "sqm"}, reword,
+                                 {"text": f"{square} provisional"}, (40, "sqm")),
+            "thousands": (f"{hall} assumed", {}, reword, {"text": f"{hall} provisional"}, None),
+        }
+        for name, (note, typed, message, reply, size) in cases.items():
+            with self.subTest(case=name):
+                before = self.drafted(note, **typed)
+                line = self.revise(before, message, **reply)
+                self.assertEqual((line["text"], line["note"]), (reply["text"], True))
+                self.assertEqual((line.get("quantity"), line.get("unit")), size or (None, None))
+                self.assertEqual(billed_from_the_page(self, line), [size] if size else [])
+                if size and typed:
+                    # A row staff already had in Output takes the same size and words when Re is applied.
+                    row = {"description": "floor area assumed", **typed, "source_basis_line_id": "n1", "section": "Flooring",
+                           "price_mode": "Priced", "pricing_keyword": ""}
+                    [applied] = run_harness(self, {"output_rows": [], "lines": [], "summaries": [], "revisions": [
+                        {"row": row, "before": before, "line": line}]})["revised_rows"]
+                    words = "floor area assumed" if reply["text"] == assumed else "floor area provisional"
+                    self.assertEqual(applied, {"description": words, "quantity": size[0], "unit": size[1]})
+
+    def test_re_on_an_unmarked_line_still_reads_the_size_in_the_replys_words(self):
+        # Control: only the note mark makes a size in the words plain wording.
+        [line] = webapp.normalize_basis_lines({"id": "n1", "tag": "Confirm", "text": "36 sqm synthetic carpet", "confidence": 60})
+        line = self.revise(line, "make it 40 sqm", "40 sqm synthetic carpet")
+        self.assertEqual((line["text"], line["quantity"], line["unit"]), ("synthetic carpet", 40, "sqm"))
+
+
 def booth_reply():
     return {"project": {"booth_width": 6, "booth_depth": 6}, "quote_basis_sections": [], "line_items": [],
             "analysis_findings": []}
@@ -251,7 +429,7 @@ class SizelessPhysicalLineDefaultTest(unittest.TestCase):
 def run_harness(test, data):
     node = existing.require_node(test)
     completed = subprocess.run([node, "tests/billable_row_size_harness.cjs"], input=json.dumps(data),
-                               cwd=str(existing.ROOT), text=True, capture_output=True, check=False)
+                               cwd=str(existing.ROOT), encoding="utf-8", capture_output=True, check=False)
     test.assertEqual(completed.returncode, 0, completed.stderr)
     return json.loads(completed.stdout)
 
@@ -321,14 +499,15 @@ class OutputSizeAndTotalTextTest(unittest.TestCase):
                                                    "quantity": 2, "unit": "nos"})
                 self.assertEqual(result[5][name], {"description": "synthetic carpet", "quantity": 36, "unit": "sqm"})
 
-    def test_a_sized_note_reworded_with_re_keeps_the_size_staff_accepted(self):
-        row = {"description": "floor area assumed, to be confirmed", "quantity": 2, "unit": "nos", "source_basis_line_id": "n1",
-               "section": "Synthetic", "price_mode": "Priced", "pricing_keyword": ""}
-        before = {"id": "n1", "tag": "Custom", "text": LEADING_SIZE_NOTE_TEXT, "note": True, "quantity": 2, "unit": "nos"}
-        line = {**before, "text": "40 sqm floor area assumed", "quantity": 3}
-        revisions = [{"row": row, "before": before, "line": {**line, "tag": tag}} for tag in ("Custom", "Include")]
-        result = run_harness(self, {"output_rows": [], "lines": [], "summaries": [], "revisions": revisions})
-        self.assertEqual(result["revised_rows"], [{"description": "floor area assumed", "quantity": 3, "unit": "nos"}] * 2)
+    def test_the_server_and_the_page_read_leading_sizes_alike(self):
+        page = run_harness(self, {"output_rows": [], "lines": [], "summaries": [],
+                                  "leading_sizes": [text for text, _read in LEADING_SIZES]})["leading_sizes"]
+        for (text, expected), page_read in zip(LEADING_SIZES, page, strict=True):
+            expected = expected and dict(zip(("text", "quantity", "unit"), expected))
+            with self.subTest(text=text, reader="server"):
+                self.assertEqual(webapp.leading_quantity_prefix(text), expected)
+            with self.subTest(text=text, reader="page"):
+                self.assertEqual(page_read, expected)
 
     def test_an_included_row_without_a_size_is_not_shown_as_ready(self):
         included = {"description": "Synthetic storage room", "section": "S", "price_mode": "Included",

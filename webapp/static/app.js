@@ -1214,7 +1214,7 @@ function formatQuantityNumber(value) {
 
 function normalizeQuantityPrefixUnit(value = "") {
   const unit = String(value || "").toLowerCase().replace(/\s+/g, " ").replace(/\.+$/g, "").trim();
-  if (["sqm", "m2", "m\u00b2", "m^2", "sq m", "sq.m", "sq.m."].includes(unit)) return "sqm";
+  if (["sqm", "m2", "m\u00b2", "m \u00b2", "m^2", "sq m", "sq.m", "sq.m."].includes(unit)) return "sqm";
   if (["nos", "no", "pc", "pcs", "piece", "pieces", "unit", "units"].includes(unit)) return "nos";
   if (["lot", "lots"].includes(unit)) return "lot";
   if (["set", "sets"].includes(unit)) return "set";
@@ -1225,7 +1225,7 @@ function normalizeQuantityPrefixUnit(value = "") {
 
 function leadingQuantityPrefix(value = "") {
   const cleaned = cleanCustomerQuoteLineText(value);
-  const match = cleaned.match(/^(\d[\d,]*(?:\.\d+)?)\s+(m\s+(?:length|run)|sq\.?\s*m\.?|m\s*(?:2|\^2)|sqm|nos?\.?|no\.?|pcs?\.?|pieces?|units?|lots?|sets?|each|ea)(?=$|[\s:;,\-.])/i);
+  const match = cleaned.match(/^(\d[\d,]*(?:\.\d+)?)\s+(m\s+(?:length|run)|sq\.?\s*m\.?|m\s*(?:2|\^2|\u00b2)|sqm|nos?\.?|no\.?|pcs?\.?|pieces?|units?|lots?|sets?|each|ea)(?=$|[\s:;,\-.])/i);
   if (!match) return null;
   const quantity = leadingNumber(match[1]);
   if (quantity === null || quantity <= 0) return null;
@@ -11164,10 +11164,9 @@ function basisLineIsUnsizedNote(line = {}) {
 }
 
 // The words a line's Output row holds. Every later read of a row takes a size at the start of its words for its
-// quantity, so the row of a note staff gave a size leaves the one in the note's own words out (server.py
-// `basis_line_row_text`).
+// quantity, so the row of a note staff gave a size leaves such a size out (server.py `basis_line_row_text`).
 function basisLineRowText(line = {}) {
-  let text = String(line.text || "").trim();
+  let text = isCustomPricingBasisLine(line) ? String(line.text || "").trim() : outputCatalogDescription(line);
   if (line.note !== true) return text;
   for (let prefix = leadingQuantityPrefix(text); prefix; prefix = leadingQuantityPrefix(text)) text = prefix.text;
   return text;
@@ -11327,10 +11326,9 @@ function outputRowFromBasisEntry(basisEntry = null) {
   const line = basisEntry?.line;
   const section = basisEntry?.section;
   if (!line || !section) return null;
+  if (!String(line.text || "").trim()) return null;
   const customPricing = isCustomPricingBasisLine(line);
-  const text = basisLineRowText(line);
-  if (!text) return null;
-  const description = customPricing ? text : outputCatalogDescription({ ...line, text });
+  const description = basisLineRowText(line);
   // Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size starts at 1 nos, editable like any value.
   const quantity = numberOrNull(line.quantity);
   return normalizeOutputRow({
@@ -15370,8 +15368,7 @@ function revisedQuoteRowForApply(row, before, line) {
     next.status = "custom";
     ["catalog_description", "pricing_reference_description", "catalog_unit_price"].forEach((key) => delete next[key]);
   }
-  const text = basisLineRowText(line);
-  if (reworded) next.description = isCustomPricingBasisLine(line) ? text : outputCatalogDescription({ ...line, text });
+  if (reworded) next.description = basisLineRowText(line);
   const unitChanged = canonicalPricingAuthorityUnit(next.unit) !== canonicalPricingAuthorityUnit(row.unit || "");
   // Only the tag changed: the row stays as it is and the tick decides its price.
   if (!reworded && !unitChanged && numberOrNull(next.quantity) === numberOrNull(row.quantity)) return row;
