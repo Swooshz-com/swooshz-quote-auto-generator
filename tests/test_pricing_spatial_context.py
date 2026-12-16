@@ -16,6 +16,86 @@ from tests import test_webapp as fixtures
 webapp = fixtures.webapp
 
 
+# Runs the browser script's own stale-recovery step against a small page and server, with no browser.
+# Time passes only between page calls, so a save still queued when a call ends is sent before the next one.
+STALE_RECOVERY_STEP = r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('scripts/playwright-pricing-spatial-context.mjs', 'utf8');
+const between = (start, end) => {
+  const from = source.indexOf(start);
+  assert(from >= 0 && source.indexOf(start, from + 1) < 0, 'step anchor changed: ' + start);
+  return source.slice(from + start.length, source.indexOf(end, from));
+};
+const step = between('"legacy fixture unexpectedly has a retained catalogue row");', '  await page.reload(');
+assert(step.includes('const staleRecovery ='), 'the stale-recovery step moved');
+const row = 'u1-excluded-match';
+async function run({ saveGoesWithTheTick = false } = {}) {
+  const server = { version: 1, lineItems: [] };
+  let sent = 0;
+  const scope = {
+    URL, Date, setTimeout, encodeURIComponent,
+    quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
+    state: { quoteSessionId: 'q', pricingDraftVersion: 1, lineItems: [], quoteBasisSections: [{ lines: [{ id: row, text: 'Light' }] }] },
+  };
+  const send = () => {
+    sent += 1;
+    server.lineItems = structuredClone(scope.state.lineItems);
+    scope.state.pricingDraftVersion = server.version += 1;
+  };
+  const session = () => ({ quote_session: { draft_version: server.version, customer_summary: {}, draft_state: { lineItems: structuredClone(server.lineItems) } } });
+  const button = { click() {
+    scope.state.lineItems = [{ source_basis_line_id: row, reincluded_catalog_selection: 'mark' }];
+    scope.quoteSessionDraftSaveTimer = { kind: 'timer', options: { lineDecisions: [row] } };
+    if (saveGoesWithTheTick) send();
+  } };
+  Object.assign(scope, {
+    clearQuoteSessionDraftSaveTimer() {
+      const pending = scope.quoteSessionDraftSaveTimer;
+      scope.quoteSessionDraftSaveTimer = null;
+      return pending?.options;
+    },
+    pendingPricingSelections: () => (scope.state.quoteBasisSections[0].lines[0].text === 'Light' ? [{ source_basis_line_id: row, reinclude: true }] : []),
+    fetch: async () => ({ json: async () => session() }),
+    buildLineItemNormalizePayload: () => ({ quote_session: {} }),
+    fetchPostJsonResponse: async () => { server.version += 1; return { ok: true, json: async () => session() }; },
+    refreshLineItemsFromServer: async () => {
+      if (scope.state.pricingDraftVersion === server.version) return { status: 200 };
+      scope.state.pricingDraftVersion = false;
+      return { status: 409 };
+    },
+  });
+  const call = async (action) => {
+    if (scope.quoteSessionDraftSaveTimer) { scope.quoteSessionDraftSaveTimer = null; send(); }
+    return action();
+  };
+  Object.assign(scope, {
+    page: { evaluate: (action, argument) => call(() => action(argument)) },
+    basisControl: async () => ({ click: () => call(() => button.click()), evaluate: (action) => call(() => action(button)) }),
+    assertExcludedBasis: async () => {},
+    assert: (value, message) => assert(value, message),
+  });
+  await vm.runInNewContext('(async () => {' + step + '})()', scope);
+  return sent;
+}
+'''
+
+
+class StaleRecoveryStepTest(unittest.TestCase):
+    def run_step(self, check):
+        script = STALE_RECOVERY_STEP + '(async () => {' + check + '})().catch(error => {console.error(error); process.exitCode = 1;});'
+        result = subprocess.run([fixtures.require_node(self), '-e', script], cwd=fixtures.ROOT,
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_slow_runner_never_sends_the_queued_tick_save(self):
+        self.run_step("assert.equal(await run(), 0, 'the queued tick save was sent before the second tab saved');")
+
+    def test_step_fails_itself_when_the_tick_save_has_already_gone(self):
+        self.run_step("await assert.rejects(run({ saveGoesWithTheTick: true }), /save had already gone before the second tab saved/);")
+
+
 class PricingSpatialContextTest(unittest.TestCase):
     def setUp(self):
         self.fixture = fixtures.WebappServerTest('test_ledger_units_share_quantity_basis_only_for_one_to_one_aliases')
