@@ -19,6 +19,21 @@ export const assert = (ok, message, detail) => {
   if (!ok) throw new Error(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)));
 };
 
+// A real, minimal PDF of blank pages.
+export function syntheticPdf(pages) {
+  const kids = Array.from({ length: pages }, (_, index) => `${index + 3} 0 R`).join(" ");
+  const objects = ["<</Type/Catalog/Pages 2 0 R>>", `<</Type/Pages/Count ${pages}/Kids[${kids}]>>`,
+    ...Array(pages).fill("<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>")];
+  let body = "%PDF-1.4\n";
+  const rows = objects.map((object, index) => {
+    const row = `${String(body.length).padStart(10, "0")} 00000 n \n`;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return row;
+  });
+  return Buffer.from(`${body}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${rows.join("")}`
+    + `trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF\n`, "latin1");
+}
+
 export class SyntheticQuoteRun {
   constructor(name) {
     this.name = name;
@@ -113,6 +128,12 @@ export class SyntheticQuoteRun {
     await page.context().close();
   }
 
+  // While true, the server saves quotes as it did before PDFs had a page limit.
+  async beforePdfPageLimit(on) {
+    const flag = path.join(this.runRoot, "before-pdf-page-limit");
+    await (on ? fs.writeFile(flag, "") : fs.rm(flag));
+  }
+
   // The app restarts on the same data, which also starts its per-minute request limits afresh.
   async restartServer() {
     const { child, boundary } = this.server;
@@ -143,11 +164,11 @@ export class SyntheticQuoteRun {
   }
 
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
-  async buildToBasis(page, { knownDetails = "", startAnalysis = true } = {}) {
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [] } = {}) {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
-    await page.locator("#imageInput").setInputFiles({ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) });
-    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
+    await page.locator("#fileList .file-item").nth(references.length).waitFor({ state: "visible" });
     if (knownDetails) await page.locator("#knownDetails").fill(knownDetails);
     await page.locator("#sideNextButton").click();
     await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });

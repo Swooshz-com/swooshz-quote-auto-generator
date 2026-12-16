@@ -7,7 +7,7 @@
 // The PDF needs LibreOffice or Excel, as the app does. Synthetic data, loopback only, no paid AI.
 //
 // usage: node scripts/e2e-quote-flow.mjs [--only <scenario>]
-import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, assert, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft } from "./lib/quote-flow-steps.mjs";
 
 const FLOORS = "Synthetic Floors", RENTALS = "Synthetic Rentals", GRAPHICS = "Synthetic Graphics",
@@ -222,6 +222,68 @@ const scenarios = {
       await flow.openBrowser();
       await build();
       await flow.checkQuote(after);
+    },
+  },
+
+  // A quote from before PDFs had a page limit holds 97 pages (#384). Staff can still refresh, change the price, the logo
+  // and the photos, make the Excel and duplicate it, each sending its files again; only adding a PDF is refused.
+  "older-quote-over-the-page-limit": {
+    draft: cannedDraft([carpet(36), counter(2)]),
+    async steps(flow) {
+      const pdf = (name, pages) => ({ name, mimeType: "application/pdf", buffer: syntheticPdf(pages) });
+      const saved = async (id) => {
+        const { draft_files, draft_state } = (await (await flow.page.request.get(`${flow.run.server.baseUrl}/api/quote-sessions/${id}`)).json()).quote_session;
+        return { files: draft_files.map((file) => file.name).sort(), price: draft_state.outputRows.find((row) => row.description.startsWith("Reception")).unit_price_override };
+      };
+      const expectSaved = async (label, saves, files, id, held) => {
+        assert(saves.length && saves.every((save) => save.startsWith("200 ")) && saves.includes(`200 with ${files} files`), `${label}: not saved with its files`, saves);
+        const now = await saved(id);
+        assert(held(now), `${label}: the server does not hold the change`, now);
+      };
+      const refresh = async () => {
+        await flow.page.reload();
+        await flow.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+        await flow.idle();
+      };
+      const addFile = (file) => flow.page.locator("#imageInput").setInputFiles(file);
+      await flow.run.beforePdfPageLimit(true);
+      await flow.page.evaluate(() => { PdfPageCount.of = async () => 0; });
+      await flow.run.buildToBasis(flow.page, { references: [pdf("older.pdf", 97)] });
+      await flow.decideLine("counter", "Include");
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      await flow.typePrice("Reception counter with timber top", "450");
+      const id = await flow.quoteId();
+      await flow.toDashboard();
+      await flow.run.beforePdfPageLimit(false);
+
+      await flow.openBrowser();
+      await flow.run.openDashboardQuote(flow.page, id);
+      await refresh();
+      await flow.run.openPanel(flow.page, "output");
+      await expectSaved("price after a refresh", await flow.savesOf(() => flow.typePrice("Reception counter with timber top", "452")), 3, id, (now) => Number(now.price) === 452);
+      await flow.excel();
+
+      await refresh();
+      await flow.run.openPanel(flow.page, "customer");
+      const logo = { name: "new-logo.png", mimeType: "image/png", buffer: await flow.run.png(flow.page, 200, 80) };
+      await expectSaved("new logo", await flow.savesOf(() => flow.page.locator("#headerLogoInput").setInputFiles(logo)), 3, id, (now) => now.files.includes("new-logo.png"));
+
+      await flow.run.openPanel(flow.page, "images");
+      const photo = { name: "extra.png", mimeType: "image/png", buffer: await flow.run.png(flow.page, 300, 200) };
+      await addFile(photo);
+      await flow.page.waitForFunction(() => state.images.length === 3);
+      await addFile(pdf("added.pdf", 1));
+      await flow.page.locator("#imageUploadStatus").getByText("PDF references can have up to 96 pages in total across PDFs.", { exact: true }).waitFor({ state: "attached" });
+      // Files are sent with the next change.
+      await flow.run.openPanel(flow.page, "output");
+      await expectSaved("added photo", await flow.savesOf(() => flow.typePrice("Reception counter with timber top", "453")), 4, id,
+        (now) => now.files.includes("extra.png") && !now.files.includes("added.pdf"));
+
+      await flow.toDashboard();
+      let copyId;
+      const saves = await flow.savesOf(async () => { copyId = await flow.duplicate(id); });
+      await expectSaved("duplicate", saves, 4, copyId, (now) => now.files.includes("older.pdf") && now.files.length === 4);
     },
   },
 };

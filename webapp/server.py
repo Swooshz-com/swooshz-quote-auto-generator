@@ -50,7 +50,7 @@ import zipfile
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs, parse_qsl, urlencode, unquote, urlparse
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
@@ -275,6 +275,8 @@ MAX_PDF_BYTES = 48 * 1024 * 1024
 # bounded copy (MAX_AI_IMAGE_BYTES / AI_IMAGE_LONG_EDGE_PX) and the original is
 # stored unchanged.
 MAX_IMAGE_BYTES = MAX_PDF_BYTES
+# A quote's own company logo, saved beside its references.
+MAX_QUOTE_LOGO_BYTES = 12 * 1024 * 1024
 MAX_SINGLE_SEND_PDF_BYTES = 16 * 1024 * 1024
 MAX_DRAFT_PDF_PAGES = 96
 MAX_DRAFT_BATCH_MEDIA = 6
@@ -297,10 +299,11 @@ AI_IMAGE_LONG_EDGE_PX = PDF_RENDER_TARGET_LONG_EDGE_PX
 # Decompression-bomb guards on uploaded images, checked from the header before
 # any pixel decode. A baseline JPEG is draft-decoded near the AI size, so it
 # keeps Pillow's default MAX_IMAGE_PIXELS ceiling (pinned here so a library
-# change cannot move it). A progressive JPEG makes libjpeg hold every DCT
-# coefficient of the full image before any scaling (2 bytes per pixel per
-# stored channel), and PNG and WebP always decode at full size, so these stop
-# at 40 megapixels (8K renders are 33.2 MP).
+# change cannot move it). A JPEG that is progressive, or that stores its colours
+# in separate scans, makes libjpeg hold every DCT coefficient of the full image
+# before any scaling (2 bytes per pixel per stored channel, see JpegLayout), and
+# PNG and WebP always decode at full size, so these stop at 40 megapixels (8K
+# renders are 33.2 MP).
 MAX_SOURCE_JPEG_PIXELS = 89_478_485
 MAX_SOURCE_LOSSLESS_PIXELS = 40_000_000
 # Low-detail catalogue pictures (pricing-reference visuals) keep their own
@@ -870,9 +873,12 @@ QUOTE_SESSION_FILESYSTEM_PROBE_PREFIX = ".sqag-case-equivalence-probe-"
 
 
 class RequestBodyError(ValueError):
-    def __init__(self, message: str, status: int = 400) -> None:
+    """A refused request body; `limit_message` is set when a known reference limit is the reason."""
+
+    def __init__(self, message: str, status: int = 400, *, limit_message: str = "") -> None:
         super().__init__(message)
         self.status = status
+        self.limit_message = limit_message
 
 
 class PlatformLaunchError(RuntimeError):
@@ -921,11 +927,15 @@ REFERENCE_MEDIA_DATA_URL_PREFIXES = (
 )
 
 
-def reference_media_request_fits_budget(path: str, payload: dict[str, Any], length: int) -> bool:
+def reference_media_request_fits_budget(
+    path: str, payload: dict[str, Any], length: int, held_files: Callable[[], frozenset[str]] = frozenset,
+) -> bool:
     """Allow only admitted reference PDF and image bytes to extend the standard JSON limit.
 
     Images get the cheap header check here; their single full decode happens
-    when the draft validates them.
+    when the draft validates them. A file over a known limit raises
+    RequestBodyError with that limit's message, unless a quote save's
+    held_files (checksums) say the quote already holds it.
     """
     checkpoint = path == "/api/quote-sessions"
     entries = payload.get("draft_files" if checkpoint else "images")
@@ -934,6 +944,7 @@ def reference_media_request_fits_budget(path: str, payload: dict[str, Any], leng
     seen_keys: set[str] = set()
     source_bytes = 0
     media_wire_bytes = 0
+    pdf_wait = PdfiumWait(PDF_COUNT_WAIT_SECONDS)
     for entry in entries[:MAX_REFERENCE_IMAGES + int(checkpoint)]:
         if not isinstance(entry, dict):
             continue
@@ -953,9 +964,14 @@ def reference_media_request_fits_budget(path: str, payload: dict[str, Any], leng
         if not prefix:
             continue
         try:
-            validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,")
-        except OpenAIAnalysisError:
-            return False
+            validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdf_wait=pdf_wait)
+        except OpenAIAnalysisError as exc:
+            message = draft_failure_message(exc.diagnostics)
+            if not message:
+                return False
+            over_bytes = exc.diagnostics.get("batch_failure_reason") == "pdf_byte_limit"
+            if over_bytes or not checkpoint or draft_file_checksums([entry]) - held_files():
+                raise RequestBodyError(message, status=413, limit_message=message) from None
         encoded_length = len(url) - len(prefix)
         source_bytes += encoded_length // 4 * 3 - (2 if url.endswith("==") else int(url.endswith("=")))
         media_wire_bytes += encoded_length
@@ -12749,6 +12765,9 @@ class LocalSqagStorage:
     def get_quote_session(self, session_id: str, *, include_draft_state: bool = False) -> dict[str, Any] | None:
         return get_quote_session(session_id, include_draft_state=include_draft_state)
 
+    def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
+        return draft_file_checksums(read_quote_session_draft_files(session_id))
+
     def delete_quote_session(self, session_id: str) -> bool:
         return delete_quote_session(session_id)
 
@@ -18143,6 +18162,9 @@ class DatabaseSqagStorage:
             session["ai_spend"] = self.quote_spend_summary(session["session_id"], metadata)
         return session or None
 
+    def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
+        return draft_file_checksums(self._read_quote_session_metadata(session_id)[1])
+
     def _publication_version_lock_identities_for_session(
         self, session_id: str
     ) -> tuple[tuple[str, str], ...]:
@@ -19664,6 +19686,11 @@ QUOTE_TEMPLATE_PREVIEW_TYPES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pdf": "application/pdf",
 }
+# Fixed names: the requested format only picks one, so no request text reaches a path or a header.
+QUOTE_TEMPLATE_PREVIEW_FILE_NAMES = {
+    "xlsx": "quote-template-preview.xlsx",
+    "pdf": "quote-template-preview.pdf",
+}
 
 
 class QuoteTemplatePreviewUnavailable(Exception):
@@ -19699,7 +19726,7 @@ def render_quote_template_preview(definition: dict[str, Any], preview_format: st
         )
         if completed.returncode == QUOTE_TEMPLATE_PREVIEW_PDF_UNAVAILABLE_EXIT and preview_format == "pdf":
             raise QuoteTemplatePreviewUnavailable()
-        output = work / "out" / f"quote-template-preview.{preview_format}"
+        output = work / "out" / QUOTE_TEMPLATE_PREVIEW_FILE_NAMES[preview_format]
         if completed.returncode != 0 or not output.is_file():
             raise QuoteTemplatePreviewFailed(completed.returncode)
         return output.read_bytes()
@@ -20982,13 +21009,14 @@ def image_mime_type_from_bytes(raw: bytes) -> str:
 
 
 def prompt_image_dimensions_are_allowed(
-    size: Any, image_format: str = "PNG", *, progressive: bool = False, catalog: bool = False,
+    size: Any, image_format: str = "PNG", *, held_whole: bool = False, catalog: bool = False,
 ) -> bool:
     """Header-only decompression-bomb guard, checked before any pixel decode.
 
-    Uploads: baseline JPEG up to MAX_SOURCE_JPEG_PIXELS; progressive JPEG, PNG
-    and WebP up to MAX_SOURCE_LOSSLESS_PIXELS. catalog=True applies the
-    low-detail catalogue limits (MAX_CATALOG_IMAGE_*) to any format.
+    Uploads: a JPEG up to MAX_SOURCE_JPEG_PIXELS; a JPEG the decoder holds whole
+    (JpegLayout.held_whole), PNG and WebP up to MAX_SOURCE_LOSSLESS_PIXELS.
+    catalog=True applies the low-detail catalogue limits (MAX_CATALOG_IMAGE_*)
+    to any format.
     """
     try:
         width, height = size
@@ -21007,17 +21035,86 @@ def prompt_image_dimensions_are_allowed(
         if width > MAX_CATALOG_IMAGE_WIDTH or height > MAX_CATALOG_IMAGE_HEIGHT:
             return False
         limit = MAX_CATALOG_IMAGE_PIXELS
-    elif image_format == "JPEG" and not progressive:
+    elif image_format == "JPEG" and not held_whole:
         limit = MAX_SOURCE_JPEG_PIXELS
     else:
         limit = MAX_SOURCE_LOSSLESS_PIXELS
     return width <= limit // height
 
 
-def image_is_progressive_jpeg(image: Any) -> bool:
-    """Pillow marks every progressive SOF (SOF2/6/10/14) in info at open, from the header."""
-    info = getattr(image, "info", None)
-    return getattr(image, "format", "") == "JPEG" and isinstance(info, dict) and bool(info.get("progressive"))
+JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
+JPEG_HIDDEN_SEGMENT = re.compile(rb"\xff[\xe0-\xef\xfe]")
+# The only application segments a picture needs: size, colour profile and colour transform.
+JPEG_PICTURE_SEGMENTS = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
+MAX_JPEG_HEADER_SEGMENTS = 4096
+
+
+@dataclass(frozen=True)
+class JpegLayout:
+    """What a JPEG's header says about its decoding, read marker by marker as libjpeg reads it."""
+
+    # libjpeg keeps the whole picture's DCT coefficients in memory when the frame is progressive or the
+    # first scan carries fewer colour channels than the frame. An unusual header counts as held whole.
+    held_whole: bool = True
+    # No EXIF, XMP, comment or other extra before the picture data, which starts at scan_start.
+    plain_header: bool = False
+    scan_start: int = 0
+
+    @classmethod
+    def read(cls, raw: bytes) -> "JpegLayout":
+        channels = 0
+        progressive = False
+        plain_header = True
+        position = 2
+        for _ in range(MAX_JPEG_HEADER_SEGMENTS):
+            marker = JPEG_MARKER.search(raw, position)
+            if marker is None:
+                break
+            position = marker.end()
+            code = raw[position - 1]
+            if code == 0x01 or 0xD0 <= code <= 0xD7:  # TEM and RSTn stand alone
+                continue
+            length = int.from_bytes(raw[position:position + 2], "big")
+            if length < 2 or position + length > len(raw):
+                break
+            segment = raw[position + 2:position + length]
+            position += length
+            if code == 0xDA:
+                held_whole = progressive or not channels or segment[:1] != bytes((channels,))
+                return cls(held_whole=held_whole, plain_header=plain_header, scan_start=position)
+            if code in (0xC0, 0xC1, 0xC2, 0xC9, 0xCA) and not channels and len(segment) > 5:
+                channels = segment[5]
+                progressive = code in (0xC2, 0xCA)
+            elif 0xC0 <= code <= 0xCF and code not in (0xC4, 0xCC) or code in (0xD8, 0xD9):
+                break  # lossless or a second frame, or a picture that ends before it starts
+            elif code == 0xFE or 0xE0 <= code <= 0xEF:
+                plain_header = plain_header and segment.startswith(JPEG_PICTURE_SEGMENTS.get(code, ()))
+        return cls()
+
+
+PNG_PICTURE_CHUNKS = frozenset({b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP",
+                                b"sBIT", b"bKGD", b"pHYs"})
+WEBP_PICTURE_CHUNKS = frozenset({b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ICCP"})
+
+
+def image_is_picture_only(raw: bytes, image_format: str) -> bool:
+    """True when the file holds only what drawing it needs, so it may go to the AI as it is."""
+    if image_format == "JPEG":
+        layout = JpegLayout.read(raw)
+        # Nothing hidden between scans, and the picture's end is the file's end.
+        return (layout.plain_header and JPEG_HIDDEN_SEGMENT.search(raw, layout.scan_start) is None
+                and raw.find(b"\xff\xd9", layout.scan_start) == len(raw) - 2)
+    png = image_format == "PNG"
+    position, extra, kinds = (8, 12, PNG_PICTURE_CHUNKS) if png else (12, 8, WEBP_PICTURE_CHUNKS)
+    while position + 8 <= len(raw):
+        head = raw[position:position + 8]
+        kind, length = (head[4:], int.from_bytes(head[:4], "big")) if png else (head[:4], int.from_bytes(head[4:], "little"))
+        if kind not in kinds:
+            return False
+        position += extra + length + (0 if png else length % 2)
+        if kind == b"IEND":
+            break
+    return position == len(raw)
 
 
 class ReferenceImageError(ValueError):
@@ -21066,6 +21163,9 @@ def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
         return ""
 
     try:
+        if image.mode == "I;16":
+            # 16-bit grey: Pillow's own conversions clip it to white instead of scaling it.
+            image = image.point(lambda level: level * (1 / 256)).convert("L")
         if image.mode not in {"RGB", "RGBA", "L", "LA"}:
             transparent = image.mode in {"PA", "RGBa", "La"} or (image.mode == "P" and "transparency" in image.info)
             image = image.convert("RGBA" if transparent else "RGB")
@@ -21096,7 +21196,8 @@ def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
             candidate = image if size == image.size else image.resize(size, Image.Resampling.BICUBIC, reducing_gap=2.0)
             for quality in (82, 74, 66, 58):
                 output = io.BytesIO()
-                candidate.save(output, format="JPEG", quality=quality, optimize=True)
+                # Pillow would otherwise carry the upload's own comment over.
+                candidate.save(output, format="JPEG", quality=quality, optimize=True, comment=b"")
                 data = output.getvalue()
                 if len(data) <= MAX_AI_IMAGE_BYTES:
                     return f"data:image/jpeg;base64,{base64.b64encode(data).decode('ascii')}"
@@ -21109,9 +21210,10 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
     """Make the copy of an uploaded image that the AI receives; the original is never sent.
 
     The header is checked against the pixel guards before any decode. A file of
-    at most MAX_AI_IMAGE_BYTES, AI_IMAGE_LONG_EDGE_PX and no EXIF rotation passes
-    through unchanged; anything else is decoded once (JPEG in draft mode near the
-    target size) and re-encoded as JPEG, which also drops EXIF metadata.
+    at most MAX_AI_IMAGE_BYTES and AI_IMAGE_LONG_EDGE_PX that holds nothing but the
+    picture passes through unchanged; anything else is decoded once (JPEG in draft
+    mode near the target size) and re-encoded as JPEG, which drops EXIF, comments
+    and every other extra the upload carries.
     verify=False skips Pillow's structural check (kept off for PDF-embedded
     images, as before). Raises ReferenceImageError with a closed reason; never
     returns an empty copy.
@@ -21130,7 +21232,7 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                     raise ReferenceImageError("invalid_media_format")
                 size = getattr(image, "size", None)
                 if not prompt_image_dimensions_are_allowed(
-                    size, expected_format, progressive=image_is_progressive_jpeg(image),
+                    size, expected_format, held_whole=expected_format == "JPEG" and JpegLayout.read(raw).held_whole,
                 ):
                     raise ReferenceImageError("media_dimension_limit")
                 if verify:
@@ -21145,10 +21247,10 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                 # itself when no eXIf chunk precedes them, and a decode error
                 # swallowed there would leave a partly black image behind.
                 image.load()
-                orientation = image_exif_orientation(image)
-                if len(raw) <= MAX_AI_IMAGE_BYTES and max(size) <= AI_IMAGE_LONG_EDGE_PX and orientation == 1:
+                if (len(raw) <= MAX_AI_IMAGE_BYTES and max(size) <= AI_IMAGE_LONG_EDGE_PX
+                        and image_is_picture_only(raw, expected_format)):
                     return f"data:{mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
-                data_url = prompt_image_data_url_from_pil(image, orientation)
+                data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image))
     except ReferenceImageError:
         raise
     except (Image.DecompressionBombWarning, Image.DecompressionBombError):
@@ -21161,25 +21263,49 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
     return data_url
 
 
-_AI_IMAGE_COPIES: dict[str, str] = {}
-_AI_IMAGE_COPIES_LOCK = threading.Lock()
+DRAFT_IMAGE_COPIES_CONTEXT: contextvars.ContextVar["DraftImageCopies | None"] = contextvars.ContextVar(
+    "sqag_draft_image_copies", default=None
+)
+
+
+class DraftImageCopies:
+    """The AI copies of one draft's uploads, so checking and sending decode each upload once.
+
+    Held only while that draft runs, at most one copy per reference, and never shared with another
+    draft or workspace. Outside a scope each copy is made afresh and nothing is kept.
+    """
+
+    def __init__(self) -> None:
+        self._copies: dict[str, str] = {}
+
+    @classmethod
+    def current(cls) -> "DraftImageCopies | None":
+        return DRAFT_IMAGE_COPIES_CONTEXT.get()
+
+    @classmethod
+    @contextlib.contextmanager
+    def scope(cls):
+        """Run the block with one set of copies; a block inside another draft's shares that draft's."""
+        active = cls.current()
+        if active is not None:
+            yield active
+            return
+        token = DRAFT_IMAGE_COPIES_CONTEXT.set(cls())
+        try:
+            yield cls.current()
+        finally:
+            DRAFT_IMAGE_COPIES_CONTEXT.reset(token)
+
+    def copy_for(self, raw: bytes) -> str:
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest not in self._copies:
+            self._copies[digest] = ai_image_data_url_from_bytes(raw)
+        return self._copies[digest]
 
 
 def ai_image_copy_for_upload(raw: bytes) -> str:
-    """Normalise each distinct upload once per request; content-addressed so validation and sending share it."""
-    digest = hashlib.sha256(raw).hexdigest()
-    with _AI_IMAGE_COPIES_LOCK:
-        cached = _AI_IMAGE_COPIES.pop(digest, None)
-        if cached is not None:
-            _AI_IMAGE_COPIES[digest] = cached
-            return cached
-    data_url = ai_image_data_url_from_bytes(raw)
-    with _AI_IMAGE_COPIES_LOCK:
-        _AI_IMAGE_COPIES.pop(digest, None)
-        _AI_IMAGE_COPIES[digest] = data_url
-        while len(_AI_IMAGE_COPIES) > 2 * MAX_REFERENCE_IMAGES:
-            _AI_IMAGE_COPIES.pop(next(iter(_AI_IMAGE_COPIES)))
-    return data_url
+    copies = DraftImageCopies.current()
+    return copies.copy_for(raw) if copies is not None else ai_image_data_url_from_bytes(raw)
 
 
 def compressed_prompt_image_data_url(raw: bytes) -> str:
@@ -21252,37 +21378,63 @@ def persist_pdf_page_debug_images(
     return saved
 
 
+# PDFium is one library state for the whole process and is not thread safe: two threads inside it can
+# make every later PDF fail until a restart. Every use of it here holds this lock.
+PDFIUM_LOCK = threading.RLock()
+# Drawing one page can hold the lock for minutes, so a request staff wait on gives up after this long.
+PDF_COUNT_WAIT_SECONDS = 1.0
+
+
+class PdfiumBusy(RuntimeError):
+    """PDFium stayed in use for longer than this request may wait."""
+
+
+class PdfiumWait:
+    """How long one request may wait for PDFIUM_LOCK in all, however many PDFs it holds."""
+
+    def __init__(self, seconds: float) -> None:
+        self._until = time.monotonic() + seconds
+
+    @contextlib.contextmanager
+    def lock(self):
+        if not PDFIUM_LOCK.acquire(timeout=max(0.0, self._until - time.monotonic())):
+            raise PdfiumBusy()
+        try:
+            yield
+        finally:
+            PDFIUM_LOCK.release()
+
+
 def render_pdf_pages_with_pdfium(pdf_bytes: bytes, source_name: str, max_pages: int, *, complete: bool = False) -> list[dict[str, Any]]:
     try:
         import pypdfium2 as pdfium
     except Exception as exc:
         raise RuntimeError("pypdfium2 is not available.") from exc
 
-    document = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
     images: list[dict[str, Any]] = []
     try:
-        if complete and not 1 <= len(document) <= max_pages:
+        with PDFIUM_LOCK:
+            total_pages = len(document)
+        if complete and not 1 <= total_pages <= max_pages:
             raise DraftBatchError("pdf_page_limit", diagnostics={
-                "pdf_total_pages": len(document), "pdf_total_bytes": len(pdf_bytes),
+                "pdf_total_pages": total_pages, "pdf_total_bytes": len(pdf_bytes),
                 "pdf_page_count_complete": 1,
             })
-        page_count = min(max_pages, len(document))
-        for page_index in range(page_count):
-            page = None
+        for page_index in range(min(max_pages, total_pages)):
+            page = bitmap = None
             try:
-                page = document[page_index]
-                width, height = page.get_size()
-                if complete and any(not math.isfinite(side) or side <= 0 for side in (width, height)):
-                    raise DraftBatchError("pdf_page_render", page=page_index + 1)
-                long_edge = max(float(width), float(height)) or 1.0
-                scale = min(2.5, PDF_RENDER_TARGET_LONG_EDGE_PX / long_edge)
-                bitmap = page.render(scale=scale if complete else max(1.0, scale), rotation=0)
-                try:
-                    data_url = prompt_image_data_url_from_pil(bitmap.to_pil())
-                finally:
-                    close = getattr(bitmap, "close", None)
-                    if callable(close):
-                        close()
+                # Locked page by page, and not while encoding, so a save that counts pages can go in between.
+                with PDFIUM_LOCK:
+                    page = document[page_index]
+                    width, height = page.get_size()
+                    if complete and any(not math.isfinite(side) or side <= 0 for side in (width, height)):
+                        raise DraftBatchError("pdf_page_render", page=page_index + 1)
+                    long_edge = max(float(width), float(height)) or 1.0
+                    scale = min(2.5, PDF_RENDER_TARGET_LONG_EDGE_PX / long_edge)
+                    bitmap = page.render(scale=scale if complete else max(1.0, scale), rotation=0)
+                data_url = prompt_image_data_url_from_pil(bitmap.to_pil())
                 if data_url:
                     images.append(pdf_page_image_entry(source_name, page_index + 1, data_url, "pdfium"))
                 elif complete:
@@ -21292,14 +21444,18 @@ def render_pdf_pages_with_pdfium(pdf_bytes: bytes, source_name: str, max_pages: 
                     raise
                 raise DraftBatchError("pdf_page_render", page=page_index + 1) from None
             finally:
-                close = getattr(page, "close", None)
-                if callable(close):
-                    close()
+                close_pdfium_objects(bitmap, page)
     finally:
-        close = getattr(document, "close", None)
-        if callable(close):
-            close()
+        close_pdfium_objects(document)
     return images
+
+
+def close_pdfium_objects(*items: Any) -> None:
+    with PDFIUM_LOCK:
+        for item in items:
+            close = getattr(item, "close", None)
+            if callable(close):
+                close()
 
 
 def select_embedded_pdf_page_images(
@@ -27952,14 +28108,16 @@ def draft_request_invalid(stage: str = "request_envelope", reason: str = "invali
 def validate_draft_media(
     data_url: Any, max_bytes: int | None = None, *, stage: str = "reference_media",
     max_long_edge: int | None = None, upload: bool = False, header_only: bool = False,
-    catalog: bool = False, pdf_page_counts: list[int] | None = None,
+    pdf_page_counts: list[int] | None = None, pdf_wait: PdfiumWait | None = None,
 ) -> str:
     """Validate in memory; never retain supplied media or parser errors.
 
     upload=True is for uploaded reference images: the full decode happens once,
-    in the normaliser that makes the AI copy (cached by content hash).
+    in the normaliser that makes the AI copy (kept for the running draft).
     header_only=True stops after the format and pixel-guard header checks.
-    catalog=True applies the low-detail catalogue pixel limits.
+    The catalog_media stage is held to the low-detail catalogue pixel limits.
+    pdf_wait bounds the wait for PDFium: a PDF not opened by then passes uncounted,
+    for the analysis to check.
     """
     if not isinstance(data_url, str):
         draft_request_invalid(stage, "invalid_media_format")
@@ -27995,26 +28153,27 @@ def validate_draft_media(
                 draft_request_invalid(stage, "invalid_media_format")
             import pypdfium2 as pdfium
 
-            document = pdfium.PdfDocument(io.BytesIO(raw))
-            try:
-                if len(document) < 1:
-                    draft_request_invalid(stage, "invalid_media_format")
-                if len(document) > MAX_DRAFT_PDF_PAGES:
-                    raise DraftBatchError("pdf_page_limit", diagnostics={
-                        "pdf_total_pages": len(document), "pdf_total_bytes": len(raw),
-                        "pdf_page_count_complete": 1,
-                    })
-                for index in range(len(document)):
-                    page = document[index]
-                    try:
-                        if any(not math.isfinite(dimension) or dimension <= 0 for dimension in page.get_size()):
-                            draft_request_invalid(stage, "invalid_media_format")
-                    finally:
-                        page.close()
-                if pdf_page_counts is not None:
-                    pdf_page_counts.append(len(document))
-            finally:
-                document.close()
+            with pdf_wait.lock() if pdf_wait is not None else PDFIUM_LOCK:
+                document = pdfium.PdfDocument(io.BytesIO(raw))
+                try:
+                    if len(document) < 1:
+                        draft_request_invalid(stage, "invalid_media_format")
+                    if len(document) > MAX_DRAFT_PDF_PAGES:
+                        raise DraftBatchError("pdf_page_limit", diagnostics={
+                            "pdf_total_pages": len(document), "pdf_total_bytes": len(raw),
+                            "pdf_page_count_complete": 1,
+                        })
+                    for index in range(len(document)):
+                        page = document[index]
+                        try:
+                            if any(not math.isfinite(dimension) or dimension <= 0 for dimension in page.get_size()):
+                                draft_request_invalid(stage, "invalid_media_format")
+                        finally:
+                            page.close()
+                    if pdf_page_counts is not None:
+                        pdf_page_counts.append(len(document))
+                finally:
+                    document.close()
         else:
             if image_mime_type_from_bytes(raw) != mime:
                 draft_request_invalid(stage, "invalid_media_format")
@@ -28034,7 +28193,8 @@ def validate_draft_media(
                         if image.format != image_format:
                             draft_request_invalid(stage, "invalid_media_format")
                         if not prompt_image_dimensions_are_allowed(
-                            image.size, image_format, progressive=image_is_progressive_jpeg(image), catalog=catalog,
+                            image.size, image_format, catalog=stage == "catalog_media",
+                            held_whole=image_format == "JPEG" and JpegLayout.read(raw).held_whole,
                         ):
                             draft_request_invalid(stage, "media_dimension_limit")
                         if max_long_edge is not None and max(image.size) > max_long_edge:
@@ -28048,6 +28208,8 @@ def validate_draft_media(
                 draft_request_invalid(stage, "media_dimension_limit")
     except OpenAIAnalysisError:
         raise
+    except PdfiumBusy:
+        return mime
     except Exception:
         # Parser exceptions may contain supplied content. Raise outside the handler.
         pass
@@ -28061,11 +28223,12 @@ def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_REFERENCE_IMAGES:
         draft_request_invalid("reference_media")
     total_bytes = 0
+    page_counts: list[int] = []
     for source, entry in enumerate(entries, 1):
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
             draft_request_invalid("reference_media")
         try:
-            validate_draft_media(entry.get("data_url"), upload=True)
+            validate_draft_media(entry.get("data_url"), upload=True, pdf_page_counts=page_counts)
         except OpenAIAnalysisError as exc:
             if exc.diagnostics.get("batch_failure_reason") in {"pdf_page_limit", "pdf_byte_limit"}:
                 diagnostics = {**exc.diagnostics, **draft_pdf_limit_diagnostics(entries), "source_number": source}
@@ -28078,6 +28241,9 @@ def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
         total_bytes += len(encoded) // 4 * 3 - (2 if encoded.endswith("==") else int(encoded.endswith("=")))
         if total_bytes > MAX_DRAFT_SOURCE_BYTES:
             raise DraftBatchError("source_byte_limit", source=source,
+                                  diagnostics=draft_pdf_limit_diagnostics(entries))
+        if sum(page_counts) > MAX_DRAFT_PDF_PAGES:
+            raise DraftBatchError("pdf_page_limit", source=source,
                                   diagnostics=draft_pdf_limit_diagnostics(entries))
     return entries
 
@@ -28136,10 +28302,13 @@ def validate_draft_responses_envelope(
             # upload), never an original: fail closed before the provider call.
             # Low detail is only a catalogue picture, fully decoded once at the
             # catalog_media stage of this draft; here its header is rechecked.
+            # Either refusal is the app's own fault, never the upload's, so neither
+            # carries the reference_media stage that tells staff to shrink a file.
             mime = (validate_draft_media(part["image_url"], MAX_PRICING_REFERENCE_VISUAL_BYTES,
-                                         catalog=True, header_only=True)
+                                         stage="catalog_media", header_only=True)
                     if part["detail"] == "low" else
-                    validate_draft_media(part["image_url"], MAX_AI_IMAGE_BYTES, max_long_edge=AI_IMAGE_LONG_EDGE_PX))
+                    validate_draft_media(part["image_url"], MAX_AI_IMAGE_BYTES, stage="request_envelope",
+                                         max_long_edge=AI_IMAGE_LONG_EDGE_PX))
             if not mime.startswith("image/"):
                 draft_request_invalid()
             high_images += part["detail"] == "high"
@@ -28193,7 +28362,8 @@ def draft_limit_message(reason: str) -> str:
 
 
 REFERENCE_IMAGE_DIMENSION_MESSAGE = (
-    "This image is too large to read (over 89 megapixels for JPG, or 40 megapixels for progressive JPG, PNG and WebP). "
+    "This image is too large to read (over 89 megapixels for JPG, or 40 megapixels for PNG, WebP and "
+    "JPG that is progressive or saved in separate colour scans). "
     "Export a smaller copy and try again."
 )
 
@@ -28218,11 +28388,12 @@ def draft_failure_message(diagnostics: dict[str, Any]) -> str:
     return ""
 
 
-def draft_pdf_limit_diagnostics(references) -> dict[str, int]:
+def draft_pdf_limit_diagnostics(references, pdf_wait: PdfiumWait | None = None) -> dict[str, int]:
     """Count only on failure; never decode an over-limit file for diagnostics.
 
     Zero complete means the page count is partial, not a claimed empty PDF.
     Encoded byte counts are meaningful for canonical base64 references only.
+    A PDF that pdf_wait gives up on is not counted either.
     """
     pages = total_bytes = 0
     complete = 1
@@ -28240,11 +28411,12 @@ def draft_pdf_limit_diagnostics(references) -> dict[str, int]:
             import pypdfium2 as pdfium
 
             raw = base64.b64decode(encoded, validate=True)
-            document = pdfium.PdfDocument(io.BytesIO(raw))
-            try:
-                pages += len(document)
-            finally:
-                document.close()
+            with pdf_wait.lock() if pdf_wait is not None else PDFIUM_LOCK:
+                document = pdfium.PdfDocument(io.BytesIO(raw))
+                try:
+                    pages += len(document)
+                finally:
+                    document.close()
         except Exception:
             # Parser errors may contain supplied content; diagnostic counts are best effort.
             complete = 0
@@ -28253,6 +28425,35 @@ def draft_pdf_limit_diagnostics(references) -> dict[str, int]:
         "pdf_page_count_complete": complete, "pdf_page_limit": MAX_DRAFT_PDF_PAGES,
         "pdf_byte_limit": MAX_PDF_BYTES, "source_byte_limit": MAX_DRAFT_SOURCE_BYTES,
     }
+
+
+def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], frozenset[str]]) -> str:
+    """The page-limit message when a quote save adds a PDF and its PDFs are over the limit together, else empty.
+
+    held_files gives the checksums of the files the quote already holds: a quote saved before the limit keeps
+    its PDFs and still saves. A PDF that cannot be counted, or not in time, is left to the analysis, which checks
+    every reference in full.
+    """
+    files = payload.get("draft_files")
+    pdfs = quote_session_draft_files({"draft_files": [
+        entry for entry in (files if isinstance(files, list) else [])[:MAX_REFERENCE_IMAGES + 2]
+        if isinstance(entry, dict) and reference_file_mime_type(entry) == "application/pdf"]})
+    if not pdfs or draft_pdf_limit_diagnostics(pdfs, PdfiumWait(PDF_COUNT_WAIT_SECONDS))["pdf_total_pages"] <= MAX_DRAFT_PDF_PAGES:
+        return ""
+    return draft_limit_message("pdf_page_limit") if draft_file_checksums(pdfs) - held_files() else ""
+
+
+def draft_file_checksums(records: Iterable[Any]) -> frozenset[str]:
+    """SHA-256 of each reference file's bytes, from its content or, where the bytes are stored apart, its record."""
+    checksums = set()
+    for record in records:
+        url = record.get("data_url") if isinstance(record, dict) else None
+        if isinstance(url, str) and url:
+            with contextlib.suppress(ValueError):
+                checksums.add(artifact_checksum(base64.b64decode(url.partition(",")[2], validate=True)))
+        elif isinstance(record, dict) and clean_text(record.get("sha256")):
+            checksums.add(clean_text(record["sha256"]).lower())
+    return frozenset(checksums)
 
 
 class DraftBatchError(OpenAIAnalysisError):
@@ -29045,6 +29246,7 @@ class OpenAIDraftRequest:
         write_local_log("draft_batch_usage", budget.summary())
 
 
+@DraftImageCopies.scope()
 @scoped_ai_transport_operation("draft_quote_basis")
 def request_openai_quote_basis(
     payload: dict[str, Any],
@@ -29073,7 +29275,7 @@ def request_openai_quote_basis(
         draft_request_invalid("catalog_media")
     for image in catalog_visuals:
         if not isinstance(image, dict) or validate_draft_media(
-            image.get("data_url"), MAX_PRICING_REFERENCE_VISUAL_BYTES, stage="catalog_media", catalog=True,
+            image.get("data_url"), MAX_PRICING_REFERENCE_VISUAL_BYTES, stage="catalog_media",
         ) == "application/pdf":
             draft_request_invalid("catalog_media", "invalid_media_format")
     catalog_visual_prompt = catalog_visual_prompt_text(catalog_visuals)
@@ -29675,6 +29877,7 @@ def completed_draft_with_pricing_reference_snapshot(
     return completed
 
 
+@DraftImageCopies.scope()
 @scoped_ai_transport_operation("draft_quote_basis")
 def draft_quote_basis(
     payload: dict[str, Any],
@@ -31956,7 +32159,9 @@ def quote_session_draft_file_record(value: Any) -> dict[str, Any]:
     mime_type = reference_file_mime_type(value)
     if not (mime_type.startswith("image/") or mime_type == "application/pdf"):
         return {}
-    max_bytes = MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
+    file_role = dashboard_safe_text(value.get("file_role") or value.get("role"), 80).lower()
+    is_logo = file_role in {"quote_company_logo", "header_logo", "logo"}
+    max_bytes = MAX_QUOTE_LOGO_BYTES if is_logo else MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
     content = decode_reference_data_url_bytes(
         {**value, "data_url": data_url},
         max_bytes,
@@ -31964,7 +32169,6 @@ def quote_session_draft_file_record(value: Any) -> dict[str, Any]:
     if not content:
         raise EmptyReferenceFileError("Reference file payload must not be empty.")
     size = dashboard_safe_number(value.get("size"))
-    file_role = dashboard_safe_text(value.get("file_role") or value.get("role"), 80).lower()
     record = {
         "session_file_key": session_file_key,
         "name": safe_display_filename(value.get("name"), "reference-file"),
@@ -31972,7 +32176,7 @@ def quote_session_draft_file_record(value: Any) -> dict[str, Any]:
         "size": int(size or 0),
         "data_url": data_url,
     }
-    if file_role in {"quote_company_logo", "header_logo", "logo"}:
+    if is_logo:
         record["file_role"] = "quote_company_logo"
     elif file_role in {"reference", "reference_file"}:
         record["file_role"] = "reference"
@@ -37481,7 +37685,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         try:
             payload = self.read_json()
         except RequestBodyError as exc:
-            self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=exc.status)
+            self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)]),
+                            **({"limit_message": exc.limit_message} if exc.limit_message else {})}, status=exc.status)
+            return
+        except SqagStorageAccessError as exc:
+            self.send_json(storage_access_error_payload(exc), status=exc.status)
             return
         auth_session = self.current_auth_session()
         request_ai_tracking = self.current_ai_log_tracking()
@@ -37762,6 +37970,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             try:
                 storage = self.current_quote_session_storage()
                 if storage is None:
+                    return
+                limit_message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
+                if limit_message:
+                    self.send_json({"status": "blocked", "errors": [limit_message], "limit_message": limit_message}, status=413)
                     return
                 session = save_quote_session_from_browser(payload, storage)
                 append_runtime_telemetry(
@@ -38349,6 +38561,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
             return None
+
+    def quote_files_held(self, payload: dict[str, Any]) -> frozenset[str]:
+        """Checksums of the files held by the quote this save writes to and by the quote it is a copy of.
+
+        Only quotes this user can open count, so naming another quote as the source shows or allows nothing more."""
+        storage = quote_session_storage_for_auth_session(self.current_auth_session())
+        patch = payload["quote_session"] if isinstance(payload.get("quote_session"), dict) else payload
+        quote_ids = {safe_quote_session_id(patch.get(name), "") for name in ("session_id", "copied_from_session_id")}
+        return frozenset().union(*(storage.quote_session_file_checksums(quote_id) for quote_id in quote_ids if quote_id))
 
     def require_permission(self, permission: str) -> tuple[bool, dict[str, Any]]:
         permissions = self.current_permissions()
@@ -39202,7 +39423,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 raise RequestBodyError(too_large, status=413) from None
             raise RequestBodyError("Request body must be valid JSON.") from exc
         if needs_media_budget and (
-            not isinstance(payload, dict) or not reference_media_request_fits_budget(path, payload, length)
+            not isinstance(payload, dict)
+            or not reference_media_request_fits_budget(path, payload, length, lambda: self.quote_files_held(payload))
         ):
             raise RequestBodyError(too_large, status=413)
         if not isinstance(payload, dict):
@@ -39504,7 +39726,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", QUOTE_TEMPLATE_PREVIEW_TYPES[preview_format])
-        self.send_header("Content-Disposition", f'attachment; filename="quote-template-preview.{preview_format}"')
+        self.send_header("Content-Disposition", f'attachment; filename="{QUOTE_TEMPLATE_PREVIEW_FILE_NAMES[preview_format]}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_security_headers()
         self.end_headers()

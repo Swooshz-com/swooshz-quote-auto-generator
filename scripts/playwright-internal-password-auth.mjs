@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chromium, request } from "playwright";
 import { signIn } from "./internal-password-browser-test.mjs";
+import { syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 
 const harness = spawn(process.env.PYTHON || "python", ["tests/internal_password_browser_harness.py"], {
   cwd: process.cwd(), env: { ...process.env, PYTHONUNBUFFERED: "1", SQAG_DISABLE_DOTENV: "1" },
@@ -140,6 +141,27 @@ try {
     buffer: Buffer.alloc(imageLimit) });
   await page.waitForFunction(size => state.images.length === 1 && state.images[0].size === size, imageLimit);
   await page.evaluate(() => removeImageAt(0));
+  // PDFs over 96 pages together are refused when they are added, before any save (#384); at 96 they are taken.
+  const pagesMessage = "PDF references can have up to 96 pages in total across PDFs.";
+  const pdf = (name, pages) => ({ name, mimeType: "application/pdf", buffer: syntheticPdf(pages) });
+  const saves = [];
+  const noteSave = request => { if (request.method() === "POST" && request.url().endsWith("/api/quote-sessions")) saves.push(request.url()); };
+  page.on("request", noteSave);
+  for (const [first, second] of [[0, 97], [60, 37]]) {
+    await page.evaluate(() => setImageUploadStatus(""));
+    if (first) {
+      await fileInput.setInputFiles(pdf("synthetic-first.pdf", first));
+      await page.waitForFunction(() => state.images.length === 1);
+    }
+    await fileInput.setInputFiles(pdf("synthetic-over.pdf", second));
+    await page.locator("#imageUploadStatus").getByText(pagesMessage, { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await page.evaluate(() => state.images.length), first ? 1 : 0);
+  }
+  await fileInput.setInputFiles(pdf("synthetic-fits.pdf", 36));
+  await page.waitForFunction(() => state.images.length === 2);
+  assert.deepEqual(saves, [], "the page limit needed a save");
+  page.off("request", noteSave);
+  await page.evaluate(() => { removeImageAt(1); removeImageAt(0); });
   // #443: a GIF is refused at Upload, by the picker and by drag and drop, with what to add instead.
   const typeMessage = "Add JPG, PNG, WebP or PDF files only.";
   const gif = { name: "synthetic.gif", mimeType: "image/gif", buffer: Buffer.from("GIF89a synthetic") };
