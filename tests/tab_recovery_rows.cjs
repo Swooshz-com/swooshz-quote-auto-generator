@@ -233,6 +233,155 @@ const cases = {
     return results;
   },
 
+  // PR 554 G2 M2: what a save sends of the files, run on the page's own save queue with a synthetic server that keeps
+  // the last list it was sent. One reference file is not loaded; the logo is.
+  async savedFileLists() {
+    const file = (key, content = "") => ({ name: `${key}.png`, type: "image/png", size: 1, content_fingerprint: `sha256:${key}`,
+      session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const page = () => {
+      const version = (count) => count.toString(16).padStart(64, "0");
+      const state = { quoteSessionId: "quote-synthetic-1", pricingDraftVersion: version(1), basisConfirmed: false, outputRows: [], quoteSessions: [],
+        images: [file("image-1")], headerLogo: file("logo-1", "AA=="), title: "first" };
+      const server = { files: ["image-1", "logo-1"], lists: [], reads: 0, answers: true, held: null, saves: 1 };
+      const run = new Function("state", "server", "version", `
+        let browserRecoveryEpoch = 0, quoteSessionDraftSaveTimer = null, quoteSessionInitialSavePromise = null, quoteSessionDraftSavePromise = null;
+        let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "", quoteSessionConfirmedDraftFileKey = "";
+        let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
+        const window = { clearTimeout() {} };
+        const normalizedContentFingerprint = (value) => String(value || "");
+        const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
+        const [renderFiles, renderHeaderLogoPreview, syncControlStates, saveSessionState, commitActiveOutputEditor, transitionGenerationContext,
+          mergeDashboardQuoteSession, recordSavedExclusions] = Array(8).fill(() => {});
+        const quoteSessionDraftStateCanSave = () => true;
+        const collectQuoteDetails = () => ({});
+        const selectedPreset = () => null, currentPricingReference = () => null, currentProfile = () => null;
+        const quoteSessionHasFreshOutputExports = () => false, generationProfileIdForPayload = () => "", dashboardCommercialsFromState = () => ({});
+        const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
+        const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
+        const ensureClientQuoteSessionId = () => state.quoteSessionId;
+        const refuseQuoteSessionSave = () => null;
+        const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "" });
+        const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));
+        const getJson = async () => {
+          server.reads += 1;
+          return server.answers ? { ok: true, status: 200, data: { quote_session: { draft_files: server.files.map((key) => ({ session_file_key: key, data_url: "data:image/png;base64,Ag==" })) } } }
+            : { ok: false, status: 503, data: {} };
+        };
+        const postJson = async (_url, payload) => {
+          server.lists.push(payload.draft_files ? payload.draft_files.map((entry) => entry.session_file_key) : null);
+          if (server.held) await server.held;
+          if (payload.draft_files) server.files = payload.draft_files.map((entry) => entry.session_file_key);
+          server.saves += 1;
+          return { ok: true, data: { status: "saved", quote_session: { session_id: payload.session_id, draft_version: version(server.saves), pricing_ledger: { rows: {} } } } };
+        };
+        ${["isPlainObject", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
+          "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
+          "quoteSessionDraftComparisonKey", "quoteSessionDraftFileComparisonKey", "rememberConfirmedQuoteSessionDraft", "confirmServerLoadedQuoteSessionDraft",
+          "quoteSessionDraftFilesAreConfirmed", "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "currentQuoteSessionPayload",
+          "saveCurrentQuoteSession", "clearQuoteSessionDraftSaveTimer", "ensureQuoteSession", "saveQuoteSessionDraftState"].map(extract).join("\n")}
+        const draftFileContents = new DraftFileContents();
+        const filesAreConfirmed = () => quoteSessionDraftFilesAreConfirmed(state.quoteSessionId, quoteSessionDraftFileComparisonKey());
+        return { draftFileContents, saveQuoteSessionDraftState, ensureQuoteSession, confirmServerLoadedQuoteSessionDraft, filesAreConfirmed };
+      `);
+      const app = run(state, server, version);
+      app.draftFileContents.noteServerFiles(state.quoteSessionId, null);
+      return { state, server, app };
+    };
+    const results = {};
+
+    // A generation's save waits behind another one. It read the files before the lost one was loaded; by its turn the
+    // list may be sent, and what it read then is not the whole list.
+    const queued = page();
+    queued.server.answers = false;
+    let release;
+    queued.server.held = new Promise((resolve) => { release = resolve; });
+    const first = queued.app.saveQuoteSessionDraftState();
+    await settle();
+    queued.state.title = "second";
+    const second = queued.app.ensureQuoteSession({ synchronizeDraft: true });
+    await settle();
+    await queued.app.draftFileContents.load([file("image-1", "AQ==")]);
+    release();
+    await first;
+    await second;
+    results.queued = { lists: queued.server.lists, files: queued.server.files, confirmed: queued.app.filesAreConfirmed() };
+
+    // The same draft is saved once while its list is held back, and the list is sent once it can be.
+    const unanswered = page();
+    unanswered.server.answers = false;
+    for (let count = 0; count < 2; count += 1) await unanswered.app.ensureQuoteSession({ synchronizeDraft: true });
+    const listsWhileHeld = [...unanswered.server.lists];
+    const confirmedWhileHeld = unanswered.app.filesAreConfirmed();
+    unanswered.server.answers = true;
+    await unanswered.app.saveQuoteSessionDraftState();
+    await unanswered.app.saveQuoteSessionDraftState();
+    results.unanswered = { listsWhileHeld, confirmedWhileHeld, lists: unanswered.server.lists, files: unanswered.server.files,
+      confirmed: unanswered.app.filesAreConfirmed(), reads: unanswered.server.reads };
+
+    // The quote is opened again and the server lists another file than the one this page saved before: not saved.
+    const reopened = page();
+    reopened.state.images = [file("image-1", "AQ==")];
+    await reopened.app.saveQuoteSessionDraftState();
+    const confirmedBySave = reopened.app.filesAreConfirmed();
+    reopened.app.confirmServerLoadedQuoteSessionDraft(reopened.state.quoteSessionId, [file("other-file", "Aw=="), file("logo-1", "AA==")]);
+    results.reopened = { confirmedBySave, confirmedByOtherList: reopened.app.filesAreConfirmed() };
+    return results;
+  },
+
+  // PR 554 G2 M2: a list held back is owed only when staff changed a file since the page last knew the server's files.
+  owedFileList() {
+    const file = (key, content = "") => ({ name: `${key}.png`, session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
+    const run = new Function("state", `
+      ${["safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
+      return new DraftFileContents();
+    `);
+    const owed = (change, refreshed = () => {}) => {
+      const state = { quoteSessionId: "quote-synthetic-1", pricingDraftVersion: "a".repeat(64), images: [file("image-1"), file("image-2")], headerLogo: file("logo-1", "AA==") };
+      const contents = run(state);
+      contents.noteServerFiles(state.quoteSessionId, null);
+      refreshed(contents);
+      change(state);
+      return contents.listIsOwed();
+    };
+    return {
+      unchanged: owed(() => {}),
+      added: owed((state) => { state.images.push(file("image-3", "AQ==")); }),
+      removedBesideALostOne: owed((state) => { state.images.shift(); }),
+      logoReplaced: owed((state) => { state.headerLogo = { name: "new-logo.png", data_url: "data:image/png;base64,Ag==" }; }),
+      // This tab's copy came back with a change the server lacks: it may be a file, so it is owed until a list is sent.
+      refreshedWithAChange: owed(() => {}, (contents) => contents.noteUnsavedCopy()),
+      // Nothing holds the list back, so the next save sends it.
+      everyLostFileRemoved: owed((state) => { state.images = [file("image-3", "AQ==")]; }),
+    };
+  },
+
+  // PR 554 G2 L4: the earlier build's store answers after this tab's copy was cleared (a sign-out, New Quote). The files
+  // read for that copy are not stored again. answersFirst is the ordinary boot.
+  async earlierFilesAfterAClear() {
+    const run = new Function("stored", "answer", `
+      let browserRecoveryEpoch = 0;
+      const currentBrowserRecoveryScope = () => "scope-a";
+      const safeSessionJson = () => ({}), sessionFileKeysOfCopy = () => ["image-1"], sessionFileKeysNamedByCopies = () => new Set();
+      const persistSessionFiles = async (files) => { stored.push(...files.map((file) => file.session_file_key)); };
+      const purgeOtherTabsRecoveryState = async () => {};
+      const earlierSessionFiles = { read: () => answer, sweep: () => answer.then(() => false), remove: async () => {}, soon: (promise) => promise };
+      ${["settleEarlierSessionFiles", "moveEarlierSessionFiles"].map(extract).join("\n")}
+      return { settle: () => settleEarlierSessionFiles("scope-a"), clear() { browserRecoveryEpoch += 1; } };
+    `);
+    const storedWhen = async (cleared) => {
+      const stored = [];
+      let resolve;
+      const tab = run(stored, new Promise((done) => { resolve = done; }));
+      const settled = tab.settle();
+      if (cleared) tab.clear();
+      resolve([{ session_file_key: "image-1" }]);
+      await settled;
+      return stored;
+    };
+    return { answersFirst: await storedWhen(false), clearedFirst: await storedWhen(true) };
+  },
+
   // PR 554 G2 H1: a draft naming two files of which the server holds the second: each keeps its own content or none.
   serverFilesByName(input) {
     const program = ["normalizedContentFingerprint", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches",

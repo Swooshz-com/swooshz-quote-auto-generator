@@ -156,6 +156,26 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertIs(loaded["holdsBack"], False)
         self.assertEqual(result["loadedContentStays"], {"image": "data:image/png;base64,AA==", "shown": []})
 
+    def test_a_file_list_counts_as_saved_only_when_the_server_confirmed_it(self):
+        # PR 554 G2 M2. The rendered paths are in scripts/playwright-saved-file-list.mjs.
+        result = run_case(self, "savedFileLists")
+        whole = ["image-1", "logo-1"]
+        # The save that waited sends every file or none, never the part it read before the lost file was loaded.
+        self.assertEqual(result["queued"], {"lists": [None, whole], "files": whole, "confirmed": True})
+        unanswered = result["unanswered"]
+        self.assertEqual((unanswered["listsWhileHeld"], unanswered["confirmedWhileHeld"]), ([None], False))
+        self.assertEqual((unanswered["lists"], unanswered["files"], unanswered["confirmed"]), ([None, whole], whole, True))
+        self.assertEqual(result["reopened"], {"confirmedBySave": True, "confirmedByOtherList": False})
+
+    def test_a_held_back_list_is_owed_only_when_staff_changed_a_file(self):
+        self.assertEqual(run_case(self, "owedFileList"), {
+            "unchanged": False, "added": True, "removedBesideALostOne": True, "logoReplaced": True,
+            "refreshedWithAChange": True, "everyLostFileRemoved": False})
+
+    def test_earlier_files_read_for_a_cleared_copy_are_not_stored_again(self):
+        # PR 554 G2 L4: the check compared the current recovery epoch with itself.
+        self.assertEqual(run_case(self, "earlierFilesAfterAClear"), {"answersFirst": ["image-1"], "clearedFirst": []})
+
     def test_a_file_the_server_lacks_never_shows_another_files_content(self):
         # PR 554 G2 H1: the draft names both files, the server holds only the second one's content.
         named = [{"name": f"render-{n}.png", "type": "image/png", "size": n, "session_file_key": f"key-{n}"} for n in (1, 2)]

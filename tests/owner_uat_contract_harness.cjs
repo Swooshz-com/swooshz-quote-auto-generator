@@ -123,6 +123,7 @@ if (input.mode==='reopen') {
       sessionFileRecordsFromDraft: () => [], quoteSessionDraftComparisonKey: JSON.stringify,
       quoteSessionDraftFileComparisonKey: JSON.stringify, quoteSessionDraftIsConfirmed: () => false,
       quoteSessionDraftFilesAreConfirmed: () => true, safeQuoteSessionId: value => value || '',
+      draftFileContents: { holdsBackList: () => false },
       ensureClientQuoteSessionId: () => c.state.quoteSessionId,
       isPlainObject: value => Boolean(value && typeof value === 'object'),
       normalizeLineItem: row => row, retainExcludedBasisPricingRows: rows => rows,
@@ -237,7 +238,7 @@ if (input.mode==='reopen') {
     const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
       commitActiveOutputEditor:()=>c.blocked?'blocked':'unchanged',quoteSessionDraftStateCanSave:()=>true,saveSessionState:()=>{},
       currentQuoteSessionDraftState:()=>({value:c.state.value}),sessionFileRecordsFromDraft:()=>[],quoteSessionDraftComparisonKey:JSON.stringify,quoteSessionDraftFileComparisonKey:JSON.stringify,
-      ensureClientQuoteSessionId:()=>c.state.quoteSessionId,safeQuoteSessionId:v=>v,quoteSessionDraftIsConfirmed:()=>false,quoteSessionDraftFilesAreConfirmed:()=>true,
+      ensureClientQuoteSessionId:()=>c.state.quoteSessionId,safeQuoteSessionId:v=>v,quoteSessionDraftIsConfirmed:()=>false,quoteSessionDraftFilesAreConfirmed:()=>true,draftFileContents:{holdsBackList:()=>false},
       saveCurrentQuoteSession:async options=>{writes.push(JSON.parse(JSON.stringify(options.draftState)));await new Promise(r=>releases.push(r));return {session_id:c.state.quoteSessionId};},
       window:{setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id)}};
     vm.createContext(c);vm.runInContext(code,c);return {c,writes,releases,timers};
@@ -309,7 +310,7 @@ if (input.mode==='reopen') {
     updateDownloadButton:noop,renderOutputValidationMessages:noop,renderMatchSummary:noop,syncControlStates:noop,saveSessionState:noop,
     quoteCurrencyControlValue:()=>'',quoteSessionDraftStateCanSave:()=>true,sessionFileRecordsFromDraft:()=>[],
     quoteSessionDraftComparisonKey:JSON.stringify,quoteSessionDraftFileComparisonKey:JSON.stringify,quoteSessionDraftIsConfirmed:()=>false,
-    quoteSessionDraftFilesAreConfirmed:()=>true,safeQuoteSessionId:value=>value||'',ensureClientQuoteSessionId:()=>c.state.quoteSessionId,
+    quoteSessionDraftFilesAreConfirmed:()=>true,draftFileContents:{holdsBackList:()=>false},safeQuoteSessionId:value=>value||'',ensureClientQuoteSessionId:()=>c.state.quoteSessionId,
     currentQuoteSessionDraftState:()=>({prices:c.state.outputRows.map(row=>c.pricingAuthorityPrice(c.outputPriceAuthority(row))),outputRevision:c.state.outputRevision}),
     saveCurrentQuoteSession:async options=>{writes.push(JSON.parse(JSON.stringify(options.draftState)));return {session_id:c.state.quoteSessionId};},
     // The render replaces the focused editor; a browser then sends change and focusout to it.

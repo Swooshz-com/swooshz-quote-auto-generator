@@ -135,6 +135,7 @@ async function checkSaveCompletionBoundary() {
       commitActiveOutputEditor: () => null, quoteSessionDraftStateCanSave: () => true,
       currentQuoteSessionDraftState: () => ({ rows: ['synthetic-row'] }), sessionFileRecordsFromDraft: () => [],
       quoteSessionDraftComparisonKey: () => 'draft', quoteSessionDraftFileComparisonKey: () => 'files',
+      draftFileContents: { holdsBackList: () => false },
       safeQuoteSessionId: value => value || '', ensureClientQuoteSessionId: () => c.state.quoteSessionId,
       quoteSessionDraftIsConfirmed: () => confirmed, quoteSessionDraftFilesAreConfirmed: () => confirmed,
       saveSessionState: () => {
