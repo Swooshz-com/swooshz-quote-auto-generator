@@ -42,6 +42,7 @@ if os.name == "posix":
     client = load("client")
 
 KEY = b"k" * 32
+NONCE = "0123456789abcdef" * 2
 GOOD_FACTS = {
     "schema": "sqag.helper-facts/1", "blender": "5.2.5 LTS", "kind": "blend",
     "units": {"known": True, "scale_to_metres": 1.0}, "size": [6.0, 3.0, 2.55],
@@ -141,29 +142,32 @@ class SignatureAndAdmissionTests(unittest.TestCase):
 
     def test_client_and_service_sign_alike_and_every_field_counts(self):
         digest = hashlib.sha256(b"model").hexdigest()
-        base = client.sign(KEY, "1800000000", "blend", digest)
-        self.assertEqual(base, service.signature(KEY, "1800000000", "blend", digest))
-        for changed in (client.sign(b"x" * 32, "1800000000", "blend", digest),
-                        client.sign(KEY, "1800000001", "blend", digest),
-                        client.sign(KEY, "1800000000", "fbx", digest),
-                        client.sign(KEY, "1800000000", "blend", hashlib.sha256(b"other").hexdigest())):
+        base = client.sign(KEY, "1800000000", NONCE, "blend", digest)
+        self.assertEqual(base, service.signature(KEY, "1800000000", NONCE, "blend", digest))
+        for changed in (client.sign(b"x" * 32, "1800000000", NONCE, "blend", digest),
+                        client.sign(KEY, "1800000001", NONCE, "blend", digest),
+                        client.sign(KEY, "1800000000", "1" * 32, "blend", digest),
+                        client.sign(KEY, "1800000000", NONCE, "fbx", digest),
+                        client.sign(KEY, "1800000000", NONCE, "blend", hashlib.sha256(b"other").hexdigest())):
             self.assertNotEqual(changed, base)
 
     def test_headers_are_checked_before_the_body_is_read(self):
-        good = ("blend", str(self.clock.now), "a" * 64, "10")
+        good = ("blend", str(self.clock.now), NONCE, "a" * 64, "10")
         for kind in service.KINDS:
             self.assertEqual(self.service.check_headers(kind, *good[1:]), 10)
         cases = [
             ("bad_request", ("dae",) + good[1:]), ("bad_request", (None,) + good[1:]),
-            ("bad_request", ("blend", "", "a" * 64, "10")), ("bad_request", ("blend", "abc", "a" * 64, "10")),
-            ("bad_request", ("blend", "1" * 13, "a" * 64, "10")), ("bad_request", ("blend", "-5", "a" * 64, "10")),
-            ("unauthorised", ("blend", good[1], "A" * 64, "10")), ("unauthorised", ("blend", good[1], "a" * 63, "10")),
-            ("unauthorised", ("blend", good[1], None, "10")),
-            ("unauthorised", ("blend", str(self.clock.now - 121), "a" * 64, "10")),
-            ("unauthorised", ("blend", str(self.clock.now + 121), "a" * 64, "10")),
         ]
+        for stamp in ("", "abc", "1" * 13, "-5"):
+            cases.append(("bad_request", ("blend", stamp) + good[2:]))
+        for nonce in (None, "", "0" * 31, "0" * 33, "A" * 32, "g" * 32, "0" * 31 + "\n", "\u0660" * 32):
+            cases.append(("bad_request", good[:2] + (nonce,) + good[3:]))
+        for signed in ("A" * 64, "a" * 63, None):
+            cases.append(("unauthorised", good[:3] + (signed, "10")))
+        for stamp in (str(self.clock.now - 121), str(self.clock.now + 121)):
+            cases.append(("unauthorised", ("blend", stamp) + good[2:]))
         for length in (None, "0", "-1", "1e3", " 5"):
-            cases.append(("bad_request", ("blend", good[1], "a" * 64, length)))
+            cases.append(("bad_request", good[:4] + (length,)))
         for code, args in cases:
             with self.subTest(args=args):
                 self.assertRefused(code, self.service.check_headers, *args)
@@ -171,34 +175,40 @@ class SignatureAndAdmissionTests(unittest.TestCase):
     def test_input_cap_is_128_mib_by_default(self):
         cap = service.Settings.max_input_bytes
         self.assertEqual(cap, 128 * 1024 * 1024)
-        self.assertEqual(self.service.check_headers("blend", str(self.clock.now), "a" * 64, str(cap)), cap)
-        self.assertRefused("too_large", self.service.check_headers, "blend", str(self.clock.now), "a" * 64, str(cap + 1))
+        head = ("blend", str(self.clock.now), NONCE, "a" * 64)
+        self.assertEqual(self.service.check_headers(*head, str(cap)), cap)
+        self.assertRefused("too_large", self.service.check_headers, *head, str(cap + 1))
 
     def test_signature_must_match_and_cannot_be_replayed(self):
         stamp, digest = str(self.clock.now), "b" * 64
-        good = service.signature(KEY, stamp, "obj", digest)
-        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, service.signature(b"z" * 32, stamp, "obj", digest), digest)
-        self.service.verify("obj", stamp, good, digest)
-        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, good, digest)
+        good = service.signature(KEY, stamp, NONCE, "obj", digest)
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, NONCE,
+                           service.signature(b"z" * 32, stamp, NONCE, "obj", digest), digest)
+        self.service.verify("obj", stamp, NONCE, good, digest)
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, NONCE, good, digest)
+        # A copy under another nonce is not signed for it; a new request with its own nonce and signature is fine.
+        other = "1" * 32
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, other, good, digest)
+        self.service.verify("obj", stamp, other, service.signature(KEY, stamp, other, "obj", digest), digest)
         self.clock.now += 200  # past its window the signature is refused after the body too
-        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, good, digest)
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, NONCE, good, digest)
 
     def test_a_body_that_ends_after_the_window_is_refused(self):
         # Headers arrive 0.5 s before the window closes, so they pass; the body ends 0.5 s after it.
         stamp, digest = str(self.clock.now), "c" * 64
-        signed = service.signature(KEY, stamp, "obj", digest)
+        signed = service.signature(KEY, stamp, NONCE, "obj", digest)
         self.clock.now += 119.5
-        self.service.check_headers("obj", stamp, signed, "10")
+        self.service.check_headers("obj", stamp, NONCE, signed, "10")
         self.clock.now += 1.0
-        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, signed, digest)
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, NONCE, signed, digest)
 
     def test_a_replay_at_the_window_edge_is_refused(self):
         stamp, digest = str(self.clock.now), "d" * 64
-        signed = service.signature(KEY, stamp, "obj", digest)
-        self.service.verify("obj", stamp, signed, digest)
+        signed = service.signature(KEY, stamp, NONCE, "obj", digest)
+        self.service.verify("obj", stamp, NONCE, signed, digest)
         self.clock.now += 120  # the last moment the time check still passes
-        self.service.check_headers("obj", stamp, signed, "10")
-        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, signed, digest)
+        self.service.check_headers("obj", stamp, NONCE, signed, "10")
+        self.assertRefused("unauthorised", self.service.verify, "obj", stamp, NONCE, signed, digest)
 
     def test_the_body_may_take_only_what_is_left_of_the_window(self):
         stamp = str(self.clock.now)
@@ -422,8 +432,9 @@ class HttpTests(unittest.TestCase):
 
     def signed(self, kind, data, key=KEY, stamp=None):
         stamp = stamp or str(int(time.time()))
-        return {"X-Helper-Kind": kind, "X-Helper-Time": stamp, "Content-Length": str(len(data)),
-                "X-Helper-Signature": client.sign(key, stamp, kind, hashlib.sha256(data).hexdigest())}
+        return {"X-Helper-Kind": kind, "X-Helper-Time": stamp, "X-Helper-Nonce": NONCE,
+                "Content-Length": str(len(data)),
+                "X-Helper-Signature": client.sign(key, stamp, NONCE, kind, hashlib.sha256(data).hexdigest())}
 
     def assertError(self, reply, code):
         status, answer = reply
@@ -441,7 +452,20 @@ class HttpTests(unittest.TestCase):
         headers = self.signed("glb", data)
         self.assertEqual(self.raw("POST", "/v1/convert", data, headers)[0], 200)
         self.assertError(self.raw("POST", "/v1/convert", data, headers), "unauthorised")
+        self.assertError(self.raw("POST", "/v1/convert", data, dict(headers, **{"X-Helper-Nonce": "1" * 32})),
+                         "unauthorised")  # the nonce is signed
+        unnamed = {name: value for name, value in headers.items() if name != "X-Helper-Nonce"}
+        self.assertError(self.raw("POST", "/v1/convert", data, unnamed), "bad_request")
         self.assertEqual(os.listdir(self.scratch), [])  # every job folder removed
+
+    def test_the_client_signs_each_request_apart(self):
+        # The same bytes twice in one second: two requests, two conversions, not a replay.
+        self.start()
+        moment = time.time()
+        for _ in range(2):
+            status, answer = client.convert(self.url, KEY, "glb", b"glTF0", now=lambda: moment)
+            self.assertEqual(status, 200, answer)
+        self.assertEqual(self.runner.runs, 2)
 
     def test_requests_refused_before_the_body_is_read(self):
         self.start(max_input_bytes=1024)
