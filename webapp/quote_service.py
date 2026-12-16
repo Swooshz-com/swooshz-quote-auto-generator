@@ -11,7 +11,8 @@ before any lookup) -> workspace open (AUTH_REQUIRED) -> authority fence (AUTH_RE
 receipt replay (same body: the original receipt, no work; other body: IDEMPOTENCY_CONFLICT;
 expired receipt: RESULT_EXPIRED) -> owner lookup (NOT_FOUND) -> expiry (RESULT_EXPIRED) ->
 state rule (STATE_CONFLICT, BASIS_STALE) -> capture of the tenant's current pricing reference,
-profile and tax (every job-creating command) -> quota charge (service callers: QUOTA_EXCEEDED or
+profile and tax (every job-creating command) -> for an export, the price job's reference is still
+the active one (BASIS_STALE, price again) -> quota charge (service callers: QUOTA_EXCEEDED or
 RATE_LIMITED with a retry delay) -> compare-and-swap on state_revision, with the quota counters,
 job and receipt written in the same transaction. A replay charges nothing.
 
@@ -100,11 +101,17 @@ JOB_AUTHORITY_COLUMNS = ("workspace_id", "job_id", "tenant_id", "caller_id", "op
                          "settings_digest")
 
 
+# The caller's next step when an export finds another active pricing reference than its price job's.
+PRICE_AGAIN_MESSAGE = ("The active pricing reference has changed since this request was priced. "
+                       "Price it again, then export.")
+
+
 class ServiceError(Exception):
     """A published v1 error code; the adapter maps it to its HTTP status. retry_after: whole
-    seconds for a 429 cap (1 to 86400), computed from the database clock; None otherwise."""
+    seconds for a 429 cap (1 to 86400), computed from the database clock; None otherwise.
+    message: fixed caller-safe text where the code alone does not say what to do; None otherwise."""
 
-    def __init__(self, code: str, *, retry_after: int | None = None):
+    def __init__(self, code: str, *, retry_after: int | None = None, message: str | None = None):
         if code not in ERROR_STATUS:
             raise ValueError("Unknown error code")
         if retry_after is not None and (type(retry_after) is not int or not 1 <= retry_after <= 86400
@@ -113,6 +120,7 @@ class ServiceError(Exception):
         self.code = code
         self.status = ERROR_STATUS[code]
         self.retry_after = retry_after
+        self.message = message
         super().__init__(code)
 
 
@@ -930,8 +938,9 @@ class QuoteService:
 
     def export(self, context, request_id, *, idempotency_key, basis_revision, confirmed_basis_revision, formats):
         """Queue the estimate files for the priced, confirmed revision. It recaptures the current
-        settings as price does: the files use today's profile, tax and pricing reference (layout and
-        tax label), while the line prices stay those of the price job (owner E5 Q2 B)."""
+        profile and tax as price does (owner E5 Q2 B). The line prices are the price job's, so an
+        export is refused, before any charge or work, once another pricing reference is the active
+        one; pricing again runs on that one (owner decision INT-SQAG-202612140024)."""
         self._admit(context, "export")
         revisions = self._revisions(basis_revision, confirmed_basis_revision)
         if (type(formats) not in (list, tuple) or not formats or len(set(formats)) != len(formats)
@@ -949,6 +958,9 @@ class QuoteService:
                     == record.priced_basis_revision) or record.priced_json is None:
                 raise ServiceError("BASIS_STALE")
             captured = self._authority.capture(connection, context)
+            # A priced request awaiting confirmation holds the reference its price job ran on.
+            if captured.pricing_reference_id != record.pricing_reference_id:
+                raise ServiceError("BASIS_STALE", message=PRICE_AGAIN_MESSAGE)
             self._authority.charge(connection, context, "export")
             job_id = self._new_id("qj_")
             record = self._store.update_request(connection, record, now, state="generating", active_job_id=job_id,
