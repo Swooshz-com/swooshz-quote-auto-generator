@@ -157,7 +157,6 @@
   "tests/test_request_work_budget.py": 9.4,
   "tests/test_reset_draft_confirm_browser.py": 14.5,
   "tests/test_revise_apply_browser.py": 159.6,
-  "tests/test_run34_evidence.py": 1.0,
   "tests/test_runtime_dependency_health.py": 23.7,
   "tests/test_runtime_privilege_contract.py": 449.0,
   "tests/test_s3_client_retry_config.py": 1.7,
