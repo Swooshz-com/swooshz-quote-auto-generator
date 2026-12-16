@@ -1,0 +1,67 @@
+{
+  "schema": "sqag-quote-labels/v1",
+  "stage": "scope",
+  "previous_digest": null,
+  "jobs": [
+    {
+      "job_id": "job-01",
+      "all_scope_listed": true,
+      "labels": [
+        {
+          "label_id": "label-1",
+          "seen_as": "white wall along the back",
+          "quantity": 18,
+          "unit": "sqm"
+        },
+        {
+          "label_id": "label-2",
+          "seen_as": "white counter at the left entrance",
+          "quantity": 1,
+          "unit": "nos"
+        },
+        {
+          "label_id": "label-3",
+          "seen_as": "white counter at the right entrance, same as the left one",
+          "quantity": 1,
+          "unit": "nos"
+        },
+        {
+          "label_id": "label-4",
+          "seen_as": "tall metal plant sculpture",
+          "quantity": 1,
+          "unit": "nos"
+        },
+        {
+          "label_id": "label-5",
+          "seen_as": "grey carpet",
+          "quantity": 36,
+          "unit": "sqm"
+        }
+      ]
+    },
+    {
+      "job_id": "job-02",
+      "all_scope_listed": true,
+      "labels": [
+        {
+          "label_id": "label-1",
+          "seen_as": "fabric wall behind the lounge",
+          "quantity": 12,
+          "unit": "sqm"
+        },
+        {
+          "label_id": "label-2",
+          "seen_as": "low chairs in the lounge",
+          "quantity": 4,
+          "unit": "nos"
+        },
+        {
+          "label_id": "label-3",
+          "seen_as": "curved counter, twice as long as a straight one",
+          "quantity": 1,
+          "unit": "nos"
+        }
+      ]
+    }
+  ]
+}

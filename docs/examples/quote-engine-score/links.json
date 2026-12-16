@@ -1,0 +1,92 @@
+{
+  "schema": "sqag-quote-links/v1",
+  "labels_digest": "sha256:b4f37632e584ced5fc8fac0c5ae1c8b50c200f302c5468a8582476b525448bfa",
+  "results_digest": "sha256:e139a2f67a79c5bd74c1e5123e034cd4d13636f9dcf5c8fe4232f2bf4297fec7",
+  "quotes": [
+    {
+      "job_id": "job-01",
+      "engine": "one_stage",
+      "lines": [
+        {
+          "line_id": "back-wall",
+          "label_id": "label-1"
+        },
+        {
+          "line_id": "left-counter",
+          "label_id": [
+            "label-2",
+            "label-3"
+          ]
+        },
+        {
+          "line_id": "right-counter",
+          "label_id": [
+            "label-2",
+            "label-3"
+          ]
+        },
+        {
+          "line_id": "sculpture",
+          "label_id": "label-4"
+        }
+      ]
+    },
+    {
+      "job_id": "job-01",
+      "engine": "two_stage",
+      "lines": [
+        {
+          "line_id": "back-wall",
+          "label_id": "label-1"
+        },
+        {
+          "line_id": "counters",
+          "label_id": [
+            "label-2",
+            "label-3"
+          ]
+        },
+        {
+          "line_id": "sculpture",
+          "label_id": "label-4"
+        }
+      ]
+    },
+    {
+      "job_id": "job-02",
+      "engine": "one_stage",
+      "lines": [
+        {
+          "line_id": "lounge-wall",
+          "label_id": "label-1"
+        },
+        {
+          "line_id": "chairs",
+          "label_id": "label-2"
+        },
+        {
+          "line_id": "ceiling-sign",
+          "label_id": null
+        }
+      ]
+    },
+    {
+      "job_id": "job-02",
+      "engine": "two_stage",
+      "lines": [
+        {
+          "line_id": "lounge-wall",
+          "label_id": "label-1"
+        },
+        {
+          "line_id": "chairs",
+          "label_id": "label-2"
+        },
+        {
+          "line_id": "curved-counter",
+          "label_id": "label-3"
+        }
+      ]
+    }
+  ]
+}

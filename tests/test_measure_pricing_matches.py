@@ -229,8 +229,9 @@ EXPECTED_A = {
     "unpriced_check": {"no_plausible_row": 1, "plausible_rows": 0, "plausible_only_conflicting": 0, "not_checkable": 0},
     "not_checkable_reasons": {"ledger_unreadable": 0, "reference_missing": 0, "reference_not_recorded": 0,
                               "reference_changed": 0, "no_line_words": 0},
-    # Staff picked 030 for a line it shares no word with, so this word search cannot find every row.
-    "known_row_search": {"analysis": {"known": 4, "found": 4}, "staff": {"known": 5, "found": 4}},
+    # Staff picked 030 for a line it shares no word with, so this word search cannot find every row. The lines the
+    # analysis matched hold their row's name and nothing else (r2), or one word the row does not have.
+    "known_row_search": {"analysis": {"known": 4, "found": 0, "no_own_words": 1}, "staff": {"known": 5, "found": 4, "no_own_words": 0}},
     "unpriced_lines": [{"line_number": 7, "result": "no_plausible_row", "row_count": 0, "row_numbers": []}],
     "duplicates": {"analysis_same_item": 1, "analysis_same_item_same_measure": 1, "analysis_same_text": 2,
                    "current_same_item": {"analysis": 1, "operator": 0, "mixed": 1},
@@ -509,7 +510,59 @@ class UnpricedLineTests(unittest.TestCase):
         session = self.measure([Row("u1", "timber ramp"), Row("u2", "wall panel", row_grant=priced)], captured=None)
         self.assertEqual(session["unpriced_lines"], [
             {"line_number": 1, "result": "plausible_rows", "row_count": 1, "row_numbers": [4]}])
-        self.assertEqual(session["known_row_search"]["staff"], {"known": 1, "found": 1})
+        self.assertEqual(session["known_row_search"]["staff"], {"known": 1, "found": 1, "no_own_words": 0})
+
+    def test_a_known_row_is_never_found_through_the_name_the_app_copied(self) -> None:
+        # The draft and a staff pick both write the row's own name into the line, with or without brackets
+        # (PR 565 G2 M3). k1 and k2 share no other word with their rows, k3 does, and k4 holds only the name.
+        items = check_reference()["items"]
+
+        def priced(origin: str, index: int) -> dict:
+            return {**grant(origin, 1, digest=self.digest), "catalog_item_id": items[index]["id"]}
+
+        for form in ("[ {} ] - {}", "{} - {}"):
+            with self.subTest(form):
+                def text(index: int, words: str) -> str:
+                    return form.format(items[index]["description"], words).removesuffix(" - ")
+
+                def as_the_app_saves_it(metadata: dict) -> None:
+                    sealed = metadata["draft_state"]["originalAnalysisSnapshot"]["pricing_analysis_seal"]["rows"]
+                    for entry, index in zip(sealed, (0, None, 1, 3)):
+                        if index is not None:
+                            entry["catalog_item_id"] = items[index]["id"]
+                    # Staff picked the row of k2, and the pick wrote its name into the saved row and line.
+                    metadata["draft_state"]["lineItems"][1]["description"] = text(2, "round thing")
+                    metadata["draft_state"]["quoteBasisSections"][0]["lines"][1]["text"] = text(2, "round thing")
+
+                session = self.measure([
+                    Row("k1", text(0, "tall thing by the door"), row_grant=priced("analysis", 0)),
+                    Row("k2", "round thing", row_grant=priced("operator", 2)),
+                    Row("k3", text(1, "low square thing"), row_grant=priced("analysis", 1)),
+                    Row("k4", text(3, ""), row_grant=priced("analysis", 3)),
+                ], change=as_the_app_saves_it)
+                self.assertEqual((session["ai_kept"], session["staff_added"]), (3, 1))
+                self.assertEqual(session["known_row_search"], {"analysis": {"known": 3, "found": 1, "no_own_words": 1},
+                                                               "staff": {"known": 1, "found": 0, "no_own_words": 0}})
+
+    def test_a_line_is_named_by_its_place_in_the_saved_quote(self) -> None:
+        # A row with no source id still takes a place (PR 565 G2 L5).
+        def by_hand(metadata: dict) -> None:
+            metadata["draft_state"]["lineItems"].insert(0, {"description": "added by hand", "quantity": 1, "unit": "nos"})
+
+        session = self.measure([Row("u1", "back wall panel"), Row("u2", "bespoke sculpture")], change=by_hand)
+        self.assertEqual([(line["line_number"], line["result"]) for line in session["unpriced_lines"]],
+                         [(2, "plausible_rows"), (3, "no_plausible_row")])
+
+    def test_one_shared_word_of_many_is_not_said_to_be_none(self) -> None:
+        # "acrylic" is in both texts, under a fifth of either (PR 565 G2 L4).
+        reference = measure.Reference({"items": [{"id": "r", "description": "shelf acrylic lockable storage curved corner pedestal"}]})
+        self.assertEqual(reference.plausible_rows("freestanding reception acrylic illuminated logo panel brushed steel kickplate"), {})
+        self.assertIn("No reference row shares enough of the line's words", measure.HOW_TO_READ["no_plausible_row"])
+
+    def test_the_same_measure_is_read_in_any_letter_case(self) -> None:
+        # The scorer's unit rule (PR 565 G2 M6) holds here too.
+        session = self.measure([Row(row_id, "wall panel", unit=unit, ai_item=1) for row_id, unit in (("d1", "sqm"), ("d2", "SQM"))])
+        self.assertEqual(session["duplicates"]["analysis_same_item_same_measure"], 1)
 
     def test_the_report_says_what_its_numbers_do_not_prove(self) -> None:
         self.measure(self.LINES)

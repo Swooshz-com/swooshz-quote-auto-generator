@@ -2164,8 +2164,22 @@ line fields.
   be worked out from is not. Swapped rows look right without links and wrong
   with them. Labels, links or inputs nobody gave are `not_measured` with nulls,
   and 94.99 per cent is never shown as 95.
-- A failed or missing job counts against its engine and is named with every
-  job's times. Line value differences that cancel in a total still show.
+- A figure that rests on an undecided, unlisted or unsized label is
+  `partly_measured`, never a clean score.
+- Like objects score the same as one row of 2 or as two rows, with one label or
+  two, with links or without; a further line is a duplicate and a wrong size.
+- A failed or missing job counts against its engine's matches and sizes, never
+  for its mean cost or time, and is named with every job's cost and time. An
+  engine with no result at all is named. Line value differences that cancel in a
+  total still show.
+- Prices staff put in by hand, "included" and "price later" are corrections; a
+  note the app never sends to Output is not.
+- Labels that do not match `--posted-digest` are refused, and a score made
+  without it says so.
+- The commands in the guide run as written on its made-up example
+  (`docs/examples/quote-engine-score/`), and the guide shows what they print.
+- The measurement's check on known rows searches only the line's own words, never
+  the row name the app copied into it.
 - Refused, with the place but not the value, and no file written: label stages
   out of order or made for another file, an object dropped or added on the way,
   a row in the scope stage, a mapping that does not fit its rows, a label or

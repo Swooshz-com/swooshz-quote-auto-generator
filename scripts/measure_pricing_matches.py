@@ -14,10 +14,12 @@ with each row's grant in the quote's pricing ledger, and counts:
 - what a word search of the whole reference the analysis read says about each unpriced row
   (unpriced_check): no_plausible_row, plausible_rows (a person must check; plausible_only_conflicting
   counts those where every such row differs in shape, material or colour) and not_checkable, with
-  its reason. unpriced_lines names them by place: the row's place in the saved quote (line_number)
-  and the reference rows' places in prompt order (row_numbers, the closest MAX_LISTED_ROWS);
+  its reason. unpriced_lines names them by place: the row's place among all rows of the saved quote
+  (line_number) and the reference rows' places in prompt order (row_numbers, the closest MAX_LISTED_ROWS);
 - how often the same search finds a row that is known (known_row_search): the rows the analysis
-  matched and staff kept, and the rows staff picked. It bounds what no_plausible_row is worth;
+  matched and staff kept, and the rows staff picked. It reads only the line's own words: the app writes
+  the priced row's name into the line, and a line with nothing else (no_own_words) is not searched.
+  It bounds what no_plausible_row is worth;
 - miss reasons for each staff pick, from stored data: past_prompt_cap (the picked row sat
   past the first --prompt-row-cap rows the draft prompt carried), unit_mismatch,
   attribute_variant (shape, material or colour words conflict), low_word_overlap,
@@ -99,8 +101,8 @@ NOT_CHECKABLE_REASONS = ("ledger_unreadable", "reference_missing", "reference_no
 MAX_LISTED_ROWS = 8
 HOW_TO_READ = {
     "staff_replaced": "Staff replacing no row is not proof of no wrong matches: nobody has checked the rows they left alone.",
-    "no_plausible_row": "No reference row shares the line's words. That is not proof that no row fits: "
-                        "known_row_search shows how often this search finds a row that is known.",
+    "no_plausible_row": "No reference row shares enough of the line's words. That is not proof that no row fits: "
+                        "known_row_search shows how often this search finds a row that is known from the line's own words.",
 }
 
 ReportRefused = counts_report.ReportRefused
@@ -125,7 +127,7 @@ COUNTS_SCHEMA: dict[str, Any] = {
     "miss_reasons": {reason: "count" for reason in MISS_REASONS},
     "unpriced_check": {key: "count" for key in (*CHECK_RESULTS, "plausible_only_conflicting")},
     "not_checkable_reasons": {reason: "count" for reason in NOT_CHECKABLE_REASONS},
-    "known_row_search": {origin: {"known": "count", "found": "count"} for origin in ("analysis", "staff")},
+    "known_row_search": {origin: {"known": "count", "found": "count", "no_own_words": "count"} for origin in ("analysis", "staff")},
     "duplicates": {
         "analysis_same_item": "count", "analysis_same_item_same_measure": "count", "analysis_same_text": "count",
         "current_same_item": {origin: "count" for origin in ORIGIN_GROUPS},
@@ -352,9 +354,9 @@ def _extra_rows(groups: Iterable[list[Any]]) -> int:
 
 
 def _measure_key(quantity: Any, unit: Any) -> tuple[float | None, str]:
-    """A row's quantity and unit, as the pricing ledger compares them."""
+    """A row's quantity and unit, as the pricing ledger compares them but in any letter case."""
     return (server.pricing_ledger_quantity(quantity),
-            server.canonical_pricing_authority_unit(quote_engine.normalize_pricing_unit(unit)))
+            server.canonical_pricing_authority_unit(quote_engine.normalize_pricing_unit(unit)).lower())
 
 
 class SessionMeasure:
@@ -376,13 +378,15 @@ class SessionMeasure:
     def _analysis_rows(self) -> dict[str, dict[str, Any]]:
         """Each analysed row: its text, unit, quantity and the reference row the analysis matched."""
         rows: dict[str, dict[str, Any]] = {}
+        line_texts = {server.safe_resource_id(_dict(line).get("id"), ""): _dict(line).get("text")
+                      for section in _list(self.snapshot.get("quote_basis_sections")) for line in _list(_dict(section).get("lines"))}
         for item in _list(self.snapshot.get("line_items")):
             row_id = server.safe_resource_id(_dict(item).get("source_basis_line_id"), "")
             if not row_id or row_id in rows:
                 continue
             claim = _dict(item.get("pricing_authority"))
             rows[row_id] = {
-                "text": server.clean_text(item.get("description")),
+                "text": server.clean_text(item.get("description")), "line_text": server.clean_text(line_texts.get(row_id)),
                 "unit": item.get("unit"), "quantity": item.get("quantity"),
                 "item": server.clean_text(claim.get("catalog_item_id")) if claim.get("variant") == "catalog" else "",
             }
@@ -414,6 +418,34 @@ class SessionMeasure:
         current = _dict(view.get("row")).get("description") or _dict(view.get("line")).get("text")
         texts = (self.analysis_rows.get(row_id, {}).get("text"), server.clean_text(current))
         return list(dict.fromkeys(text for text in texts if text))
+
+    def _own_words(self, row_id: str, item_id: str) -> list[str]:
+        """The line's words without the names of its priced rows, which the draft and a staff pick copy into it.
+
+        The analysis's words come first; a line it never had is read as staff wrote it. The words of a line
+        the analysis left unmatched are its own, even where they equal a row's name.
+        """
+        def own(text: Any, names: list[str]) -> str:
+            text = server.clean_text(text)
+            while (parts := quote_engine.bracketed_catalog_reference_parts(text)) is not None:
+                names, text = [*names, parts[0]], parts[1]
+            for name in names:
+                text = server.catalog_usage_detail(name, text)
+            return text
+
+        def name_of(item_id: str) -> list[str]:
+            return quote_engine.catalog_reference_values(self.reference.by_id.get(item_id) or {})
+
+        analysis = self.analysis_rows.get(row_id, {})
+        view = self.views.get(row_id) or {}
+        matched = name_of(analysis.get("item") or "")
+        for texts, names in (((analysis.get("text"), analysis.get("line_text")), matched),
+                             ((_dict(view.get("row")).get("description"), _dict(view.get("line")).get("text")),
+                              [*matched, *name_of(item_id)])):
+            found = list(dict.fromkeys(filter(None, (own(text, names) for text in texts))))
+            if found:
+                return found
+        return []
 
     def _line_text(self, row_id: str) -> str:
         return next(iter(self._line_texts(row_id)), "")
@@ -453,9 +485,9 @@ class SessionMeasure:
         grant = _dict(self.ledger["rows"].get(row_id)).get("grant")
         return grant if isinstance(grant, dict) and grant["state"] == "live" else None
 
-    def _plausible_rows(self, row_id: str) -> dict[int, PlausibleRow]:
+    def _plausible_rows(self, texts: Iterable[str]) -> dict[int, PlausibleRow]:
         found: dict[int, PlausibleRow] = {}
-        for text in self._line_texts(row_id):
+        for text in texts:
             for number, row in self.reference.plausible_rows(text).items():
                 found[number] = min(found.get(number, row), row, key=lambda item: (item.conflicting, -item.shared_words))
         return found
@@ -476,11 +508,14 @@ class SessionMeasure:
         """Look for each unpriced line in the whole reference the analysis read; count what was found into `counts`."""
         lines = []
         check, reasons = counts["unpriced_check"], counts["not_checkable_reasons"]
-        for line_number, row_id in enumerate(self.views, start=1):
+        places: dict[str, int] = {}
+        for place, row in enumerate(_list(self.draft.get("lineItems")), start=1):
+            places.setdefault(server.safe_resource_id(_dict(row).get("source_basis_line_id"), ""), place)
+        for row_id in self.views:
             if self._excluded(row_id) or self._live_grant(row_id) or self.analysis_rows.get(row_id, {}).get("item"):
                 continue
             reason = self._not_checkable_reason(row_id)
-            found = {} if reason else self._plausible_rows(row_id)
+            found = {} if reason else self._plausible_rows(self._line_texts(row_id))
             result = "not_checkable" if reason else "plausible_rows" if found else "no_plausible_row"
             check[result] += 1
             if reason:
@@ -489,12 +524,12 @@ class SessionMeasure:
                 check["plausible_only_conflicting"] += 1
             closest = sorted(found, key=lambda number: (found[number].conflicting, -found[number].shared_words,
                                                         -found[number].share_of_row, number))
-            lines.append({"line_number": line_number, "result": result, "row_count": len(found),
+            lines.append({"line_number": places[row_id], "result": result, "row_count": len(found),
                           "row_numbers": closest[:MAX_LISTED_ROWS]})
         return lines
 
     def count_known_row_search(self, counts: dict[str, Any]) -> None:
-        """Run the same search on lines whose row is known, so a reader can see how often it finds one."""
+        """Run the same search on the own words of lines whose row is known, so a reader can see how often it finds one."""
         for row_id in self.views:
             grant = self._live_grant(row_id)
             if (grant is None or self.reference is None or grant["catalog_digest"] != self.reference.digest
@@ -502,7 +537,9 @@ class SessionMeasure:
                 continue
             search = counts["known_row_search"]["staff" if grant["origin"] == "operator" else "analysis"]
             search["known"] += 1
-            search["found"] += self.reference.positions[grant["catalog_item_id"]] + 1 in self._plausible_rows(row_id)
+            own_words = self._own_words(row_id, grant["catalog_item_id"])
+            search["no_own_words"] += not own_words
+            search["found"] += self.reference.positions[grant["catalog_item_id"]] + 1 in self._plausible_rows(own_words)
 
     def counts(self) -> dict[str, Any]:
         counts = empty_counts()

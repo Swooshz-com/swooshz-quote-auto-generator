@@ -113,12 +113,16 @@ class ScoreCase(unittest.TestCase):
         return paths
 
     def run_score(self, jobs: list[dict], results: list[dict], links: list[tuple] | None = None, *, stages: tuple = score.STAGES,
-                  files: list[dict] | None = None, digests: dict | None = None) -> tuple[int, dict | None, str]:
+                  files: list[dict] | None = None, digests: dict | None = None,
+                  posted: str | None = None) -> tuple[int, dict | None, str]:
         """(exit code, report, everything printed). `links` holds (job, engine, lines[, staff lines]), where the
-        lines map each short line id to a label number or None. `files` replaces the label files made from `jobs`."""
+        lines map each short line id to a label number, a tuple of them (like objects on one line) or None.
+        `files` replaces the label files made from `jobs`; `posted` is the label digest posted before the run."""
+        def label_id(number: int | tuple | None) -> str | list | None:
+            return [f"label-{one}" for one in number] if isinstance(number, tuple) else f"label-{number}" if number else None
+
         def linked(lines: dict) -> list[dict]:
-            return [{"line_id": f"{line_id}-{CANARY}", "label_id": f"label-{number}" if number else None}
-                    for line_id, number in lines.items()]
+            return [{"line_id": f"{line_id}-{CANARY}", "label_id": label_id(number)} for line_id, number in lines.items()]
 
         paths = self.label_files([stage_file(stage, jobs) for stage in stages] if files is None else files)
         results_file = self.write("results.json", {"schema": score.RESULTS_SCHEMA, "results": results})
@@ -129,6 +133,8 @@ class ScoreCase(unittest.TestCase):
                 **(digests or {}),
                 "quotes": [{"job_id": job_id, "engine": engine, "lines": linked(lines),
                             **({"staff_lines": linked(staff[0])} if staff else {})} for job_id, engine, lines, *staff in links]}))]
+        if posted is not None:
+            argv += ["--posted-digest", posted]
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
             code = score.main(argv, now=datetime(2026, 12, 16, tzinfo=timezone.utc))
@@ -145,7 +151,7 @@ class ScoreCase(unittest.TestCase):
             None if links is None else [("job-01", "one_stage", links, *([staff_links] if staff_links else []))], stages=stages)
         self.assertEqual(code, 0, printed)
         self.out.unlink()
-        self.report = report
+        self.report, self.printed = report, printed
         return report["quotes"][0]
 
     def assert_refused(self, reason: str, *args: object, **kwargs: object) -> None:
@@ -207,10 +213,14 @@ class LinkedScoreTests(ScoreCase):
                 self.assertEqual((quote["covered_matched"], quote["abstained"]), (NOT_MEASURED, NOT_MEASURED))
 
     def test_one_object_on_two_lines_is_duplicated_scope_not_a_second_match(self) -> None:
-        quote = self.score([label(1, row="syn-001"), label(2, row="syn-002")],
+        quote = self.score([label(1, row="syn-001", quantity=1, unit="nos"), label(2, row="syn-002", quantity=1, unit="nos")],
                            [line("a", "syn-001"), line("b", "syn-001"), line("c", "syn-002")], {"a": 1, "b": 1, "c": 2})
         self.assertEqual((quote["covered_matched"], quote["duplicated_lines"], quote["wrong_matches"]),
                          (measured(2, 2), measured(1, 3), measured(0, 3)))
+        # The object is charged twice, so the quantity quoted for it is wrong too.
+        self.assertEqual(quote["quantity_agrees"], measured(1, 2))
+        self.assertEqual(quote["to_check"], [{"result": "duplicated_line", "label_id": "label-1", "line_number": 2},
+                                             {"result": "wrong_size", "label_id": "label-1", "line_number": 1}])
 
     def test_a_row_priced_for_nothing_in_the_renders_is_wrong_only_when_all_scope_is_labelled(self) -> None:
         for all_scope, wrong, unjudged in ((True, measured(1, 2), measured(0, 2)), (False, partly(0, 1), measured(1, 2))):
@@ -236,13 +246,16 @@ class LinkedScoreTests(ScoreCase):
             [line("a", "syn-001", 24, "sqm"), line("b", "syn-002", 3, "lot"), line("c", "syn-003", 6, "nos"),
              line("d", None, 2, "pcs"), line("f", "syn-006", 3 * 1.2, "sqm")],
             {"a": 1, "b": 2, "c": 3, "d": 4, "f": 6})
-        # 3 nos is not 3 lot; the label with no line has nothing to compare.
-        self.assertEqual((quote["quantity_agrees"], quote["unit_agrees"]), (measured(3, 5), measured(2, 3)))
+        # 3 nos is not 3 lot, and the label with no line did not get its 9. Three labels name no unit.
+        self.assertEqual((quote["quantity_agrees"], quote["unit_agrees"]), (measured(3, 6), partly(2, 3)))
+        self.assertEqual([entry for entry in quote["to_check"] if entry["result"] == "wrong_size"], [
+            {"result": "wrong_size", "label_id": "label-2", "line_number": 2},
+            {"result": "wrong_size", "label_id": "label-3", "line_number": 3}])
 
     def test_label_kinds_nobody_made_are_not_measured_never_zero(self) -> None:
         quote = self.score([label(1, row="syn-001"), label(2)], [line("a", "syn-001"), line("b", "syn-002")],
                            {"a": 1, "b": 2}, all_scope=False)
-        self.assertEqual(quote["covered_matched"], measured(1, 1))
+        self.assertEqual(quote["covered_matched"], partly(1, 1))
         for metric in ("abstained", "quantity_agrees", "unit_agrees", "excluded_scope_matches"):
             self.assertEqual(quote[metric], NOT_MEASURED, metric)
         # Label 2 stayed uncertain, so its match is not called right or wrong.
@@ -259,7 +272,215 @@ class LinkedScoreTests(ScoreCase):
         for metric in ("covered_matched", "missed", "left_out_with_match", "wrong_matches", "uncertain_labels"):
             self.assertEqual(quote[metric], NOT_MEASURED, metric)
         self.assertEqual((quote["quantity_agrees"], quote["left_out"], quote["unjudged_matches"], quote["label_stage"]),
-                         (measured(1, 1), measured(1, 2), measured(1, 1), "scope"))
+                         (partly(1, 1), measured(1, 2), measured(1, 1), "scope"))
+
+
+    def test_an_undecided_label_leaves_coverage_partly_measured(self) -> None:
+        # One label is settled and right; three may well have a row, and nobody could say (PR 565 G2 M1).
+        quote = self.score([label(1, row="syn-001"), label(2), label(3), label(4)],
+                           [line("a", "syn-001"), line("b", None), line("c", None), line("d", None)],
+                           {"a": 1, "b": 2, "c": 3, "d": 4})
+        self.assertEqual([quote[key] for key in ("covered_matched", "missed", "left_out_with_match", "unpriced_with_match")],
+                         [partly(1, 1), partly(0, 1), partly(0, 1), partly(0, 1)])
+        self.assertIn("covered lines matched 1 of 1 (partly measured)", self.printed)
+        self.assertIn("labels not settled 3 of 4", self.printed)
+        # Any of them could turn out to have no row, or one to work out from, as well.
+        quote = self.score([label(1, row=None), label(2, derived_from=["syn-002"]), label(3)],
+                           [line("a", None), line("b", None)], {"a": 1, "b": 2})
+        self.assertEqual((quote["abstained"], quote["derivation_unpriced"]), (partly(1, 1), partly(1, 1)))
+
+    def test_figures_are_partly_measured_while_some_scope_is_not_listed(self) -> None:
+        labels, lines = [label(1, row="syn-001", quantity=1, unit="nos")], [line("a", "syn-001")]
+        figures = ("covered_matched", "missed", "left_out_with_match", "unpriced_with_match", "left_out", "quantity_agrees", "unit_agrees")
+        for name, options, status in (("staff-final labels alone", {"stages": ("confirmed",)}, "partly_measured"),
+                                      ("not all scope listed", {"all_scope": False}, "partly_measured"),
+                                      ("everything settled", {}, "measured")):
+            with self.subTest(name):
+                quote = self.score(labels, lines, {"a": 1}, **options)
+                self.assertEqual({key: quote[key]["status"] for key in figures}, dict.fromkeys(figures, status))
+
+    def test_a_unit_reads_the_same_in_any_letter_case(self) -> None:
+        # 24 SQM against 24 sqm and against 99 sqm was a tie at 0 of 1 (PR 565 G2 M6).
+        for unit in ("sqm", "SQM", "Sqm", "SQM.", "M2", "Sq M"):
+            for quantity, agrees in ((24, 1), (99, 0)):
+                with self.subTest(unit=unit, quantity=quantity):
+                    quote = self.score([label(1, row="syn-001", quantity=24, unit=unit)],
+                                       [line("a", "syn-001", quantity, "sqm")], {"a": 1})
+                    self.assertEqual((quote["quantity_agrees"], quote["unit_agrees"]), (measured(agrees, 1), measured(1, 1)))
+        # The quote's unit too, and a unit the app has no other spelling for.
+        quote = self.score([label(1, row="syn-001", quantity=2, unit="each")], [line("a", "syn-001", 2, "EACH")], {"a": 1})
+        self.assertEqual(quote["quantity_agrees"], measured(1, 1))
+
+    def test_scope_an_engine_leaves_out_does_not_lift_its_size_score(self) -> None:
+        # 9 of 10 sizes right read worse than 5 right with 5 objects left out (PR 565 G2 L3).
+        labels = [label(number, row=None, quantity=number, unit="nos") for number in range(1, 11)]
+        links = {str(number): number for number in range(1, 11)}
+        every = self.score(labels, [line(key, None, number if number < 10 else 99) for key, number in links.items()], links)
+        half = self.score(labels, [line(key, None, number) for key, number in links.items() if number < 6],
+                          {key: number for key, number in links.items() if number < 6})
+        self.assertEqual((every["quantity_agrees"], half["quantity_agrees"]), (measured(9, 10), measured(5, 10)))
+        self.assertEqual((every["unit_agrees"], half["unit_agrees"]), (measured(10, 10), measured(5, 10)))
+
+    def test_a_row_with_no_price_is_not_counted_as_priced(self) -> None:
+        # The right row with no size cannot be priced (PR 565 G2 L7).
+        quote = self.score([label(1, row="syn-001"), label(2, row="syn-002")],
+                           [line("a", "syn-001", None, "", status="unresolved"), line("b", "syn-002")], {"a": 1, "b": 2})
+        self.assertEqual((quote["quote_lines"], quote["priced_from_reference"]), (2, 1))
+
+
+class LikeObjectTests(ScoreCase):
+    """The owner accepts two like objects as two rows or as one row of 2 (INT-SQAG-202612040008), so both
+    forms score the same however the person labelled the objects."""
+
+    def pair(self, **second: object) -> list[dict]:
+        return [label(1, row="syn-001", quantity=1, unit="nos"), label(2, quantity=1, unit="nos", **{"row": "syn-001", **second})]
+
+    def each_form(self, labels: list[dict], forms: dict[str, tuple[list[dict], dict | None]], expected: dict) -> None:
+        for name, (lines, links) in forms.items():
+            with self.subTest(name):
+                quote = self.score(labels, lines, links)
+                self.assertEqual({key: quote[key] for key in expected}, expected)
+
+    def test_one_row_of_two_and_two_rows_score_the_same(self) -> None:
+        one, two = [line("a", "syn-001", 2)], [line("a", "syn-001"), line("b", "syn-001")]
+        for labels, forms in (
+            (self.pair(), {"one row": (one, {"a": (1, 2)}), "two rows, a label each": (two, {"a": 1, "b": 2}),
+                           "two rows, both labels on each": (two, {"a": (1, 2), "b": (1, 2)})}),
+            ([label(1, row="syn-001", quantity=2, unit="nos")],
+             {"one row": (one, {"a": 1}), "two rows": (two, {"a": 1, "b": 1})}),
+        ):
+            count = len(labels)
+            for name, (lines, links) in forms.items():
+                with self.subTest(name, labels=count):
+                    quote = self.score(labels, lines, links)
+                    self.assertEqual([quote[key] for key in ("covered_matched", "quantity_agrees", "unit_agrees")],
+                                     [measured(count, count)] * 3)
+                    self.assertEqual([quote[key] for key in ("missed", "left_out", "left_out_with_match", "unpriced_with_match")],
+                                     [measured(0, count)] * 4)
+                    self.assertEqual((quote["duplicated_lines"], quote["wrong_matches"], quote["to_check"]),
+                                     (measured(0, len(lines)), measured(0, len(lines)), []))
+
+    def test_like_objects_cannot_turn_the_replacement_gate_round(self) -> None:
+        # Five objects, three alike: one engine prices all five, the other leaves one out (PR 565 G2 M2).
+        labels = [*(label(number, row="syn-001", quantity=1, unit="nos") for number in (1, 2, 3)),
+                  label(4, row="syn-002", quantity=1, unit="nos"), label(5, row="syn-003", quantity=1, unit="nos")]
+        code, report, printed = self.run_score([job(*labels)], [
+            result(line("a", "syn-001", 3), line("b", "syn-002"), line("c", "syn-003")),
+            result(line("a", "syn-001"), line("b", "syn-001"), line("c", "syn-001"), line("d", "syn-002"), engine="two_stage"),
+        ], [("job-01", "one_stage", {"a": (1, 2, 3), "b": 4, "c": 5}), ("job-01", "two_stage", {"a": 1, "b": 2, "c": 3, "d": 4})])
+        self.assertEqual(code, 0, printed)
+        one, two = report["quotes"]
+        self.assertEqual((one["covered_matched"], one["quantity_agrees"]), (measured(5, 5), measured(5, 5)))
+        self.assertEqual((two["covered_matched"], two["quantity_agrees"]), (measured(4, 5), measured(4, 5)))
+
+    def test_a_row_of_two_linked_to_only_one_like_object_is_refused_not_scored(self) -> None:
+        # Scored as linked, the second counter would read as left out, and one row of 2 as worse than two rows.
+        two, walls = [line("a", "syn-001", 2)], [label(1, row="syn-001", quantity=24, unit="sqm"), label(2, row="syn-001", quantity=12, unit="sqm")]
+        for name, labels, lines, links in (
+            ("one row of 2", self.pair(), two, {"a": 1}),
+            ("two rows", self.pair(), [line("a", "syn-001"), line("b", "syn-001")], {"a": 1, "b": 1}),
+            ("two of three, no sizes", [label(number, row="syn-001") for number in (1, 2, 3)], two, {"a": 1}),
+            ("one row for two walls", walls, [line("a", "syn-001", 36, "sqm")], {"a": 1}),
+        ):
+            with self.subTest(name):
+                self.assert_refused("links.quotes[0].lines[0].label_id must list every like object",
+                                    [job(*labels)], [result(*lines)], [("job-01", "one_stage", links)])
+        # A size that is merely wrong, or an object with another row, is scored as the person linked it.
+        for name, labels, lines in (("a wall measured too large", walls, [line("a", "syn-001", 28, "sqm")]),
+                                    ("an object with another row", self.pair(row="syn-002"), two),
+                                    ("an object staff left out", self.pair(excluded=True), two)):
+            with self.subTest(name):
+                quote = self.score(labels, lines, {"a": 1})
+                self.assertEqual(quote["to_check"][-1], {"result": "wrong_size", "label_id": "label-1", "line_number": 1})
+
+    def test_a_row_stands_only_for_as_many_objects_as_its_quantity(self) -> None:
+        # Two counters quoted where there are three: one is left out, however the two are written or linked.
+        one, two = [line("a", "syn-001", 2)], [line("a", "syn-001"), line("b", "syn-001")]
+        self.each_form([label(number, row="syn-001", quantity=1, unit="nos") for number in (1, 2, 3)], {
+            "one row linked to all three": (one, {"a": (1, 2, 3)}), "one row linked to two": (one, {"a": (1, 2)}),
+            "two rows": (two, {"a": 1, "b": 2}), "two rows linked to all three": (two, {"a": (1, 2, 3), "b": (1, 2, 3)}),
+        }, {"covered_matched": measured(2, 3), "left_out_with_match": measured(1, 3), "quantity_agrees": measured(2, 3)})
+        # The same when nobody could size them: each object is at least one.
+        self.each_form([label(number, row="syn-001") for number in (1, 2, 3)], {
+            "one row, no sizes": (one, {"a": (1, 2, 3)}), "two rows, no sizes": (two, {"a": 1, "b": 2}),
+        }, {"covered_matched": measured(2, 3), "left_out": measured(1, 3), "quantity_agrees": NOT_MEASURED})
+
+    def test_a_real_duplicate_charge_still_shows(self) -> None:
+        three = [line("a", "syn-001"), line("b", "syn-001"), line("c", "syn-001")]
+        for name, labels, lines, links, sizes in (
+            ("a third row for one label of 2", [label(1, row="syn-001", quantity=2, unit="nos")], three,
+             {"a": 1, "b": 1, "c": 1}, measured(0, 1)),
+            ("a third row for two labels of 1", self.pair(), three, {"a": (1, 2), "b": (1, 2), "c": (1, 2)}, measured(1, 2)),
+            ("the row of 2 twice", self.pair(), [line("a", "syn-001", 2), line("b", "syn-001", 2)],
+             {"a": (1, 2), "b": (1, 2)}, measured(1, 2)),
+            ("the wall again in another unit", [label(1, row="syn-001", quantity=24, unit="sqm")],
+             [line("a", "syn-001", 24, "sqm"), line("b", "syn-001", 1, "lot")], {"a": 1, "b": 1}, measured(0, 1)),
+            ("the object again without a price", [label(1, row="syn-001", quantity=1, unit="nos")],
+             [line("a", "syn-001"), line("b", None)], {"a": 1, "b": 1}, measured(1, 1)),
+        ):
+            with self.subTest(name):
+                quote = self.score(labels, lines, links)
+                self.assertEqual((quote["duplicated_lines"], quote["quantity_agrees"], quote["covered_matched"]["count"]),
+                                 (measured(1, len(lines)), sizes, len(labels)))
+                self.assertIn("duplicated_line", [entry["result"] for entry in quote["to_check"]])
+                self.assertIn(f"duplicated lines 1 of {len(lines)}", self.printed)
+
+    def test_two_rows_for_an_object_nobody_sized_are_left_to_a_person(self) -> None:
+        # Two counters, or one charged twice: without a size nobody can say, so it is neither counted nor hidden.
+        quote = self.score([label(1, row="syn-001")], [line("a", "syn-001"), line("b", "syn-001")], {"a": 1, "b": 1})
+        self.assertEqual((quote["duplicated_lines"], quote["covered_matched"]), (partly(0, 2), measured(1, 1)))
+        self.assertEqual(quote["to_check"], [{"result": "possible_duplicate", "label_id": "label-1", "line_number": 2}])
+
+    def test_each_object_on_a_shared_row_is_judged_by_its_own_label(self) -> None:
+        # The second counter was never settled, so a row of 2 is right for one and unjudged for the other.
+        quote = self.score([self.pair()[0], label(2, quantity=1, unit="nos")], [line("a", "syn-001", 2)], {"a": (1, 2)})
+        self.assertEqual((quote["covered_matched"], quote["unjudged_matches"], quote["wrong_matches"]),
+                         (partly(1, 1), measured(1, 1), NOT_MEASURED))
+        # A right row and an unpriced one for two objects: one is matched and one unpriced, as when linked apart.
+        # The lines are in another order than the labels.
+        lines = [line("a", None), line("b", "syn-001")]
+        self.each_form(self.pair(), {"together": (lines, {"a": (1, 2), "b": (1, 2)}), "apart": (lines, {"a": 1, "b": 2})}, {
+            "covered_matched": measured(1, 2), "unpriced_with_match": measured(1, 2), "left_out": measured(0, 2),
+            "quantity_agrees": measured(2, 2), "duplicated_lines": measured(0, 2)})
+        quote = self.score(self.pair(), [line("a", "syn-009", 2)], {"a": (1, 2)})
+        self.assertEqual((quote["wrong_matches"], quote["covered_matched"]), (measured(1, 1), measured(0, 2)))
+        # Staff left one of the two out of the quote.
+        quote = self.score(self.pair(excluded=True), [line("a", "syn-001", 2)], {"a": (1, 2)})
+        self.assertEqual((quote["covered_matched"], quote["excluded_scope_matches"], quote["wrong_matches"]),
+                         (measured(1, 1), measured(1, 1), measured(0, 1)))
+
+    def test_objects_with_different_valid_rows_each_get_one_they_can_take(self) -> None:
+        # Label 1 could take the only row label 2 can have, so it must make way.
+        quote = self.score([label(1, rows=["syn-001", "syn-002"]), label(2, row="syn-001")],
+                           [line("a", "syn-001"), line("b", "syn-002")], {"a": (1, 2), "b": (1, 2)})
+        self.assertEqual((quote["covered_matched"], quote["wrong_matches"]), (measured(2, 2), measured(0, 2)))
+
+    def test_walls_are_shared_out_by_their_area(self) -> None:
+        self.each_form([label(1, row="syn-001", quantity=24, unit="sqm"), label(2, row="syn-001", quantity=12, unit="sqm")], {
+            "one row": ([line("a", "syn-001", 36, "sqm")], {"a": (1, 2)}),
+            "two rows": ([line("a", "syn-001", 24, "sqm"), line("b", "syn-001", 12, "sqm")], {"a": 1, "b": 2}),
+            "two rows split elsewhere": ([line("a", "syn-001", 20, "sqm"), line("b", "syn-001", 16, "sqm")], {"a": (1, 2), "b": (1, 2)}),
+        }, {"covered_matched": measured(2, 2), "quantity_agrees": measured(2, 2)})
+
+    def test_sizes_nobody_can_share_out_are_not_judged(self) -> None:
+        # One of the two walls has no area, so 40 sqm for both says nothing about the first one's 24.
+        quote = self.score([label(1, row="syn-001", quantity=24, unit="sqm"), label(2, row="syn-001")],
+                           [line("a", "syn-001", 40, "sqm")], {"a": (1, 2)})
+        self.assertEqual((quote["covered_matched"], quote["quantity_agrees"]), (measured(2, 2), NOT_MEASURED))
+
+    def test_like_objects_score_the_same_without_links_too(self) -> None:
+        for labels in (self.pair(), [label(1, row="syn-001", quantity=2, unit="nos")]):
+            for lines in ([line("a", "syn-001", 2)], [line("a", "syn-001"), line("b", "syn-001")]):
+                with self.subTest(labels=len(labels), lines=len(lines)):
+                    quote = self.score(labels, lines)
+                    self.assertEqual((quote["covered_matched"], quote["quantity_agrees"], quote["wrong_matches"]["count"]),
+                                     (partly(len(labels), len(labels)), partly(len(labels), len(labels)), 0))
+
+    def test_staff_lines_pair_with_a_row_for_several_objects(self) -> None:
+        # The engine's one row of 2 and staff's two rows of 1 are worth the same, so nothing moved.
+        quote = self.score(self.pair(), [line("a", "syn-001", 2)], {"a": (1, 2)}, staff_links={"x": 1, "y": 2}, staff_final={
+            "same_draft": False, "outcome": outcome(line("x", "syn-001"), line("y", "syn-001"))})
+        self.assertEqual(quote["line_value_difference"], {"status": "measured", "pct": 0.0})
 
 
 class RowIdScoreTests(ScoreCase):
@@ -321,9 +542,43 @@ class StaffAndCostTests(ScoreCase):
             line("size", "syn-004", 3, "lot"), line("gone", "syn-005", billable=False), line("new", "syn-007"),
         ))
         self.assertEqual(quote["staff_corrections"], {
-            "status": "measured", "quote_lines": 6, "lines_corrected": 5, "row_replaced": 1, "row_added": 1, "row_removed": 1,
+            "status": "measured", "quote_lines": 6, "note_lines": 0, "lines_corrected": 5, "row_replaced": 1, "row_added": 1,
+            "row_removed": 1, "priced_by_hand": 0, "marked_included": 0, "left_to_price_later": 1,
             "quantity_changed": 1, "unit_changed": 1, "line_removed": 1, "line_added": 1})
         self.assertIn("not proof", self.report["how_to_read"]["staff_corrections"])
+
+    def app_outcome(self, variant: str | None) -> dict:
+        """Five lines and two notes through the app's own outcome builder: as the AI left them (None), or after
+        staff priced every line by hand (`manual`) or marked it Included. A note never goes to Output."""
+        authority = {"version": 1, "variant": variant or "none",
+                     **({"price": 500.0 if variant == "manual" else 0.0, "currency": "SGD"} if variant else {})}
+        lines = [{"id": f"l{number}", "text": f"object {number} {CANARY}", "tag": "Custom" if variant else "Confirm",
+                  "custom_pricing": True, "custom_confirmed": variant is not None, "quantity": 2, "unit": "nos"}
+                 for number in range(1, 6)]
+        notes = [{"id": f"n{number}", "text": f"to confirm {CANARY}", "tag": "Confirm", "note": True} for number in (1, 2)]
+        rows = [{"source_basis_line_id": entry["id"], "section": "S", "description": entry["text"], "quantity": 2,
+                 "unit": "nos", "pricing_keyword": "", "pricing_authority": authority} for entry in lines]
+        return webapp.draft_quote_outcome({"project": {}, "line_items": rows, "quote_basis_sections": [
+            {"id": "s", "title": "S", "lines": [*notes, *lines]}]}, frozenset(ROWS))
+
+    def test_lines_staff_priced_by_hand_are_corrections_and_untouched_notes_are_not(self) -> None:
+        # Staff priced all five by hand and the report said 0 of 5 corrected, with 2 removed (PR 565 G2 M4).
+        for variant, key in (("manual", "priced_by_hand"), ("included", "marked_included"), (None, "line_removed")):
+            with self.subTest(variant):
+                code, report, printed = self.run_score([], [{**result(), "outcome": self.app_outcome(None), "staff_final": {
+                    "same_draft": True, "outcome": self.app_outcome(variant)}}])
+                self.assertEqual(code, 0, printed)
+                self.out.unlink()
+                corrections = report["quotes"][0]["staff_corrections"]
+                self.assertEqual({name: count for name, count in corrections.items() if count},
+                                 {"status": "measured", "quote_lines": 5, "note_lines": 2, "lines_corrected": 5, key: 5})
+
+    def test_a_hand_price_in_place_of_a_row_and_a_note_staff_sized_are_corrections(self) -> None:
+        quote = self.score([label(1, row="syn-001")], [line("a", "syn-001"), line("n", None, None, "", billable=False)],
+                           staff_final=self.staff_final(line("a", None, status="priced"), line("n", None, 3, "nos")))
+        self.assertEqual({key: count for key, count in quote["staff_corrections"].items() if count}, {
+            "status": "measured", "quote_lines": 2, "lines_corrected": 2, "row_removed": 1, "priced_by_hand": 1,
+            "quantity_changed": 1, "unit_changed": 1})
 
     def test_a_final_quote_from_another_draft_measures_value_but_no_corrections(self) -> None:
         # 120 against 100: the engine's lines are not staff's lines, but the totals compare.
@@ -381,10 +636,47 @@ class StaffAndCostTests(ScoreCase):
         self.assertEqual(engine["ai_time"], {"status": "measured", "quotes": 3, "seconds_mean": 46.833, "seconds_p95": 90.5})
         self.assertEqual(report["quotes"][2]["ai_cost"], {"status": "not_measured", "usd": None})
         # The p95 of three times is the slowest, so each job's own time is printed and reported.
-        for said in ("job-01: one_stage 40 s", "job-02: one_stage 90.5 s", "job-03: one_stage 10 s", "read the paired runs"):
+        for said in ("job-01: one_stage 40 s, 0.25 USD", "job-02: one_stage 90.5 s, 0.5 USD",
+                     "job-03: one_stage 10 s, cost not measured", "read the paired runs"):
             self.assertIn(said, printed)
         self.assertEqual(report["paired_runs"][2], {"job_id": "job-03", "runs": [
-            {"engine": "one_stage", "draft": "drafted", "usd": None, "seconds": 10}]})
+            {"engine": "one_stage", "draft": "drafted", "usd": None, "seconds": 10},
+            {"engine": "two_stage", "draft": "missing", "usd": None, "seconds": None}]})
+
+    def test_a_failed_draft_never_flatters_cost_time_or_sizes(self) -> None:
+        # Every job both engines drafted costs more and takes longer on two_stage, which fails the dearest job
+        # at once and for nothing (PR 565 G2 L2).
+        costs = {"job-01": (0.1, 60), "job-02": (0.1, 60), "job-03": (0.1, 60), "job-04": (0.5, 200)}
+        results = []
+        for job_id, (usd, seconds) in costs.items():
+            two = result(line("a", "syn-001"), job_id=job_id, engine="two_stage", ai={"cost_usd": usd + 0.01, "seconds": seconds + 10})
+            results += [result(line("a", "syn-001"), job_id=job_id, ai={"cost_usd": usd, "seconds": seconds}),
+                        two if job_id != "job-04" else {**two, "outcome": None, "ai": {"cost_usd": 0.02, "seconds": 0}}]
+        code, report, printed = self.run_score(
+            [job(label(1, row="syn-001", quantity=1, unit="nos"), job_id=job_id) for job_id in costs], results,
+            [(job_id, engine, {"a": 1}) for job_id in costs for engine in score.ENGINES if (job_id, engine) != ("job-04", "two_stage")])
+        self.assertEqual(code, 0, printed)
+        one, two = report["engines"]
+        # What the failed draft cost stays in the total, never in a mean.
+        self.assertEqual(two["ai_cost"], {"status": "partly_measured", "quotes": 3, "usd_total": 0.35, "usd_mean": 0.11})
+        self.assertEqual(two["ai_time"], {"status": "partly_measured", "quotes": 3, "seconds_mean": 70.0, "seconds_p95": 70})
+        self.assertEqual(two["quantity_agrees"], {**measured(3, 4), "quotes": 4})
+        self.assertEqual((one["ai_cost"]["status"], one["ai_time"]["status"]), ("measured", "measured"))
+        # Like for like: only the three jobs both engines drafted, so the dear job two_stage failed flatters nobody.
+        self.assertEqual(report["paired_cost"], {"status": "partly_measured", "jobs": 3, "engines": [
+            {"engine": "one_stage", "usd_mean": 0.1}, {"engine": "two_stage", "usd_mean": 0.11}]})
+        self.assertEqual(report["paired_time"], {"status": "partly_measured", "jobs": 3, "engines": [
+            {"engine": "one_stage", "seconds_mean": 60.0, "seconds_p95": 60},
+            {"engine": "two_stage", "seconds_mean": 70.0, "seconds_p95": 70}]})
+        self.assertIn("mean cost on the 3 of 4 jobs both engines drafted: one_stage 0.1 USD; two_stage 0.11 USD", printed)
+        self.assertIn("p95 time on the 3 of 4 jobs both engines drafted: one_stage 60 s; two_stage 70 s", printed)
+        self.assertIn("job-04: one_stage 200 s, 0.5 USD; two_stage failed", printed)
+
+    def test_a_finished_draft_that_cost_or_took_nothing_is_refused(self) -> None:
+        for key in ("cost_usd", "seconds"):
+            with self.subTest(key):
+                quote = result(line("a", "syn-001"), ai={"cost_usd": 0.1, "seconds": 5, key: 0})
+                self.assert_refused(f"results.results[0].ai.{key}", [job(label(1, row="syn-001"))], [quote])
 
 
 class EngineTotalTests(ScoreCase):
@@ -409,9 +701,22 @@ class EngineTotalTests(ScoreCase):
                          [("drafted", "links", DIGEST), ("failed", "no_quote", DIGEST), ("missing", "no_quote", None)])
         self.assertEqual([run["draft"] for entry in report["paired_runs"] for run in entry["runs"] if run["engine"] == "two_stage"],
                          ["drafted", "failed", "missing"])
-        for said in ("two_stage: 3 jobs, 1 failed, 1 missing", "job-01: one_stage 30 s; two_stage time not measured",
-                     "job-02: one_stage 31 s; two_stage failed", "job-03: one_stage 32 s; two_stage missing"):
+        for said in ("two_stage: 3 jobs, 1 failed, 1 missing",
+                     "job-01: one_stage 30 s, cost not measured; two_stage time not measured, cost not measured",
+                     "job-02: one_stage 31 s, cost not measured; two_stage failed",
+                     "job-03: one_stage 32 s, cost not measured; two_stage missing"):
             self.assertIn(said, printed)
+
+    def test_an_engine_that_returned_nothing_is_named_and_counts_as_failed(self) -> None:
+        # two_stage stopped before it wrote any result, and nothing in the report said so (PR 565 G2 L1).
+        job_ids = ("job-01", "job-02", "job-03")
+        code, report, printed = self.run_score([job(label(1, row="syn-001"), job_id=job_id) for job_id in job_ids],
+                                               [result(line("a", "syn-001"), job_id=job_id) for job_id in job_ids],
+                                               [(job_id, "one_stage", {"a": 1}) for job_id in job_ids])
+        self.assertEqual(code, 0, printed)
+        self.assertEqual([(entry["engine"], entry["no_results"], entry["missing"], entry["covered_matched"]) for entry in report["engines"]],
+                         [("one_stage", False, 0, {**measured(3, 3), "quotes": 3}), ("two_stage", True, 3, {**measured(0, 3), "quotes": 3})])
+        self.assertIn("two_stage: returned nothing, so all 3 jobs count as failed", printed)
 
     def test_a_total_over_only_some_of_the_jobs_says_so(self) -> None:
         jobs = [job(label(1, row="syn-001")), job(label(1, row=None), job_id="job-02")]
@@ -488,6 +793,30 @@ class LabelStageTests(ScoreCase):
             with self.subTest(name):
                 self.assert_refused(reason, [], [result(line("a", "syn-001"))], files=files)
 
+    def test_labels_changed_after_the_run_do_not_match_the_posted_digest(self) -> None:
+        # Label 2 is rewritten to the row the engine chose, then the chain and links are made again (PR 565 G2 M5).
+        answer, links = [result(line("a", "syn-001"), line("b", "syn-009"))], [("job-01", "one_stage", {"a": 1, "b": 2})]
+        before, after = ([job(label(1, row="syn-001"), label(2, row=row))] for row in ("syn-002", "syn-009"))
+        code, report, printed = self.run_score(before, answer, links)
+        self.assertEqual(code, 0, printed)
+        # Without a posted digest the score says that it proves no freeze, and prints the digest to compare.
+        self.assertEqual(report["labels_frozen"], "not_checked")
+        self.assertIn("not checked against a digest posted before the run", printed)
+        posted = report["label_files"][-1]["digest"]
+        self.assertIn(posted, printed)
+        self.out.unlink()
+        self.assert_refused("--posted-digest is not the digest of the last label file", after, answer, links, posted=posted)
+        self.assert_refused("--posted-digest must be sha256:", before, answer, links, posted=f"digest {CANARY}")
+        code, report, printed = self.run_score(before, answer, links, posted=posted)
+        self.assertEqual((code, report["labels_frozen"], report["quotes"][0]["wrong_matches"]),
+                         (0, "matches_posted_digest", measured(1, 2)), printed)
+
+    def test_jobs_the_owner_has_not_confirmed_are_said(self) -> None:
+        _code, _report, printed = self.run_score(
+            [job(label(1, row="syn-001")), job(label(1, row="syn-001"), job_id="job-02", owner_confirmed=False)],
+            [result(line("a", "syn-001"))])
+        self.assertIn("The owner confirmed 1 of 2 jobs", printed)
+
     def test_a_mapping_must_fit_its_rows(self) -> None:
         for mapping, rows in (("direct", []), ("direct", ["syn-001", "syn-002"]), ("alternatives", ["syn-001"]),
                               ("derivation_only", []), ("no_row", ["syn-001"])):
@@ -522,6 +851,10 @@ class RefusalTests(ScoreCase):
              [good], [result(line("a", "syn-001"), line("a", "syn-001"))], None),
             ("a quote line nobody linked", "links.quotes[0].lines", [good], [result(line("a", "syn-001"), line("b", None))], linked),
             ("a link to no such line", "links.quotes[0].lines[1].line_id", [good], [quote], [("job-01", "one_stage", {"a": 1, "q": 1})]),
+            ("a link that is no label", "links.quotes[0].lines[0].label_id[0]",
+             [good], [quote], [("job-01", "one_stage", {"a": (CANARY,)})]),
+            ("one label twice on a line", "links.quotes[0].lines[0].label_id[1]",
+             [good], [quote], [("job-01", "one_stage", {"a": (1, 1)})]),
             ("a link to no such label", "links.quotes[0].lines[0].label_id", [good], [quote], [("job-01", "one_stage", {"a": 7})]),
             ("a link to no such quote", "links.quotes[0]", [good], [quote], [("job-01", "two_stage", {"a": 1})]),
             ("a link to a failed draft", "links.quotes[0]", [good], [{**quote, "outcome": None}], linked),
@@ -571,6 +904,50 @@ class RefusalTests(ScoreCase):
                                "--out", str(self.out)])
         self.assertEqual((code, self.out.exists()), (2, False))
         self.assertNotIn(CANARY, printed.getvalue())
+
+
+class GuideExampleTests(unittest.TestCase):
+    """The labelling guide's made-up example, through the very commands the guide gives (PR 565 G2 L8)."""
+
+    GUIDE = existing.ROOT / "docs" / "quote-engine-score.md"
+    EXAMPLE = existing.ROOT / "docs" / "examples" / "quote-engine-score"
+    COMMAND = "python ../../../scripts/score_quote_engine.py "
+
+    def test_every_command_of_the_guide_works_on_the_example(self) -> None:
+        guide = self.GUIDE.read_text(encoding="utf-8")
+        commands = [entry.strip() for entry in guide.splitlines() if entry.strip().startswith(self.COMMAND)]
+        self.assertEqual((self.EXAMPLE / self.COMMAND.split()[1]).resolve(), Path(score.__file__).resolve())
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for path in self.EXAMPLE.iterdir():
+            (folder / path.name).write_bytes(path.read_bytes())
+        digests = {path.stem: digest_of(path) for path in folder.iterdir()}
+        digests["reference"] = webapp.pricing_reference_catalog_digest(
+            json.loads((folder / "pricing-reference.json").read_text(encoding="utf-8")))
+        # One command per step: after each label file, after the run, after linking, then the score.
+        shown = [("reference",), ("scope",), ("mapped",), ("confirmed",), ("results",), ()]
+        self.assertEqual(len(commands), len(shown))
+        for command, names in zip(commands, shown):
+            with self.subTest(command):
+                printed = io.StringIO()
+                arguments = command.removeprefix(self.COMMAND).split()
+                with contextlib.chdir(folder), contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                    code = score.main(arguments)
+                self.assertEqual(code, 0, printed.getvalue())
+                for name in names:
+                    self.assertIn(digests[name], printed.getvalue())
+                self.assertEqual((folder / "score.json").exists(), "--out" in arguments)
+        self.assertEqual(arguments[arguments.index("--posted-digest") + 1], digests["confirmed"])
+        self.assertEqual(json.loads((folder / "score.json").read_text(encoding="utf-8"))["labels_frozen"], "matches_posted_digest")
+        # The guide shows what the last command prints about each engine.
+        for entry in printed.getvalue().splitlines():
+            if entry.startswith(("one_stage:", "two_stage:")):
+                self.assertIn(entry, guide)
+
+    def test_the_guide_names_a_reported_figure_for_each_owner_gate(self) -> None:
+        gates = self.GUIDE.read_text(encoding="utf-8").split("## Which figure answers which gate")[1].split("\n## ")[0]
+        for figure in ("covered_matched", "wrong_matches", "quantity_agrees", "unit_agrees", "paired_cost", "paired_time"):
+            self.assertIn(f"`{figure}`", gates)
+            self.assertTrue(figure in score.METRICS or figure in score.REPORT.shape, figure)
 
 
 class GoldenSetTest(ScoreCase):
@@ -629,7 +1006,7 @@ class GoldenSetTest(ScoreCase):
             "one_stage": {"covered_matched": (3, 6), "missed": (3, 6), "left_out_with_match": (1, 6), "unpriced_with_match": (1, 6),
                           "wrong_matches": (4, 9), "unjudged_matches": (0, 9), "excluded_scope_matches": (1, 6), "abstained": (1, 2),
                           "derivation_unpriced": (0, 1), "uncertain_labels": (0, 10), "left_out": (1, 9), "duplicated_lines": (1, 11),
-                          "quantity_agrees": (5, 6), "unit_agrees": (6, 6)},
+                          "quantity_agrees": (4, 6), "unit_agrees": (6, 6)},
             "two_stage": {"covered_matched": (6, 6), "missed": (0, 6), "left_out_with_match": (0, 6), "unpriced_with_match": (0, 6),
                           "wrong_matches": (0, 6), "unjudged_matches": (0, 6), "excluded_scope_matches": (0, 1), "abstained": (2, 2),
                           "derivation_unpriced": (1, 1), "uncertain_labels": (0, 10), "left_out": (0, 9), "duplicated_lines": (0, 9),
