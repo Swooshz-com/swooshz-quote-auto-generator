@@ -21699,8 +21699,8 @@ function wireEvents() {
     if (handleDashboardListArrowKey(event)) return;
     if (handleDashboardDeleteKey(event)) return;
     if (event.key === "Escape") {
-      if (whatsNewPanel.close({ focusButton: true })) {
-        // Escape closes only the What's new panel and gives the bell its focus back.
+      if (!WhatsNewPanel.dialogOpen() && whatsNewPanel.close({ focusButton: true })) {
+        // Escape closes only the What's new panel and gives the bell its focus back; a dialog opened over it goes first.
         event.preventDefault();
       } else if (dismissGeneratedExportReadyModal()) {
         event.preventDefault();

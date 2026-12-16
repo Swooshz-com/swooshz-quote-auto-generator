@@ -8440,6 +8440,28 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(valid['body']['status'], 'platform_finalization_registered')
         self.assertEqual(len(captured_requests), 2)
 
+    def test_platform_rate_limits_answer_and_log_the_route_they_block(self):
+        self.reset_rate_limit_state()
+        self.addCleanup(self.reset_rate_limit_state)
+        env = self.platform_launch_env()
+        routes = {
+            webapp.PLATFORM_LAUNCH_ENDPOINT: "Too many platform launch requests. Wait a moment and retry.",
+            webapp.PLATFORM_FINALIZATION_ENDPOINT: "Too many platform session requests. Wait a moment and retry.",
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.dict(webapp.POST_RATE_LIMITS, dict.fromkeys(routes, 1)),
+            mock.patch.object(webapp, "write_local_log") as logs,
+            LocalRunnerServer() as runner,
+        ):
+            for path, message in routes.items():
+                with self.subTest(path):
+                    headers = {"Origin": env["SQAG_PLATFORM_BASE_URL"]}
+                    first, second = (self.http_json(runner, "POST", path, headers=headers) for _ in range(2))
+                    self.assertNotEqual(first["status"], 429)
+                    self.assertEqual((second["status"], second["body"]), (429, {"status": "blocked", "errors": [message]}))
+                    logs.assert_any_call("abuse_signal", {"reason": "rate_limit", "path": path, "status": 429})
+
     def test_platform_finalization_rate_limit_blocks_platform_request_amplification(self):
         self.reset_rate_limit_state()
         self.addCleanup(self.reset_rate_limit_state)
@@ -15577,9 +15599,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn('this.notice("Updates could not be loaded.",', owner)
         self.assertIn('this.notice("No updates yet",', owner)
         self.assertNotIn("whats-new-error", css + js + html)
-        # Escape closes the panel before anything else.
+        # Escape closes the panel before anything else, unless a dialog opened over it, which closes first.
         escape = js.split('if (handleDashboardDeleteKey(event)) return;\n    if (event.key === "Escape") {', 1)[1]
-        self.assertTrue(escape.lstrip().startswith("if (whatsNewPanel.close({ focusButton: true })) {"))
+        self.assertTrue(escape.lstrip().startswith("if (!WhatsNewPanel.dialogOpen() && whatsNewPanel.close({ focusButton: true })) {"))
         self.assertIn("void whatsNewPanel.load();", js)
         self.assertIn(".whats-new-anchor[data-unseen=\"false\"] .whats-new-dot", css)
         # The tight-row rules hold only from 1261 px and only while the bell shows, so the narrower top bar, and the
