@@ -145,7 +145,8 @@ class World:
         authority = qs.AuthorityByMode(service=self.authority, staff=self.authority)
         self.jobs = StandInJobs(dialect)
         self.service = qs.QuoteService(connections=connections, dialect=dialect, authority=authority,
-                                       clock=lambda: self.now, new_id=self.new_id, jobs=self.jobs)
+                                       clock=lambda: self.now, new_id=self.new_id, jobs=self.jobs,
+                                       price_lists=qs.StoredPriceLists(dialect=dialect))
         # The stand-in also fences staff jobs: the composed service has no staff fence (#306 E5).
         self.runner = qs.QuoteJobRunner(connections=connections, dialect=dialect, steps=self.steps,
                                         clock=lambda: self.now, jobs=self.jobs, staff_fence=self.jobs)
