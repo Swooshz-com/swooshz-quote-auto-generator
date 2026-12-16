@@ -38435,7 +38435,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
 
     def handle_whats_new(self) -> None:
         """Staff release notes, newest first; reached only after the sign-in guard, opens no database."""
-        if self.block_read_rate_limit("/api/whats-new"):
+        if self.block_client_rate_limit("/api/whats-new", "Too many local runner requests. Wait a moment and retry."):
             return
         try:
             payload = self.server.whats_new.public_payload()
@@ -38449,17 +38449,6 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json(failed_result_payload(error_reference), status=500)
             return
         self.send_json(payload)
-
-    def block_read_rate_limit(self, path: str) -> bool:
-        client_id = self.client_address[0] if self.client_address else "unknown"
-        if not is_rate_limited(
-            effective_rate_limit_client_id(client_id, single_forwarded_for_header_value(self.headers)),
-            path,
-        ):
-            return False
-        write_local_log("abuse_signal", {"reason": "rate_limit", "path": rate_limit_path_key(path), "status": 429})
-        self.send_json({"status": "blocked", "errors": ["Too many local runner requests. Wait a moment and retry."]}, status=429)
-        return True
 
     def handle_telemetry_feed(self, raw_query: str) -> None:
         try:
@@ -38565,18 +38554,18 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         )
 
     def block_platform_launch_rate_limit(self) -> bool:
-        return self.block_platform_boundary_rate_limit(
+        return self.block_client_rate_limit(
             PLATFORM_LAUNCH_ENDPOINT,
             "Too many platform launch requests. Wait a moment and retry.",
         )
 
     def block_platform_finalization_rate_limit(self) -> bool:
-        return self.block_platform_boundary_rate_limit(
+        return self.block_client_rate_limit(
             PLATFORM_FINALIZATION_ENDPOINT,
             "Too many platform session requests. Wait a moment and retry.",
         )
 
-    def block_platform_boundary_rate_limit(self, path: str, public_error: str) -> bool:
+    def block_client_rate_limit(self, path: str, public_error: str) -> bool:
         client_id = self.client_address[0] if self.client_address else "unknown"
         if is_rate_limited(
             effective_rate_limit_client_id(
@@ -38585,7 +38574,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             ),
             path,
         ):
-            write_local_log("abuse_signal", {"reason": "rate_limit", "path": path, "status": 429})
+            write_local_log("abuse_signal", {"reason": "rate_limit", "path": rate_limit_path_key(path), "status": 429})
             self.send_json({"status": "blocked", "errors": [public_error]}, status=429)
             return True
         return False
