@@ -46,8 +46,12 @@ const BASIS_CHAT_AUTHORITY_MAX_NODES = 20000;
 // Files are stored per tab: each record's key is the tab id and the file's own key (sessionFileRecordKey).
 const QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v2";
 const LEGACY_QUOTE_SESSION_FILE_DB_NAME = "swooshz_quote_session_files_v1";
+// Which sign-ins the stored-file store may hold files for (SessionFileScopes).
+const SESSION_FILE_SCOPES_STORAGE_KEY = "swooshz_session_file_scopes_v1";
 const QUOTE_SESSION_FILE_STORE_NAME = "reference_files";
 const QUOTE_SESSION_FILE_DB_VERSION = 1;
+// How long a page waits for the earlier build's file store (EarlierSessionFileStore) before it goes on without it.
+const EARLIER_SESSION_FILES_WAIT_MS = 2000;
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA = "swooshz.quote-commercial-snapshot.v2";
 const QUOTE_COMMERCIAL_SNAPSHOT_VERSION = 2;
@@ -4119,14 +4123,16 @@ function applyQuoteDetails(details = {}, options = {}) {
   if (shouldApply(quoteText, "person_label", partial)) setInputValue(elements.personLabel, quoteText.person_label);
   if (shouldApply(quoteText, "stamp_label", partial)) setInputValue(elements.stampLabel, quoteText.stamp_label);
   if (shouldApply(quoteText, "date_label", partial)) setInputValue(elements.dateLabel, quoteText.date_label);
-  if (options.includeLogo && company.logo_data_url) {
+  // A restored quote's logo whose content is not loaded keeps its name and key (DraftFileContents).
+  const keepsUnloadedLogo = options.keepUnloadedLogo && String(company.logo_session_file_key || "").trim();
+  if (options.includeLogo && (company.logo_data_url || keepsUnloadedLogo)) {
     state.headerLogo = {
       name: company.logo_name || "preset-logo",
       type: company.logo_type || "image/png",
       size: Number.isFinite(Number(company.logo_size)) ? Number(company.logo_size) : 0,
       content_fingerprint: normalizedContentFingerprint(company.logo_content_fingerprint),
       session_file_key: String(company.logo_session_file_key || "").trim(),
-      data_url: company.logo_data_url,
+      data_url: company.logo_data_url || "",
     };
   } else if (options.clearLogo) {
     state.headerLogo = null;
@@ -4158,9 +4164,12 @@ function applyDefaultQuoteCompanyFields() {
 // tab" copies the id: the copy asks on a BroadcastChannel and, when the source tab answers, takes a new id and opens
 // the Dashboard. Logout and a change of signed-in user remove every tab's records (removeAllRecords).
 class BrowserTabRecovery {
-  constructor({ recordKeys, legacyKeys, windowRef = window, now = () => Date.now() }) {
+  // isHeldQuote(record): the quote record holds work its quote refused ("Quote not saved"); the idle clean-up keeps it.
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, isHeldQuote = () => false, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
+    this.quoteRecordKey = quoteRecordKey;
+    this.isHeldQuote = isHeldQuote;
     this.window = windowRef;
     this.now = now;
     this.tabId = "";
@@ -4225,7 +4234,9 @@ class BrowserTabRecovery {
     return adoptedQuote;
   }
 
-  // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too.
+  // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too. A tab holding work
+  // its quote refused keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
+  // reopens it with the "Quote not saved" dialog. Logout and another sign-in still remove it (removeAllRecords).
   removeIdleTabRecords() {
     const storage = this.window.localStorage;
     const idle = new Set();
@@ -4240,6 +4251,7 @@ class BrowserTabRecovery {
       for (const [tabId, keys] of byTab) {
         const seen = Number(storage.getItem(`${TAB_SEEN_STORAGE_KEY}:${tabId}`));
         if (Number.isFinite(seen) && seen > 0 && this.now() - seen <= TAB_RECORD_MAX_IDLE_MS) continue;
+        if (this.holdsHeldQuote(storage, tabId)) continue;
         keys.forEach((key) => storage.removeItem(key));
         idle.add(tabId);
       }
@@ -4249,17 +4261,29 @@ class BrowserTabRecovery {
     return [...idle];
   }
 
-  // Every tab's records and the earlier build's copy: Logout and a change of signed-in user.
-  removeAllRecords() {
+  holdsHeldQuote(storage, tabId) {
+    let record = null;
+    try { record = JSON.parse(storage.getItem(`${this.quoteRecordKey}:${tabId}`)); } catch { return false; }
+    return Boolean(record && typeof record === "object" && this.isHeldQuote(record));
+  }
+
+  // Every tab's records and the earlier build's copy: Logout and a change of signed-in user. keepOwn leaves this tab's
+  // records. Returns the ids of the tabs whose records went.
+  removeAllRecords({ keepOwn = false } = {}) {
     const storage = this.window.localStorage;
+    const removed = new Set();
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
-        if (this.tabIdOfKey(key)) storage.removeItem(key);
+        const tabId = this.tabIdOfKey(key);
+        if (!tabId || (keepOwn && tabId === this.tabId)) continue;
+        storage.removeItem(key);
+        removed.add(tabId);
       }
       Object.values(this.legacyKeys).forEach((key) => storage.removeItem(key));
     } catch {
       // Scope checks still deny restoring anything left behind.
     }
+    return [...removed];
   }
 
   // True when any tab's record, or the earlier build's copy, was saved under another sign-in's scope.
@@ -4359,7 +4383,14 @@ class BrowserTabRecovery {
 const browserTabRecovery = new BrowserTabRecovery({
   recordKeys: [QUOTE_SESSION_STORAGE_KEY, WORKSPACE_VIEW_STORAGE_KEY, DASHBOARD_OPERATION_STORAGE_KEY, AUTH_RECOVERY_STORAGE_KEY],
   legacyKeys: LEGACY_TAB_RECORD_KEYS,
+  quoteRecordKey: QUOTE_SESSION_STORAGE_KEY,
+  isHeldQuote: recoveryRecordIsHeld,
 });
+
+// A stored quote copy that QuoteSaveConflict.held() would hold once restored.
+function recoveryRecordIsHeld(record) {
+  return record.pricingDraftVersion === false && record.quoteViewOnly !== true && Boolean(safeQuoteSessionId(record.quoteSessionId || ""));
+}
 
 // This tab's localStorage key for one of the record names above.
 function tabRecordKey(name) {
@@ -4516,73 +4547,237 @@ function clearSessionFiles(tabIds = [browserTabRecovery.id]) {
   }));
 }
 
-// True when any tab's stored file was saved under another sign-in's scope.
-function sessionFilesHoldOtherScope(scope) {
+// The sign-ins whose files every stored file was saved under, read from the files themselves (each file's data too:
+// the store has no index), or null when the store cannot be read. Run once, when SessionFileScopes has no list.
+function readStoredSessionFileScopes() {
   return openSessionFileDb().then((db) => new Promise((resolve) => {
-    let found = false;
+    const scopes = new Set();
     const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
     const request = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).openCursor();
     request.onsuccess = () => {
       const cursor = request.result;
       if (!cursor) return;
       const recordScope = cursor.value?.browserRecoveryScope;
-      if (typeof recordScope === "string" && recordScope && recordScope !== scope) found = true;
-      else cursor.continue();
+      if (typeof recordScope === "string" && recordScope) scopes.add(recordScope);
+      cursor.continue();
     };
-    transaction.oncomplete = () => resolve(found);
-    transaction.onerror = () => resolve(found);
-    transaction.onabort = () => resolve(found);
-  })).catch(() => false);
+    transaction.oncomplete = () => resolve(scopes);
+    transaction.onerror = () => resolve(null);
+    transaction.onabort = () => resolve(null);
+  })).catch(() => null);
 }
 
-// Every tab's stored files and the earlier build's file store: Logout and a change of signed-in user.
+// Which sign-ins the stored-file store may hold files for (#209), as a list in localStorage, so the boot sign-in check
+// reads no stored file. Every write lists its sign-in first (persistSessionFiles); removing every file drops the list
+// (clearAllSessionFiles). Without a list (the store as an earlier build left it, after every file was removed, or when
+// the list could not be written) the boot check reads the stored files' scopes once and writes the list; a write then
+// adds to it, never starts one, so a list always covers every file. A list may name a sign-in whose files are gone:
+// that only purges sooner.
+class SessionFileScopes {
+  constructor({ storageKey, readStoredScopes, windowRef = window }) {
+    this.storageKey = storageKey;
+    this.readStoredScopes = readStoredScopes;
+    this.window = windowRef;
+  }
+
+  listed() {
+    try {
+      const value = JSON.parse(this.window.localStorage.getItem(this.storageKey));
+      return Array.isArray(value) && value.every((scope) => typeof scope === "string") ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // A list that cannot be written is dropped (storage may be full): the next boot then reads the files, not a short list.
+  write(scopes) {
+    try { this.window.localStorage.setItem(this.storageKey, JSON.stringify([...new Set(scopes)].sort())); } catch { this.forget(); }
+  }
+
+  // Before a file is written under this sign-in.
+  note(scope) {
+    const listed = this.listed();
+    if (scope && listed && !listed.includes(scope)) this.write([...listed, scope]);
+  }
+
+  forget() {
+    try { this.window.localStorage.removeItem(this.storageKey); } catch { /* The next boot reads the files. */ }
+  }
+
+  // True when the store may hold a file saved under another sign-in's scope.
+  async holdsOtherScope(scope) {
+    let listed = this.listed();
+    if (!listed) {
+      const stored = await this.readStoredScopes();
+      if (!stored) return false;
+      // This sign-in is listed too: another of its tabs may have stored a file while the files were being read.
+      listed = [...stored, ...(this.listed() || []), scope];
+      this.write(listed);
+    }
+    return listed.some((listedScope) => listedScope && listedScope !== scope);
+  }
+}
+
+const sessionFileScopes = new SessionFileScopes({
+  storageKey: SESSION_FILE_SCOPES_STORAGE_KEY,
+  readStoredScopes: readStoredSessionFileScopes,
+});
+
+// The stored-file keys a quote copy names: its images and its company logo.
+function sessionFileKeysOfCopy(copy) {
+  if (!isPlainObject(copy)) return [];
+  return [...(Array.isArray(copy.images) ? copy.images.map((image) => image?.session_file_key) : []),
+    copy.quoteDetails?.company?.logo_session_file_key].map((key) => String(key || "").trim()).filter(Boolean);
+}
+
+// The stored-file keys every tab's quote copy, and the earlier build's copy, still names; exceptOwn leaves out this tab's.
+function sessionFileKeysNamedByCopies({ exceptOwn = false } = {}) {
+  const keys = new Set();
+  const legacyQuoteKey = LEGACY_TAB_RECORD_KEYS[QUOTE_SESSION_STORAGE_KEY];
+  try {
+    for (const storageKey of BrowserTabRecovery.storageKeys(window.localStorage)) {
+      if (!storageKey.startsWith(`${QUOTE_SESSION_STORAGE_KEY}:`) && storageKey !== legacyQuoteKey) continue;
+      if (exceptOwn && storageKey === tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) continue;
+      let copy = null;
+      try { copy = JSON.parse(window.localStorage.getItem(storageKey)); } catch { continue; }
+      sessionFileKeysOfCopy(copy).forEach((key) => keys.add(key));
+    }
+  } catch {
+    // Unreadable storage names nothing; the earlier build's files then all go.
+  }
+  return keys;
+}
+
+// The earlier build's file store: one store for every tab, by session_file_key (#209). A tab still open on that build
+// keeps a connection to it, so deleting the store would stay pending until that tab closes, every later open would wait
+// behind the delete, and the delete would then take the files that tab saved meanwhile. So its files are removed, the
+// empty store is left, and a page waits for an answer only up to waitMs (soon). Opening it never creates it.
+class EarlierSessionFileStore {
+  constructor({ dbName, storeName, waitMs, windowRef = window }) {
+    this.dbName = dbName;
+    this.storeName = storeName;
+    this.waitMs = waitMs;
+    this.window = windowRef;
+  }
+
+  // Runs body on the store in one transaction and resolves when that ends; at once when there is no such store. Never rejects.
+  run(body) {
+    return new Promise((resolve) => {
+      let request = null;
+      try { request = this.window.indexedDB.open(this.dbName); } catch { resolve(); return; }
+      request.onupgradeneeded = () => request.transaction.abort();
+      request.onerror = () => resolve();
+      request.onsuccess = () => {
+        const db = request.result;
+        const finish = () => { db.close(); resolve(); };
+        try {
+          const transaction = db.transaction(this.storeName, "readwrite");
+          transaction.oncomplete = finish;
+          transaction.onabort = finish;
+          body(transaction.objectStore(this.storeName));
+        } catch {
+          finish();
+        }
+      };
+    });
+  }
+
+  // The files saved under this sign-in's scope with these keys, read by key: the rest of the store is not read.
+  async read(keys, scope) {
+    const files = [];
+    if (!keys.length) return files;
+    await this.run((store) => [...new Set(keys)].forEach((key) => {
+      const request = store.get(key);
+      request.onsuccess = () => {
+        if (request.result?.browserRecoveryScope === scope && request.result.data_url) files.push(request.result);
+      };
+    }));
+    return files;
+  }
+
+  // Reads the whole store once and tells whether it holds a file saved under another sign-in's scope. When it holds none,
+  // the files no quote copy names (named, read when the store answers) are removed.
+  async sweep(scope, named) {
+    let otherScope = false;
+    await this.run((store) => {
+      const kept = named();
+      const request = store.openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const recordScope = cursor.value?.browserRecoveryScope;
+        if (typeof recordScope === "string" && recordScope && recordScope !== scope) {
+          otherScope = true;
+          return;
+        }
+        if (!kept.has(String(cursor.value?.session_file_key || ""))) cursor.delete();
+        cursor.continue();
+      };
+    });
+    return otherScope;
+  }
+
+  remove(keys) {
+    return this.run((store) => keys.forEach((key) => store.delete(key)));
+  }
+
+  clear() {
+    return this.run((store) => store.clear());
+  }
+
+  // What the promise gives, or null when it has not settled within waitMs; its work still finishes when the store answers.
+  soon(promise) {
+    return new Promise((resolve) => {
+      const timer = this.window.setTimeout(() => resolve(null), this.waitMs);
+      promise.then((value) => { this.window.clearTimeout(timer); resolve(value); });
+    });
+  }
+}
+
+const earlierSessionFiles = new EarlierSessionFileStore({
+  dbName: LEGACY_QUOTE_SESSION_FILE_DB_NAME,
+  storeName: QUOTE_SESSION_FILE_STORE_NAME,
+  waitMs: EARLIER_SESSION_FILES_WAIT_MS,
+});
+
+// The earlier build's files at boot (#209): { otherScope, files }. The files this tab's copy names (adoptLegacyRecords)
+// are read first, by key, and moved to this tab's own files, so however much the store holds they do not wait for the
+// pass over all of it. That pass then removes what no copy names, and tells whether a file was saved under another
+// sign-in's scope (otherScope): the caller then purges every tab's copies and files. A store that answers late never
+// holds the page: files gives what was read once it is, for the open page to load (DraftFileContents), files not moved
+// stay for the next refresh, and another sign-in's file still purges what other tabs left.
+async function settleEarlierSessionFiles(scope) {
+  const files = earlierSessionFiles.read(sessionFileKeysOfCopy(safeSessionJson()), scope);
+  const sweep = earlierSessionFiles.sweep(scope, sessionFileKeysNamedByCopies);
+  const moved = files.then((read) => moveEarlierSessionFiles(read, scope, browserRecoveryEpoch));
+  const otherScope = await earlierSessionFiles.soon(Promise.all([sweep, moved]).then(([found]) => found));
+  if (otherScope === null) sweep.then((late) => (late ? purgeOtherTabsRecoveryState(scope) : null)).catch(() => {});
+  return { otherScope: otherScope === true, files };
+}
+
+// Stores files read from the earlier build's store as this tab's own, then removes there what no other copy names.
+async function moveEarlierSessionFiles(files, scope, recoveryEpoch) {
+  if (!files.length || currentBrowserRecoveryScope() !== scope || browserRecoveryEpoch !== recoveryEpoch) return;
+  try {
+    await persistSessionFiles(files);
+  } catch {
+    return; // Not moved: the files stay for the next refresh.
+  }
+  const namedElsewhere = sessionFileKeysNamedByCopies({ exceptOwn: true });
+  await earlierSessionFiles.remove(files.map((file) => file.session_file_key).filter((key) => !namedElsewhere.has(key)));
+}
+
+// Every tab's stored files and the earlier build's: Logout and a change of signed-in user.
 function clearAllSessionFiles() {
-  deleteLegacySessionFileDb();
+  sessionFileScopes.forget();
+  const earlierCleared = earlierSessionFiles.soon(earlierSessionFiles.clear());
   return openSessionFileDb().then((db) => new Promise((resolve, reject) => {
     const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite");
     transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME).clear();
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error || new Error("Could not clear session files"));
     transaction.onabort = () => reject(transaction.error || new Error("Session file clearing aborted"));
-  }));
-}
-
-function deleteLegacySessionFileDb() {
-  try { window.indexedDB?.deleteDatabase(LEGACY_QUOTE_SESSION_FILE_DB_NAME); } catch { /* Nothing to remove. */ }
-}
-
-// The earlier build's files for the copy this tab adopted (adoptLegacyRecords) move to this tab's store, then the
-// earlier build's store is removed. Opening it never creates it.
-async function adoptLegacySessionFiles() {
-  const saved = safeSessionJson();
-  const keys = [
-    ...(Array.isArray(saved?.images) ? saved.images.map((image) => image?.session_file_key) : []),
-    saved?.quoteDetails?.company?.logo_session_file_key,
-  ].map((key) => String(key || "").trim()).filter(Boolean);
-  const records = await new Promise((resolve) => {
-    if (!window.indexedDB || !keys.length) { resolve([]); return; }
-    const request = window.indexedDB.open(LEGACY_QUOTE_SESSION_FILE_DB_NAME);
-    request.onupgradeneeded = () => request.transaction.abort();
-    request.onerror = () => resolve([]);
-    request.onsuccess = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(QUOTE_SESSION_FILE_STORE_NAME)) { db.close(); resolve([]); return; }
-      const found = [];
-      const transaction = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readonly");
-      const store = transaction.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
-      keys.forEach((key) => {
-        const read = store.get(key);
-        read.onsuccess = () => { if (read.result?.data_url) found.push(read.result); };
-      });
-      transaction.oncomplete = () => { db.close(); resolve(found); };
-      transaction.onerror = () => { db.close(); resolve([]); };
-      transaction.onabort = () => { db.close(); resolve([]); };
-    };
-  });
-  const scope = currentBrowserRecoveryScope();
-  const ownRecords = records.filter((record) => scope && record.browserRecoveryScope === scope);
-  if (ownRecords.length) await persistSessionFiles(ownRecords).catch(() => {});
-  deleteLegacySessionFileDb();
+  })).finally(() => earlierCleared);
 }
 
 function sessionFileKeyForImage(image = {}, index = 0) {
@@ -4627,9 +4822,9 @@ function sessionImageMetadata(image = {}, index = 0) {
 
 function quoteDetailsWithSessionLogoMetadata(details = collectQuoteDetails()) {
   const company = { ...(details.company || {}) };
-  const logo = state.headerLogo?.data_url ? state.headerLogo : null;
+  const logo = state.headerLogo?.data_url || state.headerLogo?.session_file_key ? state.headerLogo : null;
   const logoDataUrl = String(logo?.data_url || company.logo_data_url || "").trim();
-  if (!logoDataUrl) return { ...details, company };
+  if (!logo && !logoDataUrl) return { ...details, company };
   const logoSource = logo || {
     name: company.logo_name || "header-logo",
     type: company.logo_type || "image/png",
@@ -4681,6 +4876,71 @@ function sessionFileRecordsFromDraft() {
   ].filter(Boolean);
 }
 
+// The files the draft names (reference files and the header logo) whose content this page has not loaded (#209): the
+// browser's stores did not answer, lost them or could not take them. The server replaces a quote's files with any list a
+// save sends, so while one it may still hold is not loaded here, a save sends no list and the server keeps what it has.
+class DraftFileContents {
+  constructor() {
+    // The keys of the files the server holds for a quote; null when not known.
+    this.server = { sessionId: "", keys: null };
+  }
+
+  unloaded() {
+    return [...state.images, ...(state.headerLogo ? [state.headerLogo] : [])].filter((file) => !referenceFileHasPayload(file));
+  }
+
+  // What the server holds for this quote, as it answered (files), or null when this page has not asked. When an unloaded
+  // file could be one the server lists under another key, what it lacks is not known either.
+  noteServerFiles(sessionId, files) {
+    const keys = Array.isArray(files) ? new Set(files.map((file) => String(file?.session_file_key || ""))) : null;
+    const named = new Set([...state.images, ...(state.headerLogo ? [state.headerLogo] : [])].map((file) => String(file.session_file_key || "")));
+    const ambiguous = keys && [...keys].some((key) => !named.has(key)) && this.unloaded().some((file) => !keys.has(String(file.session_file_key || "")));
+    this.server = { sessionId: safeQuoteSessionId(sessionId || ""), keys: ambiguous ? null : keys };
+  }
+
+  // True while a save must send no file list. A quote never saved has no files on the server to keep, and neither has a
+  // file the server is known to lack: files added beside it are then still saved.
+  holdsBackList() {
+    const unloaded = this.unloaded();
+    if (!unloaded.length || state.pricingDraftVersion === "create") return false;
+    const { sessionId, keys } = this.server;
+    return !keys || sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
+      || unloaded.some((file) => keys.has(String(file.session_file_key || "")));
+  }
+
+  // Gives the unloaded files their content from these, by key; the page shows them and its next save sends them.
+  async load(files) {
+    const contents = new Map((Array.isArray(files) ? files : []).filter(referenceFileHasPayload)
+      .map((file) => [String(file.session_file_key || ""), file]));
+    const found = this.unloaded().filter((file) => contents.has(String(file.session_file_key || "")));
+    if (!found.length) return;
+    await Promise.all(found.map(async (file) => {
+      Object.assign(file, await ensureContentFingerprint({ ...file, data_url: contents.get(file.session_file_key).data_url }));
+    }));
+    renderFiles();
+    renderHeaderLogoPreview();
+    syncControlStates();
+  }
+
+  async takeServerFiles(sessionId, files) {
+    await this.load(files);
+    this.noteServerFiles(sessionId, files);
+  }
+
+  // Asks the server for the saved quote's files when one is not loaded. False when it did not answer.
+  async loadFromServer() {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    if (!sessionId || !this.unloaded().length) return true;
+    const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`, { persistSession: false, sessionId, expectedStatus: 404 });
+    if (!ok && status !== 404) return false;
+    if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId) return false;
+    await this.takeServerFiles(sessionId, ok ? data?.quote_session?.draft_files : []);
+    return true;
+  }
+}
+
+const draftFileContents = new DraftFileContents();
+
 // The reference files this page last wrote to the browser file store, for one recovery scope and
 // epoch. A save with unchanged files skips their put, which would structured-clone every data URL on
 // the main thread on every click, and only checks each record is still stored.
@@ -4713,6 +4973,7 @@ function persistSessionFiles(records = []) {
       reject(new Error("Browser recovery scope changed before file persistence."));
       return;
     }
+    sessionFileScopes.note(currentScope);
     if (persistedSessionFiles.scope !== currentScope || persistedSessionFiles.epoch !== recoveryEpoch) {
       persistedSessionFiles = { scope: currentScope, epoch: recoveryEpoch, records: new Map() };
     }
@@ -4945,18 +5206,30 @@ function buildSessionSnapshot() {
 
 // What the server holds for this tab's quote, as far as this page knows: a fingerprint of its draft (comparison key)
 // at a version. A browser copy whose draft still has that fingerprint holds nothing the server lacks, so on refresh a
-// newer server copy replaces it (#209). Only the fingerprint is kept, so writing the copy never serialises the draft.
-let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+// newer server copy replaces it (#209). Only the fingerprint is written with the copy, so writing it never serialises
+// the draft. The page also keeps the acknowledged draft itself (draft: its comparison key, or the object a tick or X
+// worked out; "" when unknown), so a tick or X saved on its own can work out the draft the server then holds
+// (lineDecisionServerDraft) without serialising the draft again.
+let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
 
 // A short fingerprint of a draft comparison key (JSON): the length of what it hashed and two 32-bit FNV-1a style
 // hashes. Object fields are taken in sorted order, so a draft gives the same fingerprint whatever order its fields
 // were set in (a quote restored after a refresh can list a row's fields in another order than the page that saved it).
 // Only what a restore keeps counts: with output rows, a restore rebuilds the pricing matches from them
 // (applyQuoteSessionSnapshot), so that rendered copy is left out and Output re-rendering it after a save is no change.
+// The draft's line items are taken in order of their Quote Basis line: a tick or X re-sorts them on the page, while the
+// server merges its decisions into the rows in the order it holds them (lineDecisionServerDraft).
 function recoveryDraftFingerprint(key) {
   let value;
   try { value = JSON.parse(String(key || "")); } catch { value = String(key || ""); }
-  if (isPlainObject(value) && Array.isArray(value.outputRows) && value.outputRows.length) delete value.pricingMatches;
+  return recoveryDraftValueFingerprint(value);
+}
+
+// The same fingerprint of a draft already parsed (JSON values only); the draft is read, never changed.
+function recoveryDraftValueFingerprint(value) {
+  const withoutMatches = isPlainObject(value) && Array.isArray(value.outputRows) && value.outputRows.length > 0;
+  const lineItems = isPlainObject(value) && Array.isArray(value.lineItems) ? value.lineItems : null;
+  const lineOrder = (row) => String(isPlainObject(row) ? row.source_basis_line_id ?? "" : "");
   let length = 0;
   let first = 0x811c9dc5;
   let second = 0x9747b28c;
@@ -4971,11 +5244,18 @@ function recoveryDraftFingerprint(key) {
   const visit = (item) => {
     if (Array.isArray(item)) {
       feed("[");
-      item.forEach((entry) => { visit(entry); feed(","); });
+      const entries = item === lineItems
+        ? item.map((entry, index) => ({ entry, index, order: lineOrder(entry) }))
+          .sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.index - b.index)).map(({ entry }) => entry)
+        : item;
+      entries.forEach((entry) => { visit(entry); feed(","); });
       feed("]");
     } else if (item && typeof item === "object") {
       feed("{");
-      Object.keys(item).sort().forEach((name) => { feed(`${name.length}:${name}=`); visit(item[name]); feed(","); });
+      Object.keys(item).sort().forEach((name) => {
+        if (withoutMatches && item === value && name === "pricingMatches") return;
+        feed(`${name.length}:${name}=`); visit(item[name]); feed(",");
+      });
       feed("}");
     } else if (typeof item === "string") {
       feed(`s${item.length}:`);
@@ -4988,41 +5268,98 @@ function recoveryDraftFingerprint(key) {
   return `${length.toString(36)}.${(first >>> 0).toString(36)}.${(second >>> 0).toString(36)}`;
 }
 
-function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint) {
+function setRecoveryAcknowledgedDraft(sessionId, version, fingerprint, draft = "") {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (!safeSessionId || !validQuoteDraftVersion(version) || typeof fingerprint !== "string" || !fingerprint) {
     forgetRecoveryAcknowledgedDraft();
     return;
   }
-  recoveryAcknowledgedDraft = { sessionId: safeSessionId, version, fingerprint };
+  recoveryAcknowledgedDraft = { sessionId: safeSessionId, version, fingerprint,
+    draft: typeof draft === "string" || isPlainObject(draft) ? draft : "" };
 }
 
 function rememberRecoveryAcknowledgedDraft(sessionId, version, key) {
-  setRecoveryAcknowledgedDraft(sessionId, version, key ? recoveryDraftFingerprint(key) : "");
+  setRecoveryAcknowledgedDraft(sessionId, version, key ? recoveryDraftFingerprint(key) : "", key || "");
 }
 
 function forgetRecoveryAcknowledgedDraft() {
-  recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
+  recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
 }
 
-// The acknowledgement for the quote and version on screen, or null (none, another quote or version, a job running).
-function recoveryCleanMarker() {
+// The draft the server holds once it merged a tick or X's decisions (the line-decisions payload) into the acknowledged
+// draft (its comparison key or object), as save_quote_line_decisions in server.py merges them; null when this page
+// cannot tell. A new object: the acknowledged draft is left as it was.
+function lineDecisionServerDraft(acknowledged, payload) {
+  let draft;
+  try {
+    draft = typeof acknowledged === "string" ? JSON.parse(acknowledged) : structuredClone(acknowledged);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(draft) || !isPlainObject(payload) || !Array.isArray(payload.lines) || !Array.isArray(payload.line_items)
+    || !isPlainObject(payload.draft) || !Number.isSafeInteger(payload.draft.outputRevision)) return null;
+  const sections = Array.isArray(draft.quoteBasisSections) ? draft.quoteBasisSections : null;
+  const rows = Array.isArray(draft.lineItems) ? draft.lineItems : null;
+  if ((payload.lines.length && !sections) || (payload.line_items.length && !rows)) return null;
+  for (const decision of payload.lines) {
+    const matches = sections
+      .flatMap((section) => (isPlainObject(section) && section.id === decision.section_id && Array.isArray(section.lines) ? section.lines : []))
+      .filter((line) => isPlainObject(line) && (line.id || "") === decision.id && (line.source_line_item_id || "") === decision.source_line_item_id);
+    if (matches.length !== 1) return null;
+    matches[0].tag = decision.tag;
+    for (const key of ["custom_pricing", "custom_confirmed"]) {
+      if (Object.hasOwn(decision, key)) matches[0][key] = decision[key];
+    }
+  }
+  for (const decision of payload.line_items) {
+    const matches = rows.filter((row) => isPlainObject(row) && row.source_basis_line_id === decision.source_basis_line_id);
+    if (matches.length !== 1) return null;
+    for (const [key, value] of Object.entries(decision)) {
+      if (key === "source_basis_line_id") continue;
+      if (value === null) delete matches[0][key];
+      else matches[0][key] = value;
+    }
+  }
+  draft.basisConfirmed = false;
+  const savedRevision = Number.isSafeInteger(draft.outputRevision) && draft.outputRevision >= 0 ? draft.outputRevision : 0;
+  draft.outputRevision = Math.max(payload.draft.outputRevision, savedRevision + 1);
+  for (const key of ["outputRows", "originalOutputRows"]) {
+    if (Object.hasOwn(payload.draft, key)) draft[key] = [];
+  }
+  // The server rebuilds the basis text from the sections; this page's draft holds the same projection of them.
+  let basis;
+  try { basis = canonicalQuoteBasis(quoteBasisFromSections(sections || [])); } catch { return null; }
+  if (!Object.keys(basis).length) return null;
+  draft.quoteBasis = basis;
+  return draft;
+}
+
+// The acknowledgement for the quote and version on screen, or null (none, or another quote or version).
+function recoveryAcknowledgement() {
   const acknowledged = recoveryAcknowledgedDraft;
   if (!acknowledged.fingerprint || acknowledged.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
-    || acknowledged.version !== state.pricingDraftVersion || state.activeJob) return null;
+    || acknowledged.version !== state.pricingDraftVersion) return null;
   return { version: acknowledged.version, draft: acknowledged.fingerprint };
 }
 
-// The version this tab's draft matches on the server, or "" when it may hold something the server lacks: an edit not
-// yet acknowledged, a refused save, or a job still running. Serialises the draft once; used after a refresh only.
-function recoveryCleanDraftVersion() {
-  const marker = recoveryCleanMarker();
-  return marker && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === marker.draft ? marker.version : "";
+// True while the page holds work beside its draft: a job running, or a Quote Basis chat proposal not yet applied or
+// discarded (paid AI output only this page holds).
+function recoveryWorkIsOpen(basisChat = state.basisChat) {
+  return Boolean(state.activeJob || basisChat?.proposal || basisChat?.authorityOwner);
 }
 
-// The browser copy written to this tab's record: the snapshot and what the server last acknowledged for it.
+// The version this tab's draft matches on the server, or "" when it may hold something the server lacks: an edit not
+// yet acknowledged, a refused save, or open work. Serialises the draft once; used after a refresh only.
+function recoveryCleanDraftVersion() {
+  const acknowledged = recoveryWorkIsOpen() ? null : recoveryAcknowledgement();
+  return acknowledged && recoveryDraftFingerprint(quoteSessionDraftComparisonKey()) === acknowledged.draft ? acknowledged.version : "";
+}
+
+// The browser copy written to this tab's record: the snapshot and what the server last acknowledged for it. Open work is
+// marked beside the acknowledgement, not instead of it: once a proposal is discarded the copy is as saved as before.
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
-  return { ...snapshot, cleanAt: recoveryCleanMarker() };
+  const acknowledged = recoveryAcknowledgement();
+  return { ...snapshot, cleanAt: acknowledged ? { ...acknowledged, open: recoveryWorkIsOpen(snapshot.basisChat) } : null };
 }
 
 // This tab's quote copy and files only: other tabs keep theirs (#209).
@@ -5044,6 +5381,14 @@ async function purgeBrowserRecoveryState() {
   browserTabRecovery.removeAllRecords();
   clearLastSelectionState();
   await clearAllSessionFiles().catch(() => {});
+}
+
+// Another sign-in's file found in the earlier build's store after this page opened: other tabs' copies and files and the
+// earlier build's go, as at boot. This tab's copy was checked against its own sign-in at boot, so it and its work stay.
+async function purgeOtherTabsRecoveryState(scope) {
+  if (currentBrowserRecoveryScope() !== scope || state.isSigningOut || state.isRecoveryScopeTransitioning) return;
+  const tabIds = browserTabRecovery.removeAllRecords({ keepOwn: true });
+  await Promise.all([clearSessionFiles(tabIds), earlierSessionFiles.clear()]);
 }
 
 function saveSessionState() {
@@ -5578,8 +5923,9 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     quoteDetailsWithFallbackDefaults(selectedPreset()?.details || {}, savedQuoteDetails, { preserveSavedState: true }),
     { preserveMissingLogo: true, serverFiles: options.serverFiles }
   );
-  applyQuoteDetails(restoredQuoteDetails, { includeLogo: true, clearLogo: true });
+  applyQuoteDetails(restoredQuoteDetails, { includeLogo: true, clearLogo: true, keepUnloadedLogo: true });
   state.images = await restoreSessionImages(restoredState.images, options.serverFiles ?? null);
+  draftFileContents.noteServerFiles(targetSessionId, options.serverFiles ?? null);
   const restoredBasis = typeof canonicalQuoteBasis === "function"
     ? canonicalQuoteBasis(restoredState.quoteBasis || {})
     : cloneQuoteBasis(restoredState.quoteBasis || {});
@@ -5718,12 +6064,14 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   renderQuoteCommercialReviewState();
   // The server's own copy holds nothing unsaved. This tab's copy holds nothing unsaved when the draft it stored is the
   // one the server acknowledged (its marker), compared as saved, before restoring normalised it. Either way the
-  // acknowledgement is then taken from the draft as restored, which recoveryCleanDraftVersion compares against.
+  // acknowledgement is then taken from the draft as restored, which recoveryCleanDraftVersion compares against. A copy
+  // whose open work did not come back with it (an interrupted job) is not taken as saved.
   const restoredVersion = state.pricingDraftVersion;
   const loadedFromServer = Boolean(options.sessionId) && validQuoteDraftVersion(restoredVersion) && restoredVersion === options.serverDraftVersion;
   const savedMarker = isOwnedBrowserSnapshot && isPlainObject(savedState.cleanAt) ? savedState.cleanAt : null;
   let copyMatchesMarker = false;
-  if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string") {
+  if (!loadedFromServer && savedMarker && savedMarker.version === restoredVersion && typeof savedMarker.draft === "string"
+    && (savedMarker.open !== true || recoveryWorkIsOpen())) {
     try {
       copyMatchesMarker = recoveryDraftFingerprint(quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: savedState })))
         === savedMarker.draft;
@@ -5805,7 +6153,12 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const session = isPlainObject(data?.quote_session) ? data.quote_session : null;
   if (!ok || !session || safeQuoteSessionId(session.session_id || "") !== sessionId || recoveryEpoch !== browserRecoveryEpoch
     || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || state.pricingDraftVersion !== version
-    || !validQuoteDraftVersion(session.draft_version) || session.draft_version === version) return;
+    || !validQuoteDraftVersion(session.draft_version)) return;
+  if (session.draft_version === version) {
+    // The same draft: the server's files fill in those this browser could not give.
+    await draftFileContents.takeServerFiles(sessionId, session.draft_files);
+    return;
+  }
   if (clean) {
     const view = state.activeAppView;
     if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote" }) === true) {
@@ -6114,7 +6467,7 @@ function clearPendingProfilePack() {
 
 function renderHeaderLogoPreview() {
   if (!elements.headerLogoPreview) return;
-  if (state.headerLogo) {
+  if (state.headerLogo?.data_url) {
     elements.headerLogoPreview.classList.add("has-logo");
     elements.headerLogoPreview.innerHTML = `<img src="${escapeHtml(state.headerLogo.data_url)}" alt="Selected header logo preview">`;
     return;
@@ -15271,6 +15624,14 @@ async function handleBasisChatSubmit(event) {
   if (!elements.basisChatOverlay.hidden) appendBasisChatMessage("assistant", GENERIC_FAILURE_MESSAGE);
 }
 
+// The browser copy is saved too, so the dropped proposal does not come back on refresh.
+function dropBasisChatProposal(message) {
+  invalidateBasisChatAuthority();
+  resetBasisChatProposal();
+  appendBasisChatMessage("assistant", message);
+  saveSessionState();
+}
+
 function applyBasisChatProposal() {
   const proposal = state.basisChat.proposal;
   if (!proposal) return;
@@ -15286,16 +15647,12 @@ function applyBasisChatProposal() {
     if (!basisChatAuthorityStrictEqual(owner.origin, admitted._origin)
       || !basisChatAuthorityStrictEqual(owner.lineage, admitted._lineage)) throw new TypeError("Basis proposal owner is stale.");
   } catch (_error) {
-    invalidateBasisChatAuthority();
-    resetBasisChatProposal();
-    appendBasisChatMessage("assistant", "This proposal is stale. Please request the line change again.");
+    dropBasisChatProposal("This proposal is stale. Please request the line change again.");
     return;
   }
   const revised = applyRevisedRow(admitted);
   if (!revised) {
-    invalidateBasisChatAuthority();
-    resetBasisChatProposal();
-    appendBasisChatMessage("assistant", "This proposal is stale. Please request the line change again.");
+    dropBasisChatProposal("This proposal is stale. Please request the line change again.");
     return;
   }
   state.basisConfirmed = false;
@@ -15406,9 +15763,7 @@ function revisedLineDropsCataloguePrice(before, after, row = null) {
 }
 
 function keepCurrentBasis() {
-  invalidateBasisChatAuthority();
-  resetBasisChatProposal();
-  appendBasisChatMessage("assistant", "Kept the current quote basis unchanged.");
+  dropBasisChatProposal("Kept the current quote basis unchanged.");
 }
 
 function missingCustomerFields() {
@@ -15589,7 +15944,7 @@ function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
   const acknowledged = recoveryAcknowledgedDraft;
   rememberPricingSelectionAcknowledgement({ session }, "");
   if (acknowledged.sessionId === sessionId && acknowledged.version === submittedVersion) {
-    setRecoveryAcknowledgedDraft(sessionId, session.draft_version, acknowledged.fingerprint);
+    setRecoveryAcknowledgedDraft(sessionId, session.draft_version, acknowledged.fingerprint, acknowledged.draft);
   }
 }
 
@@ -16746,7 +17101,7 @@ function currentQuoteSessionPayload(options = {}) {
   };
   if (options.includeDraftState === true && quoteSessionDraftStateCanSave()) {
     payload.draft_state = options.draftState || currentQuoteSessionDraftState();
-    if (options.includeDraftFiles !== false) {
+    if (options.includeDraftFiles !== false && !draftFileContents.holdsBackList()) {
       payload.draft_files = Array.isArray(options.draftFiles)
         ? options.draftFiles
         : sessionFileRecordsFromDraft();
@@ -16806,8 +17161,9 @@ async function saveCurrentQuoteSession(options = {}) {
   const payloadDraftKey = payload.draft_state
     ? quoteSessionDraftComparisonKey(payload.draft_state)
     : "";
-  const payloadDraftFileKey = Array.isArray(payload.draft_files)
-    ? quoteSessionDraftFileComparisonKey(payload.draft_files)
+  // A list held back (DraftFileContents) counts as sent until the page's files change: the same draft is saved once.
+  const payloadDraftFileKey = payload.draft_state && options.includeDraftFiles !== false
+    ? quoteSessionDraftFileComparisonKey(payload.draft_files || options.draftFiles)
     : null;
   const savePromise = (async () => {
     const result = await postJson("/api/quote-sessions", payload, {
@@ -16837,10 +17193,14 @@ async function saveCurrentQuoteSession(options = {}) {
     if (payloadDraftKey) {
       rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey, payloadDraftFileKey);
     }
+    if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files);
     // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
     if (payloadDraftKey) rememberRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, payloadDraftKey);
-    else setRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, recoveryAcknowledgedDraft.sessionId === savedSessionId
-      && recoveryAcknowledgedDraft.version === expectedVersion ? recoveryAcknowledgedDraft.fingerprint : "");
+    else {
+      const kept = recoveryAcknowledgedDraft.sessionId === savedSessionId && recoveryAcknowledgedDraft.version === expectedVersion
+        ? recoveryAcknowledgedDraft : { fingerprint: "", draft: "" };
+      setRecoveryAcknowledgedDraft(savedSessionId, session.draft_version, kept.fingerprint, kept.draft);
+    }
     if (currentQuoteSessionIsRestoredFromDashboard()) {
       state.quoteSessionRestoredDraftKey = payloadDraftKey || state.quoteSessionRestoredDraftKey;
     }
@@ -17130,6 +17490,10 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     if (!request) return { wholeQuote: true };
     const expectedVersion = request.payload.expected_draft_version;
     const recoveryEpoch = browserRecoveryEpoch;
+    // The draft the server will hold if it saves this, worked out from the draft it acknowledged at this version.
+    const acknowledged = recoveryAcknowledgedDraft;
+    const serverDraft = acknowledged.sessionId === sessionId && acknowledged.version === expectedVersion && acknowledged.draft
+      ? lineDecisionServerDraft(acknowledged.draft, request.payload) : null;
     state.quoteSessionLoadError = "";
     recordSavedExclusions(sessionId, [{ lines: request.savedLines }]);
     const result = await postJson("/api/quote-sessions/line-decisions", request.payload, { persistSession: false, sessionId });
@@ -17149,8 +17513,10 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     state.pricingDraftVersion = session.draft_version;
     // The saved draft is no longer the one last sent whole, so the next whole-quote save is never skipped.
     quoteSessionConfirmedDraftKey = "";
-    // Nor is it known to equal this page's draft: a refresh keeps the copy and asks until a whole-quote save.
-    forgetRecoveryAcknowledgedDraft();
+    // What the server now holds: the acknowledged draft with these decisions merged. A refresh replaces this page's copy
+    // with a newer server copy only while the page's draft still equals it; unknown, the refresh keeps the copy and asks.
+    if (serverDraft) setRecoveryAcknowledgedDraft(sessionId, session.draft_version, recoveryDraftValueFingerprint(serverDraft), serverDraft);
+    else forgetRecoveryAcknowledgedDraft();
     saveSessionState();
     return session;
   })();
@@ -17817,7 +18183,9 @@ function mergeDashboardDraftImagesWithAvailablePayloads(draftState = {}, availab
       && dashboardDraftImagePayloadMatches(candidate, image)
     ));
     if (payloadIndex < 0 && payloadImages.length > 0 && !usedPayloadIndexes.has(index)) {
-      payloadIndex = payloadImages.findIndex((_, candidateIndex) => !usedPayloadIndexes.has(candidateIndex));
+      // Never the content of another file the draft names: that one would show under this one's name.
+      payloadIndex = payloadImages.findIndex((candidate, candidateIndex) => !usedPayloadIndexes.has(candidateIndex)
+        && !draftImages.some((other) => other !== image && dashboardDraftImagePayloadMatches(candidate, other)));
     }
     const payloadImage = payloadIndex >= 0 ? payloadImages[payloadIndex] : null;
     const dataUrl = String(payloadImage?.data_url || "").trim();
@@ -18138,11 +18506,12 @@ function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
 }
 
 // Saves a quote draft as a new quote under targetSessionId: Duplicate Quote's copy of a saved quote (#445), and the
-// copy of a page that can no longer save to its own quote (#209). The copy keeps the draft's customer, company, Quote
+// copy of a page that can no longer save to its own quote (#209). draftFiles are the source's files, for those the
+// browser's store could not take. The copy keeps the draft's customer, company, Quote
 // Basis decisions and Output, has no Excel or PDF of its own and no source prices: Confirm prices it for itself, and a
 // copy of a confirmed quote is priced in place. Returns { session }, { error } (the message staff see, empty for the
 // save's own), or null once isCurrent() says the work was replaced.
-async function saveDraftAsNewQuote(draftState, targetSessionId, isCurrent) {
+async function saveDraftAsNewQuote(draftState, draftFiles, targetSessionId, isCurrent) {
   const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0;
   const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
   draftState = {
@@ -18161,6 +18530,7 @@ async function saveDraftAsNewQuote(draftState, targetSessionId, isCurrent) {
     sessionId: targetSessionId, forceQuoteView: false, createDraft: true,
   });
   if (!restored) return { error: "This quote session was saved with an incompatible draft format." };
+  await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
@@ -18230,7 +18600,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
     draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
     if (!operationIsCurrent()) return false;
-    const copied = await saveDraftAsNewQuote(draftState, operation.targetSessionId, operationIsCurrent);
+    const copied = await saveDraftAsNewQuote(draftState, draftFiles, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined) {
       if (!state.isPageUnloading) {
@@ -20898,13 +21268,18 @@ class QuoteSaveConflict {
     setDashboardLoadingState(true, { title: "Saving as a new quote", message: "Copying your work on this page into a new quote." });
     let copied = null;
     try {
-      const draftFiles = sessionFileRecordsFromDraft();
-      await persistSessionFiles(draftFiles).catch(() => {});
-      let draftState = { ...currentQuoteSessionDraftState(), activeSidePanel: state.activeSidePanel };
-      draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
-      draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
+      // Files this page names but could not load come from the saved quote; without its answer the copy would lack them.
+      const filesKnown = await draftFileContents.loadFromServer();
       if (!isCurrent()) return false;
-      copied = await saveDraftAsNewQuote(draftState, newClientQuoteSessionId(), isCurrent);
+      if (filesKnown) {
+        const draftFiles = sessionFileRecordsFromDraft();
+        await persistSessionFiles(draftFiles).catch(() => {});
+        let draftState = { ...currentQuoteSessionDraftState(), activeSidePanel: state.activeSidePanel };
+        draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
+        draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
+        if (!isCurrent()) return false;
+        copied = await saveDraftAsNewQuote(draftState, draftFiles, newClientQuoteSessionId(), isCurrent);
+      } else copied = { error: "" };
     } finally {
       if (isCurrent()) {
         state.quoteSessionRestoreBusy = false;
@@ -21747,6 +22122,7 @@ async function boot() {
   // This tab's id comes first: every record read below is this tab's own. A duplicated tab starts with none.
   const { duplicate } = await browserTabRecovery.start();
   let adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
+  let earlierFiles = Promise.resolve([]);
   clearSessionFiles(browserTabRecovery.removeIdleTabRecords()).catch(() => {});
   try {
     sessionReady = await initializeSession();
@@ -21754,11 +22130,14 @@ async function boot() {
     void whatsNewPanel.load();
     // Another sign-in's copy or files in any tab, even one this fresh tab never held, are all removed first (#209).
     const recoveryScope = currentBrowserRecoveryScope();
-    if (recoveryScope && (browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFilesHoldOtherScope(recoveryScope))) {
-      await purgeBrowserRecoveryState();
-      adoptedLegacyCopy = false;
+    if (recoveryScope) {
+      let otherScope = browserTabRecovery.holdsOtherScope(recoveryScope) || await sessionFileScopes.holdsOtherScope(recoveryScope);
+      if (!otherScope) ({ otherScope, files: earlierFiles } = await settleEarlierSessionFiles(recoveryScope));
+      if (otherScope) {
+        await purgeBrowserRecoveryState();
+        adoptedLegacyCopy = false;
+      }
     }
-    if (adoptedLegacyCopy) await adoptLegacySessionFiles();
     workspaceView = restoredWorkspaceViewState();
     newSignIn = workspaceViewIsFromEarlierSignIn(workspaceView);
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
@@ -21784,6 +22163,7 @@ async function boot() {
     const quoteRestored = await setInitialValues();
     if (workspaceView) applyWorkspaceViewState(workspaceView, { quoteRestored });
     if (quoteRestored) await reconcileRestoredQuoteWithServer({ adoptedLegacyCopy });
+    earlierFiles.then((files) => draftFileContents.load(files)).catch(() => {});
     if (state.activeAppView === "quote") showQuoteFlow();
     else showDashboard({ load: false });
     checkHealth();

@@ -35833,6 +35833,19 @@ def generation_input_binding(
     }
 
 
+def service_export_input_binding(inputs: QuoteRenderInputs, payload: dict[str, Any]) -> dict[str, Any]:
+    """What one quote-service export consumed (#209, #306 D2b): the staff generation's binding of the same render.
+
+    Profile, layout, catalogue file, currency and template come from what the generator was handed, as for staff.
+    A service request has no quote session, so its commercial-state digest and draft version stay empty here, as
+    for a staff run without one; the service binds its own instead (the basis revision and a digest of the priced
+    rows the export rendered: `webapp/quote_steps.py`).
+    """
+    return project_generation_input_binding(generation_input_binding(
+        inputs, payload, publication_patch=None, admitted_draft_version="", draft_version_checked=False,
+    ))
+
+
 def render_quote_files(
     payload: dict[str, Any],
     *,
