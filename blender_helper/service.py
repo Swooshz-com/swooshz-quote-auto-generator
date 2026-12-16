@@ -8,7 +8,8 @@ empty folders, CPU threads, file-size and open-file limits and a time limit, and
 killed when the time runs out. Its outputs are checked again here before they are returned. Contract, controls
 and measurements: docs/blender-helper.md.
 
-POST /v1/convert   body: the file; headers X-Helper-Kind, X-Helper-Time, X-Helper-Signature
+POST /v1/convert   body: the file; headers X-Helper-Kind, X-Helper-Time, X-Helper-Nonce,
+                   X-Helper-Signature
 GET  /healthz      {"ok": true, "blender": "<version>"}
 """
 from __future__ import annotations
@@ -32,7 +33,7 @@ import sys
 import threading
 import time
 
-SIGNATURE_VERSION = "sqag-helper-v1"
+SIGNATURE_VERSION = "sqag-helper-v2"
 KINDS = ("blend", "fbx", "3ds", "obj", "glb")
 # The saved upload's file name per kind: fixed names, never built from request text.
 INPUT_NAMES = {kind: f"input.{kind}" for kind in KINDS}
@@ -46,6 +47,7 @@ MAX_OBJECTS = 500
 MAX_PROPERTIES = 16
 PR_SET_DUMPABLE = 4
 _HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_NONCE = re.compile(r"[0-9a-f]{32}", re.ASCII)
 _DIGITS = re.compile(r"[0-9]{1,12}", re.ASCII)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _CAUSE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}", re.ASCII)
@@ -126,9 +128,10 @@ class Settings:
         )
 
 
-def signature(key: bytes, timestamp: str, kind: str, digest: str) -> str:
-    """The request signature; client.py computes the same."""
-    message = f"{SIGNATURE_VERSION}\n{timestamp}\n{kind}\n{digest}".encode("ascii")
+def signature(key: bytes, timestamp: str, nonce: str, kind: str, digest: str) -> str:
+    """The request signature; client.py computes the same. The nonce, random per request, tells the same file
+    sent twice in one second from a copied request."""
+    message = f"{SIGNATURE_VERSION}\n{timestamp}\n{nonce}\n{kind}\n{digest}".encode("ascii")
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
@@ -354,8 +357,10 @@ class HelperService:
             with self._state:
                 self._admitted -= 1
 
-    def check_headers(self, kind, timestamp, signature_value, length):
+    def check_headers(self, kind, timestamp, nonce, signature_value, length):
         if kind not in KINDS or not isinstance(timestamp, str) or not _DIGITS.fullmatch(timestamp):
+            raise Refused("bad_request")
+        if not isinstance(nonce, str) or not _NONCE.fullmatch(nonce):
             raise Refused("bad_request")
         if not isinstance(signature_value, str) or not _HEX64.fullmatch(signature_value):
             raise Refused("unauthorised")
@@ -372,9 +377,9 @@ class HelperService:
         anyway, so a slow body cannot hold an admission place for longer."""
         return max(0.0, int(timestamp) + self.settings.clock_skew - self.clock())
 
-    def verify(self, kind, timestamp, signature_value, digest):
+    def verify(self, kind, timestamp, nonce, signature_value, digest):
         """After the body: the signature matches, is still inside its time window, and was not used before."""
-        expected = signature(self.settings.key, timestamp, kind, digest)
+        expected = signature(self.settings.key, timestamp, nonce, kind, digest)
         if not hmac.compare_digest(expected, signature_value):
             raise Refused("unauthorised", cause="signature")
         now = self.clock()
@@ -471,7 +476,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "Transfer-Encoding" in self.headers:
             raise Refused("bad_request")
         return self.service.check_headers(
-            self.headers.get("X-Helper-Kind"), self.headers.get("X-Helper-Time"),
+            self.headers.get("X-Helper-Kind"), self.headers.get("X-Helper-Time"), self.headers.get("X-Helper-Nonce"),
             self.headers.get("X-Helper-Signature"), self.headers.get("Content-Length"))
 
     def handle_expect_100(self):
@@ -491,12 +496,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             length = self._checked_headers()
             kind = self.headers.get("X-Helper-Kind")
             timestamp = self.headers.get("X-Helper-Time")
+            nonce = self.headers.get("X-Helper-Nonce")
             signed = self.headers.get("X-Helper-Signature")
             deadline = time.monotonic() + self.service.receive_seconds(timestamp)
             with self.service.admitted(), self.service.job() as job:
                 input_path = os.path.join(job, INPUT_NAMES[kind])
                 digest = self._receive(input_path, length, deadline)
-                self.service.verify(kind, timestamp, signed, digest)
+                self.service.verify(kind, timestamp, nonce, signed, digest)
                 with open(input_path, "rb") as handle:
                     if not kind_matches(kind, handle.read(65536)):
                         raise Refused("wrong_kind")

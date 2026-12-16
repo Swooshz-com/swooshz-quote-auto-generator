@@ -1,0 +1,75 @@
+{
+  "schema": "sqag-quote-labels/v1",
+  "stage": "mapped",
+  "previous_digest": "sha256:af445ecf701ec94559a5e4920e7f52dca7c354153fc2c6771ac8903434f80c5c",
+  "jobs": [
+    {
+      "job_id": "job-01",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "labels": [
+        {
+          "label_id": "label-1",
+          "mapping": "direct",
+          "rows": [
+            "example-01"
+          ]
+        },
+        {
+          "label_id": "label-2",
+          "mapping": "alternatives",
+          "rows": [
+            "example-03",
+            "example-04"
+          ]
+        },
+        {
+          "label_id": "label-3",
+          "mapping": "alternatives",
+          "rows": [
+            "example-03",
+            "example-04"
+          ]
+        },
+        {
+          "label_id": "label-4",
+          "mapping": "no_row",
+          "rows": []
+        },
+        {
+          "label_id": "label-5",
+          "mapping": "direct",
+          "rows": [
+            "example-07"
+          ]
+        }
+      ]
+    },
+    {
+      "job_id": "job-02",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "labels": [
+        {
+          "label_id": "label-1",
+          "mapping": "direct",
+          "rows": [
+            "example-02"
+          ]
+        },
+        {
+          "label_id": "label-2",
+          "mapping": "direct",
+          "rows": [
+            "example-05"
+          ]
+        },
+        {
+          "label_id": "label-3",
+          "mapping": "derivation_only",
+          "rows": [
+            "example-03"
+          ]
+        }
+      ]
+    }
+  ]
+}

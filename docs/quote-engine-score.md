@@ -1,0 +1,220 @@
+# Scoring AI quotes against a person's labels
+
+`scripts/score_quote_engine.py` compares the quotes a draft engine produced with labels a person made, per
+job and per engine. It runs offline: no database, no AI call. Labels, quotes and links can hold customer
+content, so they stay in the private store or on the rehearsal copy, never in this repository. The report
+holds ids, counts, digests, percentages, and AI cost and time only.
+
+Making the labels takes someone who knows booths, not code. [Step by step](#step-by-step) goes through it
+with the made-up jobs in [examples/quote-engine-score](examples/quote-engine-score/).
+
+## Step by step
+
+You need Python 3.12 or later, a copy of this repository, and a text editor for the `.json` files (VS Code or
+Notepad, not Word). Open a terminal in the repository folder and go to the example:
+
+    cd docs/examples/quote-engine-score
+
+Run the commands below there first, as they are. For real jobs, copy the example files to a folder in the
+private store, change them step by step, and write the full path of this repository in place of `../../..`.
+
+A command that says `These files can be used` found no mistake it can see. Otherwise it says which place in which
+file to correct: `scope labels.jobs[0].labels[2]` is the third object of the first job, since it counts from 0.
+
+A **digest** is a fingerprint of a file (`sha256:` and 64 characters). Any change to the file, even saving it
+again in another editor, gives it another digest. So once a step is done, leave its file alone.
+
+**1. Get the pricing reference the quotes will use.** Whoever prepares the rehearsal copy gives you
+`pricing-reference.json`: the `payload_json` of that reference's row in `sqag_pricing_references`, saved
+unchanged. To look rows up by eye, use Settings > Pricing Reference > Export Selected in the app: the workbook's
+`id` column holds the row ids the labels need. This command shows the file's `reference_digest`, which
+`mapped.json` and `confirmed.json` need:
+
+    python ../../../scripts/score_quote_engine.py --reference pricing-reference.json
+
+**2. List what must be quoted, in `scope.json`.** Look at the renders and the brief only: not the AI's answer,
+the staff quote or the pricing reference. List every object the quote should price, once each, however many views show it.
+
+- Describe it in `seen_as` in your own words, so you can find it again.
+- Give a `quantity` and `unit` wherever the renders or the brief allow: 18 `sqm` of wall, 4 `nos` chairs, 1 `nos`
+  for a single counter. Leave both out when nobody can tell. An object without a size is not checked for size.
+- Two like objects can be one label of 2 or two labels of 1: either is fine, and so is a quote with one row of 2
+  or two rows. Use two labels when they might be told apart, such as a left and a right counter.
+- Set `all_scope_listed` to `true` only when nothing is left unlisted.
+
+Then check the file, which also shows its digest for `previous_digest` in the next one:
+
+    python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json
+
+**3. Look each object up, in `mapped.json`.** Search the whole reference for every object of `scope.json`, no more
+and no fewer, and give it a `mapping` and its `rows` ([table below](#the-label-files)). Use `uncertain` when you
+cannot settle it: a guess makes the score wrong, while an unsettled object only makes it partial. Then:
+
+    python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json
+
+**4. Compare with staff's final quote, in `confirmed.json`.** Add what was missed, correct what was wrong, and mark
+what staff deliberately kept out of the quote `"excluded": true`. Nothing may be dropped. The owner then goes
+through each job, and only their yes turns its `owner_confirmed` to `true`. Then:
+
+    python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json confirmed.json
+
+**5. Post the digest, then run the engines.** Post the `confirmed labels` digest the last command showed as a
+comment on this repository's GitHub issue "Better price-reference matching in the AI analysis, with exhibition trade know-how (curved from straight)",
+**before** any engine drafts these jobs. That comment is the proof that the labels were final first. Keep all
+three files as they are. After the run, whoever ran it gives you `results.json`. Check it and note its digest:
+
+    python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json confirmed.json --results results.json
+
+**6. Link each quote line to its object, in `links.json`, and score.** Put in the digests of `confirmed.json`
+and `results.json`, then every line of every quote by its `line_id`, with the object it stands for in `label_id`:
+
+- one object: `"label-1"`;
+- like objects: every line for any of them gets the same list, such as `["label-2", "label-3"]`, whether the
+  quote has one row of 2 or two rows. The scorer shares the quantity out, and refuses a row of 2 that is linked
+  to only one of two like objects when no line is linked to the other;
+- nothing in the renders: `null`.
+
+Judge what the line is for, not whether its row or price is right: the scorer does that. Take the digest after
+`--posted-digest` from the comment on the issue, not from your file:
+
+    python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json confirmed.json --posted-digest sha256:b4f37632e584ced5fc8fac0c5ae1c8b50c200f302c5468a8582476b525448bfa --results results.json --links links.json --out score.json
+
+For the example it prints, among other lines:
+
+    one_stage: 2 jobs, 0 failed, 0 missing; covered lines matched 4 of 5; left out though a row exists 0 of 5; unpriced though a row exists 0 of 5; wrong matches 1 of 5; quantities right 5 of 7; units right 6 of 7; duplicated lines 0 of 7; labels not settled 0 of 8
+    two_stage: 2 jobs, 0 failed, 0 missing; covered lines matched 5 of 5; left out though a row exists 0 of 5; unpriced though a row exists 0 of 5; wrong matches 0 of 4; quantities right 7 of 7; units right 7 of 7; duplicated lines 0 of 6; labels not settled 0 of 8
+
+Here `one_stage` priced the low chairs as bar stools (the wrong match), quoted 10 sqm of a 12 sqm wall, and left
+out the curved counter. The two like counters are right in both quotes: two rows in one, one row of 2 in the other.
+`score.json` names each of these places under `to_check`. A report is never overwritten: delete the example's
+`score.json` to run the command again.
+
+## The label files
+
+Each stage is its own file and is not changed once the next one starts. It names the file before it by digest
+(`previous_digest`), and the scorer refuses a file that does not fit the one before.
+
+| `stage` | Made from | Holds |
+| --- | --- | --- |
+| `scope` | the renders and the brief only | every object to be quoted, with its size |
+| `mapped` | the whole pricing reference | what it holds for each of those objects |
+| `confirmed` | staff's final quote, then the owner | the list as corrected, with what was kept out; the report counts labels added or changed |
+
+The scorer takes the first file, the first two or all three, in order, and says which stage the labels reached.
+A `confirmed` file alone is also accepted, for labels copied from staff's final quote. Those cannot show scope
+that quote lacks, so the figures that rest on a full list of objects then stay `partly_measured`.
+
+Every file has `schema` (`sqag-quote-labels/v1`), `stage`, `previous_digest` (`null` in the first file) and
+`jobs`. Each job has a `job_id` (`job-<number>`, or the app's own `quote-<24 hex digits>`; never a name) and
+`labels`, plus `all_scope_listed` in `scope`, `reference_digest` in the other two, and `owner_confirmed` in
+`confirmed`. Each label has:
+
+| Field | Stage | Meaning |
+| --- | --- | --- |
+| `label_id` | all | `label-<number>`, the same in every stage |
+| `quantity`, `unit` | `scope`, `confirmed` | the size; left out when the renders and brief give none |
+| `seen_as` | `scope`, `confirmed` | the person's own words, to find the object again; never reported |
+| `mapping`, `rows` | `mapped`, `confirmed` | what the reference holds, as below |
+| `excluded` | `confirmed` | `true` for an object staff deliberately keep out of the quote |
+
+| `mapping` | `rows` | In the score |
+| --- | --- | --- |
+| `direct` | its one row | covered: that row is right, any other is wrong |
+| `alternatives` | every row that is valid, two or more | covered: any of them is right |
+| `derivation_only` | the rows a price could be worked out from | not covered: the quote should leave it unpriced, and a plain match to those rows is wrong |
+| `no_row` | none | the quote should list it and leave it unpriced |
+| `uncertain` | any found, or none | judges nothing, is counted, and keeps the figures it could change `partly_measured` |
+
+**Labels final before the run.** The digests in the files only show that they fit together: all of them could
+still be made again after someone saw the answers. What rules that out is the digest posted on the issue before
+the run. With `--posted-digest` the scorer refuses labels that do not match it and the report says
+`labels_frozen: matches_posted_digest`. Without it the report says `not_checked`, and such a score cannot decide
+anything. Whoever reads the report checks that the digest and the comment's time are the ones on the issue.
+
+## Results and links
+
+`results.json` (`sqag-quote-results/v1`) holds `results`, one entry per job and engine:
+
+- `job_id`, `engine` (`one_stage` or `two_stage`) and `reference_digest`;
+- `outcome`: the quote outcome from `webapp/quote_outcome.py`, or `null` when the draft failed;
+- `ai`, when known: `cost_usd` and `seconds` for the whole draft, every AI call, retry and local step included.
+  Leave out a figure nobody measured: a finished draft with 0 is refused;
+- `staff_final`, when there is one: the `outcome` of staff's final quote, and `same_draft`, whether staff edited
+  it from this very draft.
+
+`links.json` (`sqag-quote-links/v1`) holds `labels_digest`, `results_digest` and, per quote, every `line_id` with
+its `label_id`. `staff_lines` does the same for staff's final quote when it came from another draft and its value
+is to be compared line by line. A changed label or quote file makes the links invalid.
+
+Without links the scorer can only compare the matched rows as a set. Two swapped rows then look right, so
+those figures read `partly_measured` and prove no target.
+
+## What is reported
+
+Each figure has a `status`, a `count` out of `of`, and a percentage rounded down.
+
+- `measured`: every label the figure rests on is settled, and every job is in it.
+- `partly_measured`: some labels are undecided, unlisted or without a size, some jobs are not in it, or there are
+  no links. It proves no target.
+- `not_measured`: unknown. It holds nulls, never zero.
+
+A failed draft (`failed`), or a job an engine has no result for (`missing`), is scored as a quote with nothing in
+it: every object of that job counts as left out, for its match and its size. An engine with no result at all is
+still named, with `no_results` true and every job missing.
+
+| Figure | Counts |
+| --- | --- |
+| `covered_matched`, `missed` | covered labels that got, or did not get, a right row |
+| `left_out_with_match` | covered labels with no line in the quote; part of `missed` |
+| `unpriced_with_match` | covered labels whose line the quote left unpriced; part of `missed` |
+| `wrong_matches` | quote lines with a row that is not right for their label, or for nothing in the renders (only when all scope is listed) |
+| `unjudged_matches` | quote lines with a row the labels cannot judge; while there are any, `wrong_matches` is partial |
+| `left_out` | all labels with no line in the quote, covered or not |
+| `abstained`, `derivation_unpriced` | `no_row` and `derivation_only` labels that the quote listed and left unpriced |
+| `uncertain_labels` | labels the person could not settle |
+| `duplicated_lines` | lines charged on top of everything their objects need |
+| `excluded_scope_matches` | right rows for excluded objects |
+| `quantity_agrees`, `unit_agrees` | labels quoted at their size, all their lines added up; one left out does not agree, and neither does the same number in another unit |
+| `staff_corrections` | what staff changed, only when their quote was edited from this draft |
+| `value_difference` | the engine's priced lines against staff's final total, as a signed percentage; opposite errors cancel |
+| `line_value_difference` | every line's absolute difference added up, as a percentage of the same total, so nothing cancels; lines pair by id in the same draft, else by label |
+| `ai_cost`, `ai_time` | an engine's own US dollars and seconds: means and p95 over the drafts it finished; `usd_total` includes failed ones |
+| `paired_cost`, `paired_time` | the same for both engines, over only the jobs both of them drafted |
+| `priced_from_reference` | per quote, lines priced from a reference row |
+
+Figures about matches count quote lines; the others count labels. So the bases of two engines differ for
+`wrong_matches` and `duplicated_lines`, and are the same for the rest.
+
+**Like objects and duplicates.** A line stands for as many of its labels as its quantity covers. When the lines
+already cover every object, a further line is a duplicate. It also makes the size of its object wrong, because
+the customer would pay for both. Where a label has no size, or the lines are in another unit, nobody can tell a
+split row from a double charge: `to_check` then says `possible_duplicate` and the figure is partial.
+
+**Staff corrections.** `row_replaced`, `row_added` and `row_removed` are about the reference row.
+`priced_by_hand`, `marked_included` and `left_to_price_later` are what staff did with a line that has no row.
+`quantity_changed`, `unit_changed`, `line_removed` and `line_added` are the rest. `lines_corrected` counts
+each line once, out of `quote_lines`. Lines the app never sends to Output and that hold no row, price or size are
+notes or bare suggestions: they are counted as `note_lines`, not as corrections. Staff correcting nothing is not
+proof of no wrong matches.
+
+`to_check` lists, by label id and the line's place in the outcome: `wrong_match`, `unjudged_match`,
+`unpriced_with_match`, `left_out`, `duplicated_line`, `possible_duplicate` and `wrong_size`. `paired_runs`
+lists every job with each engine's draft state, cost and time, and the command prints them. Read those: with
+fewer than 20 jobs the nearest-rank p95 is simply the slowest one.
+
+## Which figure answers which gate
+
+The owner's decisions (INT-SQAG-202612130011 and INT-SQAG-202612130012) read these figures. A figure
+answers a gate only when its status is `measured`, `labels_frozen` is `matches_posted_digest`, every job is
+confirmed by the owner, and both engines ran the same jobs.
+
+| Gate | Figure |
+| --- | --- |
+| At least 95% of covered lines matched, and `two_stage` at least as good as `one_stage` | `covered_matched` |
+| Zero wrong matches | `wrong_matches` is 0 |
+| No quantity or unit regressions | `quantity_agrees` and `unit_agrees` of `two_stage` against `one_stage`, then `wrong_size` in `to_check`: an equal total can hide one job better and one worse |
+| Cost per job at or below `one_stage` | `paired_cost` |
+| p95 draft time at most 1.25 times `one_stage` | `paired_time` |
+
+`paired_cost` and `paired_time` leave out a job that either engine failed. Such a job already counts against that
+engine in the first three rows, and `paired_runs` names it.

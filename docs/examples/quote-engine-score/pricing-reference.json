@@ -1,0 +1,63 @@
+{
+  "id": "example-reference",
+  "label": "Made-up example reference",
+  "currency": "SGD",
+  "items": [
+    {
+      "id": "example-01",
+      "section": "Walls",
+      "description": "White painted timber wall",
+      "unit_hint": "sqm",
+      "sale_unit_price": 60
+    },
+    {
+      "id": "example-02",
+      "section": "Walls",
+      "description": "Fabric covered wall",
+      "unit_hint": "sqm",
+      "sale_unit_price": 75
+    },
+    {
+      "id": "example-03",
+      "section": "Counters",
+      "description": "Straight reception counter, 1m",
+      "unit_hint": "nos",
+      "sale_unit_price": 450
+    },
+    {
+      "id": "example-04",
+      "section": "Counters",
+      "description": "Straight reception counter, lockable, 1m",
+      "unit_hint": "nos",
+      "sale_unit_price": 520
+    },
+    {
+      "id": "example-05",
+      "section": "Furniture",
+      "description": "Low lounge chair",
+      "unit_hint": "nos",
+      "sale_unit_price": 90
+    },
+    {
+      "id": "example-06",
+      "section": "Furniture",
+      "description": "High bar stool",
+      "unit_hint": "nos",
+      "sale_unit_price": 45
+    },
+    {
+      "id": "example-07",
+      "section": "Flooring",
+      "description": "Grey carpet tiles",
+      "unit_hint": "sqm",
+      "sale_unit_price": 12
+    },
+    {
+      "id": "example-08",
+      "section": "Flooring",
+      "description": "Raised platform, 100mm",
+      "unit_hint": "sqm",
+      "sale_unit_price": 38
+    }
+  ]
+}

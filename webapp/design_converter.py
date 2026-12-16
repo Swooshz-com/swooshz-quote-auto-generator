@@ -12,7 +12,8 @@ gets back like any other, so staff Upload and the Quotation API end in the same 
 The helper's answer is untrusted input: every field is checked again here (sizes, base64, JPEG and glTF
 signatures, view names, note codes); extra fields are ignored. Refusals are model_intake.IntakeRefused with
 plain messages; their cause codes carry no file content, names or key. A conversion can take up to ten
-minutes, so call it only from a background job, never in a request thread. Standard library only.
+minutes, and up to about half an hour behind two others, so call it only from a background job, never in a
+request thread. Standard library only.
 """
 from __future__ import annotations
 
@@ -32,8 +33,13 @@ KEY_SETTING = "SQAG_BLENDER_HELPER_SIGNING_KEY"
 CONVERTED_KINDS = frozenset({"blend", "fbx", "3ds", "obj"})
 VIEW_NAMES = ("front", "left", "right", "top")
 VIEW_BYTES = 1024 * 1024  # the helper's own cap per picture
-# The helper stops Blender at 600 s; the margin covers sending the file and reading the answer.
-DEADLINE_SECONDS = 660.0
+# The helper runs one conversion at a time, stopped at 600 s, and lets two files wait (blender_helper/service.py,
+# Settings.time_limit and max_waiting; a test keeps these in step). A file it has taken is waited for until its
+# turn is over, never given up while the helper still converts it. The margin covers sending the file (at most
+# the 120 s window of its signature) and reading the answer. A fourth file is refused at once as busy.
+HELPER_SECONDS = 600.0
+HELPER_PLACES = 3
+DEADLINE_SECONDS = HELPER_PLACES * HELPER_SECONDS + 180.0
 MIN_KEY_CHARS = 32
 _NOTE_CODE = re.compile(r"[a-z_]{1,40}", re.ASCII)
 _CAUSE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}", re.ASCII)
