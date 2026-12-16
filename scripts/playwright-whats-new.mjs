@@ -49,8 +49,8 @@ const stub = (page) => page.route("**/api/whats-new", async (route) => {
 const ready = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy
   && typeof whatsNewPanel !== "undefined" && whatsNewPanel.status !== "idle" && !whatsNewPanel.loading, null, { timeout: 60000 });
 
-async function freshPage({ intercept = true, init = null } = {}) {
-  const page = await run.signedInPage();
+async function freshPage({ intercept = true, init = null, address = "" } = {}) {
+  const page = await run.signedInPage({ address });
   if (init) await page.context().addInitScript(init);
   if (intercept) await stub(page);
   // The sign-in page already loaded the app once; load it again with the stub (and any init script) in place.
@@ -606,7 +606,8 @@ try {
   // first load and on a retry, and gives way to whatever the read brings. It never covers notes already shown.
   {
     served = { entries: [] };
-    const page = await freshPage();
+    // Its own client: the cases above can use up the ten sign-ins a minute one client gets.
+    const page = await freshPage({ address: "198.51.100.10" });
     const problems = [];
     const check = (name, ok, detail) => { if (!ok) problems.push({ name, detail }); };
     const LOADING = "Loading updates";
