@@ -167,16 +167,20 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual((unanswered["listsWhileHeld"], unanswered["confirmedWhileHeld"]), ([None], False))
         self.assertEqual((unanswered["lists"], unanswered["files"], unanswered["confirmed"]), ([None, whole], whole, True))
         self.assertEqual(result["reopened"], {"confirmedBySave": True, "confirmedByOtherList": False})
+        self.assertEqual(result["priced"], {"countsAsSaved": True, "withAFileOwed": False})
 
-    def test_a_held_back_list_is_owed_only_when_staff_changed_a_file(self):
+    def test_a_list_is_owed_until_the_server_confirmed_staffs_change(self):
+        # Also when nothing holds the list back any more: no save has sent it yet (PR 568 G2 H2).
         self.assertEqual(run_case(self, "owedFileList"), {
             "unchanged": False, "added": True, "removedBesideALostOne": True, "logoReplaced": True,
-            "refreshedWithAChange": True, "everyLostFileRemoved": False})
+            "refreshedWithAChange": True, "everyLostFileRemoved": True, "serverSaysTheSame": False, "sent": False,
+            "changedWhileSent": True, "lostEverywhere": False})
 
     def test_only_the_apps_own_whole_answer_tells_what_the_server_holds(self):
         # PR 568 G2 H1, M1 and L1. The rendered paths are in scripts/playwright-saved-file-list.mjs.
         result = run_case(self, "readBeforeASave")
-        answered = {"held": False, "owed": False, "loaded": True, "copyMay": True, "limited": True, "askedAgain": 0, "heldAtEnd": False}
+        # The file added stays owed until a save sent it, whatever the server answers (PR 568 G2 H2).
+        answered = {"held": False, "owed": True, "loaded": True, "copyMay": True, "limited": True, "askedAgain": 0, "heldAtEnd": False}
         # No answer: the list stays held back and the added file owed, until the server does answer. One read is enough then.
         unanswered = {"held": True, "owed": True, "loaded": False, "copyMay": False, "limited": True, "askedAgain": 1, "heldAtEnd": False}
         self.assertEqual(result["whole"], answered)
@@ -187,7 +191,7 @@ class TabRecoveryRowsTest(unittest.TestCase):
                 self.assertEqual(result[name], unanswered)
         # A file the server lacks: the list goes without it, no save asks again, and it never gets a removed file's content.
         self.assertEqual(result["lacking"], {"reads": 1, "held": False, "contents": ["", "data:image/png;base64,AQ=="]})
-        self.assertEqual(result["late"], {"reads": 1, "owedMeanwhile": True, "answered": True, "heldAtEnd": False})
+        self.assertEqual(result["late"], {"reads": 1, "owedMeanwhile": True, "answered": True, "heldAtEnd": False, "savesStarted": 1})
         self.assertEqual(result["outdated"], {"used": False, "held": False})
 
     def test_the_servers_logo_stays_while_the_new_one_has_no_content(self):

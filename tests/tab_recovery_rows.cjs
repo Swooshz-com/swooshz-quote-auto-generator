@@ -192,6 +192,7 @@ const cases = {
   async unloadedFiles() {
     const file = (key, content = "") => ({ name: `${key}.png`, session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
     const run = new Function("state", "shown", `
+      const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
       const normalizedContentFingerprint = (value) => String(value || "");
       const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
       const renderFiles = () => shown.push("files");
@@ -246,7 +247,7 @@ const cases = {
       const server = { files: ["image-1", "logo-1"], lists: [], reads: 0, answers: true, held: null, saves: 1 };
       const run = new Function("state", "server", "version", `
         let browserRecoveryEpoch = 0, quoteSessionDraftSaveTimer = null, quoteSessionInitialSavePromise = null, quoteSessionDraftSavePromise = null;
-        let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "", quoteSessionConfirmedDraftFileKey = "";
+        let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "";
         let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
         const window = { setTimeout() {}, clearTimeout() {} };
         const normalizedContentFingerprint = (value) => String(value || "");
@@ -277,12 +278,17 @@ const cases = {
         };
         ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
           "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
-          "quoteSessionDraftComparisonKey", "quoteSessionDraftFileComparisonKey", "rememberConfirmedQuoteSessionDraft", "confirmServerLoadedQuoteSessionDraft",
-          "quoteSessionDraftFilesAreConfirmed", "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "currentQuoteSessionPayload",
+          "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "rememberPricingSelectionAcknowledgement", "confirmServerLoadedQuoteSessionDraft",
+          "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "currentQuoteSessionPayload",
           "saveCurrentQuoteSession", "clearQuoteSessionDraftSaveTimer", "ensureQuoteSession", "saveQuoteSessionDraftState"].map(extract).join("\n")}
         const draftFileContents = new DraftFileContents();
-        const filesAreConfirmed = () => quoteSessionDraftFilesAreConfirmed(state.quoteSessionId, quoteSessionDraftFileComparisonKey());
-        return { draftFileContents, saveQuoteSessionDraftState, ensureQuoteSession, confirmServerLoadedQuoteSessionDraft, filesAreConfirmed };
+        const filesAreConfirmed = () => draftFileContents.listIsConfirmed(state.quoteSessionId, sessionFileRecordsFromDraft());
+        // A price confirmed for a line saves the draft without its files.
+        const confirmPrice = () => {
+          rememberPricingSelectionAcknowledgement({ session: { session_id: state.quoteSessionId, draft_version: version(99), pricing_ledger: { rows: {} } } }, "draft");
+          return recoveryAcknowledgedDraft.sessionId !== "";
+        };
+        return { draftFileContents, saveQuoteSessionDraftState, ensureQuoteSession, confirmServerLoadedQuoteSessionDraft, filesAreConfirmed, confirmPrice };
       `);
       const app = run(state, server, version);
       app.draftFileContents.noteServerFiles(state.quoteSessionId, null);
@@ -324,8 +330,15 @@ const cases = {
     reopened.state.images = [file("image-1", "AQ==")];
     await reopened.app.saveQuoteSessionDraftState();
     const confirmedBySave = reopened.app.filesAreConfirmed();
-    reopened.app.confirmServerLoadedQuoteSessionDraft(reopened.state.quoteSessionId, [file("other-file", "Aw=="), file("logo-1", "AA==")]);
+    reopened.app.draftFileContents.noteServerFiles(reopened.state.quoteSessionId, [file("other-file", "Aw=="), file("logo-1", "AA==")]);
+    reopened.app.confirmServerLoadedQuoteSessionDraft(reopened.state.quoteSessionId);
     results.reopened = { confirmedBySave, confirmedByOtherList: reopened.app.filesAreConfirmed() };
+
+    // The copy counts as saved after a price was confirmed, except while a file added meanwhile is owed.
+    const priced = page();
+    const countsAsSaved = priced.app.confirmPrice();
+    priced.state.images.push(file("image-2", "AQ=="));
+    results.priced = { countsAsSaved, withAFileOwed: priced.app.confirmPrice() };
     return results;
   },
 
@@ -333,6 +346,8 @@ const cases = {
   owedFileList() {
     const file = (key, content = "") => ({ name: `${key}.png`, session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
     const run = new Function("state", `
+      const normalizedContentFingerprint = (value) => String(value || "");
+      const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
       ${["safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents();
     `);
@@ -341,7 +356,7 @@ const cases = {
       const contents = run(state);
       contents.noteServerFiles(state.quoteSessionId, null);
       refreshed(contents);
-      change(state);
+      change(state, contents);
       return contents.listIsOwed();
     };
     return {
@@ -351,8 +366,20 @@ const cases = {
       logoReplaced: owed((state) => { state.headerLogo = { name: "new-logo.png", data_url: "data:image/png;base64,Ag==" }; }),
       // This tab's copy came back with a change the server lacks: it may be a file, so it is owed until a list is sent.
       refreshedWithAChange: owed(() => {}, (contents) => contents.noteUnsavedCopy()),
-      // Nothing holds the list back, so the next save sends it.
+      // Nothing holds the list back, so the next save sends it; until then it is owed.
       everyLostFileRemoved: owed((state) => { state.images = [file("image-3", "AQ==")]; }),
+      serverSaysTheSame: owed(() => {}, (contents) => contents.noteServerFiles("quote-synthetic-1", ["image-1", "image-2", "logo-1"].map((key) => file(key, "AA==")))),
+      sent: owed((state, contents) => {
+        state.images = [file("image-3", "AQ==")];
+        contents.noteServerFiles("quote-synthetic-1", [file("image-3", "AQ=="), file("logo-1", "AA==")]);
+      }),
+      // The answer confirms the list that was sent, not the files the page has by then.
+      changedWhileSent: owed((state, contents) => {
+        state.images = [file("image-3", "AQ=="), file("image-4", "Ag==")];
+        contents.noteServerFiles("quote-synthetic-1", [file("image-3", "AQ=="), file("logo-1", "AA==")]);
+      }),
+      // Neither the page nor the server has the content of image-1 and image-2: there is nothing to send.
+      lostEverywhere: owed(() => {}, (contents) => contents.noteServerFiles("quote-synthetic-1", [file("logo-1", "AA==")])),
     };
   },
 
@@ -361,13 +388,14 @@ const cases = {
   async readBeforeASave() {
     const file = (key, content = "") => ({ name: `${key}.png`, type: "image/png", session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
     const run = new Function("state", "server", "timers", `
+      const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
       const window = { setTimeout: (body) => timers.push(body), clearTimeout() {} };
       const normalizedContentFingerprint = (value) => String(value || "");
       const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = Array(3).fill(() => {});
       const getJson = (_url, options) => { server.reads += 1; server.limited = options.signal instanceof AbortSignal; return server.answer; };
       ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
-      return new DraftFileContents();
+      return new DraftFileContents({ onLateAnswer: () => { server.savesStarted = (server.savesStarted || 0) + 1; } });
     `);
     const id = "quote-synthetic-1";
     const page = () => {
@@ -421,6 +449,7 @@ const cases = {
     answer(whole);
     results.late.answered = await done;
     results.late.heldAtEnd = late.contents.holdsBackList();
+    results.late.savesStarted = late.server.savesStarted;
     // The list was saved while a read was still running: its answer is older than that list and changes nothing.
     const outdated = page();
     let older;
@@ -438,6 +467,8 @@ const cases = {
     const file = (key, content = "", role = "reference") => ({ name: `${key}.png`, session_file_key: key, file_role: role, data_url: content && `data:image/png;base64,${content}` });
     const logo = (key, content) => file(key, content, "quote_company_logo");
     const run = new Function("state", `
+      const normalizedContentFingerprint = (value) => String(value || "");
+      const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
       ${["safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents();
     `);

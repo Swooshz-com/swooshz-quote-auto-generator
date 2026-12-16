@@ -28953,7 +28953,6 @@ let quoteSessionInitialSavePromise = null;
 let quoteSessionDraftSavePromise = null;
 let quoteSessionConfirmedDraftSessionId = "";
 let quoteSessionConfirmedDraftKey = "";
-let quoteSessionConfirmedDraftFileKey = "";
 let persistedSessionFiles = { scope: "", epoch: -1, records: new Map() };
 let version = 1;
 let fileVersion = 1;
@@ -29197,8 +29196,8 @@ const scrollDashboardSessionIntoView = () => {};
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
-// Files this page has not loaded (DraftFileContents, #209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
-const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {} };
+// Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
+const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
@@ -29206,7 +29205,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",
   "recordSavedExclusions", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "restorePendingReinclusions",
-  "quoteSessionDraftFileComparisonKey", "rememberConfirmedQuoteSessionDraft", "quoteSessionDraftFilesAreConfirmed",
+  "referenceFileHasPayload", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "draftFilesAreRead",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
@@ -29397,7 +29396,7 @@ async function act() {
     assert(notSavedDialogs.join(" ").includes("Quote could not be saved"), "Persistence failure hidden");
     assert(state.quoteSessionLoadError.includes("ERR-")); assert.strictEqual(state.quoteSessionDashboardBusy, false);
     assert.deepStrictEqual(currentQuoteSessionDraftState(), before); assert.deepStrictEqual(sessionFileRecordsFromDraft(), files);
-    assert(!quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey()));
+    assert(!quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft()));
     if (scenario.rejectAck && source.includes("function validQuoteDraftVersion(")) {
       assert.strictEqual(state.pricingDraftVersion, false, "An uncertain save needs an authoritative reopen");
       const posts = calls.filter(c => c.url === "/api/quote-sessions" && c.method !== "GET").length;
@@ -29440,7 +29439,7 @@ async function act() {
       scenario.explicitSnapshot ? 2 : 3, "Queued save lost its file snapshot");
     assert.strictEqual(dashboardShown, false, "Dashboard shown before latest save acknowledgement");
     assert.strictEqual(quoteSessionDraftIsConfirmed(state.quoteSessionId,
-      quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey()), false);
+      quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft()), false);
     responseReleases[1](); await settle(b); await tick();
     if (scenario.explicitSnapshot) {
       assert.strictEqual(posts().length, 3);
@@ -29454,7 +29453,7 @@ async function act() {
     assert.strictEqual(persisted.draft_state.version, 3, "Older queued save overwrote Dashboard draft");
     if (scenario.changedFiles) assert.strictEqual(persisted.draft_files[0].size, 3, "Latest acknowledged file overwritten");
     assert(dashboardShown);
-    assert(quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey()));
+    assert(quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft()));
     assert.strictEqual(calls.filter(call => call.url === "/api/jobs").length, 0);
     console.log(JSON.stringify({ scenario, persisted, overtook, actual_functions: required }));
   } else if (scenario.kind === "empty-context") {
@@ -29548,7 +29547,7 @@ async function act() {
     releaseResponse(); await settle(autosave); await tick();
     assert.strictEqual(calls.length, 2);
     releaseResponse(); assert.strictEqual(await settle(latest), "quote-synthetic-a");
-    assert(quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey()));
+    assert(quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft()));
     version = 3;
     const metadata = ensureQuoteSession({ synchronizeDraft: true }); await tick();
     assert(!Object.hasOwn(calls[2].payload, "draft_files"));
@@ -29577,7 +29576,7 @@ async function act() {
     assert.strictEqual(await settle(ensureQuoteSession({ synchronizeDraft: true, saveFailure: failure })), "quote-synthetic-a");
     assert.strictEqual(failure.failure, null);
     assert.strictEqual(state.quoteSessionLoadError, "");
-    assert(quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), quoteSessionDraftFileComparisonKey()));
+    assert(quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft()));
   } else if (scenario.kind === "other-consumer") {
     await settle(adoptServerQuoteCommercialReview({ quoteCommercialReview: review }));
     assert.strictEqual(calls.filter(call => call.url === "/api/quote-sessions").length, 1);
@@ -29619,7 +29618,7 @@ async function act() {
     if (jobCalls.length) {
       assert.strictEqual(jobCalls[0].payload.job_id, "job-synthetic-stable");
       assert.strictEqual(quoteSessionConfirmedDraftSessionId, state.quoteSessionId);
-      assert.strictEqual(quoteSessionConfirmedDraftFileKey, quoteSessionDraftFileComparisonKey());
+      assert(draftFileContents.listIsConfirmed(state.quoteSessionId, sessionFileRecordsFromDraft()));
     }
     if (preserveStarting) {
       assert.deepStrictEqual(state.activeJob, startingLive, "Departing document changed starting identity");
@@ -29963,7 +29962,6 @@ let quoteSessionInitialSavePromise = null;
 let quoteSessionDraftSavePromise = null;
 let quoteSessionConfirmedDraftSessionId = "";
 let quoteSessionConfirmedDraftKey = "";
-let quoteSessionConfirmedDraftFileKey = "";
 let draftVersion = 1;
 let fileVersion = 1;
 const state = {
@@ -29971,13 +29969,16 @@ const state = {
   pricingDraftVersion: "a".repeat(64),
   basisConfirmed: true,
   outputRows: [],
+  images: [],
+  headerLogo: null,
 };
 const window = { clearTimeout() {} };
 const calls = [];
 const gates = [];
 const normalizedContentFingerprint = (value) => String(value || "");
 const quoteSessionDraftStateCanSave = () => true;
-const draftFileContents = { holdsBackList() { return false; } };
+const referenceFileHasPayload = (file) => Boolean(file?.data_url);
+const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
 const saveSessionState = () => {};
 const currentQuoteSessionDraftState = () => ({
   version: draftVersion,
@@ -30005,10 +30006,8 @@ async function saveCurrentQuoteSession(options) {
   const outcome = await gate.promise;
   if (outcome === "fail") return null;
   const draftKey = quoteSessionDraftComparisonKey(options.draftState);
-  const fileKey = options.includeDraftFiles
-    ? quoteSessionDraftFileComparisonKey(options.draftFiles)
-    : null;
-  rememberConfirmedQuoteSessionDraft(state.quoteSessionId, draftKey, fileKey);
+  rememberConfirmedQuoteSessionDraft(state.quoteSessionId, draftKey);
+  if (options.includeDraftFiles) draftFileContents.noteServerFiles(state.quoteSessionId, options.draftFiles);
   state.pricingDraftVersion = calls.indexOf(options).toString(16).padStart(64, "0");
   return { session_id: state.quoteSessionId, draft_version: state.pricingDraftVersion,
     pricing_ledger: { revision: 0, rows: {} } };
@@ -30018,9 +30017,7 @@ eval([
   "safeQuoteSessionId",
   "ensureClientQuoteSessionId",
   "quoteSessionDraftComparisonKey",
-  "quoteSessionDraftFileComparisonKey",
   "rememberConfirmedQuoteSessionDraft",
-  "quoteSessionDraftFilesAreConfirmed",
   "quoteSessionDraftIsConfirmed",
   "clearQuoteSessionDraftSaveTimer",
   "saveQuoteSessionDraftState",

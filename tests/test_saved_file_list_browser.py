@@ -39,6 +39,19 @@ CHECKS = {
         'aReadThatNeverEndsDoesNotHoldTheSave',
         'aLateAnswerIsStillUsed',
     ),
+    'leaving': (
+        'quotesAreSavedWithTheirFiles',
+        'aStallBeforeLeavingLosesNoFile',
+        'aSlowAnswerBeforeLeavingLosesNoChange',
+        'aFailedSecondSaveKeepsTheQuoteOpen',
+        'aLateAnswerSendsTheListByItself',
+        'aLateAnswerLeavesTheNextQuoteAlone',
+        'filesChangedDuringASaveAreSavedBeforeLeaving',
+        'confirmDoesNotCountAnOwedFileAsSaved',
+        'aQuoteOpenedWithoutItsFileListKeepsTheFiles',
+        'noCopyIsMadeWithoutTheFiles',
+        'noNewQuoteIsSavedWithoutTheFiles',
+    ),
 }
 
 
@@ -62,6 +75,10 @@ class SavedFileListBrowserTest(unittest.TestCase):
     def test_only_the_apps_own_answer_tells_what_the_server_holds(self):
         # PR 568 G2 H1, M1 and L1.
         self.run_group('answers')
+
+    def test_a_change_still_on_its_way_is_not_dropped_by_leaving_or_copying_the_quote(self):
+        # PR 568 G2 H2 and L7.
+        self.run_group('leaving')
 
 
 if __name__ == '__main__':

@@ -28,7 +28,8 @@ const check = (name, ok, detail) => {
   result.checks[name] = Boolean(ok);
   if (!ok) failed.push({ name, detail });
 };
-// The checks run in two groups, each with its own server: "changes" (what staff changed) and "answers" (what came back).
+// The checks run in three groups, each with its own server: "changes" (what staff changed), "answers" (what came back) and
+// "leaving" (the quote left, copied or opened again while an answer, a save or a file is still on its way).
 const group = process.argv[2] || "changes";
 let stepGroup = "changes";
 const scenarioStep = async (name, body) => {
@@ -85,8 +86,9 @@ const toDashboard = async (page) => {
 const dialogTitle = (page) => page.evaluate(() => (document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
   ? document.querySelector("#excelGeneratingTitle")?.innerText.trim() : ""));
 // Presses Back to Dashboard and says where that ends: "dashboard", or the title of the dialog that keeps the quote open.
-const pressBack = async (page) => {
-  await idle(page);
+// atOnce: without waiting for the save a change has just queued.
+const pressBack = async (page, { atOnce = false } = {}) => {
+  if (!atOnce) await idle(page);
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => !appIsBusy() && (document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
     || state.activeAppView === "dashboard"), null, { timeout: 40000 });
@@ -365,7 +367,7 @@ try {
     await page.waitForFunction(() => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Quote not saved"
       && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open"), null, { timeout: 30000 });
     out.afterRefusal = await serverFiles(page);
-    out.countsAsSaved = await page.evaluate(() => quoteSessionDraftFilesAreConfirmed(state.quoteSessionId, quoteSessionDraftFileComparisonKey()));
+    out.countsAsSaved = await page.evaluate(() => draftFileContents.listIsConfirmed(state.quoteSessionId, sessionFileRecordsFromDraft()));
     outage.restored();
     await page.locator("#saveAsNewQuoteButton").click();
     await page.waitForFunction((id) => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote"
@@ -674,6 +676,247 @@ try {
     out.copy = copy === quote ? "none" : await serverFiles(page, copy);
     check("aDeletedQuoteIsStillCopied", out.deleted === "deleted" && out.dialog === "Saved as a new quote"
       && same(out.copy, ["a-second.png=a-second", "logo=a-logo", "new-render.png=new-render"]), out);
+  }));
+
+  stepGroup = "leaving";
+  // Holds every quote request of this page until release() is called, then lets the server answer them in the order asked.
+  const hangServer = async (page) => {
+    let release;
+    const up = new Promise((resolve) => { release = resolve; });
+    await page.route((url) => url.pathname.startsWith("/api/quote-sessions"), async (route) => { await up; return route.fallback(); });
+    return release;
+  };
+  const slowed = async (page, { read = 0, save = 0 }) => {
+    const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await page.route(oneQuote, async (route) => { if (route.request().method() === "GET") await after(read); return route.fallback(); });
+    await page.route((url) => url.pathname === "/api/quote-sessions", async (route) => { if (route.request().method() === "POST") await after(save); return route.fallback(); });
+  };
+  const withNewRender = [...original, "new-render.png=new-render"];
+  // Waits until the server holds these files, without touching the page, and returns what it holds.
+  const serverFilesOnceSaved = async (page, expected) => {
+    for (let tries = 0; tries < 60 && !same(await serverFiles(page), expected); tries += 1) await new Promise((resolve) => setTimeout(resolve, 250));
+    return serverFiles(page);
+  };
+
+  // PR 568 G2 H2: the server stalls for longer than a save waits, then answers everything in order. The read's answer is
+  // there before the save's, which went without its list: the added file must be sent before the quote is left.
+  await scenarioStep("aStallBeforeLeavingLosesNoFile", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await addFile(page, "new-render", 41);
+    await idle(page);
+    outage.restored();
+    const release = await hangServer(page);
+    const out = result.stall = { sent: listsSentBy(page) };
+    setTimeout(release, 10000);
+    out.leaving = await pressBack(page);
+    out.server = await serverFiles(page);
+    await run.openDashboardQuote(page, quote);
+    out.reopened = await view(page);
+    check("aStallBeforeLeavingLosesNoFile", out.sent[0] === null && out.leaving === "dashboard" && same(out.server, withNewRender)
+      && same(out.reopened.files, withNewRender.filter((file) => !file.startsWith("logo"))), out);
+  }));
+
+  // The same on a slow line, without a stall: one file removed, one added and the logo replaced.
+  await scenarioStep("aSlowAnswerBeforeLeavingLosesNoChange", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await removeFile(page, "a-first.png");
+    await addFile(page, "new-render", 41);
+    await setLogo(page, "new-logo", 99);
+    await stepTab(page, "customer");
+    outage.restored();
+    await slowed(page, { read: 8400, save: 800 });
+    const out = result.slowAnswer = { sent: listsSentBy(page) };
+    await page.locator("#projectTitleEditor").fill("Synthetic Project two");
+    out.leaving = await pressBack(page, { atOnce: true });
+    out.server = await serverFiles(page);
+    check("aSlowAnswerBeforeLeavingLosesNoChange", out.sent[0] === null && out.leaving === "dashboard"
+      && same(out.server, ["a-second.png=a-second", "new-render.png=new-render", "logo=new-logo"]), out);
+  }));
+
+  // The save that would carry the list fails: the quote stays open and says so, and leaving it again sends the list.
+  await scenarioStep("aFailedSecondSaveKeepsTheQuoteOpen", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await removeFile(page, "a-second.png");
+    await idle(page);
+    outage.restored();
+    await slowed(page, { read: 8400, save: 800 });
+    let refused = 0;
+    await page.route((url) => url.pathname === "/api/quote-sessions", (route) => {
+      if (route.request().method() !== "POST" || !route.request().postDataJSON().draft_files || refused) return route.fallback();
+      refused += 1;
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ status: "error", errors: ["Synthetic outage"] }) });
+    });
+    const out = result.failedSave = { leaving: await pressBack(page), refused, server: await serverFiles(page), open: await view(page) };
+    out.leavingAgain = await pressBack(page);
+    out.serverAtEnd = await serverFiles(page);
+    check("aFailedSecondSaveKeepsTheQuoteOpen", out.leaving === "Quote not saved" && out.refused === 1 && same(out.server, original)
+      && same(out.open.files, ["a-first.png=a-first"]) && out.leavingAgain === "dashboard" && same(out.serverAtEnd, ["a-first.png=a-first", "logo=a-logo"]), out);
+  }));
+
+  // Staff press a step tab and nothing more, as before they close the tab: the list goes when the late answer is here.
+  await scenarioStep("aLateAnswerSendsTheListByItself", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await addFile(page, "new-render", 41);
+    await idle(page);
+    outage.restored();
+    const release = await hangServer(page);
+    await run.openPanel(page, "customer");
+    setTimeout(release, 9000);
+    await new Promise((resolve) => setTimeout(resolve, 9000));
+    const out = result.byItself = { server: await serverFilesOnceSaved(page, withNewRender) };
+    check("aLateAnswerSendsTheListByItself", same(out.server, withNewRender), out);
+  }));
+
+  // The answer comes after staff left that quote and opened another: it changes neither of them.
+  await scenarioStep("aLateAnswerLeavesTheNextQuoteAlone", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    let answer;
+    const answered = new Promise((resolve) => { answer = resolve; });
+    await page.route(oneQuote, async (route) => { if (route.request().method() === "GET") await answered; return route.fallback(); });
+    const out = result.nextQuote = { leaving: await pressBack(page) };
+    await run.openDashboardQuote(page, otherQuote);
+    await removeFile(page, "b-first.png");
+    answer();
+    await stepTab(page, "customer");
+    out.open = await view(page);
+    out.leavingNext = await pressBack(page);
+    out.servers = [await serverFiles(page), await serverFiles(page, otherQuote)];
+    check("aLateAnswerLeavesTheNextQuoteAlone", out.leaving === "dashboard" && out.leavingNext === "dashboard" && same(out.open.files, ["b-second.png=b-second"])
+      && same(out.servers[0], original) && same(out.servers[1], ["b-second.png=b-second", "logo=b-logo"]), out);
+  }));
+
+  // A file is removed, and another is still being read, while a step tab's save is on its way: both are in the quote left.
+  await scenarioStep("filesChangedDuringASaveAreSavedBeforeLeaving", () => inBrowser(async (page) => {
+    await run.openDashboardQuote(page, quote);
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = async function arrayBuffer() { await new Promise((resolve) => setTimeout(resolve, 2500)); return read.call(this); };
+    });
+    await slowed(page, { save: 1200 });
+    await addFile(page, "n1", 42);
+    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
+    await page.locator("#fileList [data-remove-image='0']").click();
+    await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 60000 });
+    const out = result.duringASave = { server: await serverFiles(page) };
+    check("filesChangedDuringASaveAreSavedBeforeLeaving", same(out.server, ["a-second.png=a-second", "n1.png=n1", "new-render.png=new-render", "logo=a-logo"]), out);
+  }));
+
+  // Confirm saves the quote's words and prices without its files. It does not make a file still owed count as saved, also
+  // after a refresh: the quote is not left before the file is sent. Its own quote, analysed with the file it has.
+  await scenarioStep("confirmDoesNotCountAnOwedFileAsSaved", () => inBrowser(async (page) => {
+    await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
+    await run.tickOpenLines(page);
+    await idle(page);
+    const own = await page.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
+    await toDashboard(page);
+    const outage = await refreshWithoutFiles(page, { lost: [own.file], id: own.id });
+    const out = result.confirmed = { opened: await view(page) };
+    await setLogo(page, "new-logo", 99);
+    await stepTab(page, "basis");
+    await run.confirm(page);
+    await page.waitForFunction(() => state.basisConfirmed && state.activeSidePanel === "output", null, { timeout: 60000 });
+    await idle(page);
+    out.midway = await serverFiles(page, own.id);
+    await page.reload();
+    await idle(page);
+    out.leaving = await pressBack(page);
+    outage.restored();
+    out.leavingAgain = await pressBack(page);
+    out.server = await serverFiles(page, own.id);
+    check("confirmDoesNotCountAnOwedFileAsSaved", out.opened.files[0] === `${own.file}=none` && !out.midway.includes("logo=new-logo")
+      && out.leaving === "Quote not saved" && out.leavingAgain === "dashboard"
+      && out.server.length === 2 && out.server.includes("logo=new-logo") && !out.server.includes(`${own.file}=none`), out);
+  }));
+
+  // PR 568 G2 L7: an answer without a file list does not say the quote has no files. withoutList(): the page's reads of
+  // the quote get such answers until it returns.
+  const withoutFileLists = async (page) => {
+    let without = true;
+    await page.route(oneQuote, async (route) => {
+      if (route.request().method() !== "GET" || !without) return route.fallback();
+      const response = await route.fetch();
+      const body = await response.json();
+      delete body.quote_session.draft_files;
+      return route.fulfill({ response, json: body });
+    });
+    return () => { without = false; };
+  };
+
+  // Opened with it: the files stay on the server through a save of words, and a file added then is saved beside them.
+  await scenarioStep("aQuoteOpenedWithoutItsFileListKeepsTheFiles", () => inBrowser(async (page) => {
+    const listsAreBack = await withoutFileLists(page);
+    await run.openDashboardQuote(page, quote);
+    const out = result.noList = { opened: await view(page) };
+    await saveTitle(page, "Synthetic Project two");
+    const saved = await serverQuote(page);
+    out.midway = [saved.customer_summary.project_name, await serverFiles(page)];
+    listsAreBack();
+    await addFile(page, "new-render", 41);
+    out.leaving = await pressBack(page);
+    out.server = await serverFiles(page);
+    check("aQuoteOpenedWithoutItsFileListKeepsTheFiles", same(out.opened.files, withoutContent) && out.midway[0] === "Synthetic Project two"
+      && same(out.midway[1], original) && out.leaving === "dashboard" && same(out.server, withNewRender), out);
+  }));
+
+  // Duplicated with it: no copy is made that lacks the files.
+  await scenarioStep("noCopyIsMadeWithoutTheFiles", () => inBrowser(async (page) => {
+    await withoutFileLists(page);
+    const quotes = async () => (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions")).json()).quote_sessions.length;
+    const out = result.noCopy = { before: await quotes() };
+    await page.locator(`#dashboardSessionsList [data-quote-session-id="${quote}"]`).click();
+    await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+    await idle(page);
+    out.after = await quotes();
+    out.said = await page.evaluate(() => state.quoteSessionRestoreError);
+    check("noCopyIsMadeWithoutTheFiles", out.after === out.before && out.said === "The duplicated quote could not be saved.", out);
+  }));
+
+  // "Save as a new quote" needs the server's whole answer: each other one refuses the copy and keeps the page's work.
+  await scenarioStep("noNewQuoteIsSavedWithoutTheFiles", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: ["a-first.png"] });
+    const other = await run.signedInPage();
+    await idle(other);
+    await run.openDashboardQuote(other, quote);
+    await addFile(other, "other-render", 61);
+    await stepTab(other, "customer");
+    await other.context().close();
+    const conflict = () => page.waitForFunction(() => !appIsBusy() && document.querySelector("#excelGeneratingModal")?.classList.contains("is-open")
+      && ["Quote not saved", "Saved as a new quote"].includes(document.querySelector("#excelGeneratingTitle")?.innerText.trim()), null, { timeout: 90000 });
+    await addFile(page, "new-render", 41);
+    await run.openPanel(page, "customer").catch(() => {});
+    await conflict();
+    outage.restored();
+    const saved = await serverQuote(page);
+    const whole = JSON.stringify({ status: "ok", quote_session: saved });
+    const json = (body) => ({ status: 200, contentType: "application/json", body });
+    const answers = {
+      cutShort: json(whole.slice(0, 5000)),
+      withoutContent: json(JSON.stringify({ quote_session: { ...saved, draft_files: saved.draft_files.map((file) => ({ ...file, data_url: "" })) } })),
+      noList: json(JSON.stringify({ quote_session: { ...saved, draft_files: undefined } })),
+      proxys404: { status: 404, contentType: "text/plain", body: "404 page not found" },
+    };
+    const queue = [];
+    await page.route(oneQuote, (route) => (route.request().method() === "GET" && queue.length ? route.fulfill(queue.shift()) : route.fallback()));
+    const out = result.newQuote = { refused: {} };
+    for (const [name, answer] of Object.entries(answers)) {
+      queue.push(answer);
+      await page.locator("#saveAsNewQuoteButton").click();
+      await page.waitForFunction(() => appIsBusy(), null, { timeout: 5000 }).catch(() => {});
+      await conflict();
+      out.refused[name] = [await dialogTitle(page), await page.evaluate((id) => state.quoteSessionId === id, quote), queue.length];
+      if (out.refused[name][0] !== "Quote not saved") break;
+    }
+    if (Object.values(out.refused).every(([title]) => title === "Quote not saved")) {
+      await page.locator("#saveAsNewQuoteButton").click();
+      await page.waitForFunction(() => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote" && !appIsBusy(), null, { timeout: 90000 });
+      out.copy = await serverFiles(page, await page.evaluate(() => state.quoteSessionId));
+      out.source = await serverFiles(page);
+    }
+    check("noNewQuoteIsSavedWithoutTheFiles", Object.values(out.refused).every((seen) => JSON.stringify(seen) === '["Quote not saved",true,0]')
+      && same(out.copy || [], withNewRender) && same(out.source || [], [...original, "other-render.png=other-render"]), out);
   }));
 
   result.failed = failed;
