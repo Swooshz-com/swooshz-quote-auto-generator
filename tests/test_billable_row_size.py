@@ -518,6 +518,7 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 ("a count in words and a new name", panels, none, "make it three and call them service panels",
                  "Service panels to be reviewed", {"quantity": 3, "unit": "nos"}),
                 ("the reply has another unit", panels, count, "make it 40 sqm", panels, {"quantity": 40, "unit": "nos"}),
+                ("the reply has another unit, typed with a dot", panels, count, "make it 40 sq. m", panels, {"quantity": 40, "unit": "nos"}),
                 ("the reply leaves the unit out", panels, count, "make it 40 sqm", panels, {"quantity": 40}),
                 ("a unit staff did not name", panels, count, "bill it by area", panels, {"unit": "sqm"}),
                 ("two sizes are not an area to bill", assumed, none, "quote it as 6m x 5m", f"{assumed}, 6m x 5m",
