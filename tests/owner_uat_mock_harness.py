@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -18,13 +19,18 @@ from webapp import server as webapp
 
 
 from tests.internal_password_browser_harness import (
-    HarnessClock, HarnessHandler, configure_auth_env, configure_sqlite_storage, parse_storage,
+    HarnessClock, HarnessHandler, configure_auth_env, configure_database_storage, configure_sqlite_storage, parse_storage,
 )
 
 
 def main() -> int:
-    # --storage sqlite keeps quotes with their owners in a database, as live does; the default is files.
+    # --storage sqlite keeps quotes with their owners in a database; --storage database is live's own modes on the
+    # disposable PostgreSQL service (tests/disposable_database_mode.py); the default is files.
     storage, sys.argv[1:] = parse_storage(sys.argv[1:])
+    postgres = None
+    if storage == 'database':
+        from tests.disposable_database_mode import bootstrap_settings
+        postgres = bootstrap_settings()  # read before configure_auth_env clears every SQAG_* name
     configure_auth_env()
     os.environ.update({
         'SQAG_DISABLE_DOTENV':'1','QUOTE_DATA_ROOT':sys.argv[2],'QUOTE_OUTPUT_ROOT':sys.argv[3],
@@ -32,6 +38,18 @@ def main() -> int:
         'SQAG_LOCAL_PRICING_REFERENCES_ROOT':sys.argv[6],'OPENROUTER_API_KEY':'','DEEPSEEK_API_KEY':''})
     if storage == 'sqlite':
         configure_sqlite_storage()
+    if storage == 'database':
+        # A stop signal unwinds through the finally block, so the database and the roles it created are dropped.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        database = configure_database_storage(postgres)
+        try:
+            return serve(storage)
+        finally:
+            database.drop()
+    return serve(storage)
+
+
+def serve(storage: str) -> int:
     _alpha_default=webapp.default_runtime_workspace
     def _alpha_workspace():
         value=_alpha_default()
@@ -83,7 +101,7 @@ def main() -> int:
         webapp.configured_ai_gateway = lambda feature, *args, **kwargs: (
             None if feature == 'pricing_reference_import' else original_gateway(feature, *args, **kwargs))
         webapp.request_openai_pricing_catalog_import = lambda *_args, **_kwargs: webapp.PRICING_IMPORT.admit(pricing_import)
-    if storage == 'sqlite':
+    if storage != 'file':
         # Saving the seed reference would ask the AI for matching terms; the fixture rows already have them.
         webapp.ai_pricing_reference_metadata_enrichment = lambda _filename, items, **_kwargs: (items, [])
     # And the Re chat: the reply keeps the selected line's words and gives it this tag.
