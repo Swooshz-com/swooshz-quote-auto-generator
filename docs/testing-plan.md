@@ -2122,6 +2122,13 @@ stored pricing references and their order, or the forensic
   the row limit that quotes drafted before its removal carried is checked
   at its boundary (position 179 carried, 180 not),
   and duplicate groups and the `--since` window have exact counts.
+- An unpriced line is searched for in the whole reference the analysis read and
+  counted as no plausible row, plausible rows (listed by place, for a person to
+  check) or not checkable with a reason; a row at place 237 is found, a bare
+  shared number is not a match, and a changed, missing or unrecorded reference
+  or damaged ledger is not checkable. The same search on lines whose row is
+  known shows how often it finds one. The report and the output say that staff
+  replacing nothing is not proof of no wrong matches.
 - A canary planted in customer, project, line, note and reference text, and
   in a pricing reference id shaped like a price-list name, never reaches the
   report, stdout or stderr: references are numbered per report. The schema
@@ -2140,6 +2147,31 @@ opened with autocommit off and `read_only` on before its first statement, so
 psycopg starts each transaction with `BEGIN READ ONLY`. A successful M1 run on
 a copy proves the script connects and reads; it does not prove that writes are
 refused.
+
+## Quote engine score
+
+`scripts/score_quote_engine.py` scores AI quotes against a person's labels
+([files and figures](quote-engine-score.md)). Run
+`python -m unittest tests.test_score_quote_engine tests.test_measure_pricing_matches`
+after any change to it, to `scripts/counts_report.py` or to the quote outcome's
+line fields.
+
+- The synthetic golden set (`tests/fixtures/golden_synthetic/`: 250 reference
+  rows, two jobs, two engines) runs through the real draft path with a mocked
+  provider and every total is exact. It proves the scorer, not an AI model.
+- Scope left out, left unpriced and wrongly priced are counted apart and all
+  count as missed; any of several valid rows is right, and the row a price must
+  be worked out from is not. Swapped rows look right without links and wrong
+  with them. Labels, links or inputs nobody gave are `not_measured` with nulls,
+  and 94.99 per cent is never shown as 95.
+- A failed or missing job counts against its engine and is named with every
+  job's times. Line value differences that cancel in a total still show.
+- Refused, with the place but not the value, and no file written: label stages
+  out of order or made for another file, an object dropped or added on the way,
+  a row in the scope stage, a mapping that does not fit its rows, a label or
+  quote row outside the reference, links made for other files, an unlinked line
+  and an existing report. A canary in labels, line ids and broken files never
+  reaches the report or output.
 
 ## Quote delete-block classifier (read-only)
 

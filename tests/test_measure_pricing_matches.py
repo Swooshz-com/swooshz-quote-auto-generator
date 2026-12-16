@@ -148,8 +148,8 @@ ROWS_A = [
     Row("r5", f"synthetic gadget 020 {CANARY}", row_grant=grant("operator", 20)),
     # Staff picked 030, which shares no word with the line.
     Row("r6", f"carpet runner {CANARY}", row_grant=grant("operator", 30)),
-    # Never priced: no row for it.
-    Row("r7", f"bespoke sculpture {CANARY}", tag="Custom"),
+    # Never priced, and no reference row shares a word with it.
+    Row("r7", "bespoke sculpture", tag="Custom"),
     # The analysis matched 040; its grant ended and staff picked nothing.
     Row("r8", f"synthetic gadget 040 {CANARY}", ai_item=40, row_grant=grant("analysis", 40, state="superseded")),
     # Excluded by staff.
@@ -225,7 +225,13 @@ EXPECTED_A = {
     "ai_kept": 4, "ai_legacy": 0, "staff_added": 4, "staff_replaced": 1, "staff_same": 0,
     "ai_dropped": 1, "unpriced": 1, "excluded": 1,
     "miss_reasons": {"past_prompt_cap": 1, "unit_mismatch": 1, "attribute_variant": 1, "low_word_overlap": 1,
-                     "reference_changed": 0, "item_not_in_reference": 0, "unexplained": 1, "no_row": 1},
+                     "reference_changed": 0, "item_not_in_reference": 0, "unexplained": 1},
+    "unpriced_check": {"no_plausible_row": 1, "plausible_rows": 0, "plausible_only_conflicting": 0, "not_checkable": 0},
+    "not_checkable_reasons": {"ledger_unreadable": 0, "reference_missing": 0, "reference_not_recorded": 0,
+                              "reference_changed": 0, "no_line_words": 0},
+    # Staff picked 030 for a line it shares no word with, so this word search cannot find every row.
+    "known_row_search": {"analysis": {"known": 4, "found": 4}, "staff": {"known": 5, "found": 4}},
+    "unpriced_lines": [{"line_number": 7, "result": "no_plausible_row", "row_count": 0, "row_numbers": []}],
     "duplicates": {"analysis_same_item": 1, "analysis_same_item_same_measure": 1, "analysis_same_text": 2,
                    "current_same_item": {"analysis": 1, "operator": 0, "mixed": 1},
                    "current_same_item_same_measure": 1},
@@ -319,7 +325,7 @@ class StoreTests(unittest.TestCase):
         )
         self.assertEqual(d["miss_reasons"], {"past_prompt_cap": 1, "unit_mismatch": 0, "attribute_variant": 0,
                                              "low_word_overlap": 0, "reference_changed": 0, "item_not_in_reference": 1,
-                                             "unexplained": 1, "no_row": 0})
+                                             "unexplained": 1})
 
     def test_a_reference_that_is_gone_is_numbered_and_its_picks_are_counted_as_missing_items(self) -> None:
         connection = sqlite3.connect(self.db)
@@ -346,6 +352,9 @@ class StoreTests(unittest.TestCase):
         report = self.measure()
         d = {entry["session_id"]: entry for entry in report["sessions"]}[SESSION_D]
         self.assertEqual((d["ledger_readable"], d["unpriced"], d["staff_added"]), (False, 1, 0))
+        # Nothing shows whether the line was priced, so it is no evidence of a missing row.
+        self.assertEqual(d["unpriced_check"]["not_checkable"], 1)
+        self.assertEqual(d["not_checkable_reasons"]["ledger_unreadable"], 1)
         self.assertEqual(report["sessions_ledger_unreadable"], 1)
         a = {entry["session_id"]: entry for entry in report["sessions"]}[SESSION_A]
         self.assertTrue(a["ledger_readable"])
@@ -371,6 +380,8 @@ class StoreTests(unittest.TestCase):
             "a raw reference id": lambda r: r["sessions"][0].__setitem__("reference_number", "acme-expo-holdings-price-list"),
             "a raw reference id in the list": lambda r: r["references"][0].__setitem__("reference_id", "acme-expo-holdings"),
             "a slug as a session id": lambda r: r["sessions"][0].__setitem__("session_id", "acme-expo-holdings"),
+            "text in a row number": lambda r: r["sessions"][0]["unpriced_lines"][0]["row_numbers"].append("synthetic-gadget"),
+            "an edited reading note": lambda r: r["how_to_read"].__setitem__("staff_replaced", "Every match is right."),
             "a slug as a branch name": lambda r: r["source"].__setitem__("branch_name", "acme-expo-holdings"),
         }
         for label, plant in cases.items():
@@ -379,6 +390,131 @@ class StoreTests(unittest.TestCase):
                 plant(bad)
                 with self.assertRaises(measure.ReportRefused):
                     measure.check_report(bad)
+
+
+# A small reference whose rows share few words, for the search of unpriced lines.
+CHECK_ITEMS = [
+    ("Synthetic wall panel", "sqm"), ("Square display pedestal", "nos"), ("Lamp 3", "nos"), ("Timber ramp", "nos"),
+]
+
+
+def check_reference() -> dict:
+    return {"id": REFERENCE_ID, "label": f"Synthetic price list {CANARY}", "currency": "SGD", "items": [
+        {"id": f"acme-expo.{description.lower().replace(' ', '-')}", "section": "Synthetic", "category_order": 1,
+         "item_order": number, "description": description, "unit_hint": unit, "internal_cost": 10.0,
+         "markup_multiplier": 1.5} for number, (description, unit) in enumerate(CHECK_ITEMS, start=1)]}
+
+
+class UnpricedLineTests(unittest.TestCase):
+    """An unpriced line is searched for in the whole reference the analysis read, not called a missing row."""
+
+    LINES = [
+        Row("u1", f"back wall panel {CANARY}", unit="sqm"),
+        # Only a row of another shape shares its words: a person decides, the search does not.
+        Row("u2", "curved pedestal"),
+        Row("u3", "bespoke sculpture"),
+        # A bare number is no shared word.
+        Row("u4", "3 ornaments"),
+        Row("u5", "of"),
+    ]
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "store.sqlite3"
+        fresh_store(self.db)
+        self.digest = server.pricing_reference_catalog_digest(check_reference())
+
+    def measure(self, rows: list[Row], *, captured: str | None = "", change=None) -> dict:
+        """One session of `rows` whose analysis read the reference with digest `captured` (None: none recorded)."""
+        metadata = session_metadata(SESSION_D, "2026-12-03T03:00:00.000000Z", rows, seal=captured is not None)
+        if captured is not None:
+            metadata["draft_state"]["originalAnalysisSnapshot"]["pricing_analysis_seal"]["reference"]["digest"] = (
+                captured or self.digest)
+        if change:
+            change(metadata)
+        connection = sqlite3.connect(self.db)
+        self.addCleanup(connection.close)
+        connection.execute("update sqag_pricing_references set payload_json = ?", (json.dumps(check_reference()),))
+        connection.execute("update sqag_quote_sessions set metadata_json = ? where session_id = ?",
+                           (json.dumps(metadata), SESSION_D))
+        connection.commit()
+        self.report = measure.measure(measure.SqliteSource(connection), since=dt.date(2026, 12, 3), prompt_row_cap=180,
+                                      source_facts={"kind": "sqlite"}, now=datetime(2026, 12, 16, tzinfo=timezone.utc))
+        return self.report["sessions"][0]
+
+    def test_an_unpriced_line_is_not_called_a_missing_row_without_looking(self) -> None:
+        session = self.measure(self.LINES)
+        self.assertEqual(session["unpriced"], 5)
+        self.assertNotIn("no_row", session["miss_reasons"])
+        self.assertEqual(session["unpriced_check"], {"no_plausible_row": 2, "plausible_rows": 2,
+                                                     "plausible_only_conflicting": 1, "not_checkable": 1})
+        self.assertEqual(session["not_checkable_reasons"]["no_line_words"], 1)
+        self.assertEqual(session["unpriced_lines"], [
+            {"line_number": 1, "result": "plausible_rows", "row_count": 1, "row_numbers": [1]},
+            {"line_number": 2, "result": "plausible_rows", "row_count": 1, "row_numbers": [2]},
+            {"line_number": 3, "result": "no_plausible_row", "row_count": 0, "row_numbers": []},
+            {"line_number": 4, "result": "no_plausible_row", "row_count": 0, "row_numbers": []},
+            {"line_number": 5, "result": "not_checkable", "row_count": 0, "row_numbers": []},
+        ])
+        self.assertEqual(self.report["totals"]["unpriced_check"], session["unpriced_check"])
+        text = json.dumps(self.report)
+        for word in (*PLANTED, "acme", "pedestal", "panel", "sculpture"):
+            self.assertNotIn(word, text)
+
+    def test_a_row_at_the_end_of_a_long_reference_is_found_and_named_first(self) -> None:
+        connection = sqlite3.connect(self.db)
+        self.addCleanup(connection.close)
+        metadata = session_metadata(SESSION_D, "2026-12-03T03:00:00.000000Z", [Row("u1", "gadget 237")])
+        connection.execute("update sqag_quote_sessions set metadata_json = ? where session_id = ?",
+                           (json.dumps(metadata), SESSION_D))
+        report = measure.measure(measure.SqliteSource(connection), since=dt.date(2026, 12, 3), prompt_row_cap=180,
+                                 source_facts={"kind": "sqlite"})
+        line = report["sessions"][0]["unpriced_lines"][0]
+        self.assertEqual((line["result"], line["row_numbers"][0], line["row_count"]), ("plausible_rows", 237, 250))
+        self.assertEqual(len(line["row_numbers"]), measure.MAX_LISTED_ROWS)
+
+    def test_two_shared_words_are_enough_however_long_both_texts_are(self) -> None:
+        def words(letter: str) -> str:
+            return " ".join(letter * 3 + ending for ending in ("ado", "ebo", "ifo", "ogo", "uko", "ylo", "amo", "eno", "ipo", "oro"))
+
+        reference = measure.Reference({"items": [
+            {"id": "both", "description": f"velvet curtain {words('b')}"}, {"id": "one", "description": f"velvet {words('d')}"}]})
+        self.assertEqual(list(reference.plausible_rows(f"velvet curtain {words('g')}")), [1])
+
+    def test_words_staff_changed_are_searched_too(self) -> None:
+        def reworded(metadata: dict) -> None:
+            metadata["draft_state"]["lineItems"][0]["description"] = "timber ramp at the front"
+
+        session = self.measure([Row("u1", "bespoke sculpture")], change=reworded)
+        self.assertEqual(session["unpriced_lines"][0]["row_numbers"], [4])
+
+    def test_a_line_is_not_checkable_without_the_reference_the_analysis_read(self) -> None:
+        def gone(metadata: dict) -> None:
+            metadata["pricing_reference"]["id"] = metadata["draft_state"]["pricingReferenceId"] = "gone-price-list"
+
+        for reason, options in {
+            "reference_changed": {"captured": "sha256:" + "0" * 64},
+            "reference_not_recorded": {"captured": None},
+            "reference_missing": {"change": gone},
+        }.items():
+            with self.subTest(reason):
+                session = self.measure(self.LINES[:1], **options)
+                self.assertEqual(session["unpriced_check"], {"no_plausible_row": 0, "plausible_rows": 0,
+                                                             "plausible_only_conflicting": 0, "not_checkable": 1})
+                self.assertEqual(session["not_checkable_reasons"][reason], 1)
+
+    def test_a_grant_records_the_reference_when_no_seal_does(self) -> None:
+        priced = {**grant("operator", 1, digest=self.digest), "catalog_item_id": check_reference()["items"][0]["id"]}
+        session = self.measure([Row("u1", "timber ramp"), Row("u2", "wall panel", row_grant=priced)], captured=None)
+        self.assertEqual(session["unpriced_lines"], [
+            {"line_number": 1, "result": "plausible_rows", "row_count": 1, "row_numbers": [4]}])
+        self.assertEqual(session["known_row_search"]["staff"], {"known": 1, "found": 1})
+
+    def test_the_report_says_what_its_numbers_do_not_prove(self) -> None:
+        self.measure(self.LINES)
+        self.assertIn("not proof", self.report["how_to_read"]["staff_replaced"])
+        self.assertIn("not proof", self.report["how_to_read"]["no_plausible_row"])
 
 
 def write_map(folder: Path, *, data_branch: bool = True) -> Path:
@@ -458,6 +594,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(report["source"], {"kind": "postgres", "endpoint_id": COPY_ENDPOINT,
                                             "branch_id": REHEARSAL_BRANCH, "branch_name": COPY_BRANCH})
         self.assertEqual(report["totals"]["rows"], 13)
+        self.assertIn("1 with no plausible row, 0 with plausible rows to check, 0 not checkable", out)
+        self.assertIn("not proof", out)
         self.assert_clean(text, out, err)
 
     def test_anything_but_a_guarded_copy_of_live_is_refused_before_connecting(self) -> None:
