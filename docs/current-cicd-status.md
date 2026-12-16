@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-16
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -308,7 +308,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   a time inside a job and never share a database server.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege
-    contract, then the seven browser smokes. When a step fails (not on cancel),
+    contract, then the eight browser smokes. When a step fails (not on cancel),
     its last step uploads `_logs/browser/` as the artifact
     `browser-smoke-diagnostics`, kept 14 days. A failed app smoke
     (`npm run playwright:smoke`, broad or `--recovery-only`) first writes a
@@ -465,9 +465,13 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `SQAG_ARTIFACT_STORAGE_MODE=object`) built by `tests/disposable_database_mode.py`: a uniquely named
   database on the job's disposable PostgreSQL 17 service, migrations through 019 (live's 013 plus the 014 to 019 batch the next release applies first; the app needs 019), the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
-  created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All eight browser steps remain gated by the successful
+  created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All nine browser steps remain gated by the successful
   `runtime_prerequisites` privilege-contract validation in their own job (the
-  seven smokes in the checks job, the rehearsal check in its own job).
+  eight smokes in the checks job, the rehearsal check in its own job).
+  `npm run playwright:e2e-quote-flow` (`scripts/e2e-quote-flow.mjs`) makes whole quotes in the real app on the same
+  database-mode storage, one fresh server and database per scenario, with a canned AI reply, and compares quantities,
+  prices and totals on screen with the saved quote, the Excel file and the PDF. Under `CI=true` it fails without the
+  PostgreSQL service, and a scenario fails if its server does not drop its database and stop cleanly.
 - The default app smoke covers reload, saved reopen and generation recovery,
   then runs the isolated mocked-provider pricing/current-XLSX checks. The separate
   recovery step also checks expired jobs do not resume and pricing-reference

@@ -376,6 +376,7 @@ jobs:
           node --check scripts/playwright-internal-password-auth.mjs
           node --check scripts/playwright-alpha-smoke.mjs
           node --check scripts/playwright-quote-templates.mjs
+          node --check scripts/e2e-quote-flow.mjs
           node --check scripts/lib/artifact-checks.mjs
           node --check scripts/rehearsal-check.mjs
 
@@ -423,6 +424,10 @@ jobs:
       - name: Run Quote Templates settings browser test
         if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
         run: npm run playwright:quote-templates
+
+      - name: Run end-to-end quote flow in database mode
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        run: npm run playwright:e2e-quote-flow
 
       - name: Upload browser smoke diagnostics
         if: ${{ !cancelled() && failure() }}
