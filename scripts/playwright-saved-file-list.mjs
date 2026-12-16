@@ -785,23 +785,39 @@ try {
       && same(out.servers[0], original) && same(out.servers[1], ["b-second.png=b-second", "logo=b-logo"]), out);
   }));
 
-  // A file is removed, and another is still being read, while a step tab's save is on its way: both are in the quote left.
-  await scenarioStep("filesChangedDuringASaveAreSavedBeforeLeaving", () => inBrowser(async (page) => {
+  // The late answer's own save is on its way when staff remove a file: its answer does not confirm the list without it.
+  await scenarioStep("aFileChangedDuringASaveIsSavedBeforeLeaving", () => inBrowser(async (page) => {
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await addFile(page, "new-render", 41);
+    await idle(page);
+    outage.restored();
+    await slowed(page, { read: 13000, save: 1500 });
+    await run.openPanel(page, "customer");
+    const listSent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/quote-sessions")
+      && Boolean(request.postDataJSON().draft_files), { timeout: 30000 });
+    await run.openPanel(page, "images");
+    const sent = (await listSent).postDataJSON().draft_files.length;
+    await page.locator("#fileList [data-remove-image='0']").click();
+    const out = result.duringASave = { sent, savingWhileRemoved: await page.evaluate(() => Boolean(quoteSessionDraftSavePromise) && state.images.length === 2) };
+    out.leaving = await pressBack(page);
+    out.server = await serverFiles(page);
+    check("aFileChangedDuringASaveIsSavedBeforeLeaving", out.sent === 4 && out.savingWhileRemoved && out.leaving === "dashboard"
+      && same(out.server, ["a-second.png=a-second", "new-render.png=new-render", "logo=a-logo"]), out);
+  }));
+
+  // Staff choose a file and leave at once, while the page still reads it.
+  await scenarioStep("aFileStillBeingReadIsSavedBeforeLeaving", () => inBrowser(async (page) => {
     await run.openDashboardQuote(page, quote);
+    await stepTab(page, "images");
     await page.evaluate(() => {
       const read = File.prototype.arrayBuffer;
-      File.prototype.arrayBuffer = async function arrayBuffer() { await new Promise((resolve) => setTimeout(resolve, 2500)); return read.call(this); };
+      File.prototype.arrayBuffer = async function arrayBuffer() { await new Promise((resolve) => setTimeout(resolve, 8000)); return read.call(this); };
     });
-    await slowed(page, { save: 1200 });
-    await addFile(page, "n1", 42);
-    await run.openPanel(page, "customer");
-    await run.openPanel(page, "images");
-    await page.locator("#fileList [data-remove-image='0']").click();
     await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
-    await page.locator("#backToDashboardButton").click();
-    await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 60000 });
-    const out = result.duringASave = { server: await serverFiles(page) };
-    check("filesChangedDuringASaveAreSavedBeforeLeaving", same(out.server, ["a-second.png=a-second", "n1.png=n1", "new-render.png=new-render", "logo=a-logo"]), out);
+    const out = result.stillRead = { files: await page.evaluate(() => state.images.length) };
+    out.leaving = await pressBack(page, { atOnce: true });
+    out.server = await serverFiles(page);
+    check("aFileStillBeingReadIsSavedBeforeLeaving", out.files === 2 && out.leaving === "dashboard" && same(out.server, withNewRender), out);
   }));
 
   // Confirm saves the quote's words and prices without its files. It does not make a file still owed count as saved, also
