@@ -64,8 +64,9 @@ create, test, delete, with no new decisions per run.
   credential store; that key is scoped to the one project, so the guard reads
   the project by the map's `neon_project_id`. After it passes,
   `scripts/rehearsal_database_url.py` is the only way a rehearsal step uses a
-  database URL, except that `scripts/copy_live_objects_to_rehearsal.py` runs the
-  same guard, then uses the copy branch's URL itself. `set-service` writes a
+  database URL, except that `scripts/copy_live_objects_to_rehearsal.py` and
+  `scripts/count_undecided_confirmed_quotes.py` run the
+  same guard, then use the copy branch's URL themselves. `set-service` writes a
   rehearsal service's `SQAG_DATABASE_URL` through Coolify's API and `run-migrator` runs each migration step. Both run
   the guard again on the exact URL they use and refuse one that is not on the
   guarded branch's endpoint. They, and the live object copy, refuse a guard
@@ -356,6 +357,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      check` on the migrator URL you hold, reset the roles' passwords on the
      result's `branch_id` only, then apply the candidate's pending migrations
      with `run-migrator` as in step 5.
+   - **Count the past quotes the Confirm bug may have under-quoted** (#569,
+     only for the release that brings its fix to live). Run it now: after the
+     copy passed its guard and before any check writes to the copy, so it
+     counts only what live held. `--app-js` is the candidate's app.js that
+     step 6 captured:
+
+     ```powershell
+     $env:SQAG_COUNT_DATABASE_URL = <the copy branch's runtime URL>
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
+     Remove-Item Env:SQAG_COUNT_DATABASE_URL
+     ```
+
+     It runs the guard again on that URL, reads in a read-only session and
+     writes quote ids and counts only: quotes that may be under-quoted, quotes
+     whose basis is only text with an undecided line, and quotes it is unsure
+     about. Exit 0 is a full count. Exit 3 means some quotes could not be
+     read: they are listed and in no group, so look at each before relying on
+     the numbers. Any other exit holds the release. Save the file as evidence
+     and show the owner the numbers before the deploy question.
    - On the branch, read the one `workspace_id` in
      `public.sqag_quote_sessions` (an opaque id; read nothing else).
    - Generate this run's copy password straight into the laptop credential

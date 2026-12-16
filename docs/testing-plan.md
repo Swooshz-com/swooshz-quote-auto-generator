@@ -2161,6 +2161,30 @@ psycopg starts each transaction with `BEGIN READ ONLY`. A successful M1 run on
 a copy proves the script connects and reads; it does not prove that writes are
 refused.
 
+## Past quotes with undecided lines
+
+`scripts/count_undecided_confirmed_quotes.py` counts, on a guarded copy of live,
+the quotes the Confirm bug (#569) may have under-quoted. Run
+`python -m unittest tests.test_count_undecided_confirmed_quotes` after any change
+to it, to `scripts/lib/undecided-basis-lines.mjs`, to
+`scripts/measure_pricing_matches.py` (its guarded connection), to the app's
+undecided-line rule (`unresolvedConfirmLines` and what it uses in
+`webapp/static/app.js`) or to how a quote is saved.
+
+- Made-up quotes go through the app's own save step, one per case: an undecided
+  line missing from Output, with its row, with no id, with an id two lines share,
+  a typed price not yet confirmed, the booth size line, a line taken off, a draft
+  never confirmed, a text-only basis and no basis at all.
+- The rule runs from the app.js the command names: a changed rule changes the
+  count, and an app.js without a working rule is refused.
+- A damaged record, or a basis the app cannot open, is counted as unreadable and
+  listed, and the command exits 3.
+- A canary planted in every typed text, file name and quote id never reaches the
+  report or the output. Live's URL and one Neon did not confirm are refused
+  before any connection.
+- On CI's PostgreSQL 17 the real query counts a saved quote, and a write in its
+  session is refused. The test skips locally without that service.
+
 ## Quote engine score
 
 `scripts/score_quote_engine.py` scores AI quotes against a person's labels
