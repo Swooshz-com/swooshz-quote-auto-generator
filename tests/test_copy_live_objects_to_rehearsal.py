@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 import scripts.copy_live_objects_to_rehearsal as copy_script  # noqa: E402
 from scripts import neon_branch_guard  # noqa: E402
-from tests.neon_guard_fakes import COPY_BRANCH, KEY, FakeNeon, fake_client_from_env  # noqa: E402
+from tests.neon_guard_fakes import COPY_BRANCH, KEY, FakeNeon, fake_client_from_env, hidden_host_urls  # noqa: E402
 from webapp import object_storage  # noqa: E402
 
 MAP_BUCKET = json.loads((ROOT / "deploy" / "rehearsal" / "resources.json").read_text(encoding="utf-8"))["storage"][
@@ -330,6 +330,15 @@ class CopyLiveObjectsTests(unittest.TestCase):
                 self.assertEqual(self.neon.calls, [])
                 for text in (json.dumps(report), self.stderr.getvalue()):
                     self.assertNotIn("planted-db-password", text)
+
+    def test_a_url_that_hides_another_host_is_refused_before_any_call(self) -> None:
+        for label, value in hidden_host_urls(DB_URL, PRODUCTION_HOST).items():
+            for mode in ("plan", "copy"):
+                with self.subTest(label, mode=mode):
+                    code, report = self.run_script(argv_for(self.targets, mode), env={**base_env(), copy_script.DB_URL_ENV: value})
+                    self.assertEqual((code, report["status"]), (2, "refused"), report)
+                    self.assertIn("production database guard refused: unknown host", report["error"])
+                    self.assertEqual((self.opened, self.db.statements, self.neon.calls), ([], [], []))
 
     def test_a_branch_neon_did_not_confirm_is_refused_before_any_call(self) -> None:
         env = {k: v for k, v in base_env().items() if k != neon_branch_guard.NEON_KEY_ENV}

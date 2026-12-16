@@ -28,6 +28,21 @@ def list_refused() -> guard.NeonApiError:
     return api_error(404)
 
 
+def hidden_host_urls(url: str, other_host: str) -> dict[str, str]:
+    """Forms of a `postgresql://<user>:<password>@<host>/<name>?<query>` URL that look like they name its
+    host, while the database library (libpq) connects to `other_host` or to both."""
+    scheme, _, rest = url.partition("://")
+    user, _, place = rest.partition("@")
+    host = place.partition("/")[0]
+    return {
+        "a # before the user": f"{scheme}://{host}#{user}@{other_host}/neondb",
+        "a ? before the user": f"{scheme}://{host}?{user}@{other_host}/neondb",
+        "a # before a second host": f"{scheme}://{user}@{host}:5432#,{other_host}/neondb",
+        "a # before the query": f"{scheme}://{user}@{host}/neondb#?host={other_host}",
+        "a # in the query": f"{scheme}://{user}@{host}/neondb?application_name=x#&host={other_host}",
+    }
+
+
 class FakeNeon:
     """Stands in for NeonClient: the same methods, canned answers, and a record of calls."""
 

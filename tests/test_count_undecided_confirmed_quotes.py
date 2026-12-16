@@ -27,9 +27,9 @@ if str(ROOT) not in sys.path:
 from scripts import count_undecided_confirmed_quotes as count  # noqa: E402
 from scripts import measure_pricing_matches as measure  # noqa: E402
 from scripts import neon_branch_guard as guard  # noqa: E402
-from tests.neon_guard_fakes import COPY_BRANCH, KEY, REHEARSAL_BRANCH, FakeNeon, fake_client_from_env  # noqa: E402
+from tests.neon_guard_fakes import COPY_BRANCH, KEY, REHEARSAL_BRANCH, FakeNeon, fake_client_from_env, hidden_host_urls  # noqa: E402
 from tests.test_measure_pricing_matches import (  # noqa: E402
-    CANARY, COPY_ENDPOINT, PASSWORD, PRODUCTION_ENDPOINT, guard_result, url, write_map,
+    CANARY, COPY_ENDPOINT, PASSWORD, PRODUCTION_ENDPOINT, REGION, guard_result, url, write_map,
 )
 from webapp import server  # noqa: E402
 
@@ -63,17 +63,23 @@ def draft(lines: list[dict] | None = None, rows: list[dict] | None = None, *, co
     }
 
 
-def saved(state: dict) -> str:
+def exports(*kinds: str) -> dict:
+    """The record's own list of the files it published, with one of each kind named. It outlives the draft's files."""
+    blank = server.blank_quote_session_metadata(quote_id(0), "x")["exports"]
+    return {**blank, **{kind: {"filename": server.QUOTE_SESSION_EXPORT_KINDS[kind], "stale": True} for kind in kinds}}
+
+
+def saved(state: dict | None, *published: str) -> str:
     """The record as the app's own save step writes it."""
-    return json.dumps({"draft_state": server.quote_session_draft_state({"draft_state": state}),
-                       "customer_summary": {"customer_name": f"Customer {CANARY}"}})
+    return json.dumps({"draft_state": server.quote_session_draft_state({"draft_state": state}) if state else {},
+                       "exports": exports(*published), "customer_summary": {"customer_name": f"Customer {CANARY}"}})
 
 
-def sqlite_source(records: dict[str, Any]) -> measure.SqliteSource:
+def sqlite_source(records: dict[str, Any], workspaces: dict[str, str] | None = None) -> measure.SqliteSource:
     connection = sqlite3.connect(":memory:")
     connection.execute("create table sqag_quote_sessions (workspace_id text, session_id text, metadata_json text)")
     connection.executemany("insert into sqag_quote_sessions values (?, ?, ?)",
-                           [(WORKSPACE, session_id, text) for session_id, text in records.items()])
+                           [((workspaces or {}).get(session_id, WORKSPACE), session_id, text) for session_id, text in records.items()])
     return measure.SqliteSource(connection)
 
 
@@ -84,8 +90,8 @@ def require_node() -> None:
         raise unittest.SkipTest("node is not installed here; CI runs this test")
 
 
-def count_records(records: dict[str, Any], app_js: Path = APP_JS) -> dict:
-    source = sqlite_source(records)
+def count_records(records: dict[str, Any], app_js: Path = APP_JS, workspaces: dict[str, str] | None = None) -> dict:
+    source = sqlite_source(records, workspaces)
     try:
         return count.count_quotes(source, count.AppRule(app_js), BRANCH)
     finally:
@@ -100,6 +106,7 @@ UNCONFIRMED_PRICE = {"custom_pricing": True}
 CONFIRMED_PRICE = {"custom_pricing": True, "custom_confirmed": True}
 BOOTH_SIZE = {"tag": "Confirm", "text": "Booth size 6m x 6m"}
 TEXT_BASIS = {"platform": f"Include: Platform {CANARY}\nConfirm: Finish {CANARY}"}
+HIT_LINES = [line("a", "Include"), line("b", "Confirm"), line("c", "Custom", **UNCONFIRMED_PRICE)]
 # (case, the saved quote, the groups it belongs to with the number of lines)
 CASES: list[tuple[str, dict, dict[str, int]]] = [
     ("an undecided line missing from Output", draft([line("a", "Include"), line("b", "Confirm")], [row("a")], downloadFile=EXCEL),
@@ -116,16 +123,33 @@ CASES: list[tuple[str, dict, dict[str, int]]] = [
     ("a decided line missing from Output", draft([line("a", "Include"), line("b", "Include")], [row("a")]), {}),
     ("a line taken off", draft([line("a", "Include"), line("b", "Exclude")], [row("a")]), {}),
     ("only the booth size undecided", draft([line("a", "Include"), dict(BOOTH_SIZE)], [row("a")]), {}),
-    ("a draft never confirmed", draft([line("a", "Confirm")], [], confirmed=False, downloadFile=EXCEL), {}),
+    # What 83309d9 saves once staff touch a quote the bug hit: any tick or X clears `basisConfirmed` and keeps the short
+    # Output and the Excel; an edit that clears Output keeps at most the Excel.
+    ("a hit quote, one more line ticked or taken off", draft(HIT_LINES, [row("a")], confirmed=False, downloadFile=EXCEL),
+     {"maybe_not_confirmed_now": 2}),
+    ("a hit quote with no file, one more line ticked or taken off", draft(HIT_LINES, [row("a")], confirmed=False),
+     {"maybe_not_confirmed_now": 2}),
+    ("a hit quote analysed again", draft([line("a", "Confirm"), line("b", "Confirm")], [], confirmed=False, downloadFile=EXCEL),
+     {"cannot_tell": 2}),
+    ("a PDF and no Output rows", draft([line("a", "Confirm")], [], confirmed=False, pdfFile=PDF), {"cannot_tell": 1}),
+    ("not confirmed now, an undecided line with no id", draft([line("a", "Include"), line(None, "Confirm")], [row("a")], confirmed=False),
+     {"unsure": 1}),
+    ("not confirmed now, every undecided line has its row", draft([line("a", "Confirm")], [row("a")], confirmed=False, downloadFile=EXCEL), {}),
+    ("not confirmed now, all decided", draft([line("a", "Include")], [], confirmed=False, downloadFile=EXCEL), {}),
+    ("a draft never confirmed", draft([line("a", "Confirm")], [], confirmed=False), {}),
     ("no basis at all", draft(None, [row("a")], downloadFile=EXCEL), {}),
     ("a text-only basis with an undecided line", draft(None, [row(None)], quoteBasis=TEXT_BASIS), {"text_only_basis": 1}),
     ("a text-only basis, not confirmed, with a PDF", draft(None, None, confirmed=False, quoteBasis=TEXT_BASIS, pdfFile=PDF), {"text_only_basis": 1}),
+    ("a text-only basis, only the first Output left", draft(None, None, confirmed=False, quoteBasis=TEXT_BASIS, originalOutputRows=[row(None)]),
+     {"text_only_basis": 1}),
     ("a text-only basis, all decided", draft(None, [row(None)], quoteBasis={"platform": "Include: Platform"}), {}),
     ("a text-only draft with no Output", draft(None, None, confirmed=False, quoteBasis=TEXT_BASIS), {}),
     ("an undecided line with no id", draft([line("a", "Include"), line(None, "Confirm")], [row("a")]), {"unsure": 1}),
     ("no id on one line and a missing row for another", draft([line("a", "Confirm"), line(None, "Confirm")], [row("c")]),
      {"maybe_under_quoted": 1, "unsure": 1}),
     ("an id two lines share, with one row", draft([line("a", "Include"), line("a", "Confirm")], [row("a")]), {"unsure": 1}),
+    ("a saved line the app shows as two, with one row", draft([line("a", "Include", text="Include: Made-up wall; Confirm: made-up door")], [row("a")]),
+     {"unsure": 1}),
     ("an id two lines share, with no row", draft([line("a", "Include"), line("a", "Confirm")], [row("b")]), {"maybe_under_quoted": 1}),
 ]
 
@@ -144,11 +168,39 @@ class CountTests(unittest.TestCase):
     def test_the_totals_add_up(self) -> None:
         self.assertEqual(self.report["status"], "complete")
         self.assertEqual(self.report["quotes_read"], len(CASES))
-        self.assertEqual(self.report["confirmed_quotes"], sum(state["basisConfirmed"] for _case, state, _groups in CASES))
+        confirmed = sum(state["basisConfirmed"] for _case, state, _groups in CASES)
+        self.assertEqual((self.report["confirmed_quotes"], self.report["not_confirmed_quotes"]), (confirmed, len(CASES) - confirmed))
         under, text_only = self.report["maybe_under_quoted"], self.report["text_only_basis"]
         self.assertEqual((under["quotes"], under["with_excel"], under["with_pdf"], under["with_excel_or_pdf"]), (4, 2, 0, 2))
-        self.assertEqual((text_only["quotes"], text_only["with_excel"], text_only["with_pdf"], text_only["with_excel_or_pdf"]), (2, 0, 1, 1))
-        self.assertEqual([entry["confirmed"] for entry in text_only["listed"]], [True, False])
+        self.assertEqual((text_only["quotes"], text_only["with_excel"], text_only["with_pdf"], text_only["with_excel_or_pdf"]), (3, 0, 1, 1))
+        self.assertEqual([entry["confirmed"] for entry in text_only["listed"]], [True, False, False])
+
+    def test_a_published_file_counts_when_the_draft_no_longer_holds_it(self) -> None:
+        # A quantity edit, a possible match or Reset Draft clears Output and the draft's files; the record keeps the published Excel.
+        cleared = draft([line("a", "Include"), line("b", "Confirm")], [], confirmed=False)
+        wiped = draft(None, [], confirmed=False)  # A failed analysis or a changed reference empties the basis too.
+        copied = draft([line("a", "Include"), line("b", "Confirm")], [row("a")], confirmed=False)
+        for case, state, published, groups, files in (
+            ("cleared, Excel published", cleared, ["xlsx"], {"cannot_tell": 1}, (True, False)),
+            ("cleared, PDF published", cleared, ["pdf"], {"cannot_tell": 1}, (False, True)),
+            ("basis wiped, Excel published", wiped, ["xlsx"], {"cannot_tell": 0}, (True, False)),
+            ("text-only, Excel published", draft(None, None, confirmed=False, quoteBasis=TEXT_BASIS), ["xlsx"], {"text_only_basis": 1}, (True, False)),
+            ("Output kept, Excel published", copied, ["xlsx"], {"maybe_not_confirmed_now": 1}, (True, False)),
+            ("cleared, nothing published", cleared, [], {}, None),
+            ("an empty quote", wiped, [], {}, None),
+        ):
+            with self.subTest(case):
+                report = count_records({quote_id(1): saved(state, *published)})
+                self.assertEqual(groups_of(report, quote_id(1)), groups)
+                if files:
+                    entry = report[next(iter(groups))]["listed"][0]
+                    self.assertEqual((entry["has_excel"], entry["has_pdf"], entry["confirmed"]), (*files, False))
+
+    def test_every_quote_of_every_workspace_is_read(self) -> None:
+        record = saved(draft([line("a", "Confirm")], [row("b")]))
+        ids = [quote_id(number) for number in range(260)]
+        report = count_records(dict.fromkeys(ids, record), workspaces=dict.fromkeys(ids[200:], "another-workspace"))
+        self.assertEqual([entry["quote_id"] for entry in report["maybe_under_quoted"]["listed"]], ids)
 
     def test_output_rows_with_no_line_id_are_shown_beside_a_missing_line(self) -> None:
         report = count_records({quote_id(1): saved(draft([line("a", "Confirm")], [row(None), row("b")]))})
@@ -162,6 +214,7 @@ class CountTests(unittest.TestCase):
             json.dumps({"draft_state": {**good, "outputRows": [CANARY]}}), json.dumps({"draft_state": {**good, "quoteBasisSections": CANARY}}),
             json.dumps({"draft_state": {**good, "basisConfirmed": CANARY}}), json.dumps({"draft_state": {**good, "quoteBasis": CANARY}}),
             json.dumps({"draft_state": {**good, "boothDimensions": float("nan")}}), json.dumps({"draft_state": two_same_sections}),
+            json.dumps({"draft_state": good, "exports": CANARY}), json.dumps({"draft_state": good, "exports": {"xlsx": CANARY}}),
         ]
         for number, text in enumerate(damaged, start=1):
             with self.subTest(number):
@@ -171,9 +224,12 @@ class CountTests(unittest.TestCase):
                 self.assertEqual(report["quotes_read"], 2)
                 self.assertEqual(groups_of(report, quote_id(0)), {"maybe_under_quoted": 1})
 
-    def test_a_record_with_no_saved_quote_is_counted_apart(self) -> None:
-        report = count_records({quote_id(1): json.dumps({"status": CANARY}), quote_id(2): json.dumps({"draft_state": {}})})
-        self.assertEqual((report["quotes_without_saved_quote"], report["confirmed_quotes"], report["status"]), (2, 0, "complete"))
+    def test_a_record_with_no_saved_quote_is_listed_apart(self) -> None:
+        report = count_records({quote_id(1): json.dumps({"status": CANARY}), quote_id(2): saved(None, "xlsx"), f"quote-{CANARY}": saved(None)})
+        self.assertEqual((report["confirmed_quotes"], report["not_confirmed_quotes"], report["status"]), (0, 0, "complete"))
+        self.assertEqual(report["no_saved_quote"], {"quotes": 3, "with_excel_or_pdf": 1, "listed": [
+            {"quote_id": quote_id(1), "has_excel": False, "has_pdf": False}, {"quote_id": quote_id(2), "has_excel": True, "has_pdf": False},
+            {"quote_id": None, "has_excel": False, "has_pdf": False}]})
 
     def test_an_id_the_app_did_not_make_is_not_shown(self) -> None:
         report = count_records({f"quote-acme-{CANARY}": saved(draft([line("a", "Confirm")], [row("b")])), f"quote-bad-{CANARY}": "{"})
@@ -279,6 +335,25 @@ class CommandTests(unittest.TestCase):
         self.assertIn(quote_id(1), out)
         self.assertNotIn("INCOMPLETE", out)
 
+    def test_the_output_and_the_report_say_what_the_count_cannot_find(self) -> None:
+        # M2 of PR 580's review: an all-clear count must not read as "nothing else was under-quoted".
+        self.records = {quote_id(1): saved(draft([line("a", "Include")], [row("a")], downloadFile=EXCEL), "xlsx")}
+        code, out, _err = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("maybe_under_quoted: 0 quotes", out)
+        how_to_read = json.loads(self.out.read_text(encoding="utf-8"))["how_to_read"]
+        for text in how_to_read.values():
+            self.assertIn(text, out)
+        self.assertIn("not that every under-quoted quote was found", how_to_read["complete"])
+        self.assertEqual(set(how_to_read), {"complete", *count.GROUPS, "not_found_decided_later", "not_found_deleted", "not_found_cleared", "lines"})
+
+    def test_a_record_with_no_saved_quote_is_named_on_screen(self) -> None:
+        self.records = {quote_id(7): saved(None, "xlsx")}
+        code, out, _err = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("no_saved_quote: 1 quotes, 1 with an Excel or PDF", out)
+        self.assertIn(quote_id(7), out)
+
     def test_the_run_says_when_a_quote_could_not_be_read(self) -> None:
         self.records[quote_id(2)] = "{" + CANARY
         code, out, _err = self.run_main()
@@ -294,6 +369,8 @@ class CommandTests(unittest.TestCase):
             ("an address Neon did not confirm", {"neon_key": False}, "did not check the branch"),
             ("a guard result Neon did not confirm", {"guard_data": guard_result(neon_api="not_checked")}, "did not check the branch"),
             ("another endpoint", {"value": url("ep-fake-other-000001")}, "not on the guarded branch"),
+            *((label, {"value": value}, "unknown host")
+              for label, value in hidden_host_urls(url(COPY_ENDPOINT), f"{PRODUCTION_ENDPOINT}.{REGION}").items()),
             ("a branch that is no copy of live", {"guard_data": guard_result(branch_name="rehearsal-abc1234")}, "not a data copy of live"),
             ("no app.js", {"app_js": self.dir / "missing.js"}, "--app-js is unreadable"),
         ):
@@ -357,13 +434,14 @@ class PostgresTests(unittest.TestCase):
                   "values (%s, %s, %s, 'x', 'x')")
         record = saved(draft([line("a", "Include"), line("b", "Confirm")], [row("a")]))
         with psycopg.connect(self.database.runtime_url, autocommit=True) as connection:
-            connection.execute(insert, (WORKSPACE, quote_id(1), record))
+            for number in range(1, 121):
+                connection.execute(insert, (WORKSPACE if number <= 60 else f"{WORKSPACE}-b", quote_id(number), record))
         source = measure.connect_postgres(self.database.runtime_url)
         try:
             report = count.count_quotes(source, count.AppRule(APP_JS), BRANCH)
-            self.assertEqual(groups_of(report, quote_id(1)), {"maybe_under_quoted": 1})
+            self.assertEqual([entry["quote_id"] for entry in report["maybe_under_quoted"]["listed"]], [quote_id(number) for number in range(1, 121)])
             with self.assertRaises(psycopg.errors.ReadOnlySqlTransaction):
-                source.connection.execute(insert, (WORKSPACE, quote_id(2), record))
+                source.connection.execute(insert, (WORKSPACE, quote_id(121), record))
         finally:
             source.close()
 

@@ -10,7 +10,10 @@ Every rule fails closed:
 - the rehearsal map must record the production endpoints (production_guard);
 - the URL must name exactly one Neon endpoint host (ep-<id>, optionally ep-<id>-pooler,
   under .neon.tech), with no second host and no host override in its query (host,
-  hostaddr, service, or options and sslsni, which can name another endpoint);
+  hostaddr, service, or options and sslsni, which can name another endpoint), and nothing the
+  database library reads differently from this guard: a "#", an "@" after the host, a blank or
+  a character outside ASCII. The same overrides set as PGHOSTADDR, PGSERVICE, PGOPTIONS or
+  PGSSLSNI are refused too;
 - that endpoint id must not be a recorded production endpoint, nor start with one followed
   by "-" (Neon's per-compute hosts of the same endpoint, such as ep-<id>-gvz-pooler);
 - when NEONDB_SWOOSHZ_SQAG_API_KEY (the key's credential-store name) is set, even blank,
@@ -73,6 +76,11 @@ ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # libpq keys that can send the connection somewhere other than the URL's host: Neon reads
 # its endpoint from `options` (endpoint=...) when SNI is off (`sslsni=0`).
 HOST_OVERRIDE_KEYS = frozenset({"host", "hostaddr", "service", "options", "sslsni"})
+# The same overrides as settings of this process: libpq reads them beside the URL (not PGHOST, which the URL's host replaces).
+HOST_OVERRIDE_SETTINGS = tuple(sorted(f"PG{key.upper()}" for key in HOST_OVERRIDE_KEYS - {"host"}))
+URL_SCHEMES = ("postgresql://", "postgres://")
+# urlsplit ends the host at "#" and drops line breaks; libpq does neither, so a later host could be the one connected to.
+UNSAFE_URL_RE = re.compile(r"[^!-~]|#")
 UNEXPECTED_NEON_RESPONSE = "unexpected Neon API response"
 
 
@@ -217,14 +225,17 @@ def parse_target(database_url: str) -> tuple[str, str]:
     """(host, endpoint id) of one Neon endpoint URL. Anything else is refused without echoing it.
 
     The whole host part of the netloc is checked, not only .hostname: urlsplit().hostname
-    drops a second host listed after a port, and the query can override the host.
+    drops a second host listed after a port, and the query can override the host. libpq looks
+    for the user's "@" past a "?", so an "@" after the netloc would make a later host the real one.
     """
+    if not database_url.startswith(URL_SCHEMES) or UNSAFE_URL_RE.search(database_url):
+        raise GuardRefusal(UNKNOWN_HOST)
     try:
         parts = urllib.parse.urlsplit(database_url)
         query_keys = {key.lower() for key, _ in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)}
     except ValueError:
         raise GuardRefusal(UNKNOWN_HOST) from None
-    if parts.netloc.count("@") > 1:
+    if parts.netloc.count("@") > 1 or "@" in parts.path + parts.query:
         raise GuardRefusal(UNKNOWN_HOST)
     match = HOST_PORT_RE.fullmatch(parts.netloc.rpartition("@")[2].lower())
     if match is None:
@@ -307,6 +318,9 @@ def _is_production_endpoint(endpoint_id: str, production: list[dict[str, str]]) 
 
 
 def _decide(database_url: str, rehearsal_map: Mapping[str, Any], neon: Any, result: dict) -> None:
+    for name in HOST_OVERRIDE_SETTINGS:
+        if name in os.environ:
+            raise GuardRefusal(f"{name} is set: the database library could connect somewhere else. Unset it first")
     project_name, recorded_id, prefix, production = _production_record(rehearsal_map)
     host, endpoint_id = parse_target(database_url)
     result.update(host=host, endpoint_id=endpoint_id)

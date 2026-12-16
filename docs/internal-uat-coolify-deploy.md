@@ -59,7 +59,10 @@ create, test, delete, with no new decisions per run.
   default-branch endpoint listed in the map's `production_guard` and its
   per-compute hosts (`ep-<id>-<suffix>`, with or without `-pooler`), a branch
   Neon marks as default or one whose name does not start with `rehearsal-`,
-  and any host it cannot place. It prints the host and branch name only.
+  and any host it cannot place. It also refuses a URL the database library
+  could read as another host (a `#`, or an `@` after the host) and a run with
+  `PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS` or `PGSSLSNI` set. It prints the host
+  and branch name only.
   It asks Neon's API with the key `NEONDB_SWOOSHZ_SQAG_API_KEY` from the
   credential store; that key is scoped to the one project, so the guard reads
   the project by the map's `neon_project_id`. After it passes,
@@ -360,8 +363,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **Count the past quotes the Confirm bug may have under-quoted**,
      only for the live fix that makes Confirm wait for every line. Run it now: after the
      copy passed its guard and before any check writes to the copy, so it
-     counts only what live held. `--app-js` is the candidate's app.js that
-     step 6 captured:
+     counts only what live held. Run this one command from a checkout of
+     `main`, even when the rest of the release runs from the candidate's own
+     checkout: a candidate cut before this script has neither the script nor
+     this step. `--app-js` is the candidate's app.js that step 6 captured, so
+     the candidate's rule is still the one used:
 
      ```powershell
      $env:SQAG_COUNT_DATABASE_URL = <the copy branch's runtime URL>
@@ -370,12 +376,19 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      ```
 
      It runs the guard again on that URL, reads in a read-only session and
-     writes quote ids and counts only: quotes that may be under-quoted, quotes
-     whose basis is only text with an undecided line, and quotes it is unsure
-     about. Exit 0 is a full count. Exit 3 means some quotes could not be
-     read: they are listed and in no group, so look at each before relying on
-     the numbers. Any other exit holds the release. Save the file as evidence
-     and show the owner the numbers before the deploy question.
+     writes quote ids and counts only: quotes that may be under-quoted
+     (confirmed, or not confirmed now), quotes with an Excel or PDF whose
+     Output is gone so it cannot tell, quotes whose basis is only text with an
+     undecided line, quotes it is unsure about, and records with no saved
+     quote. Exit 0 means every saved quote was read, not that every
+     under-quoted quote was found. It cannot find a quote whose undecided
+     lines were all decided or taken off later, a quote deleted since, or a
+     quote whose Output was cleared and that has no Excel or PDF on record.
+     Exit 3 means some quotes could not be read: they are listed and in no
+     group, so look at each before relying on the numbers. Any other exit
+     holds the release. Save the file as evidence, and before the deploy
+     question show the owner the numbers together with the limits the command
+     prints.
    - On the branch, read the one `workspace_id` in
      `public.sqag_quote_sessions` (an opaque id; read nothing else).
    - Generate this run's copy password straight into the laptop credential

@@ -2187,15 +2187,19 @@ undecided-line rule (`unresolvedConfirmLines` and what it uses in
 - Made-up quotes go through the app's own save step, one per case: an undecided
   line missing from Output, with its row, with no id, with an id two lines share,
   a typed price not yet confirmed, the booth size line, a line taken off, a draft
-  never confirmed, a text-only basis and no basis at all.
+  never confirmed, a text-only basis and no basis at all. A hit quote that staff
+  touched again (a line ticked or taken off, analysed again, Output cleared, the
+  basis wiped) is listed as not confirmed now or as one it cannot tell.
+- The output and the report carry the same fixed sentences on what the count
+  cannot find. Every workspace and every quote is read, in one query.
 - The rule runs from the app.js the command names: a changed rule changes the
   count, and an app.js without a working rule is refused.
 - A damaged record, or a basis the app cannot open, is counted as unreadable and
   listed, and the command exits 3.
 - A canary planted in every typed text, file name and quote id never reaches the
-  report or the output. Live's URL and one Neon did not confirm are refused
-  before any connection.
-- On CI's PostgreSQL 17 the real query counts a saved quote, and a write in its
+  report or the output. Live's URL, one that hides another host and one Neon did
+  not confirm are refused before any connection.
+- On CI's PostgreSQL 17 the real query counts 120 saved quotes in two workspaces, and a write in its
   session is refused. The test skips locally without that service.
 
 ## Quote engine score
