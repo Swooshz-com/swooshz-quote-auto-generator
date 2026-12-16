@@ -1972,26 +1972,36 @@ function hasReferenceFilesForAnalysis() {
 
 // Counts a PDF's pages from its own page tree, the number the server's PDF reader uses, so PDFs over the
 // page limit are refused when they are added. Anything unusual (encrypted, damaged, an uncommon layout)
-// counts as 0, not known: the server counts every PDF it is sent and decides.
+// counts as 0, not known: the server counts every PDF it is sent and decides. A hostile file cannot keep the page
+// busy: the rows read and the bytes unpacked are limited for the whole file, and every step checks the time.
 class PdfPageCount {
   static WINDOW = 1024 * 1024;
+  static MAX_MS = 2000;
   static MAX_UNPACKED = 16 * 1024 * 1024;
   static MAX_SECTIONS = 100;
   static MAX_ROWS = 1000000;
 
-  static async of(dataUrl) {
-    try { return await new PdfPageCount(dataUrl).count(); } catch { return 0; }
+  // `until` (Date.now() milliseconds) is shared by the files that are counted together.
+  static async of(dataUrl, until = Date.now() + PdfPageCount.MAX_MS) {
+    try { return await new PdfPageCount(dataUrl, until).count(); } catch { return 0; }
   }
 
-  constructor(dataUrl) {
+  constructor(dataUrl, until) {
+    this.until = until;
+    this.unpacked = 0;
     this.encoded = dataUrl.slice(dataUrl.indexOf(",") + 1);
     this.size = this.encoded.length / 4 * 3 - (this.encoded.endsWith("==") ? 2 : Number(this.encoded.endsWith("=")));
     this.objects = new Map();
     this.rows = 0;
   }
 
+  checkTime() {
+    if (Date.now() > this.until) throw new Error("Too slow");
+  }
+
   // Only the parts that are read get decoded, so a 48 MiB file costs no more than a small one.
   text(start, length) {
+    this.checkTime();
     if (!(start >= 0 && start < this.size)) throw new Error("Outside the file");
     const end = Math.min(this.size, start + length);
     const first = Math.floor(start / 3);
@@ -2042,6 +2052,7 @@ class PdfPageCount {
   async readCompressedIndex(at) {
     const { entries, data } = await this.stream(at);
     const widths = this.numbers(entries.W);
+    if (widths.some((width) => width > 8)) throw new Error("Other index");
     const sections = entries.Index ? this.numbers(entries.Index) : [0, entries.Size];
     let from = 0;
     const field = (width, missing) => {
@@ -2062,8 +2073,8 @@ class PdfPageCount {
     return entries;
   }
 
-  // A hostile index cannot keep the page busy.
   countRow() {
+    this.checkTime();
     this.rows += 1;
     if (this.rows > PdfPageCount.MAX_ROWS) throw new Error("Too many objects");
   }
@@ -2081,6 +2092,7 @@ class PdfPageCount {
       return text.slice(header[0].length);
     }
     const { entries, data } = await this.stream(this.objects.get(place.inside).at);
+    if (!(entries.First <= PdfPageCount.WINDOW)) throw new Error("Other object stream");
     const index = this.numbers(data.slice(0, entries.First));
     if (index[place.position * 2] !== number) throw new Error("Wrong object");
     return data.slice(entries.First + index[place.position * 2 + 1]);
@@ -2105,10 +2117,9 @@ class PdfPageCount {
     const bytes = Uint8Array.from(data, (character) => character.charCodeAt(0));
     const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
     const parts = [];
-    let size = 0;
     for (let chunk; !(chunk = await reader.read()).done;) {
-      size += chunk.value.length;
-      if (size > PdfPageCount.MAX_UNPACKED) { reader.cancel().catch(() => {}); throw new Error("Too large"); }
+      this.unpacked += chunk.value.length;
+      if (this.unpacked > PdfPageCount.MAX_UNPACKED || Date.now() > this.until) { reader.cancel().catch(() => {}); throw new Error("Too large"); }
       for (let i = 0; i < chunk.value.length; i += 8192) parts.push(String.fromCharCode(...chunk.value.subarray(i, i + 8192)));
     }
     return parts.join("");
@@ -2116,10 +2127,11 @@ class PdfPageCount {
 
   // PNG row filters, which compressed indexes use: none, left and up.
   unpredict(data, { Predictor, Columns, Colors, BitsPerComponent }) {
-    if (Predictor < 10 || !(Columns > 0) || Colors || BitsPerComponent) throw new Error("Other predictor");
+    if (Predictor < 10 || !(Columns > 0 && Columns < data.length) || Colors || BitsPerComponent) throw new Error("Other predictor");
     const rows = [];
     let above = new Uint8Array(Columns);
     for (let at = 0; at < data.length; at += Columns + 1) {
+      this.checkTime();
       const filter = data.charCodeAt(at);
       if (filter > 2) throw new Error("Other predictor");
       const row = new Uint8Array(Columns);
@@ -2165,11 +2177,11 @@ class PdfPageCount {
   }
 }
 
+// The pages of each PDF, as far as the page can count them in time.
 async function referencePdfPages(images) {
+  const until = Date.now() + PdfPageCount.MAX_MS;
   const pages = new Map();
-  for (const image of images) {
-    if (referenceFileType(image) === "application/pdf") pages.set(image, await PdfPageCount.of(image.data_url));
-  }
+  for (const image of images.filter(isPdfReference)) pages.set(image, await PdfPageCount.of(image.data_url, until));
   return pages;
 }
 
@@ -2271,7 +2283,8 @@ async function readImagesFromFiles(files) {
     return;
   }
   if (!images.length) return;
-  const pdfPages = await referencePdfPages([...state.images, ...images]);
+  // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
+  const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
   const { unique, duplicateCount } = uniqueImageEntries(images);
   if (!unique.length) {
     const duplicateMessage = duplicateCount ? `${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
@@ -2284,7 +2297,7 @@ async function readImagesFromFiles(files) {
     setImageUploadStatus(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`);
     return;
   }
-  if (nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+  if (unique.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
     setImageUploadStatus(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`);
     return;
   }
@@ -5092,6 +5105,17 @@ class DraftFileContents {
   constructor() {
     // The keys of the files the server holds for a quote; null when not known.
     this.server = { sessionId: "", keys: null };
+    this.copy = { sessionId: "", sourceSessionId: "" };
+  }
+
+  // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
+  // are ones a quote already holds and not new uploads.
+  noteCopy(sessionId, sourceSessionId) {
+    this.copy = { sessionId, sourceSessionId };
+  }
+
+  copySourceFor(sessionId) {
+    return state.pricingDraftVersion === "create" && this.copy.sessionId === sessionId ? this.copy.sourceSessionId : "";
   }
 
   unloaded() {
@@ -17314,6 +17338,8 @@ function currentQuoteSessionPayload(options = {}) {
       payload.draft_files = Array.isArray(options.draftFiles)
         ? options.draftFiles
         : sessionFileRecordsFromDraft();
+      const copiedFrom = draftFileContents.copySourceFor(payload.session_id);
+      if (copiedFrom) payload.copied_from_session_id = copiedFrom;
     }
   }
   return payload;
@@ -18723,12 +18749,12 @@ function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
 }
 
 // Saves a quote draft as a new quote under targetSessionId: Duplicate Quote's copy of a saved quote (#445), and the
-// copy of a page that can no longer save to its own quote (#209). draftFiles are the source's files, for those the
-// browser's store could not take. The copy keeps the draft's customer, company, Quote
+// copy of a page that can no longer save to its own quote (#209). draftFiles are the files of the source quote
+// (sourceSessionId), for those the browser's store could not take. The copy keeps the draft's customer, company, Quote
 // Basis decisions and Output, has no Excel or PDF of its own and no source prices: Confirm prices it for itself, and a
 // copy of a confirmed quote is priced in place. Returns { session }, { error } (the message staff see, empty for the
 // save's own), or null once isCurrent() says the work was replaced.
-async function saveDraftAsNewQuote(draftState, draftFiles, targetSessionId, isCurrent) {
+async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent) {
   const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0;
   const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
   draftState = {
@@ -18747,6 +18773,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, targetSessionId, isCu
     sessionId: targetSessionId, forceQuoteView: false, createDraft: true,
   });
   if (!restored) return { error: "This quote session was saved with an incompatible draft format." };
+  draftFileContents.noteCopy(targetSessionId, sourceSessionId);
   await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
@@ -18817,7 +18844,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
     draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
     if (!operationIsCurrent()) return false;
-    const copied = await saveDraftAsNewQuote(draftState, draftFiles, operation.targetSessionId, operationIsCurrent);
+    const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
     if (copied.error !== undefined) {
       if (!state.isPageUnloading) {
@@ -21562,7 +21589,7 @@ class QuoteSaveConflict {
         draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
         draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
         if (!isCurrent()) return false;
-        copied = await saveDraftAsNewQuote(draftState, draftFiles, newClientQuoteSessionId(), isCurrent);
+        copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent);
       } else copied = { error: "" };
     } finally {
       if (isCurrent()) {

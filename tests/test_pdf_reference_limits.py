@@ -1,6 +1,6 @@
 """Offline synthetic PDF admission, planning, persistence and safe limit messages."""
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import contextlib
 import io
 import json
@@ -22,6 +22,7 @@ import pypdfium2 as pdfium
 
 from tests.test_openai_draft_request_contract import synthetic_pdf
 from webapp import server
+from webapp.quote_uploads import EncodedFile, ServiceError, UploadEnvelope
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,6 +98,45 @@ def updated_pdf(raw, pages, *, hybrid=False):
     table_at = len(raw)
     return raw + (b"xref\n%d 1\n%010d 00000 n \ntrailer\n<</Size %d/Root %s 0 R/Prev %s>>\nstartxref\n%d\n%%%%EOF\n"
                   % (number, tree_at, size, root, before, table_at))
+
+
+@contextlib.contextmanager
+def page_being_drawn():
+    """PDFium stays busy with one page of another quote until the block ends."""
+    drawing, finish = threading.Event(), threading.Event()
+
+    def slow_render(*_args, **_options):
+        drawing.set()
+        finish.wait(60)
+        raise RuntimeError("synthetic page")
+
+    def draw():
+        with contextlib.suppress(RuntimeError):
+            server.render_pdf_pages_with_pdfium(plain_pdf(1), "synthetic.pdf", 96)
+
+    with mock.patch.object(pdfium.PdfPage, "render", slow_render):
+        drawn = threading.Thread(target=draw, daemon=True)
+        drawn.start()
+        try:
+            assert drawing.wait(30)
+            yield
+        finally:
+            finish.set()
+            drawn.join(30)
+
+
+def stacked_index_pdf(pages, indexes, unpacked, parms=b"", index=b"/Index[0 0]"):
+    """A countable PDF with more compressed indexes before it in the chain, each unpacking to `unpacked` bytes."""
+    raw = plain_pdf(pages)
+    packed = zlib.compress(bytes(unpacked), 9)
+    before = int(re.findall(rb"startxref\s+(\d+)", raw)[-1])
+    root = re.search(rb"/Root (\d+) 0 R", raw)[1]
+    for _ in range(indexes):
+        at = len(raw)
+        raw += (b"900 0 obj\n<</Type/XRef/Size 1/W[1 4 2]%s/Root %s 0 R/Prev %d%s/Filter/FlateDecode/Length %d>>\nstream\n"
+                % (index, root, before, parms, len(packed)) + packed + b"\nendstream\nendobj\n")
+        before = at
+    return raw + b"startxref\n%d\n%%%%EOF\n" % before
 
 
 class PdfReferenceLimitsTest(unittest.TestCase):
@@ -220,6 +260,19 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             self.assertEqual(len(server.render_pdf_pages_with_pdfium(raw, "synthetic.pdf", 96, complete=True)), 2)
         self.assertEqual(counted, [5, 5])
 
+    def test_an_api_upload_waits_only_briefly_for_a_page_being_drawn(self):
+        upload = EncodedFile("synthetic.pdf", "application/pdf", reference(60)["data_url"].partition(",")[2], False)
+        envelope = UploadEnvelope((upload, upload), "", None)
+        with page_being_drawn(), ThreadPoolExecutor(max_workers=1) as pool:
+            decoding = pool.submit(envelope.decode)
+            try:
+                # Two PDFs share one wait; the analysis counts what could not be counted here.
+                self.assertEqual(len(decoding.result(timeout=5)), 2)
+            except FutureTimeout:
+                self.fail("the upload waited for the page")
+        with self.assertRaises(ServiceError):
+            envelope.decode()
+
     def assert_safe_counts(self, exception, *, pages):
         details = server.sanitize_log_value(server.ai_error_log_details("ERR-PDF-LIMIT", exception))
         self.assertEqual(details["pdf_total_pages"], pages)
@@ -281,9 +334,44 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         self.assertEqual(metadata.size_bytes, len(content))
         self.assertEqual(client.put_object.call_args.kwargs["Body"], content)
 
-    def test_page_counts_a_pdf_as_the_server_does_or_leaves_it_to_the_server(self):
+    def browser_counts(self, files, count="Promise.all(files.map(file => PdfPageCount.of(file)))"):
+        """What `count` gives for these files with the page's own PdfPageCount."""
         node = shutil.which("node")
         self.assertIsNotNone(node, "Node is required for the browser page count check")
+        script = (
+            "const source = require('fs').readFileSync('webapp/static/app.js', 'utf8').replace(/\\r\\n/g, '\\n');"
+            "const start = source.indexOf('class PdfPageCount {');"
+            "const PdfPageCount = eval(`(${source.slice(start, source.indexOf('\\n}\\n', start) + 2)})`);"
+            "const files = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+            f"({count}).then(counts => console.log(JSON.stringify(counts)));"
+        )
+        completed = subprocess.run(
+            [node, "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=120,
+            input=json.dumps([raw if raw is None else "data:application/pdf;base64," + base64.b64encode(raw).decode("ascii") for raw in files]))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return json.loads(completed.stdout)
+
+    def test_a_crafted_pdf_cannot_keep_the_page_busy(self):
+        timed = ("(async () => { const [file] = files; const started = Date.now(); const pages = await PdfPageCount.of(file);"
+                 " return [pages, Date.now() - started]; })()")
+        # Five such indexes froze the page for 17 s; a field or a row of a billion bytes is as slow.
+        for label, raw in (
+            ("many unpacked bytes", stacked_index_pdf(2, 5, 16 * 1024 * 1024 - 16, b"/DecodeParms<</Predictor 12/Columns 1>>")),
+            ("wide field", stacked_index_pdf(2, 1, 64, index=b"/Index[0 9]").replace(b"/W[1 4 2]", b"/W[1 999999999 2]")),
+            ("wide row", stacked_index_pdf(2, 1, 64, b"/DecodeParms<</Predictor 12/Columns 999999999>>")),
+        ):
+            with self.subTest(case=label):
+                pages, milliseconds = self.browser_counts([raw], timed)
+                self.assertEqual(pages, 0)
+                self.assertLess(milliseconds, 4000)
+        # Each limit without the clock: bytes unpacked across the whole file, then rows.
+        rows = [stacked_index_pdf(2, 1, 64, index=b"/Index[500 %d]" % count).replace(b"/W[1 4 2]", b"/W[0 0 0]") for count in (999000, 1000001)]
+        self.assertEqual(self.browser_counts([stacked_index_pdf(2, 3, size * 1024 * 1024) for size in (5, 6)] + rows,
+                                             "Promise.all(files.map(file => PdfPageCount.of(file, Infinity)))"), [2, 0, 2, 0])
+        # The clock alone: files that are counted together share it.
+        self.assertEqual(self.browser_counts([plain_pdf(2)], "Promise.all(files.map(file => PdfPageCount.of(file, Date.now() - 1)))"), [0])
+
+    def test_page_counts_a_pdf_as_the_server_does_or_leaves_it_to_the_server(self):
         known = {"plain": (plain_pdf(97), 97), "one page": (plain_pdf(1), 1), "compressed": (compressed_pdf(97), 97),
                  "compressed without predictor": (compressed_pdf(5, predictor=False), 5),
                  "padded": (base64.b64decode(padded_pdf(4096).partition(",")[2]), 1),
@@ -297,19 +385,8 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             with self.subTest(server=label):
                 self.assertEqual(server.draft_pdf_limit_diagnostics([{
                     "data_url": "data:application/pdf;base64," + base64.b64encode(raw).decode("ascii")}])["pdf_total_pages"], pages)
-        script = (
-            "const source = require('fs').readFileSync('webapp/static/app.js', 'utf8').replace(/\\r\\n/g, '\\n');"
-            "const start = source.indexOf('class PdfPageCount {');"
-            "const PdfPageCount = eval(`(${source.slice(start, source.indexOf('\\n}\\n', start) + 2)})`);"
-            "const files = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
-            "Promise.all(files.map(file => PdfPageCount.of(file))).then(counts => console.log(JSON.stringify(counts)));"
-        )
-        files = [raw for raw, _ in known.values()] + list(unknown.values())
-        completed = subprocess.run(
-            [node, "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=60,
-            input=json.dumps(["data:application/pdf;base64," + base64.b64encode(raw).decode("ascii") for raw in files] + [None]))
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        counts = dict(zip([*known, *unknown, "no content"], json.loads(completed.stdout), strict=True))
+        counts = dict(zip([*known, *unknown, "no content"],
+                          self.browser_counts([raw for raw, _ in known.values()] + list(unknown.values()) + [None]), strict=True))
         self.assertEqual(counts, {label: pages for label, (_, pages) in known.items()} | dict.fromkeys([*unknown, "no content"], 0))
 
     def test_total_source_size_failure_has_numeric_pdf_counts(self):

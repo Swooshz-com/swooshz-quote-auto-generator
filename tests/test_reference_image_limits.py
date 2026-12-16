@@ -19,6 +19,7 @@ from PIL import Image, ImageFile, ImageOps, PngImagePlugin, features
 from tests import test_openai_draft_request_contract as draft_contract
 from tests.test_pdf_reference_limits import padded_pdf
 from webapp import server
+from webapp.api_catalogue import API_LIMITS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,12 +161,13 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         return fixture
 
-    def read_json(self, path, payload):
+    def read_json(self, path, payload, held=frozenset()):
         body = json.dumps(payload).encode("utf-8")
         handler = object.__new__(server.QuoteRunnerHandler)
         handler.path = path
         handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(body))}
         handler.rfile = io.BytesIO(body)
+        handler.quote_files_held = lambda _payload: held
         return handler.read_json()
 
     def test_limits_match_the_pdf_ceiling_and_ai_copy_matches_pdf_pages(self):
@@ -311,7 +313,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                     server.validate_draft_media(data_url(raw, mime), header_only=True)
         message = server.failed_result_payload("ERR-IMAGE-LIMIT", exception=caught.exception)["errors"][0]
         self.assertIn("89 megapixels", message)
-        self.assertIn("40 megapixels for progressive JPG", message)
+        self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive", message)
         self.assertIn("ERR-IMAGE-LIMIT", message)
 
     def test_pixel_guards_admit_images_exactly_at_the_cap(self):
@@ -348,6 +350,21 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 with Image.open(io.BytesIO(decode_data_url(copy))) as image:
                     self.assertLessEqual(max(image.size), server.AI_IMAGE_LONG_EDGE_PX)
                     self.assertEqual(image.size[0] < image.size[1], label == "rotated")
+
+    def test_16_bit_grey_keeps_its_tones_in_the_ai_copy(self):
+        # Pillow turns every 16-bit tone above 255 into white unless it is scaled first.
+        def ramp(width, height):
+            row = struct.pack(f"<{width}H", *(x * 65535 // (width - 1) for x in range(width)))
+            return Image.frombytes("I;16", (width, height), row * height)
+
+        extra = PngImagePlugin.PngInfo()
+        extra.add_text("Comment", "synthetic")
+        for label, raw in (("small", png_bytes(ramp(400, 300), pnginfo=extra)), ("large", png_bytes(ramp(2400, 1800)))):
+            with self.subTest(case=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+                self.assertEqual(copy.format, "JPEG")
+                grey = copy.convert("L")
+                for part in (0, 0.25, 0.5, 0.75, 1):
+                    self.assertAlmostEqual(grey.getpixel((int(part * (grey.width - 1)), 5)), part * 255, delta=4)
 
     def test_ai_copy_never_carries_the_uploads_hidden_text(self):
         secret = b"SYNTHETIC-HIDDEN-TEXT"
@@ -447,7 +464,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 server.validate_draft_media(data_url(over), header_only=True)
             self.assertEqual(server.compressed_prompt_image_data_url(over), "")
         message = server.failed_result_payload("ERR-PROGRESSIVE", exception=caught.exception)["errors"][0]
-        self.assertIn("40 megapixels for progressive JPG", message)
+        self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive", message)
         # At the cap, and a baseline JPEG one pixel over it, still reach the AI shrunk.
         at_cap = jpeg_bytes(gradient_image(8000, 5000, "L"), quality=75, progressive=True)
         baseline = jpeg_bytes(gradient_image(8000, 5001, "L"), quality=75)
@@ -471,6 +488,8 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                         server.validate_draft_media(data_url(raw), **options)
                     self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_dimension_limit")
                 self.assertEqual(server.compressed_prompt_image_data_url(raw), "")
+        message = server.draft_failure_message(caught.exception.diagnostics)
+        self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive or saved in separate colour scans", message)
         at_cap = multi_scan_jpeg(8000, 5000)
         self.assertEqual(server.validate_draft_media(data_url(at_cap), upload=True), "image/jpeg")
         with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(at_cap)))) as copy:
@@ -630,6 +649,19 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 self.assertEqual(caught.exception.status, 413)
                 self.assertEqual(caught.exception.limit_message, server.REFERENCE_IMAGE_DIMENSION_MESSAGE)
 
+    def test_large_save_keeps_a_file_the_quote_already_holds(self):
+        # Saved before the limit that it breaks: a separate-scan JPEG over 40 MP and a PDF over 96 pages.
+        for name, url in (("r.jpg", data_url(multi_scan_jpeg(8000, 5001))), ("r.pdf", draft_contract.synthetic_pdf(97))):
+            held = {hashlib.sha256(decode_data_url(url)).hexdigest()}
+            save = {"draft_files": [{"name": name, "data_url": url, "session_file_key": "r", "file_role": "reference"}]}
+            with self.subTest(file=name), mock.patch.object(server, "MAX_REQUEST_BYTES", 1024):
+                self.assertEqual(self.read_json("/api/quote-sessions", save, held), save)
+                for path, payload, known in (("/api/quote-sessions", save, {"another file"}),
+                                             ("/api/draft", {"images": save["draft_files"]}, held)):
+                    with self.assertRaises(server.RequestBodyError) as caught:
+                        self.read_json(path, payload, known)
+                    self.assertTrue(caught.exception.limit_message)
+
     def test_normaliser_memory_stays_bounded_at_the_caps(self):
         # VmHWM is this process's own peak; ru_maxrss would carry the test
         # runner's peak across exec on Linux. Growth is measured from the
@@ -688,7 +720,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         self.assertIn("const MAX_REFERENCE_IMAGE_MIB = 48;", js)
         self.assertIn("Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.", js)
         api = (ROOT / "docs/quotation-api-v1.md").read_text(encoding="utf-8")
-        self.assertIn("48 MiB per image", api)
+        self.assertIn(f"{API_LIMITS['image_bytes'] // 1024 // 1024} MiB per image", api)
         self.assertIn("1600 px", api)
 
 

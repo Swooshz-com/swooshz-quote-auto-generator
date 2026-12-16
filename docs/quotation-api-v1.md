@@ -576,7 +576,7 @@ An error inside a failed job uses the same safe error detail as an HTTP failure.
 
 ## Limits and sandbox quotas
 
-Preserve 8 files, 48 MiB per image, 48 MiB per PDF, 96 PDF pages across the entire
+Preserve 8 files, 12 MiB per image, 48 MiB per PDF, 96 PDF pages across the entire
 request and 128 MiB aggregate decoded source bytes. Images are rejected from the
 header, before decode, above 89,478,485 pixels for JPEG or 40,000,000 pixels for PNG,
 WebP and a JPEG that is progressive or stores its colours in separate scans; catalogue

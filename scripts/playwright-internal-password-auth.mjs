@@ -2,21 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chromium, request } from "playwright";
 import { signIn } from "./internal-password-browser-test.mjs";
-
-// A real, minimal PDF of blank pages.
-function syntheticPdf(pages) {
-  const kids = Array.from({ length: pages }, (_, index) => `${index + 3} 0 R`).join(" ");
-  const objects = ["<</Type/Catalog/Pages 2 0 R>>", `<</Type/Pages/Count ${pages}/Kids[${kids}]>>`,
-    ...Array(pages).fill("<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>")];
-  let body = "%PDF-1.4\n";
-  const rows = objects.map((object, index) => {
-    const row = `${String(body.length).padStart(10, "0")} 00000 n \n`;
-    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return row;
-  });
-  return Buffer.from(`${body}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${rows.join("")}`
-    + `trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF\n`, "latin1");
-}
+import { syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 
 const harness = spawn(process.env.PYTHON || "python", ["tests/internal_password_browser_harness.py"], {
   cwd: process.cwd(), env: { ...process.env, PYTHONUNBUFFERED: "1", SQAG_DISABLE_DOTENV: "1" },

@@ -29197,7 +29197,9 @@ const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
 // Files this page has not loaded (DraftFileContents, #209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
-const draftFileContents = { noteServerFiles() {}, holdsBackList() { return false; }, async load() {} };
+const draftFileContents = { noteServerFiles() {}, holdsBackList() { return false; }, async load() {},
+  noteCopy(sessionId, sourceSessionId) { this.copy = { sessionId, sourceSessionId }; },
+  copySourceFor(sessionId) { return state.pricingDraftVersion === "create" && this.copy?.sessionId === sessionId ? this.copy.sourceSessionId : ""; } };
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
@@ -29655,6 +29657,7 @@ async function act() {
       assert.deepStrictEqual(sessionFileRecordsFromImages(state.images), [duplicateFile],
         "Restored live file differs from persisted identity");
       assert.deepStrictEqual(sessionCalls[0].payload.draft_files, [duplicateFile]);
+      assert.strictEqual(sessionCalls[0].payload.copied_from_session_id, "quote-synthetic-original", "The copy's first save does not name its source");
       assert.strictEqual(saved.activeJob, null);
       assert.deepStrictEqual(saved.lineItems, state.lineItems);
       assert.deepStrictEqual(saved.quoteBasis, state.quoteBasis);
@@ -29856,6 +29859,7 @@ async function act() {
             with mock.patch.object(webapp, "quote_session_storage_for_auth_session") as writer:
                 save = writer.return_value.create_or_update_quote_session
                 save.return_value = {"session_id": "quote-synthetic-pages"}
+                writer.return_value.quote_session_file_checksums.return_value = frozenset()
                 # 2048 bytes also sends the PDFs down the large-request path.
                 for request_bytes in (webapp.MAX_REQUEST_BYTES, 2048):
                     for label, draft_files, admitted in (
@@ -29877,6 +29881,91 @@ async function act() {
                 for draft_files in (files(60) * 2, [damaged]):
                     self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body={"draft_files": draft_files},
                                                     headers=headers)["status"], 200)
+
+    def test_quote_save_waits_only_briefly_for_a_page_being_drawn(self):
+        from tests.test_pdf_reference_limits import page_being_drawn
+
+        body = {"draft_files": [{"name": f"synthetic-{n}.pdf", "session_file_key": f"fixture-{n}", "file_role": "reference",
+                                 "data_url": synthetic_pdf(60)} for n in range(4)]}
+        with LocalRunnerServer() as runner:
+            session = self.http_json(runner, "GET", "/api/session")["body"]
+            headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
+            with mock.patch.object(webapp, "quote_session_storage_for_auth_session") as writer:
+                writer.return_value.create_or_update_quote_session.return_value = {"session_id": "quote-synthetic-wait"}
+                writer.return_value.quote_session_file_checksums.return_value = frozenset()
+                # 2048 bytes also sends the PDFs down the large-request path, which counts them first.
+                for request_bytes in (webapp.MAX_REQUEST_BYTES, 2048):
+                    with self.subTest(request_bytes=request_bytes), mock.patch.object(webapp, "MAX_REQUEST_BYTES", request_bytes):
+                        with page_being_drawn():
+                            try:
+                                # The four PDFs share one wait, and the analysis counts them later.
+                                status = self.http_json(runner, "POST", "/api/quote-sessions", body=body, headers=headers, timeout=5)["status"]
+                            except TimeoutError:
+                                status = "no answer"
+                        self.assertEqual(status, 200)
+                        self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body=body, headers=headers)["status"], 413)
+
+    def test_quote_already_over_the_page_limit_still_saves(self):
+        self.reset_rate_limit_state()
+        self.addCleanup(self.reset_rate_limit_state)
+
+        def file(name, data_url, role="reference"):
+            return {"name": name, "type": data_url[5:data_url.index(";")], "session_file_key": f"fixture-{name}", "file_role": role, "data_url": data_url}
+
+        older, again = file("older.pdf", synthetic_pdf(60)), file("older-2.pdf", synthetic_pdf(61))
+        picture = SANITIZED_LOGO_DATA_URL
+        photo, logo = file("photo.png", picture), file("logo.png", picture, "quote_company_logo")
+        added = file("added.pdf", synthetic_pdf(1))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"QUOTE_DATA_ROOT": tmp}), LocalRunnerServer() as runner:
+            session = self.http_json(runner, "GET", "/api/session")["body"]
+            headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
+
+            def save(quote_id, *files, **extra):
+                return self.http_json(runner, "POST", "/api/quote-sessions", headers=headers, timeout=60, body={
+                    "session_id": quote_id, "draft_state": {"activeSidePanel": "customer"}, "draft_files": list(files), **extra})["status"]
+
+            with mock.patch.object(webapp, "MAX_DRAFT_PDF_PAGES", 1000):
+                self.assertEqual(save("quote-older", older, again), 200)
+            for request_bytes in (webapp.MAX_REQUEST_BYTES, 2048):
+                with self.subTest(request_bytes=request_bytes), mock.patch.object(webapp, "MAX_REQUEST_BYTES", request_bytes):
+                    copy, other = f"quote-copy-{request_bytes}", f"quote-other-{request_bytes}"
+                    self.assertEqual({
+                        "page refreshed": save("quote-older", older, again),
+                        "new logo": save("quote-older", older, again, logo),
+                        "photo added": save("quote-older", older, again, photo),
+                        "duplicate": save(copy, older, again, copied_from_session_id="quote-older"),
+                        "copy saved again": save(copy, older, again, photo),
+                        "PDF added": save("quote-older", older, again, added),
+                        "PDF added to the copy": save(copy, older, again, added, copied_from_session_id="quote-older"),
+                        "new quote": save(other, older, again),
+                        "copy of a quote without them": save(other, older, again, copied_from_session_id="quote-none"),
+                    }, {"page refreshed": 200, "new logo": 200, "photo added": 200, "duplicate": 200, "copy saved again": 200,
+                        "PDF added": 413, "PDF added to the copy": 413, "new quote": 413, "copy of a quote without them": 413})
+                    self.assertEqual(len(webapp.read_quote_session_draft_files("quote-older")), 3)
+
+    def test_database_quote_file_checksums_show_only_quotes_the_user_can_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database_url = f"sqlite:///{(Path(tmp) / 'sqag-storage.sqlite3').as_posix()}"
+            with mock.patch.dict(os.environ, {"SQAG_STORAGE_MODE": "database", "SQAG_DATABASE_URL": database_url}, clear=True):
+                webapp.apply_sqag_storage_migrations(database_url)
+
+                def storage(user, role="operator", workspace="workspace-team"):
+                    return webapp.app_storage_for_auth_session(self.platform_auth_session(workspace, membership_role=role, user_id=user))
+
+                payload = valid_payload()
+                pdf = synthetic_pdf(2)
+                payload["quote_session"] = {"session_id": "quote-owner", "draft_state": {"activeSidePanel": "customer"}, "draft_files": [
+                    {"name": "older.pdf", "type": "application/pdf", "session_file_key": "older", "file_role": "reference", "data_url": pdf}]}
+                storage("owner-user").create_or_update_quote_session(payload)
+                held = frozenset({hashlib.sha256(base64.b64decode(pdf.partition(",")[2])).hexdigest()})
+                self.assertEqual(storage("owner-user").quote_session_file_checksums("quote-owner"), held)
+                for label, other in (("another operator", storage("operator-user")),
+                                     ("another workspace", storage("owner-user", workspace="workspace-other"))):
+                    with self.subTest(reader=label):
+                        self.assertEqual(other.quote_session_file_checksums("quote-owner"), frozenset())
+                self.assertEqual(storage("owner-user").quote_session_file_checksums("quote-none"), frozenset())
+                # Object storage keeps the bytes apart: the record names their checksum.
+                self.assertEqual(webapp.draft_file_checksums([{"name": "older.pdf", "sha256": next(iter(held)).upper()}]), held)
 
     def test_sqag212_invalid_success_acknowledgement_blocks_actual_consumers(self):
         for consumer in ("analyse", "generate", "resume", "duplicate"):
