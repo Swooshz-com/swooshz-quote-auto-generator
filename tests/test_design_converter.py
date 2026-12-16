@@ -393,6 +393,16 @@ class ClientLimitTests(unittest.TestCase):
             helper_client.convert(server.url, KEY, "blend", BLEND, timeout=2.0)
         self.assertLess(time.monotonic() - started, 3.0)
 
+    def test_sending_gets_only_the_time_left(self):
+        # A helper that neither answers nor reads: the file goes out after the wait for "100 Continue", so
+        # sending it may take what that wait left, not the whole time limit again.
+        server = _Server(self, lambda connection: time.sleep(10))
+        started = time.monotonic()
+        with unittest.mock.patch.object(helper_client, "CONTINUE_WAIT", 1.5):
+            with self.assertRaises(TimeoutError):
+                helper_client.convert(server.url, KEY, "blend", BLEND + b"0" * (32 * 1024 * 1024), timeout=2.0)
+        self.assertLess(time.monotonic() - started, 3.0)
+
     def test_headers_then_silence_is_a_timeout_not_an_empty_answer(self):
         # G2 PR 540 L6: nothing of the body has arrived when the deadline comes.
         def script(connection):
