@@ -4890,7 +4890,7 @@ class DraftFileContents {
     // The keys of the files the server holds for a quote; null when not known. logo: the header logo it holds while the
     // page names another one that neither of them has the content of.
     this.server = { sessionId: "", keys: null, logo: null };
-    // The files the draft named when it was opened or its list last saved; a list held back while they change is owed.
+    // The files the draft named when the server's files were last noted; a list held back while they change is owed.
     // null: not known, as this tab's copy came back with a change the server lacks, which may be a file.
     this.notedFiles = "";
     // The read of the server's files still running: { sessionId, done, soon }.
@@ -4910,18 +4910,14 @@ class DraftFileContents {
     return [...state.images, ...(state.headerLogo ? [state.headerLogo] : [])].filter((file) => !referenceFileHasPayload(file));
   }
 
-  // The saved quote was opened, or its list saved: files are all the server holds for it, null when not known.
+  // files: all the server holds for the saved quote (it was opened, read or saved with them), or null when not known.
   noteServerFiles(sessionId, files) {
-    this.setServerFiles(sessionId, files);
-    this.notedFiles = JSON.stringify(this.namedKeys());
-  }
-
-  setServerFiles(sessionId, files) {
     const keys = Array.isArray(files) ? new Set(files.map((file) => String(file?.session_file_key || ""))) : null;
     const { headerLogo } = state;
     const logoIsLost = keys && headerLogo && !referenceFileHasPayload(headerLogo) && !keys.has(String(headerLogo.session_file_key || ""));
     this.server = { sessionId: safeQuoteSessionId(sessionId || ""), keys,
       logo: logoIsLost ? files.find((file) => file?.file_role === "quote_company_logo" && referenceFileHasPayload(file)) || null : null };
+    this.notedFiles = JSON.stringify(this.namedKeys());
   }
 
   // The list a save sends: the page's files, and the server's own logo while the page's has no content anywhere, so a
@@ -4968,15 +4964,15 @@ class DraftFileContents {
     syncControlStates();
   }
 
-  // A saved quote's files from the server's answer. Files staff changed since the quote was opened stay owed while the
-  // list is held back.
+  // A saved quote's files from the server's answer: with them nothing holds the list back any more. An answer that does
+  // not hold them all changes nothing, so a change that was owed still is.
   async takeServerFiles(session, sessionId) {
     const known = this.server;
     const files = this.filesIn(session, sessionId);
     if (!files) return false;
     await this.load(files);
     if (this.server !== known) return false;
-    this.setServerFiles(sessionId, files);
+    this.noteServerFiles(sessionId, files);
     return true;
   }
 
