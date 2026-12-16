@@ -179,7 +179,6 @@
   "tests/test_reset_draft_confirm_browser.py": 11.7,
   "tests/test_revise_apply_browser.py": 165.2,
   "tests/test_revise_continuation.py": 11.2,
-  "tests/test_run34_evidence.py": 1.2,
   "tests/test_runtime_dependency_health.py": 19.1,
   "tests/test_runtime_privilege_contract.py": 519.3,
   "tests/test_s3_client_retry_config.py": 1.7,
