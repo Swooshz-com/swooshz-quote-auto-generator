@@ -59,9 +59,9 @@ through each job, and only their yes turns its `owner_confirmed` to `true`. Then
     python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json confirmed.json
 
 **5. Post the digest, then run the engines.** Post the `confirmed labels` digest the last command showed as a
-comment on [issue 446](https://github.com/Swooshz-com/swooshz-quote-auto-generator/issues/446) **before** any
-engine drafts these jobs. That comment is the proof that the labels were final first. Keep all three files as
-they are. After the run, whoever ran it gives you `results.json`. Check it and note its digest:
+comment on this repository's GitHub issue "Better price-reference matching in the AI analysis, with exhibition trade know-how (curved from straight)",
+**before** any engine drafts these jobs. That comment is the proof that the labels were final first. Keep all
+three files as they are. After the run, whoever ran it gives you `results.json`. Check it and note its digest:
 
     python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json confirmed.json --results results.json
 
@@ -204,7 +204,7 @@ fewer than 20 jobs the nearest-rank p95 is simply the slowest one.
 
 ## Which figure answers which gate
 
-The owner's decisions on issue 446 (INT-SQAG-202612130011 and INT-SQAG-202612130012) read these figures. A figure
+The owner's decisions (INT-SQAG-202612130011 and INT-SQAG-202612130012) read these figures. A figure
 answers a gate only when its status is `measured`, `labels_frozen` is `matches_posted_digest`, every job is
 confirmed by the owner, and both engines ran the same jobs.
 
