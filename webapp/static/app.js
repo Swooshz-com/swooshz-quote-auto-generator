@@ -13028,7 +13028,12 @@ function unresolvedConfirmLines(sections = state.quoteBasisSections) {
 
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (quoteCommercialReviewRequired()) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
-  if (quoteOutputProgressForNavigation()) return "";
+  if (quoteOutputProgressForNavigation()) {
+    // Confirm rebuilds Output without the undecided lines, so one is refused here too (#569). An older quote saved
+    // with no Quote Basis lines at all has none to decide.
+    const hasLines = normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).length > 0;
+    return hasLines && unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : "";
+  }
   if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
@@ -18474,7 +18479,8 @@ function restampCopiedCustomerStepCheckpoint() {
 // catalogue ones asking for a price; nothing is rebuilt from the basis.
 async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSessionId) {
   const isCurrent = () => operationIsCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId;
-  if (!customerStepCheckpointIsCurrent() || basisConfirmBlockReason() || missingDetailFields().length) return savedSession;
+  // Not Confirm's own check: the copy's rows are kept, so a line its source left undecided takes nothing out of them.
+  if (!customerStepCheckpointIsCurrent() || quoteCommercialReviewRequired() || missingDetailFields().length) return savedSession;
   const copiedOutputRows = state.outputRows;
   const refreshed = await refreshLineItemsFromServer();
   if (!isCurrent()) return null;
