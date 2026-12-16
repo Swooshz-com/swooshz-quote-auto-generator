@@ -29195,7 +29195,7 @@ const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
 // Files this page has not loaded (DraftFileContents, #209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
-const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, async load() {} };
+const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {} };
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",

@@ -22,7 +22,7 @@ async function generationOutputCases() {
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
-    + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, async load() {} };';
+    + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listToSend(files) { return files; }, async load() {} };';
   const productionSource = constants + '\n' + functions.join('\n');
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });

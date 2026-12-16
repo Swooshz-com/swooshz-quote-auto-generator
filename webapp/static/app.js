@@ -4882,12 +4882,19 @@ function sessionFileRecordsFromDraft() {
 // browser's stores did not answer, lost them or could not take them. The server replaces a quote's files with any list a
 // save sends, so while one it may still hold is not loaded here, a save sends no list and the server keeps what it has.
 class DraftFileContents {
-  constructor() {
-    // The keys of the files the server holds for a quote; null when not known. answered: the server was asked and told.
-    this.server = { sessionId: "", keys: null, answered: false };
-    // The files the draft named when the server's files were last noted; a list held back while they change is owed.
+  // A save waits saveWaitMs for the server's files, then goes on without them. One read may take readLimitMs, so a large
+  // quote on a slow connection still gets its files after the save that asked for them.
+  constructor({ saveWaitMs = 8000, readLimitMs = 60000 } = {}) {
+    this.saveWaitMs = saveWaitMs;
+    this.readLimitMs = readLimitMs;
+    // The keys of the files the server holds for a quote; null when not known. logo: the header logo it holds while the
+    // page names another one that neither of them has the content of.
+    this.server = { sessionId: "", keys: null, logo: null };
+    // The files the draft named when it was opened or its list last saved; a list held back while they change is owed.
     // null: not known, as this tab's copy came back with a change the server lacks, which may be a file.
     this.notedFiles = "";
+    // The read of the server's files still running: { sessionId, done, soon }.
+    this.reading = null;
   }
 
   noteUnsavedCopy() {
@@ -4903,14 +4910,26 @@ class DraftFileContents {
     return [...state.images, ...(state.headerLogo ? [state.headerLogo] : [])].filter((file) => !referenceFileHasPayload(file));
   }
 
-  // What the server holds for this quote, as it answered (files), or null when this page has not asked. When an unloaded
-  // file could be one the server lists under another key, what it lacks is not known either.
+  // The saved quote was opened, or its list saved: files are all the server holds for it, null when not known.
   noteServerFiles(sessionId, files) {
-    const keys = Array.isArray(files) ? new Set(files.map((file) => String(file?.session_file_key || ""))) : null;
-    const named = new Set(this.namedKeys());
-    const ambiguous = keys && [...keys].some((key) => !named.has(key)) && this.unloaded().some((file) => !keys.has(String(file.session_file_key || "")));
-    this.server = { sessionId: safeQuoteSessionId(sessionId || ""), keys: ambiguous ? null : keys, answered: keys !== null };
+    this.setServerFiles(sessionId, files);
     this.notedFiles = JSON.stringify(this.namedKeys());
+  }
+
+  setServerFiles(sessionId, files) {
+    const keys = Array.isArray(files) ? new Set(files.map((file) => String(file?.session_file_key || ""))) : null;
+    const { headerLogo } = state;
+    const logoIsLost = keys && headerLogo && !referenceFileHasPayload(headerLogo) && !keys.has(String(headerLogo.session_file_key || ""));
+    this.server = { sessionId: safeQuoteSessionId(sessionId || ""), keys,
+      logo: logoIsLost ? files.find((file) => file?.file_role === "quote_company_logo" && referenceFileHasPayload(file)) || null : null };
+  }
+
+  // The list a save sends: the page's files, and the server's own logo while the page's has no content anywhere, so a
+  // logo replaced on another computer, which alone has the new one, does not leave the quote without any.
+  listToSend(files) {
+    const { sessionId, logo } = this.server;
+    return logo && sessionId === safeQuoteSessionId(state.quoteSessionId || "") && state.headerLogo && !referenceFileHasPayload(state.headerLogo)
+      ? [...files, logo] : files;
   }
 
   // True while a save must send no file list. A quote never saved has no files on the server to keep, and neither has a
@@ -4928,45 +4947,87 @@ class DraftFileContents {
     return this.holdsBackList() && JSON.stringify(this.namedKeys()) !== this.notedFiles;
   }
 
-  // Gives the unloaded files their content from these, by key; the page shows them and its next save sends them.
+  // Gives the unloaded files their content from these; the page shows them and its next save sends them. A file is found
+  // by its key, or by its content under a key the page does not name, as when staff took it out and added it again.
   async load(files) {
-    const contents = new Map((Array.isArray(files) ? files : []).filter(referenceFileHasPayload)
-      .map((file) => [String(file.session_file_key || ""), file]));
-    const found = this.unloaded().filter((file) => contents.has(String(file.session_file_key || "")));
+    const contents = (Array.isArray(files) ? files : []).filter(referenceFileHasPayload);
+    const keyOf = (file) => String(file.session_file_key || "");
+    const unloaded = this.unloaded();
+    const byKey = new Map(contents.map((file) => [keyOf(file), file]));
+    const named = new Set(this.namedKeys());
+    const unnamed = unloaded.every((file) => byKey.has(keyOf(file))) ? []
+      : await Promise.all(contents.filter((file) => !named.has(keyOf(file))).map(ensureContentFingerprint));
+    const found = unloaded.map((file) => [file, byKey.get(keyOf(file)) || unnamed.find((other) => dashboardDraftImagePayloadMatches(other, file))])
+      .filter(([, content]) => content);
     if (!found.length) return;
-    await Promise.all(found.map(async (file) => {
-      Object.assign(file, await ensureContentFingerprint({ ...file, data_url: contents.get(file.session_file_key).data_url }));
+    await Promise.all(found.map(async ([file, content]) => {
+      Object.assign(file, await ensureContentFingerprint({ ...file, data_url: content.data_url }));
     }));
     renderFiles();
     renderHeaderLogoPreview();
     syncControlStates();
   }
 
-  async takeServerFiles(sessionId, files) {
+  // A saved quote's files from the server's answer. Files staff changed since the quote was opened stay owed while the
+  // list is held back.
+  async takeServerFiles(session, sessionId) {
+    const known = this.server;
+    const files = this.filesIn(session, sessionId);
+    if (!files) return false;
     await this.load(files);
-    this.noteServerFiles(sessionId, files);
-  }
-
-  // Asks the server for the saved quote's files when one is not loaded. False when it did not answer.
-  async loadFromServer() {
-    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
-    if (!sessionId || !this.unloaded().length) return true;
-    const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`, { persistSession: false, sessionId, expectedStatus: 404 });
-    if (!ok && status !== 404) return false;
-    if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId) return false;
-    // Staff may have changed files since the quote opened; if the list stays held back, that change is still owed.
-    const { notedFiles } = this;
-    await this.takeServerFiles(sessionId, ok ? data?.quote_session?.draft_files : []);
-    this.notedFiles = notedFiles;
+    if (this.server !== known) return false;
+    this.setServerFiles(sessionId, files);
     return true;
   }
 
-  // Before a save that would hold its list back: the server is asked for the files, unless it already told this page
-  // about this quote. With its answer the list can be sent, so a file or logo set beside a missing one is saved too.
+  // Every file of this saved quote with its content, or null when the answer does not hold them all: a save deletes what
+  // its list leaves out, so a cut-off answer or another page's never counts as the server's word.
+  filesIn(session, sessionId) {
+    const files = isPlainObject(session) && session.session_id === sessionId ? session.draft_files : null;
+    return Array.isArray(files) && files.every((file) => file?.session_file_key && referenceFileHasPayload(file)) ? files : null;
+  }
+
+  // Asks the server for the saved quote's files when one is not loaded. False when it did not answer; true with nothing
+  // loaded when it has no such quote.
+  async loadFromServer() {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    if (!sessionId || !this.unloaded().length) return true;
+    return this.readServerFiles(sessionId).done;
+  }
+
+  // Before a save that would hold its list back: the server is asked for the files. With its answer the list can be
+  // sent, so a file or logo set beside a missing one is saved too; an answer that comes later is there for the next save.
   async loadBeforeSave() {
-    if (!this.holdsBackList()) return;
-    if (this.server.answered && this.server.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) return;
-    await this.loadFromServer();
+    if (this.holdsBackList()) await this.readServerFiles(safeQuoteSessionId(state.quoteSessionId || "")).soon;
+  }
+
+  // One read at a time for a quote. done: whether the server answered. soon: settles then, or after saveWaitMs.
+  readServerFiles(sessionId) {
+    if (this.reading?.sessionId === sessionId) return this.reading;
+    const done = this.askServer(sessionId);
+    const reading = { sessionId, done, soon: new Promise((resolve) => {
+      const timer = window.setTimeout(resolve, this.saveWaitMs);
+      const finish = () => {
+        window.clearTimeout(timer);
+        if (this.reading === reading) this.reading = null;
+        resolve();
+      };
+      done.then(finish, finish);
+    }) };
+    this.reading = reading;
+    return reading;
+  }
+
+  async askServer(sessionId) {
+    const known = this.server;
+    const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
+      { persistSession: false, sessionId, expectedStatus: 404, signal: AbortSignal.timeout(this.readLimitMs) });
+    // Another quote was opened, or this one's files were saved or read again meanwhile: the answer is out of date.
+    if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || this.server !== known) return false;
+    // Only the app's own "Not found" says the server has no such quote; a web proxy's 404 says nothing about it. Neither
+    // is a list of its files, so a save after it still sends none.
+    if (status === 404) return data?.error === "Not found";
+    return ok && this.takeServerFiles(data?.quote_session, sessionId);
   }
 }
 
@@ -6190,7 +6251,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
     || !validQuoteDraftVersion(session.draft_version)) return;
   if (session.draft_version === version) {
     // The same draft: the server's files fill in those this browser could not give.
-    await draftFileContents.takeServerFiles(sessionId, session.draft_files);
+    await draftFileContents.takeServerFiles(session, sessionId);
     return;
   }
   if (clean) {
@@ -16799,7 +16860,7 @@ async function postJson(url, payload, options = {}) {
 async function getJson(url, options = {}) {
   let response;
   try {
-    response = await fetch(url);
+    response = await (options.signal ? fetch(url, { signal: options.signal }) : fetch(url));
   } catch (error) {
     const errorReference = newClientErrorReference();
     if (!state.isPageUnloading && options.logFetchFailure !== false) {
@@ -17207,6 +17268,7 @@ async function saveCurrentQuoteSession(options = {}) {
     : "";
   // Only a list this save sends can be confirmed by its answer; one held back (DraftFileContents) is still owed.
   const payloadDraftFileKey = payload.draft_files ? quoteSessionDraftFileComparisonKey(payload.draft_files) : null;
+  if (payload.draft_files) payload.draft_files = draftFileContents.listToSend(payload.draft_files);
   const listIsOwed = Boolean(payload.draft_state) && options.includeDraftFiles !== false && !payload.draft_files && draftFileContents.listIsOwed();
   const savePromise = (async () => {
     const result = await postJson("/api/quote-sessions", payload, {
@@ -18236,8 +18298,9 @@ function mergeDashboardDraftImagesWithAvailablePayloads(draftState = {}, availab
       && dashboardDraftImagePayloadMatches(candidate, image)
     ));
     if (payloadIndex < 0 && payloadImages.length > 0 && !usedPayloadIndexes.has(index)) {
-      // Never the content of another file the draft names: that one would show under this one's name.
+      // Never the content of another file, one the draft names or one with its own key: it would show under this one's name.
       payloadIndex = payloadImages.findIndex((candidate, candidateIndex) => !usedPayloadIndexes.has(candidateIndex)
+        && !(candidate.session_file_key && image?.session_file_key)
         && !draftImages.some((other) => other !== image && dashboardDraftImagePayloadMatches(candidate, other)));
     }
     const payloadImage = payloadIndex >= 0 ? payloadImages[payloadIndex] : null;
@@ -18474,7 +18537,9 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
   const hasServerDraft = Object.keys(draftState).length > 0;
   if (!hasServerDraft && safeSessionId === safeQuoteSessionId(state.quoteSessionId) && quoteDraftShouldPersistToDashboard()) draftState = currentQuoteSessionDraftState();
   if (!Object.keys(draftState).length) return "no_draft";
-  const draftFiles = Array.isArray(detailedSession?.draft_files) ? detailedSession.draft_files.filter(isPlainObject) : [];
+  // An answer without its file list does not say the quote has no files: they stay unknown, so no save leaves them out.
+  const filesKnown = Array.isArray(detailedSession?.draft_files);
+  const draftFiles = filesKnown ? detailedSession.draft_files.filter(isPlainObject) : [];
   if (draftFiles.length) {
     await persistSessionFiles(draftFiles).catch(() => {});
     draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -18487,7 +18552,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
     sessionId: safeSessionId, forceQuoteView, restoreFurthestPanel: true,
     serverDraftVersion: hasServerDraft ? detailedSession.draft_version : "",
     serverPricingLedger: detailedSession.pricing_ledger,
-    serverFiles: hasServerDraft ? draftFiles : null,
+    serverFiles: hasServerDraft && filesKnown ? draftFiles : null,
     viewOnly: detailedSession.view_only === true,
   });
   return restored;

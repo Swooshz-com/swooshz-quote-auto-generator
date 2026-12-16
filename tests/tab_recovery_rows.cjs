@@ -197,7 +197,7 @@ const cases = {
       const renderFiles = () => shown.push("files");
       const renderHeaderLogoPreview = () => shown.push("logo");
       const syncControlStates = () => shown.push("controls");
-      ${["safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents();
     `);
     const page = (fields = {}) => {
@@ -225,7 +225,7 @@ const cases = {
     };
     // The server's answer gives the content; the file keeps its own name and key, and the page shows it.
     const loading = page({ headerLogo: file("logo-1") });
-    await loading.contents.takeServerFiles("quote-synthetic-1", [file("image-1", "AQ=="), file("logo-1", "Ag=="), file("other", "Aw==")]);
+    await loading.contents.takeServerFiles({ session_id: "quote-synthetic-1", draft_files: [file("image-1", "AQ=="), file("logo-1", "Ag=="), file("other", "Aw==")] }, "quote-synthetic-1");
     results.loaded = { images: loading.state.images, logo: loading.state.headerLogo, shown: loading.shown, holdsBack: loading.contents.holdsBackList() };
     const complete = page(everyFile);
     await complete.contents.load([file("image-1", "AQ==")]);
@@ -248,7 +248,7 @@ const cases = {
         let browserRecoveryEpoch = 0, quoteSessionDraftSaveTimer = null, quoteSessionInitialSavePromise = null, quoteSessionDraftSavePromise = null;
         let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "", quoteSessionConfirmedDraftFileKey = "";
         let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
-        const window = { clearTimeout() {} };
+        const window = { setTimeout() {}, clearTimeout() {} };
         const normalizedContentFingerprint = (value) => String(value || "");
         const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
         const [renderFiles, renderHeaderLogoPreview, syncControlStates, saveSessionState, commitActiveOutputEditor, transitionGenerationContext,
@@ -265,7 +265,7 @@ const cases = {
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));
         const getJson = async () => {
           server.reads += 1;
-          return server.answers ? { ok: true, status: 200, data: { quote_session: { draft_files: server.files.map((key) => ({ session_file_key: key, data_url: "data:image/png;base64,Ag==" })) } } }
+          return server.answers ? { ok: true, status: 200, data: { quote_session: { session_id: state.quoteSessionId, draft_files: server.files.map((key) => ({ session_file_key: key, data_url: "data:image/png;base64,Ag==" })) } } }
             : { ok: false, status: 503, data: {} };
         };
         const postJson = async (_url, payload) => {
@@ -275,7 +275,7 @@ const cases = {
           server.saves += 1;
           return { ok: true, data: { status: "saved", quote_session: { session_id: payload.session_id, draft_version: version(server.saves), pricing_ledger: { rows: {} } } } };
         };
-        ${["isPlainObject", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
+        ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
           "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
           "quoteSessionDraftComparisonKey", "quoteSessionDraftFileComparisonKey", "rememberConfirmedQuoteSessionDraft", "confirmServerLoadedQuoteSessionDraft",
           "quoteSessionDraftFilesAreConfirmed", "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "currentQuoteSessionPayload",
@@ -353,6 +353,108 @@ const cases = {
       refreshedWithAChange: owed(() => {}, (contents) => contents.noteUnsavedCopy()),
       // Nothing holds the list back, so the next save sends it.
       everyLostFileRemoved: owed((state) => { state.images = [file("image-3", "AQ==")]; }),
+    };
+  },
+
+  // PR 568 G2 H1, M1, L1: what the page takes from each answer to its read before a save. Staff added image-2 beside the
+  // image-1 that is not loaded, so the list is owed until the server tells what it holds.
+  async readBeforeASave() {
+    const file = (key, content = "") => ({ name: `${key}.png`, type: "image/png", session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
+    const run = new Function("state", "server", "timers", `
+      const window = { setTimeout: (body) => timers.push(body), clearTimeout() {} };
+      const normalizedContentFingerprint = (value) => String(value || "");
+      const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
+      const [renderFiles, renderHeaderLogoPreview, syncControlStates] = Array(3).fill(() => {});
+      const getJson = (_url, options) => { server.reads += 1; server.limited = options.signal instanceof AbortSignal; return server.answer; };
+      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      return new DraftFileContents();
+    `);
+    const id = "quote-synthetic-1";
+    const page = () => {
+      const state = { quoteSessionId: id, pricingDraftVersion: "a".repeat(64), images: [file("image-1")], headerLogo: file("logo-1", "AA==") };
+      const server = { reads: 0, answer: null };
+      const timers = [];
+      const contents = run(state, server, timers);
+      contents.noteServerFiles(id, null);
+      state.images.push(file("image-2", "AQ=="));
+      return { state, server, timers, contents };
+    };
+    const whole = { ok: true, status: 200, data: { quote_session: { session_id: id, draft_files: [file("image-1", "Ag=="), file("logo-1", "AA==")] } } };
+    const after = async (answer) => {
+      const { state, server, contents } = page();
+      server.answer = Promise.resolve(answer);
+      await contents.loadBeforeSave();
+      const seen = { held: contents.holdsBackList(), owed: contents.listIsOwed(), loaded: Boolean(state.images[0].data_url), copyMay: await contents.loadFromServer() };
+      // The server then answers in full: the list goes, and no later save asks again.
+      server.answer = Promise.resolve(whole);
+      const asked = server.reads;
+      for (let count = 0; count < 3; count += 1) await contents.loadBeforeSave();
+      return { ...seen, limited: server.limited, askedAgain: server.reads - asked, heldAtEnd: contents.holdsBackList() };
+    };
+    const session = whole.data.quote_session;
+    const results = {
+      whole: await after(whole),
+      appsNotFound: await after({ ok: false, status: 404, data: { error: "Not found" } }),
+      proxysNotFound: await after({ ok: false, status: 404, data: { status: "failed", response_parse_failed: true } }),
+      otherNotFound: await after({ ok: false, status: 404, data: { message: "Not found" } }),
+      unavailable: await after({ ok: false, status: 503, data: {} }),
+      unreachable: await after({ ok: false, data: { fetch_failed: true } }),
+      cutOff: await after({ ok: true, status: 200, data: { status: "failed", response_parse_failed: true } }),
+      noList: await after({ ok: true, status: 200, data: { quote_session: { session_id: id } } }),
+      withoutContent: await after({ ok: true, status: 200, data: { quote_session: { ...session, draft_files: [file("image-1"), file("logo-1", "AA==")] } } }),
+      otherQuote: await after({ ok: true, status: 200, data: { quote_session: { session_id: "quote-synthetic-2", draft_files: [] } } }),
+    };
+    // The server lacks image-1: that is known after one answer, so later saves do not ask, and the list may go.
+    const lacking = page();
+    lacking.server.answer = Promise.resolve({ ok: true, status: 200, data: { quote_session: { session_id: id, draft_files: [file("removed", "Aw=="), file("logo-1", "AA==")] } } });
+    for (let count = 0; count < 3; count += 1) await lacking.contents.loadBeforeSave();
+    results.lacking = { reads: lacking.server.reads, held: lacking.contents.holdsBackList(), contents: lacking.state.images.map((image) => image.data_url) };
+    // An answer that does not come in time: the save goes on, later saves share the read, and the late answer is used.
+    const late = page();
+    let answer;
+    late.server.answer = new Promise((resolve) => { answer = resolve; });
+    const saves = [late.contents.loadBeforeSave(), late.contents.loadBeforeSave()];
+    late.timers.forEach((expire) => expire());
+    await Promise.all([...saves, late.contents.loadBeforeSave()]);
+    results.late = { reads: late.server.reads, owedMeanwhile: late.contents.listIsOwed() };
+    const done = late.contents.loadFromServer();
+    answer(whole);
+    results.late.answered = await done;
+    results.late.heldAtEnd = late.contents.holdsBackList();
+    // The list was saved while a read was still running: its answer is older than that list and changes nothing.
+    const outdated = page();
+    let older;
+    outdated.server.answer = new Promise((resolve) => { older = resolve; });
+    const reading = outdated.contents.loadFromServer();
+    outdated.contents.noteServerFiles(id, [file("image-2", "AQ=="), file("logo-1", "AA==")]);
+    older(whole);
+    results.outdated = { used: await reading, held: outdated.contents.holdsBackList() };
+    return results;
+  },
+
+  // PR 568 G2 M1: the page's logo has no content on the page or the server, which still holds the one before it. A list
+  // sent for another file keeps that one, until staff set or remove the logo.
+  keptLogo() {
+    const file = (key, content = "", role = "reference") => ({ name: `${key}.png`, session_file_key: key, file_role: role, data_url: content && `data:image/png;base64,${content}` });
+    const logo = (key, content) => file(key, content, "quote_company_logo");
+    const run = new Function("state", `
+      ${["safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
+      return new DraftFileContents();
+    `);
+    const sent = (change = () => {}, held = [file("image-1", "AQ=="), logo("old-logo", "AA==")]) => {
+      const state = { quoteSessionId: "quote-synthetic-1", pricingDraftVersion: "a".repeat(64), images: [file("image-1", "AQ==")], headerLogo: logo("new-logo") };
+      const contents = run(state);
+      contents.noteServerFiles(state.quoteSessionId, held);
+      change(state);
+      const page = [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
+      return contents.holdsBackList() ? null : contents.listToSend(page).map((entry) => entry.session_file_key);
+    };
+    return {
+      newLogoLost: sent(),
+      logoSet: sent((state) => { state.headerLogo = logo("third-logo", "Ag=="); }),
+      logoRemoved: sent((state) => { state.headerLogo = null; }),
+      anotherQuote: sent((state) => { state.quoteSessionId = "quote-synthetic-2"; state.pricingDraftVersion = "create"; }),
+      serverHasNone: sent(() => {}, [file("image-1", "AQ==")]),
     };
   },
 

@@ -9,36 +9,59 @@ import unittest
 from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
-CHECKS = (
-    'quotesAreSavedWithTheirFiles',
-    'unchangedReopenSendsNothing',
-    'savesWithoutContentKeepTheServersFiles',
-    'replacedFilesAreSaved',
-    'replacedFilesAreSavedWhileReadsFail',
-    'removedFileStaysRemoved',
-    'removedBesideAFileStillMissing',
-    'replacedLogoIsSaved',
-    'addedFileIsSavedOnceTheServerAnswers',
-    'addedFileIsNotDroppedByARefresh',
-    'eachQuoteKeepsItsOwnFiles',
-    'refusedListIsNotCountedAsSaved',
-    'changesAreSavedAfterSigningInAgain',
-)
+CHECKS = {
+    'changes': (
+        'quotesAreSavedWithTheirFiles',
+        'unchangedReopenSendsNothing',
+        'savesWithoutContentKeepTheServersFiles',
+        'replacedFilesAreSaved',
+        'replacedFilesAreSavedWhileReadsFail',
+        'removedFileStaysRemoved',
+        'removedBesideAFileStillMissing',
+        'replacedLogoIsSaved',
+        'addedFileIsSavedOnceTheServerAnswers',
+        'addedFileIsNotDroppedByARefresh',
+        'eachQuoteKeepsItsOwnFiles',
+        'refusedListIsNotCountedAsSaved',
+        'changesAreSavedAfterSigningInAgain',
+    ),
+    'answers': (
+        'quotesAreSavedWithTheirFiles',
+        'aProxysNotFoundKeepsTheFiles',
+        'aRestartBehindAProxyKeepsTheFiles',
+        'anUnreadableAnswerIsNoAnswer',
+        'aDeletedQuoteIsStillCopied',
+        'aFileAddedBesideALostOneIsSaved',
+        'aFileAddedBeforeTheRefreshIsSaved',
+        'aFileAddedElsewhereMeanwhileIsSaved',
+        'theOldLogoStaysUntilANewOneArrives',
+        'aFileAddedAgainGetsItsContentBack',
+        'aReadThatNeverEndsDoesNotHoldTheSave',
+        'aLateAnswerIsStillUsed',
+    ),
+}
 
 
 class SavedFileListBrowserTest(unittest.TestCase):
-    def test_replaced_and_removed_files_reach_the_server(self):
+    def run_group(self, group):
         with owned_browser_evidence_directory() as evidence_root:
             result = subprocess.run(
-                [fixtures.require_node(self), 'scripts/playwright-saved-file-list.mjs'],
+                [fixtures.require_node(self), 'scripts/playwright-saved-file-list.mjs', group],
                 env={**os.environ, 'SQAG_OWNER_UAT_EVIDENCE_ROOT': evidence_root},
                 text=True, capture_output=True, cwd=fixtures.ROOT, timeout=600,
             )
         self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-6000:])
         evidence = json.loads(result.stdout[result.stdout.index('{'):])
         self.assertEqual(evidence['status'], 'PASS')
-        for name in CHECKS:
+        for name in CHECKS[group]:
             self.assertIs(evidence['checks'].get(name), True, name)
+
+    def test_replaced_and_removed_files_reach_the_server(self):
+        self.run_group('changes')
+
+    def test_only_the_apps_own_answer_tells_what_the_server_holds(self):
+        # PR 568 G2 H1, M1 and L1.
+        self.run_group('answers')
 
 
 if __name__ == '__main__':

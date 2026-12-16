@@ -142,9 +142,10 @@ class TabRecoveryRowsTest(unittest.TestCase):
         result = run_case(self, "unloadedFiles")
         for name, held in {
             "everyFileLoaded": False, "noFiles": False, "imageNotLoaded": True, "logoNotLoaded": True, "serverHoldsIt": True,
-            "serverNotAsked": True, "serverAnsweredForAnotherQuote": True, "serverListsAFileUnderAnotherKey": True,
-            # Nothing on the server to keep: the files that are loaded must still be saved.
-            "serverLacksIt": False, "neverSaved": False,
+            "serverNotAsked": True, "serverAnsweredForAnotherQuote": True,
+            # Nothing on the server to keep: the files that are loaded must still be saved. A file the server has under
+            # another key is one staff took out (PR 568 G2 M1); the same content added again is found when it is read.
+            "serverLacksIt": False, "serverListsAFileUnderAnotherKey": False, "neverSaved": False,
         }.items():
             with self.subTest(name):
                 self.assertIs(result[name], held)
@@ -172,6 +173,28 @@ class TabRecoveryRowsTest(unittest.TestCase):
             "unchanged": False, "added": True, "removedBesideALostOne": True, "logoReplaced": True,
             "refreshedWithAChange": True, "everyLostFileRemoved": False})
 
+    def test_only_the_apps_own_whole_answer_tells_what_the_server_holds(self):
+        # PR 568 G2 H1, M1 and L1. The rendered paths are in scripts/playwright-saved-file-list.mjs.
+        result = run_case(self, "readBeforeASave")
+        answered = {"held": False, "owed": False, "loaded": True, "copyMay": True, "limited": True, "askedAgain": 0, "heldAtEnd": False}
+        # No answer: the list stays held back and the added file owed, until the server does answer. One read is enough then.
+        unanswered = {"held": True, "owed": True, "loaded": False, "copyMay": False, "limited": True, "askedAgain": 1, "heldAtEnd": False}
+        self.assertEqual(result["whole"], answered)
+        # The app's own "Not found": a copy needs nothing more from the server, and a save still sends no list.
+        self.assertEqual(result["appsNotFound"], {**unanswered, "copyMay": True})
+        for name in ("proxysNotFound", "otherNotFound", "unavailable", "unreachable", "cutOff", "noList", "withoutContent", "otherQuote"):
+            with self.subTest(name):
+                self.assertEqual(result[name], unanswered)
+        # A file the server lacks: the list goes without it, no save asks again, and it never gets a removed file's content.
+        self.assertEqual(result["lacking"], {"reads": 1, "held": False, "contents": ["", "data:image/png;base64,AQ=="]})
+        self.assertEqual(result["late"], {"reads": 1, "owedMeanwhile": True, "answered": True, "heldAtEnd": False})
+        self.assertEqual(result["outdated"], {"used": False, "held": False})
+
+    def test_the_servers_logo_stays_while_the_new_one_has_no_content(self):
+        self.assertEqual(run_case(self, "keptLogo"), {
+            "newLogoLost": ["image-1", "old-logo"], "logoSet": ["image-1", "third-logo"], "logoRemoved": ["image-1"],
+            "anotherQuote": ["image-1"], "serverHasNone": ["image-1"]})
+
     def test_earlier_files_read_for_a_cleared_copy_are_not_stored_again(self):
         # PR 554 G2 L4: the check compared the current recovery epoch with itself.
         self.assertEqual(run_case(self, "earlierFilesAfterAClear"), {"answersFirst": ["image-1"], "clearedFirst": []})
@@ -182,9 +205,12 @@ class TabRecoveryRowsTest(unittest.TestCase):
         files = [{**named[1], "file_role": "reference", "data_url": "data:image/png;base64,Ag=="}]
         self.assertEqual(run_case(self, "serverFilesByName", {"images": named, "files": files}),
                          [["render-1.png", ""], ["render-2.png", "data:image/png;base64,Ag=="]])
-        # A file saved under a name and key the draft does not have still fills the one without content.
-        renamed = [{**files[0], "session_file_key": "older-key", "name": "older.png", "size": 9}]
-        self.assertEqual(run_case(self, "serverFilesByName", {"images": named[:1], "files": renamed}),
+        # Nor does a file the draft does not name, as one staff took out elsewhere (PR 568 G2 M1): it shows under its own name.
+        removed = [{**files[0], "session_file_key": "older-key", "name": "older.png", "size": 9}]
+        self.assertEqual(run_case(self, "serverFilesByName", {"images": named[:1], "files": removed}),
+                         [["render-1.png", ""], ["older.png", "data:image/png;base64,Ag=="]])
+        # A draft from before files had keys still gets its file, whatever the file is called.
+        self.assertEqual(run_case(self, "serverFilesByName", {"images": [{**named[0], "session_file_key": ""}], "files": removed}),
                          [["render-1.png", "data:image/png;base64,Ag=="]])
 
     def test_line_items_in_another_order_are_the_same_draft(self):
