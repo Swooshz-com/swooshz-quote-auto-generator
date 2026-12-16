@@ -368,14 +368,15 @@ class RouteBudget:
     # Draft: the staff draft guards and the analysis's own reads, the stage ended right before the
     # paid call (no connection open there), then a second connection for the drafted result; no
     # job, spend claim or forensic run. Price: the normalize route's chain without the
-    # route's session reads, plus the price-later offer's own authoritative reference read, as the
-    # staff offer does (17 statements against 22). Export: the generate job's checks and render
-    # with no quote-session publication or forensic run (32 statements against the worker's 116).
+    # route's session reads, on one copy of the price list read at its start (5 statements against
+    # 22). Export: the generate job's checks and render on the request's own copy of the price list,
+    # one read of the live one, and no quote-session publication or forensic run (16 statements
+    # against the worker's 116).
     SERVICE_EXPECTED = {
         "service draft step": ("ok", 2, 4, 11, 11, 0),
-        "service price step": ("ok", 1, 2, 17, 17, 0),
+        "service price step": ("ok", 1, 2, 5, 5, 0),
         # The renderer reads the selected company pricing reference's current template tag once.
-        "service export step": ("ok", 1, 2, 32, 32, 2),
+        "service export step": ("ok", 1, 2, 16, 16, 2),
     }
 
     def admin_opener(self):

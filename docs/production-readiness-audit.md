@@ -173,7 +173,7 @@ authorised or used.
 ### 2026-07-15 Validation Record
 
 - `git diff --check`: passed.
-- JavaScript syntax checks: `webapp/static/app.js`, `scripts/playwright-smoke.mjs`, `scripts/playwright-ai-basis-chat-stress.mjs`, `scripts/playwright-download-excel-confirm-regression.mjs`, and `scripts/playwright-forensics-feedback.mjs` passed.
+- JavaScript syntax checks: `webapp/static/app.js`, `scripts/playwright-smoke.mjs`, `scripts/playwright-ai-basis-chat-stress.mjs`, `scripts/playwright-download-excel-confirm-regression.mjs`, and the hand-run feedback browser check (since removed) passed.
 - Python syntax checks: server, generator, forensics, retention, observability, production DB, and live retention verifier modules passed.
 - `python -m unittest tests.test_forensics_pr140_regressions`: 45 tests passed.
 - Focused forensic/feedback/retention and HTTP matrix: 70 tests passed.
@@ -189,7 +189,7 @@ authorised or used.
 - Expected fail-closed verifiers: live retention/delete, production database provider, live DB+object backup/restore, and production readiness remained blocked/failed without required owner-supplied live evidence or deployment operations evidence.
 - `npm run playwright:ai-stress`: passed with no console problems.
 - `npm run playwright:smoke`: passed with no console or network problems.
-- `node scripts/playwright-forensics-feedback.mjs`: passed on a fresh local server with health verified and `production_ready=false`.
+- The hand-run feedback browser check (since removed): passed on a fresh local server with health verified and `production_ready=false`.
 - Fresh localhost health verification at `http://127.0.0.1:8765/api/health` passed with the generator available; the task-owned server was stopped and the port released.
 - Codex Security standard scan `165802e6-4a17-4a93-914d-1444fbf550fc` completed with one Low/P3 feedback-transition race. The race was repaired after deterministic RED evidence; final diff-focused source-to-sink review plus the 70-test focused matrix found no surviving transition or reopen/delete race. No live PostgreSQL/provider trace was run.
 - `npm run playwright:download-confirm`: not part of the documented baseline and remains a stale dashboard-first regression harness; it times out waiting for Quote Basis to be visible immediately after load.

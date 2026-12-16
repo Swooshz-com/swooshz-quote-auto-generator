@@ -9,6 +9,7 @@ each test prevents. All data is synthetic.
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import csv
 import dataclasses
@@ -19,6 +20,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -107,6 +109,75 @@ def priced(world, **create):
     record = world.request(accepted.request_id)
     assert (record.state, record.priced_basis_revision) == ("awaiting_confirmation", 1), record
     return accepted.request_id
+
+
+class PricedCaller:
+    """One confirm-first service caller's drafted request, with admin edits to its price list.
+
+    `charged` lists each admitted charge, `catalogues` the {row id: price} list each render was handed."""
+
+    def __init__(self, test, world):
+        self.test, self.world = test, world
+        self.charged, self.catalogues, self.on_charge = [], [], lambda operation: None
+        self.render = world.fixture.generator.side_effect
+        self.context = dataclasses.replace(world.straight(), caller_policy="confirm_first")
+        self.rid = world.create(self.context).request_id
+        test.assertTrue(world.runner.run_once())
+        self.old_price = {item["id"]: item["sale_unit_price"] for item in self.reference()["items"]}["workspace-row"]
+
+    def charge(self, connection, context, operation, *, check_only=False):
+        self.on_charge(operation)
+        self.charged.append(operation)
+
+    def generator(self, command, **kwargs):
+        catalogue = json.loads(Path(command[command.index("--template") + 1]).read_text(encoding="utf-8"))
+        self.catalogues.append({item["id"]: item["sale_unit_price"] for item in catalogue["items"]})
+        return self.render(command, **kwargs)
+
+    def price_call(self, key):
+        return self.world.service.price(self.context, idempotency_key=key, quote_request_id=self.rid,
+                                        basis_revision=1, confirmed_basis_revision=1)
+
+    def price(self):
+        """Price the revision under a new key and run the job; returns the key."""
+        key = self.world.key()
+        self.test.assertFalse(self.price_call(key).replayed)
+        self.test.assertTrue(self.world.runner.run_once())
+        record = self.world.request(self.rid)
+        self.test.assertEqual((record.state, record.priced_basis_revision), ("awaiting_confirmation", 1))
+        return key
+
+    def export(self, key=None):
+        return self.world.service.export(self.context, self.rid, idempotency_key=key or self.world.key(),
+                                         basis_revision=1, confirmed_basis_revision=1, formats=["xlsx"])
+
+    @staticmethod
+    def _receipt(rows):
+        return {row["source_basis_line_id"]: row.get("deferred_pricing") for row in rows}["b1"]
+
+    def receipt(self):
+        """The price-later receipt the price job bound to its price list."""
+        return self._receipt(self.world.request(self.rid).json("priced_json")["line_items"])
+
+    def printed_receipt(self):
+        return self._receipt(self.world.briefs[-1]["line_items"])
+
+    def reference(self):
+        return self.world.fixture.storage.pricing_reference_detail(
+            self.world.authority.pricing_reference_id, source="company")
+
+    def save(self, change):
+        self.world.fixture.storage.save_pricing_reference({**self.reference(), **change})
+
+    def edit_rows(self):
+        items = self.reference()["items"]
+        self.save({"items": [{**item, "sale_unit_price": 977.0, "unit_price": 977.0}
+                             if item["id"] == "workspace-row" else item for item in items]})
+
+    def delete(self):
+        saved = self.reference()
+        self.test.assertTrue(self.world.fixture.storage.delete_pricing_reference(saved["id"]))
+        return saved
 
 
 class StepsCases:
@@ -393,6 +464,169 @@ class StepsCases:
                               for row in brief["line_items"]}["b1"], new_receipt)
             self.assertNotIn(old_receipt, json.dumps(brief))
             self.assertEqual(world.provider.call_count, 1, "pricing again made a second paid call")
+
+    @contextlib.contextmanager
+    def priced_caller(self):
+        """A confirm-first service caller with one drafted request, on the real cores and price list."""
+        with self.world() as world:
+            world.provider.side_effect = lambda *a, **k: deferral_draft()
+            flow = PricedCaller(self, world)
+            with mock.patch.object(world.authority, "charge", side_effect=flow.charge), \
+                    mock.patch.object(world.fixture.generator, "side_effect", flow.generator):
+                yield flow
+
+    def test_an_export_after_the_price_list_is_edited_is_refused_until_priced_again(self):
+        # Owner decision INT-SQAG-202612160003: an edit to the rows of the same pricing reference is
+        # treated as a switch is. Before the rule the export ran, lost the receipt bound to the old rows
+        # and left the caller needing a paid redraft.
+        with self.priced_caller() as flow:
+            world = flow.world
+            price_key = flow.price()
+            old_receipt = flow.receipt()
+            before, charged = world.request(flow.rid), list(flow.charged)
+            flow.edit_rows()
+            export_key = world.key()
+            with self.assertRaises(qs.ServiceError) as refused:
+                flow.export(export_key)
+            self.assertEqual((refused.exception.code, refused.exception.message),
+                             ("BASIS_STALE", qs.PRICE_AGAIN_MESSAGE))
+            self.assertEqual((flow.charged, world.request(flow.rid)), (charged, before))
+            self.assertFalse(world.runner.run_once())
+            self.assertEqual((world.renders, world.artifacts.files), (0, {}))
+
+            # The old price key answers with the old receipt: nothing is priced and export stays refused
+            # (PR 561 G2 L2). A new key prices the same revision, unpaid.
+            self.assertTrue(flow.price_call(price_key).replayed)
+            self.assertFalse(world.runner.run_once())
+            with self.assertRaises(qs.ServiceError) as refused:
+                flow.export(export_key)
+            self.assertEqual((refused.exception.code, flow.charged), ("BASIS_STALE", charged))
+            flow.price()
+            new_receipt = flow.receipt()
+            self.assertRegex(new_receipt or "", "^[0-9a-f]{64}$")
+            self.assertNotEqual(new_receipt, old_receipt)
+
+            # A refused export left no receipt, so its key still works.
+            self.assertFalse(flow.export(export_key).replayed)
+            self.assertTrue(world.runner.run_once())
+            self.assertEqual(world.request(flow.rid).state, "completed")
+            self.assertEqual((flow.printed_receipt(), flow.catalogues[-1]["workspace-row"]), (new_receipt, 977.0))
+            self.assertEqual(flow.charged, [*charged, "price", "export"])
+            self.assertEqual(world.provider.call_count, 1, "pricing again made a second paid call")
+
+    def test_a_save_that_changes_no_row_never_refuses_the_export(self):
+        for name, change in (("saved again", {}), ("label", {"label": "Renamed synthetic list"}),
+                             ("description", {"description": "Synthetic wording only"}),
+                             ("tax label", {"tax": {"label": "VAT", "rate": 0.09}}),
+                             ("quote template", None)):
+            with self.subTest(change=name), self.priced_caller() as flow:
+                flow.price()
+                receipt = flow.receipt()
+                if change is None:
+                    flow.world.fixture.storage.set_pricing_reference_quote_template(
+                        flow.reference()["id"], s.STANDARD_QUOTE_TEMPLATE_ID)
+                else:
+                    flow.save(change)
+                flow.export()
+                self.assertTrue(flow.world.runner.run_once())
+                self.assertEqual(flow.world.request(flow.rid).state, "completed")
+                self.assertEqual(flow.printed_receipt(), receipt)
+                # The export still takes today's tax label.
+                self.assertEqual(flow.world.briefs[-1]["tax"]["label"], "VAT" if name == "tax label" else "GST")
+
+    def test_an_admitted_export_finishes_on_the_rows_it_was_priced_on(self):
+        # The contract's promise for a job already admitted: an edit, or a deletion, that lands before the
+        # claim, after it, or between two claims never mixes two price lists and never strands the request.
+        for timing in ("before_claim", "after_claim", "after_a_worker_died"):
+            for change in ("edit_rows", "delete"):
+                with self.subTest(timing=timing, change=change), self.priced_caller() as flow:
+                    world = flow.world
+                    flow.price()
+                    receipt = flow.receipt()
+                    flow.export()
+                    claim = None
+                    if timing == "after_claim":
+                        claim = world.runner.claim()
+                    elif timing == "after_a_worker_died":
+                        with mock.patch.object(s.subprocess, "run", side_effect=Crash()), self.assertRaises(Crash):
+                            world.runner.run_once()
+                        world.now += qs.LEASE_SECONDS
+                    getattr(flow, change)()
+                    if claim is None:
+                        self.assertTrue(world.runner.run_once())
+                    else:
+                        world.runner.run(claim)
+                    self.assertEqual(world.request(flow.rid).state, "completed", outcome(world, flow.rid))
+                    self.assertEqual((flow.printed_receipt(), flow.catalogues[-1]["workspace-row"]),
+                                     (receipt, flow.old_price))
+                    self.assertEqual((world.renders, world.provider.call_count), (1, 1))
+
+    def test_an_edit_while_the_price_job_runs_leaves_prices_the_export_refuses(self):
+        # The price job runs on one copy of the list; an edit that lands while it runs makes that copy old.
+        with self.priced_caller() as flow:
+            real = flow.world.cores.price
+
+            def edited_while_pricing(payload, auth_session):
+                flow.edit_rows()
+                return real(payload, auth_session)
+
+            cores = dataclasses.replace(flow.world.cores, price=edited_while_pricing)
+            with mock.patch.object(flow.world.steps, "_cores", cores):
+                flow.price()
+            self.assertRegex(flow.receipt() or "", "^[0-9a-f]{64}$")
+            with self.assertRaises(qs.ServiceError) as refused:
+                flow.export()
+            self.assertEqual(refused.exception.code, "BASIS_STALE")
+            flow.price()
+            flow.export()
+            self.assertTrue(flow.world.runner.run_once())
+            self.assertEqual(flow.world.request(flow.rid).state, "completed")
+
+    def test_an_export_of_a_deleted_price_list_is_refused_before_any_charge(self):
+        # Pricing again cannot help while the list is gone, so the caller is not told to; once it is back
+        # the old prices stand.
+        with self.priced_caller() as flow:
+            flow.price()
+            charged, before = list(flow.charged), flow.world.request(flow.rid)
+            saved = flow.delete()
+            with self.assertRaises(qs.ServiceError) as refused:
+                flow.export()
+            self.assertEqual((refused.exception.code, refused.exception.message),
+                             ("PRICING_REFERENCE_UNAVAILABLE", None))
+            self.assertEqual((flow.charged, flow.world.request(flow.rid)), (charged, before))
+            flow.world.fixture.storage.save_pricing_reference(saved)
+            flow.export()
+            self.assertTrue(flow.world.runner.run_once())
+            self.assertEqual(flow.world.request(flow.rid).state, "completed")
+
+    def test_an_edit_between_the_check_and_the_charge_waits_for_the_export(self):
+        # The check holds the list's row until the export commits, so no edit lands between it and the
+        # charge: the edit waits, and the admitted export prints the rows it checked.
+        with self.priced_caller() as flow:
+            flow.price()
+            receipt, saved, failures = flow.receipt(), threading.Event(), []
+
+            def edit():
+                try:
+                    flow.edit_rows()
+                    saved.set()
+                except BaseException as error:  # Reported by the assertion below.
+                    failures.append(error)
+
+            editor = threading.Thread(target=edit)
+
+            def edit_at_the_charge(operation):
+                if operation == "export":
+                    editor.start()
+                    self.assertFalse(saved.wait(1), "an edit committed between the check and the charge")
+
+            flow.on_charge = edit_at_the_charge
+            flow.export()
+            editor.join(30)
+            self.assertEqual((editor.is_alive(), failures, saved.is_set()), (False, [], True))
+            self.assertTrue(flow.world.runner.run_once())
+            self.assertEqual(flow.world.request(flow.rid).state, "completed")
+            self.assertEqual(flow.printed_receipt(), receipt)
 
     def test_unusable_design_files_stop_before_any_spend_or_provider_call(self):
         with self.world() as world:
@@ -699,11 +933,15 @@ class StepTableTest(unittest.TestCase):
         self.assertTrue(categories)
         self.assertEqual(categories, set(quote_steps.DRAFT_REFUSALS))
 
+    PRICE_LIST = {"digest": "synthetic-digest"}
+
     def steps(self, **cores):
         designs = sup.Designs()
         self.inputs = {"designs": [designs.add(sup.DESIGN)]}
         return quote_steps.FeatureSteps(
-            cores=dataclasses.replace(quote_steps.FeatureCores.from_server(s), **cores), designs=designs,
+            cores=dataclasses.replace(quote_steps.FeatureCores.from_server(s), **{
+                "price_list": lambda payload, auth: self.PRICE_LIST, "pin_price_list": lambda payload, rows: payload,
+                **cores}), designs=designs,
             artifacts=sup.Artifacts(), session_view=lambda request: None,
             quote_details=lambda request: {})
 
@@ -777,6 +1015,7 @@ class StepTableTest(unittest.TestCase):
         self.assertEqual(done.status, "ok")
         self.assertEqual(done.data["line_items"], draft["line_items"])
         self.assertEqual(done.data["outcome"], s.draft_quote_outcome(draft))
+        self.assertEqual(done.data["price_list"], self.PRICE_LIST)
         money = api_projection.estimate_money(done.data["outcome"], done.data["line_items"], currency="SGD",
                                               tax={"label": "GST", "rate": "0.09"})
         self.assertEqual([line["price"]["status"] for line in money["lines"]],
@@ -800,8 +1039,17 @@ class StepTableTest(unittest.TestCase):
                                        ["Synthetic other gap.", message] if message else []),
                                    resolve_pricing=resolve,
                                    render=lambda *a, **k: self.fail("rendered past a refusal"))
-                record = self.record(basis_json=basis, priced_json=json.dumps({"line_items": []}))
+                record = self.record(basis_json=basis, priced_json=json.dumps({"line_items": [], "price_list": self.PRICE_LIST}))
                 self.assertEqual(steps.export(record, ("xlsx",), None), qs.StepOutcome("needs_input", error_code=code))
+
+    def test_rows_without_their_price_list_are_never_priced_or_exported(self):
+        basis = json.dumps({"quote_basis_sections": [], "line_items": []})
+        steps = self.steps(price_list=lambda payload, auth: None, price=lambda *a: self.fail("priced with no list"),
+                           render=lambda *a, **k: self.fail("rendered with no list"))
+        self.assertEqual(steps.price(self.record(basis_json=basis)),
+                         qs.StepOutcome("needs_input", error_code="PRICING_REFERENCE_UNAVAILABLE"))
+        with self.assertRaises(quote_steps.StepFailed):
+            steps.export(self.record(basis_json=basis, priced_json=json.dumps({"line_items": []})), ("xlsx",), None)
 
     def test_unmapped_results_raise_never_a_silent_ok(self):
         draft_cases = (s.QuoteDraft({"status": "blocked", "errors": ["Synthetic new refusal"]}, "synthetic_new"),
@@ -819,7 +1067,7 @@ class StepTableTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             steps._cores = dataclasses.replace(steps._cores, work_root=lambda: Path(root))
             with self.assertRaises(quote_steps.StepFailed):
-                steps.export(self.record(basis_json=basis, priced_json=json.dumps({"line_items": []})), ("xlsx",), None)
+                steps.export(self.record(basis_json=basis, priced_json=json.dumps({"line_items": [], "price_list": self.PRICE_LIST})), ("xlsx",), None)
             self.assertEqual(list(Path(root).iterdir()), [], "the export left its work folder behind")
 
 

@@ -1859,14 +1859,27 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
   redraft, makes it work on the new one, and switching back makes the old prices
   stand. `tests.test_quote_steps` proves on the real cores that nothing renders
   and that no receipt bound to the old reference reaches the later quote.
-- Model M3, table-driven over price and export, eight changes (none, pricing
-  reference, profile, tax, caller policy, operations, authority revision, key
+- Owner decision INT-SQAG-202612160003: the same refusal when the rows of the same
+  pricing reference were edited after pricing. The old price key only replays its
+  receipt; a new key prices again with no AI call. A save that changes no row,
+  matching words included, does not refuse (a staff save can refresh those words, so
+  a rename may ask for a new price), and a deleted reference is
+  `PRICING_REFERENCE_UNAVAILABLE`. An edit
+  arriving between the check and the charge waits for the export; an export
+  waits for a save already under way (PostgreSQL). An admitted export finishes on
+  the rows it was priced on, whether the edit or deletion lands before the claim,
+  after it or after a worker died.
+- Create replays with another file name or media type, for renders and for the
+  model, are `IDEMPOTENCY_CONFLICT` with nothing stored (`tests.test_quote_upload_storage`).
+- Model M3, table-driven over price and export, nine changes (none, pricing
+  reference, price list rows, profile, tax, caller policy, operations, authority revision, key
   rotation) and four timings: before the lookup (current settings, or
   `SCOPE_DENIED` when operations or caller policy left), between lookup and
   fence (`AUTH_REQUIRED` for any authority change), in both an export after a
-  pricing reference change is `BASIS_STALE`, after admission (refused at
-  claim `AUTH_REQUIRED` with no step call, except rotation) and after the claim
-  (the unpaid step finishes on the settings recorded with its job).
+  pricing reference change or a row edit is `BASIS_STALE`, after admission (refused
+  at claim `AUTH_REQUIRED` with no step call, except rotation and a row edit) and
+  after the claim (the unpaid step finishes on the settings recorded with its job;
+  after a switch, a second claim is refused `AUTH_REQUIRED`).
 - Malformed ids on reads: an id outside the path grammar on status, basis, result or file
   download, and an unpublished file kind, is `NOT_FOUND` before the fence and
   costs no read unit.

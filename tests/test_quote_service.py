@@ -27,7 +27,7 @@ from webapp.quote_context import QuoteContext
 from webapp.quote_states import POLICY_TRANSITIONS, REQUEST_STATES
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = (ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql",
+FIXTURES = (ROOT / "migrations/001_platform_scoped_storage.sql", ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql",
             ROOT / "migrations/018_quote_api_service_custody.sql")
 START = 1_000_000
 FAR = 253402300000
@@ -53,6 +53,13 @@ INPUTS = {"designs": [{"name": "render-1.png", "media_type": "image/png", "bytes
 def staff(subject="staff:alice", workspace="ws_a"):
     return QuoteContext("staff", subject, workspace, workspace, subject, "r1", CATALOGUE.names(), "staff_internal",
                         "r1", (("role", "admin"),), "test-reference")
+
+
+def price_list(reference_id, price=20):
+    """One workspace price list as the app stores it."""
+    return json.dumps({"id": reference_id, "label": "Synthetic list", "currency": "SGD", "schema_version": 1,
+                       "items": [{"id": "panel", "section": "General", "description": "Synthetic panel",
+                                  "unit": "sqm", "sale_unit_price": price}]})
 
 
 EVENT_FIELDS = ("kind", "outcome", "tenant_id", "caller_id", "request_id", "job_id", "operation")
@@ -106,6 +113,9 @@ def seed_sql(execute):
                 "expires_at) values (?,?,?,?,?,?)", (tenant, workspace, "active", policy(tax), 0, FAR))
         execute("insert into sqag_quote_workspaces (workspace_id, state, sandbox, updated_at) values (?,?,?,?)",
                 (workspace, "active", 1, 0))
+        for book in ("book_test", "book_new"):
+            execute("insert into sqag_pricing_references (workspace_id, reference_id, payload_json, created_at, "
+                    "updated_at) values (?,?,?,?,?)", (workspace, book, price_list(book), "", ""))
     for name, (tenant, _, credential, subject, scopes, caller_policy) in CALLERS.items():
         execute("insert into sqag_quote_api_callers (tenant_id, caller_id, owner_subject, credential_id, verifier, "
                 "state, operations_mask, created_at, expires_at) values (?,?,?,?,?,?,?,?,?)",
@@ -154,9 +164,11 @@ class QuotaAudit:
 class Steps:
     """Counts calls. Each step's behaviour is a callable (request) -> StepOutcome, or raises.
     A service draft gets its job's spend operation (`self.spend`); the default draft makes one
-    provider send through it, reserved before and settled after, as the real gateway does."""
+    provider send through it, reserved before and settled after, as the real gateway does. A price
+    keeps the live price list's digest with its rows, as the real step does (`live_digest`)."""
 
-    def __init__(self):
+    def __init__(self, live_digest):
+        self.live_digest = live_digest
         self.reset()
         self.calls = {"draft": 0, "price": 0, "export": 0}
         self.exports = []
@@ -186,7 +198,11 @@ class Steps:
 
     def price(self, request):
         self.calls["price"] += 1
-        return self.on["price"](request)
+        digest = self.live_digest(request)
+        outcome = self.on["price"](request)
+        if outcome.status != "ok":
+            return outcome
+        return qs.StepOutcome("ok", {**outcome.data, "price_list": {"digest": digest}})
 
     def export(self, request, formats, tax_rate):
         self.calls["export"] += 1
@@ -217,15 +233,21 @@ class ServiceCases:
     def build(self):
         self.now = START
         self.ids = 0
-        self.steps = Steps()
+        self.price_lists = qs.StoredPriceLists(dialect=self.dialect)
+        self.steps = Steps(self.live_digest)
         self.staff_authority = StaffAuthority()
         authority = qs.AuthorityByMode(service=qs.RegistryAuthority(registry=self.registry, dialect=self.dialect),
                                        staff=self.staff_authority)
         self.jobs = qs.ServiceJobAuthority(connections=self.transaction, registry=self.registry,
                                            dialect=self.dialect, events=self.events)
         self.service = StoredFixtureQuoteService(connections=self.transaction, dialect=self.dialect, authority=authority,
-                                       clock=lambda: self.now, new_id=self.new_id, jobs=self.jobs)
+                                       clock=lambda: self.now, new_id=self.new_id, jobs=self.jobs,
+                                       price_lists=self.price_lists)
         self.runner = self.make_runner()
+
+    def live_digest(self, request):
+        with self.transaction() as connection:
+            return self.price_lists.digest(connection, request.workspace_id, request.pricing_reference_id)
 
     def make_runner(self, lease_seconds=qs.LEASE_SECONDS, **options):
         options.setdefault("jobs", self.jobs)
@@ -625,7 +647,7 @@ class ServiceCases:
         self.steps.on["price"] = lambda r: qs.StepOutcome("ok", {"by": "second worker"})
         other.run(reclaimed["claim"])
         record = self.request(rid)
-        self.assertEqual((record.state, record.json("priced_json")), ("awaiting_confirmation", {"by": "second worker"}))
+        self.assertEqual((record.state, record.json("priced_json")["by"]), ("awaiting_confirmation", "second worker"))
         self.assertEqual(self.steps.calls["price"], 2)
 
     def test_service_callers_need_an_active_sandbox_workspace_row(self):
@@ -1440,6 +1462,91 @@ class ServiceCases:
         self.assertEqual(self.request(rid).state, "completed")
         self.assertEqual(seen, {"price": [], "export": [("book_test", "profile_new", "0.07")]})
 
+    def test_export_after_the_rows_are_edited_is_refused_until_priced_again(self):
+        # Owner decision INT-SQAG-202612160003: the same rule as a switch, on the registry's own quotas.
+        for owner in ("confirm", "staff"):
+            with self.subTest(owner=owner):
+                self.reset_quotas()
+                self.steps.reset()
+                rid = self.make(owner, "priced")
+                drafts, context = self.steps.calls["draft"], self.ctx(owner)
+                self.admin_sql([self.rows_edit(price=977)])
+                try:
+                    self.refused_export(context, rid)
+                    self.price_call(context, rid)
+                    self.assertTrue(self.runner.run_once())
+                    self.export_call(context, rid)
+                    self.assertTrue(self.runner.run_once())
+                finally:
+                    self.admin_sql([self.rows_edit()])
+                self.assertEqual(self.request(rid).state, "completed")
+                self.assertEqual(self.steps.calls["draft"], drafts, "no redraft and no second paid analysis")
+        # Another workspace's list of the same name is not this one's.
+        rid = self.make("confirm", "priced")
+        self.admin_sql([self.rows_edit(price=977, workspace="ws_b")])
+        self.assertFalse(self.export_call(self.ctx("confirm"), rid).replayed)
+
+    def test_export_without_a_usable_price_list_is_refused_and_charges_nothing(self):
+        rid = self.make("confirm", "priced")
+        context, before = self.ctx("confirm"), (self.quota_state(), self.request(rid))
+        where = " where workspace_id='ws_a' and reference_id='book_test'"
+        for name, change in (("deleted", "delete from public.sqag_pricing_references" + where),
+                             ("unreadable", "update public.sqag_pricing_references set payload_json='{}'" + where)):
+            with self.subTest(reference=name):
+                self.admin_sql([(change, ())])
+                self.refused(lambda: self.export_call(context, rid), "PRICING_REFERENCE_UNAVAILABLE")
+                self.assertEqual((self.quota_state(), self.request(rid)), before)
+                self.admin_sql([("delete from public.sqag_pricing_references" + where, ()),
+                                ("insert into public.sqag_pricing_references (workspace_id, reference_id, "
+                                 "payload_json, created_at, updated_at) values ('ws_a','book_test',?,'','')",
+                                 (price_list("book_test"),))])
+        # A service composed without the price lists never exports unchecked.
+        with mock.patch.object(self.service, "_price_lists", None):
+            self.refused(lambda: self.export_call(context, rid), "CAPACITY_UNAVAILABLE")
+        self.assertEqual((self.quota_state(), self.request(rid)), before)
+        self.export_call(context, rid)
+
+    def test_after_a_switch_the_old_price_key_prices_nothing_and_a_claimed_export_finishes_once(self):
+        # The contract's two promises from the PR 561 review (G2 L2 and L3).
+        context, rid = self.ctx("confirm"), self.make("confirm", "awaiting_confirmation")
+        key = self.key()
+
+        def price():
+            return self.service.price(context, idempotency_key=key, quote_request_id=rid, basis_revision=1,
+                                      confirmed_basis_revision=1)
+        first = price()
+        self.assertTrue(self.runner.run_once())
+        self.switch_reference("confirm", "book_new")
+        again = price()
+        self.assertEqual((again.replayed, again.job_id), (True, first.job_id))
+        self.refused_export(context, rid)
+        self.switch_reference("confirm", "book_test")
+
+        # Claimed before the switch: the export finishes on the old reference.
+        seen = self.seen_settings()
+        self.export_call(context, rid)
+        claim = self.runner.claim()
+        self.switch_reference("confirm", "book_new")
+        self.runner.run(claim)
+        self.assertEqual((self.request(rid).state, seen["export"]),
+                         ("completed", [("book_test", "profile_test", "0.09")]))
+        self.switch_reference("confirm", "book_test")
+
+        # A worker that stopped: the next claim sees the switch and renders nothing.
+        rid = self.make("confirm", "priced")
+        exported = self.export_call(context, rid)
+        self.assertEqual(self.runner.claim().job_id, exported.job_id)
+        self.switch_reference("confirm", "book_new")
+        self.now += qs.LEASE_SECONDS
+        self.assertFalse(self.runner.run_once())
+        self.assertEqual((self.job(exported.job_id).error_code, len(seen["export"])), ("AUTH_REQUIRED", 1))
+
+    @staticmethod
+    def rows_edit(price=20, workspace="ws_a"):
+        """An admin's save of the active price list's rows, as one (sql, params) statement."""
+        return ("update public.sqag_pricing_references set payload_json=? where workspace_id=? and "
+                "reference_id='book_test'", (price_list("book_test", price), workspace))
+
     def switch_reference(self, owner, book):
         """An admin makes another pricing reference the active one."""
         if owner == "staff":
@@ -1458,6 +1565,7 @@ class ServiceCases:
             ("none", "none", [], []),
             ("pricing_reference", "settings", [(t.format("policy_json=?"), (self.settings_policy("book_new"),))],
              restore),
+            ("price_list_rows", "rows", [self.rows_edit(price=977)], [self.rows_edit()]),
             ("profile", "settings",
              [(t.format("policy_json=?"), (self.settings_policy(profile="profile_new"),))], restore),
             ("tax", "settings", [(t.format("policy_json=?"), (self.settings_policy(tax="0.07"),))], restore),
@@ -1477,20 +1585,22 @@ class ServiceCases:
 
     @staticmethod
     def m3_expected(operation, timing, name, kind):
-        """The G0 model M3 under owner Q2 B, with the owner's pricing-reference switch rule
-        (INT-SQAG-202612140024), written out independently of the service."""
-        if (operation, name) == ("export", "pricing_reference") and timing in ("before_lookup",
-                                                                               "between_lookup_and_fence"):
-            return "BASIS_STALE"  # The price job ran on another reference: price again first.
+        """The G0 model M3 under owner Q2 B, with the owner's rules for a pricing-reference switch
+        (INT-SQAG-202612140024) and an edit to its rows (INT-SQAG-202612160003), written out
+        independently of the service."""
+        if (operation == "export" and name in ("pricing_reference", "price_list_rows")
+                and timing in ("before_lookup", "between_lookup_and_fence")):
+            return "BASIS_STALE"  # The price job ran on another reference or other rows: price again first.
         if timing == "before_lookup":
             # A fresh lookup carries the caller's current operations and caller policy.
             return "SCOPE_DENIED" if kind in ("policy", "operations") else "ran_current"
         if timing == "between_lookup_and_fence":
             # The locked fence compares the looked-up authority with the registry's.
-            return "ran_current" if kind in ("none", "settings") else "AUTH_REQUIRED"
+            return "ran_current" if kind in ("none", "settings", "rows") else "AUTH_REQUIRED"
         if timing == "after_admission":
-            # The job's recorded authority and settings digest are checked again at claim.
-            return "ran_admitted" if kind in ("none", "rotation") else "refused_at_claim"
+            # The job's recorded authority and settings digest are checked again at claim; the rows are
+            # in neither, so an admitted job runs.
+            return "ran_admitted" if kind in ("none", "rotation", "rows") else "refused_at_claim"
         # After the claim an unpaid step finishes on the settings recorded with its job.
         return "ran_admitted"
 
@@ -1859,6 +1969,34 @@ class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
                          (first.request_id, first.job_id, True, False))
         self.assertEqual((self.count("sqag_quote_requests"), self.count("sqag_quote_jobs"),
                           self.count("sqag_quote_receipts")), (1, 1, 1))
+
+    def test_an_export_waits_for_a_save_of_the_price_list_already_under_way_then_refuses(self):
+        # The other order of the race: the save holds the list's row first, so the export may not read
+        # the old rows past it. tests.test_quote_steps covers an edit that arrives after the check.
+        rid = self.make("confirm", "priced")
+        context, before, outcome = self.ctx("confirm"), (self.quota_state(), self.request(rid)), []
+
+        def export():
+            try:
+                outcome.append(self.export_call(context, rid))
+            except BaseException as error:  # A deadlock or lock timeout lands here too.
+                outcome.append(error)
+
+        sql, params = self.rows_edit(price=977)
+        editor = self.psycopg.connect(self.admin_url)
+        try:
+            editor.execute(sql.replace("?", "%s"), params)
+            worker = threading.Thread(target=export)
+            worker.start()
+            worker.join(2)
+            self.assertTrue(worker.is_alive(), "the export did not wait for the save")
+            editor.commit()
+        finally:
+            editor.close()
+        worker.join(30)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([getattr(error, "code", error) for error in outcome], ["BASIS_STALE"])
+        self.assertEqual((self.quota_state(), self.request(rid)), before)
 
     def test_create_at_the_cap_blocks_neither_claim_nor_sweep_and_the_paid_mark_waits_its_turn(self):
         # Lock order (#306 D1 L4, changed by E4-S1 as planned): the create holds tenant then caller

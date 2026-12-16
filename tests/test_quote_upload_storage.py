@@ -298,6 +298,26 @@ class UploadCases:
         self.assertEqual(self.counts(), (1, 1, 1))
         self.assertEqual(self.provider.calls, original)
 
+    def test_a_replay_with_another_file_name_or_media_type_is_a_conflict(self):
+        # PR 543 G2 L3: the receipt binds each file's name and media type as well as its bytes, for
+        # renders and for the design model, so a used key never answers for a differently described file.
+        render = ("front.png", "image/png", png())
+        model = ("design.glb", "model/gltf-binary", glb(booth_glb_document()))
+        accepted = self.create(create_body([render], model))
+        calls = list(self.provider.calls)
+        changed = {
+            "render name": ([("side.png", *render[1:])], model),
+            "render media type": ([(render[0], "image/webp", render[2])], model),
+            "model name": ([render], ("booth.glb", *model[1:])),
+            "model media type": ([render], (model[0], "application/zip", model[2])),
+        }
+        for name, (renders, design) in changed.items():
+            with self.subTest(changed=name):
+                self.assert_error("IDEMPOTENCY_CONFLICT", self.create, raw=create_body(renders, design))
+                self.assertEqual((self.counts(), self.provider.calls), ((1, 1, 1), calls))
+        # Control: the unchanged body still answers from its receipt.
+        self.assertEqual(self.create(create_body([render], model)), replace(accepted, replayed=True))
+
     def test_s1_6_a_create_replay_answers_from_its_receipt_before_any_base64_decode(self):
         # PR 510 G2 L6: the receipt lookup digests the parsed envelope with each encoded file
         # replaced by the SHA-256 of its base64 text, so a replay decodes nothing.
