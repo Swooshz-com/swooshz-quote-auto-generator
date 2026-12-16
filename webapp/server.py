@@ -19620,6 +19620,11 @@ QUOTE_TEMPLATE_PREVIEW_TYPES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pdf": "application/pdf",
 }
+# Fixed names: the requested format only picks one, so no request text reaches a path or a header.
+QUOTE_TEMPLATE_PREVIEW_FILE_NAMES = {
+    "xlsx": "quote-template-preview.xlsx",
+    "pdf": "quote-template-preview.pdf",
+}
 
 
 class QuoteTemplatePreviewUnavailable(Exception):
@@ -19655,7 +19660,7 @@ def render_quote_template_preview(definition: dict[str, Any], preview_format: st
         )
         if completed.returncode == QUOTE_TEMPLATE_PREVIEW_PDF_UNAVAILABLE_EXIT and preview_format == "pdf":
             raise QuoteTemplatePreviewUnavailable()
-        output = work / "out" / f"quote-template-preview.{preview_format}"
+        output = work / "out" / QUOTE_TEMPLATE_PREVIEW_FILE_NAMES[preview_format]
         if completed.returncode != 0 or not output.is_file():
             raise QuoteTemplatePreviewFailed(completed.returncode)
         return output.read_bytes()
@@ -39574,7 +39579,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", QUOTE_TEMPLATE_PREVIEW_TYPES[preview_format])
-        self.send_header("Content-Disposition", f'attachment; filename="quote-template-preview.{preview_format}"')
+        self.send_header("Content-Disposition", f'attachment; filename="{QUOTE_TEMPLATE_PREVIEW_FILE_NAMES[preview_format]}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_security_headers()
         self.end_headers()
