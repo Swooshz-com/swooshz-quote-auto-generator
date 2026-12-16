@@ -249,7 +249,7 @@ branch-protection setting is changed by this contract.
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
 | Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. |
-| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B9 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved mockup (option C) by hand. |
+| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B10 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved mockup (option C) by hand. |
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
@@ -1550,6 +1550,13 @@ entry breaks by entry and point number, never the entry's text. Run
 `python -m unittest tests.test_whats_new` for the reader, checker and route
 (the same test runs the checker on the repository's file, so CI refuses a bad
 entry), and `tests.test_request_work_budget` for the route's zero database work.
+The release preflight runs `python scripts/check_whats_new.py --release
+<candidate commit>`, which also refuses a candidate with no entry dated after
+the release live runs, or anything it cannot fetch or read. It fetches live's
+pin itself, and answers "none needed" only for a fix whose history, like the
+live commit's, never held the notes file
+(`tests.test_whats_new.ReleaseEntryTest`, on made-up Git repositories). CI does
+not run it on pull requests: an entry is owed per release, not per change.
 
 The bell in the top bar shows them (`WhatsNewPanel` in `app.js`, owner's option C, INT-SQAG-202612130004). Run
 `python -m unittest tests.test_whats_new_browser` (or `node scripts/playwright-whats-new.mjs`): a first visit shows
@@ -1574,7 +1581,11 @@ room may squeeze the logo by up to 2 px in the wrapped bar and 4 px from about 5
 wrap; from 1261 px the logo stays 40 px, labels stay one line, and the title may take a second line, about 1271 to
 1324 px, but never a third, and the top bar is never taller than with the bell hidden), nothing scrolls sideways, and the open panel stays on the screen, also at tablet sizes
 and 500 px high windows (B8 sweep; where the bar wraps, 881 to 1260 px, the panel hangs from the top bar's right
-edge); blocked storage still shows the dot and opens the panel (B9). This browser
+edge); blocked storage still shows the dot and opens the panel (B9); while the notes load, on first load and on each retry
+after an error, the panel says "Loading updates" over the typing dots in exactly the empty state's box, the old error
+goes, and it gives way to the notes, the empty state or the error, also when closed and opened again meanwhile (one
+read); it never shows over notes already there, sits in the panel's one polite live region with the dots hidden from
+screen readers, and the dots stay still with reduced motion (B10). This browser
 remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the
 dot again.
 

@@ -232,6 +232,184 @@ PLATFORM_ENV = {
 }
 
 
+class ReleaseEntryTest(unittest.TestCase):
+    """The release preflight refuses a candidate whose notes have no entry newer than the release live runs."""
+
+    PIN = "deploy/internal/compose.yaml"
+    BRANCH = "deployment/internal"
+    NOT_ONE_SOURCE = "Release notes refused: live's image pin does not name exactly one full source commit."
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.git("init", "-q")
+        self.git("config", "core.autocrlf", "false")
+        self.git("remote", "add", "origin", ".")  # this repository plays GitHub too
+        # 17:00 UTC on 1 December is already 2 December in Singapore, where entries are dated.
+        self.live = self.commit("2026-12-01T17:00:00+00:00", entries=[entry("2026-11-20")])
+        self.pin(self.live)
+
+    def git(self, *args, date="2026-12-01T00:00:00+00:00"):
+        identity = {f"GIT_{who}_{field}": value for who in ("AUTHOR", "COMMITTER")
+                    for field, value in (("NAME", "Synthetic"), ("EMAIL", "synthetic@example.test"), ("DATE", date))}
+        return subprocess.run(["git", "-C", str(self.repo), *args], env={**os.environ, **identity},
+                              capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    def commit(self, date, *, entries=None, files=None):
+        files = dict(files or {})
+        if entries is not None:
+            files["webapp/whats_new.json"] = encoded(document(*entries))
+        for name, content in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "synthetic", date=date)
+        return self.git("rev-parse", "HEAD")
+
+    def pin(self, source, text="# Application image source: {}\nservices: {{}}\n"):
+        """The deployment branch's pin on origin, fetched as the runbook does; the checkout goes back to where it was."""
+        head = self.git("rev-parse", "HEAD")
+        pinned = self.commit("2026-12-03T00:00:00+00:00", files={self.PIN: text.format(source).encode()})
+        self.git("update-ref", f"refs/heads/{self.BRANCH}", pinned)
+        self.git("reset", "-q", "--hard", head)
+        self.git("fetch", "-q", "origin", f"+refs/heads/{self.BRANCH}:refs/remotes/origin/{self.BRANCH}")
+
+    def release_without_the_panel(self, date):
+        """A release from before What's New existed: no notes file, now or in its history."""
+        self.git("checkout", "-q", "--orphan", "before-whats-new")
+        self.git("rm", "-rfq", ".")
+        return self.commit(date, files={"app.txt": b"before\n"})
+
+    def clone(self, *args):
+        """Another computer's clone of origin, holding only what it fetched."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.git("clone", "-q", "--no-local", *args, self.repo.as_uri(), folder.name)
+        return Path(folder.name)
+
+    def check(self, commit, repository=None):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "check_whats_new.py"), "--repository", str(repository or self.repo),
+             "--release", commit],
+            capture_output=True, text=True, cwd=ROOT, timeout=60)
+        self.assertEqual(result.stderr, "")
+        return result.returncode, result.stdout.strip()
+
+    def test_entry_after_the_live_release_passes(self):
+        candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-03"), entry("2026-11-20")])
+        self.assertEqual(self.check(candidate), (0, "Release notes OK: 2 entries, the newest (2026-12-03) after the release live runs (2026-12-02)."))
+
+    def test_no_newer_entry_is_refused(self):
+        refusal = ("Release notes refused: no entry is dated after the release live runs (2026-12-02). "
+                   "Add one to webapp/whats_new.json before building.")
+        for name, entries in (
+            ("no entries", []),
+            ("only what live already has", [entry("2026-11-20")]),
+            ("late entry for an older release", [entry("2026-12-01"), entry("2026-11-20")]),
+            ("the live release's own Singapore day", [entry("2026-12-02"), entry("2026-11-20")]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.commit("2026-12-05T00:00:00+00:00", entries=entries)), (1, refusal))
+
+    def test_the_named_commit_is_read_not_the_checkout(self):
+        without = self.commit("2026-12-05T00:00:00+00:00")
+        self.commit("2026-12-06T00:00:00+00:00", entries=[entry("2026-12-06")])
+        self.assertEqual(self.check(without)[0], 1)
+
+    def test_a_bad_entry_in_the_candidate_is_refused(self):
+        bad = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04", title=f"{MARKER} via OpenRouter")])
+        self.assertEqual(self.check(bad), (1, "Release notes refused: Entry 1: the title contains an internal name."))
+
+    def test_what_cannot_be_read_is_refused_never_passed(self):
+        good = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])
+        self.assertEqual(self.check(good)[0], 0)
+        with self.subTest("not a full commit"):
+            self.assertIn("40-character", self.check("HEAD")[1])
+        with self.subTest("unknown candidate"):
+            code, line = self.check("0" * 40)
+            self.assertEqual((code, line), (1, "Release notes refused: the candidate commit could not be read. "
+                                               f"Run: git fetch origin {'0' * 40}"))
+        # Each pin names the real live commit, so only the pin's own rule can refuse it, never the date.
+        for name, text in (
+            ("no source line", "services: {{}}\n"),
+            ("short source", f"# Application image source: {self.live[:7]}\n"),
+            ("two source lines", "# Application image source: {0}\n# Application image source: {0}\n"),
+        ):
+            with self.subTest(name):
+                self.pin(self.live, text)
+                self.assertEqual(self.check(good), (1, self.NOT_ONE_SOURCE))
+
+    def test_an_old_copy_of_lives_pin_is_never_trusted(self):
+        candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-03")])
+        self.assertEqual(self.check(candidate)[0], 0)
+        with self.subTest("live moved on and nobody fetched"):
+            newer = self.commit("2026-12-04T00:00:00+00:00")
+            old = self.git("rev-parse", f"refs/remotes/origin/{self.BRANCH}")
+            self.pin(newer)
+            self.git("update-ref", f"refs/remotes/origin/{self.BRANCH}", old)
+            code, line = self.check(candidate)
+            self.assertEqual((code, "the release live runs (2026-12-04)" in line), (1, True), line)
+            self.pin(self.live)
+        with self.subTest("the fetch fails"):
+            self.git("remote", "set-url", "origin", "./no-such-repository")
+            self.assertEqual(self.check(candidate), (
+                1, "Release notes refused: live's image pin could not be fetched. Run: git fetch origin deployment/internal"))
+
+    def test_the_fetch_it_names_brings_a_live_commit_that_is_on_no_fetched_branch(self):
+        main = self.git("rev-parse", "--abbrev-ref", "HEAD")
+        self.git("checkout", "-q", "-b", "live-fix")
+        fix = self.commit("2026-12-03T00:00:00+00:00")
+        self.git("checkout", "-q", main)
+        self.pin(fix)
+        candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])
+        here = self.clone("--single-branch", "--branch", main)
+        code, line = self.check(candidate, here)
+        self.assertEqual((code, line), (
+            1, f"Release notes refused: the commit live runs could not be read. Run: git fetch origin {fix}"))
+        subprocess.run(["git", "-C", str(here), *line.split("Run: git ", 1)[1].split()], check=True, capture_output=True, timeout=60)
+        self.assertEqual(self.check(candidate, here)[0], 0)
+
+    def test_a_fix_to_a_release_without_the_panel_needs_no_note(self):
+        self.pin(self.release_without_the_panel("2026-11-26T00:00:00+00:00"))
+        fix = self.commit("2026-12-05T00:00:00+00:00", files={"app.txt": b"fixed\n"})
+        self.assertEqual(self.check(fix), (0, "Release notes OK: none needed. Neither this commit nor the release live "
+                                              "runs has ever had webapp/whats_new.json, so staff have no What's New panel."))
+
+    def test_a_missing_notes_file_is_refused_wherever_the_panel_exists(self):
+        missing = ("Release notes refused: webapp/whats_new.json in the candidate could not be read. "
+                   "Put the file back before building.")
+        had = self.git("rev-parse", "HEAD")
+        with self.subTest("live has the panel and the candidate was cut before it"):
+            old = self.release_without_the_panel("2026-11-01T00:00:00+00:00")
+            self.assertEqual(self.check(old), (
+                1, "Release notes refused: the candidate was cut before What's New, but the release live runs has it. "
+                   "Cut the candidate from that release or a later one."))
+        # Live's own release has no panel from here on, so only the candidate's history can refuse it.
+        self.pin(old)
+        with self.subTest("a merge that dropped it"):
+            self.git("merge", "-q", "--allow-unrelated-histories", "-s", "ours", "-m", "synthetic", had)
+            self.assertEqual(self.check(self.git("rev-parse", "HEAD")), (1, missing))
+        with self.subTest("deleted"):
+            self.git("checkout", "-q", "-b", "deleted", had)
+            self.git("rm", "-q", "webapp/whats_new.json")
+            self.commit("2026-12-05T00:00:00+00:00")
+            deleted = self.commit("2026-12-06T00:00:00+00:00", files={"app.txt": b"later\n"})
+            self.assertEqual(self.check(deleted), (1, missing))
+        with self.subTest("deleted before a shallow clone begins"):
+            self.assertEqual(self.check(deleted, self.clone("--depth", "1", "--branch", "deleted")), (
+                1, "Release notes refused: this clone holds only part of the history. Run: git fetch --unshallow origin"))
+
+    def test_the_runbook_runs_it_before_the_build(self):
+        runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
+        steps = runbook.split("### Per-release order", 1)[1]
+        preflight, build = steps.split("\n2. **Build.**", 1)
+        self.assertIn("python scripts\\check_whats_new.py --release <candidate commit>", preflight)
+        self.assertIn("`webapp/whats_new.json`", preflight)
+        self.assertNotIn("check_whats_new.py", build)
+
+
 class WhatsNewRouteTest(unittest.TestCase):
     """A1, A2, A7, A9 and the rate limit over real HTTP."""
 
