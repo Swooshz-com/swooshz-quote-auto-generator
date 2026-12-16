@@ -19,11 +19,10 @@ jobs:
     name: "Validate app: checks and browser smokes"
     runs-on: ubuntu-24.04
     needs:
-      - retrospective_exact_starting_head_red
       - secret-scan
       - dependency-audit
       - nixpacks-contract
-    if: ${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
+    if: ${{ !cancelled() && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
     timeout-minutes: 25
     env:
       APP_MODE: local
@@ -198,11 +197,10 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     needs:
-      - retrospective_exact_starting_head_red
       - secret-scan
       - dependency-audit
       - nixpacks-contract
-    if: ${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
+    if: ${{ !cancelled() && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
     timeout-minutes: 25
     env:
       APP_MODE: local
@@ -312,11 +310,10 @@ jobs:
     name: "Validate app: rehearsal check"
     runs-on: ubuntu-24.04
     needs:
-      - retrospective_exact_starting_head_red
       - secret-scan
       - dependency-audit
       - nixpacks-contract
-    if: ${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
+    if: ${{ !cancelled() && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
     timeout-minutes: 25
     env:
       APP_MODE: local

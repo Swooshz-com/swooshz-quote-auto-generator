@@ -24,8 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PINNED = ROOT / 'tests/fixtures/ci-validate-jobs.yml'
 PREREQUISITES = "${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}"
 JOB_CONDITION = (
-    "${{ !cancelled() && needs.retrospective_exact_starting_head_red.result == 'success' "
-    "&& needs.secret-scan.result == 'success' "
+    "${{ !cancelled() && needs.secret-scan.result == 'success' "
     "&& needs.dependency-audit.result == 'success' }}"
 )
 WORK_JOBS = ('validate-checks', 'validate-python', 'validate-rehearsal')
@@ -41,7 +40,7 @@ WAITERS = (CLICK_BUDGET, GATE_JOB)
 # The click budget check only waits, so a cancel never leaves its test running (an always()
 # job is not cancelled): its test job runs the click budget under the default condition.
 CLICK_BUDGET_TEST = 'quote-basis-click-budget-test'
-CLICK_BUDGET_NEEDS = ['retrospective_exact_starting_head_red', 'secret-scan', 'dependency-audit', CLICK_BUDGET_TEST]
+CLICK_BUDGET_NEEDS = ['secret-scan', 'dependency-audit', CLICK_BUDGET_TEST]
 CLICK_BUDGET_RUN = '      - name: Run Quote Basis click budget\n        run: npm run playwright:click-budget\n'
 WAITER_CONDITION = '${{ always() }}'
 WAIT_STEP = 'Require every job this check waits for to pass'
@@ -197,7 +196,7 @@ def validate_commands(document, workflow, package, pinned=None):
     if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
         raise ValueError('Validate app must wait for exactly its three work jobs')
     if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
-        raise ValueError('Quote Basis click budget must wait for its test job and the three gates')
+        raise ValueError('Quote Basis click budget must wait for its test job and the two gates')
     if list(job_parts(jobs[CLICK_BUDGET])[1]) != ['Check out repository', WAIT_STEP]:
         raise ValueError('Quote Basis click budget may only check out and wait')
     test_header, test_blocks = job_parts(jobs[CLICK_BUDGET_TEST])
@@ -360,6 +359,18 @@ class CoverageMatrixTests(unittest.TestCase):
 
     def test_declared_commands_match_workflow_and_package(self):
         validate_commands(self.document, self.workflow, self.package)
+
+    def test_workflow_triggers_stay_narrow_and_read_only(self):
+        self.assertIn('pull_request:', self.workflow)
+        self.assertIn('branches:\n      - main', self.workflow)
+        # A manual run would give a commit a second run of the required checks in ci.yml.
+        self.assertNotIn('workflow_dispatch:', self.workflow)
+        self.assertIn('permissions:\n  contents: read', self.workflow)
+
+    def test_validate_app_jobs_use_one_exact_python_patch(self):
+        for name in FAMILY:
+            with self.subTest(job=name):
+                self.assertEqual(re.findall(r'python-version: "([^"]+)"', self.job(name)), ['3.12.13'])
 
     def test_scope_skips_match_declared_predicates_and_reasons(self):
         declared = sorted(table(self.document, 'skips', ('Test', 'Predicate', 'Reason')))

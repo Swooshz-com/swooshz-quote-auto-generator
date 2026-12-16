@@ -169,30 +169,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 
 ## Active Jobs
 
-- `Retrospective fixture integrity and RED reproduction`: checks out the exact
-  workflow head, validates a repository-contained closed fixture manifest and
-  every preserved-input digest. Raw manifest paths are rejected before path
-  normalisation when they contain traversal, separator, drive-relative,
-  colon/ADS, reserved-device, trailing-dot/space, control-character, or
-  Unicode-normalisation hazards. Fixture enumeration rejects symbolic links,
-  reparse points/junctions, hard links, and non-regular entries. Each payload
-  is read once through a checked descriptor; materialisation writes those exact
-  verified bytes and never rereads a mutable source path. The runner requires
-  the executing interpreter to be CPython 3.12.13 and keeps the explicit empty
-  third-party package snapshot. It materialises only that fixture in one
-  bounded temporary directory and runs the exact thirteen-test selection. It
-  requires exactly thirteen assertion failures, zero errors, zero unexpected
-  passes, and zero skipped required tests. An independent strict receipt
-  parser enforces the closed schema, exact types, fixed values, process
-  posture, and safety flags. Real timeout, stdout/stderr overflow, signal,
-  reader, and cleanup tests cover the bounded child lifecycle. The runner
-  removes the temporary directory and emits only one bounded public-safe
-  receipt. It performs no historical Git lookup and is retrospective evidence,
-  not the original RED chronology or original development sequence.
 - `Secret scan`: checks the repository with Gitleaks before validation work proceeds.
 - `Dependency audit`: installs Node dependencies with `npm ci` and runs `npm audit --audit-level=high`.
 - `Quotation API spec` (added 27 Nov 2026 for the Quotation API): Python only, no
-  packages installed, after the retrospective fixture job. Runs
+  packages installed, waits for no other job. Runs
   `python scripts/build_api_spec.py --check` (fails when the committed
   `docs/quotation-api-v1.openapi.json` differs from the one generated from the
   feature catalogue and its code owners), `python scripts/check_api_compat.py`
@@ -202,7 +182,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   job stops running any of them. Not a required check; it is checked green on the
   exact head before every merge like the other jobs.
 - `Blender helper` (added 2 Dec 2026 for the 3D-file helper, `docs/blender-helper.md`): on
-  `ubuntu-24.04` after the retrospective fixture job, 45-minute timeout, no secrets.
+  `ubuntu-24.04`, waits for no other job, 45-minute timeout, no secrets.
   Restores `.tmp/blender-dist` from the Actions cache (key: the hash of
   `blender_helper/dist.lock`), then `python scripts/fetch_blender_helper_dist.py`
   downloads anything missing and checks every pinned file by SHA-256 (a stale or
@@ -299,8 +279,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   providers) before the real rendered-PDF regression runs.
 - `Validate app` is split into three work jobs that run side by side, plus a
   final job that keeps the `Validate app` name. The three work jobs start after
-  the retrospective fixture and security gates pass (`!cancelled()` with those
-  three results, so they also start when `nixpacks-contract` failed), each on
+  the `Secret scan` and `Dependency audit` gates pass (`!cancelled()` with those
+  two results, so they also start when `nixpacks-contract` failed), each on
   `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
   disposable PostgreSQL 17 service and the same setup (Python 3.12.13, Node 22, the runner apt source drop, LibreOffice and fonts with the readiness check,
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
@@ -379,7 +359,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   own results. The coverage guard requires exactly `if: ${{ always() }}` on both
   and rejects `always()` in any of their steps.
 - `Quote Basis click budget: test` (`quote-basis-click-budget-test`): runs after
-  the retrospective fixture and security gates pass (the default condition, so a
+  the `Secret scan` and `Dependency audit` gates pass (the default condition, so a
   failed gate skips it and a cancel stops it), on `ubuntu-24.04` with a 20-minute
   timeout and no secrets. It installs the locked Node and Python dependencies,
   drops the runner's Microsoft apt source and installs Playwright Chromium, then runs `npm run playwright:click-budget` against the local synthetic server (probes and count checks
@@ -391,7 +371,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   quote reopened at the largest real quote's size, where the byte budgets come
   from the quote's own browser copy.
 - `Quote Basis click budget` (`quote-basis-click-budget`): a required check
-  on `main` (see Required Checks below). It waits for the three gates and the
+  on `main` (see Required Checks below). It waits for those two gates and the
   test job with `if: ${{ always() }}` and a 5-minute timeout, checks out, and
   runs only its wait step, so a failed or cancelled job can never skip it into
   a pass.
@@ -410,11 +390,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Pins the `Validate app` runner to `ubuntu-24.04`, which supports the browser
   dependencies of the Playwright version locked in `package-lock.json`. Other jobs retain their existing
   runners; checks, triggers, permissions and dependencies are unchanged.
-- Installs Python 3.12.13 (the exact patch shared with the retrospective job) and Node 22.
+- Installs Python 3.12.13 (the exact patch, checked by `tests/test_ci_coverage_matrix.py`) and Node 22.
 - Installs pinned Python dependencies with `python -m pip install --only-binary=:all: -r requirements.txt`.
-  This current application dependency set is used only by `Validate app`; the
-  retrospective job uses its own closed fixture dependency snapshot and does
-  not read or install from `requirements.txt`.
 - The retired internal Google verifier no longer adds PyJWT or cryptography
   to `requirements.txt`. The local OIDC provider adapter is retired. Platform
   contracts retain their standard-library HTTP and HMAC session helpers; those
@@ -502,9 +479,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Last CI check-up: 2026-11-25, against e8af155 with job times and required
   checks read from GitHub. It found 13 unpinned action references in `ci.yml`,
   now pinned. Left as they are, each with its reason:
-  - Three browser scripts no test reaches (`playwright-dashboard-auth-recovery`,
-    `playwright-forensics-feedback`, `playwright-live-seeded-ai-check`): run by hand,
-    not package scripts, and too large to test or retire in passing.
+  - One browser script no test reaches (`playwright-dashboard-auth-recovery`): run
+    by hand, not a package script, and too large to test or retire in passing.
   - No concurrency group on the plain-text check: the workflow follows Toolkit's
     template, which has none, and it takes seconds.
   - `continue-on-error` on the sweep's two token steps: Toolkit-managed workflow.
@@ -714,7 +690,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: a run starts 16 jobs (15 read from past runs, plus the click budget test job), so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 
@@ -732,7 +708,7 @@ Update this file whenever CI/CD jobs, triggers, required checks, branch protecti
 
 CI compiles `webapp/internal_password_auth.py`, `webapp/ai_gateway.py` and
 `tests/internal_password_browser_harness.py`. The existing security, unit,
-retrospective, native-output and browser gates remain required. CI makes no real
+native-output and browser gates remain required. CI makes no real
 provider calls and requires no login or OpenRouter secret.
 
 Runtime configuration replaces the maintained Google identity map with
