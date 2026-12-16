@@ -77,8 +77,9 @@ def counted(entries: tuple[WhatsNewEntry, ...]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--file", type=Path, default=DEFAULT_PATH, help="release notes file to check")
-    parser.add_argument("--release", metavar="COMMIT", help="check this candidate commit's notes for a release")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--file", type=Path, default=DEFAULT_PATH, help="release notes file to check")
+    source.add_argument("--release", metavar="COMMIT", help="check this candidate commit's notes for a release")
     parser.add_argument("--repository", type=Path, default=ROOT, help="repository --release reads (default: this one)")
     args = parser.parse_args(argv)
     try:
