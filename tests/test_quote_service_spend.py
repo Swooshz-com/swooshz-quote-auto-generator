@@ -23,6 +23,7 @@ from webapp.quote_service_spend import MAX_SENDS_PER_JOB, ServiceSpendLedger, Sp
 
 class SpendCases:
     build = fixture.ServiceCases.build
+    live_digest = fixture.ServiceCases.live_digest
     make_runner = fixture.ServiceCases.make_runner
     new_id = fixture.ServiceCases.new_id
     ctx = fixture.ServiceCases.ctx
