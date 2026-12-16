@@ -20730,6 +20730,7 @@ function customerStepCheckpointIsCurrent() { return checkpointVerified; }
 // A usable rate; the refusal of one that is not is covered by scripts/playwright-reset-draft-confirm.mjs.
 function collectQuoteExchangeRate() { return 1; }
 
+const BASIS_FIELDS = eval(source.match(/const BASIS_FIELDS = (\[[\s\S]*?\n\]);/)[1]);
 const UNRESOLVED_BASIS_LINES_MESSAGE = source.match(/const UNRESOLVED_BASIS_LINES_MESSAGE = "(.*)";/)[1];
 eval([
   "normalizeTextNewlines",
@@ -20748,6 +20749,8 @@ eval([
   "quoteCommercialReviewRequired",
   "startAnalysisBlockReason",
   "quoteOutputProgressForNavigation",
+  "normalizeBasisLines",
+  "normalizeQuoteBasisSections",
   "basisConfirmBlockReason",
   "hasSubmittedQuoteBasis",
   "hasCompletedQuoteBasis",
@@ -31668,6 +31671,7 @@ for (const name of ["BASIS_FREE_QUANTITY_UNITS", "BASIS_FLOOR_SECTION_RE"]) {
   eval.call(globalThis, declaration[0].replace(/^const /, "var "));
 }
 eval(source.slice(source.indexOf("function canonicalBasisSectionText"), source.indexOf("function pythonWhitespaceText")));
+const BASIS_FIELDS = eval(source.match(/const BASIS_FIELDS = (\[[\s\S]*?\n\]);/)[1]);
 const UNRESOLVED_BASIS_LINES_MESSAGE = source.match(/const UNRESOLVED_BASIS_LINES_MESSAGE = "(.*)";/)[1];
 eval([
   "normalizeAnalysisMode",
@@ -31801,6 +31805,24 @@ const exactReferenceSections = normalizeQuoteBasisSections([{
 }]);
 assert.strictEqual(exactReferenceSections[0].title, "Floor Coverings");
 assert.strictEqual(basisConfirmBlockReason(state.quoteBasisSections), "Resolve all review lines before confirming quotation basis.");
+// The same on a quote that already has an Excel, a PDF or Output rows (#569): Confirm would leave the line out of them.
+const reviewSections = state.quoteBasisSections;
+const decidedSections = [{ ...reviewSections[0], lines: [reviewSections[0].lines[0]] }, reviewSections[1]];
+const pendingProposal = [{ ...reviewSections[0], lines: [{ tag: "Custom", text: "Counter door.", quantity: 1, unit: "nos", custom_pricing: true }] }];
+for (const files of [{ downloadFile: { url: "/quote.xlsx" } }, { pdfFile: { url: "/quote.pdf" } }, { outputRows: [{}] }, { originalOutputRows: [{}] }]) {
+  const without = Object.fromEntries(Object.keys(files).map((key) => [key, state[key]]));
+  Object.assign(state, files);
+  assert.strictEqual(basisConfirmBlockReason(reviewSections), UNRESOLVED_BASIS_LINES_MESSAGE, JSON.stringify(files));
+  assert.strictEqual(basisConfirmBlockReason(pendingProposal), UNRESOLVED_BASIS_LINES_MESSAGE, JSON.stringify(files));
+  assert.strictEqual(basisConfirmBlockReason(decidedSections), "", JSON.stringify(files));
+  // An older quote may hold its Quote Basis as text only, or none at all: none leaves nothing to decide.
+  state.quoteBasis = { platform: "Include: Raised platform.\nConfirm: Finish colour." };
+  assert.strictEqual(basisConfirmBlockReason([]), UNRESOLVED_BASIS_LINES_MESSAGE, JSON.stringify(files));
+  state.quoteBasis = {};
+  assert.strictEqual(basisConfirmBlockReason([]), "", JSON.stringify(files));
+  delete state.quoteBasis;
+  Object.assign(state, without);
+}
 const customLine = normalizeBasisLines({ tag: "Custom", text: "Manual graphics." })[0];
 assert.strictEqual(customLine.custom_pricing, true);
 assert.strictEqual(stripLeadingQuantityCountFromLineText("36 sqm 100mm raised platform with aluminum edging", 36, "sqm"), "100mm raised platform with aluminum edging");
