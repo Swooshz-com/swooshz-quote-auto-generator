@@ -31778,7 +31778,7 @@ assert.strictEqual(exactReferenceSections[0].title, "Floor Coverings");
 assert.strictEqual(basisConfirmBlockReason(state.quoteBasisSections), "Resolve all review lines before confirming quotation basis.");
 const customLine = normalizeBasisLines({ tag: "Custom", text: "Manual graphics." })[0];
 assert.strictEqual(customLine.custom_pricing, true);
-assert.strictEqual(stripLeadingQuantityCountFromLineText("36 sqm 100mm raised platform with aluminum edging", 36, "sqm"), "100mm raised platform with aluminum edging");
+assert.strictEqual(normalizedLineTextQuantityParts("36 sqm 100mm raised platform with aluminum edging", 36, "sqm").text, "100mm raised platform with aluminum edging");
 assert.strictEqual(stripLeadingQuantityCountFromLineText("100mm raised platform with aluminum edging", 100, "sqm"), "100mm raised platform with aluminum edging");
 const quantityPrefixedLine = normalizeBasisLines({
   tag: "Confirm",
