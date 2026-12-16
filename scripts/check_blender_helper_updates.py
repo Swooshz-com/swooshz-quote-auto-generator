@@ -5,15 +5,20 @@
 
 Reads blender_helper/dist.lock for the pinned Blender (blender-X.Y.Z-linux-x64.tar.xz) and the pinned
 .3ds add-on (add-on-autodesk-3ds-format-vA.B.C.zip). Then reads two public listings:
-download.blender.org's folder for the pinned X.Y series, and extensions.blender.org's add-on list for the
-pinned Blender on linux-x64 (the list Blender itself reads, so it holds only versions that run on it).
+Blender's release tags for the pinned X.Y series on projects.blender.org (Blender's own source host, which
+names releases vX.Y.Z), and extensions.blender.org's add-on list for the pinned Blender on linux-x64
+(the list Blender itself reads, so it holds only versions that run on it). It does not read
+download.blender.org: that host answers some of GitHub's runners with a browser check (HTTP 403).
+Limit: a release Blender builds but never tags is not seen, so the check says "Up to date." It has happened
+once in 147 Linux builds (2.90 to 5.3): 3.3.15, January 2024. docs/current-cicd-status.md has the details.
 A newer patch in the pinned series, a newer add-on version, the add-on on the extensions site's block list
 (the site then leaves it out of the list), or a pinned version no longer listed is an update to look at. A new
 Blender series is not: moving series is a planned change (docs/blender-helper.md, Pinned outside files).
 
 With --issue (the "Blender helper updates" workflow), when there is an update it opens one tracking issue,
-or updates the open one with the same title, through the GitHub CLI (`gh`, using GH_TOKEN). When there is
-none it writes nothing. A listing or lock it cannot read is a failure, never "up to date".
+or updates the open one with the same title and comments on it when its text changed (an edit alone can go
+unseen), through the GitHub CLI (`gh`, using GH_TOKEN). When there is none it writes nothing. A listing or
+lock it cannot read is a failure, never "up to date".
 
 Exit codes: 0 checked (up to date, or update reported); 2 the lock, a listing or the issue step failed.
 Standard library only.
@@ -22,21 +27,25 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import http.client
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "blender_helper" / "dist.lock"
 ADDON_ID = "autodesk_3ds_format"
-BLENDER_LISTING = "https://download.blender.org/release/Blender{major}.{minor}/"
+BLENDER_LISTING = "https://projects.blender.org/api/v1/repos/blender/blender/git/refs/tags/v{major}.{minor}."
+BLENDER_DOWNLOADS = "https://download.blender.org/release/Blender{major}.{minor}/"
 ADDON_LISTING = "https://extensions.blender.org/api/v1/extensions/?blender_version={version}&platform=linux-x64"
 ADDON_PAGE = "https://extensions.blender.org/add-ons/autodesk-3ds-format/"
-ISSUE_TITLE = "Blender helper: newer Blender or 3D add-on version available"
+LISTING_HOSTS = ("projects.blender.org", "extensions.blender.org")
+ISSUE_TITLE = "Blender helper: pinned Blender or .3ds add-on needs attention"
 ISSUE_MARKER = "<!-- sqag-blender-helper-updates -->"
 # A plain client name: extensions.blender.org refuses Python's default one.
 USER_AGENT = "sqag-blender-helper-update-check/1"
@@ -45,6 +54,7 @@ TIMEOUT = 30
 
 _LOCK_LINE = re.compile(r"([0-9a-f]{64}) ([A-Za-z0-9._-]+) (https://\S+)", re.ASCII)
 _BLENDER_FILE = re.compile(r"blender-(\d{1,3})\.(\d{1,3})\.(\d{1,3})-linux-x64\.tar\.xz", re.ASCII)
+_BLENDER_TAG = re.compile(r"refs/tags/v(\d{1,3})\.(\d{1,3})\.(\d{1,3})", re.ASCII)
 _ADDON_FILE = re.compile(r"add-on-autodesk-3ds-format-v(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.zip", re.ASCII)
 _VERSION = re.compile(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})", re.ASCII)
 
@@ -119,26 +129,46 @@ class Findings:
             " (and the Dockerfile's version and file names), read the add-on's source changes first, and let"
             " the `Blender helper` CI job rebuild and test the image.",
             "",
-            f"- Blender {major}.{minor} downloads: {BLENDER_LISTING.format(major=major, minor=minor)}",
+            f"- Blender {major}.{minor} downloads: {BLENDER_DOWNLOADS.format(major=major, minor=minor)}",
             f"- Add-on page: {ADDON_PAGE}",
             "",
-            "This issue is updated by the \"Blender helper updates\" workflow while updates are pending."
-            " Close it once the pins are current.",
+            "This issue is updated, with a comment when its text changes, by the \"Blender helper updates\""
+            " workflow while updates are pending. Close it once the pins are current.",
         ]
         return "\n".join(lines) + "\n"
 
+    def change_comment(self):
+        return "\n".join(["The weekly check's findings changed. It now finds:", "",
+                          *(f"- {item}" for item in self.updates)]) + "\n"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect could leave the two listing hosts, so it is reported as a failure (HTTP 30x), not followed."""
+
+    def redirect_request(self, *args):
+        return None
+
 
 class Listings:
-    """Reads a public listing over HTTPS, size-capped. The test suite passes a stand-in."""
+    """Reads a public listing from one of LISTING_HOSTS over HTTPS, size-capped.
+
+    `handlers` are extra urllib handlers; the test suite passes a stand-in for the connection.
+    """
+
+    def __init__(self, handlers=()):
+        self._opener = urllib.request.build_opener(_NoRedirect, *handlers)
 
     def get(self, url):
-        if not url.startswith("https://"):
-            raise CheckFailed("listing addresses must be https")
+        address = urllib.parse.urlsplit(url)
+        if address.scheme != "https" or address.netloc not in LISTING_HOSTS:
+            raise CheckFailed("the listing address is not one this check reads")
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 - fixed https hosts
+            with self._opener.open(request, timeout=TIMEOUT) as response:
                 data = response.read(LISTING_LIMIT + 1)
-        except (urllib.error.URLError, OSError) as error:
+        except urllib.error.HTTPError as error:
+            raise CheckFailed(f"could not read {url} (HTTP {error.code})") from None
+        except (OSError, http.client.HTTPException) as error:
             raise CheckFailed(f"could not read {url} ({type(error).__name__})") from None
         if len(data) > LISTING_LIMIT:
             raise CheckFailed(f"{url} is larger than this check reads")
@@ -146,10 +176,19 @@ class Listings:
 
 
 def newest_blender(listing, series):
-    found = {tuple(int(part) for part in match.groups()) for match in _BLENDER_FILE.finditer(listing)}
-    in_series = {version for version in found if version[:2] == series}
+    """The newest release of the pinned series from the release tags on Blender's source host."""
+    try:
+        tags = json.loads(listing)
+    except ValueError:
+        raise CheckFailed("the Blender release tags are not JSON") from None
+    if not isinstance(tags, list) or not all(isinstance(tag, dict) and isinstance(tag.get("ref"), str)
+                                             for tag in tags):
+        raise CheckFailed("the Blender release tags are not in the expected shape")
+    matches = [_BLENDER_TAG.fullmatch(tag["ref"]) for tag in tags]  # other tags (release candidates) are ignored
+    versions = {tuple(int(part) for part in match.groups()) for match in matches if match}
+    in_series = {version for version in versions if version[:2] == series}
     if not in_series:
-        raise CheckFailed("the Blender download listing names no build of the pinned series")
+        raise CheckFailed("the Blender release tags name no release of the pinned series")
     return max(in_series)
 
 
@@ -231,6 +270,9 @@ class GitHubIssues:
     def update(self, number, body):
         self._gh("issue", "edit", str(number), "--body-file", "-", body=body)
 
+    def comment(self, number, body):
+        self._gh("issue", "comment", str(number), "--body-file", "-", body=body)
+
 
 def report(findings, issues=None, out=None):
     """Prints the findings; with issues, opens or updates the tracking issue when there is an update."""
@@ -256,8 +298,10 @@ def report(findings, issues=None, out=None):
     if current.replace("\r\n", "\n") == body:
         out.write(f"Tracking issue #{number} already says this.\n")
         return "unchanged"
+    # Comment first: if the edit then fails, the next run still sees a changed text and comments again.
+    issues.comment(number, findings.change_comment())
     issues.update(number, body)
-    out.write(f"Updated tracking issue #{number}.\n")
+    out.write(f"Updated tracking issue #{number} and commented on it.\n")
     return "updated"
 
 
