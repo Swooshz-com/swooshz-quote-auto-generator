@@ -136,6 +136,37 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual((result["whileFull"], result["readsWhileFull"]), (True, 1))
         self.assertEqual((result["nextBoot"], result["reads"], json.loads(result["list"][key])), (True, 2, ["scope-a", "scope-b"]))
 
+    def test_a_save_holds_its_file_list_back_while_the_server_may_hold_a_file_not_loaded(self):
+        # PR 554 G2 H1: the server replaces a quote's files with any list it gets. The rendered paths are in
+        # scripts/playwright-earlier-build-tab.mjs.
+        result = run_case(self, "unloadedFiles")
+        for name, held in {
+            "everyFileLoaded": False, "noFiles": False, "imageNotLoaded": True, "logoNotLoaded": True, "serverHoldsIt": True,
+            "serverNotAsked": True, "serverAnsweredForAnotherQuote": True, "serverListsAFileUnderAnotherKey": True,
+            # Nothing on the server to keep: the files that are loaded must still be saved.
+            "serverLacksIt": False, "neverSaved": False,
+        }.items():
+            with self.subTest(name):
+                self.assertIs(result[name], held)
+        loaded = result["loaded"]
+        self.assertEqual([(image["session_file_key"], image["data_url"]) for image in loaded["images"]],
+                         [("image-1", "data:image/png;base64,AQ==")])
+        self.assertEqual((loaded["logo"]["session_file_key"], loaded["logo"]["data_url"]), ("logo-1", "data:image/png;base64,Ag=="))
+        self.assertEqual(loaded["shown"], ["files", "logo", "controls"])
+        self.assertIs(loaded["holdsBack"], False)
+        self.assertEqual(result["loadedContentStays"], {"image": "data:image/png;base64,AA==", "shown": []})
+
+    def test_a_file_the_server_lacks_never_shows_another_files_content(self):
+        # PR 554 G2 H1: the draft names both files, the server holds only the second one's content.
+        named = [{"name": f"render-{n}.png", "type": "image/png", "size": n, "session_file_key": f"key-{n}"} for n in (1, 2)]
+        files = [{**named[1], "file_role": "reference", "data_url": "data:image/png;base64,Ag=="}]
+        self.assertEqual(run_case(self, "serverFilesByName", {"images": named, "files": files}),
+                         [["render-1.png", ""], ["render-2.png", "data:image/png;base64,Ag=="]])
+        # A file saved under a name and key the draft does not have still fills the one without content.
+        renamed = [{**files[0], "session_file_key": "older-key", "name": "older.png", "size": 9}]
+        self.assertEqual(run_case(self, "serverFilesByName", {"images": named[:1], "files": renamed}),
+                         [["render-1.png", "data:image/png;base64,Ag=="]])
+
     def test_line_items_in_another_order_are_the_same_draft(self):
         # The page re-sorts its line items after a tick or X; the server keeps its order. Only that order is no change.
         draft = acknowledged_draft()

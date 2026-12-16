@@ -188,6 +188,59 @@ const cases = {
     })();
   },
 
+  // PR 554 G2 H1: whether a save may send its file list while the draft names files this page has no content for.
+  async unloadedFiles() {
+    const file = (key, content = "") => ({ name: `${key}.png`, session_file_key: key, data_url: content && `data:image/png;base64,${content}` });
+    const run = new Function("state", "shown", `
+      const normalizedContentFingerprint = (value) => String(value || "");
+      const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
+      const renderFiles = () => shown.push("files");
+      const renderHeaderLogoPreview = () => shown.push("logo");
+      const syncControlStates = () => shown.push("controls");
+      ${["safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      return new DraftFileContents();
+    `);
+    const page = (fields = {}) => {
+      const state = { quoteSessionId: "quote-synthetic-1", pricingDraftVersion: "a".repeat(64), images: [file("image-1")], headerLogo: file("logo-1", "AA=="), ...fields };
+      const shown = [];
+      return { state, shown, contents: run(state, shown) };
+    };
+    const held = (fields, serverKeys, sessionId = "quote-synthetic-1") => {
+      const { contents } = page(fields);
+      if (serverKeys !== undefined) contents.noteServerFiles(sessionId, serverKeys && serverKeys.map((key) => file(key, "AA==")));
+      return contents.holdsBackList();
+    };
+    const everyFile = { images: [file("image-1", "AA==")] };
+    const results = {
+      everyFileLoaded: held(everyFile),
+      noFiles: held({ images: [], headerLogo: null }),
+      imageNotLoaded: held({}),
+      logoNotLoaded: held({ ...everyFile, headerLogo: file("logo-1") }),
+      serverHoldsIt: held({}, ["image-1", "logo-1"]),
+      serverLacksIt: held({}, ["logo-1"]),
+      serverNotAsked: held({}, null),
+      serverAnsweredForAnotherQuote: held({}, ["logo-1"], "quote-synthetic-2"),
+      serverListsAFileUnderAnotherKey: held({}, ["logo-1", "older-key"]),
+      neverSaved: held({ pricingDraftVersion: "create" }),
+    };
+    // The server's answer gives the content; the file keeps its own name and key, and the page shows it.
+    const loading = page({ headerLogo: file("logo-1") });
+    await loading.contents.takeServerFiles("quote-synthetic-1", [file("image-1", "AQ=="), file("logo-1", "Ag=="), file("other", "Aw==")]);
+    results.loaded = { images: loading.state.images, logo: loading.state.headerLogo, shown: loading.shown, holdsBack: loading.contents.holdsBackList() };
+    const complete = page(everyFile);
+    await complete.contents.load([file("image-1", "AQ==")]);
+    results.loadedContentStays = { image: complete.state.images[0].data_url, shown: complete.shown };
+    return results;
+  },
+
+  // PR 554 G2 H1: a draft naming two files of which the server holds the second: each keeps its own content or none.
+  serverFilesByName(input) {
+    const program = ["normalizedContentFingerprint", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches",
+      "dashboardDraftLogoSessionFileKey", "dashboardDraftPayloadIsReferenceFile", "mergeDashboardDraftImagesWithAvailablePayloads"].map(extract).join("\n");
+    return new Function("input", `${constant("MAX_REFERENCE_IMAGES")}\n${program}
+      return mergeDashboardDraftImagesWithAvailablePayloads({ images: input.images }, input.files).images.map((image) => [image.name, image.data_url || ""]);`)(input);
+  },
+
   // PR 522 G2 L4: a tick or X re-sorts the page's line items; the server keeps them in its order. The fingerprint takes
   // line items in Quote Basis line order, so only the order of line items counts as no change.
   draftFingerprints(input) {

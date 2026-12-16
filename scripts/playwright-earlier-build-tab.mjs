@@ -5,7 +5,11 @@
 // open, and what the earlier build saves afterwards must not be lost. When the store answers late, boot goes on without it: another
 // sign-in's file found late still removes what other tabs left, and this tab keeps its quote.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+// A quote whose files the page has not loaded keeps them all the same: a save never empties the server's files, the header
+// logo included, and the files come back from the earlier store, or from the server while that store does not answer.
 import { signIn } from "./internal-password-browser-test.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("earlier-build-tab");
@@ -38,16 +42,21 @@ const bootTime = async (page) => {
     null, { timeout: BOOT_LIMIT_MS }).then(() => Date.now() - started, () => null);
 };
 const refresh = async (page) => { await page.reload(); return bootTime(page); };
-const openTab = async (context) => {
+const openTab = async (context, { prepare = async () => {} } = {}) => {
   const page = await context.newPage();
+  await prepare(page);
   page.on("pageerror", (error) => run.pageErrors.push(error.message));
   await page.goto(run.server.baseUrl + "/");
   return { page, boot: await bootTime(page) };
 };
 const view = (page) => page.evaluate(() => ({ view: state.activeAppView, quote: state.quoteSessionId || "", files: state.images.length,
-  filePayloads: state.images.filter((image) => referenceFileHasPayload(image)).length }));
+  filePayloads: state.images.filter((image) => referenceFileHasPayload(image)).length, logo: Boolean(state.headerLogo?.data_url),
+  basisLocked: document.querySelector('button[data-side-panel="basis"]').disabled }));
 const opensQuoteWithFiles = (opened, quote) => opened.view === "quote" && opened.quote === quote && opened.files > 0
-  && opened.filePayloads === opened.files;
+  && opened.filePayloads === opened.files && opened.logo && !opened.basisLocked;
+const settled = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
+// A step tab, with the save it makes finished.
+const stepTab = async (page, panel) => { await run.openPanel(page, panel); await settled(page); };
 
 // The tab on the earlier build: a page of this site that opens the earlier build's file store as that build does (no
 // versionchange handler) and keeps it open.
@@ -90,7 +99,7 @@ try {
   // One quote saved in this build's way gives the copy and files the earlier build would hold for it.
   const builder = await run.signedInPage();
   await run.buildToBasis(builder, { knownDetails: "Synthetic quote" });
-  await builder.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
+  await settled(builder);
   const saved = await builder.evaluate(async () => {
     saveSessionState();
     await persistSessionFiles(sessionFileRecordsFromDraft());
@@ -98,9 +107,23 @@ try {
   });
   const quote = saved.copy.quoteSessionId;
   await builder.context().close();
-  const earlierCopy = (scope) => {
+  // The quote as the server holds it, put back before each case that saves it, so no case depends on another's saves.
+  const quoteDirectory = path.dirname(run.recordPath(quote));
+  const savedQuoteDirectory = path.join(run.runRoot, "saved-quote");
+  await fs.cp(quoteDirectory, savedQuoteDirectory, { recursive: true });
+  const resetServerQuote = async () => {
+    await fs.rm(quoteDirectory, { recursive: true, force: true });
+    await fs.cp(savedQuoteDirectory, quoteDirectory, { recursive: true });
+  };
+  const serverQuote = async (page, id = quote) => (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions/" + id)).json()).quote_session;
+  const serverFiles = async (page, id = quote) => ((await serverQuote(page, id)).draft_files || [])
+    .map((file) => `${file.file_role}:${file.name}:${String(file.data_url || "").length}`).sort();
+  const allFiles = (files) => files.length === saved.files.length && files.some((file) => file.startsWith("quote_company_logo:"));
+  // This tab cannot read the quote from the server (a dropped connection); its saves still go through.
+  const withoutServerCopy = (page) => page.route("**/api/quote-sessions/" + quote, (route) => (route.request().method() === "GET" ? route.abort() : route.fallback()));
+  const earlierCopy = (scope, fields = {}) => {
     const { cleanAt, ...copy } = saved.copy;
-    return { ...copy, browserRecoveryScope: scope };
+    return { ...copy, browserRecoveryScope: scope, ...fields };
   };
   const earlierFiles = (scope) => saved.files.map((file) => ({ ...file, browserRecoveryScope: scope }));
   const plainFile = (key, scope) => ({ session_file_key: key, browserRecoveryScope: scope, data_url: "data:text/plain;base64,AA==" });
@@ -186,21 +209,160 @@ try {
     check("opensBehindAWaitingDelete", Object.values(boots).every((ms) => ms !== null), result.waitingDelete);
   }));
 
-  // The store does not answer in time: the tab opens without it. The adopted copy's files stay where they are and come
-  // back on the next refresh.
+  // Each case signs in: the restart keeps them within the server's sign-in limit for a minute.
+  await run.restartServer();
+
+  // The store does not answer in time and the server's copy cannot be read: the tab opens without the files' content.
+  // Nothing is pressed. The files, the header logo included, are back after a refresh, and the next saves keep them all.
   await scenarioStep("lateFilesComeBack", () => inBrowser(async (page, context, scope) => {
+    await resetServerQuote();
     const earlier = await openEarlierBuildTab(context);
     await earlierBuildSaves(earlier, earlierFiles(scope), earlierCopy(scope));
     await holdEarlierStore(earlier);
-    const { page: adopting, boot } = await openTab(context);
+    const { page: adopting, boot } = await openTab(context, { prepare: withoutServerCopy });
     const opened = boot === null ? null : await view(adopting);
+    const refreshing = adopting.reload();
     await releaseEarlierStore(earlier);
-    await bootTime(adopting);
-    const again = await refresh(adopting);
+    await refreshing;
+    const again = await bootTime(adopting);
     const refreshed = again === null ? null : await view(adopting);
     result.lateFiles = { boot, opened, again, refreshed };
-    check("opensWhileTheStoreIsBusy", boot !== null && opened?.view === "quote" && opened.quote === quote, result.lateFiles);
+    check("opensWhileTheStoreIsBusy", boot !== null && opened?.view === "quote" && opened.quote === quote
+      && opened.filePayloads === 0 && !opened.logo, result.lateFiles);
     check("lateFilesComeBack", boot !== null && Boolean(refreshed) && opensQuoteWithFiles(refreshed, quote), result.lateFiles);
+    await stepTab(adopting, "customer");
+    await stepTab(adopting, "images");
+    result.lateFiles.server = await serverFiles(adopting);
+    check("savesAfterLateFilesKeepThemAll", allFiles(result.lateFiles.server), result.lateFiles);
+  }));
+
+  // The same, with a step tab pressed before the files are there: that save leaves the server's files as they are.
+  await scenarioStep("saveWithoutContentKeepsServerFiles", () => inBrowser(async (page, context, scope) => {
+    await resetServerQuote();
+    const earlier = await openEarlierBuildTab(context);
+    await earlierBuildSaves(earlier, earlierFiles(scope), earlierCopy(scope));
+    await holdEarlierStore(earlier);
+    const { page: adopting } = await openTab(context, { prepare: withoutServerCopy });
+    const out = result.saveWithoutContent = { opened: await view(adopting), versionBefore: (await serverQuote(adopting)).draft_version };
+    await stepTab(adopting, "customer");
+    out.versionAfter = (await serverQuote(adopting)).draft_version;
+    out.afterStepTab = await serverFiles(adopting);
+    check("saveWithoutContentKeepsServerFiles", out.opened.filePayloads === 0 && !out.opened.logo
+      && out.versionAfter !== out.versionBefore && allFiles(out.afterStepTab), out);
+    // The store answers: the open page takes the files, and from then on its saves send them all again.
+    await releaseEarlierStore(earlier);
+    out.loaded = await adopting.waitForFunction(() => state.images.every((image) => referenceFileHasPayload(image)) && state.headerLogo?.data_url, null, { timeout: 15000 })
+      .then(() => true, () => false);
+    out.open = await view(adopting);
+    check("lateFilesLoadIntoTheOpenPage", out.loaded && opensQuoteWithFiles(out.open, quote), out);
+    const listsSent = [];
+    adopting.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/api/quote-sessions")) listsSent.push(request.postDataJSON().draft_files?.length ?? null);
+    });
+    await stepTab(adopting, "images");
+    await refresh(adopting);
+    out.refreshed = await view(adopting);
+    await stepTab(adopting, "customer");
+    out.listsSent = listsSent;
+    out.atEnd = await serverFiles(adopting);
+    check("savesSendEveryFileOnceLoaded", opensQuoteWithFiles(out.refreshed, quote) && listsSent.includes(saved.files.length) && allFiles(out.atEnd), out);
+  }));
+
+  // The store stays busy but the server answers: the tab opens with the files the server holds.
+  await scenarioStep("serverFilesFillIn", () => inBrowser(async (page, context, scope) => {
+    await resetServerQuote();
+    const earlier = await openEarlierBuildTab(context);
+    await earlierBuildSaves(earlier, earlierFiles(scope), earlierCopy(scope));
+    await holdEarlierStore(earlier);
+    const { page: adopting } = await openTab(context);
+    const out = result.serverFilesFillIn = { opened: await view(adopting) };
+    await stepTab(adopting, "customer");
+    out.server = await serverFiles(adopting);
+    check("serverFilesFillIn", opensQuoteWithFiles(out.opened, quote) && allFiles(out.server), out);
+  }));
+
+  // A large store: one pass over it takes longer than a page waits (measured here, so the case cannot pass by being
+  // small). The quote's own files are read first, so the tab opens with them without the server's copy.
+  await scenarioStep("ownFilesComeFirstInALargeStore", () => inBrowser(async (page, context, scope) => {
+    await resetServerQuote();
+    const earlier = await openEarlierBuildTab(context);
+    await earlierBuildSaves(earlier, earlierFiles(scope), earlierCopy(scope));
+    const out = result.largeStore = { records: 0, passMs: 0 };
+    const slowdown = 4;
+    const slow = async (target) => {
+      const devtools = await context.newCDPSession(target);
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: slowdown });
+      return devtools;
+    };
+    // Files of other quotes, after this quote's in key order or before it, until one pass is long enough.
+    while (out.passMs < 4000 && out.records < 400000) {
+      await earlier.evaluate(({ from, scope }) => new Promise((resolve, reject) => {
+        const transaction = window.earlierFiles.transaction("reference_files", "readwrite");
+        const store = transaction.objectStore("reference_files");
+        for (let index = from; index < from + 20000; index += 1) {
+          store.put({ session_file_key: `${index % 2 ? "0" : "z"}-other-quote-${index}`, browserRecoveryScope: scope, data_url: "data:text/plain;base64,AA==" });
+        }
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+      }), { from: out.records, scope });
+      out.records += 20000;
+      const devtools = await slow(earlier);
+      out.passMs = await earlier.evaluate(() => new Promise((resolve) => {
+        const started = performance.now();
+        window.earlierFiles.transaction("reference_files").objectStore("reference_files").openCursor().onsuccess = (event) => {
+          if (event.target.result) event.target.result.continue();
+          else resolve(Math.round(performance.now() - started));
+        };
+      }));
+      await devtools.detach();
+    }
+    const { page: adopting, boot } = await openTab(context, { prepare: async (target) => { await withoutServerCopy(target); await slow(target); } });
+    out.boot = boot;
+    out.opened = await view(adopting);
+    await stepTab(adopting, "customer");
+    out.server = await serverFiles(adopting);
+    check("ownFilesComeFirstInALargeStore", out.passMs >= 4000 && opensQuoteWithFiles(out.opened, quote) && allFiles(out.server), out);
+  }));
+
+  // A held copy ("Quote not saved") whose files are not loaded: the new quote it is saved as has them all, and the
+  // quote it came from stays as it is.
+  await scenarioStep("savedAsNewQuoteWithItsFiles", () => inBrowser(async (page, context, scope) => {
+    await resetServerQuote();
+    const earlier = await openEarlierBuildTab(context);
+    await earlierBuildSaves(earlier, earlierFiles(scope), earlierCopy(scope, { pricingDraftVersion: false }));
+    await holdEarlierStore(earlier);
+    const { page: adopting } = await openTab(context);
+    const out = result.savedAsNew = { opened: await view(adopting), versionBefore: (await serverQuote(adopting)).draft_version };
+    await adopting.locator("#saveAsNewQuoteButton").click();
+    await adopting.waitForFunction((id) => state.quoteSessionId !== id && !state.quoteSessionRestoreBusy && !appIsBusy()
+      && document.querySelector("#excelGeneratingModal")?.classList.contains("is-ready"), quote, { timeout: 60000 });
+    const newQuote = await adopting.evaluate(() => state.quoteSessionId);
+    out.open = await view(adopting);
+    out.newQuoteFiles = await serverFiles(adopting, newQuote);
+    out.sourceFiles = await serverFiles(adopting);
+    out.versionAfter = (await serverQuote(adopting)).draft_version;
+    check("savedAsNewQuoteWithItsFiles", newQuote !== quote && out.opened.filePayloads === 0 && allFiles(out.newQuoteFiles) && opensQuoteWithFiles(out.open, newQuote)
+      && allFiles(out.sourceFiles) && out.versionAfter === out.versionBefore, out);
+  }));
+
+  // A quote whose reference file the server itself no longer holds has nothing there to keep: a file added to it is saved.
+  await scenarioStep("newFileIsSavedBesideALostOne", () => inBrowser(async (page) => {
+    await resetServerQuote();
+    const lost = await serverQuote(page);
+    const kept = lost.draft_files.filter((file) => file.file_role === "quote_company_logo");
+    const damaged = await run.api(page, "POST", "/api/quote-sessions", { ...lost, expected_draft_version: lost.draft_version, draft_files: kept });
+    const out = result.lostFile = { damaged: damaged.status, before: await serverFiles(page) };
+    await refresh(page);
+    await run.openDashboardQuote(page, quote);
+    await page.locator("#imageInput").setInputFiles({ name: "added-render.png", mimeType: "image/png", buffer: await run.png(page, 320, 200) });
+    await page.waitForFunction(() => state.images.length === 2 && !appIsBusy(), null, { timeout: 30000 });
+    await stepTab(page, "customer");
+    await refresh(page);
+    await stepTab(page, "images");
+    out.open = await view(page);
+    out.after = await serverFiles(page);
+    check("newFileIsSavedBesideALostOne", out.before.length === 1 && out.after.length === 2
+      && out.after.some((file) => file.startsWith("reference:added-render")) && out.open.files === 2 && out.open.filePayloads === 1, out);
   }));
 
   // Another sign-in's file found only after the tab opened: what other tabs left goes, this tab keeps its quote.
