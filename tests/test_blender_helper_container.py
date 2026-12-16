@@ -310,18 +310,27 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertEqual((status, answer["error"]), (415, "wrong_kind"))
 
     def test_only_what_the_file_renders_is_measured_and_exported(self):
-        # visibility.blend: an excluded 40 m collection and a 30 m object switched off for rendering stay out; a
-        # part switched off only in the viewport still renders, so it is measured and exported (positive control).
+        # visibility.blend: excluded collections (40 m, and 25 m nested in a group), a collection (20 m) and an
+        # object (30 m) switched off for rendering, and an excluded source collection stay out. A part switched
+        # off only in the viewport, a part beside the nested ones and two instances of the excluded source all
+        # render, so they are measured and exported.
         status, answer = self.convert(self.helper, "blend", self.fixture("visibility.blend"))
         self.assertEqual(status, 200, brief(answer))
         facts = answer["facts"]
         names = {item["name"] for item in facts["objects"]}
-        self.assertIn("comp__22__lamp", names)
-        self.assertFalse({"comp__20__alternate", "comp__21__reference"} & names, names)
+        shown = {"comp__22__lamp", "comp__23__stool", "comp__27__planter", "comp__28__planter"}
+        self.assertEqual(shown - names, set())
+        self.assertEqual({"comp__20__alternate", "comp__21__reference", "comp__24__render_off",
+                          "comp__25__nested_excluded", "comp__26__planter_source"} & names, set())
+        self.assertEqual(facts["counts"]["objects"], 9 + len(shown))
         self.assert_booth(facts["size"])
         evidence = read_design(base64.b64decode(answer["glb"]), name="model.glb")
         self.assert_booth((evidence.booth.width, evidence.booth.depth, evidence.booth.height))
-        self.assertEqual({part.type for part in evidence.parts}, PART_TYPES | {"lamp"})
+        self.assertEqual({part.type for part in evidence.parts}, PART_TYPES | {"lamp", "stool", "planter"})
+        # Both instances reach the .glb with their shape, not only as empty nodes.
+        self.assertEqual(sorted((part.index, part.width, part.depth, part.height)
+                                for part in evidence.parts if part.type == "planter"),
+                         [(27, 0.3, 0.2, 0.6), (28, 0.3, 0.2, 0.6)])
 
     def test_facts_over_the_cap_are_trimmed_not_refused(self):
         # big_facts.blend writes several MB of facts (non-ASCII text is escaped to 6 bytes a character).

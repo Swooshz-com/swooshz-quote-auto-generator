@@ -9,9 +9,11 @@ linked.blend points at by absolute path. hostile.blend carries three scripts tha
 into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
-three things a designer switches off or on: a collection excluded from the view layer (a 40 m alternate
-floor), an object switched off for rendering (a 30 m reference plane) and a part switched off only in the
-viewport (it still renders, so it counts). big_facts.blend is the booth plus 400 small parts with long
+the things a designer switches off or on: a collection excluded from the view layer (a 40 m alternate
+floor), an object switched off for rendering (a 30 m reference plane), a part switched off only in the
+viewport (it still renders, so it counts), a group with one visible part, a collection switched off for
+rendering (20 m) and a nested excluded one (25 m), and two planters drawn as instances of a source collection
+that is itself excluded (the instances count, the source does not). big_facts.blend is the booth plus 400 small parts with long
 non-ASCII names and 16 long non-ASCII text properties each: its facts are several times the helper's 1 MiB cap.
 
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
@@ -254,6 +256,29 @@ def visibility():
     lamp = box("comp__22__lamp", (0.3, 0.3, 0.3), (0.0, 0.0, 2.0), 1.0)
     lamp.hide_viewport = True
     bpy.data.collections["booth"].objects.link(lamp)
+
+    group = bpy.data.collections.new("options")
+    scene.collection.children.link(group)
+    group.objects.link(box("comp__23__stool", (0.4, 0.4, 0.45), (0.5, 0.5, 0.275), 1.0))
+    render_off = bpy.data.collections.new("options_render_off")
+    group.children.link(render_off)
+    render_off.hide_render = True
+    render_off.objects.link(box("comp__24__render_off", (20.0, 20.0, 0.01), (0.0, 0.0, 0.0), 1.0))
+    nested = bpy.data.collections.new("options_excluded")
+    group.children.link(nested)
+    nested.objects.link(box("comp__25__nested_excluded", (25.0, 25.0, 0.01), (0.0, 0.0, 0.0), 1.0))
+    scene.view_layers[0].layer_collection.children["options"].children["options_excluded"].exclude = True
+
+    source = bpy.data.collections.new("planter_source")
+    scene.collection.children.link(source)
+    source.objects.link(box("comp__26__planter_source", (0.3, 0.2, 0.6), (0.0, 0.0, 0.35), 1.0))
+    scene.view_layers[0].layer_collection.children["planter_source"].exclude = True
+    for name, x in (("comp__27__planter", -1.0), ("comp__28__planter", 1.0)):
+        placed = bpy.data.objects.new(name, None)
+        placed.instance_type = "COLLECTION"
+        placed.instance_collection = source
+        placed.location = (x, -1.0, 0.0)
+        scene.collection.objects.link(placed)
     save("visibility.blend")
 
 

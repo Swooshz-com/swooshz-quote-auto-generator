@@ -60,3 +60,6 @@ fixtures/samples/
 
 # Worktree scratch
 .tmp/
+
+# Written by the last command of docs/quote-engine-score.md
+docs/examples/quote-engine-score/score.json
