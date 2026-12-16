@@ -16,7 +16,8 @@
     "playwright:customer-summary": "node scripts/playwright-customer-summary.mjs",
     "playwright:owner-uat-basis": "node scripts/playwright-owner-uat-basis-repair.mjs --lines=24 --latency-ms=800",
     "playwright:click-budget": "node scripts/playwright-basis-click-budget.mjs",
-    "playwright:quote-templates": "node scripts/playwright-quote-templates.mjs"
+    "playwright:quote-templates": "node scripts/playwright-quote-templates.mjs",
+    "playwright:e2e-quote-flow": "node scripts/e2e-quote-flow.mjs"
   },
   "devDependencies": {
     "playwright": "^1.65.2"

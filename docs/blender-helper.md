@@ -28,8 +28,9 @@ animation or extras), then renders four views (front, left and right three-quart
 model's bounds: Cycles on the CPU, 8 samples with the fast denoiser, 1600 x 1067 JPEG at quality 85.
 
 Measurements, the `.glb` and the pictures all hold what the file's own scene renders: collections excluded from
-its active view layer stay out, and so do objects and collections switched off for rendering, even when they
-show in the viewport. Something hidden only in the viewport still renders, so it is measured and shown.
+its active view layer stay out (nested ones too), and so do objects and collections switched off for rendering,
+even when they show in the viewport. Something hidden only in the viewport still renders, so it is measured and
+shown, and so are instances of a collection that is itself excluded (a common way to place one part many times).
 
 ## Calling it
 
@@ -41,12 +42,24 @@ show in the viewport. Something hidden only in the viewport still renders, so it
 | --- | --- |
 | `X-Helper-Kind` | `blend`, `fbx`, `3ds`, `obj` or `glb` |
 | `X-Helper-Time` | Unix seconds; refused when more than 120 s from the helper's clock |
-| `X-Helper-Signature` | Hex HMAC-SHA256 with the shared key over `sqag-helper-v1`, time, kind and the body's SHA-256 hex, joined by newlines |
+| `X-Helper-Nonce` | 32 random hex digits, new for every request |
+| `X-Helper-Signature` | Hex HMAC-SHA256 with the shared key over `sqag-helper-v2`, time, nonce, kind and the body's SHA-256 hex, joined by newlines |
 | `Content-Length` | Required; chunked bodies are refused |
 
 A signature is accepted once, and only inside its 120 s window: the helper stops reading a body that is
 still arriving when the window closes, checks the window again after the body, and remembers each used
-signature for as long as its window is open. The answer is JSON:
+signature for as long as its window is open. The nonce makes each request's signature its own, so the same
+file sent twice in one second is converted twice; only a copied request is refused as a replay.
+
+How long to wait: one conversion runs (at most 600 s) and two wait, so a file the helper has taken can need
+three conversions' time. The app's deadline covers that (`DEADLINE_SECONDS` in `webapp/design_converter.py`:
+3 x 600 s plus 180 s for sending and reading, 33 minutes), so a waiting file is not given up while the helper
+still converts it; a fourth file is refused at once as `busy`. A helper run with a longer `HELPER_TIME_LIMIT` or
+more `HELPER_MAX_WAITING` than the defaults needs `HELPER_SECONDS` and `HELPER_PLACES` there raised with it. The
+client stops at its deadline whatever the helper sends, on Linux and Windows alike, and refuses an answer that
+ends early or closes the connection (`Connection: close` or HTTP/1.0: the helper sends neither).
+
+The answer is JSON:
 
 - `kind`, `blender` (the pinned version).
 - `facts`: `units` (`known`, `scale_to_metres`), `size` (overall, metres), `counts` (objects, triangles),
@@ -65,7 +78,7 @@ Refusals are `{"error": code, "message": plain text}` and never echo file conten
 
 | Code | Status | When |
 | --- | --- | --- |
-| `bad_request` | 400 | Missing or malformed headers, chunked body, short body |
+| `bad_request` | 400 | Missing or malformed headers (the nonce included), chunked body, short body |
 | `unauthorised` | 401 | Bad, expired or reused signature, or a body still arriving when the signature's window closes |
 | `not_found` | 404 | Any other path |
 | `too_large` | 413 | Body over the input cap (checked before the body is read) |

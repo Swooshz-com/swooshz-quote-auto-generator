@@ -1,0 +1,328 @@
+{
+  "schema": "sqag-quote-results/v1",
+  "results": [
+    {
+      "job_id": "job-01",
+      "engine": "one_stage",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "outcome": {
+        "detected": {
+          "line_ids": [],
+          "booth_width": null,
+          "booth_depth": null,
+          "booth_area_sqm": null
+        },
+        "matched": [
+          {
+            "line_id": "back-wall",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-01",
+            "quantity": 18,
+            "unit": "sqm",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 60,
+            "amount": 1080
+          },
+          {
+            "line_id": "left-counter",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-03",
+            "quantity": 1,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 450,
+            "amount": 450
+          },
+          {
+            "line_id": "right-counter",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-03",
+            "quantity": 1,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 450,
+            "amount": 450
+          }
+        ],
+        "review": [],
+        "unmatched": [
+          {
+            "line_id": "sculpture",
+            "section_id": "example",
+            "bucket": "unmatched",
+            "billable": true,
+            "price_ref_id": null,
+            "quantity": 1,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "unresolved",
+            "unit_price": null,
+            "amount": null
+          }
+        ],
+        "totals": {
+          "currency": "SGD",
+          "known_subtotal": 1980,
+          "priced_line_count": 3,
+          "included_line_count": 0,
+          "deferred_line_count": 0,
+          "unresolved_line_count": 1,
+          "billable_line_count": 4,
+          "complete": false
+        }
+      },
+      "ai": {
+        "cost_usd": 0.3,
+        "seconds": 48
+      }
+    },
+    {
+      "job_id": "job-01",
+      "engine": "two_stage",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "outcome": {
+        "detected": {
+          "line_ids": [],
+          "booth_width": null,
+          "booth_depth": null,
+          "booth_area_sqm": null
+        },
+        "matched": [
+          {
+            "line_id": "back-wall",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-01",
+            "quantity": 18,
+            "unit": "sqm",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 60,
+            "amount": 1080
+          },
+          {
+            "line_id": "counters",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-04",
+            "quantity": 2,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 520,
+            "amount": 1040
+          }
+        ],
+        "review": [],
+        "unmatched": [
+          {
+            "line_id": "sculpture",
+            "section_id": "example",
+            "bucket": "unmatched",
+            "billable": true,
+            "price_ref_id": null,
+            "quantity": 1,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "unresolved",
+            "unit_price": null,
+            "amount": null
+          }
+        ],
+        "totals": {
+          "currency": "SGD",
+          "known_subtotal": 2120,
+          "priced_line_count": 2,
+          "included_line_count": 0,
+          "deferred_line_count": 0,
+          "unresolved_line_count": 1,
+          "billable_line_count": 3,
+          "complete": false
+        }
+      },
+      "ai": {
+        "cost_usd": 0.28,
+        "seconds": 55
+      }
+    },
+    {
+      "job_id": "job-02",
+      "engine": "one_stage",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "outcome": {
+        "detected": {
+          "line_ids": [],
+          "booth_width": null,
+          "booth_depth": null,
+          "booth_area_sqm": null
+        },
+        "matched": [
+          {
+            "line_id": "lounge-wall",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-02",
+            "quantity": 10,
+            "unit": "sqm",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 75,
+            "amount": 750
+          },
+          {
+            "line_id": "chairs",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-06",
+            "quantity": 4,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 45,
+            "amount": 180
+          }
+        ],
+        "review": [],
+        "unmatched": [
+          {
+            "line_id": "ceiling-sign",
+            "section_id": "example",
+            "bucket": "unmatched",
+            "billable": true,
+            "price_ref_id": null,
+            "quantity": 1,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "unresolved",
+            "unit_price": null,
+            "amount": null
+          }
+        ],
+        "totals": {
+          "currency": "SGD",
+          "known_subtotal": 930,
+          "priced_line_count": 2,
+          "included_line_count": 0,
+          "deferred_line_count": 0,
+          "unresolved_line_count": 1,
+          "billable_line_count": 3,
+          "complete": false
+        }
+      },
+      "ai": {
+        "cost_usd": 0.26,
+        "seconds": 41
+      }
+    },
+    {
+      "job_id": "job-02",
+      "engine": "two_stage",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "outcome": {
+        "detected": {
+          "line_ids": [],
+          "booth_width": null,
+          "booth_depth": null,
+          "booth_area_sqm": null
+        },
+        "matched": [
+          {
+            "line_id": "lounge-wall",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-02",
+            "quantity": 12,
+            "unit": "sqm",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 75,
+            "amount": 900
+          },
+          {
+            "line_id": "chairs",
+            "section_id": "example",
+            "bucket": "matched",
+            "billable": true,
+            "price_ref_id": "example-05",
+            "quantity": 4,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "priced",
+            "unit_price": 90,
+            "amount": 360
+          }
+        ],
+        "review": [],
+        "unmatched": [
+          {
+            "line_id": "curved-counter",
+            "section_id": "example",
+            "bucket": "unmatched",
+            "billable": true,
+            "price_ref_id": null,
+            "quantity": 1,
+            "unit": "nos",
+            "quantity_rule": "stated",
+            "evidence_refs": [],
+            "confidence": 80,
+            "price_status": "unresolved",
+            "unit_price": null,
+            "amount": null
+          }
+        ],
+        "totals": {
+          "currency": "SGD",
+          "known_subtotal": 1260,
+          "priced_line_count": 2,
+          "included_line_count": 0,
+          "deferred_line_count": 0,
+          "unresolved_line_count": 1,
+          "billable_line_count": 3,
+          "complete": false
+        }
+      },
+      "ai": {
+        "cost_usd": 0.24,
+        "seconds": 47
+      }
+    }
+  ]
+}

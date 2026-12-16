@@ -17788,11 +17788,13 @@ async function loadQuoteDashboard(options = {}) {
     const { ok, data, status } = await getJson("/api/quote-sessions", { logFetchFailure: false });
     if (state.quoteSessionDashboardLoadId !== loadId) return;
     if (status === 401 && data?.status === "auth_required") return;
-    if (!ok) {
+    // A reply cut off before its end carries no list: that is a failed read, not an empty list.
+    const listRead = Boolean(ok && Array.isArray(data?.quote_sessions));
+    if (!listRead) {
       state.quoteSessions = [];
       state.quoteSessionLoadError = genericFailureMessage(data);
     } else {
-      state.quoteSessions = Array.isArray(data.quote_sessions) ? data.quote_sessions : [];
+      state.quoteSessions = data.quote_sessions;
     }
     if (preservedView) {
       const availableIds = new Set(state.quoteSessions.map((session) => safeQuoteSessionId(session.session_id || "")).filter(Boolean));
@@ -17801,6 +17803,7 @@ async function loadQuoteDashboard(options = {}) {
       state.dashboardSelectionMode = Boolean(preservedView.selectionMode && state.dashboardSelectedSessionIds.length);
     }
     renderQuoteDashboard();
+    return listRead;
   } finally {
     if (state.quoteSessionDashboardLoadId === loadId && showLoading) setDashboardLoadingState(false);
   }
@@ -19025,7 +19028,58 @@ async function deleteQuoteSessionById(sessionId) {
   } catch (error) {
     return { ok: false, data: error };
   }
-  return { ok: response.ok, data };
+  // Only the server's own word counts: a 404 also answers for a held quote or one this user may not delete, and a
+  // reply cut off before its end says nothing.
+  return { ok: response.ok && data?.status === "deleted", data };
+}
+
+function dropDeletedQuoteSession(sessionId) {
+  state.quoteSessions = state.quoteSessions.filter((session) => safeQuoteSessionId(session.session_id || "") !== sessionId);
+  state.dashboardSelectedSessionIds = dashboardSelectedSessionIds().filter((selectedId) => selectedId !== sessionId);
+  if (sessionId === safeQuoteSessionId(state.dashboardActiveSessionId)) {
+    state.dashboardActiveSessionId = state.dashboardSelectedSessionIds.length === 1 ? state.dashboardSelectedSessionIds[0] : "";
+  }
+  if (!state.dashboardSelectedSessionIds.length) {
+    state.dashboardSelectionMode = false;
+  }
+  if (sessionId === safeQuoteSessionId(state.quoteSessionId)) {
+    transitionGenerationContext("", "");
+    saveSessionState();
+  }
+  renderQuoteDashboard();
+}
+
+// What staff read when some deletes were not confirmed: `listed` are still in the fresh list, `missing` are in neither
+// the list nor a confirmed reply (the list leaves out quotes this user cannot see, so absence proves nothing).
+function quoteSessionDeleteOutcomeMessage({ total, deleted, listed, missing, listRead, failure }) {
+  const some = (count) => `${count} of the ${total} selected quotes`;
+  const reference = errorReferenceFrom(failure);
+  if (!listRead) {
+    const unconfirmed = total - deleted;
+    const outcome = total === 1
+      ? "This quote could not be confirmed as deleted"
+      : deleted
+        ? `${some(deleted)} ${deleted === 1 ? "was" : "were"} deleted. The other ${unconfirmed === 1 ? "one" : unconfirmed} could not be confirmed as deleted`
+        : `None of the ${total} selected quotes could be confirmed as deleted`;
+    return `${outcome} because the quote list could not be read. ${genericFailureMessage(failure)}`;
+  }
+  const parts = [];
+  if (listed) parts.push(total === 1 ? "This quote was not deleted." : `${some(listed)} ${listed === 1 ? "was" : "were"} not deleted.`);
+  if (missing) {
+    parts.push(`${total === 1 ? "This quote" : some(missing)} could not be confirmed as deleted. ${missing === 1 ? "It is" : "They are"} no longer in the list.`);
+  }
+  if (listed) parts.push(genericFailureMessage(failure));
+  else parts.push(`Contact support if this keeps happening.${reference ? ` Reference: ${reference}.` : ""}`);
+  return parts.join(" ");
+}
+
+function showQuoteSessionDeleteNotConfirmedModal(message) {
+  showExcelGeneratingModal({ eyebrow: "Quote Session", title: "Delete not confirmed", message });
+  elements.excelGeneratingSpinner.hidden = true;
+  elements.excelGeneratingActions.hidden = false;
+  elements.excelGeneratingActionButton.hidden = true;
+  elements.excelGeneratingModal.classList.add("is-ready");
+  elements.excelGeneratingCloseButton?.focus();
 }
 
 function quoteSessionDeletePendingIds() {
@@ -19104,7 +19158,8 @@ async function confirmQuoteSessionDelete() {
   }
   state.quoteSessionDeleteBusy = true;
   renderQuoteSessionDeleteModal();
-  let failed = null;
+  const unconfirmedIds = [];
+  let failure = null;
   for (const sessionId of sessionIds) {
     const result = await deleteQuoteSessionById(sessionId);
     if (result?.authenticationRecovery) {
@@ -19113,31 +19168,46 @@ async function confirmQuoteSessionDelete() {
       syncControlStates();
       return;
     }
-    if (!result?.ok) {
-      failed = result?.data || {};
-      break;
+    if (result?.ok) {
+      dropDeletedQuoteSession(sessionId);
+      continue;
     }
+    unconfirmedIds.push(sessionId);
+    if (!failure || !errorReferenceFrom(failure)) failure = result?.data || {};
   }
-  state.quoteSessionDeleteBusy = false;
-  if (failed) {
-    if (elements.quoteSessionDeleteError) {
-      elements.quoteSessionDeleteError.textContent = genericFailureMessage(failed);
-      elements.quoteSessionDeleteError.hidden = false;
+  if (unconfirmedIds.length) {
+    const listRead = await loadQuoteDashboard({ preserveViewState: true, showLoading: false }) === true;
+    state.quoteSessionDeleteBusy = false;
+    if (state.authenticationRecoveryRequested) {
+      hideQuoteSessionDeleteModal();
+      syncControlStates();
+      return;
     }
-    renderQuoteSessionDeleteModal();
+    // Delete selected then tries only these again.
+    const retryIds = listRead ? unconfirmedIds.filter((sessionId) => dashboardSessionById(sessionId)) : unconfirmedIds;
+    const message = quoteSessionDeleteOutcomeMessage({
+      total: sessionIds.length,
+      deleted: sessionIds.length - unconfirmedIds.length,
+      listed: retryIds.length,
+      missing: unconfirmedIds.length - retryIds.length,
+      listRead,
+      failure,
+    });
+    state.quoteSessionDeletePendingIds = retryIds;
+    if (!retryIds.length) {
+      hideQuoteSessionDeleteModal();
+      showQuoteSessionDeleteNotConfirmedModal(message);
+    } else {
+      if (elements.quoteSessionDeleteError) {
+        elements.quoteSessionDeleteError.textContent = message;
+        elements.quoteSessionDeleteError.hidden = false;
+      }
+      renderQuoteSessionDeleteModal();
+    }
+    syncControlStates();
     return;
   }
-  if (sessionIds.includes(safeQuoteSessionId(state.quoteSessionId))) {
-    transitionGenerationContext("", "");
-    saveSessionState();
-  }
-  state.dashboardSelectedSessionIds = dashboardSelectedSessionIds().filter((sessionId) => !sessionIds.includes(sessionId));
-  if (sessionIds.includes(safeQuoteSessionId(state.dashboardActiveSessionId))) {
-    state.dashboardActiveSessionId = state.dashboardSelectedSessionIds.length === 1 ? state.dashboardSelectedSessionIds[0] : "";
-  }
-  if (!state.dashboardSelectedSessionIds.length) {
-    state.dashboardSelectionMode = false;
-  }
+  state.quoteSessionDeleteBusy = false;
   state.quoteSessionDeletePendingIds = [];
   state.quoteSessionDeleteBulk = false;
   if (elements.quoteSessionDeleteModal) {

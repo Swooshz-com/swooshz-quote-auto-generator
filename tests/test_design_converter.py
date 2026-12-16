@@ -12,6 +12,7 @@ import http.client
 import importlib.util
 import json
 import os
+from functools import partial
 from pathlib import Path
 import shutil
 import socket
@@ -182,7 +183,7 @@ class RefusalMappingTests(unittest.TestCase):
     def test_the_call_has_one_deadline_and_never_shows_the_key(self):
         transport = Transport()
         helper(transport).convert("blend", BLEND)
-        self.assertEqual(transport.calls, [("http://helper:8080", KEY, "blend", len(BLEND), 660.0)])
+        self.assertEqual(transport.calls, [("http://helper:8080", KEY, "blend", len(BLEND), converter.DEADLINE_SECONDS)])
         self.assertNotIn(KEY.decode("ascii"), repr(helper(transport)))
         with self.assertRaises(intake.IntakeRefused) as caught:
             helper(transport).convert("glb", BOOTH_GLB)
@@ -221,6 +222,33 @@ class HostileAnswerTests(unittest.TestCase):
         for label, (body, cause) in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.refused(body), cause)
+
+    def test_base64_is_read_strictly(self):
+        # A lenient decoder skips characters outside the alphabet, so each of these would still decode to the
+        # right bytes and pass the glTF and JPEG signature checks.
+        good = answer()["views"]
+        for stray in ("!", "!!!!", "\n", " "):
+            def spoilt(data, stray=stray):
+                text = b64(data)
+                return text[:8] + stray + text[8:]
+            self.assertEqual(base64.b64decode(spoilt(BOOTH_GLB)), BOOTH_GLB)  # control: lenient decoding accepts it
+            with self.subTest(stray=stray):
+                self.assertEqual(self.refused(answer(glb=spoilt(BOOTH_GLB))), "answer_glb")
+                self.assertEqual(self.refused(answer(views=good[:3] + [dict(good[3], data=spoilt(JPEG))])),
+                                 "answer_views")
+
+    def test_a_view_may_be_exactly_its_limit_and_not_one_byte_more(self):
+        good = answer()["views"]
+
+        def views(size):
+            picture = b"\xff\xd8\xff" + b"0" * (size - 3)
+            return answer(views=good[:3] + [dict(good[3], data=b64(picture))])
+
+        result = helper(Transport(body=views(converter.VIEW_BYTES))).convert("blend", BLEND)
+        self.assertEqual(len(result.views[3].data), converter.VIEW_BYTES)
+        # One byte more has the same base64 length, so only the decoded size can refuse it.
+        self.assertEqual(len(b64(b"0" * converter.VIEW_BYTES)), len(b64(b"0" * (converter.VIEW_BYTES + 1))))
+        self.assertEqual(self.refused(views(converter.VIEW_BYTES + 1)), "answer_views")
 
     def test_only_a_true_known_counts_and_odd_notes_are_dropped(self):
         result = helper(Transport(body=answer(
@@ -351,6 +379,82 @@ class ClientLimitTests(unittest.TestCase):
                 self.assertEqual(outcome.get("result"), "TimeoutError", "still running after 8 s with timeout=2")
                 self.assertLess(outcome["seconds"], 5.0)
 
+    def test_a_late_byte_then_silence_stops_at_the_deadline(self):
+        # G2 PR 540 L10: the read that is waiting when the deadline comes started late, after a late byte.
+        def script(connection):
+            connection.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            time.sleep(1.7)
+            connection.sendall(b"a")
+            time.sleep(10)
+
+        server = _Server(self, script)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            helper_client.convert(server.url, KEY, "blend", BLEND, timeout=2.0)
+        self.assertLess(time.monotonic() - started, 3.0)
+
+    def test_sending_gets_only_the_time_left(self):
+        # A helper that neither answers nor reads: the file goes out after the wait for "100 Continue", so
+        # sending it may take what that wait left, not the whole time limit again.
+        server = _Server(self, lambda connection: time.sleep(10))
+        started = time.monotonic()
+        with unittest.mock.patch.object(helper_client, "CONTINUE_WAIT", 1.5):
+            with self.assertRaises(TimeoutError):
+                helper_client.convert(server.url, KEY, "blend", BLEND + b"0" * (32 * 1024 * 1024), timeout=2.0)
+        self.assertLess(time.monotonic() - started, 3.0)
+
+    def test_headers_then_silence_is_a_timeout_not_an_empty_answer(self):
+        # G2 PR 540 L6: nothing of the body has arrived when the deadline comes.
+        def script(connection):
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+            time.sleep(10)
+
+        server = _Server(self, script)
+        with self.assertRaises(TimeoutError):
+            helper_client.convert(server.url, KEY, "blend", BLEND, timeout=1.0)
+
+    def test_an_answer_that_ends_early_is_refused(self):
+        # The same gap without a deadline: what did arrive is valid JSON, or nothing at all.
+        for body in (b"", b'{"kind":"blend"}'):
+            with self.subTest(body=body):
+                server = _Server(self, lambda connection, body=body: connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + body))
+                with self.assertRaisesRegex(ValueError, "ended early"):
+                    helper_client.convert(server.url, KEY, "blend", BLEND, timeout=5.0)
+
+    def test_an_answer_that_closes_the_connection_is_a_plain_refusal(self):
+        # G2 PR 540 L9: the helper answers HTTP/1.1 and never sends Connection: close; a proxy or another
+        # server in its place might.
+        body = json.dumps(answer()).encode("ascii")
+        for head in (b"HTTP/1.1 200 OK\r\nConnection: close\r\n", b"HTTP/1.0 200 OK\r\n",
+                     b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\n"):
+            with self.subTest(head=head):
+                server = _Server(self, lambda connection, head=head: connection.sendall(
+                    head + b"Content-Length: %d\r\n\r\n" % len(body) + body))
+                with self.assertRaises(intake.IntakeRefused) as caught:
+                    converter.HelperConverter(server.url, KEY, deadline=30.0).convert("blend", BLEND)
+                self.assertEqual((caught.exception.code, caught.exception.cause),
+                                 ("converter_failed", "transport_ValueError"))
+
+    def test_each_counted_mark_bounds_its_own_shape(self):
+        # G2 PR 540 L8: each body is over the limit only because of one mark; without that mark in the count
+        # it would be parsed, to 45 (lists), 38 (objects) and 5 (items) times its size.
+        cap, deep = helper_client.MAX_ANSWER_ITEMS, 100
+        chains = cap // deep + 1
+        bodies = {
+            b"[": b"[" + b",".join([b"[" * deep + b"]" * deep] * chains) + b"]",
+            b"{": b"[" + b",".join([b'{"":' * deep + b"0" + b"}" * deep] * chains) + b"]",
+            b",": b"[" + b"0," * (cap + 1) + b"0]",
+        }
+        for mark, body in bodies.items():
+            with self.subTest(mark=mark):
+                others = sum(body.count(other) for other in bodies if other != mark)
+                self.assertGreater(body.count(mark), cap)
+                self.assertLess(others, cap // 10)  # control: the other two marks alone would let it through
+                server = _Server(self, _full_answer(body))
+                with self.assertRaisesRegex(ValueError, "too many parts"):
+                    helper_client.convert(server.url, KEY, "blend", BLEND, timeout=30.0)
+
     def test_an_answer_of_many_small_containers_is_refused_before_it_is_parsed(self):
         # G2 PR 540 L2: about 10 MiB of empty lists, well under the 100 MiB answer cap, parsed to over 200 MiB.
         body = b"[" + b"[]," * 3_500_000 + b"[]]"
@@ -383,7 +487,7 @@ class ClientLimitTests(unittest.TestCase):
         for length in (b"", b"101", b"1e3", b"\xd9\xa1\xd9\xa2"):
             with self.subTest(length=length):
                 server = _SlowAnswer(self, length=length)
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "no length or is too large"):
                     helper_client.convert(f"http://127.0.0.1:{server.port}", KEY, "blend", BLEND, timeout=5.0,
                                           max_answer_bytes=100)
 
@@ -420,16 +524,20 @@ class RealHelperTests(unittest.TestCase):
     """The real service and the real signing client over HTTP; only Blender is a stand-in."""
 
     def setUp(self):
+        self.start()
+
+    def start(self, seconds=0.0, **limits):
+        """A helper whose Blender takes this many seconds a file."""
         service = _load_service()
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         fake = root / "blender"
-        fake.write_text(f"#!{sys.executable}\nJPEG = {JPEG!r}\nGLB = {BOOTH_GLB!r}\n" + FAKE_BLENDER,
-                        encoding="ascii")
+        fake.write_text(f"#!{sys.executable}\nimport time\ntime.sleep({seconds})\nJPEG = {JPEG!r}\n"
+                        f"GLB = {BOOTH_GLB!r}\n" + FAKE_BLENDER, encoding="ascii")
         fake.chmod(0o755)
         (root / "scratch").mkdir()
         settings = service.Settings(key=KEY, blender=str(fake), blender_version="5.2.5", convert_script="/dev/null",
-                                    addons="/addons", scratch=str(root / "scratch"), sweep_strays=False)
+                                    addons="/addons", scratch=str(root / "scratch"), sweep_strays=False, **limits)
         server = service.http.server.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
         server.daemon_threads = True
         server.service = service.HelperService(settings)
@@ -437,6 +545,58 @@ class RealHelperTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_address[1]}"
+        self.service = server.service
+
+    def in_parallel(self, files, made):
+        """Each file through its own converter at the same moment; the outcome per file, in order."""
+        outcomes = [None] * len(files)
+
+        def job(index, data):
+            try:
+                outcomes[index] = intake.read_design(data, name="booth.blend", converter=made).source.kind
+            except intake.IntakeRefused as refusal:
+                outcomes[index] = (refusal.code, refusal.cause)
+
+        threads = [threading.Thread(target=job, args=item, daemon=True) for item in enumerate(files)]
+        for thread in threads:
+            thread.start()
+        return threads, outcomes
+
+    def test_files_waiting_in_the_helper_are_not_given_up(self):
+        # G2 PR 540 L3: one file runs and two wait, so the last needs three conversions' time. Shipped times
+        # scaled by 1/100: the helper's limit 600 s -> 6 s, and the converter's own deadline alike.
+        limit = 6.0
+        self.start(seconds=2.5, time_limit=limit)
+        scale = limit / type(self.service.settings).time_limit
+        made = converter.HelperConverter(self.url, KEY, deadline=converter.DEADLINE_SECONDS * scale)
+        threads, outcomes = self.in_parallel([BLEND + mark for mark in (b"A", b"B", b"C")], made)
+        until = time.monotonic() + 2.0
+        while self.service._admitted < 3 and time.monotonic() < until:
+            time.sleep(0.02)
+        with self.assertRaises(intake.IntakeRefused) as caught:  # control: a fourth is told at once
+            made.convert("blend", BLEND + b"D")
+        self.assertEqual(caught.exception.code, "converter_busy")
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(outcomes, ["blend", "blend", "blend"])
+
+    def test_the_deadline_covers_the_helper_queue(self):
+        settings = type(self.service.settings)
+        self.assertEqual(converter.HELPER_SECONDS, settings.time_limit)
+        self.assertEqual(converter.HELPER_PLACES, 1 + settings.max_waiting)
+        # Sending may take the whole signature window; the answer still has to be read after the last conversion.
+        self.assertGreaterEqual(converter.DEADLINE_SECONDS,
+                                (1 + settings.max_waiting) * settings.time_limit + settings.clock_skew + 60)
+
+    def test_the_same_file_twice_in_one_second_is_converted_twice(self):
+        # G2 PR 540 L3: two staff may send the same design at the same moment; only a copied request is a replay.
+        moment = time.time()
+        made = converter.HelperConverter(self.url, KEY, deadline=30.0,
+                                         transport=partial(helper_client.convert, now=lambda: moment))
+        threads, outcomes = self.in_parallel([BLEND, BLEND], made)
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(outcomes, ["blend", "blend"])
 
     def test_a_blend_file_goes_through_the_helper_to_evidence(self):
         evidence = intake.read_design(BLEND, name="booth.blend",

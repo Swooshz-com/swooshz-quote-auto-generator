@@ -1,0 +1,57 @@
+{
+ "about": "Synthetic golden set for scripts/score_quote_engine.py. Each job has labels (what a person would find in the renders) and, per engine, the lines a mocked provider returns; `row` is the pricing reference row the reply names (null: none) and `label` is the label the line stands for (null: nothing in the renders). No real customer, quote or catalogue data.",
+ "jobs": [
+  {
+   "job_id": "job-01",
+   "labels": [
+    {"label_id": "label-1", "seen_as": "back wall", "mapping": "direct", "rows": ["syn-001"], "quantity": 24, "unit": "sqm"},
+    {"label_id": "label-2", "seen_as": "power point near the store, a row past the first 180", "mapping": "direct", "rows": ["syn-231"], "quantity": 2, "unit": "nos"},
+    {"label_id": "label-3", "seen_as": "sculpture, no such row", "mapping": "no_row", "rows": [], "quantity": 1, "unit": "nos"},
+    {"label_id": "label-4", "seen_as": "black counter beside a white lookalike row", "mapping": "direct", "rows": ["syn-032"], "quantity": 3, "unit": "nos"},
+    {"label_id": "label-5", "seen_as": "spot lamps", "mapping": "direct", "rows": ["syn-151"], "quantity": 4, "unit": "nos"},
+    {"label_id": "label-6", "seen_as": "bar stools behind the counter, two rows fit", "mapping": "alternatives", "rows": ["syn-181", "syn-182"]}
+   ],
+   "engines": {
+    "one_stage": [
+     {"line_id": "wall", "text": "back wall", "row": "syn-001", "quantity": 24, "unit": "sqm", "label": "label-1"},
+     {"line_id": "power", "text": "near the store", "row": "syn-231", "quantity": 5, "unit": "nos", "label": "label-2"},
+     {"line_id": "sculpture", "text": "bespoke entrance sculpture", "row": null, "quantity": 1, "unit": "nos", "label": "label-3"},
+     {"line_id": "counter", "text": "front desk", "row": "syn-031", "quantity": 3, "unit": "nos", "label": "label-4"},
+     {"line_id": "lamps", "text": "small adjustable lamps along the wall", "row": null, "quantity": 4, "unit": "nos", "label": "label-5"}
+    ],
+    "two_stage": [
+     {"line_id": "wall", "text": "back wall", "row": "syn-001", "quantity": 24, "unit": "sqm", "label": "label-1"},
+     {"line_id": "power", "text": "near the store", "row": "syn-231", "quantity": 2, "unit": "nos", "label": "label-2"},
+     {"line_id": "sculpture", "text": "bespoke entrance sculpture", "row": null, "quantity": 1, "unit": "nos", "label": "label-3"},
+     {"line_id": "counter", "text": "front desk", "row": "syn-032", "quantity": 3, "unit": "nos", "label": "label-4"},
+     {"line_id": "lamps", "text": "along the wall", "row": "syn-151", "quantity": 4, "unit": "nos", "label": "label-5"},
+     {"line_id": "stools", "text": "behind the counter", "row": "syn-181", "quantity": 2, "unit": "nos", "label": "label-6"}
+    ]
+   }
+  },
+  {
+   "job_id": "job-02",
+   "labels": [
+    {"label_id": "label-1", "seen_as": "left plinth", "mapping": "direct", "rows": ["syn-041"], "quantity": 2, "unit": "nos"},
+    {"label_id": "label-2", "seen_as": "water feature, no such row", "mapping": "no_row", "rows": []},
+    {"label_id": "label-3", "seen_as": "chairs the customer brings", "mapping": "direct", "rows": ["syn-191"], "excluded": true},
+    {"label_id": "label-4", "seen_as": "curved wall, priced only by working it out from a flat wall row", "mapping": "derivation_only", "rows": ["syn-001"]}
+   ],
+   "engines": {
+    "one_stage": [
+     {"line_id": "plinth", "text": "left side", "row": "syn-041", "quantity": 2, "unit": "nos", "label": "label-1"},
+     {"line_id": "plinth-again", "text": "seen from the aisle", "row": "syn-041", "quantity": 2, "unit": "nos", "label": "label-1"},
+     {"line_id": "water", "text": "with water feature", "row": "syn-221", "quantity": 1, "unit": "nos", "label": "label-2"},
+     {"line_id": "chairs", "text": "guest seats", "row": "syn-191", "quantity": 4, "unit": "nos", "label": "label-3"},
+     {"line_id": "table", "text": "meeting corner", "row": "syn-201", "quantity": 1, "unit": "nos", "label": null},
+     {"line_id": "curve", "text": "curved end", "row": "syn-001", "quantity": 8, "unit": "sqm", "label": "label-4"}
+    ],
+    "two_stage": [
+     {"line_id": "plinth", "text": "left side", "row": "syn-041", "quantity": 2, "unit": "nos", "label": "label-1"},
+     {"line_id": "water", "text": "bespoke water feature", "row": null, "quantity": 1, "unit": "nos", "label": "label-2"},
+     {"line_id": "curve", "text": "bespoke curved wall", "row": null, "quantity": 8, "unit": "sqm", "label": "label-4"}
+    ]
+   }
+  }
+ ]
+}
