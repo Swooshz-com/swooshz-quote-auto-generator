@@ -17,7 +17,8 @@ through a paid call: the draft step ends its
 database stage right before the analysis, before the page batches (sent from pool threads) and
 before each send on its own thread.
 
-The price step keeps, with its rows, the basis they were priced on and their #334 quote outcome,
+The price step keeps, with its rows, the basis and the pricing-reference rows (`price_list`) they
+were priced on, internal costs included, and their #334 quote outcome,
 which the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). Every
 request, straight-through or confirm-first, accepts each line the server offers to price later when
 its basis is priced, as the staff page's accept does, so it reaches export with that line "to be
@@ -108,6 +109,9 @@ class FeatureCores:
     outcome: Callable[[dict[str, Any]], dict[str, Any]]  # draft_quote_outcome(draft): the #334 outcome
     # project_deferred_pricing(payload, rows, auth_session, *, offer): price-later offers and receipts.
     defer: Callable[..., list[dict[str, Any]]]
+    # price_list(payload, auth_session): the live rows with their digest, as the request keeps them, or None.
+    price_list: Callable[..., dict[str, Any] | None]
+    pin_price_list: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]  # run a payload on those rows
 
     @classmethod
     def from_server(cls, server) -> "FeatureCores":
@@ -133,6 +137,8 @@ class FeatureCores:
             bind_spend=lambda operation: _bound(server.QUOTE_SPEND_CONTEXT, operation),
             outcome=server.draft_quote_outcome,
             defer=server.project_deferred_pricing,
+            price_list=server.service_price_list,
+            pin_price_list=server.payload_pinned_to_price_list,
         )
 
 
@@ -317,14 +323,18 @@ class FeatureSteps:
         raise StepFailed("unmapped draft result")
 
     def _price(self, request: RequestRecord) -> StepOutcome:
-        """Price the confirmed basis and keep, with the rows, the basis they were priced on and the
-        #334 quote outcome of both, which the caller's estimate money is read from."""
+        """Price the confirmed basis and keep, with the rows, the basis and the price list they were
+        priced on and the #334 quote outcome, which the caller's estimate money is read from. One copy
+        of the list serves the whole job, so an edit that lands meanwhile never mixes two lists."""
         basis = request.json("basis_json")
         if not isinstance(basis, dict):
             raise StepFailed("request has no basis to price")
         auth_session = self._workspace_view(request)
-        payload = self._accept_price_later(request, {**self._payload(request), **confirmed_basis(basis)},
-                                           auth_session)
+        payload = {**self._payload(request), **confirmed_basis(basis)}
+        price_list = self._cores.price_list(payload, auth_session)
+        if price_list is None:
+            return _needs("PRICING_REFERENCE_UNAVAILABLE")
+        payload = self._accept_price_later(request, self._cores.pin_price_list(payload, price_list), auth_session)
         pricing = self._cores.price(payload, auth_session)
         if pricing.blocked is not None:
             # Every refusal of the pricing chain is the reference's: review, exchange rate or authority.
@@ -334,7 +344,7 @@ class FeatureSteps:
         outcome = self._cores.outcome({"project": project, "quote_basis_sections": sections,
                                        "line_items": pricing.line_items})
         return StepOutcome("ok", {"line_items": pricing.line_items, "quote_basis_sections": sections,
-                                  "outcome": outcome})
+                                  "outcome": outcome, "price_list": price_list})
 
     def _accept_price_later(self, request, payload, auth_session):
         """Accept each line the server offers to price later, as the staff page's accept does.
@@ -367,6 +377,9 @@ class FeatureSteps:
         basis = request.json("basis_json")
         if not isinstance(priced, dict) or not isinstance(basis, dict):
             raise StepFailed("request has no priced rows to export")
+        price_list = priced.get("price_list")
+        if not isinstance(price_list, dict):
+            raise StepFailed("request keeps no price list to export on")
         if not formats or any(kind not in ARTIFACT_FILES for kind in formats):
             raise StepFailed("unknown export format")
         if payload is None:
@@ -381,6 +394,11 @@ class FeatureSteps:
             # The basis the rows were priced on, with any line accepted to be priced later.
             payload["quote_basis_sections"] = priced["quote_basis_sections"]
         payload["session_id"] = deferral_session_id(request)
+        # Admission checked the live rows were still these; an edit since then does not reach this export.
+        # While they are the same, the live copy is used, for the reference's current tax label.
+        live = self._cores.price_list(payload, auth_session)
+        payload = self._cores.pin_price_list(
+            payload, live if live is not None and live["digest"] == price_list["digest"] else price_list)
         payload = self._cores.generation_defaults(payload, auth_session)
         errors = self._cores.generation_errors(payload, auth_session)
         if errors:
