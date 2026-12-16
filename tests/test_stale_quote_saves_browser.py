@@ -29,6 +29,8 @@ const open = new Function("pageFiles", "sent", `
   const safeQuoteSessionId = (value) => value, normalizedContentFingerprint = (value) => String(value || "");
   const currentQuoteSessionDraftState = () => ({ quoteDetails: { clientName: "Synthetic Customer" } });
   const sessionFileRecordsFromDraft = () => pageFiles;
+  // Every file here is loaded, so no list is held back (DraftFileContents; tests.test_tab_recovery_rows).
+  const draftFileContents = { holdsBackList: () => false, loadBeforeSave: async () => {} };
   const commitActiveOutputEditor = () => "", quoteSessionDraftStateCanSave = () => true, saveSessionState = () => {};
   const ensureClientQuoteSessionId = () => state.quoteSessionId;
   const saveCurrentQuoteSession = async (options) => {
