@@ -172,15 +172,28 @@ current book, profile and tax when it is admitted, records them with its job and
 runs on them, with no redraft (owner decision INT-SQAG-202612140018 Q2 B). Export
 takes the current profile and tax the same way, and prints the line prices of the
 price job it follows. When the active price book is not the one that price job ran
-on, export is refused before any work or charge with BASIS_STALE and a message
-to price again; `priced_basis_revision` stays set. Pricing the same revision again
-runs on the active book, unpaid and with no redraft, and export then works (owner
-decision INT-SQAG-202612140024). An edit to the rows of the same book is not a
-change of book: export is admitted, but a price or price-later receipt bound to the
-old rows is dropped, so its job ends NEEDS_INPUT instead of printing it. A change
-after a job is admitted but before a worker claims it stops that job with
-AUTH_REQUIRED. Revise notes and queue another draft to resolve scope; no internal
-brief file is exposed for user approval.
+on (owner decision INT-SQAG-202612140024), or its rows or currency were edited since
+(INT-SQAG-202612160003), export is refused before any work or charge with
+BASIS_STALE and a message to price again; `priced_basis_revision` stays set.
+Pricing the same revision again runs on the active book's current rows, unpaid and
+with no redraft, and export then works. That price call needs a new
+`Idempotency-Key`: its body is the same as before, so the old key returns the old
+receipt, prices nothing and leaves export refused. A refused export keeps no
+receipt, so its own key can be sent again. A save that changes only the book's
+name, description, tax label or quote template does not refuse export, and neither
+does an edit that has been put back. A book that was deleted refuses export with
+PRICING_REFERENCE_UNAVAILABLE, also before any work or charge.
+
+A change of active book, profile or tax after a job is admitted but before a worker
+claims it stops that job with AUTH_REQUIRED. A job a worker has already claimed
+finishes on the settings it was admitted with, so an export claimed before a change
+of book prints the old book's prices; if that worker stops, the next claim stops the
+job with AUTH_REQUIRED. A price job uses the book's rows as they are when it runs.
+An edit to those rows, or the book's deletion, stops no export already admitted,
+claimed or not: it prints the rows it was priced on.
+
+Revise notes and queue another draft to resolve scope; no internal brief file is
+exposed for user approval.
 
 ## Endpoints
 
@@ -637,7 +650,7 @@ HTTP codes and meanings are fixed as follows.
 Use INVALID_REQUEST for malformed/unknown fields or keys; AUTH_REQUIRED for absent,
 invalid or revoked credentials; SCOPE_DENIED for disallowed operations. CSRF_INVALID
 is reserved for the later staff adapter. BASIS_STALE covers revision mismatch, and an
-export whose revision has no price made on the active price book;
+export whose revision has no price made on the active price book's current rows;
 STATE_CONFLICT covers otherwise inadmissible operations. RESULT_EXPIRED is visible
 only to the owner of an expiry receipt; foreign IDs stay NOT_FOUND. Missing design,
 missing scope and missing pricing authority fail before expensive work. Map typed

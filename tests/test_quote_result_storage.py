@@ -66,7 +66,8 @@ class ResultHarness:
         self.uploads = PrivateUploads(**config, backend=self.backend, backend_id="synthetic-upload-v1")
         self.results = PrivateResults(**config, backend=self.backend, backend_id=backend_id)
         self.service = service.QuoteService(**config, authority=self.authority, new_id=self.world.new_id,
-                                            uploads=self.uploads, results=self.results, jobs=self.jobs)
+                                            uploads=self.uploads, results=self.results, jobs=self.jobs,
+                                            price_lists=service.StoredPriceLists(dialect=self.world.dialect))
         self.runner = service.QuoteJobRunner(**{**config, "connections": connections or self.connection},
                                              uploads=self.uploads, results=self.results, steps=self.world.steps,
                                              jobs=self.jobs)

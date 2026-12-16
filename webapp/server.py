@@ -18750,6 +18750,9 @@ class PricingReferenceSnapshot:
     currency: str
     detail_json: str
     visual_images_json: str = "[]"
+    # Set by the quote service only: price-later receipts are checked against these rows too, not the
+    # live ones. A staff job never pins, so an edit still drops a staff receipt.
+    pinned: bool = False
 
     def detail(self) -> dict[str, Any]:
         value = json.loads(self.detail_json)
@@ -18827,6 +18830,44 @@ def capture_pricing_reference_snapshot(
         detail_json=detail_json,
         visual_images_json=visual_images_json,
     )
+
+
+def service_price_list(
+    payload: dict[str, Any],
+    auth_session: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """The selected reference's live rows in the form a quote-service request keeps with its prices."""
+    snapshot = capture_pricing_reference_snapshot(payload, auth_session=auth_session)
+    if snapshot is None:
+        return None
+    # authority_items repeats the rows for the staff page only.
+    detail = {key: value for key, value in snapshot.detail().items() if key != "authority_items"}
+    return {**pricing_reference_snapshot_basis(snapshot), "detail": detail}
+
+
+def payload_pinned_to_price_list(payload: dict[str, Any], price_list: dict[str, Any]) -> dict[str, Any]:
+    """The payload priced and rendered on exactly these rows, whatever the live reference holds by now."""
+    return {**payload, "_pricing_reference_snapshot": PricingReferenceSnapshot(
+        source=price_list["source"],
+        reference_id=price_list["id"],
+        digest=price_list["digest"],
+        currency=price_list["currency"],
+        detail_json=json.dumps(price_list["detail"], ensure_ascii=True, sort_keys=True, separators=(",", ":")),
+        pinned=True,
+    )}
+
+
+def stored_price_list_digest(payload_json: str, reference_id: str) -> str | None:
+    """The digest `service_price_list` gives a workspace reference, from its stored row; None when unreadable.
+
+    It covers the rows and their currency: a save that changes only the label, description, tax or
+    quote template keeps it.
+    """
+    try:
+        reference = read_stored_pricing_reference(payload_json, reference_id)
+    except SqagStorageAccessError:
+        return None
+    return pricing_reference_catalog_digest(reference) or None
 
 
 def pricing_reference_snapshot_changed_review(
@@ -26659,8 +26700,10 @@ def project_deferred_pricing(
     if not key or not scope:
         return rows
     if reference_reader is None:
+        snapshot = pricing_reference_snapshot_for_payload(payload)
         reference = exact_pricing_reference_authority(
-            payload, auth_session=auth_session, use_snapshot=offer, authoritative_reload=True,
+            payload, auth_session=auth_session, authoritative_reload=True,
+            use_snapshot=offer or (snapshot is not None and snapshot.pinned),
         )
         detail = reference.get("detail") or {}
     else:
