@@ -21316,8 +21316,8 @@ eval(extractFunction("dashboardTaxRateText"));
 eval(extractFunction("formatOutputTotalValue"));
 
 const rows = [
-  { status: "matched", price_mode: "Priced", description: "A", quantity: 1, pricing_keyword: "a", catalog_unit_price: 1200, amount: "1,200" },
-  { status: "matched-from-ambiguous", price_mode: "Priced", description: "B", quantity: 1, pricing_keyword: "b", catalog_unit_price: 500, amount: "500" },
+  { status: "matched", price_mode: "Priced", description: "A", quantity: 1, unit: "nos", pricing_keyword: "a", catalog_unit_price: 1200, amount: "1,200" },
+  { status: "matched-from-ambiguous", price_mode: "Priced", description: "B", quantity: 1, unit: "nos", pricing_keyword: "b", catalog_unit_price: 500, amount: "500" },
   { status: "manual-display", price_mode: "Priced", description: "C", quantity: "", pricing_keyword: "", amount: "" },
   { status: "unmatched", price_mode: "Priced", description: "D", quantity: "", pricing_keyword: "", amount: "" },
 ];
@@ -21326,13 +21326,18 @@ const stats = matchSummaryStats(rows);
 assert.strictEqual(stats.pricedRows, 2);
 assert.strictEqual(stats.needsManualInput, 2);
 assert.strictEqual(stats.total, 1700);
+// A priced row with no unit cannot go to Excel, so it waits for input like one with no quantity.
+const unitlessRow = { ...rows[0], unit: "" };
+assert.strictEqual(outputRowsValid([unitlessRow]).valid, false);
+assert.strictEqual(rowNeedsManualInput(unitlessRow), true);
+assert.strictEqual(matchSummaryStats([unitlessRow]).pricedRows, 0);
 assert.strictEqual(formatSubtotalValue(stats), "SGD 1,700.00 + ???");
 assert.strictEqual(formatOutputTotalValue(stats), "SGD 1,853.00 + ???");
 assert.strictEqual(pricingStatusLabel("matched-from-ambiguous"), "Ambiguous match selected");
 assert.strictEqual(pricingStatusLabel("manual-display"), "Manual display price");
 
 const pendingStats = matchSummaryStats([
-  { price_mode: "Priced", description: "Carpet", quantity: 36, pricing_keyword: "floor-design-needle-punch-carpet-in-colour", catalog_unit_price: 10.5, amount: 378 },
+  { price_mode: "Priced", description: "Carpet", quantity: 36, unit: "sqm", pricing_keyword: "floor-design-needle-punch-carpet-in-colour", catalog_unit_price: 10.5, amount: 378 },
   { price_mode: "Priced", description: "Manual", quantity: "", pricing_keyword: "", unit_price_override: "", amount: "" },
 ]);
 assert.strictEqual(effectiveOutputUnitPrice({ catalog_unit_price: "10.50", unit_price_override: "" }), 10.5);
@@ -21396,7 +21401,7 @@ taxRate = 0.09;
 
 quoteCurrency = "AUD";
 fxRate = 2;
-const fxStats = matchSummaryStats([{ price_mode: "Priced", description: "FX row", quantity: 1, pricing_keyword: "fx", catalog_unit_price: 100, amount: 100 }]);
+const fxStats = matchSummaryStats([{ price_mode: "Priced", description: "FX row", quantity: 1, unit: "nos", pricing_keyword: "fx", catalog_unit_price: 100, amount: 100 }]);
 assert.strictEqual(fxStats.total, 200);
 assert.strictEqual(formatSubtotalValue(fxStats), "AUD 200.00");
 assert.strictEqual(formatOutputTotalValue(fxStats), "AUD 218.00");
@@ -26032,6 +26037,7 @@ eval([
   "outputRowDedupeKey",
   "dedupeOutputRows",
   "outputRowBasisMatchRank",
+  "basisLineRowText",
   "outputRowFromBasisEntry",
   "outputRowsAlignedToBasis",
   "includedBasisOutputRows",
