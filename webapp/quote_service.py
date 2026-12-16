@@ -12,7 +12,8 @@ receipt replay (same body: the original receipt, no work; other body: IDEMPOTENC
 expired receipt: RESULT_EXPIRED) -> owner lookup (NOT_FOUND) -> expiry (RESULT_EXPIRED) ->
 state rule (STATE_CONFLICT, BASIS_STALE) -> capture of the tenant's current pricing reference,
 profile and tax (every job-creating command) -> for an export, the price job's reference is still
-the active one (BASIS_STALE, price again) -> quota charge (service callers: QUOTA_EXCEEDED or
+the active one and still holds the rows it priced on (BASIS_STALE, price again; a list that is
+gone: PRICING_REFERENCE_UNAVAILABLE) -> quota charge (service callers: QUOTA_EXCEEDED or
 RATE_LIMITED with a retry delay) -> compare-and-swap on state_revision, with the quota counters,
 job and receipt written in the same transaction. A replay charges nothing.
 
@@ -22,7 +23,8 @@ one unit of the caller's read quota (RATE_LIMITED) -> owner, expiry and payload.
 RESULT_EXPIRED or RESULT_NOT_READY after the charge keeps the charge.
 
 Lock order, every transaction that takes more than one: claim lock (claims only) -> workspace ->
-tenant -> caller -> request -> job -> upload, result or spend attempt. The only runner
+tenant -> caller -> request -> job -> upload, result or spend attempt. An export admission also takes
+its price list's row FOR SHARE after the request and before the charge (StoredPriceLists). The only runner
 transactions that take registry rows are the paid mark and each spend reservation (workspace,
 then tenant, then caller FOR SHARE, before request and job).
 
@@ -101,7 +103,8 @@ JOB_AUTHORITY_COLUMNS = ("workspace_id", "job_id", "tenant_id", "caller_id", "op
                          "settings_digest")
 
 
-# The caller's next step when an export finds another active pricing reference than its price job's.
+# The caller's next step when an export finds another active pricing reference than its price job's,
+# or other rows in it.
 PRICE_AGAIN_MESSAGE = ("The active pricing reference has changed since this request was priced. "
                        "Price it again, then export.")
 
@@ -263,6 +266,13 @@ class Authority(Protocol):
         """Charge an admitted call to its quotas in this transaction, or raise. check_only: no writes."""
 
 
+class PriceLists(Protocol):
+    def digest(self, connection, workspace_id: str, reference_id: str) -> str | None:
+        """The digest of the reference's live rows, as a price job records it in its data's
+        `price_list`; None when the reference is gone or unreadable. The rows cannot change until
+        the caller's transaction ends."""
+
+
 class PostgresDialect:
     """PostgreSQL through an adapter that takes `?` placeholders; sessions run as sqag_runtime."""
 
@@ -310,7 +320,7 @@ class SQLiteDialect(PostgresDialect):
 
     def sql(self, text: str) -> str:
         return (text.replace("public.", "").replace(" for update of r skip locked", "")
-                .replace(" for update skip locked", "").replace(" for update", ""))
+                .replace(" for update skip locked", "").replace(" for update", "").replace(" for share", ""))
 
     def begin(self, connection, role="sqag_runtime") -> None:
         if not connection.in_transaction:
@@ -577,6 +587,23 @@ class RegistryAuthority:
                                  policy["tax_rate"], context.authority_revision)
 
 
+class StoredPriceLists:
+    """`PriceLists` over the workspace's saved pricing references."""
+
+    def __init__(self, *, dialect):
+        self._store = _Store(dialect)
+
+    def digest(self, connection, workspace_id, reference_id):
+        from webapp.server import stored_price_list_digest
+
+        # The share lock makes an admin's save or delete wait for the admission, and the admission
+        # for a save already under way. A save takes no quote-service row, so the two cannot deadlock.
+        rows = self._store.x(connection, "select payload_json from public.sqag_pricing_references "
+                             "where workspace_id=? and reference_id=? for share",
+                             (workspace_id, reference_id)).fetchall()
+        return stored_price_list_digest(_row(rows[0], ("payload_json",))["payload_json"], reference_id) if rows else None
+
+
 class AuthorityByMode:
     """Route the fence and capture to the authority for the context's auth mode."""
 
@@ -715,15 +742,19 @@ class ServiceJobAuthority:
 
 
 class QuoteService:
-    """Commands and reads for quote requests. Owns admission order, state rules and receipts."""
+    """Commands and reads for quote requests. Owns admission order, state rules and receipts.
+
+    price_lists: the live price lists an export is checked against; without it every export is refused
+    (CAPACITY_UNAVAILABLE), as service work is without `jobs`."""
 
     def __init__(self, *, connections, dialect, authority: Authority, clock=time.time,
                  new_id: Callable[[str], str] | None = None, uploads=None, results=None,
-                 jobs: JobAuthority | None = None):
+                 jobs: JobAuthority | None = None, price_lists: PriceLists | None = None):
         if results is not None and uploads is None:
             raise ValueError("Private result custody requires private inputs")
         self._tx = _Transactions(connections, dialect)
         self._jobs = jobs
+        self._price_lists = price_lists
         self._store = _Store(dialect, jobs=jobs)
         self._authority = authority
         self._clock = clock
@@ -940,7 +971,8 @@ class QuoteService:
         """Queue the estimate files for the priced, confirmed revision. It recaptures the current
         profile and tax as price does (owner E5 Q2 B). The line prices are the price job's, so an
         export is refused, before any charge or work, once another pricing reference is the active
-        one; pricing again runs on that one (owner decision INT-SQAG-202612140024)."""
+        one (owner decision INT-SQAG-202612140024) or its rows were edited (INT-SQAG-202612160003);
+        pricing again runs on the live rows. An admitted export finishes on the rows it was priced on."""
         self._admit(context, "export")
         revisions = self._revisions(basis_revision, confirmed_basis_revision)
         if (type(formats) not in (list, tuple) or not formats or len(set(formats)) != len(formats)
@@ -961,6 +993,7 @@ class QuoteService:
             # A priced request awaiting confirmation holds the reference its price job ran on.
             if captured.pricing_reference_id != record.pricing_reference_id:
                 raise ServiceError("BASIS_STALE", message=PRICE_AGAIN_MESSAGE)
+            self._require_priced_rows(connection, record)
             self._authority.charge(connection, context, "export")
             job_id = self._new_id("qj_")
             record = self._store.update_request(connection, record, now, state="generating", active_job_id=job_id,
@@ -969,6 +1002,18 @@ class QuoteService:
             return record.request_id, job_id
 
         return self._mutate(context, "export", request_id, idempotency_key, body, apply)
+
+    def _require_priced_rows(self, connection, record: RequestRecord) -> None:
+        """The live price list still holds the rows the price job ran on, and does until this commits."""
+        if self._price_lists is None:
+            raise ServiceError("CAPACITY_UNAVAILABLE")
+        live = self._price_lists.digest(connection, record.workspace_id, record.pricing_reference_id)
+        if live is None:
+            # Pricing again would fail too, and would cost the caller a redraft.
+            raise ServiceError("PRICING_REFERENCE_UNAVAILABLE")
+        priced_on = record.json("priced_json").get("price_list") or {}
+        if priced_on.get("digest") != live:
+            raise ServiceError("BASIS_STALE", message=PRICE_AGAIN_MESSAGE)
 
     @staticmethod
     def _captured(captured: CapturedAuthority) -> dict[str, Any]:
