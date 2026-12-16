@@ -487,7 +487,7 @@ class ClientLimitTests(unittest.TestCase):
         for length in (b"", b"101", b"1e3", b"\xd9\xa1\xd9\xa2"):
             with self.subTest(length=length):
                 server = _SlowAnswer(self, length=length)
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "no length or is too large"):
                     helper_client.convert(f"http://127.0.0.1:{server.port}", KEY, "blend", BLEND, timeout=5.0,
                                           max_answer_bytes=100)
 

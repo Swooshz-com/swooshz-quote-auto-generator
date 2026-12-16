@@ -28,10 +28,10 @@ CHUNK = 1024 * 1024
 MAX_ANSWER_BYTES = 100 * 1024 * 1024
 # The most "[", "{" and "," characters an answer may hold. The helper caps its facts at 1 MiB, so a real
 # answer holds far fewer, and the largest one (91 MiB, plain ASCII) peaks at 182 MiB while parsed. The worst
-# 100 MiB answer within this limit peaks at about 1.25 GiB (traced, the 100 MiB itself not counted): one
+# 100 MiB answer found within this limit peaks at about 1.4 GiB (traced, the 100 MiB itself not counted): one
 # character outside the Basic Multilingual Plane makes Python keep the whole text at 4 bytes a character,
-# with 2 Mi nested objects on top; one such string alone is 850 MiB. Without the limit it would be higher
-# still: 100 MiB of empty lists alone parses to about 2.2 GiB.
+# with 2 Mi nested objects on top; one such string alone is 800 to 1,000 MiB. Without the limit it would be
+# higher still: 100 MiB of empty lists alone parses to about 2.2 GiB.
 MAX_ANSWER_ITEMS = 2 * 1024 * 1024
 
 
