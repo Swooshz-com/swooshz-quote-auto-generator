@@ -28,7 +28,8 @@ export class SyntheticQuoteRun {
     this.pageErrors = [];
   }
 
-  // storage "sqlite" keeps quotes with their owners in a database, as live does.
+  // storage "sqlite" keeps quotes with their owners in a database, as live does; "database" is live's own modes on the
+  // disposable PostgreSQL service, which close() drops.
   async start(scenario, { storage = "file" } = {}) {
     this.storage = storage;
     for (const key of Object.keys(process.env)) {
@@ -38,7 +39,7 @@ export class SyntheticQuoteRun {
     this.dirs = Object.fromEntries(["data", "output", "temp", "pricing", "profiles", "logs"].map((dir) => [dir, path.join(this.runRoot, dir)]));
     await Promise.all(Object.values(this.dirs).map((dir) => fs.mkdir(dir, { recursive: true })));
     this.scenarioPath = path.join(this.runRoot, "scenario.json");
-    await fs.writeFile(this.scenarioPath, JSON.stringify(scenario, null, 2));
+    await this.setScenario(scenario);
     const fixtureDir = path.join(this.dirs.pricing, fixtureId);
     await fs.cp(path.join(sourceRoot, "tests/fixtures/quote-generator/pricing-references", fixtureId), fixtureDir, { recursive: true });
     const canonical = spawnSync(python, ["-c", canonicalCatalogue, sourceRoot, path.join(fixtureDir, "pricing-catalog.json")],
@@ -47,6 +48,11 @@ export class SyntheticQuoteRun {
     await fs.cp(path.join(sourceRoot, "tests/fixtures/quote-generator/profiles", profileId), path.join(this.dirs.profiles, profileId), { recursive: true });
     await this.startServer();
     this.browser = await chromium.launch({ headless: true });
+  }
+
+  // The canned AI reply; the server reads it at every analysis, so a later one can answer a re-analysis.
+  async setScenario(scenario) {
+    await fs.writeFile(this.scenarioPath, JSON.stringify(scenario, null, 2));
   }
 
   async startServer() {
@@ -247,6 +253,14 @@ export class SyntheticQuoteRun {
 
   async close() {
     if (this.browser) await this.browser.close().catch(() => {});
-    if (this.server && this.server.child.exitCode === null) this.server.child.kill();
+    const child = this.server?.child;
+    if (!child || child.exitCode !== null) return;
+    child.kill();
+    if (this.storage !== "database") return;
+    // Database mode drops its database and roles as it stops; leaving them behind is a failure.
+    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+    const code = await new Promise((resolve) => child.once("exit", resolve));
+    clearTimeout(timer);
+    if (code !== 0) this.fail(new Error(this.name + ": the server did not drop its database and stop cleanly (exit " + code + ")"));
   }
 }
