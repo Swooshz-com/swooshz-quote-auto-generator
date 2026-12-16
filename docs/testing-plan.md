@@ -2164,7 +2164,7 @@ refused.
 ## Past quotes with undecided lines
 
 `scripts/count_undecided_confirmed_quotes.py` counts, on a guarded copy of live,
-the quotes the Confirm bug (#569) may have under-quoted. Run
+the quotes that Confirm may have under-quoted by dropping undecided lines. Run
 `python -m unittest tests.test_count_undecided_confirmed_quotes` after any change
 to it, to `scripts/lib/undecided-basis-lines.mjs`, to
 `scripts/measure_pricing_matches.py` (its guarded connection), to the app's

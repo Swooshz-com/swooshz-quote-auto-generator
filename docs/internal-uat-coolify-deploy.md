@@ -357,8 +357,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      check` on the migrator URL you hold, reset the roles' passwords on the
      result's `branch_id` only, then apply the candidate's pending migrations
      with `run-migrator` as in step 5.
-   - **Count the past quotes the Confirm bug may have under-quoted** (#569,
-     only for the release that brings its fix to live). Run it now: after the
+   - **Count the past quotes the Confirm bug may have under-quoted**,
+     only for the live fix that makes Confirm wait for every line. Run it now: after the
      copy passed its guard and before any check writes to the copy, so it
      counts only what live held. `--app-js` is the candidate's app.js that
      step 6 captured:
