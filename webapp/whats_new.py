@@ -98,14 +98,17 @@ class WhatsNewSource:
     def _read(self) -> bytes:
         try:
             with self._path.open("rb") as handle:
-                raw = handle.read(MAX_FILE_BYTES + 1)
+                return within_size(handle.read(MAX_FILE_BYTES + 1))
         except FileNotFoundError:
             raise WhatsNewError("The release notes file is missing.") from None
         except OSError:
             raise WhatsNewError("The release notes file could not be read.") from None
-        if len(raw) > MAX_FILE_BYTES:
-            raise WhatsNewError(f"The release notes file is larger than {MAX_FILE_BYTES // 1024} KB.")
-        return raw
+
+
+def within_size(raw: bytes) -> bytes:
+    if len(raw) > MAX_FILE_BYTES:
+        raise WhatsNewError(f"The release notes file is larger than {MAX_FILE_BYTES // 1024} KB.")
+    return raw
 
 
 def parse_whats_new(raw: bytes, today: dt.date) -> tuple[WhatsNewEntry, ...]:

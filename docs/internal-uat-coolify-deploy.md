@@ -37,8 +37,8 @@ create, test, delete, with no new decisions per run.
   non-secret settings both apps share (modes and AI model, effort, provider
   and draft input size settings) and every secret by name only. The app never reads this file.
 - **Scripts:** `scripts/build_internal_image.sh` (archive and image build),
-  `scripts/check_rehearsal_map.py` and `scripts/check_release_settings.py`
-  (offline checks), `scripts/clear_rehearsal_bucket.py` (empties the
+  `scripts/check_rehearsal_map.py`, `scripts/check_release_settings.py` and
+  `scripts/check_whats_new.py` (offline checks), `scripts/clear_rehearsal_bucket.py` (empties the
   rehearsal bucket), `scripts/rehearsal-check.mjs` (checks against the
   rehearsal or live URL) and `scripts/verify_release_identity.py` (identity).
 - **Live-data check:** step 8 tests the candidate on a copy of live data
@@ -127,12 +127,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Record the image id live runs now (the pin on the `deployment/internal`
      branch) and the previous image id. Keep both images on the server.
    - Record that Coolify auto-deploy and preview deployments are off for live.
+   - The candidate's `webapp/whats_new.json` has an entry for this release at
+     the top, merged before the image is built: dated the day it is written,
+     in words staff understand, saying what changed for them, with no run ids,
+     infrastructure, security details or private data. Staff read it from the
+     bell in the top bar (What's new).
    - The offline checks pass on the candidate:
 
      ```powershell
+     git fetch origin main deployment/internal
      python scripts\check_rehearsal_map.py
      python scripts\check_release_settings.py --require-complete
+     python scripts\check_whats_new.py --release <candidate commit>
      ```
+
+     The last one refuses a candidate whose newest entry is not dated after
+     the release live runs (the commit its pin names, by Singapore date). The
+     file holds one entry per date, so a second release whose live commit is
+     from the same day is refused too: write its entry and release the next
+     day, or ask the owner whether this release goes without a note.
 
 2. **Build.** Make the archive from a clean worktree, never the primary
    checkout, then build on the server. The archive keeps LF line endings and
