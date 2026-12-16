@@ -378,7 +378,7 @@ class ReleaseEntryTest(unittest.TestCase):
                                               "runs has ever had webapp/whats_new.json, so staff have no What's New panel."))
 
     def test_a_missing_notes_file_is_refused_wherever_the_panel_exists(self):
-        missing = ("Release notes refused: the candidate has no webapp/whats_new.json, but its history does. "
+        missing = ("Release notes refused: webapp/whats_new.json in the candidate could not be read. "
                    "Put the file back before building.")
         had = self.git("rev-parse", "HEAD")
         with self.subTest("live has the panel and the candidate was cut before it"):

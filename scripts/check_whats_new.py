@@ -8,8 +8,12 @@ entry and point number, without quoting the entry. Exits 0 when fine, 1 when not
 `--release <candidate commit>` is the release preflight (docs/internal-uat-coolify-deploy.md, step 1). It reads the
 file as the candidate commit holds it, and also refuses it unless the newest entry is dated after the release live
 runs. Live's release is the source commit named by the image pin on origin's `deployment/internal` branch; its date is
-that commit's day in Singapore, where entries are dated. It reads local Git only, so fetch both branches first;
-anything it cannot read is refused, never passed.
+that commit's day in Singapore, where entries are dated. It fetches that branch itself, so an old copy of the pin is
+never trusted; everything else comes from local Git. Anything it cannot fetch or read is refused, never passed.
+
+A fix to a release from before What's New existed needs no entry, and says so. Git decides that, not an option: neither
+the candidate nor the commit live runs has the notes file anywhere in its history. A file that was deleted or dropped
+in a merge is still in the history, so that candidate is refused.
 """
 from __future__ import annotations
 
@@ -39,33 +43,55 @@ class ReleaseNotes:
     def __init__(self, repository: Path) -> None:
         self._repository = repository
 
-    def candidate_entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
-        if not COMMIT_RE.fullmatch(commit):
-            raise WhatsNewError("--release needs the candidate's full 40-character commit.")
-        raw = self._git("the candidate's release notes file", "show", f"{commit}:{NOTES}")
+    def ever_had_notes(self, what: str, commit: str) -> bool:
+        if self._git("this repository", "Check --repository.", "rev-parse", "--is-shallow-repository").strip() != b"false":
+            raise WhatsNewError("this clone holds only part of the history. Run: git fetch --unshallow origin")
+        # --full-history also follows the side of a merge whose notes file the merge dropped.
+        return bool(self._git(what, f"Run: git fetch origin {commit}",
+                              "log", "-1", "--full-history", "--format=%H", commit, "--", NOTES))
+
+    def entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
+        raw = self._git(f"{NOTES} in the candidate", "Put the file back before building.", "show", f"{commit}:{NOTES}")
         return parse_whats_new(within_size(raw), singapore_today())
 
-    def live_release_day(self) -> dt.date:
-        pin = self._git("live's image pin", "show", f"refs/remotes/origin/{BRANCH}:{COMPOSE.as_posix()}")
+    def live_commit(self) -> str:
+        advice = f"Run: git fetch origin {BRANCH}"
+        tracking = f"refs/remotes/origin/{BRANCH}"
+        self._git("live's image pin", advice, "fetch", "--quiet", "origin", f"+refs/heads/{BRANCH}:{tracking}")
+        pin = self._git("live's image pin", advice, "show", f"{tracking}:{COMPOSE.as_posix()}")
         sources = PIN_SOURCE.findall(pin.decode("utf-8", "replace").replace("\r\n", "\n"))
         if len(sources) != 1 or not COMMIT_RE.fullmatch(sources[0]):
             raise WhatsNewError("live's image pin does not name exactly one full source commit.")
-        seconds = self._git("the commit live runs", "show", "-s", "--format=%ct", f"{sources[0]}^{{commit}}")
+        return sources[0]
+
+    def release_day(self, commit: str) -> dt.date:
+        seconds = self._git("the commit live runs", f"Run: git fetch origin {commit}", "show", "-s", "--format=%ct", commit)
         return dt.datetime.fromtimestamp(int(seconds), SINGAPORE).date()
 
-    def _git(self, what: str, *args: str) -> bytes:
+    def _git(self, what: str, advice: str, *args: str) -> bytes:
         try:
             result = subprocess.run(["git", "-C", str(self._repository), *args], capture_output=True, timeout=30, check=False)
         except (OSError, subprocess.TimeoutExpired):
             result = None
         if result is None or result.returncode:
-            raise WhatsNewError(f"{what} could not be read. Run: git fetch origin main {BRANCH}")
+            raise WhatsNewError(f"{what} could not be {'fetched' if args[0] == 'fetch' else 'read'}. {advice}")
         return result.stdout
 
 
 def release_line(notes: ReleaseNotes, commit: str) -> str:
-    entries = notes.candidate_entries(commit)
-    live = notes.live_release_day()
+    if not COMMIT_RE.fullmatch(commit):
+        raise WhatsNewError("--release needs the candidate's full 40-character commit.")
+    candidate_had_notes = notes.ever_had_notes("the candidate commit", commit)
+    # A candidate with a broken file is told so before anything about live.
+    entries = notes.entries(commit) if candidate_had_notes else ()
+    live_commit = notes.live_commit()
+    live = notes.release_day(live_commit)
+    if not candidate_had_notes:
+        if notes.ever_had_notes("the commit live runs", live_commit):
+            raise WhatsNewError("the candidate was cut before What's New, but the release live runs has it. "
+                                "Cut the candidate from that release or a later one.")
+        return (f"none needed. Neither this commit nor the release live runs has ever had {NOTES}, "
+                "so staff have no What's New panel.")
     if not entries or dt.date.fromisoformat(entries[0].date) <= live:
         raise WhatsNewError(f"no entry is dated after the release live runs ({live}). Add one to {NOTES} before building.")
     return f"{counted(entries)}, the newest ({entries[0].date}) after the release live runs ({live})."

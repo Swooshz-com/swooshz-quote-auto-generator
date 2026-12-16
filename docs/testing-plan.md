@@ -1551,7 +1551,9 @@ entry breaks by entry and point number, never the entry's text. Run
 entry), and `tests.test_request_work_budget` for the route's zero database work.
 The release preflight runs `python scripts/check_whats_new.py --release
 <candidate commit>`, which also refuses a candidate with no entry dated after
-the release live runs, or anything it cannot read
+the release live runs, or anything it cannot fetch or read. It fetches live's
+pin itself, and answers "none needed" only for a fix whose history, like the
+live commit's, never held the notes file
 (`tests.test_whats_new.ReleaseEntryTest`, on made-up Git repositories). CI does
 not run it on pull requests: an entry is owed per release, not per change.
 

@@ -38,7 +38,7 @@ create, test, delete, with no new decisions per run.
   and draft input size settings) and every secret by name only. The app never reads this file.
 - **Scripts:** `scripts/build_internal_image.sh` (archive and image build),
   `scripts/check_rehearsal_map.py`, `scripts/check_release_settings.py` and
-  `scripts/check_whats_new.py` (offline checks), `scripts/clear_rehearsal_bucket.py` (empties the
+  `scripts/check_whats_new.py` (preflight checks), `scripts/clear_rehearsal_bucket.py` (empties the
   rehearsal bucket), `scripts/rehearsal-check.mjs` (checks against the
   rehearsal or live URL) and `scripts/verify_release_identity.py` (identity).
 - **Live-data check:** step 8 tests the candidate on a copy of live data
@@ -128,11 +128,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      branch) and the previous image id. Keep both images on the server.
    - Record that Coolify auto-deploy and preview deployments are off for live.
    - The candidate's `webapp/whats_new.json` has an entry for this release at
-     the top, merged before the image is built: dated the day it is written,
+     the top, merged before the image is built: dated the day of the release,
      in words staff understand, saying what changed for them, with no run ids,
      infrastructure, security details or private data. Staff read it from the
-     bell in the top bar (What's new).
-   - The offline checks pass on the candidate:
+     bell in the top bar (What's new). The agent drafts it; the owner approves
+     its wording during the UAT on the copy (8.2), before the deploy.
+   - The checks pass on the candidate:
 
      ```powershell
      git fetch origin main deployment/internal
@@ -142,10 +143,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      ```
 
      The last one refuses a candidate whose newest entry is not dated after
-     the release live runs (the commit its pin names, by Singapore date). The
-     file holds one entry per date, so a second release whose live commit is
-     from the same day is refused too: write its entry and release the next
-     day, or ask the owner whether this release goes without a note.
+     the release live runs (the commit its pin names, by Singapore date). It
+     fetches the pin itself and names the fetch to run for a commit this
+     computer does not have. The file holds one entry per date, so a second
+     release whose live commit is from the same day is refused too: release
+     the next day with its entry written, or dated, that day, or ask the owner
+     whether this release goes without a note.
+   - A fix cut from a release that has no What's New panel needs no entry:
+     staff could not see one. Run the last check from `main` with the fix's
+     commit, as the fix may not have the script. It answers "none needed" only
+     when neither the fix nor the commit live runs has `webapp/whats_new.json`
+     anywhere in its Git history; keep that line as the record. Any other
+     candidate without the file, or with a broken one, is refused.
 
 2. **Build.** Make the archive from a clean worktree, never the primary
    checkout, then build on the server. The archive keeps LF line endings and
@@ -517,7 +526,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      the owner may defer it. Any other failure a plan covers is known and
      planned and stays off the owner's list; any other failure goes to its
      area's open task. The owner's UAT list is the checklist's human-eye
-     lines, the lines and release steps the agent could not run, and each
+     lines (the wording of this release's What's New entry is one, SI-09),
+     the lines and release steps the agent could not run, and each
      failure that does not block, with a fix-before-live-or-later decision
      for each. Expect every quote of your own saved on live to reopen with Quote Basis
      locked until Next in Customer is pressed: the copy's `SESSION_SECRET`
@@ -540,6 +550,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > you press Next in Customer; live does not do this. A quote another
      > staff member made opens view only, on the copy and on live. The agent's
      > UAT passed: <evidence link>. Please check only these: <the gaps list>.
+     > Please approve the wording of this release's What's New note, or say
+     > what to change: <the entry's title and points>.
      > Please decide fix before live or later for each of these failures:
      > <each non-blocking failure, with its task and slice where planned>. It
      > stays up until <hand-off time + 24 hours> unless you extend it. Reply
