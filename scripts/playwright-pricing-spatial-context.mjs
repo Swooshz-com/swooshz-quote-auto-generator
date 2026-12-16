@@ -211,7 +211,14 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
   assert(await page.evaluate(() => !state.lineItems.some((row) => row.source_basis_line_id === "u1-excluded-match")),
     "legacy fixture unexpectedly has a retained catalogue row");
   await assertExcludedBasis();
-  await (await basisControl(page, "u1-excluded-match", '[data-basis-tag="Include"]')).click();
+  // The tick queues a line-decisions save (650 ms by default). The second tab must save first, so stop that save
+  // in the same page call as the click: it cannot be sent, however slow the runner is.
+  const stoppedTickSave = await (await basisControl(page, "u1-excluded-match", '[data-basis-tag="Include"]'))
+    .evaluate((button) => {
+      button.click();
+      return clearQuoteSessionDraftSaveTimer()?.lineDecisions || null;
+    });
+  assert(stoppedTickSave?.includes("u1-excluded-match"), "the tick queued no line-decisions save to stop", stoppedTickSave);
   assert(await page.evaluate(() => pendingPricingSelections().some((entry) =>
     entry.source_basis_line_id === "u1-excluded-match" && entry.reinclude)), "legacy tick did not request catalogue restoration");
   const editedSelection = await page.evaluate(() => {
@@ -224,10 +231,8 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
   });
   assert(!editedSelection, "edited row automatically requested its prior catalogue selection");
   const staleRecovery = await page.evaluate(async (rowId) => {
-    // The Include click above queued a line-decisions save (650 ms by default). Clear it, and let a save
-    // already running end, before the second tab saves: a queued save landing after the second tab's
+    // Let a save already running end before the second tab saves: one landing after the second tab's
     // would be refused first and leave refreshLineItemsFromServer() no request to refuse.
-    const queuedSave = clearQuoteSessionDraftSaveTimer() || null;
     const settle = async () => {
       const deadline = Date.now() + 15000;
       while (quoteSessionDraftSaveTimer?.kind === "timer" || quoteSessionDraftSavePromise) {
@@ -238,6 +243,9 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
     await settle();
     const url = "/api/quote-sessions/" + encodeURIComponent(state.quoteSessionId);
     const before = (await fetch(url).then((response) => response.json())).quote_session;
+    if (before.draft_state.lineItems.some((row) => row.source_basis_line_id === rowId && row.reincluded_catalog_selection)) {
+      throw new Error("The tick's save had already gone before the second tab saved, so this step proves nothing");
+    }
     const payload = buildLineItemNormalizePayload();
     payload.quote_session.draft_state = before.draft_state;
     payload.quote_session.customer_summary = { ...before.customer_summary, project_name: "Synthetic newer tab project" };
@@ -255,7 +263,7 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
       newerTabSaveStillCurrent: newerSession.draft_version === reread.draft_version,
       newerTabSaveIsNew: newerSession.draft_version !== before.draft_version,
     };
-    return { checks, queuedSave: queuedSave && Object.keys(queuedSave).sort(), refusedStatus: refused.status ?? null };
+    return { checks, refusedStatus: refused.status ?? null };
   }, "u1-excluded-match");
   assert(Object.values(staleRecovery.checks).every(Boolean),
     "stale browser overwrote a newer unrelated edit or lost the local recovery draft", staleRecovery);
