@@ -227,7 +227,17 @@ class ResultJourneyCases:
             self.assertEqual(json.loads(attempt["source_versions"]),
                              [record.json("inputs_json")["designs"][0]["version"]])
             self.assertEqual(attempt["priced_digest"], hashlib.sha256(record.priced_json.encode()).hexdigest())
-            self.assertIn("sha256", json.loads(attempt["render_provenance"]))
+            provenance = json.loads(attempt["render_provenance"])
+            self.assertIn("sha256", provenance)
+            # #209 (PR 535 G2 L2): the profile, layout and catalogue file digests and the currency the render consumed;
+            # the row already binds the ids, revisions and priced rows digest.
+            binding = provenance["input_binding"]
+            self.assertEqual({section: sorted(values) for section, values in binding.items()},
+                             {"profile": ["digest", "layout_digest", "layout_rules_digest"],
+                              "pricing_reference": ["catalogue_file_sha256", "currency", "digest"]})
+            for section, values in binding.items():
+                for key, value in values.items():
+                    self.assertRegex(value, "^[A-Z]{3}$" if key == "currency" else "^[0-9a-f]{64}$", (section, key))
             self.assertEqual(file["write_state"], "verified")
             self.assertEqual(held_gets, [file["storage_key"]])
             self.assertEqual(h.provider.objects[file["storage_key"]][0], h.workbook)
@@ -685,6 +695,24 @@ class PrivateRenderScratchTest(unittest.TestCase):
             texts, formulas = tax_fixture.sheet_texts_and_formulas(book)
             self.assertIn("Total", texts)
             self.assertEqual(len(formulas), 1)
+
+
+class PrivateRenderProvenanceTest(unittest.TestCase):
+    def test_the_largest_provenance_fits_the_attempt_rows_limit(self):
+        # render_provenance holds at most 1024 characters (migration 017). The largest the export writes: a saved
+        # template's id, the longest template source, and every binding field at its longest projected value.
+        from webapp import forensics
+        from webapp.quote_steps import private_input_binding
+
+        digest = "f" * 64
+        binding = forensics.project_generation_input_binding({
+            "profile": {"digest": digest, "layout_digest": digest, "layout_rules_digest": digest},
+            "pricing_reference": {"digest": digest, "currency": "A" * 256, "catalogue_file_sha256": digest},
+        })
+        self.assertEqual(len(binding["pricing_reference"]["currency"]), 256)
+        provenance = {"id": "tpl-" + "f" * 32, "source": "workspace_default", "save_number": 1_000_000,
+                      "sha256": digest, "reference_sha256": digest, "input_binding": private_input_binding(binding)}
+        self.assertLessEqual(len(service._dump(provenance)), 1024)
 
 
 class SQLiteQuoteResultStorageTest(ResultJourneyCases, unittest.TestCase):
