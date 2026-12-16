@@ -1,0 +1,102 @@
+{
+  "schema": "sqag-quote-labels/v1",
+  "stage": "confirmed",
+  "previous_digest": "sha256:d68ed69cc709d7a4f5b81968cce7c49630ee4fb2d049c4c05311a71a077ac424",
+  "jobs": [
+    {
+      "job_id": "job-01",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "owner_confirmed": true,
+      "labels": [
+        {
+          "label_id": "label-1",
+          "seen_as": "white wall along the back",
+          "quantity": 18,
+          "unit": "sqm",
+          "mapping": "direct",
+          "rows": [
+            "example-01"
+          ]
+        },
+        {
+          "label_id": "label-2",
+          "seen_as": "white counter at the left entrance",
+          "quantity": 1,
+          "unit": "nos",
+          "mapping": "alternatives",
+          "rows": [
+            "example-03",
+            "example-04"
+          ]
+        },
+        {
+          "label_id": "label-3",
+          "seen_as": "white counter at the right entrance, same as the left one",
+          "quantity": 1,
+          "unit": "nos",
+          "mapping": "alternatives",
+          "rows": [
+            "example-03",
+            "example-04"
+          ]
+        },
+        {
+          "label_id": "label-4",
+          "seen_as": "tall metal plant sculpture",
+          "quantity": 1,
+          "unit": "nos",
+          "mapping": "no_row",
+          "rows": []
+        },
+        {
+          "label_id": "label-5",
+          "seen_as": "grey carpet",
+          "quantity": 36,
+          "unit": "sqm",
+          "mapping": "direct",
+          "rows": [
+            "example-07"
+          ],
+          "excluded": true
+        }
+      ]
+    },
+    {
+      "job_id": "job-02",
+      "reference_digest": "sha256:5c3894a1680dc8af5b43107af40e3b79c7af99a8b27f8df041f8f0843ae544dc",
+      "owner_confirmed": true,
+      "labels": [
+        {
+          "label_id": "label-1",
+          "seen_as": "fabric wall behind the lounge",
+          "quantity": 12,
+          "unit": "sqm",
+          "mapping": "direct",
+          "rows": [
+            "example-02"
+          ]
+        },
+        {
+          "label_id": "label-2",
+          "seen_as": "low chairs in the lounge",
+          "quantity": 4,
+          "unit": "nos",
+          "mapping": "direct",
+          "rows": [
+            "example-05"
+          ]
+        },
+        {
+          "label_id": "label-3",
+          "seen_as": "curved counter, twice as long as a straight one",
+          "quantity": 1,
+          "unit": "nos",
+          "mapping": "derivation_only",
+          "rows": [
+            "example-03"
+          ]
+        }
+      ]
+    }
+  ]
+}
