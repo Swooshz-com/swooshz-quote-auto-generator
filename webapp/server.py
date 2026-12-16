@@ -24978,7 +24978,7 @@ def line_items_aligned_to_quote_basis(
             ):
                 rejected_row = existing or {
                     "section": section_title,
-                    "description": clean_customer_quote_line_text(basis_line_row_text(line, line.get("text"))),
+                    "description": clean_customer_quote_line_text(line.get("text")),
                     "quantity": parse_float_or_none(line.get("quantity")),
                     "unit": normalize_pricing_unit(line.get("unit") or catalog_item_unit_hint(catalog_item)),
                     "price_mode": "Priced",
