@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import tempfile
 import unittest
@@ -114,15 +115,17 @@ class ScoreCase(unittest.TestCase):
 
     def run_score(self, jobs: list[dict], results: list[dict], links: list[tuple] | None = None, *, stages: tuple = score.STAGES,
                   files: list[dict] | None = None, digests: dict | None = None,
-                  posted: str | None = None) -> tuple[int, dict | None, str]:
+                  posted: str | None = None, only_these: tuple = ()) -> tuple[int, dict | None, str]:
         """(exit code, report, everything printed). `links` holds (job, engine, lines[, staff lines]), where the
         lines map each short line id to a label number, a tuple of them (like objects on one line) or None.
-        `files` replaces the label files made from `jobs`; `posted` is the label digest posted before the run."""
+        `files` replaces the label files made from `jobs`; `posted` is the label digest posted before the run; `only_these` names lines
+        a person says are for nothing else."""
         def label_id(number: int | tuple | None) -> str | list | None:
             return [f"label-{one}" for one in number] if isinstance(number, tuple) else f"label-{number}" if number else None
 
         def linked(lines: dict) -> list[dict]:
-            return [{"line_id": f"{line_id}-{CANARY}", "label_id": label_id(number)} for line_id, number in lines.items()]
+            return [{"line_id": f"{line_id}-{CANARY}", "label_id": label_id(number), **({"only_these": True} if line_id in only_these else {})}
+                    for line_id, number in lines.items()]
 
         paths = self.label_files([stage_file(stage, jobs) for stage in stages] if files is None else files)
         results_file = self.write("results.json", {"schema": score.RESULTS_SCHEMA, "results": results})
@@ -144,11 +147,12 @@ class ScoreCase(unittest.TestCase):
         return code, report, printed.getvalue()
 
     def score(self, labels: list[dict], lines: list[dict], links: dict | None = None, *, all_scope: bool = True,
-              stages: tuple = score.STAGES, staff_links: dict | None = None, **extra: object) -> dict:
+              stages: tuple = score.STAGES, staff_links: dict | None = None, only_these: tuple = (), **extra: object) -> dict:
         """The one job's score."""
         code, report, printed = self.run_score(
             [job(*labels, all_scope=all_scope)], [result(*lines, **extra)],
-            None if links is None else [("job-01", "one_stage", links, *([staff_links] if staff_links else []))], stages=stages)
+            None if links is None else [("job-01", "one_stage", links, *([staff_links] if staff_links else []))], stages=stages,
+            only_these=only_these)
         self.assertEqual(code, 0, printed)
         self.out.unlink()
         self.report, self.printed = report, printed
@@ -311,6 +315,45 @@ class LinkedScoreTests(ScoreCase):
         quote = self.score([label(1, row="syn-001", quantity=2, unit="each")], [line("a", "syn-001", 2, "EACH")], {"a": 1})
         self.assertEqual(quote["quantity_agrees"], measured(1, 1))
 
+    def test_every_spelling_of_a_unit_tells_a_right_size_from_a_wrong_one(self) -> None:
+        # A label of 24 `sq. m` scored 0 of 1 for a right engine and for one with 99 (PR 565 G2 L12).
+        for quoted, spellings in (("sqm", ("sq. m", "sq. m.", "SQ. M", "sq metre", "Sq Meters", "square metre", "m\u00b2")),
+                                  ("nos", ("each", "ea", "Ea.", "pcs", "no.")),
+                                  ("m run", ("m", "M", "metre", "metres", "mtr", "lm", "m. length", "linear metre"))):
+            for unit in spellings:
+                with self.subTest(unit):
+                    found = [self.score([label(1, row="syn-001", quantity=24, unit=unit)], [line("a", "syn-001", quantity, quoted)], {"a": 1})
+                             for quantity in (24, 99)]
+                    self.assertEqual([(quote["quantity_agrees"], quote["unit_agrees"]) for quote in found],
+                                     [(measured(1, 1), measured(1, 1)), (measured(0, 1), measured(1, 1))])
+        # Units that count something else stay apart.
+        for unit in ("lot", "sets", "sqft", "mm", "m2", "nos", "day"):
+            quote = self.score([label(1, row="syn-001", quantity=24, unit=unit)], [line("a", "syn-001", 24, "m run")], {"a": 1})
+            self.assertEqual(quote["unit_agrees"], measured(0, 1), unit)
+
+    def test_lines_an_engine_made_up_are_counted_without_a_price_too(self) -> None:
+        # Thirty made-up lines left unpriced showed nowhere but in the number of lines (PR 565 G2 L6).
+        labels = [label(1, row="syn-001")]
+        lines = [line("a", "syn-001"), line("made-up", None), line("priced", "syn-009"), line("note", None, None, "", billable=False)]
+        links = {"a": 1, "made-up": None, "priced": None, "note": None}
+        quote = self.score(labels, lines, links)
+        # The priced one is a wrong match already, and a note is no line of the quote.
+        self.assertEqual((quote["invented_unpriced"], quote["wrong_matches"]), (measured(1, 3), measured(1, 2)))
+        self.assertIn({"result": "invented_line", "label_id": None, "line_number": 3}, quote["to_check"])
+        self.assertIn("invented lines left unpriced 1 of 3", self.printed)
+        # The renders may hold an object nobody listed.
+        self.assertEqual(self.score(labels, lines, links, all_scope=False)["invented_unpriced"], partly(1, 3))
+        self.assertEqual(self.score(labels, lines)["invented_unpriced"], NOT_MEASURED)
+
+    def test_duplicates_are_partial_while_a_line_is_for_an_object_nobody_listed(self) -> None:
+        lines, links = [line("a", "syn-001"), line("b", "syn-009")], {"a": 1, "b": None}
+        for all_scope, expected in ((True, measured(0, 2)), (False, partly(0, 2))):
+            self.assertEqual(self.score([label(1, row="syn-001")], lines, links, all_scope=all_scope)["duplicated_lines"], expected)
+
+    def test_a_unit_agrees_only_when_every_line_of_the_object_has_it(self) -> None:
+        quote = self.score([label(1, row="syn-001", quantity=2, unit="nos")], [line("a", "syn-001"), line("b", "syn-001", 1, "lot")], {"a": 1, "b": 1})
+        self.assertEqual((quote["unit_agrees"], quote["quantity_agrees"]), (measured(0, 1), measured(0, 1)))
+
     def test_scope_an_engine_leaves_out_does_not_lift_its_size_score(self) -> None:
         # 9 of 10 sizes right read worse than 5 right with 5 objects left out (PR 565 G2 L3).
         labels = [label(number, row=None, quantity=number, unit="nos") for number in range(1, 11)]
@@ -393,6 +436,57 @@ class LikeObjectTests(ScoreCase):
                 quote = self.score(labels, lines, {"a": 1})
                 self.assertEqual(quote["to_check"][-1], {"result": "wrong_size", "label_id": "label-1", "line_number": 1})
 
+    def test_a_row_too_large_for_its_wall_can_be_labelled_as_it_is(self) -> None:
+        # The back wall of 24 quoted as 36, and the side wall of 12 left out: 36 is also both walls (PR 565 G2 L13).
+        walls = [label(1, row="syn-001", quantity=24, unit="sqm"), label(2, row="syn-001", quantity=12, unit="sqm")]
+        lines = [line("a", "syn-001", 36, "sqm")]
+        self.assert_refused('add "only_these": true', [job(*walls)], [result(*lines)], [("job-01", "one_stage", {"a": 1})])
+        quote = self.score(walls, lines, {"a": 1}, only_these=("a",))
+        self.assertEqual((quote["covered_matched"], quote["quantity_agrees"], quote["left_out"]), (measured(1, 2), measured(0, 2), measured(1, 2)))
+
+    def test_like_objects_a_row_holds_are_asked_for_whatever_their_sizes(self) -> None:
+        walls = [label(number, row="syn-001", quantity=quantity, unit="sqm") for number, quantity in enumerate((10, 24, 12), start=1)]
+        # 34 is the walls of 10 and 24; the wall of 12 in the list hid that. 46 is all three.
+        for quoted in (34, 22, 46):
+            self.assert_refused("links.quotes[0].lines[0].label_id must list every like object", [job(*walls)],
+                                [result(line("a", "syn-001", quoted, "sqm"))], [("job-01", "one_stage", {"a": 1})])
+        # A like object counted in another unit is not in a row of 2.
+        counters = [label(1, row="syn-001", quantity=1, unit="nos"), label(2, row="syn-001", quantity=1, unit="lot")]
+        self.assertEqual(self.score(counters, [line("a", "syn-001", 2)], {"a": 1})["left_out"], measured(1, 2))
+
+    def test_quantity_beyond_every_object_shows_in_a_size(self) -> None:
+        for name, labels, sizes in (("two wanted", self.pair(), measured(1, 2)), ("one of them kept out", self.pair(excluded=True), measured(0, 1))):
+            with self.subTest(name):
+                quote = self.score(labels, [line("a", "syn-001", 10)], {"a": (1, 2)})
+                self.assertEqual((quote["quantity_agrees"], [entry["result"] for entry in quote["to_check"]]), (sizes, ["wrong_size"]))
+
+    def test_walls_of_different_sizes_cannot_turn_the_gate_by_their_order(self) -> None:
+        # One engine quotes both walls, one a little short; the other leaves the small one out (PR 565 G2 M7).
+        for small, large in ((1, 2), (2, 1)):
+            walls = [label(small, row="syn-001", quantity=12, unit="sqm"), label(large, row="syn-001", quantity=24, unit="sqm")]
+            code, report, printed = self.run_score([job(*sorted(walls, key=lambda wall: wall["size"]["label_id"]))], [
+                result(line("a", "syn-001", 12, "sqm"), line("b", "syn-001", 20, "sqm")),
+                result(line("a", "syn-001", 24, "sqm"), engine="two_stage"),
+            ], [("job-01", "one_stage", {"a": (1, 2), "b": (1, 2)}), ("job-01", "two_stage", {"a": (1, 2)})])
+            self.assertEqual(code, 0, printed)
+            self.out.unlink()
+            one, two = report["quotes"]
+            self.assertEqual((one["covered_matched"], two["covered_matched"]), (measured(2, 2), measured(1, 2)))
+            self.assertEqual([entry["label_id"] for entry in (*one["to_check"], *two["to_check"])], [f"label-{large}", f"label-{small}"])
+
+    def test_more_like_objects_than_the_sizes_can_tell_apart_are_refused_not_left_hanging(self) -> None:
+        walls = [label(number, row="syn-001", quantity=10 + number / 7, unit="sqm") for number in range(1, 13)]
+        lines = [line(str(number), "syn-001", 9 + number / 3, "sqm") for number in range(1, 13)]
+        every = {str(number): tuple(range(1, 13)) for number in range(1, 13)}
+        self.assert_refused("links.quotes[0].lines: one list joins too many", [job(*walls)], [result(*lines)], [("job-01", "one_stage", every)])
+        self.assert_refused("job-01 one_stage: too many different lines", [job(*walls)], [result(*lines)])
+        # Eight of each, linked to their own objects, or quoted at their sizes, they score.
+        eight = self.score(walls[:8], lines[:8], {str(number): tuple(range(1, 9)) for number in range(1, 9)})
+        self.assertEqual((eight["covered_matched"], eight["left_out"]), (measured(8, 8), measured(0, 8)))
+        own = self.score(walls, lines, {str(number): number for number in range(1, 13)})
+        exact = self.score(walls, [line(str(number), "syn-001", 10 + number / 7, "sqm") for number in range(1, 13)], every)
+        self.assertEqual((own["covered_matched"], exact["quantity_agrees"]), (measured(12, 12), measured(12, 12)))
+
     def test_a_row_stands_only_for_as_many_objects_as_its_quantity(self) -> None:
         # Two counters quoted where there are three: one is left out, however the two are written or linked.
         one, two = [line("a", "syn-001", 2)], [line("a", "syn-001"), line("b", "syn-001")]
@@ -415,6 +509,8 @@ class LikeObjectTests(ScoreCase):
              {"a": (1, 2), "b": (1, 2)}, measured(1, 2)),
             ("the wall again in another unit", [label(1, row="syn-001", quantity=24, unit="sqm")],
              [line("a", "syn-001", 24, "sqm"), line("b", "syn-001", 1, "lot")], {"a": 1, "b": 1}, measured(0, 1)),
+            ("the object again with a wrong row", [label(1, row="syn-001", quantity=1, unit="nos")],
+             [line("a", "syn-001"), line("b", "syn-009")], {"a": 1, "b": 1}, measured(1, 1)),
             ("the object again without a price", [label(1, row="syn-001", quantity=1, unit="nos")],
              [line("a", "syn-001"), line("b", None)], {"a": 1, "b": 1}, measured(1, 1)),
         ):
@@ -463,10 +559,11 @@ class LikeObjectTests(ScoreCase):
         }, {"covered_matched": measured(2, 2), "quantity_agrees": measured(2, 2)})
 
     def test_sizes_nobody_can_share_out_are_not_judged(self) -> None:
-        # One of the two walls has no area, so 40 sqm for both says nothing about the first one's 24.
+        # One of the two walls has no area, so 40 sqm for both says nothing about the first one's 24,
+        # nor whether the second one was quoted at all.
         quote = self.score([label(1, row="syn-001", quantity=24, unit="sqm"), label(2, row="syn-001")],
                            [line("a", "syn-001", 40, "sqm")], {"a": (1, 2)})
-        self.assertEqual((quote["covered_matched"], quote["quantity_agrees"]), (measured(2, 2), NOT_MEASURED))
+        self.assertEqual((quote["covered_matched"], quote["left_out"], quote["quantity_agrees"]), (partly(2, 2), partly(0, 2), NOT_MEASURED))
 
     def test_like_objects_score_the_same_without_links_too(self) -> None:
         for labels in (self.pair(), [label(1, row="syn-001", quantity=2, unit="nos")]):
@@ -481,6 +578,122 @@ class LikeObjectTests(ScoreCase):
         quote = self.score(self.pair(), [line("a", "syn-001", 2)], {"a": (1, 2)}, staff_links={"x": 1, "y": 2}, staff_final={
             "same_draft": False, "outcome": outcome(line("x", "syn-001"), line("y", "syn-001"))})
         self.assertEqual(quote["line_value_difference"], {"status": "measured", "pct": 0.0})
+
+
+class EveryOrderTests(unittest.TestCase):
+    """The order labels and lines are listed in, and the numbers they got, never change a score (PR 565 G2 M7)."""
+
+    KEYS = ("covered_matched", "left_out", "quantity_agrees", "wrong_matches", "duplicated_lines")
+
+    @staticmethod
+    def wall(quantity: float | None, *rows: str, mapping: str = "direct", excluded: bool = False) -> score.Label:
+        return score.Label("", quantity, "sqm" if quantity else "", mapping, frozenset(rows or ("r1",)), excluded)
+
+    @staticmethod
+    def row(quantity: float, row_id: str | None = "r1", unit: str = "sqm") -> score.Line:
+        return score.Line(0, "", row_id, quantity, unit, None, "priced" if row_id else "unresolved", True)
+
+    def figures(self, labels: tuple, lines: tuple, *, linked: bool = True) -> dict[str, score.Metric]:
+        """The score with every line linked to every label, numbered in the order given."""
+        labels = tuple(score.replace(label, label_id=f"label-{number}") for number, label in enumerate(labels, start=1))
+        lines = tuple(score.replace(line, number=number, line_id=f"line-{number}") for number, line in enumerate(lines, start=1))
+        scorer = score.Scorer(score.Job("job-01", None, True, labels), lines)
+        return (scorer.by_links({line.line_id: tuple(label.label_id for label in labels) for line in lines}) if linked
+                else scorer.by_row_ids()).metrics
+
+    def test_each_row_goes_to_the_objects_it_fits_in_every_order(self) -> None:
+        wall, row = self.wall, self.row
+        # Covered, left out, sizes right, wrong matches and duplicates, worked out by hand.
+        for name, labels, lines, expected in (
+            ("only the large wall quoted", (wall(12), wall(24)), (row(24),), ((1, 2), (1, 2), (1, 2), (0, 1), (0, 1))),
+            ("only the small wall quoted", (wall(12), wall(24)), (row(12),), ((1, 2), (1, 2), (1, 2), (0, 1), (0, 1))),
+            ("only the large one, of three", (wall(12), wall(24), wall(6)), (row(24),), ((1, 3), (2, 3), (1, 3), (0, 1), (0, 1))),
+            ("the large one read too large", (wall(12), wall(24)), (row(26),), ((1, 2), (1, 2), (0, 2), (0, 1), (0, 1))),
+            ("one row for both", (wall(12), wall(24)), (row(36),), ((2, 2), (0, 2), (2, 2), (0, 1), (0, 1))),
+            ("one row for both, a little short", (wall(12), wall(24)), (row(35),), ((2, 2), (0, 2), (1, 2), (0, 1), (0, 1))),
+            ("one row as close to one wall as to both", (wall(12), wall(24)), (row(30),), ((1, 2), (1, 2), (0, 2), (0, 1), (0, 1))),
+            ("a row of one wall's size that two others make up too", (wall(12), wall(24), wall(36)), (row(36),),
+             ((1, 3), (2, 3), (1, 3), (0, 1), (0, 1))),
+            ("two of three walls in one row", (wall(10), wall(12), wall(8)), (row(18),), ((2, 3), (1, 3), (2, 3), (0, 1), (0, 1))),
+            ("one exact, one short", (wall(12), wall(24)), (row(12), row(20)), ((2, 2), (0, 2), (1, 2), (0, 2), (0, 2))),
+            ("split elsewhere, right in total", (wall(12), wall(24)), (row(20), row(16)), ((2, 2), (0, 2), (2, 2), (0, 2), (0, 2))),
+            ("both far off, each its own wall", (wall(12), wall(24)), (row(24), row(5)), ((2, 2), (0, 2), (1, 2), (0, 2), (0, 2))),
+            ("one of two walls in two rows", (wall(24), wall(24)), (row(14), row(10)), ((1, 2), (1, 2), (1, 2), (0, 2), (0, 2))),
+            ("three walls all short", (wall(24), wall(24), wall(24)), (row(20), row(20), row(20)), ((3, 3), (0, 3), (0, 3), (0, 3), (0, 3))),
+            ("both in one row, and a row on top", (wall(12), wall(24)), (row(36), row(5)), ((2, 2), (0, 2), (1, 2), (0, 2), (1, 2))),
+            ("a wrong row of the large wall's size", (wall(12), wall(24)), (row(24, "r9"), row(18)), ((1, 2), (0, 2), (1, 2), (1, 2), (0, 2))),
+            ("the right row nearest a wall a wrong row fits", (wall(12), wall(24)), (row(24, "r9"), row(22)), ((1, 2), (0, 2), (0, 2), (1, 2), (0, 2))),
+            ("rows for walls with a row each", (wall(12), wall(24, "r2")), (row(24), row(12, "r2")), ((2, 2), (0, 2), (0, 2), (0, 2), (0, 2))),
+            ("a right row before unpriced ones", (wall(1), wall(1)), (row(2), row(1, None), row(1, None)),
+             ((2, 2), (0, 2), (2, 2), (0, 1), (2, 3))),
+            ("a wall staff kept out, quoted", (wall(24), wall(12, excluded=True)), (row(12),), ((0, 1), (1, 1), (0, 1), (0, 1), (0, 1))),
+            ("a like wall staff kept out, one quoted", (wall(24), wall(24, excluded=True)), (row(24),), ((1, 1), (0, 1), (1, 1), (0, 1), (0, 1))),
+            ("a like wall staff kept out, one quoted short", (wall(24), wall(24, excluded=True)), (row(20),), ((1, 1), (0, 1), (0, 1), (0, 1), (0, 1))),
+            ("both quoted though one was kept out", (wall(24), wall(12, excluded=True)), (row(36),), ((1, 1), (0, 1), (1, 1), (0, 1), (0, 1))),
+            # Ten times what both need is too large for the wall staff wanted (PR 565 G2 L9).
+            ("far too much, with one kept out", (wall(24), wall(12, excluded=True)), (row(360),), ((1, 1), (0, 1), (0, 1), (0, 1), (0, 1))),
+            ("rows for two walls nobody sized", (wall(None), wall(None, "r2")), (row(10, "r2"), row(11)),
+             ((2, 2), (0, 2), (None, None), (0, 2), (0, 2))),
+        ):
+            for labels_listed, lines_listed in itertools.product(itertools.permutations(labels), itertools.permutations(lines)):
+                with self.subTest(name, labels=[label.quantity for label in labels_listed], lines=[line.quantity for line in lines_listed]):
+                    metrics = self.figures(labels_listed, lines_listed)
+                    self.assertEqual(tuple((metrics[key].count, metrics[key].of) for key in self.KEYS), expected)
+
+    def test_no_order_changes_any_figure(self) -> None:
+        # Every mix of two or three objects and one or two lines: sizes that differ, like ones, one staff kept out, one
+        # with no size, one with a second valid row and one nobody settled.
+        labels = (self.wall(24), self.wall(12), self.wall(12, excluded=True), self.wall(None), self.wall(12, "r1", "r2", mapping="alternatives"),
+                  self.wall(6, mapping="uncertain"))
+        lines = (self.row(24), self.row(12), self.row(30), self.row(12, None), self.row(18, "r2"), self.row(1, unit="lot"))
+        mixes = itertools.product(
+            [mix for count in (2, 3) for mix in itertools.combinations_with_replacement(range(len(labels)), count)],
+            [mix for count in (1, 2) for mix in itertools.combinations_with_replacement(range(len(lines)), count)])
+        for label_mix, line_mix in mixes:
+            for linked in (True, False):
+                found = {tuple(self.figures(tuple(labels[index] for index in listed), tuple(lines[index] for index in quoted),
+                                            linked=linked).items())
+                         for listed in set(itertools.permutations(label_mix)) for quoted in set(itertools.permutations(line_mix))}
+                self.assertEqual(len(found), 1, (label_mix, line_mix, linked))
+
+    def test_no_order_changes_any_figure_when_lines_are_linked_to_some_objects_only(self) -> None:
+        # Objects and lines that look the same are told apart by their links, never by their numbers.
+        wall, row = self.wall, self.row
+        some = [chosen for count in (1, 2, 3) for chosen in itertools.combinations(range(3), count)]
+        for labels, lines in (
+            ((wall(12), wall(12), wall(12, excluded=True)), (row(24), row(5))),
+            ((wall(12), wall(24), wall(12)), (row(12), row(30))),
+            ((wall(None), wall(None), wall(12)), (row(10), row(10, None))),
+            ((wall(None), wall(None), wall(None, "r2")), (row(10), row(10, "r2"))),
+            ((wall(1), wall(1), wall(1)), (row(12), row(5, "r9", "lot"))),
+        ):
+            for links in itertools.product(some, repeat=len(lines)):
+                found = set()
+                for listed in itertools.permutations(range(3)):
+                    for quoted in itertools.permutations(range(len(lines))):
+                        numbered = tuple(score.replace(labels[index], label_id=f"label-{number}") for number, index in enumerate(listed))
+                        ordered = tuple(score.replace(lines[index], number=number, line_id=f"line-{number}") for number, index in enumerate(quoted, start=1))
+                        scored = score.Scorer(score.Job("job-01", None, True, numbered), ordered).by_links(
+                            {line.line_id: tuple(f"label-{listed.index(place)}" for place in links[index]) for line, index in zip(ordered, quoted)})
+                        found.add(tuple(scored.metrics.items()))
+                self.assertEqual(len(found), 1, (labels, lines, links))
+
+    def test_objects_nobody_sized_each_get_the_line_that_can_only_be_theirs(self) -> None:
+        labels = tuple(score.replace(self.wall(None), label_id=f"label-{number}") for number in (1, 2))
+        lines = tuple(score.replace(self.row(10), number=number, line_id=f"line-{number}") for number in (1, 2))
+        for either, only in (("line-1", "line-2"), ("line-2", "line-1")):
+            for own in ("label-1", "label-2"):
+                metrics = score.Scorer(score.Job("job-01", None, True, labels), lines).by_links({either: ("label-1", "label-2"), only: (own,)}).metrics
+                self.assertEqual((metrics["covered_matched"], metrics["duplicated_lines"]), (score.Metric.measured(2, 2), score.Metric.measured(0, 2)))
+
+    def test_a_line_stands_only_for_the_objects_it_is_linked_to(self) -> None:
+        labels = tuple(score.replace(self.wall(quantity), label_id=f"label-{quantity}") for quantity in (12, 24))
+        lines = tuple(score.replace(self.row(12), number=number, line_id=f"line-{number}") for number in (1, 2))
+        # The first 12 is for the large wall, as the person said, so the second is the small one.
+        score_ = score.Scorer(score.Job("job-01", None, True, labels), lines).by_links({"line-1": ("label-24",), "line-2": ("label-12", "label-24")})
+        self.assertEqual((score_.metrics["covered_matched"], score_.metrics["quantity_agrees"]),
+                         (score.Metric.measured(2, 2), score.Metric.measured(1, 2)))
+        self.assertEqual(score_.to_check, [{"result": "wrong_size", "label_id": "label-24", "line_number": 1}])
 
 
 class RowIdScoreTests(ScoreCase):
@@ -572,6 +785,12 @@ class StaffAndCostTests(ScoreCase):
                 corrections = report["quotes"][0]["staff_corrections"]
                 self.assertEqual({name: count for name, count in corrections.items() if count},
                                  {"status": "measured", "quote_lines": 5, "note_lines": 2, "lines_corrected": 5, key: 5})
+
+    def test_an_unpriced_line_with_a_row_that_staff_dropped_is_a_removal_not_a_note(self) -> None:
+        quote = self.score([label(1, row="syn-001")], [line("a", "syn-001"), line("n", "syn-002", None, "", billable=False, status="unresolved")],
+                           staff_final=self.staff_final(line("a", "syn-001")))
+        self.assertEqual({key: count for key, count in quote["staff_corrections"].items() if count},
+                         {"status": "measured", "quote_lines": 2, "lines_corrected": 1, "line_removed": 1})
 
     def test_a_hand_price_in_place_of_a_row_and_a_note_staff_sized_are_corrections(self) -> None:
         quote = self.score([label(1, row="syn-001")], [line("a", "syn-001"), line("n", None, None, "", billable=False)],
@@ -811,6 +1030,38 @@ class LabelStageTests(ScoreCase):
         self.assertEqual((code, report["labels_frozen"], report["quotes"][0]["wrong_matches"]),
                          (0, "matches_posted_digest", measured(1, 2)), printed)
 
+    def test_only_the_last_label_file_s_digest_proves_the_labels_final(self) -> None:
+        # The scope file stays the same however its objects' rows are rewritten later.
+        jobs, answer = [job(label(1, row="syn-001"))], [result(line("a", "syn-001"))]
+        files = self.label_files([stage_file(stage, jobs) for stage in score.STAGES])
+        for path in files[:-1]:
+            self.assert_refused("--posted-digest is not the digest of the last label file", jobs, answer, posted=digest_of(path))
+        self.assertEqual(self.run_score(jobs, answer, posted=digest_of(files[-1]))[0], 0)
+
+    def test_what_would_leave_a_gate_without_an_answer_is_named_before_the_run(self) -> None:
+        # One object of ten jobs without a size makes the size figure partial for all of them (PR 565 G2 L14).
+        jobs = [job(label(1, row="syn-001", quantity=1, unit="nos"), label(2, row="syn-002", **({"quantity": 1, "unit": "nos"} if number != 3 else {})),
+                    label(3, row="syn-003", excluded=True), job_id=f"job-{number:02d}") for number in range(1, 11)]
+        jobs[4]["labels"][0] = label(1, quantity=1, unit="nos")
+        jobs[6]["all_scope"] = False
+        points = [{"job_id": "job-03", "label_id": "label-2", "point": "no_size"}, {"job_id": "job-05", "label_id": "label-1", "point": "undecided"},
+                  {"job_id": "job-07", "label_id": None, "point": "scope_not_listed"}]
+        said = "no quantity or no unit: job-03 label-2; undecided (uncertain): job-05 label-1; not every object listed: job-07."
+        files = self.label_files([stage_file(stage, jobs) for stage in score.STAGES])
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(score.main(["--labels", *map(str, files), "--reference", str(REFERENCE_FILE)]), 0)
+        self.assertIn(said, printed.getvalue())
+        code, report, printed = self.run_score(jobs, [result(line("a", "syn-001"), line("b", "syn-002"), job_id=one["job_id"]) for one in jobs],
+                                               [(one["job_id"], "one_stage", {"a": 1, "b": 2}) for one in jobs])
+        self.assertEqual((code, report["open_points"]), (0, points), printed)
+        self.assertIn(said, printed)
+        self.assertEqual([report["engines"][0][key]["status"] for key in ("covered_matched", "quantity_agrees")], ["partly_measured"] * 2)
+        # With everything settled there is nothing to say.
+        self.out.unlink()
+        code, report, printed = self.run_score(jobs[:2], [result(line("a", "syn-001"))])
+        self.assertEqual((report["open_points"], "Still open" in printed), ([], False))
+
     def test_jobs_the_owner_has_not_confirmed_are_said(self) -> None:
         _code, _report, printed = self.run_score(
             [job(label(1, row="syn-001")), job(label(1, row="syn-001"), job_id="job-02", owner_confirmed=False)],
@@ -894,6 +1145,36 @@ class RefusalTests(ScoreCase):
         self.out.write_text("{}", encoding="utf-8")
         code, report, printed = self.run_score([job(label(1, row="syn-001"))], [result(line("a", "syn-001"))])
         self.assertEqual((code, report), (2, {}), printed)
+
+    def test_a_refusal_says_where_and_what_in_plain_words(self) -> None:
+        good = stage_file("scope", [job(label(1, row="syn-001", quantity=2, unit="nos"), label(2, row=None))])
+        lines = json.dumps({"previous_digest": None, **good}, indent=1).split("\n")
+        second = next(index for index, text in enumerate(lines) if "label-2" in text)
+        entry = good["jobs"][0]["labels"][0]
+
+        def changed(**fields: object) -> bytes:
+            return json.dumps({"previous_digest": None, **good, "jobs": [{**good["jobs"][0], "labels": [{**entry, **fields}]}]}).encode()
+
+        comma = [*lines[:second], lines[second].replace(",", ""), *lines[second + 1:]]
+        for name, content, said in (
+            ("a missing comma", "\n".join(comma).encode(), f"--labels file 1 stops making sense as JSON at line {second + 2}, column"),
+            ("another encoding", "\n".join([*lines[:3], f'"{CANARY} caf\u00e9"']).encode("latin-1"), "--labels file 1 holds a character it cannot read at line 4"),
+            ("no such file", None, "--labels file 1 cannot be opened"),
+            ("a quantity of nothing", changed(quantity=0), "scope labels.jobs[0].labels[0].quantity must be a number above 0"),
+            ("a made-up label id", changed(label_id=CANARY), "scope labels.jobs[0].labels[0].label_id must be label-<number>"),
+            ("a field of another stage", changed(**{CANARY: 1}), "scope labels.jobs[0].labels[0] holds a field that does not belong there: field 5 of 5"),
+            ("a field left out", json.dumps({**good, "jobs": [{"job_id": "job-01", "labels": []}], "previous_digest": None}).encode(),
+             "scope labels.jobs[0] lacks all_scope_listed"),
+        ):
+            with self.subTest(name):
+                path = self.dir / "typed.json"
+                path.write_bytes(content) if content is not None else path.unlink()
+                printed = io.StringIO()
+                with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                    code = score.main(["--labels", str(path), "--reference", str(REFERENCE_FILE)])
+                self.assertEqual(code, 2)
+                self.assertIn(said, printed.getvalue())
+                self.assertNotIn(CANARY, printed.getvalue())
 
     def test_an_unreadable_file_prints_no_content(self) -> None:
         broken = self.dir / "broken.json"
@@ -1005,11 +1286,11 @@ class GoldenSetTest(ScoreCase):
         expected = {
             "one_stage": {"covered_matched": (3, 6), "missed": (3, 6), "left_out_with_match": (1, 6), "unpriced_with_match": (1, 6),
                           "wrong_matches": (4, 9), "unjudged_matches": (0, 9), "excluded_scope_matches": (1, 6), "abstained": (1, 2),
-                          "derivation_unpriced": (0, 1), "uncertain_labels": (0, 10), "left_out": (1, 9), "duplicated_lines": (1, 11),
+                          "derivation_unpriced": (0, 1), "uncertain_labels": (0, 10), "left_out": (1, 9), "duplicated_lines": (1, 11), "invented_unpriced": (0, 11),
                           "quantity_agrees": (4, 6), "unit_agrees": (6, 6)},
             "two_stage": {"covered_matched": (6, 6), "missed": (0, 6), "left_out_with_match": (0, 6), "unpriced_with_match": (0, 6),
                           "wrong_matches": (0, 6), "unjudged_matches": (0, 6), "excluded_scope_matches": (0, 1), "abstained": (2, 2),
-                          "derivation_unpriced": (1, 1), "uncertain_labels": (0, 10), "left_out": (0, 9), "duplicated_lines": (0, 9),
+                          "derivation_unpriced": (1, 1), "uncertain_labels": (0, 10), "left_out": (0, 9), "duplicated_lines": (0, 9), "invented_unpriced": (0, 9),
                           "quantity_agrees": (6, 6), "unit_agrees": (6, 6)},
         }
         self.assertEqual([set(metrics) for metrics in expected.values()], [set(score.METRICS)] * 2)

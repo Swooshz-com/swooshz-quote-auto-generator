@@ -2179,7 +2179,12 @@ line fields.
 - A figure that rests on an undecided, unlisted or unsized label is
   `partly_measured`, never a clean score.
 - Like objects score the same as one row of 2 or as two rows, with one label or
-  two, with links or without; a further line is a duplicate and a wrong size.
+  two, with links or without; a further line for the right row is a duplicate and
+  a wrong size. Every order of the labels and lines gives the same figures, tried
+  on every small mix of sizes, kept-out and unsized objects.
+- Lines for nothing in the renders are counted whether they have a row or not.
+- Objects without a size and undecided ones are named with their job, when the
+  labels are checked and in the report.
 - A failed or missing job counts against its engine's matches and sizes, never
   for its mean cost or time, and is named with every job's cost and time. An
   engine with no result at all is named. Line value differences that cancel in a

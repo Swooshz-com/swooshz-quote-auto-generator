@@ -19,7 +19,8 @@ Run the commands below there first, as they are. For real jobs, copy the example
 private store, change them step by step, and write the full path of this repository in place of `../../..`.
 
 A command that says `These files can be used` found no mistake it can see. Otherwise it says which place in which
-file to correct: `scope labels.jobs[0].labels[2]` is the third object of the first job, since it counts from 0.
+file to correct: `scope labels.jobs[0].labels[2]` is the third object of the first job, since it counts from 0. When
+a comma, quote or bracket is wrong, it says the line and column instead, counted from 1 as editors do.
 
 A **digest** is a fingerprint of a file (`sha256:` and 64 characters). Any change to the file, even saving it
 again in another editor, gives it another digest. So once a step is done, leave its file alone.
@@ -37,7 +38,9 @@ the staff quote or the pricing reference. List every object the quote should pri
 
 - Describe it in `seen_as` in your own words, so you can find it again.
 - Give a `quantity` and `unit` wherever the renders or the brief allow: 18 `sqm` of wall, 4 `nos` chairs, 1 `nos`
-  for a single counter. Leave both out when nobody can tell. An object without a size is not checked for size.
+  for a single counter. Leave both out when nobody can tell, but first read
+  [Objects nobody can size or settle](#objects-nobody-can-size-or-settle). Write a unit as you like: `sq. m`, `SQM` and
+  `square metres` are all `sqm`; `each` and `pcs` are `nos`; `m`, `metre`, `m run` and `m length` are one length.
 - Two like objects can be one label of 2 or two labels of 1: either is fine, and so is a quote with one row of 2
   or two rows. Use two labels when they might be told apart, such as a left and a right counter.
 - Set `all_scope_listed` to `true` only when nothing is left unlisted.
@@ -48,7 +51,7 @@ Then check the file, which also shows its digest for `previous_digest` in the ne
 
 **3. Look each object up, in `mapped.json`.** Search the whole reference for every object of `scope.json`, no more
 and no fewer, and give it a `mapping` and its `rows` ([table below](#the-label-files)). Use `uncertain` when you
-cannot settle it: a guess makes the score wrong, while an unsettled object only makes it partial. Then:
+cannot settle it: a guess makes the score wrong, while an undecided object only makes it partial. Then:
 
     python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json
 
@@ -57,6 +60,8 @@ what staff deliberately kept out of the quote `"excluded": true`. Nothing may be
 through each job, and only their yes turns its `owner_confirmed` to `true`. Then:
 
     python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json confirmed.json
+
+If it prints a line that starts `Still open`, settle those places before step 5.
 
 **5. Post the digest, then run the engines.** Post the `confirmed labels` digest the last command showed as a
 comment on this repository's GitHub issue "Better price-reference matching in the AI analysis, with exhibition trade know-how (curved from straight)",
@@ -69,10 +74,14 @@ three files as they are. After the run, whoever ran it gives you `results.json`.
 and `results.json`, then every line of every quote by its `line_id`, with the object it stands for in `label_id`:
 
 - one object: `"label-1"`;
-- like objects: every line for any of them gets the same list, such as `["label-2", "label-3"]`, whether the
-  quote has one row of 2 or two rows. The scorer shares the quantity out, and refuses a row of 2 that is linked
-  to only one of two like objects when no line is linked to the other;
+- like objects that the line is for together, or that you cannot tell apart: a list, such as
+  `["label-2", "label-3"]`, on every line for any of them. The scorer works out from the sizes which line holds
+  which object ([how](#how-lines-are-shared-out)). When you can tell which object a line is for, name only that one;
 - nothing in the renders: `null`.
+
+The scorer refuses a line that is linked to one object but quotes exactly enough for a like one that has no line:
+one row of 2 for two like counters belongs to both. If the line really is for the one object, only quoted too large,
+say so: `{"line_id": "back-wall", "label_id": "label-1", "only_these": true}`.
 
 Judge what the line is for, not whether its row or price is right: the scorer does that. Take the digest after
 `--posted-digest` from the comment on the issue, not from your file:
@@ -81,13 +90,33 @@ Judge what the line is for, not whether its row or price is right: the scorer do
 
 For the example it prints, among other lines:
 
-    one_stage: 2 jobs, 0 failed, 0 missing; covered lines matched 4 of 5; left out though a row exists 0 of 5; unpriced though a row exists 0 of 5; wrong matches 1 of 5; quantities right 5 of 7; units right 6 of 7; duplicated lines 0 of 7; labels not settled 0 of 8
-    two_stage: 2 jobs, 0 failed, 0 missing; covered lines matched 5 of 5; left out though a row exists 0 of 5; unpriced though a row exists 0 of 5; wrong matches 0 of 4; quantities right 7 of 7; units right 7 of 7; duplicated lines 0 of 6; labels not settled 0 of 8
+    one_stage: 2 jobs, 0 failed, 0 missing; covered lines matched 4 of 5; left out though a row exists 0 of 5; unpriced though a row exists 0 of 5; wrong matches 1 of 5; quantities right 5 of 7; units right 6 of 7; duplicated lines 0 of 7; invented lines left unpriced 1 of 7; labels not settled 0 of 8
+    two_stage: 2 jobs, 0 failed, 0 missing; covered lines matched 5 of 5; left out though a row exists 0 of 5; unpriced though a row exists 0 of 5; wrong matches 0 of 4; quantities right 7 of 7; units right 7 of 7; duplicated lines 0 of 6; invented lines left unpriced 0 of 6; labels not settled 0 of 8
 
-Here `one_stage` priced the low chairs as bar stools (the wrong match), quoted 10 sqm of a 12 sqm wall, and left
-out the curved counter. The two like counters are right in both quotes: two rows in one, one row of 2 in the other.
+Here `one_stage` priced the low chairs as bar stools (the wrong match), quoted 10 sqm of a 12 sqm wall, left
+out the curved counter, and listed a ceiling sign that is not in the renders. The two like counters are right in
+both quotes: two rows in one, one row of 2 in the other.
 `score.json` names each of these places under `to_check`. A report is never overwritten: delete the example's
 `score.json` to run the command again.
+
+## Objects nobody can size or settle
+
+One object without a size keeps the size figures `partly_measured` for both engines and all the jobs, and one
+`uncertain` object does the same to `covered_matched`. Such a figure answers no gate, so the paid run could end without
+an answer. Checking or scoring prints each such place in a line that starts `Still open`, and the report lists them
+under `open_points`: `no_size` (no quantity or no unit), `undecided`, or `scope_not_listed` for a whole job.
+
+Settle them while the labels can still change, before the digest is posted:
+
+1. **No size:** look in the brief, the floor plan and the other views, and in step 4 in staff's final quote. A thing
+   that is counted always has a size: how many there are, in `nos`.
+2. **Undecided:** go through the reference again with someone who prices from it. When no row fits, the answer is
+   `no_row`, not `uncertain`.
+3. **Still open after that:** do not post the digest yet. Ask the owner how that object is to be read, and write down
+   the answer with the digest. The scorer does not choose: it never leaves such an object out by itself.
+
+An object staff kept out (`"excluded": true`) needs neither, unless one line could be for it and a like object to be
+quoted: then give both a size.
 
 ## The label files
 
@@ -143,8 +172,8 @@ anything. Whoever reads the report checks that the digest and the comment's time
   it from this very draft.
 
 `links.json` (`sqag-quote-links/v1`) holds `labels_digest`, `results_digest` and, per quote, every `line_id` with
-its `label_id`. `staff_lines` does the same for staff's final quote when it came from another draft and its value
-is to be compared line by line. A changed label or quote file makes the links invalid.
+its `label_id`, and `only_these` where a line is for nothing but the objects it names. `staff_lines` names the lines
+and labels of staff's final quote when it came from another draft and its value is to be compared line by line. A changed label or quote file makes the links invalid.
 
 Without links the scorer can only compare the matched rows as a set. Two swapped rows then look right, so
 those figures read `partly_measured` and prove no target.
@@ -173,6 +202,7 @@ still named, with `no_results` true and every job missing.
 | `abstained`, `derivation_unpriced` | `no_row` and `derivation_only` labels that the quote listed and left unpriced |
 | `uncertain_labels` | labels the person could not settle |
 | `duplicated_lines` | lines charged on top of everything their objects need |
+| `invented_unpriced` | lines with no reference row for nothing in the renders, notes not counted; one with a row is in `wrong_matches` |
 | `excluded_scope_matches` | right rows for excluded objects |
 | `quantity_agrees`, `unit_agrees` | labels quoted at their size, all their lines added up; one left out does not agree, and neither does the same number in another unit |
 | `staff_corrections` | what staff changed, only when their quote was edited from this draft |
@@ -182,13 +212,28 @@ still named, with `no_results` true and every job missing.
 | `paired_cost`, `paired_time` | the same for both engines, over only the jobs both of them drafted |
 | `priced_from_reference` | per quote, lines priced from a reference row |
 
-Figures about matches count quote lines; the others count labels. So the bases of two engines differ for
-`wrong_matches` and `duplicated_lines`, and are the same for the rest.
+Figures about matches and lines count quote lines; the others count labels. So the bases of two engines differ for
+`wrong_matches`, `duplicated_lines` and `invented_unpriced`, and are the same for the rest.
 
-**Like objects and duplicates.** A line stands for as many of its labels as its quantity covers. When the lines
-already cover every object, a further line is a duplicate. It also makes the size of its object wrong, because
-the customer would pay for both. Where a label has no size, or the lines are in another unit, nobody can tell a
-split row from a double charge: `to_check` then says `possible_duplicate` and the figure is partial.
+<a id="how-lines-are-shared-out"></a>**How lines are shared out.** When lines are linked to a list of objects, the sizes
+say which line holds which object. The order of the labels and lines never matters:
+
+1. A line of exactly one object's size is for that object.
+2. Any other line is for the object, or the objects together, closest to its size; when two choices are as close, for
+   the fewest objects. Walls of 24 and 12 and one line of 36: both. One line of 26: only the 24, quoted too large, and
+   the 12 is left out. Several lines are one object only when they add up to exactly its size.
+3. Every line is for at least one object while one is left. A line with no object left is charged on top.
+4. Lines for the right row choose first, and an object to be quoted goes before one staff kept out when both fit as well.
+
+What is over or short shows as a wrong size. Lines that split like objects elsewhere, such as 20 and 16 for walls of 24
+and 12, are right in total, so both sizes are right. When one of the objects has no size, nobody can tell whether one
+line holds them all: they then count as quoted, and the figures are partial.
+
+**Duplicates.** When the lines already cover every object, a further line is a duplicate. With a right row it also
+makes the size of its object wrong, because the customer would pay for both. With a wrong row it is a wrong match, and
+without a row it charges nothing: neither changes the size the right line has. Where a label has no size, or the lines
+are in another unit, nobody can tell a split row from a double charge: `to_check` then says `possible_duplicate` and
+the figure is partial.
 
 **Staff corrections.** `row_replaced`, `row_added` and `row_removed` are about the reference row.
 `priced_by_hand`, `marked_included` and `left_to_price_later` are what staff did with a line that has no row.
@@ -198,7 +243,7 @@ notes or bare suggestions: they are counted as `note_lines`, not as corrections.
 proof of no wrong matches.
 
 `to_check` lists, by label id and the line's place in the outcome: `wrong_match`, `unjudged_match`,
-`unpriced_with_match`, `left_out`, `duplicated_line`, `possible_duplicate` and `wrong_size`. `paired_runs`
+`unpriced_with_match`, `left_out`, `duplicated_line`, `possible_duplicate`, `invented_line` and `wrong_size`. `paired_runs`
 lists every job with each engine's draft state, cost and time, and the command prints them. Read those: with
 fewer than 20 jobs the nearest-rank p95 is simply the slowest one.
 

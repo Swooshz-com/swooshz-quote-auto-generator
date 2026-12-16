@@ -4,12 +4,12 @@
 It reads, per job and per draft engine, the quote outcome the engine produced
 (`webapp/quote_outcome.py`) and labels a person made in three frozen stages: the objects seen in the
 renders, each object's row in the full pricing reference, and the list reconciled with staff's final
-quote. It counts matches, misses, wrong matches, abstentions, scope left out, duplicated scope, sizes,
+quote. It counts matches, misses, wrong matches, abstentions, scope left out, made up or duplicated, sizes,
 staff corrections, value difference, AI cost and time. File formats and the meaning of every figure:
 docs/quote-engine-score.md.
 
 A figure whose labels or inputs are missing is `not_measured` with null values, never zero, and one that
-rests on labels nobody settled is `partly_measured`. A failed or missing draft is scored as a quote with
+rests on labels nobody settled is `partly_measured`; what nobody settled is named. A failed or missing draft is scored as a quote with
 nothing in it, never dropped, and an engine that returned nothing is named. Matches are judged line by
 line only when a person has linked the quote's lines to the labels (--links); without links the matched
 rows are compared as a set, and those figures are `partly_measured`.
@@ -65,16 +65,19 @@ MAPPINGS = ("direct", "alternatives", "derivation_only", "no_row", "uncertain")
 DRAFTS = ("drafted", "failed", "missing")
 ALIGNMENTS = ("links", "row_ids", "no_quote", "no_labels")
 STATUSES = ("measured", "partly_measured", "not_measured")
-TO_CHECK = ("wrong_match", "unjudged_match", "unpriced_with_match", "left_out", "duplicated_line", "possible_duplicate", "wrong_size")
+TO_CHECK = ("wrong_match", "unjudged_match", "unpriced_with_match", "left_out", "duplicated_line", "possible_duplicate",
+            "invented_line", "wrong_size")
 # What staff put in place of a reference price, by the final line's price status.
 STAFF_PRICES = {"priced": "priced_by_hand", "included": "marked_included", "deferred": "left_to_price_later"}
 CORRECTIONS = ("row_replaced", "row_added", "row_removed", *STAFF_PRICES.values(), "quantity_changed", "unit_changed",
                "line_removed", "line_added")
 CORRECTION_COUNTS = ("quote_lines", "note_lines", "lines_corrected", *CORRECTIONS)
 FREEZE = ("matches_posted_digest", "not_checked")
+# What keeps a figure partly measured, in the words the command prints.
+OPEN_POINTS = {"no_size": "no quantity or no unit", "undecided": "undecided (uncertain)", "scope_not_listed": "not every object listed"}
 METRICS = ("covered_matched", "missed", "left_out_with_match", "unpriced_with_match", "wrong_matches", "unjudged_matches",
            "excluded_scope_matches", "abstained", "derivation_unpriced", "uncertain_labels", "left_out", "duplicated_lines",
-           "quantity_agrees", "unit_agrees")
+           "invented_unpriced", "quantity_agrees", "unit_agrees")
 HOW_TO_READ = {
     "not_measured": "Not measured means unknown, never zero: a label kind, a link or an input is missing.",
     "partly_measured": "Partly measured counts rest on labels that are not all settled, listed or sized, cover only some "
@@ -91,6 +94,10 @@ PATTERNS = {
     "stamp": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"),
     "text": re.compile(r"[^\r\n]{1,300}"),
 }
+PATTERN_WORDS = {
+    "job": "job-<number>, or quote- and 24 characters of 0-9 and a-f", "label": "label-<number>",
+    "digest": "sha256: and 64 characters of 0-9 and a-f", "text": "one line of text, 1 to 300 characters",
+}
 SIZE_SHAPE = {"label_id": "label", "seen_as": "text?", "quantity": "positive?", "unit": "text?"}
 MAPPING_SHAPE = {"mapping": ("enum", set(MAPPINGS)), "rows": ["text"]}
 
@@ -98,7 +105,7 @@ MAPPING_SHAPE = {"mapping": ("enum", set(MAPPINGS)), "rows": ["text"]}
 def _stage_shape(stage: str, job: dict[str, Any], label: dict[str, Any]) -> counts_report.Shape:
     return counts_report.Shape({
         "schema": ("const", LABELS_SCHEMA), "stage": ("const", stage), "previous_digest": "digest?",
-        "jobs": [{"job_id": "job", **job, "labels": [label]}]}, PATTERNS, f"{stage} labels")
+        "jobs": [{"job_id": "job", **job, "labels": [label]}]}, PATTERNS, f"{stage} labels", PATTERN_WORDS)
 
 
 STAGE_SHAPES = {
@@ -108,26 +115,27 @@ STAGE_SHAPES = {
     "confirmed": _stage_shape("confirmed", {"reference_digest": "digest", "owner_confirmed": "bool"},
                               {**SIZE_SHAPE, **MAPPING_SHAPE, "excluded": "bool?"}),
 }
-# Read with every `label_id` as a list: none, one, or the like objects the line stands for together.
-LINE_LINKS = [{"line_id": "text", "label_id": ["label"]}]
+# Read with every `label_id` as a list: none, one, or the like objects the line could stand for. `only_these`: a person
+# says the line is for nothing else, however much it quotes.
+LINE_LINK = {"line_id": "text", "label_id": ["label"]}
 LINKS_SHAPE = counts_report.Shape({
     "schema": ("const", LINKS_SCHEMA), "labels_digest": "digest", "results_digest": "digest",
-    "quotes": [{"job_id": "job", "engine": ("enum", set(ENGINES)), "lines": LINE_LINKS,
+    "quotes": [{"job_id": "job", "engine": ("enum", set(ENGINES)), "lines": [{**LINE_LINK, "only_these": "bool?"}],
                 # The staff-final quote's lines, when its value is to be compared line by line.
-                "staff_lines": ("nullable", LINE_LINKS)}],
-}, PATTERNS, "links")
+                "staff_lines": ("nullable", [LINE_LINK])}],
+}, PATTERNS, "links", PATTERN_WORDS)
 RESULT_SHAPE = counts_report.Shape({
     "job_id": "job", "engine": ("enum", set(ENGINES)), "reference_digest": "digest",
     # null: the draft failed. An outcome is read with LINE_SHAPE below.
     "outcome": "any",
     "ai": ("nullable", {"cost_usd": "amount?", "seconds": "amount?"}),
     "staff_final": ("nullable", {"same_draft": "bool", "outcome": "any"}),
-}, PATTERNS)
+}, PATTERNS, words=PATTERN_WORDS)
 # The fields the scorer uses of one quote outcome line; the line may hold more.
 LINE_SHAPE = counts_report.Shape({
     "line_id": "text", "price_ref_id": "text?", "quantity": "number?", "unit": "any", "amount": "number?",
     "price_status": ("enum", set(quote_outcome.PRICE_STATUSES)), "billable": "bool",
-}, PATTERNS)
+}, PATTERNS, words=PATTERN_WORDS)
 
 METRIC_SHAPE = {"status": ("enum", set(STATUSES)), "count": "count?", "of": "count?", "pct": "pct?"}
 CORRECTIONS_SHAPE = {"status": ("enum", set(STATUSES)), **{key: "count?" for key in CORRECTION_COUNTS}}
@@ -140,6 +148,8 @@ REPORT = counts_report.Shape({
     "labelled_jobs": "count", "owner_confirmed_jobs": "count",
     # What changed after the objects were listed and looked up; null without all three stages.
     "reconciled": ("nullable", {"labels_added": "count", "labels_changed": "count"}),
+    # Why figures stay partly measured whatever an engine quotes: the objects, or jobs, a person left open.
+    "open_points": [{"job_id": "job", "label_id": "label?", "point": ("enum", set(OPEN_POINTS))}],
     # Every job beside every engine, failures included.
     "paired_runs": [{"job_id": "job", "runs": [{"engine": ("enum", set(ENGINES)), "draft": ("enum", set(DRAFTS)),
                                                 "usd": "amount?", "seconds": "amount?"}]}],
@@ -234,9 +244,21 @@ def same_quantity(left: float | None, right: float | None) -> bool:
     return left == right if left is None or right is None else math.isclose(left, right, rel_tol=1e-9)
 
 
+# Ways people write the units the app knows, beyond the ones it reads itself.
+UNIT_SPELLINGS = (
+    (re.compile(r"sq(uare)? ?m(et(er|re)s?|trs?)?"), "sqm"),
+    (re.compile(r"((linear|running) )?m(et(er|re)s?|trs?)|lm"), "m"),
+    (re.compile(r"each|ea"), "nos"),
+)
+
+
 def same_size_unit(unit: Any) -> str:
-    """A typed unit as the app spells it, whatever its letter case or last dot: the app keeps `SQM` as typed."""
-    return server.canonical_pricing_authority_unit(quote_engine.normalize_pricing_unit(unit)).lower().strip(". ")
+    """A typed unit as the app spells it, whatever its letter case, dots or spacing. `m`, `m run` and `m length` are one
+    length, as the app prices them (`pricing_unit_quantity_basis`)."""
+    text = " ".join(server.clean_text(unit).lower().replace(".", " ").split())
+    text = next((spelling for pattern, spelling in UNIT_SPELLINGS if pattern.fullmatch(text)), text)
+    known = server.canonical_pricing_authority_unit(quote_engine.normalize_pricing_unit(text)).lower()
+    return "m run" if known in server.LINEAR_TAKEOFF_UNITS else known
 
 
 @dataclass(frozen=True)
@@ -288,6 +310,28 @@ class LabelSet:
     jobs: Mapping[str, Job]
     reconciled: Mapping[str, int] | None = None
 
+    def open_points(self) -> list[dict[str, Any]]:
+        """What the labels leave open. An object staff kept out is in no figure these points could spoil."""
+        points = []
+        for job in self.jobs.values():
+            if not job.all_scope:
+                points.append({"job_id": job.job_id, "label_id": None, "point": "scope_not_listed"})
+            for label in job.labels:
+                if not label.excluded:
+                    points += [{"job_id": job.job_id, "label_id": label.label_id, "point": point} for point, holds in (
+                        ("no_size", label.quantity is None or not label.unit), ("undecided", label.mapping == "uncertain")) if holds]
+        return points
+
+    def open_points_said(self) -> list[str]:
+        points = self.open_points()
+        if not points:
+            return []
+        places = "; ".join(f"{words}: " + ", ".join(" ".join(filter(None, (point["job_id"], point["label_id"])))
+                                                   for point in points if point["point"] == kind)
+                           for kind, words in OPEN_POINTS.items() if any(point["point"] == kind for point in points))
+        return [f"Still open, so some figures stay partly measured and cannot answer a gate: {places}. See \"Objects nobody can "
+                'size or settle\" in docs/quote-engine-score.md.']
+
 
 @dataclass(frozen=True)
 class Line:
@@ -301,6 +345,13 @@ class Line:
     amount: float | None
     price_status: str
     billable: bool
+
+    @property
+    def only_a_note(self) -> bool:
+        """The app never sends a note to Output, and keeps it with no row, price or size until staff size it. An
+        outcome does not mark notes, so a suggestion that names no size either reads as one."""
+        return (not self.billable and self.row_id is None and self.price_status == "unresolved"
+                and not (self.unit and (self.quantity or 0) > 0))
 
 
 @dataclass(frozen=True)
@@ -322,11 +373,18 @@ class Quote:
 def read_json(path: Path, name: str) -> tuple[str, dict[str, Any]]:
     try:
         raw = path.read_bytes()
+    except OSError as exc:
+        raise InputRefused(f"{name} cannot be opened ({type(exc).__name__})") from None
+    try:
         value = json.loads(raw)
-    except (OSError, ValueError) as exc:
-        raise InputRefused(f"{name} cannot be read as JSON ({type(exc).__name__})") from None
+    except json.JSONDecodeError as exc:
+        raise InputRefused(f"{name} stops making sense as JSON at line {exc.lineno}, column {exc.colno}: look there and just before "
+                           "it for a comma, quote or bracket that is missing or one too many") from None
+    except UnicodeDecodeError as exc:
+        raise InputRefused(f"{name} holds a character it cannot read at line {raw[:exc.start].count(10) + 1}: save the file as "
+                           "UTF-8") from None
     if not isinstance(value, dict):
-        raise InputRefused(f"{name} must be an object")
+        raise InputRefused(f"{name} must be one group of fields in {{ }}")
     return "sha256:" + hashlib.sha256(raw).hexdigest(), value
 
 
@@ -464,7 +522,8 @@ class ResultReader:
         quotes = []
         for index, entry in enumerate(value["results"]):
             place = f"results.results[{index}]"
-            shaped(RESULT_SHAPE, {"ai": None, "staff_final": None, **entry} if isinstance(entry, dict) else entry, place)
+            shaped(RESULT_SHAPE, {**entry, **{key: None for key in ("ai", "staff_final") if key not in entry}}
+                   if isinstance(entry, dict) else entry, place)
             once((entry["job_id"], entry["engine"]), seen, place)
             quotes.append(self._quote(entry, place))
         return quotes
@@ -530,7 +589,7 @@ class LinkReader:
     def read(self, value: dict[str, Any], *, labels_digest: str, results_digest: str) -> dict[tuple[str, str], Links]:
         if isinstance(value.get("quotes"), list):
             value = {**value, "quotes": [
-                {"staff_lines": None, **entry, **{key: self._listed(entry[key]) for key in ("lines", "staff_lines") if key in entry}}
+                {**entry, "staff_lines": None, **{key: self._listed(entry[key]) for key in ("lines", "staff_lines") if key in entry}}
                 if isinstance(entry, dict) else entry for entry in value["quotes"]]}
         shaped(LINKS_SHAPE, value)
         for name, digest in (("labels_digest", labels_digest), ("results_digest", results_digest)):
@@ -551,16 +610,23 @@ class LinkReader:
                 self._lines(entry["lines"], quote.lines, labels, f"{place}.lines"),
                 None if entry["staff_lines"] is None
                 else self._lines(entry["staff_lines"], quote.staff_lines, labels, f"{place}.staff_lines"))
-            line_number = self._missing_like_objects(job, quote.lines, linked.lines)
-            if line_number is not None:
-                index = [line["line_id"] for line in entry["lines"]].index(quote.lines[line_number - 1].line_id)
+            only_these = {line["line_id"] for line in entry["lines"] if line.get("only_these")}
+            try:
+                line_id = self._missing_like_objects(job, quote.lines, linked.lines, only_these)
+            except TooManyWays:
+                raise InputRefused(f"{place}.lines: one list joins too many different lines and objects to tell which is which: "
+                                   "link each line you can tell apart to its own object") from None
+            if line_id is not None:
+                index = [line["line_id"] for line in entry["lines"]].index(line_id)
                 raise InputRefused(f"{place}.lines[{index}].label_id must list every like object the line stands for: it quotes "
-                                   "more than its own object needs, just enough for a like one no line is linked to")
+                                   "more than its own object needs, just enough for a like one no line is linked to. If the line "
+                                   'really is for its own object alone, quoted too large, add "only_these": true beside label_id')
         return links
 
     @staticmethod
-    def _missing_like_objects(job: Job, lines: tuple[Line, ...], links: Mapping[str, tuple[str, ...]]) -> int | None:
-        """The place of a line that quotes exactly what its own objects and some like ones (same rows) need together,
+    def _missing_like_objects(job: Job, lines: tuple[Line, ...], links: Mapping[str, tuple[str, ...]],
+                              only_these: set[str]) -> str | None:
+        """The id of a line that quotes exactly what its own objects and some like ones (same rows) need together,
         while nobody linked those. Scored like that, one row of 2 would read worse than two rows."""
         scopes = scopes_of(job.labels, lines, links, linked=True)
         unlinked = [label for scope in scopes if not scope.lines for label in scope.labels if label.covered]
@@ -568,11 +634,14 @@ class LinkReader:
             rows = {label.rows for label in scope.labels if label.has_row}
             needs = [scope.needs(label) for label in scope.labels]
             like = [scope.needs(label) for label in unlinked if label.rows in rows and label.unit in ("", scope.unit)]
-            if not scope.countable or None in needs or None in like:
+            if not scope.countable or None in needs or None in like or any(line.line_id in only_these for line in scope.lines):
                 continue
-            spare = math.fsum(line.quantity for line in scope.countable) - math.fsum(needs)
-            if any(same_quantity(spare, math.fsum(sorted(like)[:count])) for count in range(1, len(like) + 1)):
-                return scope.countable[0].number
+            spare = round((math.fsum(line.quantity for line in scope.countable) - math.fsum(needs)) * PARTS)
+            sums = {0}
+            for need in like:
+                sums |= {total for total in (already + round(need * PARTS) for already in sums) if total <= spare + 1}
+            if any(total and abs(total - spare) <= 1 for total in sums):
+                return scope.countable[0].line_id
         return None
 
     @staticmethod
@@ -619,28 +688,167 @@ def joined(groups: Iterable[tuple[str, ...]]) -> Callable[[str], str]:
     return group_of
 
 
-# Quantities are typed or worked out, so a remainder this small is none.
+# Quantities are typed or worked out, so a difference this small is none.
 NO_QUANTITY = 1e-9
+# The matcher compares sizes as whole millionths, so 0.1 + 0.2 is 0.3 and equal readings tie.
+PARTS = 1_000_000
+# How many ways of taking some rows and some objects it looks through, a few seconds at most: ten alike of each are 121,
+# ten and ten that all differ are this many.
+MOST_WAYS = 2 ** 20
+
+
+class TooManyWays(Exception):
+    """One list joins too many different rows and objects to find their best match."""
+
+
+@dataclass(frozen=True)
+class Stand:
+    """Which rows stand for which objects together, by their places: one row for some objects, or some rows for one."""
+
+    rows: tuple[int, ...]
+    objects: tuple[int, ...]
+
+
+class Matcher:
+    """Finds which of some rows stand for which of some objects from their sizes alone, whatever order they come in.
+
+    A row stands for at least one object of its own while one is left; a row with none left is on top. Of all the ways
+    to do that, this takes the best by, in turn: rows on an object they are right for, rows of exactly one object's
+    size, the least difference in size, the fewest objects, then objects the row is right for, objects staff wanted,
+    and objects quoted at their size. Rows that are right for an object choose before the others. Several rows stand
+    for one object only when they add up to its size exactly.
+
+    `linked` and `takes` hold, per row, the objects it may stand for and those it is right for, as bit masks.
+    The caller sorts rows and objects by what they hold, so equal readings are settled the same way every time.
+    """
+
+    # One number per reading: each field outweighs every later one, and the fields add up.
+    WEIGHT = 2 ** 64
+
+    def __init__(self, sizes: list[int], needs: list[int], linked: list[int], takes: list[int], excluded: int,
+                 alike_rows: list[bool], alike_objects: list[bool]) -> None:
+        self.sizes, self.needs, self.linked, self.takes, self.excluded = sizes, needs, linked, takes, excluded
+        # Whether the one before is the same in everything that counts: then it goes first, and the swap is not tried.
+        self.alike_rows, self.alike_objects = alike_rows, alike_objects
+
+    def best(self) -> tuple[list[Stand], list[int]]:
+        """What each row stands for, and the rows on top of everything."""
+        rows, objects = (1 << len(self.sizes)) - 1, (1 << len(self.needs)) - 1
+        settled = []
+        if set(self.linked) <= {objects} and set(self.takes) in ({0}, {objects}):
+            # Every row is as right for one object as for another, so the rows of exactly one object's size are settled.
+            for row in self._places(rows):
+                fitting = next((place for place in self._places(objects) if self.needs[place] == self.sizes[row]), None)
+                if fitting is not None:
+                    settled.append(Stand((row,), (fitting,)))
+                    rows, objects = rows & ~(1 << row), objects & ~(1 << fitting)
+        if self._ways(rows, self.alike_rows) * self._ways(objects, self.alike_objects) > MOST_WAYS:
+            raise TooManyWays
+        self._known: dict[tuple[int, int, int], tuple[int, Any] | None] = {}
+        _score, chosen = self._best(rows, objects, 0)
+        on_top = []
+        while chosen:
+            stand, chosen = chosen
+            if stand.objects:
+                settled.append(stand)
+            else:
+                on_top.extend(stand.rows)
+        return settled, on_top
+
+    @staticmethod
+    def _places(mask: int) -> list[int]:
+        return [place for place in range(mask.bit_length()) if mask >> place & 1]
+
+    def _ways(self, mask: int, alike: list[bool]) -> int:
+        runs: list[int] = []
+        for place in self._places(mask):
+            if runs and alike[place]:
+                runs[-1] += 1
+            else:
+                runs.append(1)
+        return math.prod(run + 1 for run in runs)
+
+    def _best(self, rows: int, free: int, needed: int) -> tuple[int, Any] | None:
+        """(score, what stands for what) for these rows and objects, lowest score first. `needed`: the objects that a
+        row on top could stand for, so none of them may be left without a row."""
+        if not rows:
+            return None if free & needed else (0, None)
+        key = (rows, free, needed)
+        if key not in self._known:
+            best = None
+            first = self._places(rows)[0]
+            rest = rows & ~(1 << first)
+            for stand, score in self._choices(first, rest, free):
+                used_rows, used = (sum(1 << place for place in places) for places in (stand.rows, stand.objects))
+                after = self._best(rest & ~used_rows, free & ~used, needed if used else needed | self.linked[first])
+                if after is not None and (best is None or score + after[0] < best[0]):
+                    best = score + after[0], (stand, after[1])
+            self._known[key] = best
+        return self._known[key]
+
+    def _choices(self, row: int, rest: int, free: int) -> Iterable[tuple[Stand, int]]:
+        """Everything one row can be, with or without some of the others."""
+        size = self.sizes[row]
+        for objects, needed in self._subsets(free & self.linked[row], self.needs, self.alike_objects):
+            # A row for several objects holds something of each.
+            if len(objects) == 1 or size > needed - max(self.needs[place] for place in objects):
+                yield Stand((row,), objects), self._score((row,), objects, abs(size - needed))
+        for place in self._places(free & self.linked[row]):
+            if size < self.needs[place]:
+                right = self.takes[row] >> place & 1
+                others = sum(1 << other for other in self._places(rest)
+                             if self.linked[other] >> place & 1 and self.takes[other] >> place & 1 == right)
+                for more, total in self._subsets(others, self.sizes, self.alike_rows, self.needs[place] - size):
+                    if total == self.needs[place] - size:
+                        yield Stand((row, *more), (place,)), self._score((row, *more), (place,), 0)
+        yield Stand((row,), ()), self._score((row,), (), size)
+
+    def _subsets(self, mask: int, amounts: list[int], alike: list[bool], most: int | None = None) -> Iterable[tuple[tuple[int, ...], int]]:
+        """Every choice of some places and what they add up to, up to `most`; of alike ones the first go first."""
+        places = self._places(mask)
+
+        def more(start: int, chosen: tuple[int, ...], total: int) -> Iterable[tuple[tuple[int, ...], int]]:
+            for index in range(start, len(places)):
+                place = places[index]
+                if index and alike[place] and places[index - 1] == place - 1 and place - 1 not in chosen:
+                    continue
+                added = total + amounts[place]
+                if most is None or added <= most:
+                    yield (*chosen, place), added
+                    yield from more(index + 1, (*chosen, place), added)
+
+        return more(0, (), 0)
+
+    def _score(self, rows: tuple[int, ...], objects: tuple[int, ...], difference: int) -> int:
+        mask = sum(1 << place for place in objects)
+        misplaced = sum(bool(self.takes[row]) and bool(objects) and not self.takes[row] & mask for row in rows)
+        fields = (misplaced, -(len(rows) == len(objects) == 1 and not difference), difference, len(objects),
+                  sum(not self.takes[rows[0]] >> place & 1 for place in objects), (mask & self.excluded).bit_count(),
+                  bool(difference) - len(objects))
+        score = 0
+        for field_ in fields:
+            score = score * self.WEIGHT + field_
+        return score * (self.WEIGHT ** len(fields) if self.takes[rows[0]] else 1)
 
 
 class Scope:
     """The objects some lines stand for together, and those lines, each object with its share of them.
 
-    Two like objects may be quoted as two rows or as one row of 2 (INT-SQAG-202612040008). So a line stands
-    for as many of its objects as its quantity covers, rows split or not, and an object no quantity is left
-    for is left out. `shares` holds, per label id, each line and how much of it that object got (None: the two
-    sizes cannot be compared).
+    Two like objects may be quoted as two rows or as one row of 2 (INT-SQAG-202612040008), so lines linked to a list
+    of objects are shared out by size (Matcher). An object no row is left for is left out. `shares` holds, per label
+    id, each line and how much of it that object got (None: the two sizes cannot be compared). `guessed`: fewer lines
+    than objects, and no size says which of them a line holds, so every one counts as quoted without proof.
     """
 
-    def __init__(self, labels: list[Label], lines: list[Line], *, linked: bool) -> None:
-        # Scope staff left out is served last: what was quoted goes to the objects to be quoted first.
-        self.labels, self.lines, self.linked = sorted(labels, key=lambda label: label.excluded), lines, linked
+    def __init__(self, labels: list[Label], lines: list[Line], links: Mapping[str, tuple[str, ...]], *, linked: bool) -> None:
         units = {label.unit for label in labels if label.unit} or {line.unit for line in lines}
         self.unit = units.pop() if len(units) == 1 else None
-        self.countable = [line for line in lines if self.unit is not None and line.unit == self.unit and (line.quantity or 0) > 0]
+        self.links, self.linked, self.guessed = links, linked, False
+        self.labels, self.lines = self._in_order(labels, lines)
+        self.countable = [line for line in self.lines if self.unit is not None and line.unit == self.unit and (line.quantity or 0) > 0]
         self.shares: dict[str, list[tuple[Line, float | None]]] = {label.label_id: [] for label in labels}
         if len(labels) == 1:
-            self.shares[labels[0].label_id] = [(line, line.quantity) for line in lines]
+            self.shares[labels[0].label_id] = [(line, line.quantity) for line in self.lines]
         else:
             self._share_out()
         self.spare, self.unsure = self._beyond_the_objects()
@@ -649,64 +857,118 @@ class Scope:
         """The object's size; one that is counted in pieces is at least one piece."""
         return label.quantity if label.quantity is not None else 1.0 if self.unit == "nos" else None
 
+    def _holds(self, label: Label) -> tuple[Any, ...]:
+        return label.excluded, -(self.needs(label) or 0), label.mapping or "", tuple(sorted(label.rows)), label.unit
+
+    def _in_order(self, labels: list[Label], lines: list[Line]) -> tuple[list[Label], list[Line]]:
+        """Sorted by what they hold, then by what they are linked to, their ids last: the order they were listed in and
+        the numbers they got never count."""
+        def ranked(keys: dict[str, Any]) -> dict[str, int]:
+            places = {key: place for place, key in enumerate(sorted(set(keys.values())))}
+            return {name: places[key] for name, key in keys.items()}
+
+        label_rank = ranked({label.label_id: self._holds(label) for label in labels})
+        line_rank = ranked({line.line_id: (-(line.quantity or 0), line.unit, line.row_id is None, line.row_id or "") for line in lines})
+        # Two that hold the same are told apart by their links, those by the links of what they lead to, and so on.
+        while True:
+            told_apart = len(set(label_rank.values())) + len(set(line_rank.values()))
+            label_rank = ranked({label.label_id: (label_rank[label.label_id], *sorted(
+                line_rank[line.line_id] for line in lines if self._linked(line, label))) for label in labels})
+            line_rank = ranked({line.line_id: (line_rank[line.line_id], *sorted(
+                label_rank[label.label_id] for label in labels if self._linked(line, label))) for line in lines})
+            if len(set(label_rank.values())) + len(set(line_rank.values())) == told_apart:
+                break
+        return (sorted(labels, key=lambda label: (label_rank[label.label_id], label.label_id)),
+                sorted(lines, key=lambda line: (line_rank[line.line_id], line.line_id)))
+
     def _share_out(self) -> None:
-        needs = {label.label_id: self.needs(label) for label in self.labels}
-        countable = self.countable if None not in needs.values() else []
-        left = {line.number: line.quantity for line in countable}
-        held: dict[int, dict[str, float]] = {line.number: {} for line in countable}
+        sized = self.countable if all(self.needs(label) is not None for label in self.labels) else []
+        on_top = self._by_size(sized) if sized else []
+        on_top += self._without_size([line for line in self.lines if line not in sized])
+        # A row beyond every object still belongs to one of them, so it shows in that object's size.
+        for line in on_top:
+            label = min((label for label in self.labels if self._linked(line, label) and self.shares[label.label_id]),
+                        key=lambda label: (not label.takes(line), label.excluded, self.needs(label) != line.quantity))
+            self.shares[label.label_id].append((line, line.quantity if line in sized else None))
 
-        def draw(label: Label, wanted: float, tried: set[int]) -> float:
-            """Give `label` up to `wanted` of the lines it can take; an object holding one moves to another it can take."""
-            got = 0.0
-            for line in countable:
-                if got >= wanted or line.number in tried or not label.takes(line):
+    def _linked(self, line: Line, label: Label) -> bool:
+        return label.label_id in self.links[line.line_id]
+
+    def _by_size(self, lines: list[Line]) -> list[Line]:
+        """Shares out rows whose sizes can be compared; returns those no object is left for."""
+        def mask(holds: Callable[[Line, Label], bool], line: Line) -> int:
+            return sum(1 << place for place, label in enumerate(self.labels) if holds(line, label))
+
+        needs = [self.needs(label) for label in self.labels]
+        linked = [mask(self._linked, line) for line in lines]
+        takes = [mask(lambda line, label: self._linked(line, label) and label.takes(line), line) for line in lines]
+        stands, on_top = Matcher(
+            [round(line.quantity * PARTS) for line in lines], [round(need * PARTS) for need in needs], linked, takes,
+            sum(1 << place for place, label in enumerate(self.labels) if label.excluded),
+            [place > 0 and (lines[place - 1].quantity, lines[place - 1].row_id, linked[place - 1]) == (line.quantity, line.row_id, linked[place])
+             for place, line in enumerate(lines)],
+            [place > 0 and self._holds(self.labels[place - 1]) == self._holds(label)
+             and all(mask_ >> place & 1 == mask_ >> place - 1 & 1 for mask_ in linked) for place, label in enumerate(self.labels)]).best()
+        for stand in self._together(stands, lines, needs, linked):
+            # Within a stand every object gets its size, and what is over or short shows in one: the largest, and for
+            # an excess one staff wanted.
+            over = math.fsum(lines[row].quantity for row in stand.rows) > math.fsum(needs[place] for place in stand.objects)
+            *others, last = sorted(stand.objects, key=lambda place: (over and not self.labels[place].excluded, needs[place], place))
+            left = {row: lines[row].quantity for row in stand.rows}
+            for place in (*others, last):
+                wanted = needs[place]
+                for row in stand.rows:
+                    taken = left[row] if place == last else min(wanted, left[row])
+                    if taken > NO_QUANTITY:
+                        self.shares[self.labels[place].label_id].append((lines[row], taken))
+                        wanted, left[row] = wanted - taken, left[row] - taken
+        return [lines[row] for row in on_top]
+
+    def _together(self, stands: list[Stand], lines: list[Line], needs: list[float], linked: list[int]) -> list[Stand]:
+        """Rows that split like objects elsewhere, such as 20 and 16 for walls of 24 and 12, are right in total."""
+        def total(amounts: Iterable[float]) -> float:
+            return math.fsum(amounts)
+
+        loose = [stand for stand in stands if not same_quantity(total(lines[row].quantity for row in stand.rows),
+                                                                total(needs[place] for place in stand.objects))]
+        rows, places = (sum((getattr(stand, side) for stand in loose), ()) for side in ("rows", "objects"))
+        if (len(rows) > 1 and len({lines[row].row_id for row in rows}) == 1
+                and len({(self.labels[place].mapping, self.labels[place].rows) for place in places}) == 1
+                and all(linked[row] >> place & 1 for row in rows for place in places)
+                and same_quantity(total(lines[row].quantity for row in rows), total(needs[place] for place in places))):
+            return [*(stand for stand in stands if stand not in loose), Stand(rows, places)]
+        return stands
+
+    def _without_size(self, lines: list[Line]) -> list[Line]:
+        """Gives each line whose size cannot be compared one object still without a line: as many as can have a line
+        they are right for, then as many as can have any. Returns the lines no object is left for. Objects a person
+        linked that outnumber the lines go with one of them."""
+        waiting = [label for label in self.labels if not self.shares[label.label_id]]
+        held: dict[str, Label] = {}
+
+        def seat(label: Label, right: bool, tried: set[str]) -> bool:
+            for line in lines:
+                if line.line_id in tried or not self._linked(line, label) or (right and not label.takes(line)):
                     continue
-                tried.add(line.number)
-                holders = held[line.number]
-                taken = min(wanted - got, left[line.number])
-                left[line.number] -= taken
-                for other in self.labels:
-                    if taken + got < wanted and other is not label and holders.get(other.label_id):
-                        moved = draw(other, min(wanted - got - taken, holders[other.label_id]), tried)
-                        holders[other.label_id] -= moved
-                        taken += moved
-                holders[label.label_id] = holders.get(label.label_id, 0.0) + taken
-                got += taken
-            return got
+                tried.add(line.line_id)
+                holder = held.get(line.line_id)
+                # Another object moves over only for a line that is as right for it.
+                if holder is None or seat(holder, holder.takes(line), tried):
+                    held[line.line_id] = label
+                    return True
+            return False
 
-        for label in self.labels:
-            while needs[label.label_id] is not None and needs[label.label_id] > NO_QUANTITY:
-                got = draw(label, needs[label.label_id], set())
-                if got <= NO_QUANTITY:
-                    break
-                needs[label.label_id] -= got
-        # What an object still lacks comes from the lines that are wrong for it or were left unpriced.
-        for label in self.labels:
-            for line in countable:
-                taken = min(needs[label.label_id], left[line.number])
-                if taken > NO_QUANTITY:
-                    held[line.number][label.label_id] = held[line.number].get(label.label_id, 0.0) + taken
-                    needs[label.label_id] -= taken
-                    left[line.number] -= taken
-        for line in countable:
-            for label_id, quantity in held[line.number].items():
-                if quantity > NO_QUANTITY:
-                    self.shares[label_id].append((line, quantity))
-
-        # A line whose size cannot be compared serves one object still without a line. When a person linked more
-        # objects than there are lines, the last one stands for the rest, as they said.
-        others = sorted((line for line in self.lines if line.number not in left),
-                        key=lambda line: not any(label.takes(line) for label in self.labels))
-        waiting = [label for label in self.labels if not self.shares[label.label_id]] if others else []
-        for index, label in enumerate(waiting if self.linked else waiting[:len(others)]):
-            self.shares[label.label_id].append((others[min(index, len(others) - 1)], None))
-        # Quantity beyond every object still belongs to one of them, so it shows in that object's size.
-        for line in self.lines:
-            over = left.get(line.number)
-            if (over or 0) > NO_QUANTITY or not self.labels_of(line):
-                label = next(iter(self.labels_of(line)[::-1]), None) or next(
-                    (label for label in self.labels if label.takes(line)), self.labels[0])
-                self.shares[label.label_id].append((line, over))
+        for right in (True, False):
+            waiting = [label for label in waiting if not seat(label, right, set())]
+        for line in lines:
+            if line.line_id in held:
+                self.shares[held[line.line_id].label_id].append((line, None))
+        for label in waiting if self.linked else ():
+            shared = sorted((line for line in lines if self._linked(line, label)), key=lambda line: not label.takes(line))
+            if shared:
+                self.guessed = True
+                self.shares[label.label_id].append((shared[0], None))
+        return [line for line in lines if line.line_id not in held]
 
     def labels_of(self, line: Line) -> list[Label]:
         return [label for label in self.labels if any(share is line for share, _quantity in self.shares[label.label_id])]
@@ -760,7 +1022,7 @@ def scopes_of(labels: Iterable[Label], lines: Iterable[Line], links: Mapping[str
     for line in lines:
         if links[line.line_id]:
             members[group_of(links[line.line_id][0])][1].append(line)
-    return [Scope(*group, linked=linked) for group in members.values()]
+    return [Scope(*group, links, linked=linked) for group in members.values()]
 
 
 @dataclass
@@ -798,7 +1060,8 @@ class Scorer:
         score = MatchScore(alignment)
         metrics = score.metrics
         # An undecided or unlisted object may have a row of its own, or none: the counts cover only the settled ones.
-        unsettled = not self.job.all_scope or any(not label.judgeable for label in self.quoted)
+        guessed = any(scope.guessed for scope in scopes)
+        unsettled = guessed or not self.job.all_scope or any(not label.judgeable for label in self.quoted)
         if self.covered:
             # An object with a row is missed whether the quote leaves it out, leaves it unpriced or prices it wrongly.
             for key, count in (("covered_matched", len(matched)), ("missed", len(self.covered) - len(matched)),
@@ -815,11 +1078,15 @@ class Scorer:
         if any(label.excluded for label in self.job.labels):
             metrics["excluded_scope_matches"] = Metric.measured(tally["excluded"], len(self.matches), partly=judged < len(self.matches))
         if self.quoted:
-            metrics["left_out"] = Metric.measured(len(left_out), len(self.quoted), partly=not self.job.all_scope)
+            metrics["left_out"] = Metric.measured(len(left_out), len(self.quoted), partly=guessed or not self.job.all_scope)
         spare, unsure = ([line for scope in scopes for line in getattr(scope, name)] for name in ("spare", "unsure"))
         # A line for an object nobody listed could be that object's second one.
         unlisted = not self.job.all_scope and len(labels_of) < len(self.lines)
         metrics["duplicated_lines"] = Metric.measured(len(spare), len(self.lines), partly=bool(unsure) or unlisted)
+        # A note is no line of the quote, and a line with a row that is for nothing in the renders is a wrong match already.
+        quoted = [line for line in self.lines if not line.only_a_note]
+        invented = [line for line in quoted if line.row_id is None and line.number not in labels_of]
+        metrics["invented_unpriced"] = Metric.measured(len(invented), len(quoted), partly=not self.job.all_scope)
         self._uncertain(metrics)
         wrong_sizes = self._sizes(metrics, [(label, scope_of[label.label_id]) for label in self.quoted], partly=not self.job.all_scope)
         score.to_check = [
@@ -830,6 +1097,7 @@ class Scorer:
             *({"result": "left_out", "label_id": label.label_id, "line_number": None} for label in left_out),
             *({"result": result, "label_id": labels_of[line.number][0].label_id, "line_number": line.number}
               for result, lines in (("duplicated_line", spare), ("possible_duplicate", unsure)) for line in lines),
+            *({"result": "invented_line", "label_id": None, "line_number": line.number} for line in invented),
             *({"result": "wrong_size", "label_id": label.label_id, "line_number": lines_of[label.label_id][0].number}
               for label in wrong_sizes if lines_of[label.label_id]),
         ]
@@ -909,7 +1177,7 @@ class StaffComparison:
         final = {line.line_id: line for line in self.quote.staff_lines}
         for line in self.quote.lines:
             kept = final.pop(line.line_id, None)
-            if kept is None and self._only_a_note(line):
+            if kept is None and line.only_a_note:
                 counts["note_lines"] += 1
                 continue
             changes = self._changes(line, kept)
@@ -918,13 +1186,6 @@ class StaffComparison:
             counts["lines_corrected"] += bool(changes)
         counts["line_added"] = len(final)
         return {key: counts[key] for key in CORRECTION_COUNTS}
-
-    @staticmethod
-    def _only_a_note(line: Line) -> bool:
-        """The app never sends a note to Output, and keeps it with no row, price or size until staff size it. An
-        outcome does not mark notes, so a suggestion that names no size either reads as one."""
-        return (not line.billable and line.row_id is None and line.price_status == "unresolved"
-                and not (line.unit and (line.quantity or 0) > 0))
 
     @staticmethod
     def _changes(line: Line, final: Line | None) -> list[str]:
@@ -999,7 +1260,11 @@ class QuoteScore:
             match = Scorer(job, ()).by_links({}, "no_quote")
         else:
             scorer = Scorer(job, quote.lines)
-            match = scorer.by_row_ids() if links is None else scorer.by_links(links.lines)
+            try:
+                match = scorer.by_row_ids() if links is None else scorer.by_links(links.lines)
+            except TooManyWays:
+                raise InputRefused(f"{quote.job_id} {quote.engine}: too many different lines and objects share a row to compare "
+                                   "them without --links") from None
         staff = StaffComparison(quote, links)
         return cls(quote, job, match, staff.corrections(), staff.value_difference_pct(), staff.line_value_difference_pct())
 
@@ -1133,6 +1398,7 @@ class Inputs:
         if jobs:
             lines.append(f"{len(jobs)} jobs, {sum(len(job.labels) for job in jobs)} objects; the owner confirmed "
                          f"{sum(job.owner_confirmed for job in jobs)} of {len(jobs)} jobs")
+            lines += self.labels.open_points_said()
         return "\n".join([*lines, "These files can be used. No score was made: --out makes one."])
 
 
@@ -1148,7 +1414,7 @@ def score_files(args: argparse.Namespace, inputs: Inputs, now: dt.datetime | Non
         "results_digest": inputs.results_digest, "links_digest": inputs.links_digest, "how_to_read": dict(HOW_TO_READ),
         "references": [{"digest": reference.digest, "row_count": len(reference.row_ids)} for reference in inputs.references.values()],
         "labelled_jobs": len(labels.jobs), "owner_confirmed_jobs": sum(job.owner_confirmed for job in labels.jobs.values()),
-        "reconciled": labels.reconciled,
+        "reconciled": labels.reconciled, "open_points": labels.open_points(),
         "paired_runs": [{"job_id": job_id, "runs": [
             {"engine": quote.engine, "draft": quote.draft, "usd": quote.cost_usd, "seconds": quote.seconds}
             for quote in quotes if quote.job_id == job_id]} for job_id in sorted({quote.job_id for quote in quotes})],
@@ -1161,7 +1427,7 @@ def score_files(args: argparse.Namespace, inputs: Inputs, now: dt.datetime | Non
     return report
 
 
-def summary(report: dict[str, Any]) -> str:
+def summary(report: dict[str, Any], labels: LabelSet) -> str:
     def said(metric: dict[str, Any]) -> str:
         if metric["status"] == "not_measured":
             return "not measured"
@@ -1180,6 +1446,7 @@ def summary(report: dict[str, Any]) -> str:
     figures = (("covered lines matched", "covered_matched"), ("left out though a row exists", "left_out_with_match"),
                ("unpriced though a row exists", "unpriced_with_match"), ("wrong matches", "wrong_matches"),
                ("quantities right", "quantity_agrees"), ("units right", "unit_agrees"), ("duplicated lines", "duplicated_lines"),
+               ("invented lines left unpriced", "invented_unpriced"),
                ("labels not settled", "uncertain_labels"))
     for entry in report["engines"]:
         nothing = f"returned nothing, so all {entry['quotes']} jobs count as failed; " if entry["no_results"] else ""
@@ -1190,7 +1457,7 @@ def summary(report: dict[str, Any]) -> str:
         lines.append(f"{name} on the {report[key]['jobs']} of {len(report['paired_runs'])} jobs both engines drafted: " + (
             "; ".join(f"{entry['engine']} {entry[figure]:g} {unit}" for entry in report[key]["engines"])
             if report[key]["jobs"] else "not measured"))
-    return "\n".join([*lines, *report["how_to_read"].values()])
+    return "\n".join([*lines, *labels.open_points_said(), *report["how_to_read"].values()])
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -1217,7 +1484,7 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
             said = inputs.checked()
         else:
             report = score_files(args, inputs, now)
-            said = summary(report)
+            said = summary(report, inputs.labels)
             with args.out.open("x", encoding="utf-8") as handle:
                 handle.write(json.dumps(report, sort_keys=True, indent=2) + "\n")
     except InputRefused as exc:
