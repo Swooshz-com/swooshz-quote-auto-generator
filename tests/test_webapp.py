@@ -29286,8 +29286,10 @@ const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters +
         : "const saved = saveQuoteSessionDraftState({");
     }
     if (name === "saveQuoteSessionDraftState" && scenario.queueFault === "stale") {
-      const marker = "if (priorSave && !options.draftState)";
-      assert(fn.includes(marker)); fn = fn.replace(marker, "if (false)");
+      for (const marker of ["if ((priorSave || listIncomplete) && !options.draftState)",
+        "if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles)))"]) {
+        assert(fn.includes(marker)); fn = fn.replace(marker, "if (false)");
+      }
     }
     return fn;
   }).join("\n");
