@@ -264,7 +264,8 @@ try {
   }
 
   // B7. Keyboard and pointer: Tab reaches every control with a visible focus ring; Escape closes only the panel and
-  // gives the bell its focus back; a click outside closes it; it does not open over an open dialog.
+  // gives the bell its focus back; a click outside closes it; it does not open over an open dialog; a dialog opened over
+  // it closes first on Escape.
   {
     served = { entries: [LATEST, ...OLDER] };
     const page = await freshPage();
@@ -304,6 +305,44 @@ try {
     await open(page);
     await page.locator("#whatsNewButton").click();
     assert(!(await view(page)).open, "B7: the bell did not close the panel");
+    // A dialog that opens while the panel is open covers it: Escape closes that dialog first and leaves the panel, and
+    // the next Escape closes the panel. While a dialog that cannot be dismissed shows (an export running), neither closes.
+    const saved = await run.api(page, "POST", "/api/quote-sessions", {
+      session_id: "quote-whats-new-escape", customer_summary: { customer_name: "Synthetic Customer" },
+      commercials: { currency: "SGD", tax_label: "GST", tax_rate: 0.09 }, status: { quote_generated: false },
+    });
+    assert(saved.status === 200, "B7: the synthetic quote was not saved", saved);
+    await page.reload();
+    await ready(page);
+    const layers = () => page.evaluate(() => ({
+      dialogs: [...document.querySelectorAll('[aria-modal="true"]')].filter((dialog) => !dialog.hidden && dialog.getClientRects().length).map((dialog) => dialog.id),
+      panel: whatsNewPanel.isOpen(), focus: document.activeElement?.id || "",
+    }));
+    const covering = [
+      // Delete with a quote selected on the Dashboard: the real way in by keyboard.
+      { dialog: "quoteSessionDeleteModal", show: () => page.keyboard.press("Delete") },
+      // A save refused while the panel is open.
+      { dialog: "excelGeneratingModal", show: () => page.evaluate(() => showQuoteNotSavedModal("Synthetic message")) },
+      // An export still running: its dialog has no way out until it finishes.
+      { dialog: "excelGeneratingModal", show: () => page.evaluate(() => showExcelGeneratingModal()), finish: () => page.evaluate(() => hideExcelGeneratingModal()) },
+    ];
+    await page.locator('[data-quote-session-id="quote-whats-new-escape"]').first().click();
+    const wrong = [];
+    for (const [index, { dialog, show, finish }] of covering.entries()) {
+      await open(page);
+      await show();
+      await page.locator("#" + dialog).waitFor({ state: "visible" });
+      const before = await layers();
+      await page.keyboard.press("Escape");
+      const first = await layers();
+      if (!before.panel || before.dialogs.join() !== dialog || !first.panel || first.dialogs.join() !== (finish ? dialog : "")) wrong.push({ index, dialog, before, first });
+      if (finish) await finish();
+      await page.keyboard.press("Escape");
+      const second = await layers();
+      if (second.panel || second.dialogs.length || second.focus !== "whatsNewButton") wrong.push({ index, dialog, second });
+    }
+    assert(!wrong.length, "B7: Escape did not close the dialog over the panel first", wrong);
+    assert(await page.locator('[data-quote-session-id="quote-whats-new-escape"]').count() >= 1, "B7: Escape on the delete dialog removed the quote");
     // Settings is a dialog: the panel does not open over it.
     await page.locator("#settingsButton").click();
     await page.waitForFunction(() => [...document.querySelectorAll('[aria-modal="true"]')].some((dialog) => !dialog.hidden && dialog.getClientRects().length));
@@ -311,6 +350,7 @@ try {
     assert(!(await view(page)).open, "B7: the panel opened over a dialog");
     await page.context().close();
     passed("B7-keyboard-escape-click-outside-dialog");
+    passed("B7-escape-closes-a-dialog-over-the-panel-first");
   }
 
   // B8. The top bar at six widths: no sideways scroll, nothing overlaps, and with the panel closed every existing
