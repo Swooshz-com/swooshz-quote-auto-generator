@@ -27991,6 +27991,7 @@ function restoredWorkflowStage() { return "images"; }
 function revisionNumber(value, fallback) { return Number.isFinite(Number(value)) ? Number(value) : fallback; }
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
+const draftFileContents = { noteServerFiles() {} };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 
@@ -28280,6 +28281,7 @@ function restoredWorkflowStage() { return "images"; }
 function revisionNumber(value, fallback) { return Number.isFinite(Number(value)) ? Number(value) : fallback; }
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
+const draftFileContents = { noteServerFiles() {} };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
@@ -28550,6 +28552,7 @@ function restoredWorkflowStage() { return "images"; }
 function revisionNumber(value, fallback) { return Number.isFinite(Number(value)) ? Number(value) : fallback; }
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
+const draftFileContents = { noteServerFiles() {} };
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
@@ -29162,6 +29165,8 @@ const scrollDashboardSessionIntoView = () => {};
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
+// Files this page has not loaded (DraftFileContents, #209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
+const draftFileContents = { noteServerFiles() {}, holdsBackList() { return false; }, async load() {} };
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
