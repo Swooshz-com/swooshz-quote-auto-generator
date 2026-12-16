@@ -150,6 +150,12 @@ A plain `docker build blender_helper` downloads and checks them itself.
 
 The helper opens untrusted files with Blender's own libraries, so patch releases matter.
 
+- Weekly check: the `Blender helper updates` workflow (`scripts/check_blender_helper_updates.py`, Mondays or by
+  hand) compares the Blender and add-on pins in `dist.lock` with Blender's release tags and the extensions site's
+  list. It opens one tracking issue for a newer patch in the pinned series, a newer add-on, a blocked add-on or a
+  pinned version no longer listed, and comments there when that changes. It changes no pin and does not report a
+  new Blender series; the steps below are still done by hand. Details: `docs/current-cicd-status.md`, Blender
+  Helper Updates.
 - Base image: Dependabot's weekly `docker` entry for `/blender_helper` reads the Dockerfile's one literal
   `FROM debian:trixie-slim@sha256:... AS base` line and opens a pull request with the new digest. The first such
   pull request goes to the owner for review, not to auto-merge, to confirm Dependabot reads the file and the
@@ -201,5 +207,7 @@ rehearsal run.
 - `blender_helper/service.py`: HTTP service, admission, limits, output checks.
 - `blender_helper/convert.py`: the script Blender runs for one file.
 - `blender_helper/client.py`: signing client.
+- `scripts/check_blender_helper_updates.py`: the weekly check for newer, blocked or pulled pins.
 - Tests: `tests/test_blender_helper_service.py` (no Blender), `tests/test_blender_helper_container.py`
-  (real image), fixture scripts in `tests/blender_helper/`.
+  (real image), fixture scripts in `tests/blender_helper/`, `tests/test_check_blender_helper_updates.py`
+  (the weekly check).

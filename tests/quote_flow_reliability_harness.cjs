@@ -21,7 +21,8 @@ async function generationOutputCases() {
   const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
-    + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };';
+    + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
+    + '\nvar draftFileContents = { noteServerFiles() {}, holdsBackList() { return false; }, async load() {} };';
   const productionSource = constants + '\n' + functions.join('\n');
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });

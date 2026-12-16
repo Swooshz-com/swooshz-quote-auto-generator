@@ -168,6 +168,7 @@ function showBlockedAction() {}
 function showBlockedBasisAction() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}};
+const draftFileContents = {noteServerFiles() {}, holdsBackList() {return false;}};
 const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "showQuoteNotSavedModal",
   "safeQuoteSessionId", "isPlainObject", "revisionNumber", "splitLines",
   "normalizeTextNewlines", "normalizedContentFingerprint", "pendingPricingReference",
@@ -183,7 +184,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "sho
   "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "buildSessionSnapshot", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
   "quoteSessionDraftComparisonKey", "quoteSessionDraftFileComparisonKey", "rememberConfirmedQuoteSessionDraft",
   "quoteSessionDraftFilesAreConfirmed", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
-  "recoveryDraftFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
+  "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",
   "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
   "markQuoteSessionDraftSaveStartedAfterCustomerStep", "quoteSessionDraftReachedCustomerStep",
