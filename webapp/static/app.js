@@ -11851,7 +11851,12 @@ function unresolvedConfirmLines(sections = state.quoteBasisSections) {
 
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
   if (quoteCommercialReviewRequired()) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
-  if (quoteOutputProgressForNavigation()) return "";
+  if (quoteOutputProgressForNavigation()) {
+    // Confirm rebuilds Output without the undecided lines, so one is refused here too (#569). An older quote saved
+    // with no Quote Basis lines at all has none to decide.
+    const hasLines = normalizeQuoteBasisSections(sections.length ? sections : state.quoteBasis).length > 0;
+    return hasLines && unresolvedConfirmLines(sections).length ? UNRESOLVED_BASIS_LINES_MESSAGE : "";
+  }
   if ((state.blockingClarificationQuestions || []).some((question) => question.status !== "answered" && !String(question.answer || "").trim())) {
     return "Answer all clarification questions before confirming quotation basis.";
   }
