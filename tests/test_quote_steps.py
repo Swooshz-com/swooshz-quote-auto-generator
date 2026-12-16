@@ -621,6 +621,18 @@ class StepsCases:
                 for image in brief["_webapp"]["uploaded_images"]:
                     image.pop("path", None)
             self.assertEqual(service_brief, staff_brief)
+            # #209 (PR 535 G2 L2): the export records the input binding staff generation records for the same render
+            # with no quote session, plus the service's own basis revision and priced rows digest.
+            staff_binding = s.project_generation_input_binding(s.generation_input_binding(
+                render.inputs, payload, publication_patch=None, admitted_draft_version="", draft_version_checked=False))
+            binding = record.json("result_json")["input_binding"]
+            self.assertEqual(binding, {**staff_binding, "basis_revision": record.basis_revision,
+                                       "priced_digest": hashlib.sha256(record.priced_json.encode()).hexdigest()})
+            for section, key in (("profile", "digest"), ("profile", "layout_digest"), ("profile", "layout_rules_digest"),
+                                 ("pricing_reference", "digest"), ("pricing_reference", "catalogue_file_sha256")):
+                self.assertRegex(binding[section][key], "^[0-9a-f]{64}$", (section, key))
+            self.assertTrue(binding["pricing_reference"]["currency"])
+            self.assertEqual(binding["basis_revision"], 1)
 
 
 class StepTableTest(unittest.TestCase):

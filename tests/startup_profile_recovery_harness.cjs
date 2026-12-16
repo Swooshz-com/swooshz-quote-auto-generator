@@ -39,8 +39,11 @@ async function check(mode) {
       adoptLegacyRecords: () => false, removeIdleTabRecords: () => [],
       holdsOtherScope: (scope) => { calls.push(['scope-check', scope]); return false; },
     },
-    sessionFilesHoldOtherScope: async () => false, purgeBrowserRecoveryState: async () => calls.push(['purge']),
-    clearSessionFiles: async () => {}, adoptLegacySessionFiles: async () => calls.push(['adopt-files']),
+    sessionFileScopes: { holdsOtherScope: async () => false },
+    settleEarlierSessionFiles: async (scope) => { calls.push(['earlier-files', scope]); return { otherScope: false, files: Promise.resolve(['earlier-file']) }; },
+    draftFileContents: { load: async (files) => calls.push(['load-earlier-files', ...files]) },
+    purgeBrowserRecoveryState: async () => calls.push(['purge']),
+    clearSessionFiles: async () => {},
     reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
     initializeSession: async () => mode !== 'session-failed',
     // The What's new list loads once sign-in is ready (#198).
@@ -83,11 +86,13 @@ async function check(mode) {
       assert.strictEqual(calls.filter(x => x[0] === event).length, 1, event);
     }
     assert.deepStrictEqual(calls.find(x => x[0] === 'held-notice'), ['held-notice', true], 'boot did not say a held quote once');
-    const order = ['tab-id', 'scope-check', 'profiles', 'restore', 'reconcile', 'persist'].map(event => calls.findIndex(x => x[0] === event));
-    assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'tab id, sign-in check, restore, server check and first write out of order');
+    const order = ['tab-id', 'scope-check', 'earlier-files', 'profiles', 'restore', 'reconcile', 'persist'].map(event => calls.findIndex(x => x[0] === event));
+    assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'tab id, sign-in check, earlier build files, restore, server check and first write out of order');
     assert.deepStrictEqual(calls.find(x => x[0] === 'scope-check'), ['scope-check', 'current'], 'other sign-ins not checked against this one');
     assert.strictEqual(calls.filter(x => x[0] === 'purge').length, 0, 'purged with no other sign-in stored');
-    assert.strictEqual(calls.filter(x => x[0] === 'adopt-files').length, 0, 'adopted files without an adopted copy');
+    assert.deepStrictEqual(calls.filter(x => x[0] === 'load-earlier-files'), [['load-earlier-files', 'earlier-file']], 'late earlier build files not offered to the open page');
+    assert.ok(calls.findIndex(x => x[0] === 'load-earlier-files') > calls.findIndex(x => x[0] === 'reconcile'), 'earlier build files loaded before the quote was restored');
+    assert.deepStrictEqual(calls.filter(x => x[0] === 'earlier-files'), [['earlier-files', 'current']], 'earlier build files not settled once for this sign-in');
     assert.ok(calls.findIndex(x => x[0] === 'held-notice') > calls.findIndex(x => x[0] === 'older-copy-notice'), 'held notice before the older-copy notice');
   } else {
     assert.deepStrictEqual(calls.filter(x => ['restore','reconcile','persist','resume-job','resume-dashboard','auth-finish','overlay'].includes(x[0])), [], mode);

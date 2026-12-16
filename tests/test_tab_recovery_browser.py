@@ -26,6 +26,9 @@ CHECKS = (
     'serverCopyWinsAfterOutputEdit',
     'serverCopyWinsAfterReferencePrice',
     'logoutLeavesNothing',
+    'earlierBuildFilesWithoutCopyRemoved',
+    'earlierBuildOtherSignInFilesPurge',
+    'bootReadsNoStoredFile',
 )
 
 

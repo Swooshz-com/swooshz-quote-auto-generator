@@ -25151,7 +25151,8 @@ eval([
   "activeJobBrowserSnapshot",
   "currentBrowserRecoveryScope",
   "forgetRecoveryAcknowledgedDraft",
-  "recoveryCleanMarker",
+  "recoveryAcknowledgement",
+  "recoveryWorkIsOpen",
   "buildRecoverySnapshot",
   "saveSessionState",
 ].map(extractFunction).join("\n"));
@@ -27990,6 +27991,7 @@ function restoredWorkflowStage() { return "images"; }
 function revisionNumber(value, fallback) { return Number.isFinite(Number(value)) ? Number(value) : fallback; }
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
+const draftFileContents = { noteServerFiles() {} };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 
@@ -28279,6 +28281,7 @@ function restoredWorkflowStage() { return "images"; }
 function revisionNumber(value, fallback) { return Number.isFinite(Number(value)) ? Number(value) : fallback; }
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
+const draftFileContents = { noteServerFiles() {} };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
@@ -28549,6 +28552,7 @@ function restoredWorkflowStage() { return "images"; }
 function revisionNumber(value, fallback) { return Number.isFinite(Number(value)) ? Number(value) : fallback; }
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
+const draftFileContents = { noteServerFiles() {} };
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
@@ -29161,6 +29165,8 @@ const scrollDashboardSessionIntoView = () => {};
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
+// Files this page has not loaded (DraftFileContents, #209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
+const draftFileContents = { noteServerFiles() {}, holdsBackList() { return false; }, async load() {} };
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
@@ -29184,7 +29190,7 @@ if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "res
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryCleanMarker", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29200,6 +29206,8 @@ const syntheticPersistSessionFiles = async files => { assert(files.every(file =>
 // Instrument the IndexedDB boundary, retaining actual persist/load filtering and scope.
 const persistedFiles = new Map();
 const fileEffects = [];
+// The list of sign-ins with stored files (SessionFileScopes) has its own test (tests.test_tab_recovery_rows).
+const sessionFileScopes = { note() {} };
 const openSessionFileDb = async () => ({
   transaction(storeName, mode) {
     assert.strictEqual(storeName, "reference_files");
@@ -32553,8 +32561,10 @@ eval([
   "canonicalTargetOnlyBasisChatProposal",
   "basisQuantityText",
   "applyRevisedRow",
+  "dropBasisChatProposal",
   "applyBasisChatProposal",
 ].map(extractFunction).join("\n"));
+function saveSessionState() { state.copySaves = (state.copySaves || 0) + 1; }
 function appendBasisChatMessage(role, text) { state.messages = [...(state.messages || []), text]; }
 const originalSections = JSON.parse(JSON.stringify(state.quoteBasisSections));
 
@@ -32649,6 +32659,7 @@ state.basisChat.proposal = canonicalTargetOnlyBasisChatProposal({
 state.basisChat.authorityOwner = canonicalBasisChatAuthorityOwner({ status: "proposal", origin: twoRowOrigin, lineage: twoRowLineage });
 applyBasisChatProposal();
 assert.deepStrictEqual(state.messages, ["This proposal is stale. Please request the line change again."]);
+assert.strictEqual(state.copySaves, 1);
 assert.deepStrictEqual(state.quoteBasisSections, originalSections);
 assert.deepStrictEqual(state.lineItems, twoRows);
 assert.deepStrictEqual(state.outputRows, [{ source_basis_line_id: "engineer-endorsement" }]);

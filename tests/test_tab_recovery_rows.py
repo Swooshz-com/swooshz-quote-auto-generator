@@ -1,0 +1,226 @@
+"""#209 review rows on each tab's browser copy (PR 522 G2 L1, L2, L4 and G2d L8), on the production app.js code.
+
+`tests/tab_recovery_rows.cjs` runs the code with a synthetic window; the rendered paths (a line decision then a
+refresh, the earlier build's files, the boot check's file reads) are in `scripts/playwright-tab-recovery.mjs`.
+Synthetic data only: no server, provider or paid AI.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import subprocess
+import unittest
+
+from tests import test_webapp as fixtures
+from webapp import server as s
+
+
+def run_case(test: unittest.TestCase, name: str, data=None):
+    command = [fixtures.require_node(test), "tests/tab_recovery_rows.cjs", name]
+    if data is not None:
+        command.append(json.dumps(data))
+    completed = subprocess.run(command, cwd=fixtures.ROOT, text=True, capture_output=True, timeout=60)
+    test.assertEqual(completed.returncode, 0, completed.stderr[-4000:])
+    return json.loads(completed.stdout)
+
+
+VERSION = "a" * 64
+SECTIONS = [
+    {"id": "synthetic-floors", "title": "Floors", "lines": [
+        {"id": "row-carpet", "tag": "Include", "text": "Synthetic carpet tile"},
+        {"id": "row-vinyl", "source_line_item_id": "item-vinyl", "tag": "Exclude", "text": "Synthetic vinyl strip"},
+    ]},
+    {"id": "synthetic-features", "title": "Features", "lines": [
+        {"id": "row-sculpture", "tag": "Custom", "custom_pricing": True, "custom_confirmed": False,
+         "text": "Synthetic kinetic sculpture"},
+    ]},
+]
+ROWS = [
+    {"source_basis_line_id": "row-carpet", "description": "Synthetic carpet tile", "quantity": 36, "unit": "sqm",
+     "deferred_pricing": "synthetic-deferral-receipt"},
+    {"source_basis_line_id": "item-vinyl", "description": "Synthetic vinyl strip", "quantity": 4, "unit": "m"},
+    {"source_basis_line_id": "row-sculpture", "description": "Synthetic kinetic sculpture", "quantity": 1, "unit": "nos"},
+]
+
+
+def acknowledged_draft(**fields):
+    """A draft as the page's comparison key holds it after a whole-quote save (savedAt and the view left out)."""
+    draft = {
+        "version": 1, "profileId": "default", "pricingReferenceId": "synthetic-pricing", "pricingReferenceSource": "bundled",
+        "quoteDetails": {"client": {"name": "Synthetic Client"}},
+        "quoteBasis": s.canonical_quote_basis(s.quote_basis_from_sections(SECTIONS)),
+        "quoteBasisSections": copy.deepcopy(SECTIONS), "lineItems": copy.deepcopy(ROWS),
+        "outputRows": [{"source_basis_line_id": "row-carpet", "unit_price_override": "12.00"}],
+        "originalOutputRows": [{"source_basis_line_id": "row-carpet"}],
+        "pricingMatches": [{"source_basis_line_id": "row-carpet"}],
+        "basisConfirmed": True, "outputRevision": 3,
+    }
+    draft.update(fields)
+    return draft
+
+
+def decisions(lines=(), rows=(), output_revision=4, clear_output=False):
+    draft = {"basisConfirmed": False, "outputRevision": output_revision}
+    if clear_output:
+        draft.update(outputRows=[], originalOutputRows=[])
+    return {"session_id": "quote-synthetic-1", "expected_draft_version": VERSION, "lines": list(lines),
+            "line_items": list(rows), "draft": draft}
+
+
+def row_decision(row_id, **fields):
+    return {"source_basis_line_id": row_id, **{key: fields.get(key) for key in s.QUOTE_LINE_DECISION_ROW_FIELDS}}
+
+
+class TabRecoveryRowsTest(unittest.TestCase):
+    def test_a_chat_proposal_not_yet_decided_is_not_saved_work(self):
+        # PR 522 G2 L1: with the proposal (or the chat still running) the copy holds work the server lacks, so a newer
+        # server copy on refresh asks first; once applied or kept, the copy is clean again.
+        result = run_case(self, "chatProposal")
+        self.assertEqual(result["idle"], VERSION)
+        self.assertEqual(result["proposal"], "")
+        self.assertEqual(result["running"], "")
+        self.assertEqual(result["decided"], VERSION)
+
+    def test_an_open_proposal_is_stored_beside_the_acknowledgement(self):
+        # PR 554 G2 L1: the copy keeps what the server acknowledged while a proposal is open, so a refresh before
+        # Discard does not lose it and a later newer server save gives no false "Quote not saved".
+        result = run_case(self, "chatProposal")
+        acknowledged = {"version": VERSION, "draft": result["idleStored"]["draft"]}
+        self.assertTrue(acknowledged["draft"])
+        self.assertIsNotNone(result["proposalStored"], "an open proposal dropped the acknowledgement from the copy")
+        self.assertEqual(result["idleStored"], {**acknowledged, "open": False})
+        self.assertEqual(result["proposalStored"], {**acknowledged, "open": True})
+        # Signing in again drops the chat from the copy: a proposal is then no open work, an interrupted job still is.
+        self.assertEqual(result["proposalDroppedStored"], {**acknowledged, "open": False})
+        self.assertEqual(result["runningDroppedStored"], {**acknowledged, "open": True})
+
+    def test_idle_clean_up_keeps_a_held_copy(self):
+        # PR 522 G2 L2: two days idle, a held copy and its view stay (its files too: its id is not returned); a clean,
+        # view-only or recently seen tab is handled as before.
+        result = run_case(self, "idleCleanup")
+        ids = result["ids"]
+        self.assertEqual(result["removed"], sorted([ids["clean"], ids["viewOnly"]]))
+        self.assertEqual(result["kept"], sorted([
+            f"swooshz_quote_session_v2:{ids['held']}", f"swooshz_workspace_view_v2:{ids['held']}",
+            f"swooshz_tab_seen_v1:{ids['held']}",
+            f"swooshz_quote_session_v2:{ids['recent']}", f"swooshz_tab_seen_v1:{ids['recent']}",
+        ]))
+
+    def test_the_boot_sign_in_check_reads_no_stored_file_while_it_has_its_list(self):
+        # PR 522 G2d L8: the files are read once, when there is no list (an earlier build's store, or after a purge);
+        # every other boot answers from the list, and a write by another sign-in still makes the next boot purge.
+        steps = {step["name"]: step for step in run_case(self, "fileScopes")}
+        key = "swooshz_session_file_scopes_v1"
+        first = steps["first boot, another sign-in's file"]
+        self.assertEqual((first["value"], first["reads"], json.loads(first["list"][key])), (True, 1, ["scope-new", "scope-old"]))
+        self.assertEqual((steps["next boot"]["value"], steps["next boot"]["reads"]), (True, 1))
+        self.assertEqual(steps["purge"]["list"], {})
+        self.assertEqual(steps["write with no list"]["list"], {})
+        after = steps["boot after purge"]
+        self.assertEqual((after["value"], after["reads"], json.loads(after["list"][key])), (False, 2, ["scope-new"]))
+        own = steps["boot, own files only"]
+        self.assertEqual((own["value"], own["reads"]), (False, 2))
+        other = steps["boot, another sign-in's file"]
+        self.assertEqual((other["value"], other["reads"], json.loads(other["list"][key])),
+                         (True, 2, ["scope-new", "scope-other"]))
+        # A file another tab stored during the boot's read is still found by the next sign-in's boot.
+        self.assertEqual(steps["boot, a file written during its read"]["reads"], 3)
+        self.assertIs(steps["next sign-in's boot"]["value"], True)
+
+    def test_a_sign_in_list_that_cannot_be_written_is_dropped(self):
+        # PR 554 G2 L2: with storage full, a file stored by another sign-in is missing from the old list, so the list
+        # goes and every boot reads the files until a list can be written again.
+        key = "swooshz_session_file_scopes_v1"
+        result = run_case(self, "fileScopesRefusedWrite")
+        self.assertEqual(result["listAfterWrite"], {})
+        self.assertEqual((result["whileFull"], result["readsWhileFull"]), (True, 1))
+        self.assertEqual((result["nextBoot"], result["reads"], json.loads(result["list"][key])), (True, 2, ["scope-a", "scope-b"]))
+
+    def test_a_save_holds_its_file_list_back_while_the_server_may_hold_a_file_not_loaded(self):
+        # PR 554 G2 H1: the server replaces a quote's files with any list it gets. The rendered paths are in
+        # scripts/playwright-earlier-build-tab.mjs.
+        result = run_case(self, "unloadedFiles")
+        for name, held in {
+            "everyFileLoaded": False, "noFiles": False, "imageNotLoaded": True, "logoNotLoaded": True, "serverHoldsIt": True,
+            "serverNotAsked": True, "serverAnsweredForAnotherQuote": True, "serverListsAFileUnderAnotherKey": True,
+            # Nothing on the server to keep: the files that are loaded must still be saved.
+            "serverLacksIt": False, "neverSaved": False,
+        }.items():
+            with self.subTest(name):
+                self.assertIs(result[name], held)
+        loaded = result["loaded"]
+        self.assertEqual([(image["session_file_key"], image["data_url"]) for image in loaded["images"]],
+                         [("image-1", "data:image/png;base64,AQ==")])
+        self.assertEqual((loaded["logo"]["session_file_key"], loaded["logo"]["data_url"]), ("logo-1", "data:image/png;base64,Ag=="))
+        self.assertEqual(loaded["shown"], ["files", "logo", "controls"])
+        self.assertIs(loaded["holdsBack"], False)
+        self.assertEqual(result["loadedContentStays"], {"image": "data:image/png;base64,AA==", "shown": []})
+
+    def test_a_file_the_server_lacks_never_shows_another_files_content(self):
+        # PR 554 G2 H1: the draft names both files, the server holds only the second one's content.
+        named = [{"name": f"render-{n}.png", "type": "image/png", "size": n, "session_file_key": f"key-{n}"} for n in (1, 2)]
+        files = [{**named[1], "file_role": "reference", "data_url": "data:image/png;base64,Ag=="}]
+        self.assertEqual(run_case(self, "serverFilesByName", {"images": named, "files": files}),
+                         [["render-1.png", ""], ["render-2.png", "data:image/png;base64,Ag=="]])
+        # A file saved under a name and key the draft does not have still fills the one without content.
+        renamed = [{**files[0], "session_file_key": "older-key", "name": "older.png", "size": 9}]
+        self.assertEqual(run_case(self, "serverFilesByName", {"images": named[:1], "files": renamed}),
+                         [["render-1.png", "data:image/png;base64,Ag=="]])
+
+    def test_line_items_in_another_order_are_the_same_draft(self):
+        # The page re-sorts its line items after a tick or X; the server keeps its order. Only that order is no change.
+        draft = acknowledged_draft()
+        moved = copy.deepcopy(draft)
+        moved["lineItems"].reverse()
+        changed = copy.deepcopy(moved)
+        changed["lineItems"][0]["quantity"] = 5
+        sections = copy.deepcopy(draft)
+        sections["quoteBasisSections"].reverse()
+        prints = run_case(self, "draftFingerprints", {"draft": draft, "moved": moved, "changed": changed, "sections": sections})
+        self.assertEqual(prints["moved"], prints["draft"])
+        self.assertNotEqual(prints["changed"], prints["draft"])
+        self.assertNotEqual(prints["sections"], prints["draft"])
+
+    def test_a_line_decision_works_out_the_draft_the_server_saves(self):
+        # PR 522 G2 L4: the page's copy of the server's merge (save_quote_line_decisions) gives the same draft, so a
+        # line decision saved on its own keeps the acknowledgement instead of a false "Quote not saved".
+        line = lambda line_id, tag, source="", **flags: {"section_id": SECTIONS[0 if line_id != "row-sculpture" else 1]["id"],
+                                                          "id": line_id, "source_line_item_id": source, "tag": tag, **flags}
+        cases = {
+            "tick out": decisions([line("row-carpet", "Exclude")], [row_decision("row-carpet")]),
+            "tick back in": decisions([line("row-vinyl", "Exclude", "item-vinyl")],
+                                      [row_decision("item-vinyl", reincluded_catalog_selection="synthetic-catalogue-key")]),
+            "custom flags": decisions([line("row-sculpture", "Custom", custom_pricing=True, custom_confirmed=True)]),
+            "row only, output cleared": decisions(rows=[row_decision("row-carpet", deferred_pricing="synthetic-new-receipt")],
+                                                  clear_output=True),
+            "older output revision": decisions([line("row-carpet", "Exclude")], output_revision=1),
+        }
+        for name, payload in cases.items():
+            with self.subTest(name):
+                acknowledged = acknowledged_draft()
+                request = s.quote_line_decision_request(copy.deepcopy(payload))
+                self.assertIsNotNone(request)
+                saved = s.merge_quote_line_decisions(copy.deepcopy(acknowledged), request)
+                # The server rebuilds the basis text from the sections when it saves the draft.
+                saved["quoteBasis"] = s.canonical_quote_basis(s.quote_basis_from_sections(
+                    s.canonical_quote_basis_sections({"quote_basis_sections": saved["quoteBasisSections"]})))
+                result = run_case(self, "lineDecisionDraft", {"acknowledged": json.dumps(acknowledged), "payload": payload})
+                self.assertEqual(result["draft"], saved)
+                self.assertTrue(result["sameFromObject"])
+                self.assertTrue(result["acknowledgedUnchanged"])
+
+        # What the server answers "unsaved" (a line or row the saved draft lacks) the page cannot work out either.
+        for name, payload in {
+            "missing line": decisions([line("row-missing", "Exclude")]),
+            "missing row": decisions(rows=[row_decision("row-missing")]),
+        }.items():
+            with self.subTest(name):
+                request = s.quote_line_decision_request(copy.deepcopy(payload))
+                with self.assertRaises(s.QuoteLineDecisionsUnsaved):
+                    s.merge_quote_line_decisions(acknowledged_draft(), request)
+                result = run_case(self, "lineDecisionDraft", {"acknowledged": json.dumps(acknowledged_draft()), "payload": payload})
+                self.assertIsNone(result["draft"])
+
+
+if __name__ == "__main__":
+    unittest.main()

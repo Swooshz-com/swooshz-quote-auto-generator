@@ -25,7 +25,10 @@ discussed" and no line drops out (`deferral_session_id`).
 
 The app does not compose this yet. The private upload store supplies originals to the draft
 and export. Private export hands a bounded, verified render batch to the runner. Export never
-writes a staff quote session, publication or forensic run.
+writes a staff quote session, publication or forensic run. Every export records what it consumed,
+as staff generation does (#209): the input binding of its render (`service_export_input_binding`),
+with the basis revision and a digest of the priced rows in place of a quote session's draft version
+and commercial state (`export_binding`).
 """
 from __future__ import annotations
 
@@ -95,6 +98,7 @@ class FeatureCores:
     resolve_pricing: Callable[..., dict[str, Any] | None]
     render: Callable[..., Any]           # render_quote_files(...)
     render_type: type
+    input_binding: Callable[..., dict[str, Any]]  # service_export_input_binding(render.inputs, payload)
     work_root: Callable[[], Path]
     work_scope: Callable[[], ContextManager[Any]]  # one step's database work (RequestWork.scope)
     no_connection_through_ai: Callable[[], ContextManager[Any]]  # end the stage before each AI call
@@ -117,6 +121,7 @@ class FeatureCores:
             resolve_pricing=server.payload_with_database_pricing_reference_detail,
             render=server.render_quote_files,
             render_type=server.QuoteRender,
+            input_binding=server.service_export_input_binding,
             work_root=server.configured_tmp_root,
             work_scope=server.RequestWork.scope,
             no_connection_through_ai=server.RequestWork.end_stage_before_ai_calls,
@@ -418,6 +423,7 @@ class FeatureSteps:
                 return _needs("NEEDS_INPUT")
             if status != "completed":
                 raise StepFailed("generator failed")
+            binding = self._cores.input_binding(render.inputs, resolved)
             if attempt_id is not None:
                 template = render.quote_template_resolution.record
                 provenance = {key: template[key] for key in ("id", "source", "save_number", "sha256")
@@ -426,6 +432,7 @@ class FeatureSteps:
                 digest = reference.get("digest_sha256") if isinstance(reference, dict) else None
                 if type(digest) is str and len(digest) == 64 and all(char in "0123456789abcdef" for char in digest):
                     provenance["reference_sha256"] = digest
+                provenance["input_binding"] = private_input_binding(binding)
                 return RenderedBatch(private_render_files(root, output_dir, formats), provenance)
             artifacts = {}
             for kind in formats:
@@ -437,7 +444,7 @@ class FeatureSteps:
                 digest = hashlib.sha256(content).hexdigest()
                 self._artifacts.put(request, kind, content, digest)
                 artifacts[kind] = {"name": name, "media_type": media_type, "bytes": len(content), "sha256": digest}
-            return StepOutcome("ok", {"artifacts": artifacts})
+            return StepOutcome("ok", {"artifacts": artifacts, "input_binding": export_binding(binding, request)})
         finally:
             if scratch is None:
                 shutil.rmtree(root, ignore_errors=True)
@@ -539,6 +546,29 @@ def _verify_workbook(content, limit):
                 raise StepFailed("Invalid rendered workbook")
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
         raise StepFailed("Invalid rendered workbook") from exc
+
+
+def export_binding(binding: dict[str, Any], request: RequestRecord) -> dict[str, Any]:
+    """An export's input binding with the service's own draft version and commercial state.
+
+    A quote session's draft version and commercial-state digest have no service counterpart by those names: the
+    request's basis revision and a digest of the priced rows the export rendered (its `priced_json`) bind the same
+    things, so a later reader can tell which basis and prices made the files.
+    """
+    priced = request.priced_json if isinstance(request.priced_json, str) else ""
+    return {**binding, "basis_revision": request.basis_revision,
+            "priced_digest": hashlib.sha256(priced.encode("utf-8")).hexdigest() if priced else ""}
+
+
+# The binding fields a private attempt row does not already hold. The row binds the request, profile and reference
+# ids, the basis and priced revisions and the priced rows' digest; the provenance keeps the template and the rest.
+# render_provenance holds at most 1024 characters, so ids (up to 128 each) stay on the row.
+PRIVATE_BINDING_FIELDS = {"profile": ("digest", "layout_digest", "layout_rules_digest"),
+                          "pricing_reference": ("digest", "currency", "catalogue_file_sha256")}
+
+
+def private_input_binding(binding: dict[str, Any]) -> dict[str, Any]:
+    return {section: {key: binding[section][key] for key in keys} for section, keys in PRIVATE_BINDING_FIELDS.items()}
 
 
 def deferral_session_id(request: RequestRecord) -> str:
