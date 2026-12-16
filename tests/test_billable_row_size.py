@@ -236,10 +236,10 @@ class NoteLinesStayOutOfOutputTest(unittest.TestCase):
             webapp.admit_provider_quote_draft(reply, require_confidence=True)
         self.assertEqual(refused.exception.diagnostics["response_contract_reason"], "quantity_conflict")
 
-    def unlinked_row_draft(self, text, *more_lines):
+    def unlinked_row_draft(self, text, *more_lines, row_words=None):
         """A draft whose AI reply has a row for a note but left out the link to it."""
         reply = self.reply({"text": text, "note": True, "quantity": None, "unit": None}, *more_lines, linked=False)
-        reply["line_items"].append({"source_basis_line_id": "", "section": "Flooring", "description": text,
+        reply["line_items"].append({"source_basis_line_id": "", "section": "Flooring", "description": row_words or text,
                                     "quantity": 36, "unit": "sqm", "pricing_keyword": ""})
         result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
         self.assertEqual(result["status"], "drafted")
@@ -251,6 +251,21 @@ class NoteLinesStayOutOfOutputTest(unittest.TestCase):
             with self.subTest(text=text):
                 rows = self.unlinked_row_draft(text)["line_items"]
                 self.assertEqual([row["source_basis_line_id"] for row in rows], ["carpet", "graphic"])
+
+    def test_an_unlinked_row_without_the_size_in_the_notes_words_is_dropped(self):
+        # The AI wrote the row with the note's words but moved their size into the row's fields.
+        for text, words in ((LEADING_SIZE_NOTE_TEXT, "floor area assumed, to be confirmed"),
+                            ("2 nos 3 sets of power points assumed", "power points assumed")):
+            with self.subTest(text=text):
+                rows = self.unlinked_row_draft(text, row_words=words)["line_items"]
+                self.assertEqual([row["source_basis_line_id"] for row in rows], ["carpet", "graphic"])
+
+    def test_a_quote_line_with_a_notes_words_without_their_size_keeps_its_row(self):
+        # Control: a quote line has those very words, so the row is that line's and never the note's.
+        words = "floor area assumed, to be confirmed"
+        rows = self.unlinked_row_draft(LEADING_SIZE_NOTE_TEXT, {"text": words, "quantity": 36, "unit": "sqm"},
+                                       row_words=words)["line_items"]
+        self.assertEqual([row["source_basis_line_id"] for row in rows], ["carpet", "graphic", "extra-1"])
 
     def test_a_quote_line_with_a_notes_words_keeps_its_row(self):
         # Control: dropping the note's unlinked row never costs an unmarked line of the same words its own row.
@@ -288,9 +303,11 @@ class NoteLinesStayOutOfOutputTest(unittest.TestCase):
                                                "quantity": 2, "unit": "nos"})
         self.assertIs(line["note"], True)
         self.assertTrue(webapp.basis_line_allows_quote_output(line))
-        for unsized in ({"quantity": "", "unit": ""}, {"quantity": 2, "unit": ""}, {"quantity": 0, "unit": "nos"}):
+        for unsized in ({"quantity": "", "unit": ""}, {"quantity": 0, "unit": "nos"}):
             with self.subTest(unsized=unsized):
                 self.assertFalse(webapp.basis_line_allows_quote_output({**line, **unsized}))
+        # A quantity with no unit is still staff's quantity: the line is never left out of the quote without a word.
+        self.assertTrue(webapp.basis_line_allows_quote_output({**line, "unit": ""}))
         # The size in the words never replaces the one staff typed.
         [line] = webapp.normalize_basis_lines({"id": "n1", "tag": "Include", "text": LEADING_SIZE_NOTE_TEXT, "note": True,
                                                "quantity": 2, "unit": "nos"})
@@ -371,6 +388,16 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
             "superscript unit": (f"{square} assumed", {"quantity": 40, "unit": "sqm"}, reword,
                                  {"text": f"{square} provisional"}, (40, "sqm")),
             "thousands": (f"{hall} assumed", {}, reword, {"text": f"{hall} provisional"}, None),
+            # The AI moves the size in the words into its fields, though staff only asked for other words.
+            "wording only, the AI sizes it": (assumed, {}, reword, {"text": "floor area provisional", "quantity": 36, "unit": "sqm"}, None),
+            "wording only, the AI sizes it and keeps the words": (assumed, {}, reword,
+                                                                  {"text": provisional, "quantity": 36, "unit": "sqm"}, None),
+            "wording only, staff typed 2 nos, the AI sizes it": (assumed, two, reword,
+                                                                 {"text": provisional, "quantity": 36, "unit": "sqm"}, (2, "nos")),
+            # A count with no unit on a note with none is a number of items.
+            "make it 3, no size yet": (assumed, {}, "make it 3", {"text": assumed, "quantity": 3}, (3, "nos")),
+            "an area worked out from two sizes": (assumed, {}, "quote it as 6m x 5m", {"text": f"{assumed}, 6m x 5m", "quantity": 30,
+                                                                                          "unit": "sqm"}, (30, "sqm")),
         }
         for name, (note, typed, message, reply, size) in cases.items():
             with self.subTest(case=name):
@@ -387,6 +414,18 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                         {"row": row, "before": before, "line": line}]})["revised_rows"]
                     words = "floor area assumed" if reply["text"] == assumed else "floor area provisional"
                     self.assertEqual(applied, {"description": words, "quantity": size[0], "unit": size[1]})
+
+    def test_re_on_a_line_whose_own_words_start_with_a_size_bills_the_size_staff_set(self):
+        # 5 nos of "2 nos stool set": the AI repeats the name, so its words never replace the quantity.
+        name = "2 nos synthetic stool set"
+        before = {"id": "n1", "tag": "Include", "text": name, "quantity": 5, "unit": "nos", "confidence": 60}
+        for message, reply, size in (
+                ("say it is for the hall", {"text": f"{name}, hall"}, (5, "nos")),
+                ("make it 7", {"text": name, "quantity": 7, "unit": "nos"}, (7, "nos"))):
+            with self.subTest(message=message):
+                line = self.revise(before, message, **reply)
+                self.assertEqual((line["text"], line["quantity"], line["unit"]), (reply["text"], *size))
+                self.assertEqual(billed_from_the_page(self, line), [size])
 
     def test_re_on_an_unmarked_line_still_reads_the_size_in_the_replys_words(self):
         # Control: only the note mark makes a size in the words plain wording.
@@ -472,7 +511,8 @@ class OutputSizeAndTotalTextTest(unittest.TestCase):
             {"tag": "Include", "text": NOTE_TEXT, "note": True, "quantity": 2},
         ]
         result = run_harness(self, {"output_rows": [], "lines": lines, "summaries": []})
-        self.assertEqual(result["allows_output"], [False, True, True, False])
+        # The last is a note staff gave a quantity and no unit: it is billed, never dropped without a word.
+        self.assertEqual(result["allows_output"], [False, True, True, True])
         # Confirm neither fills a size into a note nor waits on one.
         self.assertEqual(result["needs_quantity"], [False, False, True, False])
 

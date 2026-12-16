@@ -1270,13 +1270,6 @@ function startsWithQuantityUnit(textAfterNumber = "", unit = "") {
 
 function stripLeadingQuantityCountFromLineText(text = "", quantity = "", unit = "") {
   const cleaned = cleanCustomerQuoteLineText(text);
-  const prefix = leadingQuantityPrefix(cleaned);
-  if (prefix) {
-    const quantityNumber = leadingNumber(quantity);
-    if (quantityNumber === null || Math.abs(Number(prefix.quantity) - quantityNumber) <= 0.0001) {
-      return prefix.text;
-    }
-  }
   const quantityNumber = leadingNumber(quantity);
   if (quantityNumber === null || quantityNumber <= 0 || !cleaned) return cleaned;
   const match = cleaned.replaceAll(",", "").match(/^-?\d+(?:\.\d+)?/);
@@ -1290,15 +1283,20 @@ function stripLeadingQuantityCountFromLineText(text = "", quantity = "", unit = 
   return remainder.replace(/^[\s:;,\-]+/, "").trim() || cleaned;
 }
 
+// A line's words, quantity and unit. Its own quantity and unit always win: a size at the start of the words is
+// read only for a part the line has none of, and leaves the words only where it says the same size again.
+// "2 nos stool set" at 5 nos is 5 nos of "2 nos stool set" (server.py `normalized_line_text_quantity_parts`).
 function normalizedLineTextQuantityParts(text = "", quantity = "", unit = "") {
   const prefix = leadingQuantityPrefix(text);
-  if (prefix) return { ...prefix, fromTextPrefix: true };
-  return {
-    text: stripLeadingQuantityCountFromLineText(text, quantity, unit),
-    quantity,
-    unit: normalizeUnit(unit),
-    fromTextPrefix: false,
-  };
+  const number = numberOrNull(quantity);
+  const ownUnit = normalizeUnit(unit);
+  if (prefix) {
+    if (number === null || number <= 0) return prefix;
+    const namedUnit = normalizeQuantityPrefixUnit(ownUnit);
+    const sameUnit = !namedUnit || namedUnit === prefix.unit || (namedUnit === "m" && prefix.unit === "m length");
+    if (sameUnit && Math.abs(prefix.quantity - number) <= 0.0001) return { text: prefix.text, quantity, unit: ownUnit || prefix.unit };
+  }
+  return { text: stripLeadingQuantityCountFromLineText(text, quantity, unit), quantity, unit: ownUnit };
 }
 
 function neutralizeFormulaText(value = "") {
@@ -3615,7 +3613,14 @@ function normalizeLineItem(item = {}) {
   const priceMode = item.price_mode === "Included" || String(item.display_price || "").toLowerCase() === "included"
     ? "Included"
     : "Priced";
-  const quantityParts = normalizedLineTextQuantityParts(item.description || "", item.quantity ?? "", item.unit || "");
+  // The words a row's price was given for, or its catalogue name, are settled: a size in them is part of the
+  // name, so they are neither read nor cut (server.py `row_quantity_parts`).
+  const words = canonicalAuthorityText(cleanCustomerQuoteLineText(item.description || ""));
+  const settled = Boolean(words) && [item.pricing_authority?.context?.description, item.pricing_reference_description, item.catalog_description]
+    .some((value) => typeof value === "string" && canonicalAuthorityText(value) === words);
+  const quantityParts = settled
+    ? { text: words, quantity: item.quantity ?? "", unit: normalizeUnit(item.unit || "") }
+    : normalizedLineTextQuantityParts(item.description || "", item.quantity ?? "", item.unit || "");
   const normalized = {
     section: normalizeCategoryTitle(item.section || ""),
     quantity: quantityParts.quantity ?? "",
@@ -11509,15 +11514,15 @@ function outputRowCoversBasisEntry(row = {}, line = {}, sectionTitle = "") {
 }
 
 // A line the AI marked as a note (#334 row 5) stays in the Quote Basis and out of Output until staff give it a
-// size; the server drops any size the AI gave a note (server.py `is_unsized_note_line`).
+// quantity; the server drops any size the AI gave a note (server.py `is_unsized_note_line`).
 function basisLineIsUnsizedNote(line = {}) {
   if (line.note !== true) return false;
   const quantity = numberOrNull(line.quantity);
-  return !(quantity !== null && quantity > 0 && normalizeUnit(line.unit || ""));
+  return !(quantity !== null && quantity > 0);
 }
 
-// The words a line's Output row holds. Every later read of a row takes a size at the start of its words for its
-// quantity, so the row of a note staff gave a size leaves such a size out (server.py `basis_line_row_text`).
+// The words a line's Output row holds. A size at the start of a note's words is not the one staff gave it, so the
+// quote's row leaves it out (server.py `basis_line_row_text`).
 function basisLineRowText(line = {}) {
   let text = isCustomPricingBasisLine(line) ? String(line.text || "").trim() : outputCatalogDescription(line);
   if (line.note !== true) return text;

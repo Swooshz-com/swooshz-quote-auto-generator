@@ -28,8 +28,9 @@ export class SyntheticQuoteRun {
     this.pageErrors = [];
   }
 
-  // storage "sqlite" keeps quotes with their owners in a database, as live does.
-  async start(scenario, { storage = "file" } = {}) {
+  // storage "sqlite" keeps quotes with their owners in a database, as live does. catalogueItems adds synthetic
+  // items to the fixture catalogue this run prices from.
+  async start(scenario, { storage = "file", catalogueItems = [] } = {}) {
     this.storage = storage;
     for (const key of Object.keys(process.env)) {
       if (/(API_KEY|TOKEN|SECRET|CREDENTIAL)/i.test(key)) process.env[key] = "";
@@ -41,6 +42,12 @@ export class SyntheticQuoteRun {
     await fs.writeFile(this.scenarioPath, JSON.stringify(scenario, null, 2));
     const fixtureDir = path.join(this.dirs.pricing, fixtureId);
     await fs.cp(path.join(sourceRoot, "tests/fixtures/quote-generator/pricing-references", fixtureId), fixtureDir, { recursive: true });
+    if (catalogueItems.length) {
+      const cataloguePath = path.join(fixtureDir, "pricing-catalog.json");
+      const catalogue = JSON.parse(await fs.readFile(cataloguePath, "utf8"));
+      catalogue.items.push(...catalogueItems);
+      await fs.writeFile(cataloguePath, JSON.stringify(catalogue, null, 2));
+    }
     const canonical = spawnSync(python, ["-c", canonicalCatalogue, sourceRoot, path.join(fixtureDir, "pricing-catalog.json")],
       { cwd: sourceRoot, windowsHide: true, encoding: "utf8", env: { ...process.env, SQAG_DISABLE_DOTENV: "1" } });
     if (canonical.status !== 0) throw new Error("catalogue canonicalisation failed: " + canonical.stderr);

@@ -76,10 +76,13 @@ contract stays in the Quote Basis without a size and never goes to Output
 it one; the AI's own size on a note is dropped when its reply is read, and a size in
 its words ("36 sqm floor area assumed") stays in the words and is never read as its
 quantity (`normalize_basis_lines`, `normalizeBasisLines`), in the AI's draft and Re
-replies too (`provider_row_measurement`). Once staff size the note, its
-Output row leaves the size in the words out, since rows do read one
-(`basis_line_row_text`, `basisLineRowText`). The server and the page read a size at the
-start of a row's words alike (`leading_quantity_prefix`, `leadingQuantityPrefix`). The outcome is built on demand
+replies too (`provider_row_measurement`); a Re reply sizes a note only as staff asked in
+their own messages (`revise_note_size`). Once staff size the note, its Output row leaves
+the size in the words out (`basis_line_row_text`, `basisLineRowText`). On every line and
+row the quantity and unit fields win: a size at the start of the words ("2 nos stool set")
+is read only for a part the fields lack, never from a catalogue name or the words a price
+was given for (`normalized_line_text_quantity_parts` and `row_quantity_parts`, mirrored by
+`normalizedLineTextQuantityParts` and `normalizeLineItem`). The outcome is built on demand
 (`webapp/server.py::draft_quote_outcome`) and stored only with a service
 request's priced rows, where the caller's estimate money is read from it
 (`webapp/api_projection.py::estimate_money`); a draft's forensic

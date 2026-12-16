@@ -5908,12 +5908,6 @@ def starts_with_quantity_unit(value: str, unit: Any) -> bool:
 
 def strip_leading_quantity_count_from_line_text(text: Any, quantity: Any, unit: Any = "") -> str:
     cleaned = clean_customer_quote_line_text(text)
-    prefix = leading_quantity_prefix(cleaned)
-    if prefix is not None:
-        prefix_quantity = float(prefix["quantity"])
-        quantity_number = leading_number(quantity)
-        if quantity_number is None or abs(prefix_quantity - quantity_number) <= 0.0001:
-            return prefix["text"]
     quantity_number = leading_number(quantity)
     if quantity_number is None or quantity_number <= 0 or not cleaned:
         return cleaned
@@ -5933,15 +5927,39 @@ def strip_leading_quantity_count_from_line_text(text: Any, quantity: Any, unit: 
 
 
 def normalized_line_text_quantity_parts(text: Any, quantity: Any, unit: Any = "") -> dict[str, Any]:
+    """A line's words, quantity and unit. Its own quantity and unit always win: a size at the start of the words
+    is read only for a part the line has none of, and leaves the words only where it says the same size again.
+    "2 nos stool set" at 5 nos is 5 nos of "2 nos stool set" (app.js `normalizedLineTextQuantityParts`)."""
     prefix = leading_quantity_prefix(text)
+    number = None if isinstance(quantity, bool) else parse_float_or_none(quantity)
+    own_unit = normalize_pricing_unit(unit)
     if prefix is not None:
-        return {**prefix, "from_text_prefix": True}
+        if number is None or number <= 0:
+            return {**prefix, "from_text_prefix": True}
+        named_unit = normalize_quantity_prefix_unit(own_unit)
+        same_unit = named_unit in {"", prefix["unit"]} or (named_unit, prefix["unit"]) == ("m", "m length")
+        if same_unit and abs(prefix["quantity"] - number) <= 0.0001:
+            return {"text": prefix["text"], "quantity": clean_text(quantity),
+                    "unit": own_unit or prefix["unit"], "from_text_prefix": not own_unit}
     return {
         "text": strip_leading_quantity_count_from_line_text(text, quantity, unit),
         "quantity": clean_text(quantity),
-        "unit": normalize_pricing_unit(unit),
+        "unit": own_unit,
         "from_text_prefix": False,
     }
+
+
+def row_quantity_parts(row: dict[str, Any]) -> dict[str, Any]:
+    """A quote row's words, quantity and unit (app.js `normalizeLineItem`). The words its price was given for, or its
+    catalogue name, are settled: a size in them is part of the name, so they are neither read nor cut."""
+    words = canonical_pricing_authority_text(clean_customer_quote_line_text(row.get("description")))
+    authority = row.get("pricing_authority") if isinstance(row.get("pricing_authority"), dict) else {}
+    context = authority.get("context") if isinstance(authority.get("context"), dict) else {}
+    settled = (context.get("description"), row.get("pricing_reference_description"), row.get("catalog_description"))
+    if words and any(isinstance(value, str) and canonical_pricing_authority_text(value) == words for value in settled):
+        return {"text": words, "quantity": clean_text(row.get("quantity")),
+                "unit": normalize_pricing_unit(row.get("unit")), "from_text_prefix": False}
+    return normalized_line_text_quantity_parts(row.get("description"), row.get("quantity"), row.get("unit"))
 
 
 def normalize_basis_tag(value: Any) -> str:
@@ -6051,16 +6069,17 @@ def separate_booth_profile_lines(parsed: Any) -> Any:
 def is_unsized_note_line(line: dict[str, Any]) -> bool:
     """A line the AI marked as a note, still without a size. The AI's own size on a note is dropped when its
     reply is read (`separate_note_lines`) and a size in its words stays there (`normalize_basis_lines`), so a
-    note holds a positive quantity and a unit only when staff gave it one; that makes it a quote line."""
+    note holds a positive quantity only when staff gave it one; that makes it a quote line, unit or not, so it
+    is never left out without a word."""
     if not isinstance(line, dict) or line.get("note") is not True:
         return False
     quantity = parse_float_or_none(line.get("quantity")) if not isinstance(line.get("quantity"), bool) else None
-    return not (quantity is not None and quantity > 0 and clean_text(line.get("unit")))
+    return not (quantity is not None and quantity > 0)
 
 
 def basis_line_row_text(line: dict[str, Any], text: Any) -> Any:
-    """The words a line's Output row holds, from the `text` picked for it. Every later read of a row takes a size
-    at the start of its words for its quantity, so the row of a note staff gave a size leaves such a size out."""
+    """The words a line's Output row holds, from the `text` picked for it. A size at the start of a note's words
+    is not the one staff gave it, so the quote's row leaves it out."""
     while line.get("note") is True and (prefix := leading_quantity_prefix(text)) is not None:
         text = prefix["text"]
     return text
@@ -6069,14 +6088,16 @@ def basis_line_row_text(line: dict[str, Any], text: Any) -> Any:
 def note_lines_with_rows(parsed: dict[str, Any]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """Each line an AI reply marks as a note, with its line_items rows.
 
-    A note's row is the one linked to it or, where the AI left the link out, the one with its words. A line or
-    row the AI matched to the catalogue is a quote line whatever its mark says.
+    A note's row is the one linked to it or, where the AI left the link out, the one with its words, with or
+    without the size they start with. A line or row the AI matched to the catalogue is a quote line whatever its
+    mark says.
     """
     def listed(value: Any) -> list[Any]:
         return value if isinstance(value, list) else []
 
-    marked = [line for section in listed(parsed.get("quote_basis_sections")) if isinstance(section, dict)
-              for line in listed(section.get("lines")) if isinstance(line, dict) and line.get("note") is True]
+    lines = [line for section in listed(parsed.get("quote_basis_sections")) if isinstance(section, dict)
+             for line in listed(section.get("lines")) if isinstance(line, dict)]
+    marked = [line for line in lines if line.get("note") is True]
     if not marked:
         return []
     linked = raw_draft_line_items_by_basis_line(parsed)
@@ -6086,11 +6107,14 @@ def note_lines_with_rows(parsed: dict[str, Any]) -> list[tuple[dict[str, Any], l
         if isinstance(row, dict) and not any(
                 clean_text(row.get(key)) for key in ("source_basis_line_id", "id", "source_line_item_id")):
             unlinked.setdefault(words_of(row.get("description")), []).append(row)
+    quote_line_words = {words_of(line.get("text")) for line in lines if line.get("note") is not True}
     notes = []
     for line in marked:
         line_id, words = clean_text(line.get("id")), words_of(line.get("text"))
+        unsized_words = words_of(basis_line_row_text(line, line.get("text")))
         rows = [*(linked.get(line_id, []) if line_id else []),
-                *(unlinked.get(words, []) if words else [])]
+                *(unlinked.get(words, []) if words else []),
+                *(unlinked.get(unsized_words, []) if unsized_words not in {"", words, *quote_line_words} else [])]
         if not any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)):
             notes.append((line, rows))
     return notes
@@ -21386,7 +21410,7 @@ def normalize_owned_line_item(
     if price_mode not in {"Priced", "Included"}:
         price_mode = "Included" if display_price.lower() == "included" else "Priced"
     raw_unit = normalize_pricing_unit(raw.get("unit"))
-    quantity_parts = normalized_line_text_quantity_parts(raw.get("description"), raw.get("quantity"), raw_unit)
+    quantity_parts = row_quantity_parts(raw)
     description = clean_customer_quote_line_text(quantity_parts["text"])
     if not description and not display_price and not clean_text(raw.get("pricing_keyword")):
         return None
@@ -21636,6 +21660,7 @@ def normalize_line_items(
         authority_supplied = "pricing_authority" in raw
         authority_hint = raw.get("pricing_authority") if isinstance(raw.get("pricing_authority"), dict) else {}
         authority_variant_hint = authority_hint.get("variant") if isinstance(authority_hint.get("variant"), str) else ""
+        quantity_parts = row_quantity_parts(raw)
         if provider_result:
             raw = dict(raw)
             for untrusted_field in (
@@ -21667,7 +21692,6 @@ def normalize_line_items(
         ) and not (authority_supplied and authority_variant_hint == "catalog")
         raw_unit = normalize_pricing_unit(raw.get("unit"))
         output_unit_locked = raw.get("output_unit_locked") is True
-        quantity_parts = normalized_line_text_quantity_parts(raw.get("description"), raw.get("quantity"), raw_unit)
         quantity = parse_float_or_none(quantity_parts["quantity"])
         incoming_unit = (
             quantity_parts["unit"]
@@ -23477,6 +23501,37 @@ def revise_line_quantity_number(value: Any) -> Decimal | None:
     if not re.fullmatch(r"\d+(?:\.\d+)?", text):
         return None
     return Decimal(text)
+
+
+def revise_operator_messages(payload: dict[str, Any]) -> list[str]:
+    """What staff typed for this line in Re: the message and their earlier ones."""
+    basis_chat = payload.get("basis_chat") if isinstance(payload.get("basis_chat"), dict) else {}
+    return [clean_multiline(basis_chat.get("question")),
+            *(clean_multiline(turn.get("operator")) for turn in revise_conversation_turns(payload))]
+
+
+def revise_note_size(
+    payload: dict[str, Any], current_line: dict[str, Any], quantity: Decimal | None, unit: str,
+) -> tuple[Decimal | None, str]:
+    """The size a reply may set on a note: only one staff asked for in their own messages.
+
+    A note's words often hold a size that is not a quantity to bill, and the AI may move it into the fields of a
+    wording-only reply. A quantity counts when staff wrote its number, or two sizes that multiply to it in sqm; a
+    unit when staff named it or the note has none. A count with no unit anywhere is a number of items (nos).
+    """
+    messages = revise_operator_messages(payload)
+    numbers = [number for message in messages for number in revise_line_numbers(message)]
+    if quantity is not None and quantity not in numbers and not (
+            unit == "sqm" and any(abs(first * second - quantity) <= Decimal("0.005") for first in numbers for second in numbers)):
+        quantity = None
+    if quantity is None and is_unsized_note_line(current_line):
+        return None, ""
+    current_unit = normalize_pricing_unit(current_line.get("unit"))
+    named = any(re.search(rf"(?<![a-z]){re.escape(alias)}(?![a-z0-9])", message.lower())
+                for alias in quantity_unit_aliases(unit) for message in messages)
+    if current_unit and not named:
+        unit = ""
+    return quantity, unit if unit or current_unit else "nos"
 
 
 def revise_line_stated_numbers(payload: dict[str, Any], current_line: dict[str, Any]) -> set[Decimal]:
@@ -26922,11 +26977,19 @@ def revise_line_sections(
     text = replacement_line.get("text")
     if not isinstance(text, str) or len(text) > REVISE_LINE_TEXT_MAX_CHARS:
         revise_line_refused("text_too_long")
-    # One coherent quantity and unit, from the field or, except on a note, a quantity written at the start of the text.
+    # One coherent quantity and unit, from the field or a quantity written at the start of the text. On a note, and
+    # where the line's own words already start with that size, the text holds wording only.
     note = current_line.get("note") is True
-    quantity, unit = provider_row_measurement(replacement_line, text, note=note)
+    leading = leading_quantity_prefix(text)
+    current_leading = leading_quantity_prefix(current_line.get("text"))
+    wording = note or bool(
+        leading and current_leading and pricing_ledger_quantity(current_line.get("quantity")) is not None
+        and (leading["quantity"], leading["unit"]) == (current_leading["quantity"], current_leading["unit"]))
+    quantity, unit = provider_row_measurement(replacement_line, text, note=wording)
+    if note:
+        quantity, unit = revise_note_size(payload, current_line, quantity, unit)
     candidate = normalize_basis_line({"text": text, "quantity": replacement_line.get("quantity"),
-                                      "unit": replacement_line.get("unit"), "note": note})
+                                      "unit": replacement_line.get("unit"), "note": wording})
     if not candidate:
         revise_line_refused("text_empty")
 
