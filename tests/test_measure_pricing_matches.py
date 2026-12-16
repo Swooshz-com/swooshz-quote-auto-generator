@@ -544,6 +544,18 @@ class UnpricedLineTests(unittest.TestCase):
                 self.assertEqual(session["known_row_search"], {"analysis": {"known": 3, "found": 1, "no_own_words": 1},
                                                                "staff": {"known": 1, "found": 0, "no_own_words": 0}})
 
+    def test_a_name_in_brackets_is_no_word_of_the_line_even_when_it_is_not_the_whole_row_name(self) -> None:
+        # The AI may shorten the row's name in the brackets: still a copied name, not what the line says.
+        item = check_reference()["items"][0]
+        short = " ".join(item["description"].split()[1:])
+
+        def matched(metadata: dict) -> None:
+            metadata["draft_state"]["originalAnalysisSnapshot"]["pricing_analysis_seal"]["rows"][0]["catalog_item_id"] = item["id"]
+
+        session = self.measure([Row("k1", f"[ {short} ] - tall thing by the door", row_grant={
+            **grant("analysis", 1, digest=self.digest), "catalog_item_id": item["id"]})], change=matched)
+        self.assertEqual(session["known_row_search"]["analysis"], {"known": 1, "found": 0, "no_own_words": 0})
+
     def test_a_line_is_named_by_its_place_in_the_saved_quote(self) -> None:
         # A row with no source id still takes a place (PR 565 G2 L5).
         def by_hand(metadata: dict) -> None:
