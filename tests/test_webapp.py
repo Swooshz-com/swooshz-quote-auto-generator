@@ -28987,6 +28987,7 @@ const generationLoadingModalOptions = () => ({});
 const waitForUiPaint = async () => {};
 const logs = [];
 const messages = [];
+let pageImages = null;
 const state = {
   quoteSessions: [],
   quoteSessionId: scenario.path === "initial" ? "" : "quote-synthetic-a",
@@ -28996,7 +28997,9 @@ const state = {
   quoteCommercialLifecycle: "EXISTING", quoteCommercialReview: null,
   outputRows: [], originalOutputRows: [], basisConfirmed: true, lineItems: [{}],
   isAnalysisRunning: false, isGenerating: false, isPageUnloading: scenario.originalBoundary ? false : Boolean(scenario.unloading),
-  isRecoveryScopeTransitioning: false, images: [{ synthetic: true }],
+  isRecoveryScopeTransitioning: false,
+  // The page names exactly the files it sends, each with its content, until a case puts others in.
+  get images() { return pageImages || syntheticSessionFileRecordsFromDraft(); }, set images(value) { pageImages = value; },
   boothDimensions: { dimension_source: "default" }, pendingFeedback: "",
   activeSidePanel: "basis", csrfToken: "synthetic-csrf", csrfHeaderName: "X-Synthetic-CSRF",
 };
@@ -29197,7 +29200,8 @@ const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
-const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
+const draftFileContentsSource = source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 3)
+  + "const draftFileContents = new DraftFileContents();";
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
@@ -29298,16 +29302,17 @@ const adapterSource = (scenario.originalBoundary ? "" :
 const refreshAdapters = scenario.realRefresh || ["excel", "dashboard-failure"].includes(scenario.kind) ? "" : "const getJson = syntheticGetJson; const applySessionData = syntheticApplySessionData;";
 const boundaryAdapters = (scenario.kind === "excel" ? "" : "const quoteSessionHasFreshOutputExports = syntheticQuoteSessionHasFreshOutputExports; const revisionNumber = syntheticRevisionNumber;")
   + (scenario.kind === "dashboard-failure" ? "" : "const appIsBusy = syntheticAppIsBusy; const showDashboard = syntheticShowDashboard; const setDashboardLoadingState = syntheticSetDashboardLoadingState;");
-const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters + "\n" + boundaryAdapters + "\n"
+const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters + "\n" + boundaryAdapters + "\n" + draftFileContentsSource + "\n"
   + (scenario.path === "duplicate" ? duplicateLoaderSource + "\n" : "") + required.map(name => {
     let fn = extractFunction(name);
     // Deliberate in-memory negative controls; production source is never changed.
     if (name === "returnToDashboard" && ["bypass", "premature"].includes(scenario.queueFault)) {
-      const marker = "const saved = await saveQuoteSessionDraftState({";
-      assert(fn.includes(marker));
-      fn = fn.replace(marker, scenario.queueFault === "bypass"
-        ? "const saved = await saveCurrentQuoteSession({ includeDraftState: true, includeDraftFiles: true,"
-        : "const saved = saveQuoteSessionDraftState({");
+      // Leaving too early takes both: no wait for the save, and no look at what the server confirmed.
+      const faults = scenario.queueFault === "bypass"
+        ? [["const save = () => saveQuoteSessionDraftState({", "const save = () => saveCurrentQuoteSession({ includeDraftState: true, includeDraftFiles: true,"]]
+        : [["let saved = await save();", "let saved = save();"], ["if (saved && draftFileContents.listIsOwed()", "if (false"],
+          ["if (!saved || draftFileContents.listIsOwed()) {", "if (!saved) {"]];
+      for (const [marker, fault] of faults) { assert(fn.includes(marker)); fn = fn.replace(marker, fault); }
     }
     if (name === "saveQuoteSessionDraftState" && scenario.queueFault === "stale") {
       for (const marker of ["if ((priorSave || listIncomplete) && !options.draftState)",
