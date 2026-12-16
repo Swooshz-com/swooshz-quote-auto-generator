@@ -73,7 +73,11 @@ a row without a size (`validate_generation_payload` and the generator's
 size starts at an editable 1 nos. A line the AI marks `note` in the draft
 contract stays in the Quote Basis without a size and never goes to Output
 (`is_unsized_note_line`, mirrored by `basisLineIsUnsizedNote`) until staff give
-it one; the AI's own size on a note is dropped when its reply is read. The outcome is built on demand
+it one; the AI's own size on a note is dropped when its reply is read, and a size in
+its words ("36 sqm floor area assumed") stays in the words and is never read as its
+quantity (`normalize_basis_lines`, `normalizeBasisLines`). Once staff size the note, its
+Output row leaves the size in the words out, since rows do read one
+(`basis_line_row_text`, `basisLineRowText`). The outcome is built on demand
 (`webapp/server.py::draft_quote_outcome`) and stored only with a service
 request's priced rows, where the caller's estimate money is read from it
 (`webapp/api_projection.py::estimate_money`); a draft's forensic

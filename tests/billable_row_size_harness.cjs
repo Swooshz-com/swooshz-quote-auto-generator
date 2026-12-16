@@ -15,8 +15,8 @@ const needed = [
 ];
 const missing = needed.filter((name) => !functions.has(name));
 if (missing.length) throw new Error(`app.js no longer defines: ${missing.join(", ")}`);
-// The note rule's own helper, when app.js has it (the rules above call it).
-const helpers = ["basisLineIsUnsizedNote"].filter((name) => functions.has(name));
+// The note rule's own helpers, when app.js has them (the rules above call them).
+const helpers = ["basisLineIsUnsizedNote", "basisLineRowText"].filter((name) => functions.has(name));
 
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const context = { input, result: null };
@@ -49,4 +49,53 @@ vm.runInContext([
   };
   `,
 ].join("\n"), context);
-process.stdout.write(JSON.stringify(context.result));
+
+// The whole path of a line as the page reads it, and the header of a set of rows: every production function
+// and constant the roots use is loaded with them; only the page's own inputs (tax, currency, selected reference) are stubbed.
+const path = { input, result: null };
+vm.createContext(path);
+const stubs = {
+  collectTaxDetails: "() => ({ label: 'GST', rate: 0.09 })",
+  collectQuoteCurrency: "() => 'SGD'",
+  collectQuoteExchangeRate: "() => 1",
+  quoteCommercialStateIsOwned: "() => false",
+  pricingSelectionReviewMessage: "() => ''",
+  outputRowFxMultiplier: "() => 1",
+  currentPricingReference: "() => null",
+  synchronizeOwnedOutputRowPrice: "(row) => row",
+  canonicalizePrimaryOrderFields: "(value) => value",
+  exactPricingReferenceSectionTitle: "() => ''",
+};
+vm.runInContext("var state = { outputRows: [], basisConfirmed: true, quoteCommercialLifecycle: '' }; var DEFAULT_TAX_RATE = 0.09;", path);
+const constants = new Map([...source.matchAll(/^const ([A-Z][A-Z0-9_]*) = (?:.*;$|[^]*?^[\])}]+;$)/gm)].map((match) => [match[1], match[0]]));
+const loaded = new Set([...Object.keys(stubs), "DEFAULT_TAX_RATE"]);
+Object.entries(stubs).forEach(([name, body]) => vm.runInContext(`var ${name} = ${body};`, path));
+function load(name) {
+  const body = functions.get(name) || constants.get(name);
+  if (loaded.has(name) || !body) return;
+  loaded.add(name);
+  for (const used of body.matchAll(/\b([a-zA-Z_][A-Za-z0-9_]*)\b/g)) load(used[1]);
+  vm.runInContext(body, path);
+}
+["normalizeBasisLines", "basisLineAllowsOutput", "outputRowFromBasisEntry", "outputRowsToLineItems", "normalizeLineItem",
+  "outputRowsValid", "outputHeaderStatus", "matchSummaryStats", "revisedQuoteRowForApply"].forEach(load);
+vm.runInContext(`
+  const size = (row) => row && { description: row.description, quantity: row.quantity, unit: row.unit };
+  result = {
+    read_lines: (input.read_lines || []).map((raw) => {
+      const [line] = normalizeBasisLines(raw);
+      const allows = basisLineAllowsOutput(line);
+      const row = allows ? outputRowFromBasisEntry({ line, section: { id: "s1", title: "Synthetic" }, basis_order: 1 }) : null;
+      return {
+        text: line.text, quantity: line.quantity ?? null, unit: line.unit ?? null, allows_output: allows,
+        row: size(row), sent_row: row && size(normalizeLineItem(outputRowsToLineItems([row])[0])),
+      };
+    }),
+    revised_rows: (input.revisions || []).map(({ row, before, line }) =>
+      size(normalizeLineItem(revisedQuoteRowForApply(row, before, line)))),
+    headers: (input.headers || []).map((rows) => ({
+      valid: outputRowsValid(rows).valid, status: outputHeaderStatus(rows).label, priced: matchSummaryStats(rows).pricedRows,
+    })),
+  };
+`, path);
+process.stdout.write(JSON.stringify({ ...context.result, ...path.result }));

@@ -2,7 +2,7 @@
 
 Owner answers INT-SQAG-202612130012: Q4 (a) a billable row with no size defaults to 1 nos (the API keeps
 unknown sizes null); Q6 (a) the existing total area may say "excludes N lines priced later" when Output
-has deferred rows. A note is a contract flag the AI sets (`note`), never a list of words.
+has deferred rows. A note is a contract flag the AI sets (`note`), never a list of words, and a size in a note's words is only words.
 
 Synthetic data only. The fake AI reply runs through the real Responses transport, the draft contract,
 sizing, normalisation and finalisation; no network and no paid calls.
@@ -24,6 +24,14 @@ webapp = existing.webapp
 
 NOTE_TEXT = "Provisional footprint 6m x 3m"
 CONFIRM_NOTE_TEXT = "Floor construction to be confirmed"
+# A note has no size fields, so a size the AI read stays in its words, often at their start.
+LEADING_SIZE_NOTE_TEXT = "36 sqm floor area assumed, to be confirmed"
+LEADING_SIZE_NOTE_TEXTS = (
+    LEADING_SIZE_NOTE_TEXT,
+    "18 sqm provisional storage footprint, to be confirmed",
+    "2 nos power points assumed by organiser",
+    "1 lot rigging is by organiser",
+)
 
 
 def generation_payload(*rows):
@@ -100,17 +108,63 @@ class NoteLinesStayOutOfOutputTest(unittest.TestCase):
                     self.assertEqual(self.drafts.row(result, known.CARPET)["quantity"], 36)
         self.assertIn("note", prompt)
 
-    def test_a_note_never_reaches_the_quote_after_staff_include_it(self):
-        reply = self.reply({"text": NOTE_TEXT, "note": True, "quantity": None, "unit": None}, linked=False)
+    def test_a_note_whose_words_start_with_a_size_keeps_them_and_is_never_billed(self):
+        for text in LEADING_SIZE_NOTE_TEXTS:
+            with self.subTest(text=text):
+                reply = self.reply({"text": text, "note": True, "quantity": None, "unit": None}, linked=False)
+                result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
+                line = self.note_line(result)
+                self.assertEqual((line["text"], line.get("quantity"), line.get("unit")), (text, None, None))
+                self.assertFalse(any(row.get("source_basis_line_id") == "extra-0" for row in result["line_items"]))
+                self.assertEqual(self.quote_rows_once_staff_accept(result), [])
+                # Saved and read again (reopen, autosave), it is still the same note.
+                self.assertEqual(webapp.normalize_basis_lines(copy.deepcopy(line)), [line])
+
+    def unlinked_row_draft(self, text, *more_lines):
+        """A draft whose AI reply has a row for a note but left out the link to it."""
+        reply = self.reply({"text": text, "note": True, "quantity": None, "unit": None}, *more_lines, linked=False)
+        reply["line_items"].append({"source_basis_line_id": "", "section": "Flooring", "description": text,
+                                    "quantity": 36, "unit": "sqm", "pricing_keyword": ""})
         result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
+        self.assertEqual(result["status"], "drafted")
+        self.assertEqual(self.note_line(result)["text"], text)
+        return result
+
+    def test_an_unlinked_row_the_ai_wrote_for_a_note_is_dropped(self):
+        for text in (LEADING_SIZE_NOTE_TEXT, NOTE_TEXT):
+            with self.subTest(text=text):
+                rows = self.unlinked_row_draft(text)["line_items"]
+                self.assertEqual([row["source_basis_line_id"] for row in rows], ["carpet", "graphic"])
+
+    def test_a_quote_line_with_a_notes_words_keeps_its_row(self):
+        # Control: dropping the note's unlinked row never costs an unmarked line of the same words its own row.
+        rows = self.unlinked_row_draft(NOTE_TEXT, {"text": NOTE_TEXT, "quantity": 36, "unit": "sqm"})["line_items"]
+        self.assertEqual([row["source_basis_line_id"] for row in rows], ["carpet", "graphic", "extra-1"])
+
+    def quote_rows_once_staff_accept(self, result, **size):
+        """The note's rows in the quote once staff accept every line, with the size they typed on the note."""
         sections = copy.deepcopy(result["quote_basis_sections"])
         for section in sections:
             for line in section["lines"]:
-                line["tag"] = "Include"
-        payload = {**existing.valid_payload(), "quote_basis_sections": sections,
-                   "line_items": copy.deepcopy(result["line_items"])}
-        descriptions = [item["description"] for item in webapp.normalize_line_items(payload)]
-        self.assertNotIn(NOTE_TEXT, descriptions)
+                line.update({"tag": "Custom", "custom_pricing": True, "custom_confirmed": True, **size}
+                            if line.get("id") == "extra-0" else {"tag": "Include"})
+        payload = {**self.drafts.payload(""), "quote_basis_sections": sections, "line_items": copy.deepcopy(result["line_items"])}
+        # Confirm builds the rows; the final brief reads them again, so the size must hold there too.
+        confirmed = webapp.normalize_line_items_for_quote_basis_review(payload)
+        final = webapp.normalize_line_items_for_final_brief({**payload, "line_items": copy.deepcopy(confirmed)})
+        self.assertEqual(sum(row.get("source_basis_line_id") != "extra-0" for row in confirmed), 2)
+        sizes = [[(row["description"], row["quantity"], row["unit"]) for row in rows
+                  if row.get("source_basis_line_id") == "extra-0"] for rows in (confirmed, final)]
+        self.assertEqual(sizes[0], sizes[1])
+        return sizes[0]
+
+    def test_a_note_never_reaches_the_quote_after_staff_include_it(self):
+        reply = self.reply({"text": LEADING_SIZE_NOTE_TEXT, "note": True, "quantity": None, "unit": None}, linked=False)
+        result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
+        self.assertEqual(self.quote_rows_once_staff_accept(result), [])
+        # Control: the size staff type, not the one in the words, makes it one row of that size.
+        self.assertEqual(self.quote_rows_once_staff_accept(result, quantity=2, unit="nos"),
+                         [("floor area assumed, to be confirmed", 2, "nos")])
 
     def test_a_note_staff_size_by_hand_becomes_a_quote_line(self):
         # Control: a size staff set makes the note a real row; the mark alone never removes it.
@@ -121,6 +175,16 @@ class NoteLinesStayOutOfOutputTest(unittest.TestCase):
         for unsized in ({"quantity": "", "unit": ""}, {"quantity": 2, "unit": ""}, {"quantity": 0, "unit": "nos"}):
             with self.subTest(unsized=unsized):
                 self.assertFalse(webapp.basis_line_allows_quote_output({**line, **unsized}))
+        # The size in the words never replaces the one staff typed.
+        [line] = webapp.normalize_basis_lines({"id": "n1", "tag": "Include", "text": LEADING_SIZE_NOTE_TEXT, "note": True,
+                                               "quantity": 2, "unit": "nos"})
+        self.assertEqual((line["text"], float(line["quantity"]), line["unit"]), (LEADING_SIZE_NOTE_TEXT, 2, "nos"))
+        self.assertTrue(webapp.basis_line_allows_quote_output(line))
+
+    def test_an_unmarked_line_still_gives_its_leading_size_to_its_fields(self):
+        # Control: only the note mark keeps a size in the words.
+        [line] = webapp.normalize_basis_lines({"id": "p1", "tag": "Include", "text": "36 sqm synthetic carpet"})
+        self.assertEqual((line["text"], float(line["quantity"]), line["unit"]), ("synthetic carpet", 36, "sqm"))
 
     def test_a_note_the_ai_matched_to_the_catalogue_stays_a_quote_line(self):
         # Control: a catalogue match wins over the mark, as it does for the booth profile.
@@ -204,7 +268,7 @@ PRICED_ROW = {"description": "Synthetic carpet", "quantity": 12, "unit": "sqm", 
 
 
 class OutputSizeAndTotalTextTest(unittest.TestCase):
-    """T6, T8 and the note rule in the Quote Basis's own copy (app.js)."""
+    """T6, T8, the note rule and the header status in the page's own copy (app.js)."""
 
     def test_output_rows_built_from_quote_basis_default_to_one_nos(self):
         result = run_harness(self, {
@@ -233,6 +297,48 @@ class OutputSizeAndTotalTextTest(unittest.TestCase):
         self.assertEqual(result["allows_output"], [False, True, True, False])
         # Confirm neither fills a size into a note nor waits on one.
         self.assertEqual(result["needs_quantity"], [False, False, True, False])
+
+    def test_a_note_keeps_the_size_in_its_words_and_uses_only_the_one_staff_typed(self):
+        lines = [
+            *({"id": "n1", "tag": "Include", "text": text, "note": True} for text in LEADING_SIZE_NOTE_TEXTS),
+            {"id": "n1", "tag": "Include", "text": LEADING_SIZE_NOTE_TEXT, "note": True, "quantity": 2, "unit": "nos"},
+            # Controls: an unmarked line gives its leading size to its fields; the booth profile keeps its words.
+            {"id": "p1", "tag": "Include", "text": "36 sqm synthetic carpet"},
+            {"id": "b1", "tag": "Include", "text": "36 sqm booth, corner", "booth_profile": True},
+        ]
+        result = run_harness(self, {"output_rows": [], "lines": [], "summaries": [], "read_lines": lines})["read_lines"]
+        self.assertEqual([(line["text"], line["quantity"], line["unit"]) for line in result], [
+            *((text, None, None) for text in LEADING_SIZE_NOTE_TEXTS),
+            (LEADING_SIZE_NOTE_TEXT, 2, "nos"),
+            ("synthetic carpet", 36, "sqm"),
+            ("36 sqm booth, corner", None, None),
+        ])
+        self.assertEqual([line["allows_output"] for line in result[:6]], [False, False, False, False, True, True])
+        # The Output row, and the row sent to the server from it, hold the size staff typed.
+        for name in ("row", "sent_row"):
+            with self.subTest(name=name):
+                self.assertEqual(result[4][name], {"description": "floor area assumed, to be confirmed",
+                                                   "quantity": 2, "unit": "nos"})
+                self.assertEqual(result[5][name], {"description": "synthetic carpet", "quantity": 36, "unit": "sqm"})
+
+    def test_a_sized_note_reworded_with_re_keeps_the_size_staff_accepted(self):
+        row = {"description": "floor area assumed, to be confirmed", "quantity": 2, "unit": "nos", "source_basis_line_id": "n1",
+               "section": "Synthetic", "price_mode": "Priced", "pricing_keyword": ""}
+        before = {"id": "n1", "tag": "Custom", "text": LEADING_SIZE_NOTE_TEXT, "note": True, "quantity": 2, "unit": "nos"}
+        line = {**before, "text": "40 sqm floor area assumed", "quantity": 3}
+        revisions = [{"row": row, "before": before, "line": {**line, "tag": tag}} for tag in ("Custom", "Include")]
+        result = run_harness(self, {"output_rows": [], "lines": [], "summaries": [], "revisions": revisions})
+        self.assertEqual(result["revised_rows"], [{"description": "floor area assumed", "quantity": 3, "unit": "nos"}] * 2)
+
+    def test_an_included_row_without_a_size_is_not_shown_as_ready(self):
+        included = {"description": "Synthetic storage room", "section": "S", "price_mode": "Included",
+                    "unit_price_override": "Included", "amount": "Included", "pricing_keyword": ""}
+        sizes = ({"quantity": "", "unit": ""}, {"quantity": "", "unit": "nos"}, {"quantity": 0, "unit": "nos"},
+                 {"quantity": 1, "unit": ""}, {"quantity": 1, "unit": "nos"})
+        headers = run_harness(self, {"output_rows": [], "lines": [], "summaries": [],
+                                     "headers": [[{**included, **size}] for size in sizes]})["headers"]
+        waiting = {"valid": False, "status": "Needs pricing", "priced": 0}
+        self.assertEqual(headers, [waiting] * 4 + [{"valid": True, "status": "Ready", "priced": 1}])
 
     def test_the_total_says_how_many_lines_are_priced_later(self):
         result = run_harness(self, {"output_rows": [], "lines": [], "summaries": [

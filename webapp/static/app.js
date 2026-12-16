@@ -8018,6 +8018,9 @@ function normalizeBasisLines(line = "") {
     // The booth profile has no quantity: "93 sqm booth, corner" is its wording.
     const quantityParts = line.booth_profile === true
       ? { text: cleanCustomerQuoteLineText(lineText) }
+      // A note's words are its own too ("36 sqm floor area assumed"); only a size staff gave it counts.
+      : line.note === true
+      ? { text: cleanCustomerQuoteLineText(lineText), quantity: line.quantity, unit: normalizeUnit(line.unit || "") }
       : normalizedLineTextQuantityParts(lineText, line.quantity, line.unit);
     const text = quantityParts.text;
     if (!text) return [];
@@ -11160,6 +11163,16 @@ function basisLineIsUnsizedNote(line = {}) {
   return !(quantity !== null && quantity > 0 && normalizeUnit(line.unit || ""));
 }
 
+// The words a line's Output row holds. Every later read of a row takes a size at the start of its words for its
+// quantity, so the row of a note staff gave a size leaves the one in the note's own words out (server.py
+// `basis_line_row_text`).
+function basisLineRowText(line = {}) {
+  let text = String(line.text || "").trim();
+  if (line.note !== true) return text;
+  for (let prefix = leadingQuantityPrefix(text); prefix; prefix = leadingQuantityPrefix(text)) text = prefix.text;
+  return text;
+}
+
 function basisLineAllowsOutput(line = {}) {
   if (basisLineIsUnsizedNote(line)) return false;
   const basisTag = normalizeBasisTag(line.tag);
@@ -11315,9 +11328,9 @@ function outputRowFromBasisEntry(basisEntry = null) {
   const section = basisEntry?.section;
   if (!line || !section) return null;
   const customPricing = isCustomPricingBasisLine(line);
-  const text = String(line.text || "").trim();
+  const text = basisLineRowText(line);
   if (!text) return null;
-  const description = customPricing ? text : outputCatalogDescription(line);
+  const description = customPricing ? text : outputCatalogDescription({ ...line, text });
   // Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size starts at 1 nos, editable like any value.
   const quantity = numberOrNull(line.quantity);
   return normalizeOutputRow({
@@ -12057,13 +12070,13 @@ function renderOutputValidationMessages(errors = state.outputErrors) {
 
 function rowNeedsManualInput(row = {}) {
   if (!String(row.description || "").trim()) return true;
-  if (row.price_mode === "Included") return false;
+  // As outputRowsValid: every row needs a size, an Included one too.
   const quantity = numberOrNull(row.quantity);
+  if (quantity === null || quantity <= 0 || !String(row.unit || "").trim()) return true;
+  if (row.price_mode === "Included" || outputPricingIsDeferred(row)) return false;
   const unitPrice = effectiveOutputUnitPrice(row);
   const hasPricingKeyword = Boolean(String(row.pricing_keyword || "").trim());
   const amountMissing = outputCellDisplayValue(row, "amount") === "???";
-  if (quantity === null || quantity <= 0) return true;
-  if (outputPricingIsDeferred(row)) return !String(row.unit || "").trim();
   if (unitPrice === null || unitPrice < 0) return true;
   if (!hasPricingKeyword && numberOrNull(row.unit_price_override) === null) return true;
   return amountMissing;
@@ -12073,7 +12086,7 @@ function matchSummaryStats(rows = []) {
   const safeRows = Array.isArray(rows) ? rows : [];
   const sections = new Set(safeRows.map((row) => String(row.section || "").trim()).filter(Boolean)).size;
   const needsManualInput = safeRows.filter(rowNeedsManualInput).length;
-  const pricedRows = safeRows.filter((row) => !outputPricingIsDeferred(row) && (row.price_mode === "Included" || !rowNeedsManualInput(row))).length;
+  const pricedRows = safeRows.filter((row) => !outputPricingIsDeferred(row) && !rowNeedsManualInput(row)).length;
   const ownedCommercial = typeof state !== "undefined"
     && ["EXISTING", "RECOVERED"].includes(String(state.quoteCommercialLifecycle || ""));
   const tax = typeof collectTaxDetails === "function" ? collectTaxDetails() : {};
@@ -15357,7 +15370,8 @@ function revisedQuoteRowForApply(row, before, line) {
     next.status = "custom";
     ["catalog_description", "pricing_reference_description", "catalog_unit_price"].forEach((key) => delete next[key]);
   }
-  if (reworded) next.description = isCustomPricingBasisLine(line) ? String(line.text || "").trim() : outputCatalogDescription(line);
+  const text = basisLineRowText(line);
+  if (reworded) next.description = isCustomPricingBasisLine(line) ? text : outputCatalogDescription({ ...line, text });
   const unitChanged = canonicalPricingAuthorityUnit(next.unit) !== canonicalPricingAuthorityUnit(row.unit || "");
   // Only the tag changed: the row stays as it is and the tick decides its price.
   if (!reworded && !unitChanged && numberOrNull(next.quantity) === numberOrNull(row.quantity)) return row;
