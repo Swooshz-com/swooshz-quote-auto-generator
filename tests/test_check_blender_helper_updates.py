@@ -6,6 +6,7 @@ stand-in. Nothing here reaches the network or GitHub.
 """
 from __future__ import annotations
 
+import contextlib
 import email.message
 import http.client
 import io
@@ -126,6 +127,15 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertIn("- Blender 5.2.6 is out (pinned: 5.2.5).", body)
         self.assertIn("https://download.blender.org/release/Blender5.2/", body)
         self.assertNotIn("add-on 3.0", body)
+
+    def test_a_two_digit_patch_is_newer_than_a_one_digit_one(self):
+        # Long-term series reach two digits (4.2.23). As text, "5.2.9" sorts after "5.2.10".
+        pinned_at_9 = LOCK.replace("blender-5.2.5-", "blender-5.2.9-")
+        _, text, findings = run_check(blender_listing(10, 5, 9), addon_listing("3.0.2"), lock=pinned_at_9)
+        self.assertEqual(findings.updates, ["Blender 5.2.10 is out (pinned: 5.2.9)."])
+        self.assertNotIn("Up to date.", text)
+        _, _, findings = run_check(blender_listing(5), addon_listing("3.0.9", "3.0.10"))
+        self.assertEqual(findings.updates, ["The .3ds add-on 3.0.10 is out (pinned: 3.0.2)."])
 
     def test_newer_add_on_is_an_update(self):
         _, text, findings = run_check(blender_listing(5), addon_listing("3.0.2", "3.1.0"))
@@ -271,10 +281,28 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual([call[0] for call in issues.calls], ["find", "create"])
 
 
+class Body(io.BytesIO):
+    """An answer's body: counts the bytes taken and, like a real one, cannot be read once closed. With an
+    error, the connection fails partway: the bytes arrive, then reading on raises it."""
+
+    def __init__(self, data, error=None):
+        super().__init__(data)
+        self.error = error
+        self.taken = 0
+
+    def read(self, size=-1):
+        data = super().read(size)
+        self.taken += len(data)
+        if self.error and (size < 0 or len(data) < size):
+            raise self.error
+        return data
+
+
 class FakeWeb(urllib.request.HTTPSHandler):
     """Answers HTTPS requests in place of the network; urllib's own status and redirect handling still runs.
 
-    `answers` maps an address to (status, headers, body), or to an error raised while connecting.
+    `answers` maps an address to (status, headers, body), or to an error raised while connecting. The body is
+    bytes, or a Body that fails partway.
     """
 
     def __init__(self, answers):
@@ -292,8 +320,7 @@ class FakeWeb(urllib.request.HTTPSHandler):
         message = email.message.Message()
         for name, value in headers.items():
             message[name] = value
-        stream = io.BytesIO(body)
-        stream.close = lambda: None  # so a test can ask how much was read
+        stream = body if isinstance(body, Body) else Body(body)
         self.sent.append(stream)
         response = urllib.response.addinfourl(stream, message, request.full_url, status)
         response.msg = "stand-in"
@@ -332,7 +359,7 @@ class WebReaderTests(unittest.TestCase):
             self.assertEqual(self.read({self.URL: (200, {}, b"x" * 64)}), "x" * 64)
             with self.assertRaisesRegex(updates.CheckFailed, "larger than this check reads"):
                 self.read({self.URL: (200, {}, b"x" * 5000)})
-            self.assertEqual(self.web.sent[0].tell(), 65)  # it stopped one byte past the cap
+            self.assertEqual(self.web.sent[0].taken, 65)  # it stopped one byte past the cap
 
     def test_a_failed_connection_is_a_failed_check(self):
         for error in (urllib.error.URLError("no route"), TimeoutError("slow"), ConnectionResetError("gone"),
@@ -340,6 +367,22 @@ class WebReaderTests(unittest.TestCase):
             with self.subTest(type(error).__name__):
                 with self.assertRaisesRegex(updates.CheckFailed, r"could not read .* \((\w+Error|BadStatusLine)\)"):
                     self.read({self.URL: error})
+
+    def test_a_connection_lost_partway_through_the_answer_is_a_failed_check(self):
+        tags = updates.BLENDER_LISTING.format(major=5, minor=2)
+        first_bytes = blender_listing(4, 5).encode("utf-8")[:200]
+        for error in (ConnectionResetError("gone"), TimeoutError("slow"), http.client.IncompleteRead(b"", 900)):
+            name = type(error).__name__
+            with self.subTest(name):
+                web = FakeWeb({tags: (200, {}, Body(first_bytes, error))})
+                issues, out, stderr = FakeIssues(), io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(stderr):
+                    code = updates.main(["--issue"], updates.Listings([web]), issues)
+                self.assertEqual(web.sent[0].taken, len(first_bytes))  # it failed while reading, not connecting
+                self.assertEqual(code, 2)
+                self.assertEqual(stderr.getvalue(),
+                                 f"Blender helper update check failed: could not read {tags} ({name})\n")
+                self.assertEqual((out.getvalue(), issues.calls), ("", []))
 
     def test_a_refusal_names_its_http_status(self):
         for code in (403, 429, 503):

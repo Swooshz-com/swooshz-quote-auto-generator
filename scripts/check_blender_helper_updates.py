@@ -5,10 +5,12 @@
 
 Reads blender_helper/dist.lock for the pinned Blender (blender-X.Y.Z-linux-x64.tar.xz) and the pinned
 .3ds add-on (add-on-autodesk-3ds-format-vA.B.C.zip). Then reads two public listings:
-Blender's release tags for the pinned X.Y series on projects.blender.org (Blender's own source host; every
-release build has a tag vX.Y.Z), and extensions.blender.org's add-on list for the pinned Blender on linux-x64
+Blender's release tags for the pinned X.Y series on projects.blender.org (Blender's own source host, which
+names releases vX.Y.Z), and extensions.blender.org's add-on list for the pinned Blender on linux-x64
 (the list Blender itself reads, so it holds only versions that run on it). It does not read
 download.blender.org: that host answers some of GitHub's runners with a browser check (HTTP 403).
+Limit: a release Blender builds but never tags is not seen, so the check says "Up to date." It has happened
+once in 147 Linux builds (2.90 to 5.3): 3.3.15, January 2024. docs/current-cicd-status.md has the details.
 A newer patch in the pinned series, a newer add-on version, the add-on on the extensions site's block list
 (the site then leaves it out of the list), or a pinned version no longer listed is an update to look at. A new
 Blender series is not: moving series is a planned change (docs/blender-helper.md, Pinned outside files).
