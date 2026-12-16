@@ -460,9 +460,15 @@ class MoneyProjectionTest(unittest.TestCase):
         with_usd = money_draft(rows_extra=(usd,))
         with_usd["quote_basis_sections"][0]["lines"].append(
             {"id": "p6", "tag": "Include", "text": "Synthetic imported sign", "quantity": 2, "unit": "nos"})
+        # PR 542 G2 L1 (b): an Included line with no size is unresolved for the caller, as in the outcome
+        # and the workbook, which refuses the row.
+        included_no_size = money_draft(drop=("p4", "p5"))
+        included_no_size["quote_basis_sections"][0]["lines"][2].update(quantity=None, unit="")
+        included_no_size["line_items"][2].update(quantity=None, unit="")
         cases = {"all": money_draft(), "complete": money_draft(drop=("p4", "p5")),
                  "included only": money_draft(drop=("p1", "p2", "p4", "p5")),
-                 "nothing priced": money_draft(drop=("p1", "p2", "p3")), "second currency": with_usd}
+                 "nothing priced": money_draft(drop=("p1", "p2", "p3")), "second currency": with_usd,
+                 "included no size": included_no_size}
         for name, draft in cases.items():
             with self.subTest(case=name):
                 outcome, money = self.money(draft)
@@ -480,6 +486,9 @@ class MoneyProjectionTest(unittest.TestCase):
                 self.assertEqual(money["totals"]["unresolved_line_count"],
                                  totals["unresolved_line_count"] + totals["deferred_line_count"])
                 self.assertEqual(money["totals"]["status"] == "complete", totals["complete"])
+        _, money = self.money(included_no_size)
+        self.assertEqual((money["lines"][2]["price_status"], money["lines"][2]["price"]), ("unresolved", UNRESOLVED))
+        self.assertEqual((money["totals"]["status"], money["totals"]["unresolved_line_count"]), ("partial", 1))
 
 
 class IntakeFormatTest(unittest.TestCase):

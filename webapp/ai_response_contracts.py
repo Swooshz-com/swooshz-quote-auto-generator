@@ -279,6 +279,11 @@ DRAFT_SYNTHESIS = ResponseContract("draft_synthesis_v1", obj(
             booth_profile=Field("boolean", nullable=True, optional=True,
                                 instruction="true only when the line describes the booth itself (its size, floor area, shape, "
                                             "open sides, height or layout) and names nothing to build, supply, hire or do"),
+            # #334 row 5: a note (an assumption, condition or fact for staff) is never a billable Output row.
+            note=Field("boolean", nullable=True, optional=True,
+                       instruction="true only when the line is a note for staff (an assumption, a condition or a fact to "
+                                   "confirm) that names nothing to build, supply, hire or do; a note has null quantity "
+                                   "and unit and no line_items row"),
             pricing_keyword=Field("string", nullable=True),
             # #447: links a line to the design model parts it counts or measures, so the server can check it.
             model_part_ids=Field("array", nullable=True, optional=True, item=Field("string", nonblank=True),

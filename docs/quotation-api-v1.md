@@ -488,7 +488,8 @@ is read from it (`webapp/api_projection.py::estimate_money`), so a service quote
 and the staff Quote Basis bucket and total the same lines alike. A row priced by
 a catalogue grant, a staff price or Included shows that price; a line priced
 later (`deferred`) or with no grant (`unresolved`) is unresolved. Included is a
-verified price of nothing (`0.00`), never a placeholder. A row the outcome cannot
+verified price of nothing (`0.00`), never a placeholder; an Included line with no
+positive quantity or no unit is unresolved, as the workbook refuses that row. A row the outcome cannot
 tie to exactly one Output line, whose size differs from the line's, or whose
 price is in another currency or finer than a cent, is unresolved. Amounts are in
 cents (`currency_decimal_places` 2), as the generator rounds them.

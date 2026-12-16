@@ -140,7 +140,8 @@ class BasisQuantityRetentionTest(unittest.TestCase):
     def test_missing_sizes_get_one_ai_reask_then_the_booth_size_rule(self):
         # Owner decision 18 Nov 2026: every physical line ends with a size. Lossy observations leave the
         # synthesis without sizes; the one re-ask gives none, so the booth-size rule fills them. Without a
-        # catalogue floor section nothing takes the booth area, so each line gets 1 lot at low confidence.
+        # catalogue floor section nothing takes the booth area, so each line gets 1 nos (owner answer Q4,
+        # INT-SQAG-202612130012) at low confidence.
         for answer in (None, "not json", {"quantities": "none"}, {"quantities": [
                 {"id": "floor", "quantity": 0, "unit": "sqm"}, {"id": "rail", "quantity": 3, "unit": "furlong"},
                 {"id": "chair", "quantity": True, "unit": "nos"}]}):
@@ -150,15 +151,15 @@ class BasisQuantityRetentionTest(unittest.TestCase):
                 self.assertTrue(calls[-1]["input"][0]["content"][0]["text"].startswith(REASK_PREFIX))
                 lines = {line["id"]: line for section in batched["quote_basis_sections"] for line in section["lines"]}
                 for identity in ("floor", "rail", "chair"):
-                    self.assertEqual((float(lines[identity]["quantity"]), lines[identity]["unit"]), (1, "lot"))
+                    self.assertEqual((float(lines[identity]["quantity"]), lines[identity]["unit"]), (1, "nos"))
                     self.assertLessEqual(lines[identity]["confidence"], server.PREDICTED_QUANTITY_RULE_CONFIDENCE)
                     # Owner 17:18Z: a rule size survives normalisation marked as an estimate ("Est." in the UI).
-                    self.assertEqual(lines[identity]["quantity_estimate"], {"quantity": 1, "unit": "lot"})
+                    self.assertEqual(lines[identity]["quantity_estimate"], {"quantity": 1, "unit": "nos"})
                 self.assertNotIn("quantity", lines["concept"])
                 self.assertNotIn("quantity_estimate", lines["concept"])
                 self.assertEqual(sorted(row["source_basis_line_id"] for row in batched["line_items"]), ["chair", "floor", "rail"])
                 self.assertEqual(batched["analysis_findings"][0]["id"], "booth-size-rule")
-                self.assertIn("Floor panel = 1 lot", batched["analysis_findings"][0]["text"])
+                self.assertIn("Floor panel = 1 nos", batched["analysis_findings"][0]["text"])
 
     def test_a_provider_failure_on_the_reask_falls_back_to_the_rule(self):
         # G2 (#392) round 2: a provider-level failure on the re-ask must not fail the whole analysis.
@@ -169,7 +170,7 @@ class BasisQuantityRetentionTest(unittest.TestCase):
                     self.assertTrue(calls[-1]["input"][0]["content"][0]["text"].startswith(REASK_PREFIX))
                     lines = {line["id"]: line for section in result["quote_basis_sections"] for line in section["lines"]}
                     for identity in ("floor", "rail", "chair"):
-                        self.assertEqual((float(lines[identity]["quantity"]), lines[identity]["unit"]), (1, "lot"))
+                        self.assertEqual((float(lines[identity]["quantity"]), lines[identity]["unit"]), (1, "nos"))
                     self.assertEqual(result["analysis_findings"][0]["id"], "booth-size-rule")
 
     def test_one_ai_reask_supplies_missing_sizes_on_both_paths(self):
@@ -297,7 +298,7 @@ class BasisQuantityRetentionTest(unittest.TestCase):
         self.assertEqual((lines["carpet"]["quantity"], lines["carpet"]["unit"]), (72, "sqm"))
         self.assertEqual((lines["sticker"]["quantity"], lines["sticker"]["unit"]), (1, "sqm"))
         self.assertEqual((lines["rail"]["quantity"], lines["rail"]["unit"]), (1, "m"))
-        self.assertEqual((lines["misc"]["quantity"], lines["misc"]["unit"]), (1, "lot"))
+        self.assertEqual((lines["misc"]["quantity"], lines["misc"]["unit"]), (1, "nos"))
         rows = {row["source_basis_line_id"]: row for row in completed["line_items"]}
         self.assertEqual(set(rows), {"carpet", "sticker", "rail", "misc"})
         self.assertEqual(rows["misc"]["pricing_keyword"], "")

@@ -5832,7 +5832,8 @@ LEADING_QUANTITY_PREFIX_RE = re.compile(
     r"|ea"
     r")"
     r"(?=$|[\s:;,\-.])",
-    re.IGNORECASE,
+    # ASCII: only the digits the page's `leadingQuantityPrefix` reads, so both read the same sizes.
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -5843,7 +5844,7 @@ def format_quantity_number(value: float) -> int | float:
 def normalize_quantity_prefix_unit(value: Any) -> str:
     unit = clean_text(value).lower()
     unit = re.sub(r"\s+", " ", unit).strip(". ")
-    if unit in {"sqm", "m2", "m\u00b2", "m^2", "sq m", "sq.m", "sq.m."}:
+    if unit in {"sqm", "m2", "m\u00b2", "m \u00b2", "m^2", "sq m", "sq.m", "sq.m."}:
         return "sqm"
     if unit in {"nos", "no", "pc", "pcs", "piece", "pieces", "unit", "units"}:
         return "nos"
@@ -6047,8 +6048,78 @@ def separate_booth_profile_lines(parsed: Any) -> Any:
     return parsed
 
 
+def is_unsized_note_line(line: dict[str, Any]) -> bool:
+    """A line the AI marked as a note, still without a size. The AI's own size on a note is dropped when its
+    reply is read (`separate_note_lines`) and a size in its words stays there (`normalize_basis_lines`), so a
+    note holds a positive quantity and a unit only when staff gave it one; that makes it a quote line."""
+    if not isinstance(line, dict) or line.get("note") is not True:
+        return False
+    quantity = parse_float_or_none(line.get("quantity")) if not isinstance(line.get("quantity"), bool) else None
+    return not (quantity is not None and quantity > 0 and clean_text(line.get("unit")))
+
+
+def basis_line_row_text(line: dict[str, Any], text: Any) -> Any:
+    """The words a line's Output row holds, from the `text` picked for it. Every later read of a row takes a size
+    at the start of its words for its quantity, so the row of a note staff gave a size leaves such a size out."""
+    while line.get("note") is True and (prefix := leading_quantity_prefix(text)) is not None:
+        text = prefix["text"]
+    return text
+
+
+def note_lines_with_rows(parsed: dict[str, Any]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Each line an AI reply marks as a note, with its line_items rows.
+
+    A note's row is the one linked to it or, where the AI left the link out, the one with its words. A line or
+    row the AI matched to the catalogue is a quote line whatever its mark says.
+    """
+    def listed(value: Any) -> list[Any]:
+        return value if isinstance(value, list) else []
+
+    marked = [line for section in listed(parsed.get("quote_basis_sections")) if isinstance(section, dict)
+              for line in listed(section.get("lines")) if isinstance(line, dict) and line.get("note") is True]
+    if not marked:
+        return []
+    linked = raw_draft_line_items_by_basis_line(parsed)
+    words_of = functools.partial(provider_basis_description_key, catalog_reference_only=False)
+    unlinked: dict[str, list[dict[str, Any]]] = {}
+    for row in listed(parsed.get("line_items")):
+        if isinstance(row, dict) and not any(
+                clean_text(row.get(key)) for key in ("source_basis_line_id", "id", "source_line_item_id")):
+            unlinked.setdefault(words_of(row.get("description")), []).append(row)
+    notes = []
+    for line in marked:
+        line_id, words = clean_text(line.get("id")), words_of(line.get("text"))
+        rows = [*(linked.get(line_id, []) if line_id else []),
+                *(unlinked.get(words, []) if words else [])]
+        if not any(clean_text(entry.get("pricing_keyword")) for entry in (line, *rows)):
+            notes.append((line, rows))
+    return notes
+
+
+def separate_note_lines(parsed: Any) -> Any:
+    """Keep the lines an AI reply marks as notes in the Quote Basis, with no size and no line_items row."""
+    if not isinstance(parsed, dict):
+        return parsed
+    notes = note_lines_with_rows(parsed)
+    sections = parsed.get("quote_basis_sections")
+    for section in sections if isinstance(sections, list) else []:
+        lines = section.get("lines") if isinstance(section, dict) else None
+        for line in lines if isinstance(lines, list) else []:
+            if isinstance(line, dict):
+                line.pop("note", None)
+    note_rows: set[int] = set()
+    for line, rows in notes:
+        for key in ("quantity", "unit", "quantity_estimated", "quantity_estimate"):
+            line.pop(key, None)
+        line["note"] = True
+        note_rows.update(map(id, rows))
+    if note_rows:
+        parsed["line_items"] = [row for row in parsed["line_items"] if id(row) not in note_rows]
+    return parsed
+
+
 def basis_line_allows_quote_output(line: dict[str, Any]) -> bool:
-    if not isinstance(line, dict) or is_informational_dimension_basis_line(line):
+    if not isinstance(line, dict) or is_informational_dimension_basis_line(line) or is_unsized_note_line(line):
         return False
     tag = normalize_basis_tag(line.get("tag"))
     if tag == "Include":
@@ -6114,6 +6185,10 @@ def normalize_basis_lines(value: Any) -> list[dict[str, Any]]:
             # The booth profile has no quantity: "93 sqm booth, corner" is its wording.
             {"text": clean_customer_quote_line_text(line_text), "quantity": "", "unit": ""}
             if value.get("booth_profile") is True
+            # A note's words are its own too ("36 sqm floor area assumed"); only a size staff gave it counts.
+            else {"text": clean_customer_quote_line_text(line_text), "quantity": clean_text(value.get("quantity")),
+                  "unit": normalize_pricing_unit(value.get("unit"))}
+            if value.get("note") is True
             else normalized_line_text_quantity_parts(line_text, value.get("quantity"), value.get("unit"))
         )
         text = quantity_parts["text"]
@@ -6144,6 +6219,8 @@ def normalize_basis_lines(value: Any) -> list[dict[str, Any]]:
                 line["quantity_estimate"] = estimate
             if value.get("booth_profile") is True:
                 line["booth_profile"] = True
+            if value.get("note") is True:
+                line["note"] = True
             pricing_keyword = clean_text(value.get("pricing_keyword"))
             if pricing_keyword:
                 line["pricing_keyword"] = pricing_keyword
@@ -6949,6 +7026,12 @@ BOOTH_PROFILE_RULE = (
     "describes, reviews or asks staff to confirm its size, floor area, shape, open sides, height or layout, a default size included. "
     "If such a line is unavoidable, set booth_profile to true on it with no quantity, unit or line_items row; "
     "otherwise set booth_profile to false. Flooring, platforms, walls and everything else that is built, supplied or done stays a quote line. "
+)
+# #334 row 5: a note for staff stays in the Quote Basis and never becomes a billable row.
+NOTE_LINE_RULE = (
+    "Set note to true on a line that is only a note for staff (an assumption, a condition or a fact to confirm, "
+    "such as a provisional size or something still to be decided) and names nothing to build, supply, hire or do; "
+    "give it no quantity, unit or line_items row. Otherwise set note to false. "
 )
 LINEAR_TAKEOFF_UNITS = {"m", "m length", "m run"}
 PIECE_DIMENSION_DESCRIPTION_RE = re.compile(
@@ -22075,8 +22158,9 @@ def validate_generation_payload(payload: dict[str, Any], auth_session: dict[str,
     for index, item in enumerate(line_items, start=1):
         if not item["description"]:
             errors.append(f"Line item {index} needs a description.")
-        if item.get("price_mode") != "Included" and "display_price" not in item and (item["quantity"] is None or item["quantity"] <= 0):
-            errors.append(f"Line item {index} needs a positive quantity or a display price.")
+        # #334 row 5: every row, Included and display-price rows too, has a positive quantity and a unit.
+        if item["quantity"] is None or item["quantity"] <= 0 or not clean_text(item.get("unit")):
+            errors.append(f"Line item {index} needs a positive quantity and a unit.")
     return errors
 
 
@@ -23135,7 +23219,7 @@ def build_quote_draft_prompt(
         "instead of inventing booth_width and booth_depth. "
         "Do not derive booth dimensions from the quotation title. Use explicit booth-size fields in Quote context JSON when supplied; otherwise infer booth_width and booth_depth from the uploaded images or reference PDFs. "
         "If dimensions are still unclear, use a reasonable default booth size instead of leaving dimensions empty. "
-        + BOOTH_PROFILE_RULE +
+        + BOOTH_PROFILE_RULE + NOTE_LINE_RULE +
         "Use those dimensions for area-based quantities and quote-basis wording. "
         "Use the same depth as a quote-basis review takeoff: describe visible materials, "
         "finishes, structures, platform/flooring, graphics/signage, furniture/plants/AV, "
@@ -24671,7 +24755,8 @@ def line_items_aligned_to_quote_basis(
         if not isinstance(section, dict):
             continue
         for line in section.get("lines") or []:
-            if normalize_basis_tag(line.get("tag")) != "Exclude" and not is_informational_dimension_basis_line(line):
+            if (normalize_basis_tag(line.get("tag")) != "Exclude" and not is_informational_dimension_basis_line(line)
+                    and not is_unsized_note_line(line)):
                 continue
             for value in (line.get("id"), line.get("source_line_item_id")):
                 source_id = safe_resource_id(value, "")
@@ -24800,12 +24885,9 @@ def line_items_aligned_to_quote_basis(
             or ((catalog_item or {}).get("catalog_description"))
             or ((catalog_item or {}).get("description"))
         )
-        if catalog_reference:
-            return clean_customer_quote_line_text(catalog_reference)
-        bracketed = bracketed_catalog_reference_parts(line.get("text"))
-        if bracketed:
-            return clean_customer_quote_line_text(bracketed[1] or bracketed[0])
-        return clean_customer_quote_line_text(line.get("text"))
+        bracketed = None if catalog_reference else bracketed_catalog_reference_parts(line.get("text"))
+        text = catalog_reference or (bracketed[1] or bracketed[0] if bracketed else line.get("text"))
+        return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
     aligned: list[dict[str, Any]] = []
     for section in sections:
@@ -26840,9 +26922,11 @@ def revise_line_sections(
     text = replacement_line.get("text")
     if not isinstance(text, str) or len(text) > REVISE_LINE_TEXT_MAX_CHARS:
         revise_line_refused("text_too_long")
-    # One coherent quantity and unit, from the field or a quantity written at the start of the text.
-    quantity, unit = provider_row_measurement(replacement_line, text)
-    candidate = normalize_basis_line({"text": text, "quantity": replacement_line.get("quantity"), "unit": replacement_line.get("unit")})
+    # One coherent quantity and unit, from the field or, except on a note, a quantity written at the start of the text.
+    note = current_line.get("note") is True
+    quantity, unit = provider_row_measurement(replacement_line, text, note=note)
+    candidate = normalize_basis_line({"text": text, "quantity": replacement_line.get("quantity"),
+                                      "unit": replacement_line.get("unit"), "note": note})
     if not candidate:
         revise_line_refused("text_empty")
 
@@ -27012,12 +27096,16 @@ def provider_quantity(value: Any) -> Decimal | None:
     return number
 
 
-def provider_row_measurement(row: dict[str, Any], text: str) -> tuple[Decimal | None, str]:
+def provider_row_measurement(row: dict[str, Any], text: str, *, note: bool = False) -> tuple[Decimal | None, str]:
+    """The quantity and unit of an AI row: its own fields, checked against a size at the start of its text.
+    A note's words are its own (`normalize_basis_lines`), so a note is measured by its fields alone."""
     quantity = provider_quantity(row.get("quantity"))
     raw_unit = row.get("unit")
     if raw_unit is not None and not isinstance(raw_unit, str):
         provider_quote_response_invalid("unit_type")
     unit = normalize_pricing_unit(raw_unit)
+    if note:
+        return quantity, unit
     # Use the existing prefix grammar, but inspect its original numeric token before
     # legacy parsing can strip punctuation or choose it over contradictory fields.
     pattern = LEADING_QUANTITY_PREFIX_RE.pattern.replace(
@@ -27139,7 +27227,7 @@ def admit_provider_quote_draft(parsed: Any, *, require_confidence: bool, _missin
             if row_id:
                 line["id"] = row_id
             provider_row_confidence(line, required=require_confidence and not _missing_field_probe, path=path)
-            basis_rows.append((row_id, provider_row_measurement(line, text)))
+            basis_rows.append((row_id, line, text))
     raw_rows = result.get("line_items", [])
     item_rows = []
     for row_index, row in enumerate(raw_rows):
@@ -27151,7 +27239,12 @@ def admit_provider_quote_draft(parsed: Any, *, require_confidence: bool, _missin
         row_id = provider_row_identity(row, ("source_basis_line_id", "id", "source_line_item_id"))
         if row_id:
             row["source_basis_line_id"] = row_id
-        item_rows.append((row_id, provider_row_measurement(row, row.get("description", ""))))
+        item_rows.append((row_id, row, row.get("description", "")))
+    # Measured once every row carries its identity: that is how a note's own rows are found.
+    note_entries = {id(entry) for line, rows in note_lines_with_rows(result) for entry in (line, *rows)}
+    basis_rows, item_rows = (
+        [(row_id, provider_row_measurement(row, text, note=id(row) in note_entries)) for row_id, row, text in rows]
+        for rows in (basis_rows, item_rows))
     for rows in (basis_rows, item_rows):
         ids = [row_id for row_id, _ in rows if row_id]
         if len(ids) != len(set(ids)):
@@ -27534,7 +27627,7 @@ def normalize_ai_draft(
     auth_session: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     parsed = admit_provider_quote_draft(parsed, require_confidence=require_confidence)
-    parsed = separate_booth_profile_lines(copy.deepcopy(parsed))
+    parsed = separate_note_lines(separate_booth_profile_lines(copy.deepcopy(parsed)))
     has_payload_context = payload is not None
     payload = copy.deepcopy(payload) if isinstance(payload, dict) else {}
     if has_payload_context and pricing_reference_snapshot_for_payload(payload) is None:
@@ -28329,7 +28422,8 @@ def send_draft_request(gateway, operation, configuration, content, budget):
 # can only add a size to a listed line; every other part of the first answer is kept as it was.
 PREDICTED_QUANTITY_RULE_CONFIDENCE = 30
 PREDICTED_QUANTITY_AI_CONFIDENCE = 60
-PREDICTED_QUANTITY_FALLBACK_UNIT = "lot"
+# Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size defaults to 1 nos.
+PREDICTED_QUANTITY_FALLBACK_UNIT = "nos"
 PREDICTED_QUANTITY_MAX = 100000
 PREDICTED_QUANTITY_UNITS = {"sqm", "m", "m run", "m length", "nos", "lot", "sets"}
 LENGTH_OR_AREA_CATALOG_UNITS = {"m", "m length", "m run", "sqm"}
@@ -28363,7 +28457,7 @@ def raw_draft_physical_lines(parsed: dict[str, Any]):
     for section in parsed.get("quote_basis_sections") if isinstance(parsed.get("quote_basis_sections"), list) else []:
         for line in section.get("lines") if isinstance(section, dict) and isinstance(section.get("lines"), list) else []:
             if (isinstance(line, dict) and not is_informational_dimension_basis_line(line)
-                    and normalize_basis_tag(line.get("tag")) != "Exclude"):
+                    and not is_unsized_note_line(line) and normalize_basis_tag(line.get("tag")) != "Exclude"):
                 yield section, line
 
 
@@ -28554,6 +28648,7 @@ def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> None:
 def complete_predicted_quantities(parsed, payload, auth_session, quantity_repair=None, *, precheck=None):
     """Sizing guarantee: one AI re-ask for the missing sizes only, then the booth-size rule."""
     separate_booth_profile_lines(parsed)
+    separate_note_lines(parsed)
     mark_ai_estimated_quantities(parsed)
     catalog = raw_draft_catalog_entries(payload, auth_session)
     missing = raw_draft_lines_missing_quantity(parsed, catalog)
