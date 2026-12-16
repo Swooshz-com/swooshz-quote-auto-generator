@@ -4,10 +4,23 @@
 Prints one line: the file is fine (and how many entries it has), or the first rule it breaks, by
 entry and point number, without quoting the entry. Exits 0 when fine, 1 when not.
 `tests/test_whats_new.py` runs this on the repository's own file, so CI refuses a bad entry.
+
+`--release <candidate commit>` is the release preflight (docs/internal-uat-coolify-deploy.md, step 1). It reads the
+file as the candidate commit holds it, and also refuses it unless the newest entry is dated after the release live
+runs. Live's release is the source commit named by the image pin on origin's `deployment/internal` branch; its date is
+that commit's day in Singapore, where entries are dated. It fetches that branch itself, so an old copy of the pin is
+never trusted; everything else comes from local Git. Anything it cannot fetch or read is refused, never passed.
+
+A fix to a release from before What's New existed needs no entry, and says so. Git decides that, not an option: neither
+the candidate nor the commit live runs has the notes file anywhere in its history. A file that was deleted or dropped
+in a merge is still in the history, so that candidate is refused.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,19 +28,95 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from webapp.whats_new import DEFAULT_PATH, WhatsNewError, WhatsNewSource  # noqa: E402
+from scripts.live_rollback import BRANCH, COMMIT_RE, COMPOSE, SOURCE_LINE  # noqa: E402
+from webapp.whats_new import (  # noqa: E402
+    DEFAULT_PATH, SINGAPORE, WhatsNewEntry, WhatsNewError, WhatsNewSource, parse_whats_new, singapore_today, within_size,
+)
+
+NOTES = DEFAULT_PATH.relative_to(ROOT).as_posix()
+PIN_SOURCE = re.compile("^" + re.escape(SOURCE_LINE.strip()).replace(re.escape("{}"), "(.*)") + "$", re.MULTILINE)
+
+
+class ReleaseNotes:
+    """The notes a candidate commit carries and the day of the release live runs, both from one Git repository."""
+
+    def __init__(self, repository: Path) -> None:
+        self._repository = repository
+
+    def ever_had_notes(self, what: str, commit: str) -> bool:
+        if self._git("this repository", "Check --repository.", "rev-parse", "--is-shallow-repository").strip() != b"false":
+            raise WhatsNewError("this clone holds only part of the history. Run: git fetch --unshallow origin")
+        # --full-history also follows the side of a merge whose notes file the merge dropped.
+        return bool(self._git(what, f"Run: git fetch origin {commit}",
+                              "log", "-1", "--full-history", "--format=%H", commit, "--", NOTES))
+
+    def entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
+        raw = self._git(f"{NOTES} in the candidate", "Put the file back before building.", "show", f"{commit}:{NOTES}")
+        return parse_whats_new(within_size(raw), singapore_today())
+
+    def live_commit(self) -> str:
+        advice = f"Run: git fetch origin {BRANCH}"
+        tracking = f"refs/remotes/origin/{BRANCH}"
+        self._git("live's image pin", advice, "fetch", "--quiet", "origin", f"+refs/heads/{BRANCH}:{tracking}")
+        pin = self._git("live's image pin", advice, "show", f"{tracking}:{COMPOSE.as_posix()}")
+        sources = PIN_SOURCE.findall(pin.decode("utf-8", "replace").replace("\r\n", "\n"))
+        if len(sources) != 1 or not COMMIT_RE.fullmatch(sources[0]):
+            raise WhatsNewError("live's image pin does not name exactly one full source commit.")
+        return sources[0]
+
+    def release_day(self, commit: str) -> dt.date:
+        seconds = self._git("the commit live runs", f"Run: git fetch origin {commit}", "show", "-s", "--format=%ct", commit)
+        return dt.datetime.fromtimestamp(int(seconds), SINGAPORE).date()
+
+    def _git(self, what: str, advice: str, *args: str) -> bytes:
+        try:
+            result = subprocess.run(["git", "-C", str(self._repository), *args], capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            result = None
+        if result is None or result.returncode:
+            raise WhatsNewError(f"{what} could not be {'fetched' if args[0] == 'fetch' else 'read'}. {advice}")
+        return result.stdout
+
+
+def release_line(notes: ReleaseNotes, commit: str) -> str:
+    if not COMMIT_RE.fullmatch(commit):
+        raise WhatsNewError("--release needs the candidate's full 40-character commit.")
+    candidate_had_notes = notes.ever_had_notes("the candidate commit", commit)
+    # A candidate with a broken file is told so before anything about live.
+    entries = notes.entries(commit) if candidate_had_notes else ()
+    live_commit = notes.live_commit()
+    live = notes.release_day(live_commit)
+    if not candidate_had_notes:
+        if notes.ever_had_notes("the commit live runs", live_commit):
+            raise WhatsNewError("the candidate was cut before What's New, but the release live runs has it. "
+                                "Cut the candidate from that release or a later one.")
+        return (f"none needed. Neither this commit nor the release live runs has ever had {NOTES}, "
+                "so staff have no What's New panel.")
+    if not entries or dt.date.fromisoformat(entries[0].date) <= live:
+        raise WhatsNewError(f"no entry is dated after the release live runs ({live}). Add one to {NOTES} before building.")
+    return f"{counted(entries)}, the newest ({entries[0].date}) after the release live runs ({live})."
+
+
+def counted(entries: tuple[WhatsNewEntry, ...]) -> str:
+    return f"{len(entries)} entr{'y' if len(entries) == 1 else 'ies'}"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--file", type=Path, default=DEFAULT_PATH, help="release notes file to check")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--file", type=Path, default=DEFAULT_PATH, help="release notes file to check")
+    source.add_argument("--release", metavar="COMMIT", help="check this candidate commit's notes for a release")
+    parser.add_argument("--repository", type=Path, default=ROOT, help="repository --release reads (default: this one)")
     args = parser.parse_args(argv)
     try:
-        entries = WhatsNewSource(args.file).entries()
+        if args.release is not None:
+            line = release_line(ReleaseNotes(args.repository), args.release)
+        else:
+            line = f"{counted(WhatsNewSource(args.file).entries())}."
     except WhatsNewError as exc:
         print(f"Release notes refused: {exc}")
         return 1
-    print(f"Release notes OK: {len(entries)} entr{'y' if len(entries) == 1 else 'ies'}.")
+    print(f"Release notes OK: {line}")
     return 0
 
 

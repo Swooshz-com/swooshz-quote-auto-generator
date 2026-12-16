@@ -20967,7 +20967,8 @@ const resetDraftConfirm = new ResetDraftConfirm({
 // only after sign-in). This browser remembers the newest date it has shown (owner, INT-SQAG-202612130004), so the dot
 // shows only when a newer note arrives; the first visit marks only the newest note New. A list the server refuses, or
 // one that is not in the expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet",
-// never part of a list. Note text is set with textContent only, so it never becomes markup.
+// never part of a list. While a read has nothing to show yet, that same box says "Loading updates" with the typing dots
+// (owner, INT-SQAG-202612160004). Note text is set with textContent only, so it never becomes markup.
 class WhatsNewPanel {
   static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";
   static DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -20980,7 +20981,7 @@ class WhatsNewPanel {
     this.nodes = nodes;
     this.storage = storage;
     this.request = request;
-    this.status = "idle"; // idle (not loaded yet), ready or error
+    this.status = "idle"; // idle (not asked yet), loading, ready or error
     this.entries = [];
     this.errorReference = "";
     this.loading = null;
@@ -21017,7 +21018,11 @@ class WhatsNewPanel {
   }
 
   load() {
-    this.loading ||= this.fetchEntries().finally(() => { this.loading = null; });
+    if (!this.loading) {
+      // Notes already shown stay while they are read again.
+      if (this.status !== "ready") this.status = "loading";
+      this.loading = this.fetchEntries().finally(() => { this.loading = null; });
+    }
     return this.loading;
   }
 
@@ -21102,10 +21107,10 @@ class WhatsNewPanel {
     panel.hidden = false;
     if (backdrop) backdrop.hidden = false;
     button?.setAttribute("aria-expanded", "true");
+    // Try again when the list could not be read before; the old error gives way to "Loading updates".
+    if (this.status !== "ready") void this.load();
     this.render();
     closeButton?.focus();
-    // Try again when the list could not be read before.
-    if (this.status !== "ready") void this.load();
   }
 
   close({ focusButton = false } = {}) {
@@ -21141,7 +21146,9 @@ class WhatsNewPanel {
     let heading = "What's new";
     let help = "";
     let content = [];
-    if (this.status === "error") {
+    if (this.status === "loading") {
+      content = [this.notice("Loading updates", WhatsNewPanel.typingDots())];
+    } else if (this.status === "error") {
       const detail = "Close this and try again in a moment. Your quotes are not affected."
         + (this.errorReference ? ` Reference: ${this.errorReference}.` : "");
       content = [this.notice("Updates could not be loaded.", detail)];
@@ -21179,12 +21186,22 @@ class WhatsNewPanel {
     }
   }
 
-  notice(heading, text) {
+  // The revision assistant's typing dots. The body is a live region, so the heading beside them is what is announced.
+  static typingDots() {
+    const dots = document.createElement("span");
+    dots.className = "basis-chat-typing-dots";
+    dots.setAttribute("aria-hidden", "true");
+    dots.append(...Array.from({ length: 3 }, () => document.createElement("i")));
+    return dots;
+  }
+
+  // detail is the line under the heading: text, or an element.
+  notice(heading, detail) {
     const box = document.createElement("div");
     box.className = "whats-new-empty";
     const strong = document.createElement("strong");
     strong.textContent = heading;
-    box.append(strong, text);
+    box.append(strong, detail);
     return box;
   }
 

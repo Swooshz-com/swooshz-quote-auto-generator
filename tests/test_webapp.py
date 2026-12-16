@@ -15594,11 +15594,13 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn(".textContent = entry.title;", owner)
         self.assertIn('"/api/whats-new"', owner)
         self.assertIn('static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";', owner)
-        # "Updates could not be loaded" uses exactly the "No updates yet" box (owner, 13 Dec).
+        # "Updates could not be loaded" (owner, 13 Dec) and "Loading updates" (16 Dec) use exactly the "No updates yet" box.
         self.assertEqual(owner.count('box.className = "whats-new-empty";'), 1)
         self.assertIn('this.notice("Updates could not be loaded.",', owner)
         self.assertIn('this.notice("No updates yet",', owner)
+        self.assertIn('this.notice("Loading updates", WhatsNewPanel.typingDots())', owner)
         self.assertNotIn("whats-new-error", css + js + html)
+        self.assertNotIn("whats-new-loading", css + js + html)
         # Escape closes the panel before anything else, unless a dialog opened over it, which closes first.
         escape = js.split('if (handleDashboardDeleteKey(event)) return;\n    if (event.key === "Escape") {', 1)[1]
         self.assertTrue(escape.lstrip().startswith("if (!WhatsNewPanel.dialogOpen() && whatsNewPanel.close({ focusButton: true })) {"))
