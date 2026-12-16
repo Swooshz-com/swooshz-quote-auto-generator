@@ -1283,9 +1283,10 @@ function stripLeadingQuantityCountFromLineText(text = "", quantity = "", unit = 
   return remainder.replace(/^[\s:;,\-]+/, "").trim() || cleaned;
 }
 
-// A line's words, quantity and unit. Its own quantity and unit always win: a size at the start of the words is
-// read only for a part the line has none of, and leaves the words only where it says the same size again.
-// "2 nos stool set" at 5 nos is 5 nos of "2 nos stool set" (server.py `normalized_line_text_quantity_parts`).
+// A line's words, quantity and unit (server.py `normalized_line_text_quantity_parts`). A quantity the line has always
+// wins: "2 nos stool set" at 5 nos is 5 nos of "2 nos stool set". With no quantity, a size at the start of the words
+// gives the quantity and the unit, also over a unit the line has. With a quantity, that size leaves the words only
+// where it says the same size again, and gives its unit only then, to a line that has none.
 function normalizedLineTextQuantityParts(text = "", quantity = "", unit = "") {
   const prefix = leadingQuantityPrefix(text);
   const number = numberOrNull(quantity);

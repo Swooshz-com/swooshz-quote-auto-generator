@@ -5927,9 +5927,10 @@ def strip_leading_quantity_count_from_line_text(text: Any, quantity: Any, unit: 
 
 
 def normalized_line_text_quantity_parts(text: Any, quantity: Any, unit: Any = "") -> dict[str, Any]:
-    """A line's words, quantity and unit. Its own quantity and unit always win: a size at the start of the words
-    is read only for a part the line has none of, and leaves the words only where it says the same size again.
-    "2 nos stool set" at 5 nos is 5 nos of "2 nos stool set" (app.js `normalizedLineTextQuantityParts`)."""
+    """A line's words, quantity and unit (app.js `normalizedLineTextQuantityParts`). A quantity the line has always
+    wins: "2 nos stool set" at 5 nos is 5 nos of "2 nos stool set". With no quantity, a size at the start of the words
+    gives the quantity and the unit, also over a unit the line has. With a quantity, that size leaves the words only
+    where it says the same size again, and gives its unit only then, to a line that has none."""
     prefix = leading_quantity_prefix(text)
     number = None if isinstance(quantity, bool) else parse_float_or_none(quantity)
     own_unit = normalize_pricing_unit(unit)
@@ -23510,28 +23511,68 @@ def revise_operator_messages(payload: dict[str, Any]) -> list[str]:
             *(clean_multiline(turn.get("operator")) for turn in revise_conversation_turns(payload))]
 
 
-def revise_note_size(
-    payload: dict[str, Any], current_line: dict[str, Any], quantity: Decimal | None, unit: str,
-) -> tuple[Decimal | None, str]:
-    """The size a reply may set on a note: only one staff asked for in their own messages.
+def revise_named_units(words: str) -> list[str]:
+    """What the one or two words at the start of `words` count, when the row readers know them as a unit."""
+    first = re.match(r"\s*([^\W\d_][\w.^\u00b2]*)(?:\s+([^\W\d_][\w.^\u00b2]*))?", words)
+    if not first:
+        return []
+    spellings = [first.group(1), *([f"{first.group(1)} {first.group(2)}"] if first.group(2) else [])]
+    counts = [pricing_unit_quantity_basis(normalize_quantity_prefix_unit(spelling.replace(".", ""))) for spelling in spellings]
+    return [basis for basis in counts if not basis.startswith("other:")]
 
-    A note's words often hold a size that is not a quantity to bill, and the AI may move it into the fields of a
-    wording-only reply. A quantity counts when staff wrote its number, or two sizes that multiply to it in sqm; a
-    unit when staff named it or the note has none. A count with no unit anywhere is a number of items (nos).
+
+def revise_sizes_in(text: Any) -> list[tuple[Decimal, str]]:
+    """Each number in the text with what it counts: the unit written after it, or "" when no known unit is."""
+    cleaned = clean_multiline(text)
+    sizes = []
+    for match in REVISE_LINE_NUMBER_RE.finditer(cleaned):
+        units = revise_named_units(cleaned[match.end():])
+        sizes.append((Decimal(match.group().replace(",", "")), units[-1] if units else ""))
+    return sizes
+
+
+def revise_note_size(
+    payload: dict[str, Any], current_line: dict[str, Any], replacement_line: dict[str, Any], quantity: Decimal | None, unit: str,
+) -> tuple[Decimal | None, str]:
+    """The size a reply sets on a note: the whole size staff asked for, (None, "") to leave the note's size as it is, or
+    a refusal where their message does not settle it. Never a part of a size.
+
+    A note's words often hold a size that is not one to bill, and the AI may move it into the fields of a reply that
+    only changes words. So a size counts when staff typed its number and no other unit with it, and the number did not
+    go into the new words. A note's first size comes with no new words, and the size its words already hold counts
+    only when staff write it out and change nothing else.
     """
-    messages = revise_operator_messages(payload)
-    numbers = [number for message in messages for number in revise_line_numbers(message)]
-    if quantity is not None and quantity not in numbers and not (
-            unit == "sqm" and any(abs(first * second - quantity) <= Decimal("0.005") for first in numbers for second in numbers)):
-        quantity = None
-    if quantity is None and is_unsized_note_line(current_line):
+    sized = not is_unsized_note_line(current_line)
+    current_quantity = revise_line_quantity_number(current_line.get("quantity")) if sized else None
+    current_unit = normalize_pricing_unit(current_line.get("unit")) or "nos"
+    wanted = quantity if quantity is not None else current_quantity
+    if wanted is None or (quantity is None and not unit):
         return None, ""
-    current_unit = normalize_pricing_unit(current_line.get("unit"))
-    named = any(re.search(rf"(?<![a-z]){re.escape(alias)}(?![a-z0-9])", message.lower())
-                for alias in quantity_unit_aliases(unit) for message in messages)
-    if current_unit and not named:
-        unit = ""
-    return quantity, unit if unit or current_unit else "nos"
+    unit = unit or current_unit
+    counts = pricing_unit_quantity_basis(unit)
+    messages = revise_operator_messages(payload)
+    typed = [named for message in messages for number, named in revise_sizes_in(message) if number == wanted]
+    old_text, new_text = (clean_text(line.get("text")).lower() for line in (current_line, replacement_line))
+    old_sizes, new_sizes = revise_sizes_in(old_text), revise_sizes_in(new_text)
+    in_new_words = any(size[0] == wanted and new_sizes.count(size) > old_sizes.count(size) for size in new_sizes)
+    if (wanted, counts) == (current_quantity, pricing_unit_quantity_basis(current_unit)) and (
+            in_new_words or counts in typed or not any(typed)):
+        return None, ""  # the size the note has now, said again
+    named = counts in typed or (wanted == current_quantity and any(
+        counts in revise_named_units(message[word.start():]) for message in messages for word in re.finditer(r"\b[^\W\d_]", message)))
+
+    if (wanted, counts) in old_sizes:
+        tag = replacement_line.get("tag")
+        if named and new_text == old_text and (
+                tag is None or normalize_basis_tag(tag) == normalize_basis_tag(current_line.get("tag"))):
+            return wanted, unit
+        if not named and (in_new_words or not typed):
+            return None, ""
+    elif not in_new_words and (named or "" in typed):
+        own_size = leading_quantity_prefix(old_text)
+        if sized or new_text in {old_text, own_size["text"] if own_size else old_text}:
+            return wanted, unit
+    revise_line_refused("note_size_unconfirmed")
 
 
 def revise_line_stated_numbers(payload: dict[str, Any], current_line: dict[str, Any]) -> set[Decimal]:
@@ -26987,7 +27028,7 @@ def revise_line_sections(
         and (leading["quantity"], leading["unit"]) == (current_leading["quantity"], current_leading["unit"]))
     quantity, unit = provider_row_measurement(replacement_line, text, note=wording)
     if note:
-        quantity, unit = revise_note_size(payload, current_line, quantity, unit)
+        quantity, unit = revise_note_size(payload, current_line, replacement_line, quantity, unit)
     candidate = normalize_basis_line({"text": text, "quantity": replacement_line.get("quantity"),
                                       "unit": replacement_line.get("unit"), "note": wording})
     if not candidate:

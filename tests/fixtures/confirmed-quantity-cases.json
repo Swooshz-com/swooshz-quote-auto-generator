@@ -771,6 +771,20 @@
       }
     },
     {
+      "why": "a saved catalogue name at its own size stays whole",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos",
+        "catalog_description": "2 nos stool set"
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    },
+    {
       "why": "a catalogue name never sizes its row",
       "row": {
         "description": "2 nos stool set",

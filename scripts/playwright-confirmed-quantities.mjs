@@ -1,6 +1,7 @@
 // The size staff set or confirm on a line is the size every output holds (tests/fixtures/confirmed-quantity-cases.json):
-// Output, the saved quote, the quote reopened elsewhere, a copy, both workbooks and a second Confirm, whatever size the
-// catalogue name, the line's words or an AI reply starts with. Every step is done as staff do it, in the real page.
+// Output, the saved quote, the quote reopened elsewhere, a copy, both workbooks and, but for Output edits, a second
+// Confirm, whatever size the catalogue name, the line's words or an AI reply starts with. Every step is done as staff do
+// it, in the real page.
 // All cases are checked at every stage before the run fails. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { spawnSync } from "node:child_process";
@@ -194,7 +195,8 @@ try {
   await priceOpenRows(page);
   checkWorkbook("copy's workbook", await download(page, "copy.xlsx"));
 
-  // Back to Quote Basis and Confirm again: every line is read once more, and Output keeps what staff typed there.
+  // Back to Quote Basis and Confirm again: every line is read once more. Cases edited in Output are left out: this
+  // Confirm sets them back to their Quote Basis size, so it says nothing about the size typed in Output.
   page = await reopen(sessionId, "basis");
   await toOutput(page);
   check("second Confirm", await screenRows(page), { only: (entry) => !editedInOutput(entry) });
