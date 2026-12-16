@@ -29082,7 +29082,7 @@ async function fetch(url, options) {
     pricing_ledger: { revision: 0, rows: {} } };
   let data = status >= 200 && status < 300 ? { status: "saved", quote_session: savedSession } : {
     status: "blocked", error_reference: scenario.reference ?? "ERR-1234ABCD",
-    errors: [CANARY], message: CANARY,
+    errors: [CANARY], message: CANARY, ...(scenario.limitMessage ? { limit_message: scenario.limitMessage } : {}),
     ...(scenario.review ? { quoteCommercialReview: scenario.invalidReview ? { ...review, version: 99 } : review } : {}),
   };
   if (scenario.invalidAck === "null") data = null;
@@ -29093,6 +29093,8 @@ async function fetch(url, options) {
   return responseFor(status, data);
 }
 const normalizeAnalysisMode = value => value || "standard";
+let imageUploadStatus = "";
+const setImageUploadStatus = message => { imageUploadStatus = message; };
 const analysisRunningMessage = () => "Synthetic analysis";
 const currentGenerator = () => ({ imageNoun: "image" });
 const missingDetailFields = () => [];
@@ -29677,6 +29679,7 @@ async function act() {
       if (scenario.word) {
         assert((preserveStarting ? currentAttemptFailure : display).includes(scenario.word), "Failure classification lost");
       }
+      assert.strictEqual(imageUploadStatus, scenario.limitMessage || "", "Only a known file limit shows at the upload box");
       if (scenario.consumer === "resume") {
         assert.strictEqual(result.data.quote_session_save_failure.status, scenario.fetchFailure ? 0 : scenario.status);
         const expectedTransportFailure = Boolean(scenario.fetchFailure || (scenario.realRefresh && ["fetch", "body"].includes(scenario.refreshFault)));
@@ -29744,6 +29747,7 @@ async function act() {
             {"status": 401, "word": "sign in"},
             {"status": 403, "refresh": "fail", "word": "permission"},
             {"status": 413, "word": "too large"},
+            {"status": 413, "limitMessage": "Synthetic limit across PDFs.", "word": "Quote could not be saved. Synthetic limit across PDFs."},
             {"status": 429, "word": "requests"},
             {"status": 503, "word": "try again"},
             {"status": 503, "unloading": True, "word": "try again"},
@@ -29837,6 +29841,42 @@ async function act() {
                         result = self.http_json(runner, "POST", "/api/quote-sessions", body=body, headers=headers)
                         self.assertEqual(result["status"], expected)
                 writer.return_value.create_or_update_quote_session.assert_called_once()
+
+    def test_quote_save_refuses_pdfs_over_the_page_limit_and_says_so(self):
+        message = "PDF references can have up to 96 pages in total across PDFs."
+
+        def files(*pages, **extra):
+            return [{"name": f"synthetic-{n}.pdf", "session_file_key": f"fixture-{n}", "file_role": "reference",
+                     "data_url": synthetic_pdf(count), **extra} for n, count in enumerate(pages)]
+
+        damaged = {**files(97)[0], "data_url": "data:application/pdf;base64,JVBERi0xLjQK"}
+        with LocalRunnerServer() as runner:
+            session = self.http_json(runner, "GET", "/api/session")["body"]
+            headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
+            with mock.patch.object(webapp, "quote_session_storage_for_auth_session") as writer:
+                save = writer.return_value.create_or_update_quote_session
+                save.return_value = {"session_id": "quote-synthetic-pages"}
+                # 2048 bytes also sends the PDFs down the large-request path.
+                for request_bytes in (webapp.MAX_REQUEST_BYTES, 2048):
+                    for label, draft_files, admitted in (
+                        ("one at the limit", files(96), True), ("two at the limit", files(48, 48), True),
+                        ("one over", files(97), False), ("two over together", files(60, 60), False),
+                    ):
+                        with self.subTest(case=label, request_bytes=request_bytes), mock.patch.object(
+                            webapp, "MAX_REQUEST_BYTES", request_bytes
+                        ):
+                            save.reset_mock()
+                            result = self.http_json(runner, "POST", "/api/quote-sessions",
+                                                    body={"draft_files": draft_files}, headers=headers)
+                            self.assertEqual(result["status"], 200 if admitted else 413)
+                            self.assertEqual(save.call_count, int(admitted))
+                            if not admitted:
+                                self.assertEqual(result["body"], {"status": "blocked", "errors": [message], "limit_message": message})
+                # One file listed twice is stored once, and a PDF the server cannot count is kept as before
+                # (the analysis checks it).
+                for draft_files in (files(60) * 2, [damaged]):
+                    self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body={"draft_files": draft_files},
+                                                    headers=headers)["status"], 200)
 
     def test_sqag212_invalid_success_acknowledgement_blocks_actual_consumers(self):
         for consumer in ("analyse", "generate", "resume", "duplicate"):

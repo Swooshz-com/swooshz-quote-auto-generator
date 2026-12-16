@@ -147,6 +147,7 @@ const MAX_REFERENCE_IMAGES = 8;
 const MAX_REFERENCE_IMAGE_MIB = 48;
 const MAX_REFERENCE_PDF_MIB = 48;
 const MAX_REFERENCE_TOTAL_MIB = 128;
+const MAX_REFERENCE_PDF_PAGES = 96;
 const DEFAULT_DATE_LABEL = "Date:";
 const DEFAULT_TERMS_HEADING = "Terms & Conditions:";
 const DEFAULT_NOTES_HEADING = "Note:";
@@ -1969,6 +1970,209 @@ function hasReferenceFilesForAnalysis() {
   return state.images.some(referenceFileHasPayload);
 }
 
+// Counts a PDF's pages from its own page tree, the number the server's PDF reader uses, so PDFs over the
+// page limit are refused when they are added. Anything unusual (encrypted, damaged, an uncommon layout)
+// counts as 0, not known: the server counts every PDF it is sent and decides.
+class PdfPageCount {
+  static WINDOW = 1024 * 1024;
+  static MAX_UNPACKED = 16 * 1024 * 1024;
+  static MAX_SECTIONS = 100;
+  static MAX_ROWS = 1000000;
+
+  static async of(dataUrl) {
+    try { return await new PdfPageCount(dataUrl).count(); } catch { return 0; }
+  }
+
+  constructor(dataUrl) {
+    this.encoded = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    this.size = this.encoded.length / 4 * 3 - (this.encoded.endsWith("==") ? 2 : Number(this.encoded.endsWith("=")));
+    this.objects = new Map();
+    this.rows = 0;
+  }
+
+  // Only the parts that are read get decoded, so a 48 MiB file costs no more than a small one.
+  text(start, length) {
+    if (!(start >= 0 && start < this.size)) throw new Error("Outside the file");
+    const end = Math.min(this.size, start + length);
+    const first = Math.floor(start / 3);
+    return atob(this.encoded.slice(first * 4, Math.ceil(end / 3) * 4)).slice(start - first * 3, end - first * 3);
+  }
+
+  async count() {
+    if (this.text(0, 5) !== "%PDF-") throw new Error("Not a PDF");
+    const tail = this.text(Math.max(0, this.size - 2048), 2048);
+    const seen = new Set();
+    let at = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)[1]);
+    let root;
+    while (at !== undefined) {
+      if (seen.has(at) || seen.size >= PdfPageCount.MAX_SECTIONS) throw new Error("Endless index");
+      seen.add(at);
+      const index = await this.readIndex(at);
+      if (index.Encrypt) throw new Error("Encrypted");
+      root ||= index.Root.ref;
+      at = index.Prev;
+    }
+    const catalog = this.dictionary(await this.object(root)).entries;
+    const pages = this.dictionary(await this.object(catalog.Pages.ref)).entries;
+    if (!pages.Kids || !Number.isInteger(pages.Count) || pages.Count < 1 || pages.Count >= 0xFFFFF) throw new Error("No page count");
+    return pages.Count;
+  }
+
+  // Where each object is, the newest index first: a plain table, a compressed one, or both (as Word saves).
+  async readIndex(at) {
+    const table = /^\s*xref\s+/.exec(this.text(at, 64));
+    if (!table) return this.readCompressedIndex(at);
+    at += table[0].length;
+    for (let header; (header = /^\s*(\d+) (\d+)\s+/.exec(this.text(at, 64)));) {
+      at += header[0].length;
+      const rows = this.text(at, Number(header[2]) * 20);
+      for (let row = 0; row < Number(header[2]); row += 1) {
+        this.countRow();
+        const entry = /^(\d{10}) \d{5} ([nf])\s\s$/.exec(rows.slice(row * 20, row * 20 + 20));
+        if (entry[2] === "n") this.note(Number(header[1]) + row, { at: Number(entry[1]) });
+      }
+      at += rows.length;
+    }
+    const rest = this.text(at, PdfPageCount.WINDOW);
+    const trailer = this.dictionary(rest.slice(/^\s*trailer\s*/.exec(rest)[0].length)).entries;
+    if (trailer.XRefStm !== undefined) await this.readCompressedIndex(trailer.XRefStm);
+    return trailer;
+  }
+
+  async readCompressedIndex(at) {
+    const { entries, data } = await this.stream(at);
+    const widths = this.numbers(entries.W);
+    const sections = entries.Index ? this.numbers(entries.Index) : [0, entries.Size];
+    let from = 0;
+    const field = (width, missing) => {
+      let value = width ? 0 : missing;
+      for (let i = 0; i < width; i += 1) value = value * 256 + data.charCodeAt(from + i);
+      from += width;
+      return value;
+    };
+    for (let section = 0; section < sections.length; section += 2) {
+      for (let row = 0; row < sections[section + 1]; row += 1) {
+        this.countRow();
+        if (from >= data.length) throw new Error("Short index");
+        const [type, place, position] = [field(widths[0], 1), field(widths[1], 0), field(widths[2], 0)];
+        if (type === 1) this.note(sections[section] + row, { at: place });
+        if (type === 2) this.note(sections[section] + row, { inside: place, position });
+      }
+    }
+    return entries;
+  }
+
+  // A hostile index cannot keep the page busy.
+  countRow() {
+    this.rows += 1;
+    if (this.rows > PdfPageCount.MAX_ROWS) throw new Error("Too many objects");
+  }
+
+  note(number, place) {
+    if (!this.objects.has(number)) this.objects.set(number, place);
+  }
+
+  async object(number) {
+    const place = this.objects.get(number);
+    if (place.inside === undefined) {
+      const text = this.text(place.at, PdfPageCount.WINDOW);
+      const header = /^\s*(\d+)\s+\d+\s+obj\s*/.exec(text);
+      if (Number(header[1]) !== number) throw new Error("Wrong object");
+      return text.slice(header[0].length);
+    }
+    const { entries, data } = await this.stream(this.objects.get(place.inside).at);
+    const index = this.numbers(data.slice(0, entries.First));
+    if (index[place.position * 2] !== number) throw new Error("Wrong object");
+    return data.slice(entries.First + index[place.position * 2 + 1]);
+  }
+
+  async stream(at) {
+    const text = this.text(at, PdfPageCount.WINDOW);
+    const header = /^\s*\d+\s+\d+\s+obj\s*/.exec(text)[0].length;
+    const { entries, end } = this.dictionary(text.slice(header));
+    const start = header + end + /^\s*stream\r?\n/.exec(text.slice(header + end, header + end + 64))[0].length;
+    if (!Number.isInteger(entries.Length)) throw new Error("No stream length");
+    let data = this.text(at + start, entries.Length);
+    if (entries.Filter) {
+      if (!/^\[?\s*\/FlateDecode\s*\]?$/.test(entries.Filter)) throw new Error("Other compression");
+      data = await this.unpack(data);
+    }
+    const parms = entries.DecodeParms ? this.dictionary(entries.DecodeParms).entries : {};
+    return { entries, data: (parms.Predictor ?? 1) === 1 ? data : this.unpredict(data, parms) };
+  }
+
+  async unpack(data) {
+    const bytes = Uint8Array.from(data, (character) => character.charCodeAt(0));
+    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+    const parts = [];
+    let size = 0;
+    for (let chunk; !(chunk = await reader.read()).done;) {
+      size += chunk.value.length;
+      if (size > PdfPageCount.MAX_UNPACKED) { reader.cancel().catch(() => {}); throw new Error("Too large"); }
+      for (let i = 0; i < chunk.value.length; i += 8192) parts.push(String.fromCharCode(...chunk.value.subarray(i, i + 8192)));
+    }
+    return parts.join("");
+  }
+
+  // PNG row filters, which compressed indexes use: none, left and up.
+  unpredict(data, { Predictor, Columns, Colors, BitsPerComponent }) {
+    if (Predictor < 10 || !(Columns > 0) || Colors || BitsPerComponent) throw new Error("Other predictor");
+    const rows = [];
+    let above = new Uint8Array(Columns);
+    for (let at = 0; at < data.length; at += Columns + 1) {
+      const filter = data.charCodeAt(at);
+      if (filter > 2) throw new Error("Other predictor");
+      const row = new Uint8Array(Columns);
+      for (let i = 0; i < Columns; i += 1) row[i] = data.charCodeAt(at + 1 + i) + (filter === 1 && i ? row[i - 1] : filter === 2 ? above[i] : 0);
+      rows.push(String.fromCharCode(...row));
+      above = row;
+    }
+    return rows.join("");
+  }
+
+  numbers(text) {
+    const values = text.replace(/[[\]]/g, " ").trim().split(/\s+/).map(Number);
+    if (!values.every(Number.isInteger)) throw new Error("Not numbers");
+    return values;
+  }
+
+  // The dictionary at the start of `text`: numbers and references as values, everything else as its text.
+  dictionary(text) {
+    const token = /\((?:[^\\()]|\\[\s\S]|\((?:[^\\()]|\\[\s\S])*\))*\)|<<|>>|<[0-9A-Fa-f\s]*>|[[\]]|\/[^\s/<>[\]()%{}]*|%[^\r\n]*|\s+|[^\s/<>[\]()%{}]+/y;
+    const items = [];
+    let depth = 0;
+    let nested = 0;
+    do {
+      const start = token.lastIndex;
+      const [part] = token.exec(text);
+      if (part === "<<" || part === "[") {
+        if (depth === 1) nested = start;
+        depth += 1;
+      } else if (part === ">>" || part === "]") {
+        depth -= 1;
+        if (depth === 1) items.push(text.slice(nested, token.lastIndex));
+      } else if (depth === 1 && !/^[\s%]/.test(part)) items.push(part);
+    } while (depth > 0);
+    const entries = Object.create(null);
+    for (let i = 0; i < items.length;) {
+      const key = items[i].slice(1);
+      const reference = items[i + 3] === "R";
+      const value = items[i + 1];
+      entries[key] = reference ? { ref: Number(value) } : /^\d+$/.test(value) ? Number(value) : value;
+      i += reference ? 4 : 2;
+    }
+    return { entries, end: token.lastIndex };
+  }
+}
+
+async function referencePdfPages(images) {
+  const pages = new Map();
+  for (const image of images) {
+    if (referenceFileType(image) === "application/pdf") pages.set(image, await PdfPageCount.of(image.data_url));
+  }
+  return pages;
+}
+
 async function filesToImageEntries(files, limit = MAX_REFERENCE_IMAGES) {
   return Promise.all(
     Array.from(files)
@@ -2067,6 +2271,7 @@ async function readImagesFromFiles(files) {
     return;
   }
   if (!images.length) return;
+  const pdfPages = await referencePdfPages([...state.images, ...images]);
   const { unique, duplicateCount } = uniqueImageEntries(images);
   if (!unique.length) {
     const duplicateMessage = duplicateCount ? `${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
@@ -2077,6 +2282,10 @@ async function readImagesFromFiles(files) {
   const nextImages = [...state.images, ...unique];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
     setImageUploadStatus(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`);
+    return;
+  }
+  if (nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+    setImageUploadStatus(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`);
     return;
   }
   state.images = nextImages;
@@ -17113,6 +17322,7 @@ function currentQuoteSessionPayload(options = {}) {
 // Every save of the quote that the server refuses or answers without a valid acknowledgement ends here.
 function refuseQuoteSessionSave(result, url, saveFailure = null) {
   const failure = quoteSessionSaveFailureFrom(result);
+  if (failure.limit_message) setImageUploadStatus(failure.limit_message);
   // A transport interruption retains the last proved baseline. A later
   // explicit save still compares that version before it can write.
   if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
@@ -17326,6 +17536,8 @@ function quoteSessionSaveFailureFrom(result = {}) {
     review_reason: review?.reason_code || "",
     draft_stale: data.status === "conflict" && data.reason_code === "quote_draft_stale",
     exchange_rate_invalid: data.reason_code === "exchange_rate_invalid",
+    // One of the server's fixed file-limit messages (PDF pages, picture size): shown as it is.
+    limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
   };
 }
 
@@ -17347,6 +17559,8 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = "Quote could not be saved. Please sign in again and try again.";
   } else if (failure?.status === 403) {
     message = "Quote could not be saved. Check your permission to save quotes and try again.";
+  } else if (failure?.limit_message) {
+    message = `Quote could not be saved. ${failure.limit_message}`;
   } else if (failure?.status === 413) {
     message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files and try again.";
   } else if (failure?.status === 429) {

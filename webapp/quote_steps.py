@@ -92,6 +92,7 @@ class FeatureCores:
     draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis, raise_provider_unavailable)
     validate_designs: Callable[[dict[str, Any]], Any]  # raises design_error for unusable media
     design_error: type
+    design_copies: Callable[[], ContextManager[Any]]  # one draft's AI copies (DraftImageCopies.scope)
     price: Callable[..., Any]            # price_line_items(payload, auth_session)
     generation_defaults: Callable[..., dict[str, Any]]
     generation_errors: Callable[..., list[str]]
@@ -115,6 +116,7 @@ class FeatureCores:
             draft=server.draft_quote_core,
             validate_designs=server.validate_draft_references,
             design_error=server.OpenAIAnalysisError,
+            design_copies=server.DraftImageCopies.scope,
             price=server.price_line_items,
             generation_defaults=server.generation_payload_with_profile_defaults,
             generation_errors=server.validate_generation_payload,
@@ -226,13 +228,13 @@ class FeatureSteps:
 
     def draft(self, request: RequestRecord, *, spend=None) -> StepOutcome:
         """spend: the service job's send accounting (ServiceSpendOperation); None for staff."""
-        with self._cores.work_scope(), self._cores.no_connection_through_ai():
+        with self._cores.work_scope(), self._cores.no_connection_through_ai(), self._cores.design_copies():
             return self._draft(request, spend)
 
     def draft_private(self, request: RequestRecord, contents: tuple[bytes, ...], *, before_analysis,
                       spend=None) -> StepOutcome:
         """Use originals preflighted by the current job's private manifest."""
-        with self._cores.work_scope(), self._cores.no_connection_through_ai():
+        with self._cores.work_scope(), self._cores.no_connection_through_ai(), self._cores.design_copies():
             payload = self._private_payload(request, contents)
             return self._draft_payload(request, payload, before_analysis, spend)
 

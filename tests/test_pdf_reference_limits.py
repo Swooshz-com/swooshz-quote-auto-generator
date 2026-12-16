@@ -1,16 +1,24 @@
 """Offline synthetic PDF admission, planning, persistence and safe limit messages."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 import socket
 import sqlite3
+import struct
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import zlib
+
+import pypdfium2 as pdfium
 
 from tests.test_openai_draft_request_contract import synthetic_pdf
 from webapp import server
@@ -29,6 +37,52 @@ def padded_pdf(size):
     # A comment before startxref preserves every object and xref offset.
     raw = raw[:end] + b"%" + b"x" * (size - len(raw) - 2) + b"\n" + raw[end:]
     return "data:application/pdf;base64," + base64.b64encode(raw).decode("ascii")
+
+
+def compressed_pdf(pages, *, predictor=True, extra=b""):
+    """A PDF laid out as design tools save it: the page tree in an object stream, the index in a compressed table."""
+    objects = {1: b"<</Type/Catalog/Note(a \\) (b) /Pages 9 0 R)/Pages 2 0 R/Names<</Pages 7 0 R>>>>",
+               2: b"<</Type/Pages/Count %d/Kids[%s]>>" % (pages, b" ".join(b"%d 0 R" % (n + 5) for n in range(pages))),
+               **{n + 5: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>" for n in range(pages)}}
+    index, body = b"", b""
+    for number, content in objects.items():
+        index += b"%d %d " % (number, len(body))
+        body += content + b"\n"
+    packed = zlib.compress(index + body)
+    raw = b"%PDF-1.5\n"
+    stream_at = len(raw)
+    raw += (b"3 0 obj\n<</Type/ObjStm/N %d/First %d/Filter/FlateDecode/Length %d>>\nstream\n" % (len(objects), len(index), len(packed))
+            + packed + b"\nendstream\nendobj\n")
+    table_at = len(raw)
+    places = {3: (1, stream_at, 0), 4: (1, table_at, 0), **{number: (2, 3, n) for n, number in enumerate(objects)}}
+    rows = [struct.pack(">BIH", *places.get(number, (0, 0, 0))) for number in range(pages + 5)]
+    parms = b""
+    if predictor:
+        rows = [b"\2" + bytes((new - old) & 255 for new, old in zip(row, before))
+                for row, before in zip(rows, [bytes(7), *rows])]
+        parms = b"/DecodeParms<</Predictor 12/Columns 7>>"
+    table = zlib.compress(b"".join(rows))
+    raw += (b"4 0 obj\n<</Type/XRef/Size %d/W[1 4 2]/Root 1 0 R%s%s/Filter/FlateDecode/Length %d>>\nstream\n"
+            % (pages + 5, parms, extra, len(table)) + table + b"\nendstream\nendobj\n")
+    return raw + b"startxref\n%d\n%%%%EOF\n" % table_at
+
+
+def plain_pdf(pages):
+    return base64.b64decode(synthetic_pdf(pages).partition(",")[2])
+
+
+def updated_pdf(raw, pages):
+    """Saved again by a tool that appends: the newer page tree wins over the older one."""
+    number = int(re.search(rb"/Pages (\d+) 0 R", raw)[1])
+    kids = b" ".join([b"%d 0 R" % (number + 1)] * pages)
+    size = int(re.search(rb"/Size (\d+)", raw)[1])
+    root = re.search(rb"/Root (\d+) 0 R", raw)[1]
+    before = re.findall(rb"startxref\s+(\d+)", raw)[-1]
+    tree_at = len(raw)
+    raw += b"%d 0 obj\n<</Type/Pages/Count %d/Kids[%s]>>\nendobj\n" % (number, pages, kids)
+    table_at = len(raw)
+    return raw + (b"xref\n%d 1\n%010d 00000 n \ntrailer\n<</Size %d/Root %s 0 R/Prev %s>>\nstartxref\n%d\n%%%%EOF\n"
+                  % (number, tree_at, size, root, before, table_at))
 
 
 class PdfReferenceLimitsTest(unittest.TestCase):
@@ -87,15 +141,70 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         prepared = server.prepare_draft_media(admitted)
         self.assertEqual([len(batch) for batch in prepared.batches], [6] * 16)
         refused = [reference(60), reference(60)]
-        server.validate_draft_references({"images": refused})
-        with self.assertRaises(server.DraftBatchError) as caught:
-            server.prepare_draft_media(refused)
-        diagnostics = caught.exception.diagnostics
-        self.assertEqual(diagnostics["batch_failure_reason"], "pdf_page_limit")
-        self.assertEqual(diagnostics["source_number"], 2)
-        self.assertEqual(diagnostics["pdf_total_pages"], 120)
-        self.assertEqual(diagnostics["pdf_total_bytes"], sum(len(base64.b64decode(e["data_url"].partition(",")[2])) for e in refused))
-        self.assert_safe_counts(caught.exception, pages=120)
+        for action in (
+            # Validation refuses the total before any page is drawn; the renderer still holds it too.
+            lambda: server.validate_draft_references({"images": refused}),
+            lambda: server.prepare_draft_media(refused),
+        ):
+            with self.subTest(action=action), self.assertRaises(server.DraftBatchError) as caught:
+                action()
+            diagnostics = caught.exception.diagnostics
+            self.assertEqual(diagnostics["batch_failure_reason"], "pdf_page_limit")
+            self.assertEqual(diagnostics["source_number"], 2)
+            self.assertEqual(diagnostics["pdf_total_pages"], 120)
+            self.assertEqual(diagnostics["pdf_total_bytes"], sum(len(base64.b64decode(e["data_url"].partition(",")[2])) for e in refused))
+            self.assert_safe_counts(caught.exception, pages=120)
+
+    def test_pdfium_is_only_ever_used_by_one_thread_at_a_time(self):
+        # PDFium has no lock of its own: two threads inside it corrupt it for the whole process.
+        inside, overlaps, guard = set(), [], threading.Lock()
+
+        def alone(real):
+            def call(*args, **options):
+                me = threading.get_ident()
+                with guard:
+                    outermost = me not in inside
+                    if outermost:
+                        if inside:
+                            overlaps.append(real.__name__)
+                        inside.add(me)
+                try:
+                    if outermost:
+                        time.sleep(0.002)  # long enough for another thread to walk in
+                    return real(*args, **options)
+                finally:
+                    if outermost:
+                        with guard:
+                            inside.discard(me)
+            return call
+
+        for owner, names in ((pdfium.PdfDocument, ("__init__", "__len__", "__getitem__", "close")),
+                             (pdfium.PdfPage, ("get_size", "render", "close")), (pdfium.PdfBitmap, ("close",))):
+            for name in names:
+                self.enterContext(mock.patch.object(owner, name, alone(getattr(owner, name))))
+        entry = reference(3)
+        raw = base64.b64decode(entry["data_url"].partition(",")[2])
+        work = (lambda: server.validate_draft_media(entry["data_url"]) == "application/pdf",
+                lambda: len(server.render_pdf_pages_with_pdfium(raw, "synthetic.pdf", 96, complete=True)) == 3,
+                lambda: server.draft_pdf_limit_diagnostics([entry])["pdf_total_pages"] == 3)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = [future.result(timeout=60) for future in [pool.submit(job) for job in work * 6]]
+        self.assertEqual(overlaps, [])
+        self.assertEqual(results, [True] * 18)
+
+    def test_drawing_pages_lets_another_pdf_in_between_pages(self):
+        raw = base64.b64decode(synthetic_pdf(2).partition(",")[2])
+        counted = []
+
+        def count_while_encoding(_image, *_args):
+            # A save that counts pages must not wait for the whole PDF to be drawn.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                counted.append(pool.submit(server.draft_pdf_limit_diagnostics, [reference(5)]).result(timeout=20)["pdf_total_pages"])
+            return "data:image/jpeg;base64,synthetic"
+
+        with mock.patch.object(server, "prompt_image_data_url_from_pil", side_effect=count_while_encoding):
+            self.assertEqual(len(server.render_pdf_pages_with_pdfium(raw, "synthetic.pdf", 96, complete=True)), 2)
+        self.assertEqual(counted, [5, 5])
 
     def assert_safe_counts(self, exception, *, pages):
         details = server.sanitize_log_value(server.ai_error_log_details("ERR-PDF-LIMIT", exception))
@@ -158,6 +267,37 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         self.assertEqual(metadata.size_bytes, len(content))
         self.assertEqual(client.put_object.call_args.kwargs["Body"], content)
 
+    def test_page_counts_a_pdf_as_the_server_does_or_leaves_it_to_the_server(self):
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "Node is required for the browser page count check")
+        known = {"plain": (plain_pdf(97), 97), "one page": (plain_pdf(1), 1), "compressed": (compressed_pdf(97), 97),
+                 "compressed without predictor": (compressed_pdf(5, predictor=False), 5),
+                 "padded": (base64.b64decode(padded_pdf(4096).partition(",")[2]), 1),
+                 "saved again": (updated_pdf(plain_pdf(2), 98), 98)}
+        whole = compressed_pdf(97)
+        unknown = {"not a pdf": b"synthetic" * 200, "empty": b"", "cut short": whole[:-60], "wrong index": whole.replace(b"startxref\n", b"startxref\n9"),
+                   "encrypted": compressed_pdf(97, extra=b"/Encrypt 8 0 R"), "endless index": compressed_pdf(97, extra=b"/Prev %d" % whole.index(b"4 0 obj")),
+                   "huge index": compressed_pdf(97, extra=b"/Index[0 999999999]").replace(b"/W[1 4 2]", b"/W[0 0 0]"),
+                   "damaged stream": whole.replace(b"/First ", b"/Fxrst ")}
+        for label, (raw, pages) in known.items():
+            with self.subTest(server=label):
+                self.assertEqual(server.draft_pdf_limit_diagnostics([{
+                    "data_url": "data:application/pdf;base64," + base64.b64encode(raw).decode("ascii")}])["pdf_total_pages"], pages)
+        script = (
+            "const source = require('fs').readFileSync('webapp/static/app.js', 'utf8').replace(/\\r\\n/g, '\\n');"
+            "const start = source.indexOf('class PdfPageCount {');"
+            "const PdfPageCount = eval(`(${source.slice(start, source.indexOf('\\n}\\n', start) + 2)})`);"
+            "const files = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+            "Promise.all(files.map(file => PdfPageCount.of(file))).then(counts => console.log(JSON.stringify(counts)));"
+        )
+        files = [raw for raw, _ in known.values()] + list(unknown.values())
+        completed = subprocess.run(
+            [node, "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=60,
+            input=json.dumps(["data:application/pdf;base64," + base64.b64encode(raw).decode("ascii") for raw in files] + [None]))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        counts = dict(zip([*known, *unknown, "no content"], json.loads(completed.stdout), strict=True))
+        self.assertEqual(counts, {label: pages for label, (_, pages) in known.items()} | dict.fromkeys([*unknown, "no content"], 0))
+
     def test_total_source_size_failure_has_numeric_pdf_counts(self):
         entries = [reference(2), reference(3)]
         with mock.patch.object(server, "MAX_DRAFT_SOURCE_BYTES", 1):
@@ -178,6 +318,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         self.assertIn("up to 48 MiB each and 128 MiB in total. PDFs up to 96 pages in total across PDFs", html)
         self.assertIn("const MAX_REFERENCE_PDF_MIB = 48;", js)
         self.assertIn("96 pages in total across PDFs", js)
+        self.assertIn(f"const MAX_REFERENCE_PDF_PAGES = {server.MAX_DRAFT_PDF_PAGES};", js)
         for reason, limit in (("pdf_page_limit", "96"), ("pdf_byte_limit", "48"), ("source_byte_limit", "128")):
             exception = server.DraftBatchError(reason)
             result = server.failed_result_payload("ERR-PDF-LIMIT", exception=exception)

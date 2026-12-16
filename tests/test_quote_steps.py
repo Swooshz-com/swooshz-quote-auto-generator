@@ -138,7 +138,10 @@ class StepsCases:
             receipt = service.create_from_uploads(
                 context, idempotency_key="synthetic-accept", raw_body=create_body(notes="Synthetic booth notes."),
             )
-            self.assertTrue(runner.run_once())
+            with mock.patch.object(sup.s, "ai_image_data_url_from_bytes", wraps=sup.s.ai_image_data_url_from_bytes) as copied:
+                self.assertTrue(runner.run_once())
+            # The design check before the draft and the draft's own checks share one decode (#384).
+            self.assertEqual(copied.call_count, 1)
             self.assertEqual(world.request(receipt.request_id).state, "awaiting_confirmation")
             self.assertEqual(world.provider.call_count, 1)
             self.assertEqual(world.provider.call_args.args[0]["project"]["known_details"], "Synthetic booth notes.")
