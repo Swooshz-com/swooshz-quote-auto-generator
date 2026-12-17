@@ -11548,7 +11548,7 @@ function downloadButtonBlockReason(validation, fileReady) {
 }
 
 // Download Excel or View PDF pressed while it is off: the reason in view, and each row to price above the table.
-function sayDownloadBlocked(fileReady) {
+function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.downloadFile)) {
   // Work in progress shows its own state.
   if (appIsBusy()) return;
   const validation = outputRowsValid();
@@ -22341,7 +22341,7 @@ function wireEvents() {
   elements.sideDownloadButton.addEventListener("click", async (event) => {
     event.preventDefault();
     if (elements.sideDownloadButton.getAttribute("aria-disabled") === "true") {
-      sayDownloadBlocked(() => downloadFileIsFresh(state.downloadFile));
+      sayDownloadBlocked();
       return;
     }
     if (commitActiveOutputEditor() === "blocked") return;

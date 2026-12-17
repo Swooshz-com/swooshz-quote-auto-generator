@@ -20267,7 +20267,7 @@ let routedPanel = "";
 let nextCalls = 0;
 let saveCalls = 0;
 function appIsBusy() { return false; }
-async function withQuoteStepLoading(operation) { return await operation(); }
+async function withQuoteStepLoading(operation) { return await operation({}); }
 function hideQuoteDependencyConfirmModal() { state.pendingQuoteDependencyChanges = []; }
 function applyPendingPricingReferenceSelection() { return true; }
 function clearGeneratedQuoteState() {}
@@ -20275,7 +20275,7 @@ function setWorkflowStage() {}
 function hasReferenceFilesForNavigation() { return true; }
 function updateSidePanelNav() {}
 function setSidePanel(panelName) { routedPanel = panelName; state.activeSidePanel = panelName; return true; }
-async function saveQuoteSessionDraftState() { saveCalls += 1; }
+async function saveQuoteSessionDraftState() { saveCalls += 1; return { session_id: "synthetic" }; }
 async function goToNextSidePanel() { nextCalls += 1; }
 
 eval(extractAsyncFunction("confirmQuoteDependencyChange"));

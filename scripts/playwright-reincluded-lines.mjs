@@ -201,7 +201,13 @@ try {
   // Excluding the line it names takes the refusal away.
   await run.tag(page, "re-graphic", "Exclude");
   assert(!(await popup.isVisible()), "the refusal stayed after its line was excluded");
+  // Ticked back in, it is refused again, and said again.
   await run.tag(page, "re-graphic", "Include");
+  await run.confirm(page);
+  await popup.waitFor({ state: "visible", timeout: 30000 });
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  const again = (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " ").trim();
+  assert(again === result.refusal, "the second refusal does not say the same", again);
   await toDashboard(page);
   await run.openDashboardQuote(page, sessionId);
   await run.openPanel(page, "basis");
