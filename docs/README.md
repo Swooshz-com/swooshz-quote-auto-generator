@@ -23,8 +23,9 @@ See [the repo map](repo-map.md) for parts, entry points, sources of truth and ow
   import/export, security, CI, and smoke-test changes.
 - `docs/quote-engine-score.md`: how a person labels a job from its renders, and what
   `scripts/score_quote_engine.py` reports about an AI quote against those labels.
-- `docs/internal-uat.md`: release UAT checklist that every agent UAT runs on
-  the copy of live before a deploy; the owner checks only its gaps.
+- `docs/internal-uat.md`: release UAT checklist the agent runs twice in a
+  release, on the copy of live before the deploy and on live after it; the
+  owner checks only its gaps.
 - `docs/internal-uat-checkpoint.md`: documentation-only local UAT passed
   checkpoint for the Platform launch and SQAG quote/dashboard baseline through
   PR #82.

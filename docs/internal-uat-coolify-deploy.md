@@ -105,9 +105,11 @@ by each run.
 7. The operator's own live sign-in in the laptop credential store under
    `SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL` and
    `SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD`. The owner adds them once with
-   `toolkit env edit`. Only the live read-only check reads them, through
-   `toolkit env run`, so the values never pass through a chat or a command
-   line, and the rehearsal's synthetic logins never reach live.
+   `toolkit env edit`. Only two things read them, both through
+   `toolkit env run`: the live read-only check (8.4) and, with the owner's OK
+   for that release (8.2), the feature run on live (8.6). So the values never
+   pass through a chat or a command line, and the rehearsal's synthetic logins
+   never reach live.
 8. An R2 token with Object Read only on live's bucket, in the laptop
    credential store under the `live-r2-readonly` entry names in the map. Only
    the copy script reads it. The owner creates it.
@@ -115,7 +117,8 @@ by each run.
    owner: its `approval` names the date and the issue comment or commit that
    approved the listed quote ids. A walk refuses an unapproved manifest.
 10. The owner's recorded OK for paid AI (`--ai-ok`) naming its release, runs
-    and cap; one ledger file shared by every check caps each run at US$1.
+    and cap; one ledger file shared by every check caps each run at US$1. The
+    feature run on live has its own cap and ledger (8.2, 8.6).
 
 The owner's standing scope confirmation for this flow lets each run create and
 delete the resources the map names as rehearsal, and copy live's migration
@@ -133,6 +136,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Record the image id live runs now (the pin on the `deployment/internal`
      branch) and the previous image id. Keep both images on the server.
    - Record that Coolify auto-deploy and preview deployments are off for live.
+   - Check how much of the Neon project's data transfer limit is left before
+     making any copy. The copies share live's project, so a rehearsal uses up
+     the same limit; on 17 Dec 2026 it ran out and stopped the databases.
    - The candidate's `webapp/whats_new.json` has an entry for this release at
      the top, merged before the image is built: dated the day of the release,
      in words staff understand, saying what changed for them, with no run ids,
@@ -368,8 +374,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    switch forward to the candidate again and run it once more (result
    `reopen-forward.json`). Any failed check holds promotion.
 
-8. **Promote after the owner approves the tested image id.** Five parts, in
-   order. Live changes only in part 3, and only after the owner's UAT pass.
+8. **Promote after the owner approves the tested image id.** Six parts, in
+   order. Live changes only after the owner's UAT pass: in 8.3 (the switch),
+   8.5 (a rollback) and 8.6 (the feature run's own items, or a rollback).
 
    **8.1 Pass A: the candidate on a copy of live data**, before anything on
    live changes. Every write goes to the copy.
@@ -589,11 +596,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > what to change: <the entry's title and points>.
      > Please decide fix before live or later for each of these failures:
      > <each non-blocking failure, with its task and slice where planned>. It
-     > stays up until <hand-off time + 24 hours> unless you extend it. Reply
-     > "UAT pass <short>" to deploy it to live, or tell me what failed.
+     > stays up until <hand-off time + 24 hours> unless you extend it.
+     >
+     > "UAT pass <short>" approves all of this, for this release only:
+     > 1. Put the candidate on live.
+     > 2. The agent then runs the same checklist on live, signed in with your
+     >    saved live sign-in, on made-up items named "TEST - live check <tag>".
+     > 3. It changes and deletes on live only what that run itself made.
+     > 4. That run spends at most US$<cap> on AI.
+     > 5. It puts live back to the version before if the live check, that run
+     >    or your own test on live fails. These known failures do not count:
+     >    <each, with its task>.
+     >
+     > Reply "UAT pass <short>", or tell me what failed or which of the five
+     > you do not approve.
 
    - **UAT pass line.** Live waits for the owner's typed `UAT pass <short>`
-     in the acting thread. Nothing else counts as the pass.
+     in the acting thread. Nothing else counts as the pass. Record it on the
+     release's task. It is never a standing OK: each release asks again. If
+     the owner leaves out any of the five, do not switch until that is settled.
    - **UAT fail.** The fix goes back to the builder. The next candidate
      replaces the image on the same copy: set its `REHEARSAL_IMAGE_ID`,
      redeploy and run 8.1's walk and checks again, then this step again.
@@ -660,9 +681,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    image id and `--served-asset "$out\live-app.js"`; its hash must equal the
    rehearsal's `rehearsal-app.js`.
 
-   **8.5 Roll back unless Pass B fully passed.** Precondition: the owner has
-   confirmed that their deploy approval also covers this automatic rollback
-   (an open owner item for the live-data test). Until they have, run it
+   **8.5 Roll back unless Pass B fully passed.** Precondition, for 8.6 too: the
+   owner's UAT pass covers the rollback (8.2, point 5). If it does not, run it
    without `--execute`: it only prints the plan, and the owner approves the
    rollback first. From a clean checkout of `deployment/internal` (still
    pinned to the candidate), run:
@@ -697,35 +717,48 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    **8.6 The same feature run on live, then the owner's turn.** A release is
    done only when the feature run that passed on the copy has also passed on
-   live (owner, INT-SQAG-202612170004). Run it as soon as 8.4 and 8.5 keep the
-   candidate.
+   live, and then the owner's own test (owner, INT-SQAG-202612170004). Run it
+   as soon as 8.4 and 8.5 keep the candidate, inside the OK of 8.2.
+   - **How:** a browser run of 8.2's agent UAT, not the `seed` and `verify`
+     profiles: they write, so they refuse live, and that check is never worked
+     around. `toolkit env run` starts the run's own browser script with the
+     live sign-in of prerequisite 7, as in 8.4, so the agent never sees it.
    - **What runs:** every line of the [release UAT checklist](internal-uat.md),
-     plus this release's own UAT steps, with the same scripts and steps as on
-     the copy. Only two kinds of line are left out, each recorded `NOT RUN`
-     with its reason and where it last passed: a line live cannot run (a staff
-     sign-in live does not have, the rollback drill), and a line that would
-     change something staff share, even for seconds (the workspace's default
-     template).
+     plus this release's own UAT steps. Left out, each recorded `NOT RUN` with
+     its reason and where it last passed: the lines marked "On the copy only",
+     and those that need a sign-in or workspace live does not have.
    - **Made-up items only:** the run makes its own quotes, pricing reference,
-     template and profile, named `TEST - live check` with the run's tag. Read
-     what exists before the first write. The run refuses, before it is sent,
-     any write to an item that existed then. It changes and deletes only what
-     it made, and at the end checks that nothing from before is gone.
-   - **Paid AI** stays inside the owner's recorded cap for the live run. Agree
-     that cap before the switch, so the run never stops half way on live.
-   - **Any failure the copy did not show rolls live back** to the previous
-     image by hand, as 8.5 says for a failed identity check, and the fix
-     goes back to the builder. A failure of the run's own script is corrected and the run
-     repeated; it is not a pass.
+     template and profile, named `TEST - live check` with the run's tag (the
+     checklist's `UAT ...` names stand for these), and keeps a list of them.
+     Before the first write, record what exists and the workspace's default
+     template. The run refuses, before it is sent, any write to an item that
+     is not on its list, so a quote staff save meanwhile is safe too. At the
+     end, delete what it made and check that nothing else is gone and that the
+     default template is unchanged. An item staff deleted themselves meanwhile
+     is not a failure. A finished quote may stay for the owner to look at;
+     name it in the result.
+   - **Paid AI** stays inside the cap agreed in 8.2, in the live run's own
+     ledger.
+   - **A known failure does not roll live back:** one the owner accepted
+     beforehand in 8.2 (point 5), recorded with its task, such as a step that
+     also fails in the version live ran before (on 17 Dec 2026: Duplicate,
+     #445).
+   - **Any other failure rolls live back.** Delete the run's items first, the
+     pricing reference before the rest, because staff can pick it; if the app
+     cannot, do it right after the rollback. Pin the previous image by hand
+     and deploy, as 8.5 says for a failed identity check. Run Pass B again on
+     the previous image, record the release as failed and send the fix to the
+     builder. A fault in the run's own script is not an app failure: correct
+     it and repeat the run, which has not passed until then.
    - **Then the owner:** tell the owner live passed, what was not run on live
      and why, that staff should save and reload any page opened before the
-     switch, and the few lines that need a human eye. The test copies stay up
-     until the live run has passed or live has been rolled back, inside the 24
-     hours of 8.2.
+     switch, and the few lines that need a human eye. If the owner finds a
+     failure, roll back and fix it the same way. Step 9 does not wait for the
+     owner's test.
 
-9. **Delete and record.** Runs after the live deploy (8.6 passed or live was
-   rolled back), or when the owner abandons the candidate or its 24 hours run
-   out (8.2).
+9. **Delete and record.** Runs after the live deploy (the agent's run in 8.6
+   passed or live was rolled back), or when the owner abandons the candidate
+   or its 24 hours run out (8.2).
    - Empty the rehearsal bucket: run the map's `clear_setup`, then its
      `clear_command` (`--mode clear`, which reports zero remaining). Then
      delete the `quote-rehearsal` and `quote-rehearsal-copy` services in
@@ -736,9 +769,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD` from the credential store
      with `toolkit env`.
    - Store the build record, the preflight outputs, the guard results, every
-     check result, the copy reports, the AI ledger, the UAT results and any
-     rollback record in the evidence store, then remove the worktree with
-     `git worktree remove`.
+     check result, the copy reports, the UAT results and AI ledgers of the copy
+     and of live, and any rollback record in the evidence store, then remove
+     the worktree with `git worktree remove`.
    - Image retention: keep the current, previous and candidate images. Removing
      any other image or old container is a separate owner-approved server
      action.

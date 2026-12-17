@@ -3,10 +3,11 @@
 The agent runs every line of this checklist twice in a release: on the copy of
 live before the deploy (release runbook
 [step 8.2](internal-uat-coolify-deploy.md)), and on live straight after it
-(step 8.6), with made-up items only. The release is done when both have passed.
-The owner's own UAT is then only the lines marked for a human eye, any line
-the agent could not run, and a fix-before-live-or-later decision on each
-failure that does not block (see Results). The list covers the app as it is
+(step 8.6), with made-up items only. The release is done when both have passed
+and then the owner's own test on live. The owner's own UAT is only the lines
+marked for a human eye, any line the agent could not run, and a
+fix-before-live-or-later decision on each failure that does not block (see
+Results). The list covers the app as it is
 on `main`: every screen, button, menu, setting and message staff use, in the
 order they use them, with the expected result.
 
@@ -48,7 +49,9 @@ messages current by hand.
   passes (runbook step 8.1). Lines that need a fresh workspace or a second
   sign-in (staff role, another browser) may also run on a local synthetic
   server; say which in the result. The second run is on live, after the
-  runbook's read-only check: the same lines, except those step 8.6 leaves out.
+  runbook's read-only check: the same lines, except those marked "On the copy
+  only" and those live has no sign-in or workspace for (`NOT RUN`, with the
+  reason).
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
@@ -77,10 +80,9 @@ messages current by hand.
 - The copy holds real customer quotes. Open them only where a line says so
   (reopen, view only, downloads). Never change a quote the run did not make,
   except where a line asks for it on a quote the login owns.
-- On live, never change or delete anything the run did not make, whatever a
-  line asks: run such a line on a made-up item of this run instead. Delete the
-  run's pricing reference, template and profile at the end; its quotes are
-  deleted too, or left for the owner to look at and named in the result.
+- On live, never change, delete or duplicate an item the run did not make,
+  whatever a line asks: run such a line on a made-up item of this run instead,
+  or record it `NOT RUN`. The clean-up at the end is in runbook step 8.6.
 - Evidence holds ids, counts, hashes, sizes, timings and screenshots of
   synthetic quotes only. Never copy customer names, prices, files or quote
   text into evidence, chat or issues.
@@ -107,7 +109,8 @@ Record one row per line in the run's evidence:
   and their G0 plans in the evidence store. If one does and the failure is
   not a safety or pricing failure (next bullet), the result is
   `KNOWN, PLANNED`, naming the task and slice (for example "task <number>,
-  slice R2"). It does not block the release and stays off the owner's list.
+  slice R2"). It does not block the release and stays off the owner's list;
+  the hand-off message names it as a known failure (runbook step 8.2).
 - **A safety or pricing failure** is never settled by a plan alone. It is
   one where customer output shows internal cost, markup, GST workings or
   supplier notes; a price, quantity or total is wrong; someone sees or
@@ -123,10 +126,11 @@ Record one row per line in the run's evidence:
   builder before the owner is asked.
 - **Any other `FAIL`** is recorded on its area's open task (or a new task, if
   none fits).
-- **The owner's list** is every `H` line and every `NOT RUN` line, each in
-  one plain sentence with where to click, then every `FAIL` that does not
-  block (planned safety or pricing failures included, with their task and
-  slice), each with a fix-before-live-or-later decision for the owner.
+- **The owner's list** is every `H` line and every `NOT RUN` line (not one
+  left out on live that passed on the copy), each in one plain sentence with
+  where to click, then every `FAIL` that does not block (planned safety or
+  pricing failures included, with their task and slice), each with a
+  fix-before-live-or-later decision for the owner.
   Nothing else goes to the owner.
 
 ## Lines
@@ -169,7 +173,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | DB-15 | Open a quote another staff member made (Modify quote). | The note "View only: this quote was made by another staff member. You can read every step and download its files, but not change it." Every step with content opens; existing Excel and PDF files download, and where a file is missing, hovering Download Excel or View PDF says "Only an existing file can be opened in a view-only quote."; no field, tick or button changes anything and no save is sent; nothing new is generated. | B | DM | | `#sideNextButton`, `#sideDownloadButton`, `#sideViewPdfButton` |
 | DB-16 | Sign in with a login that has no quotes (local server). | "No quote sessions yet" with a New Quote button that starts a quote. | S | DM | | `#dashboardEmptyState`, `#dashboardEmptyNewQuoteButton` |
 | DB-17 | As admin, with other staff members' quotes in the list: Select, then Select all visible. Do not press Delete selected. | Every shown row is ticked, other staff members' quotes included, and the panel lists every ticked quote before Delete selected would ask. Clear selection unticks them all. | A | D | | `#dashboardSelectModeButton`, `[data-dashboard-select]`, `[data-dashboard-panel-action="clear-selection"]` |
-| DB-18 | As admin, select a quote another staff member made and press Duplicate Quote in the Selected session panel. | The original is unchanged and still opens view only (DB-15). Duplicate Quote makes a new quote of your own that you can change, an exact copy of the original: it opens where the original ended (at Output for a finished quote, with the same customer, company, Quote Basis decisions and prices) without asking for Next in Customer again, and has no Excel or PDF until you press Generate. | A | D | | `[data-dashboard-panel-action="duplicate-session"]` |
+| DB-18 | On the copy only (it would put a copy of a real customer's quote on live): as admin, select a quote another staff member made and press Duplicate Quote in the Selected session panel. | The original is unchanged and still opens view only (DB-15). Duplicate Quote makes a new quote of your own that you can change, an exact copy of the original: it opens where the original ended (at Output for a finished quote, with the same customer, company, Quote Basis decisions and prices) without asking for Next in Customer again, and has no Excel or PDF until you press Generate. | A | D | | `[data-dashboard-panel-action="duplicate-session"]` |
 
 ### 3. New quote: Upload
 
@@ -180,10 +184,11 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | UP-03 | Drag and drop two images onto the drop area. | Both are added. | B | D | | `#imageInput` |
 | UP-04 | Remove one file. | It leaves the list; the others stay. | B | DM | | `[data-remove-image]` |
 | UP-05 | Add a 12 MP photo and three photos between 6 and 16 MiB. | All accepted. | B | D | | `#imageInput` |
-| UP-06 | Try a 9th file, a file over 48 MiB, files over 128 MiB in total, a GIF or TXT file, the same file twice, and PDFs over 96 pages in total. | "Maximum 8 reference files reached. Remove one before adding more.", "Choose files up to 48 MiB each.", "Choose up to 128 MiB of reference files in total.", "Add JPG, PNG, WebP or PDF files only." (by picker or drag and drop) and "1 duplicate file skipped."; PDFs over 96 pages are refused as they are added: "PDF references can have up to 96 pages in total across PDFs." A PDF the page cannot count (encrypted or damaged) is checked by the server when the quote is saved. The files already listed stay. A quote that held more pages before this limit still saves, takes photos and duplicates. | B | D | | `#imageUploadStatus` |
+| UP-06 | Try a 9th file, a file over 48 MiB, files over 128 MiB in total, a GIF or TXT file, the same file twice, and PDFs over 96 pages in total. | "Maximum 8 reference files reached. Remove one before adding more.", "Choose files up to 48 MiB each.", "Choose up to 128 MiB of reference files in total.", "Add JPG, PNG, WebP or PDF files only." (by picker or drag and drop) and "1 duplicate file skipped."; PDFs over 96 pages are refused as they are added: "PDF references can have up to 96 pages in total across PDFs." A PDF the page cannot count (encrypted or damaged) is checked by the server when the quote is saved. The files already listed stay. | B | D | | `#imageUploadStatus` |
 | UP-07 | Type in Known details, including more than 2,000 characters. | The text stays; it stops at 2,000 characters. | B | DM | | `#knownDetails` |
 | UP-08 | Reset Draft on Upload, then Cancel; again, then Reset Draft in the dialog. | It asks "Reset this step? Your changes on this step will be lost." Cancel (or Escape, or a click beside the dialog) changes nothing. Reset Draft in the dialog clears the files and the later steps lock again. | B | D | | `#resetImagesButton`, `#resetDraftConfirmModal`, `#cancelResetDraftButton`, `#confirmResetDraftButton` |
 | UP-09 | Next: Customer; Back on each later step. | Next moves one step on, Back one step back; Back is off on Upload. | B | DM | | `#sideNextButton`, `#sideBackButton` |
+| UP-10 | On the copy only (it changes an old quote): on a quote that held PDFs over 96 pages in total before that limit, save, add a photo, then Duplicate Quote. | It still saves, takes the photo and duplicates. | B | D | | `#imageInput`, `[data-dashboard-panel-action="duplicate-session"]` |
 
 ### 4. Customer
 
@@ -274,10 +279,11 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | XP-02 | View PDF. | "Generating PDF": "Building the workbook first, then preparing its PDF export.", then "PDF ready": "Your PDF is ready. Click Open PDF to view it in a new tab." Close comes before Open PDF; Open PDF opens it in a new tab. Record the time. | B | DM | | `#sideViewPdfButton`, `#excelGeneratingActionButton`, `#excelGeneratingCloseButton` |
 | XP-03 | Read the Excel as a file. | Header logo and details sit inside the print area; table headers bold; quantities centred; amounts with thousands separators and two decimals; totals are live formulas equal to the app's totals; Included rows say Included; X'd rows are absent; exclusions are listed before the terms; notes and signature follow. | B | D | | |
 | XP-04 | Open the Excel in desktop Excel. | It opens with no repair prompt, fits A4 when printed, and looks right. | A | D | H | |
-| XP-05 | Generate with a pricing reference tagged to a saved template (PR-11) and with one left on "Default"; then re-export a quote made before templates. | Each Excel follows its pricing reference's template; the totals and rows are the same in each; the untagged one and the older quote come out in the workspace default. | B | D | H | `#pricingReferenceTemplateSelect` |
+| XP-05 | Generate with a pricing reference tagged to a saved template (PR-11) and with one left on "Default". | Each Excel follows its pricing reference's template; the totals and rows are the same in each; the untagged one comes out in the workspace default. | B | D | H | `#pricingReferenceTemplateSelect` |
 | XP-06 | Read the PDF. | The same rows and totals as the app; no blank page; the signature follows the notes. | B | D | | |
 | XP-07 | Open the PDF on a real phone. | It opens and reads well. | B | M | H | |
 | XP-08 | Generate the quote without pressing View PDF. | No PDF is made; the Dashboard's PDF link says there is none. | B | D | | `.dashboard-export-link` |
+| XP-09 | On the copy only (it changes an old quote's files): export again a quote made before templates. | The Excel comes out in the workspace default, with the same totals and rows. | B | D | H | `#sideDownloadButton` |
 
 ### 11. Settings: pricing references
 
@@ -300,8 +306,9 @@ run; never change or delete a pricing reference the run did not make.
 
 ### 12. Settings: quote templates
 
-Run as admin with templates made in this run. Make the workspace default
-`Standard` again before the run ends.
+Run as admin with templates made in this run. Only QT-10 changes the workspace
+default, and only on the copy: all staff share it. On live, check at the end
+that it is the template it was before the run.
 
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -312,9 +319,9 @@ Run as admin with templates made in this run. Make the workspace default
 | QT-05 | Make the logo wider than its space, the columns too wide for the page, Totals above the item table, and a block only on hidden columns; Save template; press the status button; press Done to show the page style and press a problem in its list. | Each problem is marked in red with a plain message (for example "The columns are too wide to fit across the page. Make some narrower." and "Totals must come after the item table. Move it down."). The status button reads "N things to fix" and jumps to the first; a problem in the page style list selects its block and shows it; Save says "Fix the N items marked in red, then save." and saves nothing. | A | D | | `#qtStatus`, `#qtSaveError`, `.qt-problem` |
 | QT-06 | Preview Excel and Preview PDF. | "The sample Excel file was downloaded." and "The sample PDF was downloaded." (`quote-template-preview.xlsx` and `.pdf`), each the template filled with sample data. | A | D | H | `#qtPreviewExcel`, `#qtPreviewPdf` |
 | QT-07 | Edit `UAT Template`, change a label to `=1+1`, Save template. | It saves; the label shows as text in previews and quotes (RU-04). | A | D | | `#qtSaveButton` |
-| QT-08 | On `UAT Template` (tagged to `UAT Catalogue` in PR-11): Edit; the more menu's Make a copy, Make workspace default, then Delete (Cancel, then Delete template). | Edit opens it; the copy opens in the editor. Make workspace default says `"UAT Template" is now the workspace default. Pricing references without their own template use it.`, moves the Default badge, and Manage's "Default (...)" choice follows. `Delete "UAT Template"?` says how many pricing references use it and that they switch to the workspace default; as the default, Standard becomes the default again. Delete template removes it; quotes already made keep their layout, and the next quote priced with `UAT Catalogue` uses the workspace default with the note "The template tagged to this pricing reference was deleted, so the default template was used." | A | DM | | `#qtMore-*`, `#qtDeleteCancel`, `#qtDeleteConfirm` |
-| QT-09 | Save templates up to the limit (10 unless the workspace sets another). | "Limit reached." with "You have 10 saved templates, the most a workspace can keep. Delete one to add or copy another." New template turns off; Make a copy turns off and hovering says "You have 10 saved templates. Delete one first." Delete the extra ones afterwards. | A | D | | `#qtNewButton`, `#qtLimitMessage` |
-| QT-10 | Make `Standard` the workspace default again. | The Default badge is back on Standard. | A | D | | |
+| QT-08 | On `UAT Template` (tagged to `UAT Catalogue` in PR-11): Edit; the more menu's Make a copy, then Delete (Cancel, then Delete template). | Edit opens it; the copy opens in the editor. `Delete "UAT Template"?` says how many pricing references use it and that they switch to the workspace default. Delete template removes it; quotes already made keep their layout, and the next quote priced with `UAT Catalogue` uses the workspace default with the note "The template tagged to this pricing reference was deleted, so the default template was used." | A | DM | | `#qtMore-*`, `#qtDeleteCancel`, `#qtDeleteConfirm` |
+| QT-09 | On the copy only (a full list stops staff saving theirs): save templates up to the limit (10 unless the workspace sets another). | "Limit reached." with "You have 10 saved templates, the most a workspace can keep. Delete one to add or copy another." New template turns off; Make a copy turns off and hovering says "You have 10 saved templates. Delete one first." Delete the extra ones afterwards. | A | D | | `#qtNewButton`, `#qtLimitMessage` |
+| QT-10 | On the copy only (staff share the default): save a template `UAT Default`; the more menu's Make workspace default on it; make `Standard` the default again; make `UAT Default` the default once more and Delete it. | Make workspace default says `"UAT Default" is now the workspace default. Pricing references without their own template use it.`, moves the Default badge, and Manage's "Default (...)" choice follows. The delete dialog says "It is the workspace default, so Standard becomes the default.", and the badge is back on Standard. | A | DM | | `#qtMore-*`, `#qtDeleteConfirm` |
 
 ### 13. Reopen, reload, another browser and the recovery copy
 
