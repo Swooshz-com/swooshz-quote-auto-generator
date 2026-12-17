@@ -21042,87 +21042,172 @@ def prompt_image_dimensions_are_allowed(
     return width <= limit // height
 
 
-JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
-JPEG_HIDDEN_SEGMENT = re.compile(rb"\xff[\xe0-\xef\xfe]")
-# The only application segments a picture needs: size, colour profile and colour transform.
-JPEG_PICTURE_SEGMENTS = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
-MAX_JPEG_HEADER_SEGMENTS = 4096
-
-
-@dataclass(frozen=True)
-class JpegLayout:
-    """What a JPEG's header says about its decoding, read marker by marker as libjpeg reads it."""
-
-    # libjpeg keeps the whole picture's DCT coefficients in memory when the frame is progressive or the
-    # first scan carries fewer colour channels than the frame. An unusual header counts as held whole.
-    held_whole: bool = True
-    # No EXIF, XMP, comment or other extra before the picture data, which starts at scan_start.
-    plain_header: bool = False
-    scan_start: int = 0
-
-    @classmethod
-    def read(cls, raw: bytes) -> "JpegLayout":
-        channels = 0
-        progressive = False
-        plain_header = True
-        position = 2
-        for _ in range(MAX_JPEG_HEADER_SEGMENTS):
-            marker = JPEG_MARKER.search(raw, position)
-            if marker is None:
-                break
-            position = marker.end()
-            code = raw[position - 1]
-            if code == 0x01 or 0xD0 <= code <= 0xD7:  # TEM and RSTn stand alone
-                continue
-            length = int.from_bytes(raw[position:position + 2], "big")
-            if length < 2 or position + length > len(raw):
-                break
-            segment = raw[position + 2:position + length]
-            position += length
-            if code == 0xDA:
-                held_whole = progressive or not channels or segment[:1] != bytes((channels,))
-                return cls(held_whole=held_whole, plain_header=plain_header, scan_start=position)
-            if code in (0xC0, 0xC1, 0xC2, 0xC9, 0xCA) and not channels and len(segment) > 5:
-                channels = segment[5]
-                progressive = code in (0xC2, 0xCA)
-            elif 0xC0 <= code <= 0xCF and code not in (0xC4, 0xCC) or code in (0xD8, 0xD9):
-                break  # lossless or a second frame, or a picture that ends before it starts
-            elif code == 0xFE or 0xE0 <= code <= 0xEF:
-                plain_header = plain_header and segment.startswith(JPEG_PICTURE_SEGMENTS.get(code, ()))
-        return cls()
-
-
-PNG_PICTURE_CHUNKS = frozenset({b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP",
-                                b"sBIT", b"bKGD", b"pHYs"})
-WEBP_PICTURE_CHUNKS = frozenset({b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ICCP"})
-
-
-def image_is_picture_only(raw: bytes, image_format: str) -> bool:
-    """True when the file holds only what drawing it needs, so it may go to the AI as it is."""
-    if image_format == "JPEG":
-        layout = JpegLayout.read(raw)
-        # Nothing hidden between scans, and the picture's end is the file's end.
-        return (layout.plain_header and JPEG_HIDDEN_SEGMENT.search(raw, layout.scan_start) is None
-                and raw.find(b"\xff\xd9", layout.scan_start) == len(raw) - 2)
-    png = image_format == "PNG"
-    position, extra, kinds = (8, 12, PNG_PICTURE_CHUNKS) if png else (12, 8, WEBP_PICTURE_CHUNKS)
-    while position + 8 <= len(raw):
-        head = raw[position:position + 8]
-        kind, length = (head[4:], int.from_bytes(head[:4], "big")) if png else (head[:4], int.from_bytes(head[4:], "little"))
-        if kind not in kinds:
-            return False
-        position += extra + length + (0 if png else length % 2)
-        if kind == b"IEND":
-            break
-    return position == len(raw)
-
-
 class ReferenceImageError(ValueError):
     """Closed-vocabulary reason for an uploaded image the AI copy cannot be made from."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
+JPEG_HIDDEN_SEGMENT = re.compile(rb"\xff[\xe0-\xef\xfe]")
+# The segments that may reach the AI in an unchanged file, once each and at their fixed length, so no text fits.
+JPEG_PLAIN_SEGMENTS = {0xE0: (b"JFIF\0", 14), 0xEE: (b"Adobe", 12)}
+# The application segments the decoder gets: size, orientation, colour profile and colour transform. The list of a
+# phone photo's further pictures (MPF) is left out, so such a file reads as its first, main picture.
+JPEG_EXIF_SEGMENTS = (b"Exif\0\0", b"http://ns.adobe.com/xap/1.0/\0")
+JPEG_DECODER_SEGMENTS = {0xE0: (b"JFIF\0",), 0xE1: JPEG_EXIF_SEGMENTS, 0xE2: (b"ICC_PROFILE\0",), 0xEE: (b"Adobe",)}
+# Limits no real photo comes near; past one the header is not read further and the file is refused.
+MAX_JPEG_HEADER_SEGMENTS = 4096
+MAX_JPEG_HEADER_GAP = 1024 * 1024  # fill or stray bytes before one marker
+MAX_JPEG_TABLE_BYTES = 1024 * 1024
+MAX_JPEG_SCANS = 40
+
+
+@dataclass(frozen=True)
+class JpegLayout:
+    """What a JPEG's header says about its decoding, read marker by marker as libjpeg reads it."""
+
+    # The header as the decoder needs it, up to the picture data at scan_start; empty when it cannot be read.
+    header: bytes = b""
+    scan_start: int = 0
+    # libjpeg keeps the whole picture's DCT coefficients in memory when the frame is progressive or the
+    # first scan carries fewer colour channels than the frame. An unusual header counts as held whole.
+    held_whole: bool = True
+    # Nothing before the picture data that drawing it does not need: no EXIF, colour profile, comment or stray byte.
+    plain_header: bool = False
+
+    @classmethod
+    def read(cls, raw: bytes) -> "JpegLayout":
+        channels = table_bytes = 0
+        framed = progressive = False
+        plain_header = True
+        position = 2
+        parts = [raw[:2]]
+        seen: set[Any] = set()
+        for _ in range(MAX_JPEG_HEADER_SEGMENTS):
+            marker = JPEG_MARKER.search(raw, position, position + MAX_JPEG_HEADER_GAP)
+            if marker is None:
+                break
+            plain_header = plain_header and not raw[position:marker.start()].strip(b"\xff")
+            position = marker.end()
+            code = raw[position - 1]
+            if code == 0x01 or 0xD0 <= code <= 0xD7:  # TEM and RSTn stand alone
+                plain_header = False
+                continue
+            length = int.from_bytes(raw[position:position + 2], "big")
+            if code < 0xC0 or code in (0xD8, 0xD9) or length < 2 or position + length > len(raw):
+                break  # not a header marker, or a picture that ends before it starts
+            segment = raw[position + 2:position + length]
+            position += length
+            if code == 0xFE or 0xE0 <= code <= 0xEF:
+                name, size = JPEG_PLAIN_SEGMENTS.get(code, (b"", -1))
+                plain_header = plain_header and code not in seen and segment.startswith(name) and len(segment) == size
+                seen.add(code)
+                name = next((name for name in JPEG_DECODER_SEGMENTS.get(code, ()) if segment.startswith(name)), b"")
+                if not name or name in seen and name in JPEG_EXIF_SEGMENTS:
+                    continue
+                seen.add(name)
+            elif 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
+                if framed:
+                    break
+                framed = True
+                progressive = code in (0xC2, 0xCA)
+                if code in (0xC0, 0xC1, 0xC2, 0xC9, 0xCA) and len(segment) > 5:
+                    channels = segment[5]
+            elif code != 0xDA:
+                table_bytes += length
+                if table_bytes > MAX_JPEG_TABLE_BYTES:
+                    break
+            parts.append(raw[marker.end() - 2:position])
+            if code == 0xDA:
+                held_whole = progressive or not channels or segment[:1] != bytes((channels,))
+                # Each further scan makes the decoder walk the whole picture again.
+                if held_whole and raw.count(b"\xff\xda", position, raw.find(b"\xff\xd9", position)) >= MAX_JPEG_SCANS:
+                    break
+                return cls(header=b"".join(parts), scan_start=position, held_whole=held_whole, plain_header=plain_header)
+        return cls()
+
+
+# The parts an unchanged file may hold, with their largest length (None: the picture data itself). Each stands
+# there once, apart from IDAT.
+PNG_PICTURE_CHUNKS = {b"IHDR": 13, b"PLTE": 768, b"IDAT": None, b"IEND": 0, b"tRNS": 256, b"gAMA": 4, b"cHRM": 32,
+                      b"sRGB": 1, b"sBIT": 4, b"bKGD": 6, b"pHYs": 9}
+WEBP_PICTURE_CHUNKS = {b"VP8 ": None, b"VP8L": None, b"VP8X": 10, b"ALPH": None}
+MAX_PNG_CHUNKS = 65536
+
+
+class SourcePicture:
+    """An uploaded picture file, read with bounded work before and while Pillow opens it.
+
+    Raises ReferenceImageError when the file is no picture the app takes or its structure cannot be read.
+    """
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+        self.mime_type = image_mime_type_from_bytes(raw)
+        self.format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME.get(self.mime_type, "")
+        if not self.format:
+            raise ReferenceImageError("invalid_media_format")
+        self._layout = JpegLayout.read(raw) if self.format == "JPEG" else None
+        readable = self._layout.header if self._layout else self.format != "PNG" or self._png_chunks_are_bounded()
+        if not readable:
+            raise ReferenceImageError("media_decode_failed")
+
+    def _chunks(self) -> Iterable[tuple[bytes, int, int]]:
+        """Each PNG or WebP chunk's kind, length and end, as far as the file has them whole."""
+        png = self.format == "PNG"
+        position, extra = (8, 12) if png else (12, 8)
+        while position + 8 <= len(self.raw):
+            head = self.raw[position:position + 8]
+            kind, length = ((head[4:], int.from_bytes(head[:4], "big")) if png
+                            else (head[:4], int.from_bytes(head[4:], "little")))
+            position += extra + length + (0 if png else length % 2)
+            yield kind, length, position
+
+    def _png_chunks_are_bounded(self) -> bool:
+        """No more chunks than Pillow reads in a moment, and no second colour profile for it to unpack."""
+        profiles = 0
+        for number, (kind, _length, _end) in enumerate(self._chunks(), 1):
+            profiles += kind == b"iCCP"
+            if number > MAX_PNG_CHUNKS or profiles > 1:
+                return False
+            if kind == b"IEND":
+                break
+        return True
+
+    def open(self, *, as_sent: bool = False) -> Any:
+        """The Pillow image. as_sent=True reads the file just as it is: for a check of what the AI itself receives."""
+        from PIL import Image
+
+        content = self.raw
+        if self._layout and not as_sent and not self.raw.startswith(self._layout.header):
+            content = b"".join((self._layout.header, memoryview(self.raw)[self._layout.scan_start:]))
+        return Image.open(io.BytesIO(content), formats=PROMPT_IMAGE_PIL_FORMATS)
+
+    def dimensions_are_allowed(self, size: Any, *, catalog: bool = False) -> bool:
+        return prompt_image_dimensions_are_allowed(
+            size, self.format, held_whole=bool(self._layout and self._layout.held_whole), catalog=catalog)
+
+    def holds_nothing_else(self) -> bool:
+        """True when the file holds only what drawing it needs, so it may go to the AI as it is."""
+        if self._layout:
+            # Nothing hidden between scans, and the picture's end is the file's end.
+            start = self._layout.scan_start
+            return (self._layout.plain_header and JPEG_HIDDEN_SEGMENT.search(self.raw, start) is None
+                    and self.raw.find(b"\xff\xd9", start) == len(self.raw) - 2)
+        allowed = PNG_PICTURE_CHUNKS if self.format == "PNG" else WEBP_PICTURE_CHUNKS
+        seen: set[bytes] = set()
+        end = 0
+        for kind, length, end in self._chunks():
+            most = allowed.get(kind, -1)
+            if most is not None and length > most or kind in seen and kind != b"IDAT":
+                return False
+            seen.add(kind)
+            if kind == b"IEND":
+                break
+        return end == len(self.raw)
 
 
 EXIF_ORIENTATION_TAG = 0x0112
@@ -21212,44 +21297,39 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
     The header is checked against the pixel guards before any decode. A file of
     at most MAX_AI_IMAGE_BYTES and AI_IMAGE_LONG_EDGE_PX that holds nothing but the
     picture passes through unchanged; anything else is decoded once (JPEG in draft
-    mode near the target size) and re-encoded as JPEG, which drops EXIF, comments
-    and every other extra the upload carries.
+    mode near the target size) and re-encoded as JPEG, which drops EXIF, colour
+    profiles, comments and every other extra the upload carries.
     verify=False skips Pillow's structural check (kept off for PDF-embedded
     images, as before). Raises ReferenceImageError with a closed reason; never
     returns an empty copy.
     """
-    mime_type = image_mime_type_from_bytes(raw)
-    expected_format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME.get(mime_type)
-    if not expected_format:
-        raise ReferenceImageError("invalid_media_format")
+    picture = SourcePicture(raw)
     from PIL import Image
 
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
-                if clean_text(getattr(image, "format", "")).upper() != expected_format:
+            with picture.open() as image:
+                if image.format != picture.format:
                     raise ReferenceImageError("invalid_media_format")
-                size = getattr(image, "size", None)
-                if not prompt_image_dimensions_are_allowed(
-                    size, expected_format, held_whole=expected_format == "JPEG" and JpegLayout.read(raw).held_whole,
-                ):
+                size = image.size
+                if not picture.dimensions_are_allowed(size):
                     raise ReferenceImageError("media_dimension_limit")
                 if verify:
                     image.verify()
-            with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
-                if image.format != expected_format or image.size != size:
+            with picture.open() as image:
+                if image.format != picture.format or image.size != size:
                     raise ReferenceImageError("invalid_media_format")
                 target = ai_image_target_size(size, AI_IMAGE_LONG_EDGE_PX)
-                if expected_format == "JPEG" and target != size:
+                if picture.format == "JPEG" and target != size:
                     image.draft(None, target)
                 # Decode before reading EXIF: PNG getexif() loads the pixels
                 # itself when no eXIf chunk precedes them, and a decode error
                 # swallowed there would leave a partly black image behind.
                 image.load()
                 if (len(raw) <= MAX_AI_IMAGE_BYTES and max(size) <= AI_IMAGE_LONG_EDGE_PX
-                        and image_is_picture_only(raw, expected_format)):
-                    return f"data:{mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
+                        and picture.holds_nothing_else()):
+                    return f"data:{picture.mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
                 data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image))
     except ReferenceImageError:
         raise
@@ -28185,25 +28265,26 @@ def validate_draft_media(
                 except ReferenceImageError as exc:
                     draft_request_invalid(stage, exc.reason)
                 return mime
-            image_format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME[mime]
             try:
+                picture = SourcePicture(raw)
+                # Only an upload is sent as a copy of its main picture; any other file goes to the AI whole.
+                as_sent = stage != "reference_media"
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", Image.DecompressionBombWarning)
-                    with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
-                        if image.format != image_format:
+                    with picture.open(as_sent=as_sent) as image:
+                        if image.format != picture.format:
                             draft_request_invalid(stage, "invalid_media_format")
-                        if not prompt_image_dimensions_are_allowed(
-                            image.size, image_format, catalog=stage == "catalog_media",
-                            held_whole=image_format == "JPEG" and JpegLayout.read(raw).held_whole,
-                        ):
+                        if not picture.dimensions_are_allowed(image.size, catalog=stage == "catalog_media"):
                             draft_request_invalid(stage, "media_dimension_limit")
                         if max_long_edge is not None and max(image.size) > max_long_edge:
                             draft_request_invalid(stage, "media_dimension_limit")
                         if header_only:
                             return mime
                         image.verify()
-                    with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
+                    with picture.open(as_sent=as_sent) as image:
                         image.load()
+            except ReferenceImageError as exc:
+                draft_request_invalid(stage, exc.reason)
             except (Image.DecompressionBombWarning, Image.DecompressionBombError):
                 draft_request_invalid(stage, "media_dimension_limit")
     except OpenAIAnalysisError:
@@ -28434,7 +28515,7 @@ def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], f
     its PDFs and still saves. A PDF that cannot be counted, or not in time, is left to the analysis, which checks
     every reference in full.
     """
-    files = payload.get("draft_files")
+    files = quote_session_patch_source(payload).get("draft_files")
     pdfs = quote_session_draft_files({"draft_files": [
         entry for entry in (files if isinstance(files, list) else [])[:MAX_REFERENCE_IMAGES + 2]
         if isinstance(entry, dict) and reference_file_mime_type(entry) == "application/pdf"]})
@@ -30809,11 +30890,15 @@ def dashboard_safe_exchange_rate(value: Any) -> float | None:
     return round(number, 4)
 
 
+def quote_session_patch_source(payload: dict[str, Any]) -> dict[str, Any]:
+    """The part of a request that a quote save stores: its quote_session when it has one, else the request itself."""
+    return payload["quote_session"] if isinstance(payload.get("quote_session"), dict) else payload
+
+
 def quote_session_patch_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {}
-    raw_patch = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else payload
-    patch = copy.deepcopy(raw_patch)
+    patch = copy.deepcopy(quote_session_patch_source(payload))
     saved = _quote_commercial_saved_state_from_payload(payload)
     draft_supplied = "draft_state" in payload or (
         isinstance(payload.get("quote_session"), dict)
@@ -37904,6 +37989,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
+            if self.refuse_save_over_page_limit(job_payload):
+                return
             try:
                 result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"))
             except SqagStorageAccessError as exc:
@@ -37971,9 +38058,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 storage = self.current_quote_session_storage()
                 if storage is None:
                     return
-                limit_message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
-                if limit_message:
-                    self.send_json({"status": "blocked", "errors": [limit_message], "limit_message": limit_message}, status=413)
+                if self.refuse_save_over_page_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
                 append_runtime_telemetry(
@@ -38138,6 +38223,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     {"status": "blocked", "errors": ["Generation request identity is invalid."]},
                     status=400,
                 )
+                return
+            if self.refuse_save_over_page_limit(payload):
                 return
             payload = dict(payload)
             payload.pop("_generation_run_id", None)
@@ -38447,6 +38534,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "blocked", "reason_code": "pricing_selection_invalid",
                             "errors": ["Pricing selection request is invalid."]}, status=400)
             return
+        if self.refuse_save_over_page_limit(payload):
+            return
         # A damaged selected pack fails closed with a support reference (#375).
         try:
             commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
@@ -38567,9 +38656,20 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
 
         Only quotes this user can open count, so naming another quote as the source shows or allows nothing more."""
         storage = quote_session_storage_for_auth_session(self.current_auth_session())
-        patch = payload["quote_session"] if isinstance(payload.get("quote_session"), dict) else payload
+        patch = quote_session_patch_source(payload)
         quote_ids = {safe_quote_session_id(patch.get(name), "") for name in ("session_id", "copied_from_session_id")}
         return frozenset().union(*(storage.quote_session_file_checksums(quote_id) for quote_id in quote_ids if quote_id))
+
+    def refuse_save_over_page_limit(self, payload: dict[str, Any]) -> bool:
+        """Answer a request whose quote save would add PDFs over the page limit; True when it was answered."""
+        try:
+            message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
+        except SqagStorageAccessError as exc:
+            self.send_json(storage_access_error_payload(exc), status=exc.status)
+            return True
+        if message:
+            self.send_json({"status": "blocked", "errors": [message], "limit_message": message}, status=413)
+        return bool(message)
 
     def require_permission(self, permission: str) -> tuple[bool, dict[str, Any]]:
         permissions = self.current_permissions()
