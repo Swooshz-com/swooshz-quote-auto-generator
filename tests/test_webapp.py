@@ -19591,7 +19591,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("Complete Customer details before starting analysis", js)
         self.assertIn("Complete Quote Company details before starting analysis", js)
         self.assertIn("Complete Customer details before opening Quote Company", js)
-        self.assertIn("nextBlockReason = startAnalysisBlockReason();", js)
+        self.assertIn('if (state.activeSidePanel === "quote_company") return startAnalysisBlockReason();', js)
         self.assertNotIn("|| (isBasisStep ? basisBlockReason : sidePanelBlockReason(nextPanel))", js)
         self.assertIn('elements.sideNextButton.setAttribute("aria-disabled"', js)
         self.assertIn('elements.sideNextButton.classList.add("primary-button")', js)
@@ -20639,8 +20639,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         static_dir = ROOT / "webapp" / "static"
         js = (static_dir / "app.js").read_text(encoding="utf-8")
 
-        self.assertIn("} else if (isQuoteCompanyStep) {", js)
-        self.assertIn("nextBlockReason = startAnalysisBlockReason();", js)
+        self.assertIn('if (state.activeSidePanel === "quote_company") return startAnalysisBlockReason();', js)
         self.assertIn('if (panelName === "quote_company")', js)
         self.assertIn('customerDetailsBlockReason("Complete Customer details before opening Quote Company")', js)
         self.assertNotIn('isAnalysisStep ? startAnalysisBlockReason()', js)
