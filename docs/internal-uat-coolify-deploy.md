@@ -741,8 +741,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      ledger.
    - **A known failure does not roll live back:** one the owner accepted
      beforehand in 8.2 (point 5), recorded with its task, such as a step that
-     also fails in the version live ran before (on 17 Dec 2026: Duplicate,
-     #445).
+     also fails in the version live ran before (on 17 Dec 2026: Duplicate on a
+     re-analysed quote).
    - **Any other failure rolls live back.** Delete the run's items first, the
      pricing reference before the rest, because staff can pick it; if the app
      cannot, do it right after the rollback. Pin the previous image by hand
