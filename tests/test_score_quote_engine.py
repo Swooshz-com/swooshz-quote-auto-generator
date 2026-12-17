@@ -702,6 +702,7 @@ class EveryOrderTests(unittest.TestCase):
             ("a wall again at its size", (wall(24), wall(12)), (row(24), row(12), row(24)), ((2, 2), (0, 2), (1, 2), (0, 3), (1, 3))),
             ("a wall three times, with one kept out", (wall(24), wall(24, excluded=True)), (row(24), row(24), row(24), row(6, "r9")),
              ((1, 1), (0, 1), (0, 1), (1, 4), (2, 4))),
+            ("two walls, each charged twice", (wall(24), wall(24)), (row(24),) * 4, ((2, 2), (0, 2), (0, 2), (0, 4), (2, 4))),
             ("both walls at once, and again in two lines", (wall(24), wall(12)), (row(36), row(20), row(16)), None),
             ("both walls at once, and one of them again", (wall(24), wall(12)), (row(36), row(24)), None),
             ("both walls at once, and one again without a price", (wall(24), wall(12)), (row(36), row(24, None)), ((2, 2), (0, 2), (2, 2), (0, 1), (1, 2))),

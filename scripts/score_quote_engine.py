@@ -1034,8 +1034,8 @@ class Scope:
         wrong size against all the objects they are for, when every one is right for every one and none of them is left out."""
         rows, places = (sum((getattr(stand, side) for stand in stands), ()) for side in ("lines", "objects"))
         lines, labels = [self.lines[row] for row in rows], [self.labels[place] for place in places]
-        if (len(rows) > 1 and all(self._linked(line, label) and (line.quantity or 0) > 0 and (label.takes(line) or not label.judgeable)
-                                  and label.quantity is not None and label.unit in ("", line.unit) for line in lines for label in labels)
+        if (all(self._linked(line, label) and (line.quantity or 0) > 0 and (label.takes(line) or not label.judgeable)
+                and label.quantity is not None and label.unit in ("", line.unit) for line in lines for label in labels)
                 and len({line.unit for line in lines}) == 1 and self._alike(places, "mapping", "rows", "excluded")
                 and same_quantity(math.fsum(line.quantity for line in lines), math.fsum(label.quantity for label in labels))):
             return Stand(rows, places)
