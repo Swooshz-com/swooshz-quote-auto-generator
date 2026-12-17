@@ -301,9 +301,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     server's output in the error when its server does not start or its draft
     and analysis check fails. The terminal run prints its server's output only
     when its server does not start.
-  - `Validate app: Python tests (N/4)` (`validate-python`): a matrix of four
+  - `Validate app: Python tests (N/5)` (`validate-python`): a matrix of five
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
-    N --of 4`, which discovers exactly as `python -m unittest discover -s tests`
+    N --of 5`, which discovers exactly as `python -m unittest discover -s tests`
     does, refuses when the discovered files differ from
     `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
     to legs by the measured times in `tests/test-times.json` (longest first into
@@ -318,7 +318,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
     `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all three succeeded. It
-    then runs `python scripts/check_ci_test_shards.py --of 4`, which fails unless
+    then runs `python scripts/check_ci_test_shards.py --of 5`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
     started every discovered test exactly once (tests a class or module set-up
@@ -421,7 +421,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
 - Runs the whole `python -m unittest discover -s tests` set without
-  validation-scope overrides, split into the four Python test legs and proved
+  validation-scope overrides, split into the five Python test legs and proved
   complete by the `Validate app` job, including fresh and saved
   Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and

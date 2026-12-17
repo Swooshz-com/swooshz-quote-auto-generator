@@ -260,7 +260,7 @@ branch-protection setting is changed by this contract.
 
 These are the exact test steps of the `Validate app` jobs, by job id.
 `Validate app` runs as three work jobs side by side (`validate-checks`: checks
-and the eight browser smokes; `validate-python`: the Python tests in four legs;
+and the eight browser smokes; `validate-python`: the Python tests in five legs;
 `validate-rehearsal`: the rehearsal check) and the final `validate` job, which
 keeps the `Validate app` name, fails unless all three succeeded and proves the
 legs ran every discovered Python test exactly once (see CI layout and time
@@ -284,8 +284,8 @@ commit SHA of the same action, so Dependabot updates still pass).
 <!-- coverage-ci:start -->
 | Job | Step | Command | Scope | Condition |
 | --- | --- | --- | --- | --- |
-| validate-python | Run Python tests | `python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 4 --report _logs/ci-shards/shard-${{ matrix.shard }}.json` | none | none |
-| validate | Check every discovered Python test ran exactly once | `python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards` | none | none |
+| validate-python | Run Python tests | `python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 5 --report _logs/ci-shards/shard-${{ matrix.shard }}.json` | none | none |
+| validate | Check every discovered Python test ran exactly once | `python scripts/check_ci_test_shards.py --of 5 --reports _logs/ci-shards` | none | none |
 | validate-checks | Run AI basis chat stress smoke | `npm run playwright:ai-stress` | none | prerequisites |
 | validate-checks | Run synthetic internal password auth smoke | `npm run playwright:internal-auth` | none | prerequisites |
 | validate-checks | Run app smoke test | `npm run playwright:smoke` | none | prerequisites |
@@ -299,7 +299,7 @@ commit SHA of the same action, so Dependabot updates still pass).
 
 ### CI layout and time budgets
 
-- `scripts/ci_test_shard.py --shard N --of 4` discovers exactly as
+- `scripts/ci_test_shard.py --shard N --of 5` discovers exactly as
   `python -m unittest discover -s tests` does (same loader, start folder,
   pattern and import path), refuses when the discovered files differ from
   `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files to
@@ -309,7 +309,7 @@ commit SHA of the same action, so Dependabot updates still pass).
   class and module set-ups behave as in one discovery run. Its report lists every
   test id started, the tests a class or module set-up skipped, and seconds per
   file.
-- `scripts/check_ci_test_shards.py --of 4` (in the `Validate app` job) fails
+- `scripts/check_ci_test_shards.py --of 5` (in the `Validate app` job) fails
   unless every leg reported, all legs ran this commit with the same discovered
   tests and plan, each leg ran exactly its planned files, the legs together
   covered every discovered test exactly once, each file ran only tests whose
@@ -320,7 +320,7 @@ commit SHA of the same action, so Dependabot updates still pass).
 - Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
   larger budget for a named file only with its reason in `tests/test-times.json`;
   each `Validate app` work job has a 25-minute timeout.
-- Refresh the times: download the four `python-test-report-N` artifacts of a
+- Refresh the times: download the five `python-test-report-N` artifacts of a
   green run and copy each file's `seconds` into `tests/test-times.json`. A new
   test file runs without being measured; measure it when a leg nears its budget.
 - Locally, `python scripts/ci_test_shard.py --shard 1 --of 1` runs the whole
