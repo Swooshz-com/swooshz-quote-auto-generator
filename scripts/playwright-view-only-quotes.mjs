@@ -171,6 +171,17 @@ try {
   await run.openDashboardQuote(admin, draftId);
   seen = await view(admin);
   assert(seen.panel === "basis" && seen.rail.output === "This quote has no Output yet.", "a draft of another user does not open at Quote Basis", seen);
+  // Next there is greyed, and a press says why on screen, every press, also after the X (#250, PR 587 G2 L3).
+  for (const press of [1, 2]) {
+    await admin.locator("#sideNextButton").click({ force: true });
+    await admin.waitForFunction(() => !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 5000 }).catch(() => {});
+    const said = await admin.evaluate(() => ({ panel: state.activeSidePanel, greyed: elements.sideNextButton.getAttribute("aria-disabled"),
+      shown: !document.querySelector("#stepMessagePopup").hidden, text: document.querySelector("#stepMessagePopupMessages").innerText.trim() }));
+    assert(said.shown && said.text === "This step is blocked. This quote has no Output yet. Code: STATE_CONFLICT." && said.panel === "basis" && said.greyed === "true",
+      "Next on a view-only quote with no Output does not say why, press " + press, said);
+    result.viewOnlyNextWithoutOutput = said.text;
+    await admin.locator("#stepMessagePopupClose").click();
+  }
   for (const panel of ["images", "customer", "quote_company", "basis"]) await readStep(admin, panel);
   assert(await admin.evaluate(() => ["Synthetic Customer", "Synthetic Project"].every((text) => document.querySelector("#customerDetailsPanel").textContent.includes(text))), "the Customer step does not read");
   await toDashboard(admin);

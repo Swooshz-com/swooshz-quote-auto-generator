@@ -232,9 +232,48 @@ try {
   await page.evaluate(() => { Object.assign(state.outputRows[0], window.__row); syncControlStates(); renderOutputValidationMessages([]); });
   await gone("Download Excel");
 
-  // 4. Next on Customer while offline says why once, in the step's "Quote not saved" dialog (no second popup).
+  // 3c. A saved Excel the server will not give says why in the popup, with its code, on every press, and no file is
+  // saved; once it is given again, it downloads and the message is gone (#250). The real server answers: the quote's
+  // own link asked with a publication that is not its current one, as an old link is; then no answer at all.
+  const savedQuoteId = await page.evaluate(() => state.quoteSessionId);
+  const downloads = [];
+  page.on("download", (download) => downloads.push(download.suggestedFilename()));
+  const oldLink = (route) => route.continue({ url: route.request().url().replace(/publication=[0-9a-f]+/, "publication=" + "0".repeat(64)) });
+  const noAnswer = (route) => route.abort("internetdisconnected");
+  for (const [how, answer, expected] of [
+    ["replaced", oldLink, /^This file is no longer available: a newer file replaced it, or the quote was deleted\. Open the quote again to get its current file\. Code: NOT_FOUND\.$/],
+    ["lost", noAnswer, /^The file could not be downloaded\. Please try again\. Contact support if this keeps happening\. Reference: ERR-[0-9A-F]{8}\. Code: CONNECTION_LOST\.$/],
+  ]) {
+    await page.route("**/api/quote-sessions/*/download/xlsx*", answer);
+    for (const press of [1, 2]) {
+      await page.locator("#sideDownloadButton").click();
+      await page.waitForFunction(() => !appIsBusy() && !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 60000 }).catch(() => {});
+      const refusedFile = await popup(page);
+      check(refusedFile.onScreen && refusedFile.error && expected.test(refusedFile.text), `a ${how} saved Excel is not said on press ${press}`, refusedFile);
+      (result.savedFileRefusals ||= []).push(refusedFile.text.replace(/ERR-[0-9A-F]{8}/, "ERR-..."));
+      await close();
+    }
+    await page.unroute("**/api/quote-sessions/*/download/xlsx*", answer);
+  }
+  check(!downloads.length, "a refused saved Excel was saved as a file", downloads);
+  const given = page.waitForEvent("download", { timeout: 60000 }).then((download) => download.suggestedFilename(), () => "");
+  await page.locator("#sideDownloadButton").click();
+  const savedName = await given;
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+  check(savedName === "quotation.xlsx" && !(await popup(page)).shown, "the saved Excel did not download once it was given", { savedName, popup: await popup(page) });
+  result.savedFileGivenAgain = savedName;
+
+  // 4. Next on Customer with a field missing is greyed, but a press says why on screen, every press, also after the X
+  // (#250); it used to be switched off, so a press said nothing.
   await run.openPanel(page, "customer");
+  await page.locator("#clientNameEditor").fill("");
+  await idle(page);
+  await pressBlocked("Customer with a field missing", /^This step is blocked\. Complete Customer details: .+\. Code: NEEDS_INPUT\.$/);
+  check(await next.getAttribute("aria-disabled") === "true", "Customer's Next is not greyed with a field missing");
+  // Next on Customer while offline says why once, in the step's "Quote not saved" dialog (no second popup).
   await page.locator("#clientNameEditor").fill("Synthetic Customer Renamed");
+  await idle(page);
+  await gone("Customer");
   await idle(page);
   await page.context().setOffline(true);
   await page.locator("#sideNextButton").click();
@@ -339,6 +378,17 @@ try {
     && /Reference: ERR-[0-9A-F]{8}\. Code: ANALYSIS_FAILED\.$/.test(failed.text), "an ordinary analysis failure did not show in the popup", failed);
   if (failed.shown) await page.locator("#stepMessagePopupClose").click();
   result.analysisFailure = failed.text.replace(/ERR-[0-9A-F]{8}/, "ERR-…");
+  // 7b. Confirm on that quote says the failed analysis again, on every press, also after the X (#250, PR 587 G2 L5).
+  if (await page.evaluate(() => state.activeSidePanel) !== "basis") await page.evaluate(() => setSidePanel("basis", { force: true }));
+  for (const press of [1, 2]) {
+    await next.click({ force: true });
+    await waitForPopup(page).catch(() => {});
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    const again = await popup(page);
+    check(again.onScreen && again.text.startsWith("AI analysis failed. Please try again.") && / Code: ANALYSIS_FAILED\.$/.test(again.text),
+      "Confirm after a failed analysis is silent on press " + press, again);
+    await close();
+  }
 
   // 8. A pricing review error shows once; closed, it stays closed (and silent) on every step until its cause changes.
   await page.evaluate(() => {
@@ -370,6 +420,57 @@ try {
   check(!(await popup(page)).shown, "a closed analysis error came back on the same quote");
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+
+  // 9b. A saved file the Dashboard cannot get says why over the Dashboard, and a View PDF tab that opens a refused file
+  // reads it in plain words, not the server's JSON (#250).
+  const card = page.locator(`#dashboardSessionsList [data-quote-session-id="${savedQuoteId}"]`);
+  await card.click();
+  await page.route("**/api/quote-sessions/*/download/xlsx*", oldLink);
+  await page.locator("#dashboardSelectedSessionPanel .dashboard-export-action-row").getByText("XLSX").first().click();
+  await waitForPopup(page).catch(() => {});
+  const dashboardFile = await popup(page);
+  await page.unroute("**/api/quote-sessions/*/download/xlsx*", oldLink);
+  check(dashboardFile.onScreen && /^This file is no longer available: .+ Code: NOT_FOUND\.$/.test(dashboardFile.text) && !downloads.length,
+    "a refused saved Excel is not said on the Dashboard", dashboardFile);
+  await close();
+  const tab = await page.context().newPage();
+  const tabAnswer = await tab.goto(`${run.server.baseUrl}/api/quote-sessions/${savedQuoteId}/view/pdf?publication=${"0".repeat(64)}`);
+  const tabText = (await tab.locator("body").innerText()).trim();
+  check(tabAnswer.status() === 404 && tabText === "This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file. Code: NOT_FOUND.",
+    "a refused View PDF tab does not read in plain words", { status: tabAnswer.status(), tabText });
+  result.refusedPdfTab = tabText;
+  await tab.close();
+
+  // 9c. A quote that could not be opened says so on the Dashboard; opening it again clears that old message, and so does
+  // copying it (#250, PR 587 G2 L5). The quote's answer is sent without its draft, as a quote saved without one is.
+  const noDraft = async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    delete body.quote_session.draft_state;
+    await route.fulfill({ response, json: body });
+  };
+  const restoreMessage = () => page.locator("#dashboardSelectedSessionPanel .dashboard-restore-message").innerText({ timeout: 2000 }).catch(() => "");
+  for (const [label, action, said] of [["opened", "modify-session", /^This quote session does not have saved draft data to modify\. Code: STATE_CONFLICT\.$/],
+    ["copied", "duplicate-session", /^This quote session does not have saved draft data to duplicate\. Code: STATE_CONFLICT\.$/]]) {
+    await card.click();
+    await page.route(`**/api/quote-sessions/${savedQuoteId}`, noDraft);
+    await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="${action}"]`).click();
+    await page.waitForFunction(() => !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+    const notOpened = await restoreMessage();
+    check(said.test(notOpened), `a quote that could not be ${label} does not say so`, notOpened);
+    await page.unroute(`**/api/quote-sessions/${savedQuoteId}`, noDraft);
+    await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="${action}"]`).click();
+    if (action === "modify-session") {
+      // Opened, then back on the Dashboard with the same quote selected.
+      await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+      await page.locator("#backToDashboardButton").click();
+    }
+    // A copy stays on the Dashboard, selected.
+    await page.waitForFunction(() => state.activeAppView === "dashboard" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+    const after = { message: await restoreMessage(), selected: await page.evaluate(() => state.dashboardActiveSessionId) };
+    check(!after.message, `the old "could not open" message stayed after the quote was ${label} again`, after);
+    (result.oldOpenMessageCleared ||= []).push(label);
+  }
 
   // Logout that does not go through says so on every try, also after the X, offline or refused.
   const refuseLogout = { offline: [(route) => route.abort("internetdisconnected"), "CONNECTION_LOST"],
@@ -436,6 +537,20 @@ try {
   await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
   await idle(page);
   await gone("Upload");
+  // 10b. Files left out of an upload that also had a good file, or only a repeated one, are named in the popup, every
+  // time, while the good file is added (#250, PR 587 G2 L5).
+  const goodFile = { name: "second.png", mimeType: "image/png", buffer: await run.png(page, 90, 70) };
+  for (const [label, files, count] of [["with a good file", [goodFile, wrongFile], 2], ["with a repeated file", [goodFile, wrongFile], 2]]) {
+    await page.locator("#imageInput").setInputFiles(files);
+    await waitForPopup(page).catch(() => {});
+    await page.waitForFunction((count) => state.images.length === count && !appIsBusy(), count, { timeout: 20000 }).catch(() => {});
+    const leftOut = { ...(await popup(page)), files: await page.evaluate(() => state.images.length),
+      status: await page.locator("#imageUploadStatus").innerText().catch(() => "") };
+    check(leftOut.onScreen && leftOut.text === "Add JPG, PNG, WebP or PDF files only. Code: UNSUPPORTED_MEDIA." && leftOut.files === count,
+      "a file left out of an upload " + label + " is not said", leftOut);
+    (result.leftOutOfUpload ||= []).push(`${label}: ${leftOut.text} (${leftOut.status})`);
+    await close();
+  }
 
   // 11. A company profile file that is not one says so in plain words, never the browser's own, which quote the file.
   await page.evaluate(() => setSidePanel("quote_company", { force: true }));
