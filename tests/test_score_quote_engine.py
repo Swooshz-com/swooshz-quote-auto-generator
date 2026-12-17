@@ -786,6 +786,7 @@ class EveryOrderTests(unittest.TestCase):
             # The total is right only with what staff kept out, and sizes differ from the third decimal on (PR 579 G2 round 2 L11).
             ("right in total with the one kept out", (wall(24), kept(12)), (row(20), row(16)), None),
             ("right in total for walls with other valid rows", (wall(24), wall(12, "r1", "r2", mapping="alternatives")), (row(20), row(16)), None),
+            ("sqm and lots add up to nothing", tuple(score.replace(label, unit="") for label in (wall(12), wall(8), kept(24))), (row(16), row(4, unit="lot")), None),
             ("right in total in two units", tuple(score.replace(wall(size), unit="") for size in (24, 12)), (row(20), row(16, unit="lot")),
              ((2, 2), (0, 2), (0, 2), (0, 2), (0, 2))),
             ("a wall in one row, or two others kept out", (wall(36), wall(26), kept(26), kept(20), kept(16), kept(10)), (row(36),), None),

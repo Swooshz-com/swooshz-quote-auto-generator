@@ -1099,7 +1099,7 @@ class Scope:
         lines, labels = [self.lines[row] for row in rows], [self.labels[place] for place in places]
         if (all(self._linked(line, label) and (line.quantity or 0) > 0 and (label.takes(line) or not label.judgeable)
                 and label.quantity is not None and label.unit in ("", line.unit) for line in lines for label in labels)
-                and self._alike(places, "excluded")
+                and len({line.unit for line in lines}) == 1 and self._alike(places, "excluded")
                 and same_quantity(math.fsum(line.quantity for line in lines), math.fsum(label.quantity for label in labels))):
             return Stand(rows, places)
         return None
