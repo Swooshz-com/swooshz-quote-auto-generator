@@ -271,10 +271,11 @@ several objects. For example:
 - 36 and 5 for walls of 24 and 12: both walls and a line too many, or a wrong size for each;
 - objects with different rows that nobody sized could have their rows the wrong way round.
 
-A line left over that has the size of an object it names is on top of that object: 12, 12, 10 and 10 for walls of 12 and
-10 charge both walls twice. Any other line left over could be on top of every object it names, so the scorer asks unless
-the same number of sizes is right whichever it is: with 13 instead of the second 10, one wall is charged three times or
-both twice. It also asks where a line beside it that names other objects too could take its place. And it refuses a list
+A line left over that has the size of an object it names, in that object's unit, is on top of that object: 12, 12, 10 and
+10 for walls of 12 and 10 charge both walls twice. Any other line left over could be on top of every object it names, so
+the scorer asks unless the same number of sizes, and of units, is right whichever it is: with 13 instead of the second 10,
+one wall is charged three times or both twice. A 12 lot has no wall's size, so beside 10 sqm and 13 lot for walls of 12 and
+10 sqm it is asked about too. It also asks where a line beside it that names other objects too could take its place. And it refuses a list
 that holds too many different sizes to try them all. About twelve that all differ and fit take a few seconds; round
 numbers that also add up to each other reach the limit sooner.
 
@@ -284,7 +285,7 @@ The scorer picks without asking in four places only:
 
 - a like object staff want goes before one they kept out;
 - of two lines of an object's size, the one with a right row goes first;
-- a line left over that has an object's size is on top of that object, even when it could be another one read wrong;
+- a line left over that has an object's size, in its unit, is on top of that object, even when it could be another one read wrong;
 - without links the rows are compared as a set, which never counts for a gate.
 
 **Sizes.** A size is right when the lines that are right for the object hold exactly it; when none is right, when all

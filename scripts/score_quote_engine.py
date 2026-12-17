@@ -1186,19 +1186,28 @@ class Scope:
             raise Unclear(several)
 
     def _shown(self, on_top: list[int], stands: list[Stand], unsaid: set[int]) -> dict[int, int]:
-        """The object that each line left over shows in. One that has the size of an object it names is on top of that object. Any
-        other could be on top of every object it names, so unless the same number of sizes is right whichever it is, only a
-        person knows. Those of an object's size go first: until then nobody can tell which sizes the others could make wrong."""
+        """The object that each line left over shows in. One that has the size of an object it names, in its unit, is on top of that
+        object. Any other could be on top of every object it names, so unless the same number of sizes and of units is right
+        whichever it is, only a person knows. Those of an object's size go first: until then nobody can tell which sizes the
+        others could make wrong."""
         stand_of = {place: stand for stand in stands for place in stand.objects}
         lines_of = {place: [row for row in stand.lines if self._linked(self.lines[row], self.labels[place])] for place, stand in stand_of.items()}
 
         def same_size(row: int, place: int) -> bool:
-            stand = stand_of[place]
-            sizes = [self.labels[place].quantity, *([self.lines[stand.lines[0]].quantity] if len(stand.lines) < len(stand.objects) else [])]
-            return self.lines[row].quantity is not None and any(same_quantity(size, self.lines[row].quantity) for size in sizes)
+            # As Matcher.fits: a size in another unit is not the object's size (PR 579 G2 round 5 H5).
+            line, stand, label = self.lines[row], stand_of[place], self.labels[place]
+            shared = [self.lines[stand.lines[0]]] if len(stand.lines) < len(stand.objects) else []
+            return line.quantity is not None and (
+                (label.unit in ("", line.unit) and same_quantity(label.quantity, line.quantity))
+                or any(other.unit == line.unit and same_quantity(other.quantity, line.quantity) for other in shared))
 
         def agrees(place: int, rows: list[int]) -> bool:
             return not self.labels[place].excluded and self._sized_right(stand_of[place], place, rows)
+
+        def united(place: int, rows: list[int]) -> bool:
+            label = self.labels[place]
+            return not label.excluded and bool(label.unit) and all(
+                line.unit == label.unit for line in self._sizing(stand_of[place], place, [self.lines[one] for one in rows]))
 
         shows_in = {}
         names = [set(self.links[line.line_id]) for line in self.lines]
@@ -1210,10 +1219,11 @@ class Scope:
             if beside:
                 self._ask([row, *beside])
             could = own[row] or named[row]
-            spoils = [place for place in could if agrees(place, lines_of[place]) and not agrees(place, [*lines_of[place], row])]
-            if unsaid and not own[row] and 0 < len(spoils) < len(could):
+            spoils, unit_spoils = ([place for place in could if right(place, lines_of[place]) and not right(place, [*lines_of[place], row])]
+                                   for right in (agrees, united))
+            if unsaid and not own[row] and any(0 < len(spoilt) < len(could) for spoilt in (spoils, unit_spoils)):
                 self._ask([row])
-            shows_in[row] = (spoils or could)[0]
+            shows_in[row] = (spoils or unit_spoils or could)[0]
             lines_of[shows_in[row]].append(row)
         return shows_in
 

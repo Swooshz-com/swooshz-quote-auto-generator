@@ -763,6 +763,14 @@ class EveryOrderTests(unittest.TestCase):
             ("the same, one of them read too large the second time", (wall(12), wall(10)), (row(12), row(12), row(10), row(13)), None),
             ("the same, the second time the size of neither", (wall(12), wall(10)), (row(12), row(12), row(10), row(26)), None),
             ("two of three walls charged twice, one of them read wrong", (wall(24), wall(12), wall(8)), (row(24), row(12), row(8), row(24), row(26)), None),
+            # A row in another unit never has a wall's size: the 12 lot could be on the 10 as well as the 13 lot (PR 579 G2 round 5 H5).
+            ("a wall in another unit, charged again in it and read too large", (wall(12), wall(10)), (row(12, unit="lot"), row(10), row(13, unit="lot")), None),
+            ("the same, of three walls", (wall(24), wall(12), wall(8)), (row(24, unit="lot"), row(12), row(8), row(26, unit="lot")), None),
+            # Only the unit of the 12 depends on it.
+            ("two rows in another unit beside a wall charged twice", (wall(12), wall(10)), (row(10), row(10), row(12, unit="lot"), row(13, unit="lot")), None),
+            # Staff want no unit of the wall they kept out, so a row in another unit on top of it decides nothing.
+            ("rows in another unit beside a wall kept out", (wall(3), kept(2)), (row(9, unit="lot"), row(2, None), row(5, unit="lot")),
+             ((1, 1), (0, 1), (0, 1), (0, 2), (0, 3))),
             ("both walls at once, and again in two lines", (wall(24), wall(12)), (row(36), row(20), row(16)), None),
             ("both walls at once, and one of them again", (wall(24), wall(12)), (row(36), row(24)), None),
             # Or one wall without a price, and a wrong size for the other: as few lines out of place (PR 579 G2 round 3 H3).
@@ -921,25 +929,42 @@ class EveryOrderTests(unittest.TestCase):
             self.assertEqual(figures["quantity_agrees"].count, right, named)
 
     def test_rows_too_many_never_leave_more_sizes_right_than_they_do_in_truth(self) -> None:
-        # Every wall quoted right, and some charged again at their size or at one that fits nothing. A row too many of a wall's size
-        # is on top of that wall; any other could be on top of every wall it names. The scorer answers only where the same number of
-        # sizes is right whichever it is, so the answer is the truth (PR 579 G2 round 4 H4).
-        chance, seen = random.Random(581), collections.Counter()
-        for _ in range(1500):
-            sizes = [chance.choice((chance.randint(2, 40), round(chance.uniform(2, 40), 1))) for _ in range(chance.randint(2, 4))]
-            again = [chance.randrange(len(sizes)) for _ in range(chance.randint(1, 3))]
-            lines = [*((size, {place}) for place, size in enumerate(sizes)),
-                     *((chance.choice((sizes[place], round(sizes[place] * chance.choice((0.8, 1.1, 1.3, 2.2)) + 0.013, 3))), {place}) for place in again)]
-            chance.shuffle(lines)
-            every = set(range(len(sizes)))
-            # Walls of one size can change places: what counts is how many of them were charged again.
-            links = [named if chance.random() < 0.1 else every for _size, named in lines]
-            figures = self.figures(tuple(map(self.wall, sizes)), tuple(self.row(size) for size, _named in lines), links)
-            seen[isinstance(figures, list), len(again)] += 1
-            if not isinstance(figures, list):
-                self.assertEqual([figures[key].count for key in self.KEYS], [len(sizes), 0, len(sizes) - len(set(again)), 0, len(again)], (sizes, lines, links))
+        # Every wall quoted, and some charged again at their size or at one that fits nothing; then the same with some rows in another
+        # unit. A row too many of a wall's size, in its unit, is on top of that wall; any other could be on top of every wall it names. The
+        # scorer answers only where the same number of sizes and of units is right whichever it is, so the answer is the truth: the
+        # figures with every row named for its own wall (PR 579 G2 rounds 4 and 5, H4 and H5).
+        seen, keys = collections.Counter(), (*self.KEYS, "unit_agrees")
+        for other_unit, chance in ((False, random.Random(581)), (True, random.Random(585))):
+            for _ in range(1500):
+                sizes = [chance.choice((chance.randint(2, 40), round(chance.uniform(2, 40), 1))) for _ in range(chance.randint(2, 4))]
+                again = [chance.randrange(len(sizes)) for _ in range(chance.randint(1, 3))]
+                lines = [*((size, {place}) for place, size in enumerate(sizes)),
+                         *((chance.choice((sizes[place], round(sizes[place] * chance.choice((0.8, 1.1, 1.3, 2.2)) + 0.013, 3))), {place}) for place in again)]
+                chance.shuffle(lines)
+                every = set(range(len(sizes)))
+                # Walls of one size can change places: what counts is how many of them were charged again.
+                links = [named if chance.random() < 0.1 else every for _size, named in lines]
+                rows = tuple(self.row(size, unit="lot" if other_unit and chance.random() < 0.3 else "sqm") for size, _named in lines)
+                walls = tuple(map(self.wall, sizes))
+                # Two picks the guide states read these otherwise than as charged: a row of a wall's size in its unit goes on that wall
+                # before one in another unit, and rows in its unit that add up to a wall are that wall.
+                in_sqm = [row.quantity for row in rows if row.unit == "sqm"]
+                if other_unit and (any(row.unit == "lot" and row.quantity in in_sqm for row in rows) or any(
+                        math.isclose(math.fsum(chosen), size) for count in range(2, len(in_sqm) + 1) for chosen in itertools.combinations(in_sqm, count) for size in sizes)):
+                    seen["a stated pick"] += 1
+                    continue
+                truth = self.figures(walls, rows, [named for _size, named in lines])
+                if not other_unit:
+                    self.assertEqual([truth[key].count for key in keys], [len(sizes), 0, len(sizes) - len(set(again)), 0, len(again), len(sizes)], (sizes, lines))
+                figures = self.figures(walls, rows, links)
+                seen[isinstance(figures, list), len(again), other_unit] += 1
+                if not isinstance(figures, list):
+                    self.assertEqual([figures[key].count for key in keys], [truth[key].count for key in keys], (sizes, lines, rows, links))
         for count in (1, 2, 3):
-            self.assertGreater(seen[False, count], 50, seen)
+            self.assertGreater(seen[False, count, False], 50, seen)
+        # In another unit most lists with two or three rows too many are asked about.
+        self.assertGreater(seen[False, 1, True], 50, seen)
+        self.assertGreater(seen[False, 2, True] + seen[False, 3, True], 10, seen)
 
     def test_objects_nobody_sized_each_get_the_line_that_can_only_be_theirs(self) -> None:
         labels = tuple(score.replace(self.wall(None), label_id=f"label-{number}") for number in (1, 2))
@@ -1124,6 +1149,17 @@ class WorseQuoteTests(unittest.TestCase):
             links = [set(range(len(sizes))) if chance.random() < 0.85 else {chance.randrange(len(sizes))} for _ in lines]
             compared += self.assert_never_better(labels, lines, links, shuffle=chance.shuffle)
         self.assertGreater(compared, 4000)
+        # The same with some rows in another unit: that row has no wall's size, so it could be on top of either (PR 579 G2 round 5 H5).
+        chance, compared = random.Random(584), 0
+        for first, second in ((12, 10), (3, 2), (24, 10), (60, 8), (10.5, 7.25), (24, 12)):
+            for lines in ((row(first, unit="lot"), row(second), row(second, unit="lot")), (row(second), row(second), row(first, unit="lot"), row(second, unit="lot"))):
+                self.assert_never_better((wall(first), wall(second)), lines, [{0, 1}] * len(lines), shuffle=chance.shuffle)
+        for _ in range(400):
+            sizes = [chance.choice((chance.randint(2, 30), round(chance.uniform(2, 30), 1))) for _ in range(chance.randint(2, 3))]
+            again = [size if chance.random() < 0.7 else round(size * chance.choice((0.8, 1.1, 1.3)), 2) for size in chance.choices(sizes, k=chance.randint(1, 2))]
+            lines = tuple(row(size, unit=chance.choice(("sqm", "sqm", "lot"))) for size in (*sizes, *again))
+            compared += self.assert_never_better(tuple(map(wall, sizes)), lines, [set(range(len(sizes)))] * len(lines), shuffle=chance.shuffle)
+        self.assertGreater(compared, 1000)
 
     def test_a_right_quote_scores_as_right_in_any_lines(self) -> None:
         # Objects staff want, each with its right row and size: in a line each, some in one line together, one in several. Some lines
