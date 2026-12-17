@@ -83,25 +83,36 @@ const pageWithoutItsCheck = async ({ beforeTheUpdate }) => {
   await page.locator("#newQuoteButton").waitFor({ state: "visible", timeout: 30000 });
   return page;
 };
-// Presses Confirm on such a page and returns the text it then shows; the saved quote must not change by a byte.
-const confirmRefusedByServer = async (page, quoteId, message) => {
+const SAVE = "/api/quote-sessions";
+const PRICES = "/api/quote-sessions/pricing-selections";
+// The saved quote to the byte; asking for a ticked line's price saves the work first, so there without the save's stamps.
+const savedQuote = async (quoteId, refusedCall) => {
+  if (refusedCall === SAVE) return fs.readFile(run.recordPath(quoteId), "utf8");
+  const { updated_at, draft_state: { savedAt, outputRevision, ...draft }, ...record } = await run.record(quoteId);
+  return { ...record, draft };
+};
+// Presses Confirm on such a page and returns the text it then shows; the call that is refused must be the one the case
+// is about, and it must leave the saved quote as it was.
+const confirmRefusedByServer = async (page, quoteId, message, refusedCall = SAVE) => {
   await run.openPanel(page, "basis");
   await idle(page);
   assert(await undecided(page) > 0, message + ": no line is undecided");
-  const saved = await fs.readFile(run.recordPath(quoteId), "utf8");
+  const saved = await savedQuote(quoteId, refusedCall);
   const answer = page.waitForResponse((response) => response.request().method() === "POST" && response.status() === 409, { timeout: 60000 });
   await page.locator("#sideNextButton").click({ force: true });
-  const body = await (await answer).json();
+  const refused = await answer;
+  const body = await refused.json();
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+  same(new URL(refused.url()).pathname, refusedCall, message + ": another call was refused");
   same(body.errors, [REFUSAL], message + ": the server gave another reason");
-  same(await fs.readFile(run.recordPath(quoteId), "utf8"), saved, message + ": a refused Confirm changed the saved quote");
+  same(await savedQuote(quoteId, refusedCall), saved, message + ": a refused Confirm changed the saved quote");
   return page.evaluate(() => document.body.innerText);
 };
 // A page that knows the server's reason says it on screen with its code on every press, the third after the X.
-const saysWhyOnEveryPress = async (page, quoteId, message) => {
+const saysWhyOnEveryPress = async (page, quoteId, message, refusedCall = SAVE) => {
   for (const press of ["first", "second", "third, after the X"]) {
     if (press.startsWith("third")) await page.locator("#stepMessagePopupClose").click();
-    await confirmRefusedByServer(page, quoteId, message);
+    await confirmRefusedByServer(page, quoteId, message, refusedCall);
     const said = await page.evaluate(() => {
       const box = document.querySelector("#stepMessagePopup");
       const rect = box.getBoundingClientRect();
@@ -242,6 +253,18 @@ try {
   older.edited = await output(page);
   assert(older.edited.length === finished.length && older.edited[carpet].includes("576.00"), "the older quote was not edited and generated with every row", older.edited);
   result.older = older;
+  await page.context().close();
+
+  // A new quote that was never confirmed, with a line saved as left out and then ticked back in: Confirm asks for that
+  // line's price first, and it is that call the server refuses.
+  page = await pageWithoutItsCheck({ beforeTheUpdate: false });
+  await run.buildToBasis(page);
+  await run.tag(page, "carpet", "Exclude");
+  await run.openPanel(page, "customer");
+  await idle(page);
+  await run.openPanel(page, "basis");
+  await run.tag(page, "carpet", "Include");
+  await saysWhyOnEveryPress(page, await page.evaluate(() => state.quoteSessionId), "asking for prices", PRICES);
   run.finish(result);
 } catch (error) {
   run.fail(error);

@@ -191,6 +191,17 @@ class ServerAnswersTest(unittest.TestCase):
             self.assertEqual(coded_answer(untouched, 200), untouched)
 
 
+class RefusedExcelTest(unittest.TestCase):
+    def test_an_excel_refused_for_undecided_lines_says_its_code(self):
+        job = server.generation_draft_conflict("job-synthetic", server.BasisLinesUndecided([], {}))
+        said = run_page(self, r"""
+const shown = load(["ERROR_CODES", "UNRESOLVED_BASIS_LINES_MESSAGE"], ["withErrorCode", "generationFailureMessages"],
+  { state: {} }, "generationFailureMessages")(input, "v1");
+console.log(JSON.stringify(shown));
+""", job)
+        self.assertEqual(said, [f"{server.BASIS_LINES_UNDECIDED_MESSAGE} Code: NEEDS_INPUT."])
+
+
 class ReferenceIsInTheLogTest(unittest.TestCase):
     """A reference staff are shown finds its log entry."""
 
