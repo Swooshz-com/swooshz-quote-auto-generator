@@ -19896,6 +19896,8 @@ function quoteDraftHasAiAnalysis() { return Boolean(state.originalAnalysisSnapsh
 function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function isAcceptedReferenceFile() { return true; }
 function fileToDataUrl(file) { return Promise.resolve(file.dataUrl); }
+const window = { setTimeout, clearTimeout };
+const FILE_READ_MAX_MS = 60000;
 function syncRichTextSources() {}
 function collectQuoteCompanyProfileDetails() { return { company: { name: quoteCompanyName } }; }
 function markOutputRowsDirty() {
@@ -19911,6 +19913,7 @@ eval([
   "contentFingerprintFromDataUrl",
   "ensureContentFingerprint",
   "referenceFileType",
+  "readChosenFile",
   "filesToImageEntries",
   "referenceFileDependencyKey",
   "referenceFilesDependencySignature",

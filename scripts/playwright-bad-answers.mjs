@@ -1,0 +1,304 @@
+// Bad answers are never taken as real (#209). A web proxy's page, a cut-short answer, one without its rows or with fewer
+// of them, or a 404 that is not the app's is a failure: Confirm pricing, Back to Dashboard deleting an unfinished quote,
+// and saving or deleting a quote template each keep what staff had and say so, and work once the app answers again.
+// Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+
+const run = new SyntheticQuoteRun("bad-answers");
+const templatesRun = new SyntheticQuoteRun("bad-answers-templates");
+const lines = [
+  { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", keyword: "synthetic-floors-synthetic-carpet-tile" },
+  { id: "spotlight", section: "Synthetic Lighting And AV", text: "nos. synthetic spotlight 6 inch", quantity: 8, unit: "nos",
+    keyword: "synthetic-lighting-and-av-synthetic-spotlight-6-inch" },
+];
+const scenario = { raw: {
+  analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
+  quote_basis_sections: lines.map(({ id, section, text, quantity, unit, keyword }) => ({ id: `section-${id}`, title: section,
+    lines: [{ id, tag: "Include", text, quantity, unit, confidence_pct: 95, pricing_keyword: keyword }] })),
+  line_items: lines.map(({ id, section, text, quantity, unit, keyword }) => (
+    { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
+} };
+
+const only = process.argv[2] ? new RegExp(process.argv[2]) : null;
+const result = { checks: {} };
+const failed = [];
+const check = (name, ok, detail) => {
+  result.checks[name] = Boolean(ok);
+  if (!ok) failed.push({ name, detail });
+};
+// One case's failure (a wait that times out on the old build) is recorded and the next case still runs.
+const scenarioStep = async (name, body) => {
+  if (only && !only.test(name)) return;
+  try { await body(); } catch (error) { check(name, false, String(error?.message || error).slice(0, 600)); }
+};
+// Each page is its own client for the per-minute request limits.
+let clients = 0;
+const withPage = async (body) => {
+  clients += 1;
+  const page = await run.signedInPage({ address: `198.51.100.${clients}` });
+  try {
+    await body(page);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.context().close();
+  }
+};
+
+const PROXY_PAGE = "<!doctype html><title>Synthetic proxy</title><h1>The service is not answering</h1>";
+const proxyPage = (status) => (route) => route.fulfill({ status, contentType: "text/html", body: PROXY_PAGE });
+const json = (status, body) => (route) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+// The app's own answer, thinned on the way back.
+const changed = (change) => async (route) => route.fulfill({ json: change(await (await route.fetch()).json()) });
+const cutShort = (text) => (route) => route.fulfill({ status: 200, contentType: "application/json", body: text });
+const BAD_ANSWERS = {
+  proxyPage200: proxyPage(200),
+  emptyObject: json(200, {}),
+  cutShort: cutShort('{"status": "sav'),
+  proxyNotFound: proxyPage(404),
+  proxyJsonNotFound: json(404, { message: "no Route matched with those values" }),
+  gateway502: proxyPage(502),
+};
+
+const idle = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
+  && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
+const free = (page) => page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+const dialog = (page) => page.evaluate(() => {
+  const modal = document.querySelector("#excelGeneratingModal");
+  return modal && !modal.hidden ? document.querySelector("#excelGeneratingTitle").innerText.trim() : "";
+});
+const basis = (page) => page.evaluate(() => ({
+  confirmed: state.basisConfirmed, panel: state.activeSidePanel, output: state.outputRows.map((row) => row.source_basis_line_id),
+  items: JSON.stringify(state.lineItems.map((row) => [row.source_basis_line_id, row.quantity, row.pricing_authority?.variant || ""])),
+}));
+const said = (page) => page.evaluate(() => [elements.aiFailureBanner.hidden ? "" : elements.aiFailureBanner.innerText.trim(),
+  document.querySelector("#stepMessagePopup")?.hidden === false ? document.querySelector("#stepMessagePopup").innerText.trim() : ""].filter(Boolean).join(" | "));
+
+async function confirmPricing() {
+  // Each case starts from the quote as the analysis left it, every line ticked.
+  const confirmCase = (name, path, answer, prepare = async () => {}) => scenarioStep(`confirmKeepsTheQuote:${name}`, () => withPage(async (page) => {
+    await run.buildToBasis(page);
+    await run.tickOpenLines(page);
+    await prepare(page);
+    await idle(page);
+    const before = await basis(page);
+    let answered = 0;
+    await page.route(`**${path}`, (route) => { answered += 1; return answer(route); });
+    await run.confirm(page);
+    await free(page);
+    const after = await basis(page);
+    const message = await said(page) || await dialog(page);
+    await page.unroute(`**${path}`);
+    const detail = { answered, before, after, message };
+    let confirmsLater = true;
+    // After a lost selection answer staff reopen the saved quote; any other Confirm is pressed again.
+    if (path === NORMALIZE && !after.confirmed) {
+      await run.confirm(page);
+      await free(page);
+      detail.later = await basis(page);
+      confirmsLater = detail.later.confirmed && lines.every((line) => detail.later.output.includes(line.id));
+    }
+    check(`confirmKeepsTheQuote:${name}`, answered === 1 && !after.confirmed && after.panel === "basis" && !after.output.length
+      && after.items === before.items && Boolean(message) && confirmsLater, detail);
+  }));
+  const NORMALIZE = "/api/line-items/normalize";
+  const fewerRows = changed((body) => ({ ...body, line_items: body.line_items.filter((row) => row.source_basis_line_id !== "carpet") }));
+  const twiceTheOtherRow = changed((body) => ({ ...body, line_items: body.line_items.map((row) => (row.source_basis_line_id === "carpet"
+    ? body.line_items.find((other) => other.source_basis_line_id !== "carpet") : row)) }));
+  for (const [name, answer] of Object.entries(BAD_ANSWERS)) await confirmCase(name, NORMALIZE, answer);
+  await confirmCase("noRows", NORMALIZE, json(200, { status: "normalized" }));
+  await confirmCase("emptyRows", NORMALIZE, changed((body) => ({ ...body, line_items: [] })));
+  await confirmCase("fewerRows", NORMALIZE, fewerRows);
+  await confirmCase("sameCountWrongRow", NORMALIZE, twiceTheOtherRow);
+  // A line X'd and ticked back in goes through the selection request, whose answer carries every row too.
+  await confirmCase("selectionFewerRows", "/api/quote-sessions/pricing-selections", fewerRows, async (page) => {
+    await run.tag(page, "spotlight", "Exclude");
+    await run.openPanel(page, "quote_company");
+    await idle(page);
+    await run.openPanel(page, "basis");
+    await run.tag(page, "spotlight", "Include");
+  });
+  // An X'd line has no row in the answer, and that answer is whole: Confirm goes on.
+  await scenarioStep("confirmWithAnExcludedLine", () => withPage(async (page) => {
+    await run.buildToBasis(page);
+    await run.tag(page, "spotlight", "Exclude");
+    await run.tickOpenLines(page);
+    await run.confirm(page);
+    await free(page);
+    const after = await basis(page);
+    check("confirmWithAnExcludedLine", after.confirmed && after.panel === "output" && after.output.includes("carpet") && !after.output.includes("spotlight"), after);
+  }));
+}
+
+// Back to Dashboard from a quote whose files were removed deletes it on the server: only the app's own word counts.
+async function backFromAnUnfinishedQuote() {
+  const unfinishedQuote = async (page) => {
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageInput").setInputFiles([{ name: "render.png", mimeType: "image/png", buffer: await run.png(page, 400, 300) }]);
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#sideNextButton").click();
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    const customer = [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"],
+      ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Unfinished synthetic project"],
+      ["#showName", "Synthetic Show"], ["#projectNumberEditor", "SQ-" + Date.now().toString(36).toUpperCase()]];
+    for (const [selector, value] of customer) await page.locator(selector).fill(value);
+    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+    await page.locator("#sideNextButton").click();
+    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
+    await idle(page);
+    await run.openPanel(page, "images");
+    await page.locator("#fileList .file-item button").first().click();
+    await page.waitForFunction(() => !state.images.length, null, { timeout: 15000 });
+    await idle(page);
+  };
+  const leaving = (page) => page.evaluate(() => ({ view: state.activeAppView, quote: state.quoteSessionId || "",
+    title: String(elements.projectTitle?.value || "").trim(), stored: Object.keys(localStorage).some((key) => key.startsWith("swooshz_quote_session_v2:")) }));
+  const onServer = async (page, id) => (await page.request.get(`${run.server.baseUrl}/api/quote-sessions/${id}`)).status() === 200;
+  const PATTERN = "**/api/quote-sessions/*";
+  for (const [name, answer] of Object.entries(BAD_ANSWERS)) {
+    await scenarioStep(`backKeepsTheUnfinishedQuote:${name}`, () => withPage(async (page) => {
+      await unfinishedQuote(page);
+      const before = await leaving(page);
+      let answered = 0;
+      await page.route(PATTERN, (route) => {
+        if (route.request().method() !== "DELETE") return route.continue();
+        answered += 1;
+        return answer(route);
+      });
+      await page.locator("#backToDashboardButton").click();
+      await free(page);
+      const after = await leaving(page);
+      const title = await dialog(page);
+      await page.unroute(PATTERN);
+      let gone = false;
+      if (after.view === "quote") {
+        await page.locator("#excelGeneratingCloseButton").click();
+        await page.locator("#backToDashboardButton").click();
+        await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+        gone = !await onServer(page, before.quote);
+      }
+      check(`backKeepsTheUnfinishedQuote:${name}`, answered === 1 && after.view === "quote" && after.quote === before.quote && after.stored
+        && after.title === before.title && title === "Delete not confirmed" && gone, { answered, before, after, title, gone });
+    }));
+  }
+  // The app's own "not found" for a quote that is already gone is an answer: Back goes on.
+  await scenarioStep("backGoesOnWhenTheQuoteIsAlreadyGone", () => withPage(async (page) => {
+    await unfinishedQuote(page);
+    const { quote } = await leaving(page);
+    const removed = await run.api(page, "DELETE", `/api/quote-sessions/${quote}`);
+    await page.locator("#backToDashboardButton").click();
+    await free(page);
+    const after = await leaving(page);
+    check("backGoesOnWhenTheQuoteIsAlreadyGone", removed.status === 200 && after.view === "dashboard" && await dialog(page) === "", { removed, after });
+  }));
+}
+
+async function quoteTemplates() {
+  if (only && !only.test("template")) return;
+  await templatesRun.start(scenario, { storage: "sqlite" });
+  const page = await templatesRun.signedInPage();
+  // What body does while one kind of request gets this answer; returns how many requests got it.
+  const answering = async (method, answer, body) => {
+    const pattern = /\/api\/settings\/quote-templates/;
+    let answered = 0;
+    await page.route(pattern, (route) => {
+      if (route.request().method() !== method) return route.continue();
+      answered += 1;
+      return answer(route);
+    });
+    try { await body(); } finally { await page.unroute(pattern); }
+    return answered;
+  };
+  const KEPT = "Synthetic kept template";
+  const listed = async () => (await (await page.request.get(templatesRun.server.baseUrl + "/api/settings/quote-templates")).json())
+    .templates.map((template) => template.name);
+  const listReady = async () => {
+    await page.evaluate(() => quoteTemplatesSettings.loadList());
+    await page.waitForFunction(() => quoteTemplatesSettings.list.status === "ready", null, { timeout: 30000 });
+  };
+  const editing = () => page.evaluate(() => Boolean(quoteTemplatesSettings.editor));
+  const openCopy = async (name) => {
+    await listReady();
+    await page.getByRole("button", { name: "Make a copy", exact: true }).first().click();
+    await page.locator("#qtNameInput").fill(name);
+  };
+  const keptId = () => page.evaluate((name) => quoteTemplatesSettings.list.templates.find((template) => template.name === name)?.id || "", KEPT);
+  const askDelete = async () => {
+    await listReady();
+    const id = await keptId();
+    await page.locator(`#qtMore-${id}`).click();
+    await page.locator(`#qtMenu-${id}`).getByRole("menuitem", { name: "Delete" }).click();
+    await page.locator("#qtDeleteModal").waitFor({ state: "visible" });
+  };
+  await page.locator("#settingsButton").click();
+  await page.locator("#settingsTemplatesTab").click();
+  await page.locator("#qtList .qt-row").first().waitFor();
+
+  const saveAnswers = [...Object.entries(BAD_ANSWERS), ["noTemplate", changed((body) => ({ status: body.status }))]];
+  for (const [name, answer] of saveAnswers) {
+    await scenarioStep(`templateSaveKeepsTheEdits:${name}`, async () => {
+      await openCopy(`Synthetic ${name}`);
+      const answered = await answering("POST", answer, async () => {
+        await page.locator("#qtSaveButton").click();
+        await page.waitForFunction(() => !quoteTemplatesSettings.editor || !document.querySelector("#qtSaveError").hidden, null, { timeout: 30000 });
+      });
+      const after = await page.evaluate(() => ({ editing: Boolean(quoteTemplatesSettings.editor), name: document.querySelector("#qtNameInput").value,
+        error: document.querySelector("#qtSaveErrorText").textContent }));
+      // Cancel asks once before it drops the edits.
+      for (let press = 0; press < 2 && await editing(); press += 1) await page.locator("#qtCancelButton").click();
+      check(`templateSaveKeepsTheEdits:${name}`, answered === 1 && after.editing && after.name === `Synthetic ${name}`
+        && after.error.startsWith("Something went wrong. Your changes are still here"), { answered, after });
+    });
+  }
+  await scenarioStep("templateSaveWorks", async () => {
+    await openCopy(KEPT);
+    await page.locator("#qtSaveButton").click();
+    await page.waitForFunction(() => !quoteTemplatesSettings.editor && quoteTemplatesSettings.list.status === "ready", null, { timeout: 30000 });
+    check("templateSaveWorks", (await listed()).includes(KEPT), await listed());
+  });
+  for (const [name, answer] of Object.entries(BAD_ANSWERS)) {
+    await scenarioStep(`templateDefaultNotTaken:${name}`, async () => {
+      await listReady();
+      const id = await keptId();
+      const answered = await answering("POST", answer, () => page.evaluate((templateId) => quoteTemplatesSettings.setDefault(templateId), id));
+      const text = await page.locator("#qtListStatus").innerText();
+      check(`templateDefaultNotTaken:${name}`, answered === 1 && text.startsWith("Not changed."), { answered, text });
+    });
+  }
+  for (const [name, answer] of Object.entries(BAD_ANSWERS)) {
+    await scenarioStep(`templateDeleteNotTaken:${name}`, async () => {
+      await askDelete();
+      const answered = await answering("DELETE", answer, async () => {
+        await page.locator("#qtDeleteConfirm").click();
+        await page.waitForFunction(() => document.querySelector("#qtDeleteModal").hidden || !document.querySelector("#qtDeleteError").hidden, null, { timeout: 30000 });
+      });
+      const after = await page.evaluate(() => ({ open: !document.querySelector("#qtDeleteModal").hidden,
+        error: document.querySelector("#qtDeleteError").textContent.trim(), canRetry: !document.querySelector("#qtDeleteConfirm").disabled }));
+      if (after.open) await page.locator("#qtDeleteCancel").click();
+      check(`templateDeleteNotTaken:${name}`, answered === 1 && after.open && after.canRetry && after.error.startsWith("Something went wrong.")
+        && (await listed()).includes(KEPT), { answered, after });
+    });
+  }
+  await scenarioStep("templateDeleteWorks", async () => {
+    await askDelete();
+    await page.locator("#qtDeleteConfirm").click();
+    await page.waitForFunction(() => document.querySelector("#qtDeleteModal").hidden, null, { timeout: 30000 });
+    check("templateDeleteWorks", !(await listed()).includes(KEPT), await listed());
+  });
+  templatesRun.server.boundary.assertClean();
+}
+
+try {
+  await run.start(scenario);
+  await confirmPricing();
+  await backFromAnUnfinishedQuote();
+  await quoteTemplates();
+  result.failed = failed;
+  if (failed.length) throw new Error("bad answer checks failed: " + JSON.stringify(failed, null, 1));
+  run.finish(result);
+} catch (error) {
+  console.log(JSON.stringify(result, null, 2));
+  run.fail(error);
+} finally {
+  await run.close();
+  await templatesRun.close();
+}

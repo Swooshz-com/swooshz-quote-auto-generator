@@ -146,6 +146,7 @@ const MAX_PRICING_REFERENCE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_REFERENCE_IMAGES = 8;
 const MAX_REFERENCE_IMAGE_MIB = 48;
 const MAX_REFERENCE_PDF_MIB = 48;
+const FILE_READ_MAX_MS = 60000;
 const MAX_REFERENCE_TOTAL_MIB = 128;
 const MAX_REFERENCE_PDF_PAGES = 96;
 const DEFAULT_DATE_LABEL = "Date:";
@@ -1664,6 +1665,7 @@ function startAnalysisElapsedTimer(startedAt = activeJobStartedAt()) {
 
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
 // An analysis that found nothing quotable in the uploads (owner, #250): AGENTS.md's request for booth renders.
+const ANALYSIS_UNREAD_MESSAGE = "The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis.";
 const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
 const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
@@ -2183,20 +2185,35 @@ async function referencePdfPages(images) {
   return pages;
 }
 
+// What staff chose, read whole, with the fingerprint of its content. A read that never ends fails at the limit, so
+// nothing waits on it for good; what it gives later is not used.
+async function readChosenFile(file) {
+  let timer = 0;
+  try {
+    const limit = new Promise((_resolve, reject) => {
+      timer = window.setTimeout(() => reject(new Error("The file took too long to read.")), FILE_READ_MAX_MS);
+    });
+    const [dataUrl, arrayBuffer] = await Promise.race([limit, Promise.all([
+      fileToDataUrl(file),
+      typeof file.arrayBuffer === "function" ? file.arrayBuffer() : Promise.resolve(null),
+    ])]);
+    const contentFingerprint = arrayBuffer
+      ? await sha256ContentFingerprint(arrayBuffer)
+      : await contentFingerprintFromDataUrl(dataUrl);
+    if (!contentFingerprint) throw new Error("Reference file content could not be verified.");
+    return { dataUrl, contentFingerprint };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function filesToImageEntries(files, limit = MAX_REFERENCE_IMAGES) {
   return Promise.all(
     Array.from(files)
       .filter(isAcceptedReferenceFile)
       .slice(0, limit)
       .map(async (file) => {
-        const [dataUrl, arrayBuffer] = await Promise.all([
-          fileToDataUrl(file),
-          typeof file.arrayBuffer === "function" ? file.arrayBuffer() : Promise.resolve(null),
-        ]);
-        const contentFingerprint = arrayBuffer
-          ? await sha256ContentFingerprint(arrayBuffer)
-          : await contentFingerprintFromDataUrl(dataUrl);
-        if (!contentFingerprint) throw new Error("Reference file content could not be verified.");
+        const { dataUrl, contentFingerprint } = await readChosenFile(file);
         return {
           name: file.name,
           type: referenceFileType({ name: file.name, type: file.type, data_url: dataUrl }),
@@ -2255,14 +2272,19 @@ async function withBrowserRecoveryFileOperation(operation) {
   try { return await operation(); } finally { state.browserRecoveryFileOperations -= 1; }
 }
 
+// The last file that could not be read, as staff were told of it.
+let unreadFileMessage = "";
+
 // A file staff chose counts as a change of the quote from then on, so the quote is not left or copied while the page
 // reads it. This comes first in what leaves or copies the quote: the sign-in can end and the quote can change during the
-// wait, so whatever the caller decides by is read after it.
+// wait, so whatever the caller decides by is read after it. Returns the message of a file that could not be read meanwhile.
 async function waitForDraftFileReads(loading) {
-  if (!state.browserRecoveryFileOperations || appIsBusy()) return;
+  if (!state.browserRecoveryFileOperations || appIsBusy()) return "";
+  unreadFileMessage = "";
   setDashboardLoadingState(true, loading);
   while (state.browserRecoveryFileOperations) await new Promise((resolve) => window.setTimeout(resolve, 50));
   setDashboardLoadingState(false);
+  return unreadFileMessage;
 }
 
 // Returns whether a file was added.
@@ -2291,7 +2313,8 @@ async function readImagesFromFiles(files) {
   try {
     images = await filesToImageEntries(referenceFiles, capacity);
   } catch {
-    setImageUploadStatus("The selected file could not be securely verified. Please try adding it again.");
+    unreadFileMessage = "The selected file could not be securely verified. Please try adding it again.";
+    setImageUploadStatus(unreadFileMessage);
     return;
   }
   if (!images.length) return;
@@ -4456,6 +4479,13 @@ class BrowserTabRecovery {
     try { this.window.localStorage.setItem(this.key(TAB_SEEN_STORAGE_KEY), String(this.now())); } catch { /* Best-effort mark. */ }
   }
 
+  // This tab goes on as a new one: what is stored under its earlier id stays there, files included.
+  leaveRecords() {
+    this.tabId = BrowserTabRecovery.newId(this.window);
+    this.write(this.sessionStore(), TAB_ID_SESSION_KEY, this.tabId);
+    this.touch();
+  }
+
   // The earlier build kept one shared copy; a new tab without a quote of its own adopts it once and removes it.
   adoptLegacyRecords() {
     const storage = this.window.localStorage;
@@ -4477,7 +4507,8 @@ class BrowserTabRecovery {
 
   // Removes the records of tabs not seen for a day. Returns their ids, so their stored files go too. A tab holding work
   // its quote refused keeps everything: that tab (one the browser discarded or froze, or a computer asleep for a day)
-  // reopens it with the "Quote not saved" dialog. Logout and another sign-in still remove it (removeAllRecords).
+  // reopens it with the "Quote not saved" dialog. So does a tab whose copy cannot be read. Logout and another sign-in
+  // still remove both (removeAllRecords).
   removeIdleTabRecords() {
     const storage = this.window.localStorage;
     const idle = new Set();
@@ -4492,7 +4523,7 @@ class BrowserTabRecovery {
       for (const [tabId, keys] of byTab) {
         const seen = Number(storage.getItem(`${TAB_SEEN_STORAGE_KEY}:${tabId}`));
         if (Number.isFinite(seen) && seen > 0 && this.now() - seen <= TAB_RECORD_MAX_IDLE_MS) continue;
-        if (this.holdsHeldQuote(storage, tabId)) continue;
+        if (this.holdsKeptQuote(storage, tabId)) continue;
         keys.forEach((key) => storage.removeItem(key));
         idle.add(tabId);
       }
@@ -4502,10 +4533,9 @@ class BrowserTabRecovery {
     return [...idle];
   }
 
-  holdsHeldQuote(storage, tabId) {
-    let record = null;
-    try { record = JSON.parse(storage.getItem(`${this.quoteRecordKey}:${tabId}`)); } catch { return false; }
-    return Boolean(record && typeof record === "object" && this.isHeldQuote(record));
+  holdsKeptQuote(storage, tabId) {
+    const { unreadable, value } = BrowserTabRecovery.readRecord(storage, `${this.quoteRecordKey}:${tabId}`);
+    return unreadable || Boolean(value && this.isHeldQuote(value));
   }
 
   // Every tab's records and the earlier build's copy: Logout and a change of signed-in user. keepOwn leaves this tab's
@@ -4534,9 +4564,9 @@ class BrowserTabRecovery {
     try {
       for (const key of BrowserTabRecovery.storageKeys(storage)) {
         if (!legacy.has(key) && !this.tabIdOfKey(key)) continue;
-        let record = null;
-        try { record = JSON.parse(storage.getItem(key)); } catch { continue; }
-        const recordScope = record && typeof record === "object" ? record.browserRecoveryScope : "";
+        const { value, text } = BrowserTabRecovery.readRecord(storage, key);
+        // A record cut short still names its sign-in near its start.
+        const recordScope = value ? value.browserRecoveryScope : text.match(/"browserRecoveryScope":"([^"\\]+)"/)?.[1];
         if (typeof recordScope === "string" && recordScope && recordScope !== scope) return true;
       }
     } catch {
@@ -4603,6 +4633,18 @@ class BrowserTabRecovery {
     try { store?.setItem(key, value); } catch { /* Without sessionStorage each page load is a new tab. */ }
   }
 
+  // What is stored under key. value is the record, or null; unreadable says something is, or may be, there that is not
+  // one: cut short, not an object, or kept back by the browser.
+  static readRecord(storage, key) {
+    let text = null;
+    try { text = storage.getItem(key); } catch { return { value: null, text: "", unreadable: true }; }
+    if (!text || text === "null") return { value: null, text: "", unreadable: false };
+    let value = null;
+    try { value = JSON.parse(text); } catch { /* Unreadable below. */ }
+    if (!value || typeof value !== "object" || Array.isArray(value)) value = null;
+    return { value, text, unreadable: !value };
+  }
+
   static storageKeys(storage) {
     const keys = [];
     for (let index = 0; index < storage.length; index += 1) keys.push(storage.key(index));
@@ -4638,13 +4680,12 @@ function tabRecordKey(name) {
   return browserTabRecovery.key(name);
 }
 
+function savedQuoteCopy() {
+  return BrowserTabRecovery.readRecord(window.localStorage, tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+}
+
 function safeSessionJson() {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "null");
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
+  return savedQuoteCopy().value;
 }
 
 function buildWorkspaceViewSnapshot() {
@@ -4872,6 +4913,7 @@ function sessionFileKeysOfCopy(copy) {
 }
 
 // The stored-file keys every tab's quote copy, and the earlier build's copy, still names; exceptOwn leaves out this tab's.
+// Null when a copy, or the storage, cannot be read: any file may then still be named.
 function sessionFileKeysNamedByCopies({ exceptOwn = false } = {}) {
   const keys = new Set();
   const legacyQuoteKey = LEGACY_TAB_RECORD_KEYS[QUOTE_SESSION_STORAGE_KEY];
@@ -4879,12 +4921,12 @@ function sessionFileKeysNamedByCopies({ exceptOwn = false } = {}) {
     for (const storageKey of BrowserTabRecovery.storageKeys(window.localStorage)) {
       if (!storageKey.startsWith(`${QUOTE_SESSION_STORAGE_KEY}:`) && storageKey !== legacyQuoteKey) continue;
       if (exceptOwn && storageKey === tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) continue;
-      let copy = null;
-      try { copy = JSON.parse(window.localStorage.getItem(storageKey)); } catch { continue; }
-      sessionFileKeysOfCopy(copy).forEach((key) => keys.add(key));
+      const { value, unreadable } = BrowserTabRecovery.readRecord(window.localStorage, storageKey);
+      if (unreadable) return null;
+      sessionFileKeysOfCopy(value).forEach((key) => keys.add(key));
     }
   } catch {
-    // Unreadable storage names nothing; the earlier build's files then all go.
+    return null;
   }
   return keys;
 }
@@ -4937,7 +4979,7 @@ class EarlierSessionFileStore {
   }
 
   // Reads the whole store once and tells whether it holds a file saved under another sign-in's scope. When it holds none,
-  // the files no quote copy names (named, read when the store answers) are removed.
+  // the files no quote copy names (named, read when the store answers; null when that is not known) are removed.
   async sweep(scope, named) {
     let otherScope = false;
     await this.run((store) => {
@@ -4951,7 +4993,7 @@ class EarlierSessionFileStore {
           otherScope = true;
           return;
         }
-        if (!kept.has(String(cursor.value?.session_file_key || ""))) cursor.delete();
+        if (kept && !kept.has(String(cursor.value?.session_file_key || ""))) cursor.delete();
         cursor.continue();
       };
     });
@@ -5007,6 +5049,7 @@ async function moveEarlierSessionFiles(files, scope, recoveryEpoch) {
     return; // Not moved: the files stay for the next refresh.
   }
   const namedElsewhere = sessionFileKeysNamedByCopies({ exceptOwn: true });
+  if (!namedElsewhere) return;
   await earlierSessionFiles.remove(files.map((file) => file.session_file_key).filter((key) => !namedElsewhere.has(key)));
 }
 
@@ -6480,14 +6523,18 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
 }
 
 async function restoreSessionState() {
-  const saved = safeSessionJson();
-  const currentScope = currentBrowserRecoveryScope();
-  if (!saved) {
-    await clearSessionFiles().catch(() => {});
+  const { value: saved, unreadable } = savedQuoteCopy();
+  if (saved && saved.browserRecoveryScope !== currentBrowserRecoveryScope()) {
+    await purgeBrowserRecoveryState();
     return false;
   }
-  if (saved.version !== QUOTE_SESSION_STATE_VERSION || saved.browserRecoveryScope !== currentScope) {
-    await purgeBrowserRecoveryState();
+  if (unreadable || (saved && saved.version !== QUOTE_SESSION_STATE_VERSION)) {
+    // Work this page cannot read is not this page's to delete (#209).
+    browserTabRecovery.leaveRecords();
+    return false;
+  }
+  if (!saved) {
+    await clearSessionFiles().catch(() => {});
     return false;
   }
   const restored = await applyQuoteSessionSnapshot(saved, { suppressAutomaticOperations: authenticationRecoveryMarkerPresent() });
@@ -16423,9 +16470,8 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
         }, { isCurrent, sessionId, persistSession: false });
         if (!isCurrent()) return conflict(true);
         if (result.ok) {
-          const rows = result.data?.line_items;
-          if (!Array.isArray(rows) || !rows.every(isPlainObject)) return conflict();
-          acknowledgedRows = rows.map(normalizeLineItem);
+          if (!pricedRowsAreComplete(payload.line_items)(result.data || {})) return conflict();
+          acknowledgedRows = result.data.line_items.map(normalizeLineItem);
           const acknowledgement = pricingSelectionAcknowledgement(result.data, sessionId, expectedVersion, selections, acknowledgedRows);
           if (!acknowledgement) return conflict();
           rememberPricingSelectionAcknowledgement(acknowledgement, draftKey);
@@ -16457,10 +16503,12 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
     }
   }
   if (!result) {
-    result = await postJson("/api/line-items/normalize", buildLineItemNormalizePayload(), { isCurrent: isSessionCurrent, sessionId });
+    const url = "/api/line-items/normalize";
+    const payload = buildLineItemNormalizePayload();
+    result = ownAnswer(url, await postJson(url, payload, { isCurrent: isSessionCurrent, sessionId }), pricedRowsAreComplete(payload.line_items));
     if (!isSessionCurrent()) return conflict(true);
   }
-  if (!result.ok || !Array.isArray(result.data.line_items)) return result;
+  if (!result.ok) return result;
   state.pricingIssues = (Array.isArray(result.data.selections) ? result.data.selections : [])
     .filter((entry) => entry?.status === "refused" && typeof entry.source_basis_line_id === "string" && pricingSelectionRefusalReason(entry.reason))
     .map((entry) => ({ source_basis_line_id: entry.source_basis_line_id, reason: entry.reason }));
@@ -16917,8 +16965,45 @@ async function jsonFromResponse(response, options = {}) {
         errors: genericFailureMessages({ error_reference: errorReference }),
       };
     }
-    return { status: "failed", errors: genericFailureMessages() };
+    return { status: "failed", response_parse_failed: true, errors: genericFailureMessages() };
   }
+}
+
+// The app's own complete answer, or a failure (#209). isComplete(data) says whether a success holds everything this
+// request is answered with. An answer that is not the app's JSON, is cut short or lacks a part (a proxy's page, {}, a
+// 404 from something else) tells nothing about what the server did: it comes back failed, with `unread` true and no
+// status, so the caller keeps what staff had. The app's own refusal (its status or error text) passes through.
+function ownAnswer(url, result, isComplete) {
+  const { ok, data, status } = result;
+  const read = isPlainObject(data) && data.fetch_failed !== true && data.response_parse_failed !== true;
+  const refusal = () => typeof data.status === "string"
+    || (typeof data.error === "string" && (status !== 404 || data.error === "Not found"));
+  if (read && (ok ? isComplete(data) : refusal())) return { ...result, unread: false };
+  if (data?.fetch_failed === true) return { ...result, ok: false, status: 0, unread: true };
+  const errorReference = newClientErrorReference();
+  logClientEvent("client_error", { url, reason: "unreadable_answer", status, error_reference: errorReference });
+  return {
+    ok: false,
+    status: 0,
+    unread: true,
+    data: { status: "failed", error_reference: errorReference, errors: genericFailureMessages({ error_reference: errorReference }) },
+  };
+}
+
+// The app's answer to pricing the sent rows is whole when each one is priced or named as left out on purpose.
+function pricedRowsAreComplete(sentRows) {
+  const idOf = (row) => String(row?.source_basis_line_id || "");
+  return (data) => {
+    if (data.status !== "normalized" || !Array.isArray(data.line_items) || !data.line_items.every(isPlainObject)) return false;
+    const answered = [...data.line_items.map(idOf), ...(Array.isArray(data.unquoted_line_ids) ? data.unquoted_line_ids : [])];
+    const counts = new Map();
+    answered.forEach((id) => counts.set(id, (counts.get(id) || 0) + 1));
+    return sentRows.every((row) => {
+      const left = counts.get(idOf(row)) || 0;
+      counts.set(idOf(row), left - 1);
+      return left > 0;
+    });
+  };
 }
 
 
@@ -17156,7 +17241,7 @@ async function postJson(url, payload, options = {}) {
       status: response.status,
       ...(failure
         ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
-        : { errors: data.errors || [] }),
+        : { errors: data?.errors || [] }),
     });
   }
   return { ok: response.ok, data, status: response.status };
@@ -17196,7 +17281,7 @@ async function getJson(url, options = {}) {
       status: response.status,
       ...(failure
         ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
-        : { error_reference: errorReferenceFrom(data), errors: data.errors || [] }),
+        : { error_reference: errorReferenceFrom(data), errors: data?.errors || [] }),
     });
   }
   return { ok: response.ok, data, status: response.status };
@@ -18011,31 +18096,21 @@ function hasCurrentQuoteDraft() {
   return quoteDraftShouldPersistToDashboard();
 }
 
+// True once the server says the quote is gone: deleted now, or already not there.
 async function deleteQuoteSessionRecord(sessionId = "") {
-  const safeSessionId = safeQuoteSessionId(sessionId);
-  if (!safeSessionId) return true;
-  const headers = {};
-  if (state.csrfToken) headers[state.csrfHeaderName] = state.csrfToken;
-  try {
-    const response = await fetch(`/api/quote-sessions/${encodeURIComponent(safeSessionId)}`, {
-      method: "DELETE",
-      headers,
-    });
-    if (await recoverFromAuthenticationResponse(response)) return false;
-    return response.ok || response.status === 404;
-  } catch (error) {
-    const errorReference = newClientErrorReference();
-    logClientEvent("client_error", fetchFailureLogDetails(`/api/quote-sessions/${safeSessionId}`, { error_reference: errorReference }));
-    return false;
-  }
+  if (!safeQuoteSessionId(sessionId)) return true;
+  const { ok, status, data } = await deleteQuoteSessionById(sessionId);
+  return ok || (status === 404 && data.status === "not_found");
 }
 
+// False when the quote stays: one opened only to read, an open Output edit, or a delete the server did not confirm.
 async function discardCurrentQuoteDraftSession() {
   // Discarding deletes the quote on the server: never one opened only to read.
   if (state.quoteViewOnly || commitActiveOutputEditor() === "blocked") return false;
-  await deleteQuoteSessionRecord(state.quoteSessionId);
+  if (!await deleteQuoteSessionRecord(state.quoteSessionId)) return false;
   clearSessionState();
   resetCurrentQuoteDraftState();
+  return true;
 }
 
 function setDashboardLoadingState(isLoading = false, options = {}) {
@@ -18074,10 +18149,15 @@ function showDashboard(options = {}) {
 
 async function returnToDashboard() {
   const loading = { title: "Opening dashboard", message: "Saving the current quote and refreshing the session list." };
-  await waitForDraftFileReads(loading);
+  const unreadFile = await waitForDraftFileReads(loading);
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
+  if (unreadFile) {
+    // The quote is about to be left without that file: stay, so staff see it and can choose the file again.
+    renderMessages([unreadFile], "error");
+    return;
+  }
   // While this page holds work it cannot save, Back to Dashboard and the brand ask every time and stay on the quote
   // until staff choose Save as a new quote or Reopen (#209).
   if (quoteSaveConflict.report()) return;
@@ -18103,7 +18183,13 @@ async function returnToDashboard() {
         showDashboard();
         return;
       }
-      await discardCurrentQuoteDraftSession();
+      if (!await discardCurrentQuoteDraftSession()) {
+        syncControlStates();
+        if (!state.isPageUnloading && !authenticationRecoveryNavigating()) {
+          showQuoteSessionDeleteNotConfirmedModal(quoteSessionDeleteOutcomeMessage({ total: 1, deleted: 0, listed: 1, missing: 0, listRead: true }));
+        }
+        return;
+      }
       dashboardLoadStarted = true;
       showDashboard();
       return;
@@ -19415,11 +19501,10 @@ async function deleteQuoteSessionById(sessionId) {
       return { ok: false, data, authenticationRecovery: true };
     }
   } catch (error) {
-    return { ok: false, data: error };
+    return postJsonFetchFailure(url);
   }
-  // Only the server's own word counts: a 404 also answers for a held quote or one this user may not delete, and a
-  // reply cut off before its end says nothing.
-  return { ok: response.ok && data?.status === "deleted", data };
+  // A 404 also answers for a held quote or one this user may not delete, so it is not a delete.
+  return ownAnswer(url, { ok: response.ok, data, status: response.status }, (answer) => answer.status === "deleted");
 }
 
 function dropDeletedQuoteSession(sessionId) {
@@ -19889,52 +19974,89 @@ async function startJob(type, payload, options = {}) {
   });
 }
 
-async function pollJob(jobId, onStatus) {
+// A job's answer is whole when it is this job's, with a known status and, once there is one, its result.
+function jobAnswerIsComplete(jobId) {
+  return (data) => data.job_id === jobId && (["queued", "running", "blocked", "failed"].includes(data.status)
+    || (FINAL_JOB_STATUSES.has(data.status) && isPlainObject(data.result)));
+}
+
+// How the job is doing, asked again up to a limit while the answer cannot be read or the server fails. At the limit
+// `unanswered` is true: the job may still be running. startUnconfirmed: the answer to its start was lost, so a job the
+// server does not know yet is asked for again too.
+async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
   const maxFetchFailures = 4;
-  let fetchFailures = 0;
-  while (jobId) {
-    const url = `/api/jobs/${encodeURIComponent(jobId)}`;
-    const { ok, data } = await getJson(url, { logFetchFailure: false });
-    if (!ok) {
-      if (data?.page_unloading) return { ok, data, aborted: true };
-      if (data?.fetch_failed && fetchFailures < maxFetchFailures) {
-        fetchFailures += 1;
-        if (typeof onStatus === "function") onStatus({ status: "retrying", fetch_failures: fetchFailures });
-        await delay(Math.min(1000 * fetchFailures, 4000));
-        continue;
-      }
+  const url = `/api/jobs/${encodeURIComponent(jobId)}`;
+  for (let fetchFailures = 1; ; fetchFailures += 1) {
+    const { ok, data, status, unread } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), jobAnswerIsComplete(jobId));
+    if (ok) return { ok, data };
+    if (data?.page_unloading) return { ok, data, aborted: true };
+    const unanswered = unread || status >= 500 || status === 429;
+    const unknown = status === 404;
+    if (!unanswered && !(unknown && startUnconfirmed)) return { ok, data, unknown };
+    if (fetchFailures > maxFetchFailures) {
       if (data?.fetch_failed) {
-        logClientEvent("client_error", fetchFailureLogDetails(url, {
-          error_reference: errorReferenceFrom(data),
-          attempts: fetchFailures + 1,
-        }));
+        logClientEvent("client_error", fetchFailureLogDetails(url, { error_reference: errorReferenceFrom(data), attempts: fetchFailures }));
       }
-      return { ok, data };
+      return { ok, data, unanswered, unknown };
     }
-    fetchFailures = 0;
-    if (typeof onStatus === "function") onStatus(data);
-    if (FINAL_JOB_STATUSES.has(data.status)) return { ok: true, data };
+    if (typeof onStatus === "function") onStatus({ status: "retrying", fetch_failures: fetchFailures });
+    await delay(Math.min(1000 * fetchFailures, 4000));
+  }
+}
+
+async function pollJob(jobId, onStatus) {
+  while (jobId) {
+    const answer = await readJob(jobId, { onStatus });
+    if (!answer.ok) return answer;
+    if (typeof onStatus === "function") onStatus(answer.data);
+    if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
     await delay(900);
   }
   return { ok: false, data: { status: "failed", errors: genericFailureMessages() } };
 }
 
 function isInterruptedJobPoll(polled) {
-  return Boolean(polled?.aborted || polled?.data?.fetch_failed);
+  return Boolean(polled?.aborted || polled?.unanswered);
 }
 
+// Starts an analysis once (#209). When the answer to the start is lost, the job is asked for under the ID this page sent
+// and never started again: found, it goes on; not there, the start failed; no answer, it may be running (unanswered).
+async function startDraftJob(payload, jobId) {
+  const started = ownAnswer("/api/jobs", await startJob("draft", payload, { jobId }), (data) => typeof data.job_id === "string" && Boolean(data.job_id));
+  if (started.ok || started.data?.page_unloading || !(started.unread || started.status >= 500)) return started;
+  const found = await readJob(jobId, { startUnconfirmed: true });
+  return found.unknown ? started : found;
+}
+
+// The job could not be read, so it stays in the page: staff check it again, and no new analysis starts by itself.
 function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
   const data = polled?.data || polled || {};
   if (jobType === "draft") {
     state.isAnalysisRunning = false;
-    showAiFailureBanner(genericFailureMessage(data));
-    setWorkflowStage("analyzing");
+    showQuoteBeforeAnalysis();
+    clearAiFailureBanner();
+    const reference = errorReferenceFrom(data);
+    renderMessages([reference ? `${ANALYSIS_UNREAD_MESSAGE} Reference: ${reference}.` : ANALYSIS_UNREAD_MESSAGE], "error", { source: "analysis" });
   } else {
     state.isGenerating = false;
     setResultStatus("Connection interrupted", "is-warn");
     renderMessages(genericFailureMessages(data), "error");
   }
   syncControlStates();
+}
+
+// The analysis kept because its answer could not be read. Checking it again reads its result and starts nothing.
+function unreadDraftJob() {
+  if (appIsBusy() || state.activeJob?.type !== "draft" || state.pricingDraftVersion === false) return null;
+  return normalizeActiveJob(state.activeJob, { restoring: true });
+}
+
+// The Quote Basis step as it was before an analysis that left nothing to use.
+function showQuoteBeforeAnalysis() {
+  setWorkflowStage(restoredWorkflowStage());
+  if ((state.blockingClarificationQuestions || []).length) renderClarificationQuestions();
+  else if (state.quoteBasisSections.some((section) => (section.lines || []).length)) updateQuoteBasisCard(state.draftSource || "restored");
+  else renderBasisEmptyState();
 }
 
 function logClientEvent(event, details = {}) {
@@ -19998,6 +20120,7 @@ function syncControlStates() {
 
 async function handleDraftBasis(options = {}) {
   if (state.isAnalysisRunning) return;
+  if (unreadDraftJob()) { await resumeSavedJob(); return; }
   // Keep the operator's standard row decisions before a clarification or failed analysis clears the basis.
   state.standardServiceRows = currentStandardServiceDecisions();
   const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
@@ -20036,9 +20159,8 @@ async function handleDraftBasis(options = {}) {
   state.activeJob = operation;
   saveSessionState();
   state.isAnalysisRunning = true;
+  if (state.aiFailed) state.draftSource = "";
   state.aiFailed = false;
-  state.draftSource = "";
-  state.lastAnalysisMode = analysisMode;
   clearAiFailureBanner();
   setWorkflowStage("analyzing");
   showAiRunningBanner(runningMessage, analysisRequestedAt);
@@ -20064,11 +20186,17 @@ async function handleDraftBasis(options = {}) {
     return;
   }
 
-  const started = await startJob("draft", buildPayload({
+  const started = await startDraftJob(buildPayload({
     analysisMode,
     includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
     includeDraftContext: hasFeedback,
-  }), { jobId: operation.id });
+  }), operation.id);
+  if (started.unanswered) {
+    state.activeJob = { ...operation, phase: "running" };
+    handleInterruptedJobPoll("draft", started);
+    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_unanswered" });
+    return;
+  }
   const startedRunId = safeGenerationRunId(started.data?.generation_run_id || "");
   if (startedRunId) transitionGenerationContext(synchronizedSessionId, startedRunId);
   if (!started.ok) {
@@ -20099,11 +20227,23 @@ async function handleDraftBasis(options = {}) {
     return;
   }
   const startedAt = started.data.created_at || analysisRequestedAt;
-  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt };
+  state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId };
   showAiRunningBanner(runningMessage, startedAt);
   saveSessionState();
 
-  const polled = await pollJob(state.activeJob.id);
+  const startedJob = state.activeJob;
+  const polled = await pollJob(startedJob.id);
+  await completeDraftJob(startedJob, polled, quoteCommercialSnapshot);
+}
+
+// What an analysis leaves on the page, the same with and without a refresh in between (#209). A result is used only when
+// it is this job's run, its pricing reference is still the current one and it holds a quote basis with items; otherwise
+// the quote stays as it was.
+async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
+  const finish = (reason) => {
+    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason });
+    syncControlStates();
+  };
   if (polled.aborted) {
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_poll_aborted" });
     return;
@@ -20116,19 +20256,19 @@ async function handleDraftBasis(options = {}) {
   state.isAnalysisRunning = false;
   clearActiveJob();
 
-  const finishedResult = polled.data.result || {};
-  const finishedRunId = safeGenerationRunId(
-    finishedResult.generation_run_id || polled.data.generation_run_id || "",
-  );
-  if (!finishedRunId || finishedRunId !== startedRunId) {
-    transitionGenerationContext(synchronizedSessionId, "");
-    setWorkflowStage("ready_to_analyze");
+  const data = polled.data.result || {};
+  const jobRunId = safeGenerationRunId(polled.data.generation_run_id || "");
+  const finishedRunId = safeGenerationRunId(data.generation_run_id || "") || jobRunId;
+  // A copy saved before the start was answered has no run yet: the job itself names it.
+  const expectedRunId = safeGenerationRunId(job.generationRunId || "") || jobRunId;
+  if (polled.ok && (!finishedRunId || finishedRunId !== expectedRunId)) {
+    transitionGenerationContext(state.quoteSessionId, "");
+    showQuoteBeforeAnalysis();
     showAiFailureBanner();
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_run_link_mismatch" });
-    syncControlStates();
+    finish("draft_run_link_mismatch");
     return;
   }
-  transitionGenerationContext(synchronizedSessionId, finishedRunId);
+  transitionGenerationContext(state.quoteSessionId, finishedRunId);
 
   if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
     applyDraftPricingReferenceReview(polled.data.result || polled.data);
@@ -20144,48 +20284,53 @@ async function handleDraftBasis(options = {}) {
     } else {
       showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
     }
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_poll_failed" });
-    syncControlStates();
+    finish("draft_poll_failed");
     return;
   }
 
-  const data = polled.data.result || {};
   if (!await draftPricingReferenceBasisIsCurrent(data.pricing_reference_basis)) {
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_pricing_reference_changed" });
     setWorkflowStage("details_review");
     showAiBlockedBanner(QUOTE_COMMERCIAL_REVIEW_MESSAGE);
-    syncControlStates();
+    finish("draft_pricing_reference_changed");
     return;
   }
+  const resultMode = normalizeAnalysisMode(data.analysis_mode || job.analysisMode);
   if (Array.isArray(data.blocking_clarification_questions) && data.blocking_clarification_questions.length) {
+    state.lastAnalysisMode = resultMode;
     clearAiFailureBanner();
     openBlockingClarifications(data.blocking_clarification_questions, data.analysis_findings || state.analysisFindings || [], data.project || state.boothDimensions || {});
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_blocking_clarification" });
     await saveQuoteSessionDraftState({ quoteGenerated: false });
     return;
   }
-  const hasFinalBasis = Array.isArray(data.quote_basis_sections) && data.quote_basis_sections.length && Array.isArray(data.line_items) && data.line_items.length;
-  if (options.finalAfterClarifications && !hasFinalBasis) {
-    renderClarificationQuestions();
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_missing_final_basis" });
-    return;
-  }
-  state.blockingClarificationQuestions = [];
-  state.analysisFindings = data.analysis_findings || [];
+  const usable = normalizeQuoteBasisSections(data.quote_basis_sections || []).some((section) => (section.lines || []).length)
+    && Array.isArray(data.line_items) && data.line_items.length > 0;
   const aiFailed = Boolean(data.ai_failed || polled.data.status === "degraded" || (data.source === "local" && Array.isArray(data.warnings) && data.warnings.length));
-  if (aiFailed) {
+  const holdsWork = state.lineItems.length > 0 || (state.blockingClarificationQuestions || []).length > 0;
+  if (aiFailed && !holdsWork) {
+    state.blockingClarificationQuestions = [];
+    state.analysisFindings = data.analysis_findings || [];
+    state.lastAnalysisMode = resultMode;
     showAiFailedDraftState(data);
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_ai_failed" });
     await saveQuoteSessionDraftState({ quoteGenerated: false });
     return;
   }
+  if (aiFailed || !usable) {
+    showQuoteBeforeAnalysis();
+    showAiFailureBanner(aiAnalysisFailureMessage(data));
+    finish("draft_without_usable_basis");
+    return;
+  }
+  state.blockingClarificationQuestions = [];
+  state.analysisFindings = data.analysis_findings || [];
   applyDraftBasis(data);
-  applyDraftLineItems(data.line_items || []);
+  applyDraftLineItems(data.line_items);
   applyStandardServiceRows();
   state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
   state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
   state.draftSource = data.source || "";
-  state.lastAnalysisMode = normalizeAnalysisMode(data.analysis_mode || analysisMode);
+  state.lastAnalysisMode = resultMode;
   captureOriginalAnalysisSnapshot(data);
   state.aiFailed = false;
   restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_success" });
@@ -20578,6 +20723,22 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
 async function ensureSavedServerJobStarted(activeJob) {
   if (activeJob.phase !== "starting") return { ok: true, data: { job_id: activeJob.id } };
   const isDraft = activeJob.type === "draft";
+  const running = (started) => {
+    state.activeJob = {
+      ...activeJob,
+      id: started.data.job_id || activeJob.id,
+      phase: "running",
+      startedAt: started.data.created_at || activeJob.startedAt,
+      ...(isDraft ? { generationRunId: safeGenerationRunId(started.data.generation_run_id || "") } : {}),
+    };
+    saveSessionState();
+    return started;
+  };
+  if (isDraft) {
+    // The page was refreshed before the start was answered: the server may hold the job already.
+    const found = await readJob(activeJob.id);
+    if (!found.unknown) return found.ok ? running(found) : found;
+  }
   const viewPdf = activeJob.type === "generate_pdf" || activeJob.viewPdf === true;
   if (["generate", "generate_pdf"].includes(activeJob.type)) {
     if (Object.prototype.hasOwnProperty.call(activeJob, "outputRowsSchema")
@@ -20627,16 +20788,8 @@ async function ensureSavedServerJobStarted(activeJob) {
     state.activeJob = activeJob;
     saveSessionState();
   }
-  const started = await startJob(activeJob.type, payload, { jobId: activeJob.id });
-  if (!started.ok) return started;
-  state.activeJob = {
-    ...activeJob,
-    id: started.data.job_id || activeJob.id,
-    phase: "running",
-    startedAt: started.data.created_at || activeJob.startedAt,
-  };
-  saveSessionState();
-  return started;
+  const started = isDraft ? await startDraftJob(payload, activeJob.id) : await startJob(activeJob.type, payload, { jobId: activeJob.id });
+  return started.ok ? running(started) : started;
 }
 
 async function resumeSavedJob() {
@@ -20693,6 +20846,12 @@ async function resumeSavedJob() {
     const restarted = await ensureSavedServerJobStarted(activeJob);
     if (!restarted.ok) {
       if (restarted.data?.page_unloading) return;
+      if (isInterruptedJobPoll(restarted)) {
+        state.activeJob = { ...activeJob, phase: "running" };
+        handleInterruptedJobPoll("draft", restarted);
+        restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_unanswered" });
+        return;
+      }
       state.isAnalysisRunning = false;
       clearActiveJob();
       setWorkflowStage("ready_to_analyze");
@@ -20712,49 +20871,7 @@ async function resumeSavedJob() {
         saveSessionState();
       }
     });
-    if (polled.aborted) {
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_poll_aborted" });
-      return;
-    }
-    if (isInterruptedJobPoll(polled)) {
-      handleInterruptedJobPoll("draft", polled);
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_poll_interrupted" });
-      return;
-    }
-    state.isAnalysisRunning = false;
-    clearActiveJob();
-
-    if (!polled.ok || ["blocked", "failed"].includes(polled.data.status)) {
-      setWorkflowStage("ready_to_analyze");
-      showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_failed" });
-      syncControlStates();
-      return;
-    }
-
-    const data = polled.data.result || {};
-    const aiFailed = Boolean(data.ai_failed || polled.data.status === "degraded" || (data.source === "local" && Array.isArray(data.warnings) && data.warnings.length));
-    if (aiFailed) {
-      showAiFailedDraftState(data);
-      restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_ai_failed" });
-      await saveQuoteSessionDraftState({ quoteGenerated: false });
-      return;
-    }
-    applyDraftBasis(data);
-    applyDraftLineItems(data.line_items || []);
-    applyStandardServiceRows();
-    state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
-    state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
-    state.draftSource = data.source || "";
-    captureOriginalAnalysisSnapshot(data);
-    state.aiFailed = false;
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_success" });
-    setWorkflowStage("basis_review");
-    clearAiFailureBanner();
-    updateQuoteBasisCard(data.source);
-    setSidePanel("basis", { force: true });
-    syncControlStates();
-    await saveQuoteSessionDraftState({ quoteGenerated: false });
+    await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);
     return;
   }
 
@@ -20883,6 +21000,10 @@ async function checkHealth() {
 }
 
 function requestStartAnalysis(mode = "standard") {
+  if (unreadDraftJob()) {
+    void resumeSavedJob();
+    return;
+  }
   const reason = startAnalysisBlockReason();
   if (reason) {
     showBlockedAction(reason);
@@ -22055,18 +22176,14 @@ function wireEvents() {
       return;
     }
     if (file) {
-      const [dataUrl, arrayBuffer] = await Promise.all([
-        fileToDataUrl(file),
-        typeof file.arrayBuffer === "function" ? file.arrayBuffer() : Promise.resolve(null),
-      ]);
-      const contentFingerprint = arrayBuffer
-        ? await sha256ContentFingerprint(arrayBuffer)
-        : await contentFingerprintFromDataUrl(dataUrl);
-      if (!contentFingerprint) {
-        renderPresetStatus("The selected logo could not be securely verified. Please try adding it again.");
+      const read = await readChosenFile(file).catch(() => null);
+      if (!read) {
+        unreadFileMessage = "The selected logo could not be securely verified. Please try adding it again.";
+        renderPresetStatus(unreadFileMessage);
         event.target.value = "";
         return;
       }
+      const { dataUrl, contentFingerprint } = read;
       state.headerLogo = {
         name: file.name,
         type: file.type,
@@ -23741,7 +23858,8 @@ class QuoteTemplatesSettings {
     const template = this.template(id);
     if (!template) return;
     this.renderList();
-    const { ok, data } = await this.api.post(`${QT_API}/default`, { template_id: id });
+    const url = `${QT_API}/default`;
+    const { ok, data } = ownAnswer(url, await this.api.post(url, { template_id: id }), (answer) => answer.status === "saved" && answer.default_template_id === id);
     if (!ok) {
       this.setBanner(this.el("qtListStatus"), "Not changed.", this.failureText(data));
       this.focusRow(id);
@@ -23903,15 +24021,18 @@ class QuoteTemplatesSettings {
     this.setSaveBusy(true);
     this.el("qtSaveError").hidden = true;
     const definition = editor.draft.toDefinition(name);
-    const { ok, status, data } = editor.mode === "edit"
-      ? await this.api.post(`${QT_API}/${encodeURIComponent(editor.id)}`, { definition, save_number: editor.saveNumber })
-      : await this.api.post(QT_API, { definition });
+    const url = editor.mode === "edit" ? `${QT_API}/${encodeURIComponent(editor.id)}` : QT_API;
+    const { ok, status, data, unread } = ownAnswer(
+      url,
+      await this.api.post(url, editor.mode === "edit" ? { definition, save_number: editor.saveNumber } : { definition }),
+      (answer) => answer.status === "saved" && Boolean(answer.template?.id) && (editor.mode !== "edit" || answer.template.id === editor.id),
+    );
     this.setSaveBusy(false);
     if (this.editor !== editor) return;
     if (!ok) {
       this.showSaveError(this.saveFailureText(status, data));
-      // The list behind the editor is out of date, so "All templates" shows what is saved now.
-      if (status === 409 || status === 404) this.loadList();
+      // The list behind the editor is, or may be, out of date, so "All templates" shows what is saved now.
+      if (status === 409 || status === 404 || unread) this.loadList();
       return;
     }
     this.closeEditor();
@@ -24719,7 +24840,8 @@ class QuoteTemplatesSettings {
     this.deleteBusy = true;
     this.el("qtDeleteConfirm").disabled = true;
     this.setNotice(this.el("qtDeleteError"), "");
-    const { ok, status, data } = await this.api.delete(`${QT_API}/${encodeURIComponent(target.id)}?save_number=${encodeURIComponent(target.saveNumber)}`);
+    const url = `${QT_API}/${encodeURIComponent(target.id)}?save_number=${encodeURIComponent(target.saveNumber)}`;
+    const { ok, status, data } = ownAnswer(url, await this.api.delete(url), (answer) => answer.status === "deleted");
     this.deleteBusy = false;
     if (!ok) {
       // Changed or gone: this dialog no longer shows what would be deleted, so Delete stays off until it is opened again.
@@ -24742,7 +24864,7 @@ class QuoteTemplatesSettings {
 async function quoteTemplateDeleteRequest(url) {
   try {
     const response = await fetch(url, { method: "DELETE", headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {} });
-    const data = await response.json().catch(() => ({}));
+    const data = await jsonFromResponse(response);
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };
     return { ok: response.ok, status: response.status, data };
   } catch (error) {

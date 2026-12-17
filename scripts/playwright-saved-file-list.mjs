@@ -836,6 +836,48 @@ try {
     check("aFileStillBeingReadIsSavedBeforeLeaving", out.files === 2 && out.leaving === "dashboard" && same(out.server, withNewRender), out);
   }));
 
+  // PR 568 G2 L11: the same for a logo still being read.
+  await scenarioStep("aLogoStillBeingReadIsSavedBeforeLeaving", () => inBrowser(async (page) => {
+    await run.openDashboardQuote(page, quote);
+    await stepTab(page, "quote_company");
+    await readSlowly(page, 5000);
+    await page.locator("#headerLogoInput").setInputFiles(await picture(page, "new-logo", 99, 200, 80));
+    const out = result.logoStillRead = { logo: await page.evaluate(() => state.headerLogo?.name || "") };
+    out.leaving = await pressBack(page, { atOnce: true });
+    out.server = await serverFiles(page);
+    check("aLogoStillBeingReadIsSavedBeforeLeaving", out.logo !== "new-logo.png" && out.leaving === "dashboard"
+      && same(out.server, [...original.slice(0, 2), "logo=new-logo"]), out);
+  }));
+
+  // PR 568 G2 L12: a file that cannot be read, or whose read never ends (the page's minute is shortened here), keeps the
+  // quote open with its message. The quote is then left as it was, and pressing Back again leaves.
+  const unread = {
+    aFileThatCannotBeReadSaysSoAfterBack: ["images", "#imageInput", async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); throw new Error("Synthetic read failure"); }],
+    aFileWhoseReadNeverEndsDoesNotHoldThePage: ["images", "#imageInput", () => new Promise(() => {})],
+    aLogoWhoseReadNeverEndsDoesNotHoldThePage: ["quote_company", "#headerLogoInput", () => new Promise(() => {})],
+  };
+  for (const [name, [panel, input, read]] of Object.entries(unread)) {
+    await scenarioStep(name, () => inBrowser(async (page) => {
+      await run.openDashboardQuote(page, quote);
+      await stepTab(page, panel);
+      await page.evaluate((source) => {
+        const later = window.setTimeout;
+        window.setTimeout = (body, ms, ...rest) => later(body, ms === 60000 ? 2000 : ms, ...rest);
+        File.prototype.arrayBuffer = new Function(`return (${source})()`);
+      }, read.toString());
+      await page.locator(input).setInputFiles(await picture(page, "unread-file", 41));
+      await page.locator("#backToDashboardButton").click();
+      const waiting = await page.evaluate(() => state.quoteSessionDashboardBusy);
+      await page.waitForFunction(() => !appIsBusy(), null, { timeout: 20000 });
+      const out = result[name] = { waiting, view: await page.evaluate(() => state.activeAppView),
+        popup: await page.evaluate(() => (document.querySelector("#stepMessagePopup").hidden ? "" : document.querySelector("#stepMessagePopup").innerText)) };
+      out.leaving = await pressBack(page);
+      out.server = await serverFiles(page);
+      check(name, out.waiting && out.view === "quote" && out.popup.includes("could not be securely verified") && out.leaving === "dashboard"
+        && same(out.server, original), out);
+    }));
+  }
+
   // PR 568 G2 H3: the sign-in has ended, and the answer to the new logo's save says so only while Back to Dashboard waits
   // for a file still being read. The page keeps its work in this tab and asks for a new sign-in; then all of it is saved.
   for (const [name, opened] of [["aSignInEndedWhileAFileIsReadLosesNothing", true], ["aSignInEndedWhileAFileIsReadKeepsANewQuote", false]]) {
