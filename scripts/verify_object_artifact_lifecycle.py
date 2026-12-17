@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from webapp import server as webapp
-from webapp.object_storage import InMemoryObjectStorageBackend, ObjectStorageContractError
+from webapp.object_storage import InMemoryObjectStorageBackend
 
 
 WORKSPACE_ID = "workspace-object-lifecycle"

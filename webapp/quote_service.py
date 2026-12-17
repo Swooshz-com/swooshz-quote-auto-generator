@@ -82,7 +82,6 @@ CLAIM_LOCK_KEY = int.from_bytes(hashlib.sha256(b"sqag_quote_jobs\x1frunning_clai
 FORMATS = ("xlsx", "pdf")
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
 _ID = re.compile(PATH_ID, re.ASCII)
-_ERROR_CODE = re.compile(r"[A-Z][A-Z_]{0,39}", re.ASCII)
 # Codes a step may report (each a published v1 code). The runner alone sets RECOVERY_REQUIRED,
 # RESULT_EXPIRED, CAPACITY_UNAVAILABLE (claims used up) and STATE_CONFLICT (inconsistent row).
 STEP_ERROR_CODES = frozenset({"NEEDS_INPUT", "PRICING_REFERENCE_UNAVAILABLE", "DESIGN_REQUIRED", "ANALYSIS_FAILED"})

@@ -205,6 +205,10 @@ reporting it ready. For their main run, `playwright:ai-stress` and
 `playwright:smoke` use a server already answering on their port (8765 by default)
 and start their own only when none does.
 
+`tests/test_unused_module_names.py` fails when a top-level function, class or
+constant in `webapp/*.py` is named nowhere else in the repository. Remove it with
+its last caller, or list it in that test's `KEPT` with the reason.
+
 ## Button sizing and placement checks
 
 - Run `python -m unittest tests.test_button_standard tests.test_quote_flow_reliability`

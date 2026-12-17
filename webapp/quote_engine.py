@@ -380,14 +380,6 @@ def catalog_inference_tokens(value: Any) -> set[str]:
     return tokens
 
 
-def catalog_item_match_terms(item: dict[str, Any]) -> set[str]:
-    values = item.get("match_terms") if isinstance(item.get("match_terms"), list) else []
-    tokens: set[str] = set()
-    for value in values:
-        tokens.update(catalog_inference_tokens(value))
-    return tokens
-
-
 def catalog_item_object_families(item: dict[str, Any]) -> set[str]:
     return {
         clean_text(value).lower()
@@ -472,25 +464,6 @@ def catalog_family_alternative_sequences(items: list[dict[str, Any]]) -> list[tu
         if sequence
     }
     return sorted(alternatives)
-
-
-def catalog_family_sequence_occurs(detail_sequence: tuple[str, ...], family_sequence: tuple[str, ...]) -> bool:
-    width = len(family_sequence)
-    return bool(width and any(
-        detail_sequence[index:index + width] == family_sequence
-        for index in range(len(detail_sequence) - width + 1)
-    ))
-
-
-def catalog_family_sequence_is_subsequence(
-    family_sequence: tuple[str, ...],
-    selected_sequence: tuple[str, ...],
-) -> bool:
-    width = len(family_sequence)
-    return bool(width and any(
-        selected_sequence[index:index + width] == family_sequence
-        for index in range(len(selected_sequence) - width + 1)
-    ))
 
 
 def catalog_family_evidence_tokens(
@@ -759,11 +732,6 @@ def catalog_item_unit_hint(item: dict[str, Any] | None) -> str:
         or infer_unit_prefix(item.get("pricing_reference_description"))
         or infer_unit_prefix(item.get("description"))
     )
-
-
-def pricing_keyword_looks_like_catalog_id(value: Any) -> bool:
-    keyword = clean_text(value).lower()
-    return bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+", keyword))
 
 
 def infer_catalog_item_for_line_item(raw: dict[str, Any], catalog_lookup: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
