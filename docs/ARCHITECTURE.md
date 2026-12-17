@@ -57,6 +57,22 @@ call), checks the answer again and reads its `.glb` like any other; `NoConverter
 refuses in plain words. A conversion can take minutes, so only a background job may
 pass a converter; no app path does yet.
 
+## Quote Basis confirmation
+
+`webapp/basis_confirmation.py` decides whether a save may confirm its Quote Basis. Every
+quote save, file or database, passes `require_confirmable_basis` in `webapp/server.py`
+before it writes: a draft marked confirmed with an undecided line (tagged Confirm, or
+Custom whose typed price was not accepted) is refused with 409 and nothing is saved,
+whatever page sent it. Confirm's first request for catalogue prices is refused the same
+way, unless the draft already holds Output, which asks for one row's price on the same
+route. A draft stays confirmed through its later saves, so an older quote confirmed with
+undecided lines still opens, edits, duplicates and generates: the save goes through while
+it is that same Confirm (the same decisions, and first Output rows for the same lines).
+The refusal carries the reason code of a stale draft, so a page loaded before this rule
+also stops, plus `basis_undecided`, for which the page shows the plain reason. The page
+answers Confirm itself with its own copy of the rule (`unresolvedConfirmLines` in
+`webapp/static/app.js`); `tests/test_basis_confirmation.py` runs the same quotes through both.
+
 ## Quote outcome
 
 `webapp/quote_outcome.py` turns a draft into its outcome: Detected booth facts,
@@ -78,7 +94,8 @@ its words ("36 sqm floor area assumed") stays in the words and is never read as 
 quantity (`normalize_basis_lines`, `normalizeBasisLines`), in the AI's draft and Re
 replies too (`provider_row_measurement`); a Re reply sets a note's size only to the whole
 size staff asked for in their own messages, leaves it alone when they only changed words, and is
-refused with nothing changed when the message does not settle it (`revise_note_size`). Once staff size the note, its Output row leaves
+refused with nothing changed when the message does not settle it or the reply left a part of the
+asked size out (`revise_note_size`). Once staff size the note, its Output row leaves
 the size in the words out (`basis_line_row_text`, `basisLineRowText`). On every line and
 row a quantity in its field wins over a size at the start of the words ("2 nos stool set").
 With no quantity, that size gives the quantity and the unit, also over a unit in its field; with

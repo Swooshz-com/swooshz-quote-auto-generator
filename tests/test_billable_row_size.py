@@ -381,6 +381,7 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
         job, failures = self.re_job(line, message, text, **reply)
         self.assertEqual((job["status"], [details["response_contract_reason"] for details in failures]), ("failed", [rule]))
         self.assertEqual(job["result"]["failure_code"], webapp.BASIS_CHAT_REPLY_UNUSABLE_CODE)
+        self.assertIn("To change the quantity, you can also click it on the line and type it.", job["result"]["errors"][0])
         self.assertNotIn("proposal", job["result"])
 
     @staticmethod
@@ -540,6 +541,65 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 ("the words' own size, to name the line", assumed, none, "include the 36 sqm line", assumed, {**floor, "tag": "Include"})):
             with self.subTest(why=why):
                 self.assert_refused(self.drafted(before, **typed), message, text, **reply)
+
+    def test_a_reply_never_leaves_out_a_part_of_the_size_staff_asked_for(self):
+        assumed, panels, service = "36 sqm floor area assumed", "Access panels to be reviewed", "Service panels"
+        none, count, area = {}, {"quantity": 3, "unit": "nos"}, {"quantity": 40, "unit": "sqm"}
+        for why, before, typed, message, text, reply in (
+                ("the unit without its number", panels, count, "make it 40 sqm", panels, {"unit": "sqm"}),
+                ("the unit on the old number", panels, count, "make it 40 sqm", panels, {"quantity": 3, "unit": "sqm"}),
+                ("another unit without its number", panels, area, "make it 2 sets", panels, {"unit": "sets"}),
+                ("the number apart from its unit", panels, count, "make it 40, in sqm", panels, {"unit": "sqm"}),
+                ("the number in words", panels, count, "make it forty sqm", panels, {"unit": "sqm"}),
+                ("a unit in the words only", panels, area, "mention 3 sets of hinges", "Access panels, 3 sets of hinges", {"unit": "sets"}),
+                ("a unit in the words only, in words", panels, count, "mention three sets of hinges",
+                 "Access panels, three sets of hinges, 2 nos", {"unit": "lot"}),
+                ("a unit staff did not ask for", panels, area, "not sqm or sets, use nos", panels, {"unit": "sets"}),
+                ("a verb is no unit", panels, count, "set the unit to sqm", panels, {"unit": "sets"}),
+                ("square metres are no metres", panels, count, "the unit is square metres", panels, {"unit": "m"}),
+                ("new words without the size", panels, count, "make it 40 sqm and call them service panels", service, {}),
+                ("new words with the old size", panels, count, "make it forty sqm and call them service panels", service, count),
+                ("new words without the first size", panels, none, "make it three and call them service panels", service, {}),
+                ("the size in the words only", assumed, count, "make it 40 sqm", "40 sqm floor area assumed", {}),
+                ("a tick without the size", panels, none, "include it as 2 sets", panels, {"tag": "Include"}),
+                ("the words' own size, in words", assumed, none, "quote thirty-six sqm and call it provisional",
+                 "36 sqm floor area provisional", {"quantity": 36, "unit": "sqm"})):
+            with self.subTest(why=why):
+                self.assert_refused(self.drafted(before, **typed), message, text, **reply)
+
+    def test_new_words_and_a_new_unit_alone_are_taken(self):
+        assumed, panels = "36 sqm floor area assumed", "Access panels to be reviewed"
+        none, count, area = {}, {"quantity": 3, "unit": "nos"}, {"quantity": 40, "unit": "nos"}
+        for before, typed, message, text, reply, size in (
+                # A unit staff name without a number goes with the size the note has.
+                (panels, area, "unit should be metres", panels, {"unit": "m"}, (40, "m")),
+                (panels, area, "unit should be metres", panels, {"quantity": 40, "unit": "metres"}, (40, "m")),
+                (panels, area, "unit should be rolls", panels, {"unit": "rolls"}, (40, "rolls")),
+                (panels, area, "wrong unit, sqm", panels, {"unit": "sqm"}, (40, "sqm")),
+                (panels, area, "set it to sqm", panels, {"unit": "sqm"}, (40, "sqm")),
+                (panels, area, "bill the 40 as sets", panels, {"unit": "sets"}, (40, "sets")),
+                # A number that is on the line, before or after, is wording.
+                (panels, count, "the three panels are white", "White access panels", {}, (3, "nos")),
+                (panels, count, "mention three sets of hinges", "Access panels, 3 sets of hinges", {}, (3, "nos")),
+                (assumed, none, "say the 36 sqm is provisional", "36 sqm floor area provisional", {}, None),
+                (assumed, none, "say the hall is one hundred and twenty sqm", f"{assumed}, hall one hundred and twenty sqm", {}, None),
+                (panels, none, "this one is for hall 2", "Access panels, hall 2", {}, None),
+                # A line staff take out bills nothing, whatever number they give as the reason.
+                (panels, count, "exclude it, we have 5 already", panels, {"tag": "Exclude"}, (3, "nos"))):
+            with self.subTest(message=message, reply=reply):
+                line = self.revise(self.drafted(before, **typed), message, text, **reply)
+                self.assertEqual((line["text"], line.get("quantity"), line.get("unit")), (text, *(size or (None, None))))
+                if reply.get("tag") == "Exclude":
+                    self.assertEqual(line["tag"], "Exclude")
+                else:
+                    self.assertEqual(billed_from_the_page(self, line), [size] if size else [])
+
+    def test_a_count_that_a_notes_words_already_hold_is_still_a_size(self):
+        # "3" is in the words before and after: it did not go into new words, so staff ask for a count.
+        racks = "3 tier display racks"
+        line = self.revise(self.drafted(racks), "make it 3", racks, quantity=3)
+        self.assertEqual((line["text"], line["quantity"], line["unit"]), (racks, 3, "nos"))
+        self.assertEqual(billed_from_the_page(self, line), [(3, "nos")])
 
     def test_re_on_a_line_whose_own_words_start_with_a_size_bills_the_size_staff_set(self):
         # 5 nos of "2 nos stool set": the AI repeats the name, so its words never replace the quantity.
