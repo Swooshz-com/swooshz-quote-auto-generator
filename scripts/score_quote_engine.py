@@ -9,10 +9,11 @@ staff corrections, value difference, AI cost and time. File formats and the mean
 docs/quote-engine-score.md.
 
 A figure whose labels or inputs are missing is `not_measured` with null values, never zero, and one that
-rests on labels nobody settled is `partly_measured`; what nobody settled is named. A failed or missing draft is scored as a quote with
-nothing in it, never dropped, and an engine that returned nothing is named. Matches are judged line by
-line only when a person has linked the quote's lines to the labels (--links); without links the matched
-rows are compared as a set, and those figures are `partly_measured`.
+rests on labels nobody settled is `partly_measured`; what nobody settled is named. An object nobody could
+size is named too, and is in no quantity or unit figure, whatever an engine quotes for it. A failed or
+missing draft is scored as a quote with nothing in it, never dropped, and an engine that returned nothing
+is named. Matches are judged line by line only when a person has linked the quote's lines to the labels
+(--links); without links the matched rows are compared as a set, and those figures are `partly_measured`.
 
 Labels must be final before the run: --posted-digest takes the last label file's digest as it was posted
 then, and labels that do not match it are refused. Without --out the command only checks the files it is
@@ -41,7 +42,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -74,13 +75,15 @@ CORRECTIONS = ("row_replaced", "row_added", "row_removed", *STAFF_PRICES.values(
 CORRECTION_COUNTS = ("quote_lines", "note_lines", "lines_corrected", *CORRECTIONS)
 FREEZE = ("matches_posted_digest", "not_checked")
 # What keeps a figure partly measured, in the words the command prints.
-OPEN_POINTS = {"no_size": "no quantity or no unit", "undecided": "undecided (uncertain)", "scope_not_listed": "not every object listed"}
+OPEN_POINTS = {"undecided": "undecided (uncertain)", "scope_not_listed": "not every object listed"}
+# What an object nobody could size lacks, and the figures it is therefore not in.
+UNSIZED = {"quantity": "no quantity", "unit": "no unit", "quantity_and_unit": "no quantity and no unit"}
 METRICS = ("covered_matched", "missed", "left_out_with_match", "unpriced_with_match", "wrong_matches", "unjudged_matches",
            "excluded_scope_matches", "abstained", "derivation_unpriced", "uncertain_labels", "left_out", "duplicated_lines",
            "invented_unpriced", "quantity_agrees", "unit_agrees")
 HOW_TO_READ = {
     "not_measured": "Not measured means unknown, never zero: a label kind, a link or an input is missing.",
-    "partly_measured": "Partly measured counts rest on labels that are not all settled, listed or sized, cover only some "
+    "partly_measured": "Partly measured counts rest on labels that are not all settled or listed, cover only some "
                        "jobs, or compare rows as a set without links, where two swapped rows look right. They prove no target.",
     "staff_corrections": "Staff correcting nothing is not proof of no wrong matches.",
     "seconds_p95": "With fewer than 20 times the nearest-rank p95 is the slowest one: read the paired runs.",
@@ -116,7 +119,7 @@ STAGE_SHAPES = {
                               {**SIZE_SHAPE, **MAPPING_SHAPE, "excluded": "bool?"}),
 }
 # Read with every `label_id` as a list: none, one, or the like objects the line could stand for. `only_these`: a person
-# says the line is for nothing else, however much it quotes.
+# says the line is for exactly the objects it names, all of them, however much it quotes.
 LINE_LINK = {"line_id": "text", "label_id": ["label"]}
 LINKS_SHAPE = counts_report.Shape({
     "schema": ("const", LINKS_SCHEMA), "labels_digest": "digest", "results_digest": "digest",
@@ -150,6 +153,8 @@ REPORT = counts_report.Shape({
     "reconciled": ("nullable", {"labels_added": "count", "labels_changed": "count"}),
     # Why figures stay partly measured whatever an engine quotes: the objects, or jobs, a person left open.
     "open_points": [{"job_id": "job", "label_id": "label?", "point": ("enum", set(OPEN_POINTS))}],
+    # The objects nobody could size, by what they lack: in no engine's quantity_agrees, or unit_agrees, whatever it quotes.
+    "unsized": [{"job_id": "job", "label_id": "label", "missing": ("enum", set(UNSIZED))}],
     # Every job beside every engine, failures included.
     "paired_runs": [{"job_id": "job", "runs": [{"engine": ("enum", set(ENGINES)), "draft": ("enum", set(DRAFTS)),
                                                 "usd": "amount?", "seconds": "amount?"}]}],
@@ -317,20 +322,31 @@ class LabelSet:
             if not job.all_scope:
                 points.append({"job_id": job.job_id, "label_id": None, "point": "scope_not_listed"})
             for label in job.labels:
-                if not label.excluded:
-                    points += [{"job_id": job.job_id, "label_id": label.label_id, "point": point} for point, holds in (
-                        ("no_size", label.quantity is None or not label.unit), ("undecided", label.mapping == "uncertain")) if holds]
+                if not label.excluded and label.mapping == "uncertain":
+                    points.append({"job_id": job.job_id, "label_id": label.label_id, "point": "undecided"})
         return points
 
-    def open_points_said(self) -> list[str]:
-        points = self.open_points()
-        if not points:
-            return []
-        places = "; ".join(f"{words}: " + ", ".join(" ".join(filter(None, (point["job_id"], point["label_id"])))
-                                                   for point in points if point["point"] == kind)
-                           for kind, words in OPEN_POINTS.items() if any(point["point"] == kind for point in points))
-        return [f"Still open, so some figures stay partly measured and cannot answer a gate: {places}. See \"Objects nobody can "
-                'size or settle\" in docs/quote-engine-score.md.']
+    def unsized(self) -> list[dict[str, Any]]:
+        """The objects to be quoted that nobody could size. They are as final as the labels: the digest covers them."""
+        lacks = {(True, False): "quantity", (False, True): "unit", (True, True): "quantity_and_unit"}
+        return [{"job_id": job.job_id, "label_id": label.label_id, "missing": lacks[label.quantity is None, not label.unit]}
+                for job in self.jobs.values() for label in job.labels
+                if not label.excluded and (label.quantity is None or not label.unit)]
+
+    def said(self) -> list[str]:
+        """What a person should know, or settle, before the digest is posted."""
+        points, unsized, lines = self.open_points(), self.unsized(), []
+        if points:
+            lines.append(f"Still open, so some figures stay partly measured and cannot answer a gate: {self._places(points, 'point', OPEN_POINTS)}.")
+        if unsized:
+            lines.append("Nobody could size these, so the quantity or unit figures leave them out, for both engines alike: "
+                         f"{self._places(unsized, 'missing', UNSIZED)}.")
+        return [*lines, 'See "Objects nobody can size or settle" in docs/quote-engine-score.md.'] if lines else []
+
+    @staticmethod
+    def _places(entries: list[dict[str, Any]], key: str, words: Mapping[str, str]) -> str:
+        return "; ".join(f"{said}: " + ", ".join(" ".join(filter(None, (entry["job_id"], entry["label_id"]))) for entry in entries if entry[key] == kind)
+                         for kind, said in words.items() if any(entry[key] == kind for entry in entries))
 
 
 @dataclass(frozen=True)
@@ -573,10 +589,11 @@ class ResultReader:
 @dataclass(frozen=True)
 class Links:
     """The labels each quote line stands for (none: nothing in the renders), and each staff-final line's when a
-    person linked those too."""
+    person linked those too. `only_these`: the quote lines a person says are for exactly the objects they name, all of them."""
 
     lines: Mapping[str, tuple[str, ...]]
     staff_lines: Mapping[str, tuple[str, ...]] | None
+    only_these: frozenset[str] = frozenset()
 
 
 class LinkReader:
@@ -609,34 +626,41 @@ class LinkReader:
             links[key] = linked = Links(
                 self._lines(entry["lines"], quote.lines, labels, f"{place}.lines"),
                 None if entry["staff_lines"] is None
-                else self._lines(entry["staff_lines"], quote.staff_lines, labels, f"{place}.staff_lines"))
-            only_these = {line["line_id"] for line in entry["lines"] if line.get("only_these")}
+                else self._lines(entry["staff_lines"], quote.staff_lines, labels, f"{place}.staff_lines"),
+                frozenset(line["line_id"] for line in entry["lines"] if line.get("only_these")))
+            places = {line["line_id"]: f"{place}.lines[{number}].label_id" for number, line in enumerate(entry["lines"])}
             try:
-                line_id = self._missing_like_objects(job, quote.lines, linked.lines, only_these)
+                line_id = self._missing_like_objects(job, quote.lines, linked)
             except TooManyWays:
                 raise InputRefused(f"{place}.lines: one list joins too many different lines and objects to tell which is which: "
-                                   "link each line you can tell apart to its own object") from None
+                                   'link each line to its own object, and add "only_these": true where a line is for several together') from None
+            except Unclear as exc:
+                raise InputRefused(f"{next(there for line_id, there in places.items() if line_id in exc.line_ids)} names several objects, and "
+                                   "the sizes do not settle which of them the line is for: name the one it is for, or add "
+                                   '"only_these": true beside label_id when it is for all of them together') from None
             if line_id is not None:
-                index = [line["line_id"] for line in entry["lines"]].index(line_id)
-                raise InputRefused(f"{place}.lines[{index}].label_id must list every like object the line stands for: it quotes "
+                raise InputRefused(f"{places[line_id]} must list every like object the line stands for: it quotes "
                                    "more than its own object needs, just enough for a like one no line is linked to. If the line "
                                    'really is for its own object alone, quoted too large, add "only_these": true beside label_id')
         return links
 
     @staticmethod
-    def _missing_like_objects(job: Job, lines: tuple[Line, ...], links: Mapping[str, tuple[str, ...]],
-                              only_these: set[str]) -> str | None:
+    def _missing_like_objects(job: Job, lines: tuple[Line, ...], links: Links) -> str | None:
         """The id of a line that quotes exactly what its own objects and some like ones (same rows) need together,
         while nobody linked those. Scored like that, one row of 2 would read worse than two rows."""
-        scopes = scopes_of(job.labels, lines, links, linked=True)
+        scopes = scopes_of(job.labels, lines, links.lines, links.only_these, certain=True)
         unlinked = [label for scope in scopes if not scope.lines for label in scope.labels if label.covered]
         for scope in scopes:
+            def needs(label: Label) -> float | None:
+                # What is counted in pieces is at least one piece.
+                return label.quantity if label.quantity is not None else 1.0 if scope.unit == "nos" else None
+
             rows = {label.rows for label in scope.labels if label.has_row}
-            needs = [scope.needs(label) for label in scope.labels]
-            like = [scope.needs(label) for label in unlinked if label.rows in rows and label.unit in ("", scope.unit)]
-            if not scope.countable or None in needs or None in like or any(line.line_id in only_these for line in scope.lines):
+            own = [needs(label) for label in scope.labels]
+            like = [needs(label) for label in unlinked if label.rows in rows and label.unit in ("", scope.unit)]
+            if not scope.countable or None in own or None in like or any(line.line_id in links.only_these for line in scope.lines):
                 continue
-            spare = round((math.fsum(line.quantity for line in scope.countable) - math.fsum(needs)) * PARTS)
+            spare = round((math.fsum(line.quantity for line in scope.countable) - math.fsum(own)) * PARTS)
             sums = {0}
             for need in like:
                 sums |= {total for total in (already + round(need * PARTS) for already in sums) if total <= spare + 1}
@@ -688,177 +712,239 @@ def joined(groups: Iterable[tuple[str, ...]]) -> Callable[[str], str]:
     return group_of
 
 
-# Quantities are typed or worked out, so a difference this small is none.
-NO_QUANTITY = 1e-9
-# The matcher compares sizes as whole millionths, so 0.1 + 0.2 is 0.3 and equal readings tie.
+# Sizes are typed or worked out, so they are compared as whole millionths: 0.1 + 0.2 is 0.3.
 PARTS = 1_000_000
-# How many ways of taking some rows and some objects it looks through, a few seconds at most: ten alike of each are 121,
-# ten and ten that all differ are this many.
-MOST_WAYS = 2 ** 20
+# How much the matcher looks through, a few seconds at most: the sums that the lines, or the objects, of one list can make
+# (twelve that all differ), and the ways to have used up some of the lines and some of the objects.
+MOST_SUMS = 2 ** 12
+MOST_WAYS = 2 ** 17
 
 
 class TooManyWays(Exception):
-    """One list joins too many different rows and objects to find their best match."""
+    """One list joins too many different lines and objects to find which is which."""
+
+
+class Unclear(Exception):
+    """The sizes do not say which objects these lines are for, so a person has to."""
+
+    def __init__(self, line_ids: set[str]) -> None:
+        super().__init__()
+        self.line_ids = line_ids
 
 
 @dataclass(frozen=True)
-class Stand:
-    """Which rows stand for which objects together, by their places: one row for some objects, or some rows for one."""
+class Piece:
+    """A line or an object as the matcher sees it: its size in millionths (None: no size to go by) and its unit."""
 
-    rows: tuple[int, ...]
+    size: int | None
+    unit: str
+    wanted: bool = True
+
+
+class Stand(NamedTuple):
+    """Which lines are for which objects together, by their places."""
+
+    lines: tuple[int, ...]
     objects: tuple[int, ...]
 
 
 class Matcher:
-    """Finds which of some rows stand for which of some objects from their sizes alone, whatever order they come in.
+    """Finds which of some lines are for which of some objects, whatever order they come in.
 
-    A row stands for at least one object of its own while one is left; a row with none left is on top. Of all the ways
-    to do that, this takes the best by, in turn: rows on an object they are right for, rows of exactly one object's
-    size, the least difference in size, the fewest objects, then objects the row is right for, objects staff wanted,
-    and objects quoted at their size. Rows that are right for an object choose before the others. Several rows stand
-    for one object only when they add up to its size exactly.
+    A line is for one object. Only sizes that fit exactly say otherwise: one line whose size is that of several objects
+    together (and of no single one) is for them all, and several lines that are all right are for the objects whose sizes
+    they make up together. Of all the ways to place the lines, this takes the one with, in turn: the most objects that
+    get a line right for them, the most objects that get any line, the fewest lines of a wrong size, the fewest lines left
+    over. No step rewards a change for the worse: taking away a price, a size that fits or a
+    line only takes ways away.
 
-    `linked` and `takes` hold, per row, the objects it may stand for and those it is right for, as bit masks.
-    The caller sorts rows and objects by what they hold, so equal readings are settled the same way every time.
+    `linked`, `right` and `counts` hold per line the objects it may be for, those it is right for, and those it is right
+    for as far as anyone can judge. The caller sorts lines and objects by what they hold, so ties always end the same way.
     """
 
-    # One number per reading: each field outweighs every later one, and the fields add up.
-    WEIGHT = 2 ** 64
+    # One number per way: each field outweighs every later one, and the fields add up.
+    WEIGHT = 2 ** 20
 
-    def __init__(self, sizes: list[int], needs: list[int], linked: list[int], takes: list[int], excluded: int,
-                 alike_rows: list[bool], alike_objects: list[bool]) -> None:
-        self.sizes, self.needs, self.linked, self.takes, self.excluded = sizes, needs, linked, takes, excluded
-        # Whether the one before is the same in everything that counts: then it goes first, and the swap is not tried.
-        self.alike_rows, self.alike_objects = alike_rows, alike_objects
-
-    def best(self) -> tuple[list[Stand], list[int]]:
-        """What each row stands for, and the rows on top of everything."""
-        rows, objects = (1 << len(self.sizes)) - 1, (1 << len(self.needs)) - 1
-        settled = []
-        if set(self.linked) <= {objects} and set(self.takes) in ({0}, {objects}):
-            # Every row is as right for one object as for another, so the rows of exactly one object's size are settled.
-            for row in self._places(rows):
-                fitting = next((place for place in self._places(objects) if self.needs[place] == self.sizes[row]), None)
-                if fitting is not None:
-                    settled.append(Stand((row,), (fitting,)))
-                    rows, objects = rows & ~(1 << row), objects & ~(1 << fitting)
-        if self._ways(rows, self.alike_rows) * self._ways(objects, self.alike_objects) > MOST_WAYS:
-            raise TooManyWays
-        self._known: dict[tuple[int, int, int], tuple[int, Any] | None] = {}
-        _score, chosen = self._best(rows, objects, 0)
-        on_top = []
-        while chosen:
-            stand, chosen = chosen
-            if stand.objects:
-                settled.append(stand)
-            else:
-                on_top.extend(stand.rows)
-        return settled, on_top
+    def __init__(self, lines: list[Piece], objects: list[Piece], linked: list[set[int]], right: list[set[int]], counts: list[set[int]]) -> None:
+        self.lines, self.objects = lines, objects
+        self.linked, self.right, self.counts = linked, right, counts
+        # Lines and objects that nothing tells apart are counted, not tried one by one.
+        self.object_kinds = self._kinds(range(len(objects)), lambda place: (objects[place], self._links_of(place)))
+        self.line_kinds = self._kinds(range(len(lines)), lambda place: (lines[place], self._linked_kinds(place)))
+        self.groups = self._exact_groups()
+        self.grouped, self.parts = ({place for uses, _objects in self.groups if sum(count for _kind, count in uses) >= least
+                                     for kind, _count in uses for place in self.line_kinds[kind]} for least in (1, 2))
 
     @staticmethod
-    def _places(mask: int) -> list[int]:
-        return [place for place in range(mask.bit_length()) if mask >> place & 1]
+    def _kinds(places: Iterable[int], key: Callable[[int], Any]) -> list[list[int]]:
+        kinds: dict[Any, list[int]] = {}
+        for place in places:
+            kinds.setdefault(key(place), []).append(place)
+        return list(kinds.values())
 
-    def _ways(self, mask: int, alike: list[bool]) -> int:
-        runs: list[int] = []
-        for place in self._places(mask):
-            if runs and alike[place]:
-                runs[-1] += 1
+    def _links_of(self, place: int) -> tuple[tuple[bool, ...], ...]:
+        return tuple(tuple(place in holds[line] for holds in (self.linked, self.right, self.counts)) for line in range(len(self.lines)))
+
+    def _linked_kinds(self, line: int) -> tuple[tuple[bool, ...], ...]:
+        return tuple(tuple(kind[0] in holds[line] for holds in (self.linked, self.right, self.counts)) for kind in self.object_kinds)
+
+    def fits(self, line: int, place: int) -> bool:
+        """The line has exactly this object's size."""
+        size, wanted = self.lines[line], self.objects[place]
+        return place in self.linked[line] and size.size is not None and size.size == wanted.size and wanted.unit in ("", size.unit)
+
+    def _exact_groups(self) -> list[tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]]:
+        """Every line that has the size of several objects together but of no single one, and every choice of several lines, all
+        right, that make up one object: (kind, how many) of the lines and of the objects."""
+        groups = []
+        for unit in sorted({line.unit for line in self.lines if line.size is not None}):
+            lines = {index: self.lines[kind[0]].size for index, kind in enumerate(self.line_kinds)
+                     if self.lines[kind[0]].unit == unit and self.lines[kind[0]].size is not None}
+            objects = {index: self.objects[kind[0]].size for index, kind in enumerate(self.object_kinds)
+                       if self.objects[kind[0]].unit in ("", unit) and self.objects[kind[0]].size is not None}
+            whole = {index: size for index, size in lines.items() if not any(self.fits(self.line_kinds[index][0], kind[0]) for kind in self.object_kinds)}
+            groups += [(((line, 1),), held) for held, total in self._sums(objects, self.object_kinds, max(whole.values(), default=0))
+                       for line, size in whole.items() if size == total and self._hold_all(((line, 1),), held, self.linked)]
+            groups += [(used, ((place, 1),)) for used, total in self._sums(lines, self.line_kinds, max(objects.values(), default=0))
+                       for place, size in objects.items() if size == total and self._hold_all(used, ((place, 1),), self.counts)]
+        return groups
+
+    @staticmethod
+    def _sums(sizes: Mapping[int, int], kinds: list[list[int]], most: int) -> list[tuple[tuple[tuple[int, int], ...], int]]:
+        """Every choice of two or more that is no larger than `most`, as (kind, how many), and its size."""
+        choices: list[tuple[tuple[tuple[int, int], ...], int]] = [((), 0)]
+        for index, size in sizes.items():
+            choices += [((*chosen, (index, count)), total + count * size) for chosen, total in choices
+                        for count in range(1, min(len(kinds[index]), (most - total) // size) + 1)]
+            if len(choices) > MOST_SUMS:
+                raise TooManyWays
+        return [(chosen, total) for chosen, total in choices if sum(count for _kind, count in chosen) > 1]
+
+    def _hold_all(self, lines: tuple[tuple[int, int], ...], objects: tuple[tuple[int, int], ...], holds: list[set[int]]) -> bool:
+        return all(self.object_kinds[place][0] in holds[self.line_kinds[line][0]] for line, _count in lines for place, _many in objects)
+
+    def best(self) -> tuple[list[Stand], list[int]]:
+        """What each line is for, and the lines left over: every object they could be for has its own."""
+        self._forget_sizes_that_fit_nothing()
+        several = {kind for uses, _objects in self.groups if sum(count for _kind, count in uses) > 1 for kind, _count in uses}
+        if (len(self.lines) + 1) * math.prod(len(self.line_kinds[kind]) + 1 for kind in several) * math.prod(
+                len(kind) + 1 for kind in self.object_kinds) > MOST_WAYS:
+            raise TooManyWays
+        self._known: dict[Any, tuple[int, Any]] = {}
+        chosen = self._best(tuple(map(len, self.line_kinds)), tuple(map(len, self.object_kinds)))[1]
+        stands, left_over = [], []
+        lines, objects = ([list(kind) for kind in kinds] for kinds in (self.line_kinds, self.object_kinds))
+        while chosen:
+            (uses, held), chosen = chosen
+            stand = Stand(*(tuple(members[kind].pop(0) for kind, count in side for _ in range(count))
+                            for members, side in ((lines, uses), (objects, held))))
+            if stand.objects:
+                stands.append(stand)
             else:
-                runs.append(1)
-        return math.prod(run + 1 for run in runs)
+                left_over += stand.lines
+        return stands, left_over
 
-    def _best(self, rows: int, free: int, needed: int) -> tuple[int, Any] | None:
-        """(score, what stands for what) for these rows and objects, lowest score first. `needed`: the objects that a
-        row on top could stand for, so none of them may be left without a row."""
-        if not rows:
-            return None if free & needed else (0, None)
-        key = (rows, free, needed)
-        if key not in self._known:
+    def _forget_sizes_that_fit_nothing(self) -> None:
+        """Wrong sizes are all alike: how far off one is never changes a figure, and far fewer ways are left to try."""
+        def key(side: int, kinds: list[list[int]], index: int, fits: bool) -> Any:
+            piece = (self.lines, self.objects)[side][kinds[index][0]]
+            plain = not fits and not any(index == used for group in self.groups for used, _count in group[side])
+            return replace(piece, size=piece.size and 0) if plain else (piece, index)
+
+        fitting = [(line, kind) for line, lines in enumerate(self.line_kinds) for kind, objects in enumerate(self.object_kinds)
+                   if self.fits(lines[0], objects[0])]
+        old_lines, old_objects = self.line_kinds, self.object_kinds
+        merged = [self._kinds(range(len(old_objects)), lambda index: (key(1, old_objects, index, any(index == kind for _line, kind in fitting)),
+                                                                     self._links_of(old_objects[index][0])))]
+        self.object_kinds = [sorted(place for index in kind for place in old_objects[index]) for kind in merged[0]]
+        merged.insert(0, self._kinds(range(len(old_lines)), lambda index: (key(0, old_lines, index, any(index == line for line, _kind in fitting)),
+                                                                          self._linked_kinds(old_lines[index][0]))))
+        self.line_kinds = [sorted(place for index in kind for place in old_lines[index]) for kind in merged[0]]
+        now = [{index: new for new, kind in enumerate(side) for index in kind} for side in merged]
+        self.groups = [tuple(tuple((now[side][kind], count) for kind, count in group[side]) for side in (0, 1)) for group in self.groups]
+        self.starting = [[group for group in self.groups if any(kind == index for kind, _count in group[0])] for index in range(len(self.line_kinds))]
+
+    def _best(self, lines: tuple[int, ...], free: tuple[int, ...]) -> tuple[int, Any]:
+        """(score, what stands for what) for this many lines and free objects of each kind, lowest score first."""
+        first = next((kind for kind, count in enumerate(lines) if count), None)
+        if first is None:
+            return 0, None
+        if (lines, free) not in self._known:
             best = None
-            first = self._places(rows)[0]
-            rest = rows & ~(1 << first)
-            for stand, score in self._choices(first, rest, free):
-                used_rows, used = (sum(1 << place for place in places) for places in (stand.rows, stand.objects))
-                after = self._best(rest & ~used_rows, free & ~used, needed if used else needed | self.linked[first])
-                if after is not None and (best is None or score + after[0] < best[0]):
-                    best = score + after[0], (stand, after[1])
-            self._known[key] = best
-        return self._known[key]
+            for uses, objects, score in self._choices(first, lines, free):
+                after = self._best(self._without(lines, uses), self._without(free, objects))
+                if best is None or score + after[0] < best[0]:
+                    best = score + after[0], ((uses, objects), after[1])
+            self._known[lines, free] = best
+        return self._known[lines, free]
 
-    def _choices(self, row: int, rest: int, free: int) -> Iterable[tuple[Stand, int]]:
-        """Everything one row can be, with or without some of the others."""
-        size = self.sizes[row]
-        for objects, needed in self._subsets(free & self.linked[row], self.needs, self.alike_objects):
-            # A row for several objects holds something of each.
-            if len(objects) == 1 or size > needed - max(self.needs[place] for place in objects):
-                yield Stand((row,), objects), self._score((row,), objects, abs(size - needed))
-        for place in self._places(free & self.linked[row]):
-            if size < self.needs[place]:
-                right = self.takes[row] >> place & 1
-                others = sum(1 << other for other in self._places(rest)
-                             if self.linked[other] >> place & 1 and self.takes[other] >> place & 1 == right)
-                for more, total in self._subsets(others, self.sizes, self.alike_rows, self.needs[place] - size):
-                    if total == self.needs[place] - size:
-                        yield Stand((row, *more), (place,)), self._score((row, *more), (place,), 0)
-        yield Stand((row,), ()), self._score((row,), (), size)
+    @staticmethod
+    def _without(counts: tuple[int, ...], used: tuple[tuple[int, int], ...]) -> tuple[int, ...]:
+        left = list(counts)
+        for kind, count in used:
+            left[kind] -= count
+        return tuple(left)
 
-    def _subsets(self, mask: int, amounts: list[int], alike: list[bool], most: int | None = None) -> Iterable[tuple[tuple[int, ...], int]]:
-        """Every choice of some places and what they add up to, up to `most`; of alike ones the first go first."""
-        places = self._places(mask)
+    def _choices(self, kind: int, lines: tuple[int, ...], free: tuple[int, ...]) -> Iterable[tuple[tuple, tuple, int]]:
+        """Everything the next line of this kind can be, with or without some of the others."""
+        one, line = ((kind, 1),), self.line_kinds[kind][0]
+        for index, objects in enumerate(self.object_kinds):
+            if free[index] and objects[0] in self.linked[line]:
+                yield one, ((index, 1),), self._score(line, ((index, 1),), self.fits(line, objects[0]))
+        for uses, objects in self.starting[kind]:
+            if all(lines[used] >= count for used, count in uses) and all(free[used] >= count for used, count in objects):
+                yield uses, objects, self._score(line, objects, True)
+        yield one, (), self._score(line, (), True)
 
-        def more(start: int, chosen: tuple[int, ...], total: int) -> Iterable[tuple[tuple[int, ...], int]]:
-            for index in range(start, len(places)):
-                place = places[index]
-                if index and alike[place] and places[index - 1] == place - 1 and place - 1 not in chosen:
-                    continue
-                added = total + amounts[place]
-                if most is None or added <= most:
-                    yield (*chosen, place), added
-                    yield from more(index + 1, (*chosen, place), added)
-
-        return more(0, (), 0)
-
-    def _score(self, rows: tuple[int, ...], objects: tuple[int, ...], difference: int) -> int:
-        mask = sum(1 << place for place in objects)
-        misplaced = sum(bool(self.takes[row]) and bool(objects) and not self.takes[row] & mask for row in rows)
-        fields = (misplaced, -(len(rows) == len(objects) == 1 and not difference), difference, len(objects),
-                  sum(not self.takes[rows[0]] >> place & 1 for place in objects), (mask & self.excluded).bit_count(),
-                  bool(difference) - len(objects))
+    def _score(self, line: int, objects: tuple[tuple[int, int], ...], exact: bool) -> int:
+        held = [(self.object_kinds[kind][0], count) for kind, count in objects]
+        wanted = [(place, count) for place, count in held if self.objects[place].wanted]
+        # A line of exactly the size of an object staff kept out, and of no wanted one, is for that object.
+        kept_out = exact and len(held) == 1 and not wanted and not any(
+            self.fits(line, kind[0]) and self.objects[kind[0]].wanted for kind in self.object_kinds)
         score = 0
-        for field_ in fields:
+        for field_ in (-kept_out, -sum(count for place, count in wanted if place in self.right[line]), -sum(count for _place, count in wanted),
+                       -sum(count for _place, count in held), not exact and self.objects[held[0][0]].size is not None, not held):
             score = score * self.WEIGHT + field_
-        return score * (self.WEIGHT ** len(fields) if self.takes[rows[0]] else 1)
+        return score
 
 
 class Scope:
-    """The objects some lines stand for together, and those lines, each object with its share of them.
+    """The objects some lines are linked to, and those lines, each object with its share of them.
 
-    Two like objects may be quoted as two rows or as one row of 2 (INT-SQAG-202612040008), so lines linked to a list
-    of objects are shared out by size (Matcher). An object no row is left for is left out. `shares` holds, per label
-    id, each line and how much of it that object got (None: the two sizes cannot be compared). `guessed`: fewer lines
-    than objects, and no size says which of them a line holds, so every one counts as quoted without proof.
+    Two like objects may be quoted as two lines or as one line of 2 (INT-SQAG-202612040008), so lines linked to a list of
+    objects are placed by their sizes (Matcher). `lines_of` holds the lines for each label id, and an object no line is for is
+    left out. `only_these` names the lines a person says are for
+    exactly the objects they name, all of them.
+
+    `certain`: refuse (Unclear) what the sizes alone do not settle. A line of a wrong size is settled only when the lines and
+    objects of its list pair off one to one; else another reading could score higher than the truth.
     """
 
-    def __init__(self, labels: list[Label], lines: list[Line], links: Mapping[str, tuple[str, ...]], *, linked: bool) -> None:
+    def __init__(self, labels: list[Label], lines: list[Line], links: Mapping[str, tuple[str, ...]],
+                 only_these: Collection[str] = (), *, certain: bool) -> None:
         units = {label.unit for label in labels if label.unit} or {line.unit for line in lines}
         self.unit = units.pop() if len(units) == 1 else None
-        self.links, self.linked, self.guessed = links, linked, False
+        self.links = links
         self.labels, self.lines = self._in_order(labels, lines)
         self.countable = [line for line in self.lines if self.unit is not None and line.unit == self.unit and (line.quantity or 0) > 0]
-        self.shares: dict[str, list[tuple[Line, float | None]]] = {label.label_id: [] for label in labels}
+        self.lines_of: dict[str, list[Line]] = {label.label_id: [] for label in self.labels}
+        # Per label id, whether its lines quote the object's size, and its unit: not when no line is for it.
+        self.size_agrees, self.unit_agrees = ({label.label_id: False for label in self.labels} for _ in range(2))
+        # Lines charged on top of everything their objects need, and lines that may be: no size settles it.
+        self.spare: list[Line] = []
+        self.unsure: list[Line] = []
+        # Whether one of the latter is for an object that does have a size.
+        self.sized_unsure = False
         if len(labels) == 1:
-            self.shares[labels[0].label_id] = [(line, line.quantity) for line in self.lines]
+            own = sorted(self.lines, key=lambda line: (not same_quantity(line.quantity, self.labels[0].quantity), -(line.quantity or 0), not self.labels[0].takes(line)))
+            self._hold(Stand(tuple(map(self.lines.index, own)), (0,)), [])
         else:
-            self._share_out()
-        self.spare, self.unsure = self._beyond_the_objects()
+            self._place({line.line_id for line in self.lines if line.line_id in only_these and len(links[line.line_id]) > 1}, certain)
 
-    def needs(self, label: Label) -> float | None:
-        """The object's size; one that is counted in pieces is at least one piece."""
-        return label.quantity if label.quantity is not None else 1.0 if self.unit == "nos" else None
-
-    def _holds(self, label: Label) -> tuple[Any, ...]:
-        return label.excluded, -(self.needs(label) or 0), label.mapping or "", tuple(sorted(label.rows)), label.unit
+    @staticmethod
+    def _holds(label: Label) -> tuple[Any, ...]:
+        return label.excluded, label.quantity is None, -(label.quantity or 0), label.mapping or "", tuple(sorted(label.rows)), label.unit
 
     def _in_order(self, labels: list[Label], lines: list[Line]) -> tuple[list[Label], list[Line]]:
         """Sorted by what they hold, then by what they are linked to, their ids last: the order they were listed in and
@@ -868,7 +954,8 @@ class Scope:
             return {name: places[key] for name, key in keys.items()}
 
         label_rank = ranked({label.label_id: self._holds(label) for label in labels})
-        line_rank = ranked({line.line_id: (-(line.quantity or 0), line.unit, line.row_id is None, line.row_id or "") for line in lines})
+        line_rank = ranked({line.line_id: (line.quantity is None, -(line.quantity or 0), line.unit, line.row_id is None, line.row_id or "")
+                            for line in lines})
         # Two that hold the same are told apart by their links, those by the links of what they lead to, and so on.
         while True:
             told_apart = len(set(label_rank.values())) + len(set(line_rank.values()))
@@ -881,140 +968,178 @@ class Scope:
         return (sorted(labels, key=lambda label: (label_rank[label.label_id], label.label_id)),
                 sorted(lines, key=lambda line: (line_rank[line.line_id], line.line_id)))
 
-    def _share_out(self) -> None:
-        sized = self.countable if all(self.needs(label) is not None for label in self.labels) else []
-        on_top = self._by_size(sized) if sized else []
-        on_top += self._without_size([line for line in self.lines if line not in sized])
-        # A row beyond every object still belongs to one of them, so it shows in that object's size.
-        for line in on_top:
-            label = min((label for label in self.labels if self._linked(line, label) and self.shares[label.label_id]),
-                        key=lambda label: (not label.takes(line), label.excluded, self.needs(label) != line.quantity))
-            self.shares[label.label_id].append((line, line.quantity if line in sized else None))
-
     def _linked(self, line: Line, label: Label) -> bool:
         return label.label_id in self.links[line.line_id]
 
-    def _by_size(self, lines: list[Line]) -> list[Line]:
-        """Shares out rows whose sizes can be compared; returns those no object is left for."""
-        def mask(holds: Callable[[Line, Label], bool], line: Line) -> int:
-            return sum(1 << place for place, label in enumerate(self.labels) if holds(line, label))
+    def _place(self, together: set[str], certain: bool) -> None:
+        stands = self._said_by_the_person(together)
+        taken = {place for stand in stands for place in stand.objects}
+        beside = {line.line_id for line in self.lines if line.line_id not in together and len(self.links[line.line_id]) > 1
+                  and any(self._linked(line, self.labels[place]) for place in taken)}
+        if beside and certain:
+            # Where the person settled which line is for some objects, they settle it for every line that names those.
+            raise Unclear(beside)
+        rows = [place for place, line in enumerate(self.lines) if line.line_id not in together]
+        objects = [place for place in range(len(self.labels)) if place not in taken]
 
-        needs = [self.needs(label) for label in self.labels]
-        linked = [mask(self._linked, line) for line in lines]
-        takes = [mask(lambda line, label: self._linked(line, label) and label.takes(line), line) for line in lines]
-        stands, on_top = Matcher(
-            [round(line.quantity * PARTS) for line in lines], [round(need * PARTS) for need in needs], linked, takes,
-            sum(1 << place for place, label in enumerate(self.labels) if label.excluded),
-            [place > 0 and (lines[place - 1].quantity, lines[place - 1].row_id, linked[place - 1]) == (line.quantity, line.row_id, linked[place])
-             for place, line in enumerate(lines)],
-            [place > 0 and self._holds(self.labels[place - 1]) == self._holds(label)
-             and all(mask_ >> place & 1 == mask_ >> place - 1 & 1 for mask_ in linked) for place, label in enumerate(self.labels)]).best()
-        for stand in self._together(stands, lines, needs, linked):
-            # Within a stand every object gets its size, and what is over or short shows in one: the largest, and for
-            # an excess one staff wanted.
-            over = math.fsum(lines[row].quantity for row in stand.rows) > math.fsum(needs[place] for place in stand.objects)
-            *others, last = sorted(stand.objects, key=lambda place: (over and not self.labels[place].excluded, needs[place], place))
-            left = {row: lines[row].quantity for row in stand.rows}
-            for place in (*others, last):
-                wanted = needs[place]
-                for row in stand.rows:
-                    taken = left[row] if place == last else min(wanted, left[row])
-                    if taken > NO_QUANTITY:
-                        self.shares[self.labels[place].label_id].append((lines[row], taken))
-                        wanted, left[row] = wanted - taken, left[row] - taken
-        return [lines[row] for row in on_top]
+        def holds(says: Callable[[Line, Label], bool]) -> list[set[int]]:
+            return [{index for index, place in enumerate(objects) if self._linked(self.lines[row], self.labels[place])
+                     and says(self.lines[row], self.labels[place])} for row in rows]
 
-    def _together(self, stands: list[Stand], lines: list[Line], needs: list[float], linked: list[int]) -> list[Stand]:
-        """Rows that split like objects elsewhere, such as 20 and 16 for walls of 24 and 12, are right in total."""
-        def total(amounts: Iterable[float]) -> float:
-            return math.fsum(amounts)
+        def size(quantity: float | None) -> int | None:
+            return round(quantity * PARTS) if quantity is not None and quantity > 0 else None
 
-        loose = [stand for stand in stands if not same_quantity(total(lines[row].quantity for row in stand.rows),
-                                                                total(needs[place] for place in stand.objects))]
-        rows, places = (sum((getattr(stand, side) for stand in loose), ()) for side in ("rows", "objects"))
-        if (len(rows) > 1 and len({lines[row].row_id for row in rows}) == 1
-                and len({(self.labels[place].mapping, self.labels[place].rows) for place in places}) == 1
-                and all(linked[row] >> place & 1 for row in rows for place in places)
-                and same_quantity(total(lines[row].quantity for row in rows), total(needs[place] for place in places))):
-            return [*(stand for stand in stands if stand not in loose), Stand(rows, places)]
-        return stands
+        matcher = Matcher([Piece(size(self.lines[row].quantity), self.lines[row].unit) for row in rows],
+                          [Piece(size(self.labels[place].quantity), self.labels[place].unit, not self.labels[place].excluded) for place in objects],
+                          holds(lambda _line, _label: True), holds(lambda line, label: label.takes(line)),
+                          holds(lambda line, label: label.takes(line) or not label.judgeable))
+        found, left_over = matcher.best()
+        on_top = [rows[row] for row in left_over]
+        loose = {rows[stand.lines[0]]: objects[stand.objects[0]] for stand in found
+                 if len(stand.lines) == len(stand.objects) == 1 and not matcher.fits(stand.lines[0], stand.objects[0])}
+        found = [Stand(tuple(rows[row] for row in stand.lines), tuple(objects[place] for place in stand.objects)) for stand in found]
+        together_in_total = self._right_in_total([stand for stand in found if stand.lines[0] in loose])
+        held = {place for stand in (*stands, *found) for place in stand.objects}
+        if together_in_total and not any(self._linked(self.lines[row], label) and not label.excluded for row in together_in_total.lines
+                                         for place, label in enumerate(self.labels) if place not in held):
+            found, loose = [stand for stand in found if stand.lines[0] not in loose] + [together_in_total], {}
+        if certain:
+            self._refuse_what_is_unclear(found, on_top, loose, {rows[row] for row in matcher.grouped}, {rows[row] for row in matcher.parts})
+        stands += found
+        shows_in = self._shown(on_top, stands)
+        for stand in stands:
+            self._hold(stand, [(row, place) for place in stand.objects for row in on_top if shows_in[row] == place])
 
-    def _without_size(self, lines: list[Line]) -> list[Line]:
-        """Gives each line whose size cannot be compared one object still without a line: as many as can have a line
-        they are right for, then as many as can have any. Returns the lines no object is left for. Objects a person
-        linked that outnumber the lines go with one of them."""
-        waiting = [label for label in self.labels if not self.shares[label.label_id]]
-        held: dict[str, Label] = {}
+    def _shown(self, on_top: list[int], stands: list[Stand]) -> dict[int, int]:
+        """The object that each line left over shows in. A second line for an object, at its size but with no right row beside
+        one that has it, is that object's and spoils nothing. The rest make as many sizes wrong as they can, wanted objects
+        first: a quote never gains by what it holds too much."""
+        covered = {place: any(self.labels[place].takes(self.lines[row]) for row in stand.lines) for stand in stands for place in stand.objects}
+        objects = sorted(covered, key=lambda place: (self.labels[place].excluded, covered[place], place))
+        shows_in: dict[int, int] = {}
+        spoilt: set[int] = set()
+        for row in on_top:
+            line = self.lines[row]
+            linked = [place for place in objects if self._linked(line, self.labels[place])]
+            same_size = [place for place in linked if same_quantity(self.labels[place].quantity, line.quantity)]
+            seconds = [place for place in same_size if covered[place] and not self.labels[place].takes(line)]
+            spoils = [place for place in linked if place not in spoilt and (not covered[place] or self.labels[place].takes(line))]
+            shows_in[row] = [*seconds, *spoils, *same_size, *linked][0]
+            if not seconds:
+                spoilt.update(spoils[:1])
+        return shows_in
 
-        def seat(label: Label, right: bool, tried: set[str]) -> bool:
-            for line in lines:
-                if line.line_id in tried or not self._linked(line, label) or (right and not label.takes(line)):
-                    continue
-                tried.add(line.line_id)
-                holder = held.get(line.line_id)
-                # Another object moves over only for a line that is as right for it.
-                if holder is None or seat(holder, holder.takes(line), tried):
-                    held[line.line_id] = label
-                    return True
-            return False
+    def _right_in_total(self, stands: list[Stand]) -> Stand | None:
+        """Lines that split like objects elsewhere, such as 20 and 16 for walls of 24 and 12, are right in total: all the lines of a
+        wrong size against all the objects they are for, when every one is right for every one and none of them is left out."""
+        rows, places = (sum((getattr(stand, side) for stand in stands), ()) for side in ("lines", "objects"))
+        lines, labels = [self.lines[row] for row in rows], [self.labels[place] for place in places]
+        if (len(rows) > 1 and all(self._linked(line, label) and (line.quantity or 0) > 0 and (label.takes(line) or not label.judgeable)
+                                  and label.quantity is not None and label.unit in ("", line.unit) for line in lines for label in labels)
+                and len({line.unit for line in lines}) == 1 and self._alike(places, "mapping", "rows", "excluded")
+                and same_quantity(math.fsum(line.quantity for line in lines), math.fsum(label.quantity for label in labels))):
+            return Stand(rows, places)
+        return None
 
-        for right in (True, False):
-            waiting = [label for label in waiting if not seat(label, right, set())]
+    def _said_by_the_person(self, together: set[str]) -> list[Stand]:
+        """The lines a person says are for all the objects they name; those that share an object count as one."""
+        group_of = joined(self.links[line_id] for line_id in together)
+        groups: dict[str, tuple[list[int], list[int]]] = {}
+        for place, line in enumerate(self.lines):
+            if line.line_id in together:
+                groups.setdefault(group_of(self.links[line.line_id][0]), ([], []))[0].append(place)
+        for place, label in enumerate(self.labels):
+            if group_of(label.label_id) in groups:
+                groups[group_of(label.label_id)][1].append(place)
+        return [Stand(*map(tuple, group)) for group in groups.values()]
+
+    def _refuse_what_is_unclear(self, stands: list[Stand], on_top: list[int], loose: Mapping[int, int], grouped: set[int], parts: set[int]) -> None:
+        held = {place for stand in stands for place in stand.objects}
+        linked = [[place for place, label in enumerate(self.labels) if self._linked(line, label)] for line in self.lines]
+        several = [row for stand in stands if len(stand.objects) > 1 for row in stand.lines]
+        # Lines for different things: which of them one is for, or on top of, decides whether its row is right.
+        unclear = {row for row in (*several, *on_top) if not self._alike(linked[row], "mapping", "rows")}
+        # Left over, yet with others it makes up an object's size.
+        unclear |= parts.intersection(on_top)
+        # Beside a line left over, lines that name other objects than it does could each change places with it or with another.
+        unclear |= {row for top in on_top for stand in stands for other in stand.lines
+                    if len(linked[other]) > 1 and linked[other] != linked[top] and set(linked[other]) & set(linked[top]) for row in (top, other)}
+        # One line for several objects, beside others that would be right without it: of the very size of one of them, or two or
+        # more that could be all of them together.
+        for stand in stands:
+            for place in stand.objects if len(stand.objects) > 1 else ():
+                label, tops = self.labels[place], [top for top in on_top if place in linked[top]]
+                right = [top for top in tops if label.takes(self.lines[top])]
+                if len(right) > 1 or any(same_quantity(label.quantity, self.lines[top].quantity)
+                                         for top in (right if label.takes(self.lines[stand.lines[0]]) else tops)):
+                    unclear |= {*stand.lines, *tops}
+        for row, own in loose.items():
+            beside = {top for top in on_top if set(linked[top]) & set(linked[row])}
+            if (beside or row in grouped
+                    or any(place not in held and not self.labels[place].excluded for place in linked[row])
+                    or any(same_quantity(self.labels[place].quantity, self.lines[row].quantity) for place in linked[row])
+                    or not self._alike(linked[row], "excluded")
+                    or (self.labels[own].quantity is not None and not self._alike(linked[row], "mapping", "rows"))):
+                unclear |= {row, *beside}
+        line_ids = {self.lines[row].line_id for row in unclear if len(linked[row]) > 1}
+        if line_ids:
+            raise Unclear(line_ids)
+
+    def _alike(self, places: list[int], *fields: str) -> bool:
+        return len({tuple(getattr(self.labels[place], field_) for field_ in fields) for place in places}) < 2
+
+    def _hold(self, stand: Stand, tops: list[tuple[int, int]]) -> None:
+        """Gives the objects of one stand their lines, and what is on top of those to the object it shows in."""
+        labels, lines = ([pieces[place] for place in places] for pieces, places in ((self.labels, stand.objects), (self.lines, stand.lines)))
+        for place, label in zip(stand.objects, labels):
+            extra = [self.lines[row] for row, shown in tops if shown == place]
+            self.lines_of[label.label_id] = own = [*(line for line in lines if self._linked(line, label)), *extra]
+            # Beside a line that is right for it, the others charge an object nothing, or are wrong matches already. A line for
+            # several objects counts whatever its row.
+            together = lines if len(labels) > 1 else []
+            sizing = [line for line in own if label.takes(line)] or own
+            sizing = [*together, *(line for line in sizing if line not in together)]
+            self.size_agrees[label.label_id] = self._same_size(sizing, labels)
+            self.unit_agrees[label.label_id] = bool(sizing) and all(line.unit == label.unit for line in sizing)
+        self._find_spare(labels, [*lines, *(self.lines[row] for row, _place in tops)])
+
+    def _same_size(self, lines: list[Line], labels: list[Label]) -> bool:
+        """Whether the lines hold exactly what the objects need. Several add up only when every one is right: lines with no
+        price or a wrong row are no parts of an object."""
+        return (all((line.quantity or 0) > 0 for line in lines) and len({line.unit for line in lines}) == 1
+                and all(label.quantity is not None and label.unit in ("", lines[0].unit) for label in labels)
+                and (len(lines) == 1 or all(label.takes(line) or not label.judgeable for line in lines for label in labels if self._linked(line, label)))
+                and same_quantity(math.fsum(line.quantity for line in lines), math.fsum(label.quantity for label in labels)))
+
+    def _find_spare(self, labels: list[Label], lines: list[Line]) -> None:
+        """Which of these lines are charged on top of everything these objects need, their own lines first."""
+        if len(lines) < 2:
+            return
+        if self.unit is None or any(label.quantity is None for label in labels):
+            self.unsure += lines[len(labels):]
+            return
+        needed = round(math.fsum(label.quantity for label in labels) * PARTS)
+        others = [line for line in lines if line not in self.countable]
+        covered, spare = 0.0, []
         for line in lines:
-            if line.line_id in held:
-                self.shares[held[line.line_id].label_id].append((line, None))
-        for label in waiting if self.linked else ():
-            shared = sorted((line for line in lines if self._linked(line, label)), key=lambda line: not label.takes(line))
-            if shared:
-                self.guessed = True
-                self.shares[label.label_id].append((shared[0], None))
-        return [line for line in lines if line.line_id not in held]
+            if line in self.countable:
+                if round(covered * PARTS) >= needed:
+                    spare.append(line)
+                covered += line.quantity
+        if round(covered * PARTS) >= needed:
+            self.spare += [*spare, *others]
+        else:
+            unsure = others if len(others) < len(lines) else others[len(labels):]
+            self.unsure += unsure
+            self.sized_unsure |= bool(unsure)
 
     def labels_of(self, line: Line) -> list[Label]:
-        return [label for label in self.labels if any(share is line for share, _quantity in self.shares[label.label_id])]
-
-    def _beyond_the_objects(self) -> tuple[list[Line], list[Line]]:
-        """(lines charged on top of everything the objects need, lines that may be: no size settles it)."""
-        def kept_first(lines: Iterable[Line]) -> list[Line]:
-            return sorted(lines, key=lambda line: (-(line.quantity or 0), not any(label.takes(line) for label in self.labels)))
-
-        if len(self.lines) < 2:
-            return [], []
-        if self.unit is None or any(label.quantity is None for label in self.labels):
-            return [], kept_first(self.lines)[len(self.labels):]
-        needed = math.fsum(label.quantity for label in self.labels) * (1 - NO_QUANTITY)
-        others = kept_first(line for line in self.lines if line not in self.countable)
-        covered, spare = 0.0, []
-        for line in kept_first(self.countable):
-            if covered >= needed:
-                spare.append(line)
-            covered += line.quantity
-        if covered >= needed:
-            return [*spare, *others], []
-        return [], others if self.countable else others[len(self.labels):]
-
-    def size_agrees(self, label: Label) -> bool | None:
-        """Whether the lines quote this object's size, all of them together; None when nobody can say."""
-        shares = self._sized_shares(label)
-        units = {line.unit for line, _quantity in shares}
-        if not shares or len(units) > 1 or label.unit not in ("", *units) or any(line.quantity is None for line, _quantity in shares):
-            return False  # The same number in another unit is another size.
-        if any(quantity is None for _line, quantity in shares):
-            return None
-        return same_quantity(label.quantity, math.fsum(quantity for _line, quantity in shares))
-
-    def unit_agrees(self, label: Label) -> bool:
-        shares = self._sized_shares(label)
-        return bool(shares) and all(line.unit == label.unit for line, _quantity in shares)
-
-    def _sized_shares(self, label: Label) -> list[tuple[Line, float | None]]:
-        """The lines that hold what the object should get, else every line it has."""
-        shares = self.shares[label.label_id]
-        return [share for share in shares if label.takes(share[0])] or shares
+        return [label for label in self.labels if line in self.lines_of[label.label_id]]
 
 
-def scopes_of(labels: Iterable[Label], lines: Iterable[Line], links: Mapping[str, tuple[str, ...]], *, linked: bool) -> list[Scope]:
-    """The job's labels in groups that share lines. `links` names the labels each line could stand for."""
+def scopes_of(labels: Iterable[Label], lines: Iterable[Line], links: Mapping[str, tuple[str, ...]],
+              only_these: Collection[str] = (), *, certain: bool) -> list[Scope]:
+    """The job's labels in groups that share lines. `links` names the labels each line could be for."""
     group_of = joined(links.values())
     members: dict[str, tuple[list[Label], list[Line]]] = {}
     for label in labels:
@@ -1022,7 +1147,7 @@ def scopes_of(labels: Iterable[Label], lines: Iterable[Line], links: Mapping[str
     for line in lines:
         if links[line.line_id]:
             members[group_of(links[line.line_id][0])][1].append(line)
-    return [Scope(*group, links, linked=linked) for group in members.values()]
+    return [Scope(*group, links, only_these, certain=certain) for group in members.values()]
 
 
 @dataclass
@@ -1043,10 +1168,10 @@ class Scorer:
         self.covered = [label for label in job.labels if label.covered]
         self.quoted = [label for label in job.labels if not label.excluded]
 
-    def by_links(self, links: Mapping[str, tuple[str, ...]], alignment: str = "links") -> MatchScore:
-        scopes = scopes_of(self.job.labels, self.lines, links, linked=True)
+    def by_links(self, links: Mapping[str, tuple[str, ...]], alignment: str = "links", only_these: Collection[str] = ()) -> MatchScore:
+        scopes = scopes_of(self.job.labels, self.lines, links, only_these, certain=True)
         scope_of = {label.label_id: scope for scope in scopes for label in scope.labels}
-        lines_of = {label_id: [line for line, _quantity in scope.shares[label_id]] for label_id, scope in scope_of.items()}
+        lines_of = {label_id: scope.lines_of[label_id] for label_id, scope in scope_of.items()}
         labels_of = {line.number: scope.labels_of(line) for scope in scopes for line in scope.lines}
         verdicts = {line.number: self._verdict(line, labels_of.get(line.number, [])) for line in self.matches}
 
@@ -1060,8 +1185,7 @@ class Scorer:
         score = MatchScore(alignment)
         metrics = score.metrics
         # An undecided or unlisted object may have a row of its own, or none: the counts cover only the settled ones.
-        guessed = any(scope.guessed for scope in scopes)
-        unsettled = guessed or not self.job.all_scope or any(not label.judgeable for label in self.quoted)
+        unsettled = not self.job.all_scope or any(not label.judgeable for label in self.quoted)
         if self.covered:
             # An object with a row is missed whether the quote leaves it out, leaves it unpriced or prices it wrongly.
             for key, count in (("covered_matched", len(matched)), ("missed", len(self.covered) - len(matched)),
@@ -1078,11 +1202,11 @@ class Scorer:
         if any(label.excluded for label in self.job.labels):
             metrics["excluded_scope_matches"] = Metric.measured(tally["excluded"], len(self.matches), partly=judged < len(self.matches))
         if self.quoted:
-            metrics["left_out"] = Metric.measured(len(left_out), len(self.quoted), partly=guessed or not self.job.all_scope)
+            metrics["left_out"] = Metric.measured(len(left_out), len(self.quoted), partly=not self.job.all_scope)
         spare, unsure = ([line for scope in scopes for line in getattr(scope, name)] for name in ("spare", "unsure"))
         # A line for an object nobody listed could be that object's second one.
         unlisted = not self.job.all_scope and len(labels_of) < len(self.lines)
-        metrics["duplicated_lines"] = Metric.measured(len(spare), len(self.lines), partly=bool(unsure) or unlisted)
+        metrics["duplicated_lines"] = Metric.measured(len(spare), len(self.lines), partly=any(scope.sized_unsure for scope in scopes) or unlisted)
         # A note is no line of the quote, and a line with a row that is for nothing in the renders is a wrong match already.
         quoted = [line for line in self.lines if not line.only_a_note]
         invented = [line for line in quoted if line.row_id is None and line.number not in labels_of]
@@ -1120,8 +1244,8 @@ class Scorer:
         metrics = score.metrics
         with_row = [label for label in self.job.labels if label.has_row]
         links = {line.line_id: tuple(label.label_id for label in with_row if line.row_id in label.rows) for line in self.matches}
-        scopes = scopes_of(with_row, self.matches, links, linked=False)
-        matched = sum(bool(scope.shares[label.label_id]) for scope in scopes for label in scope.labels if label.covered)
+        scopes = scopes_of(with_row, self.matches, links, certain=False)
+        matched = sum(bool(scope.lines_of[label.label_id]) for scope in scopes for label in scope.labels if label.covered)
         spare = sum(len(scope.spare) for scope in scopes)
         unsure = sum(len(scope.unsure) for scope in scopes)
         excluded = sum(any(label.excluded for label in scope.labels_of(line)) for scope in scopes for line in scope.lines
@@ -1139,7 +1263,7 @@ class Scorer:
             metrics["excluded_scope_matches"] = Metric.measured(excluded, len(self.matches), partly=True)
         self._uncertain(metrics)
         # Sizes only where the rows leave no object and no line over: else nobody knows which belongs to which.
-        self._sizes(metrics, [(label, scope) for scope in scopes if all(scope.shares.values()) and not (scope.spare or scope.unsure)
+        self._sizes(metrics, [(label, scope) for scope in scopes if all(scope.lines_of.values()) and not (scope.spare or scope.unsure)
                               for label in scope.labels if label.covered], partly=True)
         return score
 
@@ -1151,14 +1275,12 @@ class Scorer:
     @staticmethod
     def _sizes(metrics: dict[str, Metric], objects: list[tuple[Label, Scope]], *, partly: bool) -> list[Label]:
         """Counts the objects quoted at their size, one left out included, and returns those that are not."""
-        judged = [(label, scope.size_agrees(label)) for label, scope in objects if label.quantity is not None]
-        judged = [(label, agrees) for label, agrees in judged if agrees is not None]
-        united = [(label, scope.unit_agrees(label)) for label, scope in objects if label.unit]
+        judged = [(label, scope.size_agrees[label.label_id]) for label, scope in objects if label.quantity is not None]
+        united = [(label, scope.unit_agrees[label.label_id]) for label, scope in objects if label.unit]
         for key, found in (("quantity_agrees", judged), ("unit_agrees", united)):
             if found:
-                # An object nobody could size is not in the base, so the rest is only part of the answer.
-                metrics[key] = Metric.measured(sum(agrees for _label, agrees in found), len(found),
-                                               partly=partly or len(found) < len(objects))
+                # An object nobody could size is not in the base, whatever an engine quotes (INT-SQAG-202612170001).
+                metrics[key] = Metric.measured(sum(agrees for _label, agrees in found), len(found), partly=partly)
         wrong = {label.label_id for label, agrees in (*judged, *united) if not agrees}
         return [label for label, _scope in objects if label.label_id in wrong]
 
@@ -1261,7 +1383,7 @@ class QuoteScore:
         else:
             scorer = Scorer(job, quote.lines)
             try:
-                match = scorer.by_row_ids() if links is None else scorer.by_links(links.lines)
+                match = scorer.by_row_ids() if links is None else scorer.by_links(links.lines, only_these=links.only_these)
             except TooManyWays:
                 raise InputRefused(f"{quote.job_id} {quote.engine}: too many different lines and objects share a row to compare "
                                    "them without --links") from None
@@ -1398,7 +1520,7 @@ class Inputs:
         if jobs:
             lines.append(f"{len(jobs)} jobs, {sum(len(job.labels) for job in jobs)} objects; the owner confirmed "
                          f"{sum(job.owner_confirmed for job in jobs)} of {len(jobs)} jobs")
-            lines += self.labels.open_points_said()
+            lines += self.labels.said()
         return "\n".join([*lines, "These files can be used. No score was made: --out makes one."])
 
 
@@ -1414,7 +1536,7 @@ def score_files(args: argparse.Namespace, inputs: Inputs, now: dt.datetime | Non
         "results_digest": inputs.results_digest, "links_digest": inputs.links_digest, "how_to_read": dict(HOW_TO_READ),
         "references": [{"digest": reference.digest, "row_count": len(reference.row_ids)} for reference in inputs.references.values()],
         "labelled_jobs": len(labels.jobs), "owner_confirmed_jobs": sum(job.owner_confirmed for job in labels.jobs.values()),
-        "reconciled": labels.reconciled, "open_points": labels.open_points(),
+        "reconciled": labels.reconciled, "open_points": labels.open_points(), "unsized": labels.unsized(),
         "paired_runs": [{"job_id": job_id, "runs": [
             {"engine": quote.engine, "draft": quote.draft, "usd": quote.cost_usd, "seconds": quote.seconds}
             for quote in quotes if quote.job_id == job_id]} for job_id in sorted({quote.job_id for quote in quotes})],
@@ -1457,7 +1579,7 @@ def summary(report: dict[str, Any], labels: LabelSet) -> str:
         lines.append(f"{name} on the {report[key]['jobs']} of {len(report['paired_runs'])} jobs both engines drafted: " + (
             "; ".join(f"{entry['engine']} {entry[figure]:g} {unit}" for entry in report[key]["engines"])
             if report[key]["jobs"] else "not measured"))
-    return "\n".join([*lines, *labels.open_points_said(), *report["how_to_read"].values()])
+    return "\n".join([*lines, *labels.said(), *report["how_to_read"].values()])
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

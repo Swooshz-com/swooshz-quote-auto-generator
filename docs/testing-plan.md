@@ -2190,15 +2190,24 @@ line fields.
   be worked out from is not. Swapped rows look right without links and wrong
   with them. Labels, links or inputs nobody gave are `not_measured` with nulls,
   and 94.99 per cent is never shown as 95.
-- A figure that rests on an undecided, unlisted or unsized label is
-  `partly_measured`, never a clean score.
+- A figure that rests on an undecided or unlisted label is `partly_measured`,
+  never a clean score. An object nobody could size is in no quantity or unit
+  figure, for both engines alike, and does not make one partial.
 - Like objects score the same as one row of 2 or as two rows, with one label or
   two, with links or without; a further line for the right row is a duplicate and
   a wrong size. Every order of the labels and lines gives the same figures, tried
   on every small mix of sizes, kept-out and unsized objects.
+- No change that makes a quote worse (a price left out, a wrong row, a size that
+  fits nothing, a line dropped or one too many) covers more, leaves out less or
+  puts a size or unit right: tried on every pair of five objects with one or two
+  of seven lines, in every order, and on 4,000 larger mixes in shuffled orders.
+  Only taking away a second charge for the same object may put its size right.
+- A line whose size does not settle which of its objects it is for is refused,
+  and naming one object or adding `only_these` is always accepted. A list with
+  too many different sizes is refused, not left running.
 - Lines for nothing in the renders are counted whether they have a row or not.
-- Objects without a size and undecided ones are named with their job, when the
-  labels are checked and in the report.
+- Objects without a size, and undecided ones, are named apart with their job,
+  when the labels are checked and in the report.
 - A failed or missing job counts against its engine's matches and sizes, never
   for its mean cost or time, and is named with every job's cost and time. An
   engine with no result at all is named. Line value differences that cancel in a
