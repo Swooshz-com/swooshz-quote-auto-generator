@@ -286,7 +286,8 @@ class QuoteApiContractTest(unittest.TestCase):
 
     def test_service_request_properties_and_required_fields_are_exact(self):
         contracts = {
-            "CreateQuoteRequest": ({"design_files", "notes", "client_reference", "design_model"}, []),
+            "CreateQuoteRequest": ({"design_files", "notes", "client_reference", "design_model",
+                                     "client", "project"}, []),
             "QueueDraftRequest": ({"notes"}, []),
             "PriceRequest": ({"quote_request_id", "basis_revision", "confirmed_basis_revision"},
                              ["quote_request_id", "basis_revision", "confirmed_basis_revision"]),

@@ -245,7 +245,7 @@ branch-protection setting is changed by this contract.
 | Durable publication, protected XLSX/PDF and rollback | `tests.test_quote_publication_projection`; `tests.test_object_pdf_completion`; `tests.test_postgres_metadata_storage` | Python discovery; publication tests use local databases and synthetic object/query adapters. Disposable PostgreSQL migration coverage does not qualify the full publication journey or live Neon/R2. |
 | Database work per request (load speed) | `tests.test_request_work` (connection and schema-check rules as tables); `tests.test_request_work_budget` (each route's counts) | Discovery; SQLite always, the disposable PostgreSQL 17 service in CI. Connections, schema checks and object reads are exact on both engines, statements and transaction ends exact on SQLite and printed on PostgreSQL. Modelled and wall times are printed, never asserted; live latency is not measured here. |
 | PostgreSQL migration and runtime privileges | `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract` | Discovery with the disposable PostgreSQL 17 service; missing local service is a dependency skip, not hosted readiness. |
-| Quotation API startup readiness | `tests.test_quote_api_startup_readiness`; `tests.test_admission_schema_compatibility`; `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract`; `tests.test_quote_api_auth` | Discovery checks flag-off and staff-only compatibility, pre-listener refusal, support-safe diagnostics, exact proof shape, PostgreSQL roles, ordered migration rollback and retry, and missing or drifted schema. The disposable PostgreSQL 17 service runs the real database controls. |
+| Quotation API startup readiness and composition | `tests.test_quote_api_startup_readiness`; `tests.test_quote_api_composition`; `tests.test_admission_schema_compatibility`; `tests.test_postgres_migration_ledger`; `tests.test_runtime_privilege_contract`; `tests.test_quote_api_auth` | Discovery checks flag-off and staff-only compatibility, pre-listener refusal, support-safe diagnostics, exact proof shape, PostgreSQL roles, ordered migration rollback and retry, and missing or drifted schema. The disposable PostgreSQL 17 service runs the real database controls. |
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
 | Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. |
@@ -487,7 +487,7 @@ the owner-approved CI lane.
   recovery (a drafter that raised or a worker that died after the paid mark ends
   RECOVERY_REQUIRED and is never called again, even on its last claim, unless it
   is a service job with no spend attempt: see "Quotation API service spend"); unpaid
-  reruns capped at three claims; late workers after a reclaim or after expiry;
+  reruns capped at three claims, each after its wait; late workers after a reclaim or after expiry;
   the expiry sweep; and the tenant's captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
   an explicit `"tax": {"blank": true}` and keeps them otherwise. Nothing in the
@@ -1822,7 +1822,7 @@ covers the real gateway and transport path. The cases prove:
   cannot be written leaves the row `uncertain` at the job's close; a late answer
   may still settle an `uncertain` row, and `settled` is terminal.
 - A raised draft or a reclaim with no spend attempt reruns unpaid, three claims
-  at most; the old worker's later reservation is refused by its lease token.
+  at most, a raised one after its wait; the old worker's later reservation is refused by its lease token.
   Staff drafts that raised still end `RECOVERY_REQUIRED` (no ledger).
 - Every authority change from the closure table (revoked, disabled, expired,
   revision, scope, caller policy, settings, workspace suspended or not a
@@ -1892,10 +1892,12 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
   and that no receipt bound to the old reference reaches the later quote.
 - Owner decision INT-SQAG-202612160003: the same refusal when the rows of the same
   pricing reference were edited after pricing. The old price key only replays its
-  receipt; a new key prices again with no AI call. A save that changes no row,
-  matching words included, does not refuse (a staff save can refresh those words, so
-  a rename may ask for a new price), and a deleted reference is
-  `PRICING_REFERENCE_UNAVAILABLE`. An edit
+  receipt; a new key prices again with no AI call. A save that leaves the currency and
+  every row as they were, matching words included, does not refuse export (a staff save
+  can refresh those words, so a rename may ask for a new price), and a deleted reference
+  is `PRICING_REFERENCE_UNAVAILABLE`. Prices that carry no copy of their list are
+  `BASIS_STALE` with no charge, and a staff job whose list was edited after it started
+  drops its price-later receipt. An edit
   arriving between the check and the charge waits for the export; an export
   waits for a save already under way (PostgreSQL). An admitted export finishes on
   the rows it was priced on, whether the edit or deletion lands before the claim,
@@ -1922,6 +1924,47 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
   ends a staff job `AUTH_REQUIRED` at claim with no step call and no event; a
   staff fence that refuses stops it at claim or, after a claim, before the paid
   mark.
+
+## Quotation API startup composition
+
+Run `python -m unittest tests.test_quote_api_composition
+tests.test_quote_api_startup_readiness` (SQLite always; the PostgreSQL classes when
+`SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL 17 service). All data is
+synthetic, the AI gateway records and never sends, and object storage is in memory. The
+cases prove:
+
+- Startup matrix (M1): the switch unset or anything but exactly `true`, failed
+  readiness, a part that cannot be composed, a port that cannot open, and ready. Each
+  row asserts the exit status, what was composed, the runner thread and what the log
+  holds. On PostgreSQL the real `main()` refuses every database short of migration 018,
+  a wrong role and drifted grants, then composes the whole service.
+- Runner loop (M6): idle, working, sweeping, in error and stopping, on a made-up clock,
+  with the waits, the backoff cap and the sweep cadence; closing waits for the job in
+  hand, up to a bound; an error that cannot be logged ends neither the loop nor the
+  job's settling.
+- One assembly works a made-up job from the create call to a finished workbook behind
+  the app's own HTTP server, and stops with it. A confirm-first caller prices and
+  exports through the composed price lists: without `price_lists` that case fails.
+- A step error and a database outage are logged with a reference and no content, and
+  later jobs still finish. With the production waits, through the real `run_once`, a
+  failing render and a refused result write are each tried three times, 5 to 60 seconds
+  apart, and logged each time; a 4-second fault costs no paid draft; a second runner
+  cannot take the job sooner; a design that cannot be read is logged.
+- Quote details: the captured profile and the create call's client and project reach the
+  brief; left-out details print as "To be confirmed"; a profile that is hidden, deleted,
+  incomplete or in another workspace ends in `PRICING_REFERENCE_UNAVAILABLE` with no
+  paid call; a storage outage is not taken for a missing profile; the details leave the
+  stored request when it expires and are part of what an `Idempotency-Key` stands for.
+- Another client's text planted in every place a profile can hold it prints nowhere in
+  the stored workbook the real generator wrote; the client, project and date cells hold
+  the caller's details or "To be confirmed", and the company's own rich text still
+  prints. A new rich text key fails a test until it is given an owner.
+- The composed runner ends a staff job at claim, the composed service admits no staff
+  caller, and `QuoteJobRunner` refuses the service job authority as its staff fence
+  (`tests.test_quote_service`).
+
+Not covered: the v1 HTTP operations (not served yet), a real AI call, real object
+storage and a deployed process.
 
 ## Quote admission registry source
 

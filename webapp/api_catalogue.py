@@ -44,6 +44,12 @@ API_LIMITS = MappingProxyType({
     "notes_utf8_bytes": 16384,
     "basis_lines": 500,
 })
+# The create call's optional client and project details and the longest text each takes, in characters
+# (owner decision INT-SQAG-202612140018 Q4 A).
+CREATE_DETAILS = MappingProxyType({
+    "client": MappingProxyType({"name": 200, "attention": 200, "title": 200, "address": 500}),
+    "project": MappingProxyType({"title": 200}),
+})
 
 _NAME = re.compile(r"[a-z][a-z_]{0,31}", re.ASCII)
 _PATH = re.compile(r"/api/v1(?:/(?:[a-z][a-z-]*|\{[a-z_]+\}))+", re.ASCII)
@@ -234,6 +240,9 @@ def create_request() -> Field:
             ("media_type", Field("string", enum=tuple(media for media, _ in model_intake.DESIGN_FORMATS.values()))),
             ("data_base64", Field("string")),
         )),
+        **{section: Field("object", optional=True, fields=tuple(
+            (name, Field("string", nonblank=True, optional=True)) for name in limits))
+           for section, limits in CREATE_DETAILS.items()},
     )
 
 

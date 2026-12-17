@@ -211,7 +211,15 @@ observes the exact version until authoritative absence. Interrupted render
 scratch requires positive custody and writer-exit evidence before the exact
 directory can be removed. There is no automatic cleanup scheduler.
 
-The HTTP adapter remains disabled and the app does not compose the worker.
+`webapp/quote_api_composition.py` (`QuoteApiAssembly`) is the composition root. `main()`
+builds it only with `SQAG_QUOTE_API_SERVICE_ENABLED` exactly `true`, after the startup
+readiness check and before the port opens, and hands it to the HTTP server, which starts
+its `RunnerLoop` (one daemon thread: claim and run jobs, expire requests past their
+deadline, log errors without content, back off and carry on) once the port is bound and
+stops it on close. It composes no staff authority or staff fence and no maintenance
+cleanup. `webapp/quote_api_details.py` (`ServiceQuoteDetails`) supplies each quote's
+company details from the request's own workspace and captured profile, and its client
+and project from the create call. No v1 HTTP operation reaches the service yet.
 Until a service request can carry confirmed catalogue
 prices (staff keep them in a quote session's pricing ledger), its rows price as
 unmatched and the real generator asks for confirmation (`NEEDS_INPUT`). Staff
