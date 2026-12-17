@@ -2237,7 +2237,8 @@ line fields.
   and 94.99 per cent is never shown as 95.
 - A figure that rests on an undecided or unlisted label is `partly_measured`,
   never a clean score. An object nobody could size is in no quantity or unit
-  figure, for both engines alike, and does not make one partial.
+  figure, for both engines alike, and does not make one partial. Neither does a
+  job where nothing has a size.
 - Like objects score the same as one row of 2 or as two rows, with one label or
   two, with links or without; a further line for the right row is a duplicate and
   a wrong size. Every order of the labels and lines gives the same figures, tried
@@ -2245,11 +2246,18 @@ line fields.
 - No change that makes a quote worse (a price left out, a wrong row, a size that
   fits nothing, a line dropped or one too many) covers more, leaves out less or
   puts a size or unit right: tried on every pair of five objects with one or two
-  of seven lines, in every order, and on 4,000 larger mixes in shuffled orders.
-  Only taking away a second charge for the same object may put its size right.
+  of seven lines, in every order, and on 5,000 larger mixes in shuffled orders,
+  with like and unlike objects staff kept out. The sizes are not compared where
+  the line that loses its price or row, or goes, is one the report counted as a
+  duplicate, or shares an object with an `only_these` line: the other line's
+  size can then be the right one. Covered and left out always are.
+- A right quote scores the same with a line per object, with objects together in
+  one line or with one object in two, or it is asked about: 8,000 mixes, most
+  with objects staff kept out.
 - A line whose size does not settle which of its objects it is for is refused,
   and naming one object or adding `only_these` is always accepted. A list with
-  too many different sizes is refused, not left running.
+  too many different sizes is refused, not left running, and so is a size too
+  small to compare, with its place.
 - Lines for nothing in the renders are counted whether they have a row or not.
 - Objects without a size, and undecided ones, are named apart with their job,
   when the labels are checked and in the report.

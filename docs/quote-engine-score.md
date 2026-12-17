@@ -114,7 +114,8 @@ counted always has a size: how many there are, in `nos`. An object that nobody c
 without one (the owner's decision INT-SQAG-202612170001):
 
 - it is left out of the quantity figures for both engines alike, whatever either of them quotes for it: out of
-  `quantity_agrees` without a quantity, and out of `unit_agrees` without a unit. Both stay `measured`;
+  `quantity_agrees` without a quantity, and out of `unit_agrees` without a unit. Both stay `measured`, and a job where
+  nothing has a size adds nothing to them (`quotes` beside each figure says how many jobs it covers);
 - it still counts in every figure that needs no size, such as `covered_matched` and `left_out`;
 - it is named, in a line that starts `Nobody could size these` and under `unsized` in the report (`missing`: `quantity`,
   `unit` or `quantity_and_unit`).
@@ -155,7 +156,7 @@ Every file has `schema` (`sqag-quote-labels/v1`), `stage`, `previous_digest` (`n
 | Field | Stage | Meaning |
 | --- | --- | --- |
 | `label_id` | all | `label-<number>`, the same in every stage |
-| `quantity`, `unit` | `scope`, `confirmed` | the size; left out when nobody can tell: the object is then in no quantity or unit figure |
+| `quantity`, `unit` | `scope`, `confirmed` | the size, 0.000001 or more; left out when nobody can tell: the object is then in no quantity or unit figure |
 | `seen_as` | `scope`, `confirmed` | the person's own words, to find the object again; never reported |
 | `mapping`, `rows` | `mapped`, `confirmed` | what the reference holds, as below |
 | `excluded` | `confirmed` | `true` for an object staff deliberately keep out of the quote |
@@ -197,7 +198,8 @@ those figures read `partly_measured` and prove no target.
 
 Each figure has a `status`, a `count` out of `of`, and a percentage rounded down.
 
-- `measured`: every label the figure rests on is settled, and every job is in it.
+- `measured`: every label the figure rests on is settled, and every job is in it. For `quantity_agrees` and
+  `unit_agrees` that is every job with a size to compare.
 - `partly_measured`: some labels are undecided or unlisted, some jobs are not in it, or there are no links. It
   proves no target.
 - `not_measured`: unknown. It holds nulls, never zero.
@@ -236,8 +238,8 @@ weighed together, and the order of the labels and lines never matters.
 
 A line is for one object. Only sizes that fit exactly say otherwise:
 
-- one line of exactly several objects' size together, and of no single one's, is for them all: one line of 36 for
-  walls of 24 and 12;
+- one line of exactly several objects' size together is for them all: one line of 36 for walls of 24 and 12, or a row
+  of 2 for two counters;
 - several lines that are all right for an object and add up to exactly its size are that object: 14 and 10 for a wall
   of 24;
 - lines that are all right, and together hold exactly what all their objects need, are right in total: 20 and 16 for
@@ -245,27 +247,44 @@ A line is for one object. Only sizes that fit exactly say otherwise:
 
 Of all the ways that are left, the scorer takes the one with the most objects that get a line right for them, then the
 most that get any line, then the fewest lines of a wrong size, then the fewest lines left over. An object staff want
-in the quote goes before one they kept out, except for a line of exactly the kept-out one's size. So walls of 60 and 8
-with lines of 65 and 8 get a line each, whether or not the 8 has a price.
+in the quote goes before one they kept out, also before one of the same size. There is one exception: a single line of
+exactly the size of one object kept out, and of no wanted one, is for that object. So walls of 60 and 8 with lines of
+65 and 8 get a line each, whether or not the 8 has a price.
 
-**When the scorer asks.** A line that names several objects and has the size of none of them, nor of several together,
-is only settled when the lines and objects pair off one to one. One line of 26 for walls of 24 and 12 could be the 24
-read too large or both read short, and 14 and 10 for two walls of 24 could be one wall in two lines or two walls read
-short. The scorer refuses such a line and asks which it is, because a guess could make the quote look better than it
-is. It also asks when objects with different rows are in one list and their sizes do not pair them off, when a line
-left over could as well be one of those that fit, and when a list holds too many different sizes to try them all.
-About twelve that all differ and fit take a few seconds; round numbers that also add up to each other reach the limit
-sooner. Naming one object per line, with `only_these` where a line is for several, always works.
+A right quote scores the same with a line per object, with some objects together in one line or with one object in
+several lines, or else the scorer asks. What staff kept out makes no difference to that.
+
+**When the scorer asks.** A guess could make the quote look better or worse than it is, so the scorer refuses a line
+that names several objects, and asks which it is for, when:
+
+- its size could be read two ways that score differently: one line of 36 for walls of 36, 24 and 12 is the first, or the
+  other two together, and lines of 24 and 12 could be the 36 in two lines;
+- it has the size of none of them, nor of several together, and the lines and objects do not pair off one to one. One
+  line of 26 for walls of 24 and 12 could be the 24 read too large or both read short, and 14 and 10 for two walls of
+  24 could be one wall in two lines or two walls read short;
+- what staff kept out could be what it is for: 16 and 8 for a wall of 24 and a like one kept out;
+- a line of a wrong size stands beside one left over, or beside an object in several lines: 1, 1 and 3 for two groups of 2;
+- objects with different rows are in one list and their sizes do not pair them off;
+- a line left over could as well be one of those that fit;
+- the list holds too many different sizes to try them all. About twelve that all differ and fit take a few seconds;
+  round numbers that also add up to each other reach the limit sooner.
+
+Naming one object per line, with `only_these` where a line is for several, always works.
 
 **Sizes.** A size is right when the lines that are right for the object hold exactly it; when none is right, when all
 its lines do. Lines without a price or with a wrong row do not add up: 14 with a price and 10 without are no wall of
 24. An object in one line with others (`only_these`) is right only when the line holds exactly what they all need.
-Beside an object without a size nobody can check that, so the size then reads as wrong.
+Beside an object without a size nobody can check that, so the size then reads as wrong. A size below 0.000001 is refused,
+in the labels and in the results.
 
-Nothing that makes a quote worse gives it a better `covered_matched`, `left_out`, `quantity_agrees` or `unit_agrees`:
-not a price left out, a wrong row, a size that fits nothing, a line dropped or one too many. One change only looks
-like that: when an object is charged twice, taking the second charge away can put its size right, because the customer
-then pays once.
+Nothing that makes a quote worse gives it a better `covered_matched` or `left_out`: not a price left out, a wrong row, a
+size that fits nothing, a line dropped or one too many. The same holds for `quantity_agrees` and `unit_agrees`, except
+where an object has two lines and one of them loses its price or its right row, or goes. The other line's size is then the
+only one left, and it can be the right one:
+
+- the object was charged twice (`duplicated_lines` counted it), and the customer now pays once. When the line that goes
+  was the only one with a right row, `covered_matched` falls at the same time;
+- a person said one of the two is for several objects (`only_these`) and the other is for one of those.
 
 **Duplicates.** When the lines already cover every object, a further line is a duplicate: of 24, 12 and 40 for walls
 of 24 and 12, the 40. With a right row it also makes the size of an object wrong, because the customer would pay for
