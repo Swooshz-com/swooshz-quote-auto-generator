@@ -21051,17 +21051,21 @@ class ReferenceImageError(ValueError):
 
 
 JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
+# After the first scan header the restart markers (D0 to D7) belong to the picture data.
+JPEG_BODY_MARKER = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
 JPEG_HIDDEN_SEGMENT = re.compile(rb"\xff[\xe0-\xef\xfe]")
 # The segments that may reach the AI in an unchanged file, once each and at their fixed length, so no text fits.
 JPEG_PLAIN_SEGMENTS = {0xE0: (b"JFIF\0", 14), 0xEE: (b"Adobe", 12)}
 # The application segments the decoder gets: size, orientation, colour profile and colour transform. The list of a
 # phone photo's further pictures (MPF) is left out, so such a file reads as its first, main picture.
-JPEG_EXIF_SEGMENTS = (b"Exif\0\0", b"http://ns.adobe.com/xap/1.0/\0")
-JPEG_DECODER_SEGMENTS = {0xE0: (b"JFIF\0",), 0xE1: JPEG_EXIF_SEGMENTS, 0xE2: (b"ICC_PROFILE\0",), 0xEE: (b"Adobe",)}
-# Limits no real photo comes near; past one the header is not read further and the file is refused.
-MAX_JPEG_HEADER_SEGMENTS = 4096
+JPEG_DECODER_SEGMENTS = {0xE0: (b"JFIF\0",), 0xE1: (b"Exif\0\0", b"http://ns.adobe.com/xap/1.0/\0"),
+                         0xE2: (b"ICC_PROFILE\0",), 0xEE: (b"Adobe",)}
+# Limits no real photo comes near; past one the file is not read further and is refused.
+MAX_JPEG_SEGMENTS = 4096  # before the first scan, and again after it
 MAX_JPEG_HEADER_GAP = 1024 * 1024  # fill or stray bytes before one marker
+MAX_JPEG_FILL_BYTES = 128 * 1024  # in one run after the first scan header; longer than any segment
 MAX_JPEG_TABLE_BYTES = 1024 * 1024
+MAX_JPEG_EXIF_BYTES = 1024 * 1024  # what comes after is left out; the orientation stands at the start
 MAX_JPEG_SCANS = 40
 
 
@@ -21080,13 +21084,13 @@ class JpegLayout:
 
     @classmethod
     def read(cls, raw: bytes) -> "JpegLayout":
-        channels = table_bytes = 0
+        channels = table_bytes = exif_bytes = 0
         framed = progressive = False
         plain_header = True
         position = 2
         parts = [raw[:2]]
         seen: set[Any] = set()
-        for _ in range(MAX_JPEG_HEADER_SEGMENTS):
+        for _ in range(MAX_JPEG_SEGMENTS):
             marker = JPEG_MARKER.search(raw, position, position + MAX_JPEG_HEADER_GAP)
             if marker is None:
                 break
@@ -21105,10 +21109,12 @@ class JpegLayout:
                 name, size = JPEG_PLAIN_SEGMENTS.get(code, (b"", -1))
                 plain_header = plain_header and code not in seen and segment.startswith(name) and len(segment) == size
                 seen.add(code)
-                name = next((name for name in JPEG_DECODER_SEGMENTS.get(code, ()) if segment.startswith(name)), b"")
-                if not name or name in seen and name in JPEG_EXIF_SEGMENTS:
+                if not segment.startswith(JPEG_DECODER_SEGMENTS.get(code, ())):
                     continue
-                seen.add(name)
+                if code == 0xE1:  # Pillow joins EXIF that runs over several segments
+                    exif_bytes += length
+                    if exif_bytes > MAX_JPEG_EXIF_BYTES:
+                        continue
             elif 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
                 if framed:
                     break
@@ -21122,12 +21128,37 @@ class JpegLayout:
                     break
             parts.append(raw[marker.end() - 2:position])
             if code == 0xDA:
-                held_whole = progressive or not channels or segment[:1] != bytes((channels,))
-                # Each further scan makes the decoder walk the whole picture again.
-                if held_whole and raw.count(b"\xff\xda", position, raw.find(b"\xff\xd9", position)) >= MAX_JPEG_SCANS:
+                if not cls._body_is_bounded(raw, position):
                     break
+                held_whole = progressive or not channels or segment[:1] != bytes((channels,))
                 return cls(header=b"".join(parts), scan_start=position, held_whole=held_whole, plain_header=plain_header)
         return cls()
+
+    @staticmethod
+    def _body_is_bounded(raw: bytes, position: int) -> bool:
+        """True when the rest, from the first scan's data to the end marker, keeps the decoder busy for a moment only.
+
+        Each further scan makes it walk the whole picture again, and it starts over on a long run of fill bytes with
+        every part of the file it is handed. Segments are skipped by their length, as libjpeg does, so bytes inside
+        one that look like an end marker or a scan count for nothing.
+        """
+        fill = raw.find(b"\xff" * MAX_JPEG_FILL_BYTES, position)
+        end = len(raw) if fill < 0 else fill
+        scans = 1
+        for _ in range(MAX_JPEG_SEGMENTS):
+            marker = JPEG_BODY_MARKER.search(raw, position, end)
+            if marker is None:
+                return fill < 0  # a file without its end marker: the decoder says whether the picture is whole
+            position = marker.end()
+            code = raw[position - 1]
+            if code == 0xD9:
+                return True
+            scans += code == 0xDA
+            if scans > MAX_JPEG_SCANS:
+                return False
+            if code >= 0xC0 and code != 0xD8:
+                position += int.from_bytes(raw[position:position + 2], "big")
+        return False
 
 
 # The parts an unchanged file may hold, with their largest length (None: the picture data itself). Each stands

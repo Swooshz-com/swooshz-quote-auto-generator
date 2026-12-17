@@ -60,15 +60,15 @@ def swapped_profile(extra=b""):
     return struct.pack(">I", len(raw) + len(extra)) + raw[4:] + extra
 
 
-def cmyk_profile(lab):
-    """A CMYK printer profile that shows every ink mix as one colour, given as 8-bit L, a and b."""
-    identity = bytes(range(256))
-    lut = (b"mft1" + bytes(4) + bytes((4, 3, 2, 0)) + struct.pack(">9i", 65536, 0, 0, 0, 65536, 0, 0, 0, 65536)
-           + identity * 4 + bytes(lab) * 2 ** 4 + identity * 3)
+def one_colour_profile(lab, space=b"CMYK", kind=b"prtr"):
+    """A colour profile that shows everything as one colour, given as 8-bit L, a and b."""
+    identity, channels = bytes(range(256)), len(space.strip())
+    lut = (b"mft1" + bytes(4) + bytes((channels, 3, 2, 0)) + struct.pack(">9i", 65536, 0, 0, 0, 65536, 0, 0, 0, 65536)
+           + identity * channels + bytes(lab) * 2 ** channels + identity * 3)
     white = b"XYZ " + bytes(4) + struct.pack(">3i", 63190, 65536, 54061)
     tags = struct.pack(">I", 2) + b"A2B0" + struct.pack(">II", 156, len(lut)) + b"wtpt" + struct.pack(">II", 156 + len(lut), len(white))
     size = 156 + len(lut) + len(white)
-    header = (struct.pack(">I", size) + bytes(4) + struct.pack(">I", 0x02400000) + b"prtrCMYKLab " + bytes(12) + b"acsp"
+    header = (struct.pack(">I", size) + bytes(4) + struct.pack(">I", 0x02400000) + kind + space + b"Lab " + bytes(12) + b"acsp"
               + bytes(28) + struct.pack(">3i", 63190, 65536, 54061) + bytes(48))
     return header + tags + lut + white
 
@@ -526,7 +526,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             cases["small webp with exif"] = webp_bytes(small, icc_profile=profile, exif=exif, lossless=True)
         # Orange-red in Lab for every ink mix; without the profile this picture is cyan.
         cyan = Image.new("CMYK", (80, 60), (255, 0, 0, 0))
-        cases["cmyk jpeg"] = jpeg_bytes(cyan, icc_profile=cmyk_profile((128, 200, 178)), quality=95)
+        cases["cmyk jpeg"] = jpeg_bytes(cyan, icc_profile=one_colour_profile((128, 200, 178)), quality=95)
         for label, raw in cases.items():
             with self.subTest(case=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
                 self.assertNotIn("icc_profile", copy.info)
@@ -540,25 +540,70 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         count = struct.unpack(">I", profile[128:132])[0]
         endless = profile[:128] + struct.pack(">I", count) + b"D2B0" + profile[136:]
         for label, other in (("damaged", profile[:200]), ("no profile", b"synthetic"), ("endless steps", endless),
-                             ("other colours", cmyk_profile((128, 200, 178))),
-                             ("too large", swapped_profile(bytes(server.MAX_COLOUR_PROFILE_BYTES)))):
+                             ("other colours", one_colour_profile((128, 200, 178))),
+                             ("too large", swapped_profile(bytes(server.MAX_COLOUR_PROFILE_BYTES))),
+                             ("endless parts", profile[:128] + struct.pack(">I", 100_000_000) + profile[132:]),
+                             ("link between devices", one_colour_profile((128, 200, 178), b"RGB ", b"link")),
+                             ("effect, not a device", one_colour_profile((128, 200, 178), b"RGB ", b"abst"))):
             raw = jpeg_bytes(small, icc_profile=other, quality=95)
+            started = time.monotonic()
             with self.subTest(profile=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+                self.assertLess(time.monotonic() - started, 2)
                 for channel, expected in zip(copy.getpixel((40, 30)), red, strict=True):
                     self.assertAlmostEqual(channel, expected, delta=6)
+
+    def test_a_jpeg_stored_as_rgb_keeps_its_colours_in_the_ai_copy(self):
+        # Only the Adobe marker says the channels are red, green and blue: the usual 1, 2, 3 stand in for their names.
+        raw = bytearray(jpeg_bytes(Image.new("RGB", (80, 60), (200, 30, 30)), keep_rgb=True, comment=b"synthetic", quality=95))
+        frame, scan = raw.index(b"\xff\xc0"), raw.index(b"\xff\xda")
+        self.assertNotIn(b"JFIF", raw)
+        for channel in range(3):
+            raw[frame + 10 + 3 * channel] = raw[scan + 5 + 2 * channel] = channel + 1
+        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(bytes(raw))))) as copy:
+            for channel, expected in zip(copy.getpixel((40, 30)), (200, 30, 30), strict=True):
+                self.assertAlmostEqual(channel, expected, delta=6)
+
+    def test_a_sideways_photo_is_turned_when_its_exif_runs_over_two_segments(self):
+        plain = jpeg_bytes(Image.new("RGB", (800, 600), (200, 40, 20)))
+        maker, far = b"Synthetic\0", 70_000
+
+        def exif(tags_at, maker_at):
+            tags = struct.pack(">HHHIIHHIHHI", 2, 0x010F, 2, len(maker), maker_at, 0x0112, 3, 1, 6, 0, 0)
+            body = bytearray(far + 200)
+            body[:8] = b"MM\0*" + struct.pack(">I", tags_at)
+            body[tags_at:tags_at + len(tags)] = tags
+            body[maker_at:maker_at + len(maker)] = maker
+            return b"".join(jpeg_segment(0xE1, b"Exif\0\0" + body[at:at + 65_000]) for at in range(0, len(body), 65_000))
+
+        xmp = b"http://ns.adobe.com/xap/1.0/\0<x tiff:Orientation=\"%d\"/>"
+        for label, segments in (("maker name in the second", exif(8, far)), ("tag list in the second", exif(far, 100)),
+                                ("orientation in the last XMP", jpeg_segment(0xE1, xmp % 1) + jpeg_segment(0xE1, xmp % 6))):
+            raw = plain[:2] + segments + plain[2:]
+            with self.subTest(case=label):
+                with Image.open(io.BytesIO(raw)) as image:
+                    self.assertEqual(ImageOps.exif_transpose(image).size, (600, 800))
+                with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+                    self.assertEqual(copy.size, (600, 800))
 
     def test_a_crafted_picture_header_is_refused_within_seconds(self):
         plain, png = jpeg_bytes(Image.new("RGB", (64, 64), "red")), png_bytes(Image.new("RGB", (64, 64), "red"))
         room = server.MAX_IMAGE_BYTES - len(plain)
         scans = jpeg_bytes(Image.new("L", (8000, 5000), 128), progressive=True)
         icc = png_chunk(b"iCCP", b"a\0\0" + zlib.compress(bytes(1_048_000), 9))
+        last, second = scans[scans.rindex(b"\xff\xda"):-2], scans.index(b"\xff\xc4", scans.index(b"\xff\xda"))
+        note = jpeg_segment(0xFE, b"\xff\xd9")  # an end marker inside a comment ends nothing
         crafted = {
             "fill bytes": plain[:2] + b"\xff" * room + plain[2:],
             "empty comments": plain[:2] + b"\xff\xfe\0\2" * (room // 4) + plain[2:],
             "restart markers": plain[:2] + b"\xff\xd0" * (room // 2) + plain[2:],
             "stray bytes": plain[:20] + bytes(room) + plain[20:],
             "tables": plain[:2] + jpeg_segment(0xDB, (b"\0" + b"\1" * 64) * 1000) * (room // 65004) + plain[2:],
-            "scans of a small file": scans[:-2] + scans[scans.rindex(b"\xff\xda"):-2] * 300 + scans[-2:],
+            "scans of a small file": scans[:-2] + last * 300 + scans[-2:],
+            "scans after an end marker in a comment": scans[:second] + note + scans[second:-2] + last * 300 + scans[-2:],
+            "scans without an end marker": scans[:second] + note + scans[second:-2] + last * 300,
+            "fill bytes after the header": plain[:-2] + b"\xff" * room + plain[-2:],
+            "fill bytes between scans": scans[:second] + b"\xff" * (server.MAX_IMAGE_BYTES - len(scans)) + scans[second:],
+            "comments after the header": plain[:-2] + b"\xff\xfe\0\2" * (room // 4) + plain[-2:],
             "png chunks": png[:33] + png_chunk(b"prVt", b"") * (room // 12) + png[33:],
             "png profiles": png[:33] + icc * (room // len(icc)) + png[33:],
         }
@@ -574,7 +619,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                     self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_decode_failed")
         # Far more parts than real files have still pass.
         idat = png.index(b"IDAT") - 4
-        taken = {"image/jpeg": scans[:-2] + scans[scans.rindex(b"\xff\xda"):-2] * 20 + scans[-2:],
+        taken = {"image/jpeg": scans[:second] + note + b"\xff" * 1000 + scans[second:-2] + last * 20 + scans[-2:] + b"\xff" * 200_000,
                  "image/png": png[:idat] + png_chunk(b"prVt", b"") * 20_000 + png[idat:]}
         for mime, raw in taken.items():
             with self.subTest(taken=mime):

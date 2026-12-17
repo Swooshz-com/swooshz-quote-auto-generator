@@ -43,6 +43,13 @@ class LocalPdfDependencyUsageGuardTest(unittest.TestCase):
             "screen profile in the one function": ALLOWED + "    return ImageCms.get_display_profile()\n",
             "the module handed on": ALLOWED + "    return ImageCms\n",
             "profile read from a path": ALLOWED.replace("io.BytesIO(profile)", "profile"),
+            "path as the picture's profile": ALLOWED.replace("ImageCms.ImageCmsProfile(io.BytesIO(profile))", "profile"),
+            "path as the target profile": ALLOWED.replace('ImageCms.createProfile("sRGB")', "'screen.icc'"),
+            "path by its argument name": ALLOWED.replace("image, ImageCms.Image", "image, inputProfile=ImageCms.Image").replace(
+                'ImageCms.createProfile("sRGB")', "outputProfile='screen.icc'"),
+            "arguments handed on": ALLOWED + "    return ImageCms.profileToProfile(*profile)\n",
+            "profile reader under another name": ALLOWED + "    read = ImageCms.ImageCmsProfile\n    return read(profile)\n",
+            "converter under another name": ALLOWED + "    turn = ImageCms.profileToProfile\n    return turn(image, profile, profile)\n",
         }
         for label, source in cases.items():
             with self.subTest(case=label):

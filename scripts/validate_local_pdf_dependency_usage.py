@@ -33,7 +33,10 @@ PDF_LOCAL_FUNCTIONS = {
 # computer's own screen settings or profile files.
 COLOUR_PROFILE_SOURCE = ROOT / "webapp" / "server.py"
 COLOUR_PROFILE_FUNCTION = "picture_in_srgb"
-COLOUR_PROFILE_NAMES = {"ImageCmsProfile", "Intent", "PyCMSError", "createProfile", "profileToProfile"}
+COLOUR_PROFILE_CALLS = {"ImageCmsProfile", "createProfile", "profileToProfile"}
+COLOUR_PROFILE_NAMES = COLOUR_PROFILE_CALLS | {"Intent", "PyCMSError"}
+# The two calls that give a profile without opening a file.
+COLOUR_PROFILE_SOURCES = {"ImageCms.ImageCmsProfile", "ImageCms.createProfile"}
 
 FORBIDDEN_PIL_IMPORTS = {
     "EpsImagePlugin",
@@ -104,6 +107,7 @@ def colour_profile_nodes(path: Path, tree: ast.AST) -> set[ast.AST]:
 def validate_colour_profile_use(path: Path, tree: ast.AST) -> list[str]:
     allowed = colour_profile_nodes(path, tree)
     known = {node.value for node in allowed if isinstance(node, ast.Attribute) and node.attr in COLOUR_PROFILE_NAMES}
+    called = {node.func for node in allowed if isinstance(node, ast.Call)}
     errors: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "ImageCms" and node not in known:
@@ -112,9 +116,18 @@ def validate_colour_profile_use(path: Path, tree: ast.AST) -> list[str]:
         if (isinstance(node, ast.Attribute) and node.attr == "ImageCms"
                 or isinstance(node, ast.Constant) and node.value in ("ImageCms", "PIL.ImageCms")):
             errors.append(f"{node_location(path, node)}: reach `ImageCms` only by `from PIL import ImageCms` in `{COLOUR_PROFILE_FUNCTION}`.")
-        if isinstance(node, ast.Call) and full_name(node.func) == "ImageCms.ImageCmsProfile":
-            if not node.args or not is_io_bytesio_call(node.args[0]):
-                errors.append(f"{node_location(path, node)}: `ImageCms.ImageCmsProfile` must read from `io.BytesIO(...)`, not from local paths.")
+        if (isinstance(node, ast.Attribute) and node.value in known and node.attr in COLOUR_PROFILE_CALLS
+                and node not in called):
+            errors.append(f"{node_location(path, node)}: call `ImageCms.{node.attr}` where it is named, so its arguments can be checked.")
+        if not isinstance(node, ast.Call):
+            continue
+        if full_name(node.func) == "ImageCms.ImageCmsProfile" and not (node.args and is_io_bytesio_call(node.args[0])):
+            errors.append(f"{node_location(path, node)}: `ImageCms.ImageCmsProfile` must read from `io.BytesIO(...)`, not from local paths.")
+        if full_name(node.func) == "ImageCms.profileToProfile" and not (
+                len(node.args) >= 3 and all(isinstance(profile, ast.Call) and full_name(profile) in COLOUR_PROFILE_SOURCES
+                                            for profile in node.args[1:3])):
+            errors.append(f"{node_location(path, node)}: `ImageCms.profileToProfile` takes both profiles straight from "
+                          f"{' or '.join(sorted(COLOUR_PROFILE_SOURCES))}: it also opens file paths.")
     return errors
 
 
