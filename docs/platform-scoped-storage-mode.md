@@ -310,19 +310,49 @@ the owner's OK naming it.
   100) and `--after-session-id` continues from the last run's `next_cursor`. It
   reports candidate, migrated, failed and remaining counts. A row that fails
   keeps its inline files.
-- `scripts/enforce_forensic_retention.py --workspace-id <id>` takes exactly one
-  of `--dry-run` and `--apply` and removes generation evidence past its
-  retention date. `--database-url` accepts only a local SQLite database;
-  `--use-configured-database` uses the Postgres one in
-  `SQAG_MAINTENANCE_DATABASE_URL`. `--batch-size` takes 1 to 500 (default 100). One
-  run scans at most 16 times the batch, never over 5,000 records. Held records
-  are skipped.
+- `scripts/enforce_forensic_retention.py --workspace-id <id>` permanently deletes
+  one workspace's old records, **whole saved quotes and their files included**.
+  It takes exactly one of `--dry-run` and `--apply`.
+  - **What `--apply` deletes**, once past its date:
+    - Generation records: each AI draft, Excel or PDF attempt (a run), failed
+      ones too, with its evidence, audit and activity events.
+    - Whole saved quotes: when an expired run is the only run a quote has left,
+      the quote goes with it, with every version, Excel, PDF and uploaded
+      reference file. This includes a quote that was drafted but never generated.
+    - Older versions of a quote that stays, with their files.
+    - Closed feedback, with its history, audit and activity events.
+    - Other audit and activity events, and old deletion receipts.
+  - **The date it counts from:** three calendar years from the start of the run,
+    the last closing of the feedback, the event, or the deletion a receipt
+    records. Saving or editing a quote later does not move its date, so a quote
+    saved today can go if its last run is over three years old. An activity event
+    linked to a run or feedback takes the date that record had at the time.
+  - **What it keeps:** anything under a legal hold, with the quote it belongs to;
+    open feedback; a run with linked feedback, or with an evidence, audit or
+    activity record not yet past its own date; a quote that still has another
+    run, linked feedback or an activity event from outside the expired run; a
+    quote with no run at all; and a kept quote's current version with its run.
+    Closed feedback and other runs stop protecting a quote once they are deleted
+    themselves, which can happen in the same run of the tool.
+  - **The dry run does not mention quotes.** Neither does the `--apply` report:
+    both only count records (`parents_processed` is runs and feedback together).
+    List the quotes at risk separately before asking for the owner's OK.
+  - **Which database:** `--use-configured-database` uses the Postgres one in
+    `SQAG_MAINTENANCE_DATABASE_URL`; `--database-url` accepts only a local SQLite
+    database. With neither, the tool uses (and creates) a local
+    `forensics.sqlite3` under `QUOTE_DATA_ROOT` and `--apply` still reports
+    `completed`, so that result says nothing about the live app.
+  - **Size of one run:** `--batch-size` takes 1 to 500 (default 100), and one run
+    scans at most 16 times the batch, never over 5,000 records.
 - `scripts/enforce_log_retention.py --mode production` (90 days) or
   `--mode local_uat` (30 days) removes old `.jsonl` and `.md` logs, only with
   `--apply`. A custom `--log-root` must be repeated in `--expected-log-root`.
   `--legal-hold-manifest` names a file whose `held_relative_paths` are kept.
 
-Retention periods are in `docs/internal-alpha-retention-policy.json`.
+Retention periods for records and files are in
+`docs/internal-alpha-retention-policy.json`. Its 30 days for logs is for local
+testing only; the 90 days for live logs is in
+`docs/hosted-observability-policy.json`.
 
 ## Workspace Scope
 
@@ -335,9 +365,11 @@ must not list, read, export, or delete from workspace B.
 The boundary covers:
 
 - quote-company profile list, save, delete, and export payload resolution
-- profile pack layout asset persistence when artifact database mode is enabled
+- profile pack layout asset persistence when artifact database or object mode is
+  enabled
 - pricing-reference list, detail, save, delete, and export payload resolution
-- pricing-reference visual asset persistence when artifact database mode is enabled
+- pricing-reference visual asset persistence when artifact database or object
+  mode is enabled
 - quote-session list, read, save, delete, and download metadata resolution
 - generated `quotation.xlsx` and optional `quotation.pdf` artifact persistence
   when artifact database mode is enabled

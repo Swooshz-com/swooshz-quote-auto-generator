@@ -258,10 +258,12 @@ contributor who commits private data by mistake.
   skips it.
 - `block_unauthenticated_request`, when sign-in is required, answers a caller
   without a session only for static files, `/api/health`, `/privacy`, `/terms`
-  and the sign-in and launch routes. A deploy whose sign-in or proxy settings are incomplete answers 503.
-- `block_unsafe_post` guards changes, deletes and support feedback reads: an
-  `Origin` or `Referer`, when sent, must match the host, the CSRF header must be
-  right, and a rate limit applies.
+  and the sign-in and launch routes. A deploy whose sign-in or proxy settings
+  are incomplete answers 503.
+- `block_unsafe_post` guards changes, deletes and the support feedback detail
+  and evidence reads (the feedback list has only the sign-in and permission
+  checks): an `Origin` or `Referer`, when sent, must match the host, the CSRF
+  header must be right, and a rate limit applies.
 
 Cross-origin preflight is refused outside the Platform finalisation and quote
 API admission routes. `send_security_headers` sets no-store, nosniff, frame denial,
@@ -301,6 +303,10 @@ the quote row only if its publication state has not changed since. A draft or
 pricing saved meanwhile is kept. A job removes only the scratch folders it
 created itself (`scratch_ownership`). A failed cleanup after publication is
 logged as a warning; before publication it fails the job.
+
+A generated quote keeps its own record of the profile and price list that made
+it (id, name, source and a checksum of those), so renaming or deleting either
+later does not change it (`quote_session_generation_snapshot`).
 
 The generation record (`webapp/forensics.py`) holds at most 1 MiB of request
 evidence; a larger or invalid request is recorded as a refused run

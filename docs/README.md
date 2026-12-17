@@ -62,10 +62,10 @@ See [the repo map](repo-map.md) (`docs/repo-map.md`) for parts, entry points, so
   constraints.
 - `docs/runtime-privilege-contract.md` and `docs/runtime-privilege-contract.json`:
   the database rights the running app and the maintenance role may hold.
-- `docs/internal-alpha-retention-policy.json`: how long records, files and logs
-  are kept, read by the retention checks.
-- `docs/hosted-observability-policy.json`: allowed log and monitoring fields,
-  read by the synthetic hosted monitoring check.
+- `docs/internal-alpha-retention-policy.json`: how long records and files are
+  kept, read by the retention checks. Its log period is for local testing only.
+- `docs/hosted-observability-policy.json`: allowed log and monitoring fields
+  and the 90 days live logs are kept, read by the synthetic hosted monitoring check.
 - `docs/pricing-catalog-import.md`: current pricing-reference import behavior,
   AI normalization/enrichment contracts, save behavior, ordering, and deferred
   import items.

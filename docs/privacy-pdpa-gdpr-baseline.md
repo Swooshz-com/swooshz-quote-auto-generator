@@ -40,7 +40,7 @@ This baseline covers:
 
 ## Current Behavior
 
-- The internal app has staff sign-in, keeps profiles, pricing references and quotes as database rows per workspace, and keeps files in object storage. Retention periods are in `docs/internal-alpha-retention-policy.json`; an operator runs the deletion tools in `docs/platform-scoped-storage-mode.md`, and nothing schedules them.
+- The internal app has staff sign-in, keeps profiles, pricing references and quotes as database rows per workspace, and keeps files in object storage. Retention periods for records and files are in `docs/internal-alpha-retention-policy.json`, and for live logs in `docs/hosted-observability-policy.json`; an operator runs the deletion tools in `docs/platform-scoped-storage-mode.md`, and nothing schedules them.
 - The privacy notice (`/privacy`) and terms (`/terms`) pages are served by the app and open without sign-in.
 - In local mode the app writes generated files under local repo output directories and diagnostics under the root `_logs` folder.
 - Uploaded images, uploaded PDFs, rendered PDF page images, and quote data may be sent to the configured AI provider when analysis is run.
