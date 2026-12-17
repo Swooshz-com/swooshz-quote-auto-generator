@@ -832,6 +832,10 @@ class EveryOrderTests(unittest.TestCase):
             ("right in total, beside a like one kept out", (wall(24), wall(12), kept(12)), (row(20), row(16)), ((2, 2), (0, 2), (2, 2), (0, 2), (0, 2))),
             ("two walls in one row, twice", (wall(2), wall(3), wall(2)), (row(36), row(5), row(5)), ((3, 3), (0, 3), (1, 3), (0, 3), (1, 3))),
             ("a wall, and a wrong size for one of two kept out", (wall(24), kept(12), kept(8)), (row(24), row(21)), ((1, 1), (0, 1), (1, 1), (0, 2), (0, 2))),
+            # What is on top of the wall staff want makes its size wrong, of the one they kept out nothing.
+            ("a wall short, a like one kept out, and a row on top", (wall(24), kept(12)), (row(12), row(5), row(48)), ((1, 1), (0, 1), (0, 1), (0, 3), (1, 3))),
+            ("a wall and a like one kept out, and a row for both", (wall(24), kept(24)), (row(24), row(48), row(24)), None),
+            ("a wall without a price, and a wrong row too many", (wall(24), wall(24)), (row(12, "r9"), row(20, "r9"), row(24, None)), None),
             # A total is not right beside a line left over: the 16 could be part of it (PR 579 G2 round 3 L12).
             ("right in total beside a line on top", (wall(3), wall(2)), (row(1.1), row(3.9), row(16, "r9")), None),
         ):
@@ -936,20 +940,24 @@ class EveryOrderTests(unittest.TestCase):
                 figures = found([{0}, {0}])
                 self.assertEqual(tuple((figures[key].count, figures[key].of) for key in self.KEYS[:3]), settled)
 
-    def test_what_a_person_named_is_not_asked_about_again(self) -> None:
+    def test_a_line_that_names_one_object_is_asked_about_only_where_it_decides_something(self) -> None:
         wall, row = self.wall, self.row
         for name, labels, lines, links, covered, left_out, sizes in (
             ("both named", (wall(24), wall(8)), (row(16), row(8)), [{0}, {1}], 2, 0, 1),
             ("one named, and all three quoted", (wall(24), wall(8)), (row(16), row(8), row(8)), [{0}, {0, 1}, {0, 1}], 2, 0, 2),
             ("one named that cannot be for the wall left out", (wall(1), wall(1), wall(2)), (row(2, "r9"), row(2, "r9")), [{0, 1, 2}, {0}], 0, 1, 1),
             ("the one kept out named, not the like one staff want", (wall(24), wall(24, excluded=True)), (row(5.77), row(24)), [{0, 1}, {1}], 1, 0, 0),
+            ("rows of the walls' size, one named, none right", (wall(24), wall(24)), (row(24, "r9"), row(24, None), row(24, "r9")), [{0}, {0, 1}, {0, 1}], 0, 0, 1),
+            ("a wall twice, beside a row named for the one kept out", (wall(12), wall(8, excluded=True)), (row(24), row(12), row(12)), [{1}, {0, 1}, {0, 1}], 1, 0, 0),
+            # Which wall the second 36 is on top of, if any, makes the size of the other right or wrong.
+            ("one of two rows of no wall's size named", (wall(24), wall(24)), (row(36, None), row(24), row(36, None)), [{0}, {0, 1}, {0, 1}], None, None, None),
         ):
             for listed, quoted in itertools.product(itertools.permutations(range(len(labels))), itertools.permutations(range(len(lines)))):
                 with self.subTest(name, listed=listed, quoted=quoted):
                     figures = self.figures(tuple(labels[place] for place in listed), tuple(lines[at] for at in quoted),
                                            [{listed.index(place) for place in links[at]} for at in quoted])
-                    self.assertIsInstance(figures, dict)
-                    self.assertEqual(tuple(figures[key].count for key in self.KEYS[:3]), (covered, left_out, sizes))
+                    found = (None,) * 3 if isinstance(figures, list) else tuple(figures[key].count for key in self.KEYS[:3])
+                    self.assertEqual(found, (covered, left_out, sizes))
 
 
 class WorseQuoteTests(unittest.TestCase):
