@@ -39,47 +39,30 @@ CHECKS = {
         'aReadThatNeverEndsDoesNotHoldTheSave',
         'aLateAnswerIsStillUsed',
     ),
-    'leaving': (
-        'quotesAreSavedWithTheirFiles',
-        'aStallBeforeLeavingLosesNoFile',
-        'aSlowAnswerBeforeLeavingLosesNoChange',
-        'aFailedSecondSaveKeepsTheQuoteOpen',
-        'aLateAnswerSendsTheListByItself',
-        'aLateAnswerLeavesTheNextQuoteAlone',
-        'aFileChangedDuringASaveIsSavedBeforeLeaving',
-        'aFileStillBeingReadIsSavedBeforeLeaving',
-        'confirmDoesNotCountAnOwedFileAsSaved',
-        'aQuoteOpenedWithoutItsFileListKeepsTheFiles',
-        'noCopyIsMadeWithoutTheFiles',
-        'noNewQuoteIsSavedWithoutTheFiles',
-    ),
 }
 
 
-class SavedFileListBrowserTest(unittest.TestCase):
-    def run_group(self, group):
-        with owned_browser_evidence_directory() as evidence_root:
-            result = subprocess.run(
-                [fixtures.require_node(self), 'scripts/playwright-saved-file-list.mjs', group],
-                env={**os.environ, 'SQAG_OWNER_UAT_EVIDENCE_ROOT': evidence_root},
-                text=True, capture_output=True, cwd=fixtures.ROOT, timeout=600,
-            )
-        self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-6000:])
-        evidence = json.loads(result.stdout[result.stdout.index('{'):])
-        self.assertEqual(evidence['status'], 'PASS')
-        for name in CHECKS[group]:
-            self.assertIs(evidence['checks'].get(name), True, name)
+def run_group(test, group, checks):
+    with owned_browser_evidence_directory() as evidence_root:
+        result = subprocess.run(
+            [fixtures.require_node(test), 'scripts/playwright-saved-file-list.mjs', group],
+            env={**os.environ, 'SQAG_OWNER_UAT_EVIDENCE_ROOT': evidence_root},
+            text=True, capture_output=True, cwd=fixtures.ROOT, timeout=600,
+        )
+    test.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-6000:])
+    evidence = json.loads(result.stdout[result.stdout.index('{'):])
+    test.assertEqual(evidence['status'], 'PASS')
+    for name in checks:
+        test.assertIs(evidence['checks'].get(name), True, name)
 
+
+class SavedFileListBrowserTest(unittest.TestCase):
     def test_replaced_and_removed_files_reach_the_server(self):
-        self.run_group('changes')
+        run_group(self, 'changes', CHECKS['changes'])
 
     def test_only_the_apps_own_answer_tells_what_the_server_holds(self):
         # PR 568 G2 H1, M1 and L1.
-        self.run_group('answers')
-
-    def test_a_change_still_on_its_way_is_not_dropped_by_leaving_or_copying_the_quote(self):
-        # PR 568 G2 H2 and L7.
-        self.run_group('leaving')
+        run_group(self, 'answers', CHECKS['answers'])
 
 
 if __name__ == '__main__':

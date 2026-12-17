@@ -2244,19 +2244,28 @@ function setImageUploadStatus(message = "") {
 }
 
 async function addImagesFromFiles(files) {
-  return withBrowserRecoveryFileOperation(() => readImagesFromFiles(files));
+  const added = await withBrowserRecoveryFileOperation(() => readImagesFromFiles(files));
+  if (added) await persistSessionFiles(sessionFileRecordsFromImages(state.images)).catch(() => {});
 }
 
+// A file staff chose is being read. Writing the browser's own copy of it afterwards does not count: the quote has the
+// file by then, and another tab can hold that store for any time.
 async function withBrowserRecoveryFileOperation(operation) {
   state.browserRecoveryFileOperations += 1;
   try { return await operation(); } finally { state.browserRecoveryFileOperations -= 1; }
 }
 
-// A file staff chose counts as a change of the quote from then on, so the quote is not left or copied while it is read.
-async function draftFilesAreRead() {
+// A file staff chose counts as a change of the quote from then on, so the quote is not left or copied while the page
+// reads it. This comes first in what leaves or copies the quote: the sign-in can end and the quote can change during the
+// wait, so whatever the caller decides by is read after it.
+async function waitForDraftFileReads(loading) {
+  if (!state.browserRecoveryFileOperations || appIsBusy()) return;
+  setDashboardLoadingState(true, loading);
   while (state.browserRecoveryFileOperations) await new Promise((resolve) => window.setTimeout(resolve, 50));
+  setDashboardLoadingState(false);
 }
 
+// Returns whether a file was added.
 async function readImagesFromFiles(files) {
   const referenceFiles = Array.from(files).filter(isAcceptedReferenceFile);
   const refusedTypeMessage = referenceFiles.length < Array.from(files).length ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "";
@@ -2305,7 +2314,6 @@ async function readImagesFromFiles(files) {
     return;
   }
   state.images = nextImages;
-  await persistSessionFiles(sessionFileRecordsFromImages(state.images)).catch(() => {});
   renderFiles();
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
@@ -2313,6 +2321,7 @@ async function readImagesFromFiles(files) {
   const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
   setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
   syncControlStates();
+  return true;
 }
 
 function removeImageAt(index) {
@@ -18064,6 +18073,8 @@ function showDashboard(options = {}) {
 }
 
 async function returnToDashboard() {
+  const loading = { title: "Opening dashboard", message: "Saving the current quote and refreshing the session list." };
+  await waitForDraftFileReads(loading);
   if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
@@ -18077,12 +18088,8 @@ async function returnToDashboard() {
     return;
   }
   let dashboardLoadStarted = false;
-  setDashboardLoadingState(true, {
-    title: "Opening dashboard",
-    message: "Saving the current quote and refreshing the session list.",
-  });
+  setDashboardLoadingState(true, loading);
   try {
-    await draftFilesAreRead();
     clearQuoteSessionDraftSaveTimer();
     markQuoteSessionDraftSaveStartedAfterCustomerStep();
     if (currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()) {
@@ -21722,10 +21729,10 @@ class QuoteSaveConflict {
     return held;
   }
 
-  isCurrentFor(recoveryEpoch, recoveryScope) {
+  // The page still holds this sign-in's work and is not being left.
+  pageStaysFor(recoveryEpoch, recoveryScope) {
     return recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
-      && !state.isPageUnloading && !state.authenticationRecoveryRequested && !state.isSigningOut
-      && !state.isRecoveryScopeTransitioning;
+      && !state.isPageUnloading && !state.isSigningOut && !state.isRecoveryScopeTransitioning;
   }
 
   // The page's own draft, files included, at the step staff are on, saved as a new quote. The quote this page could
@@ -21734,16 +21741,19 @@ class QuoteSaveConflict {
     if (!this.held() || appIsBusy() || state.quoteSessionRestoreBusy) return false;
     if (commitActiveOutputEditor() === "blocked") return false;
     hideExcelGeneratingModal();
+    const loading = { title: "Saving as a new quote", message: "Copying your work on this page into a new quote." };
+    await waitForDraftFileReads(loading);
+    if (state.authenticationRecoveryRequested) return recoverRequiredAuthentication(401, { status: "auth_required" });
     const sourceSessionId = safeQuoteSessionId(state.quoteSessionId || "");
     const recoveryEpoch = browserRecoveryEpoch;
     const recoveryScope = currentBrowserRecoveryScope();
-    const isCurrent = () => this.isCurrentFor(recoveryEpoch, recoveryScope);
+    const pageStays = () => this.pageStaysFor(recoveryEpoch, recoveryScope);
+    const isCurrent = () => pageStays() && !state.authenticationRecoveryRequested;
     clearQuoteSessionDraftSaveTimer();
     state.quoteSessionRestoreBusy = true;
-    setDashboardLoadingState(true, { title: "Saving as a new quote", message: "Copying your work on this page into a new quote." });
+    setDashboardLoadingState(true, loading);
     let copied = null;
     try {
-      await draftFilesAreRead();
       // Files this page names but could not load come from the saved quote; without its answer the copy would lack them.
       const filesKnown = await draftFileContents.loadFromServer();
       if (!isCurrent()) return false;
@@ -21757,7 +21767,8 @@ class QuoteSaveConflict {
         copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent);
       } else copied = { error: "" };
     } finally {
-      if (isCurrent()) {
+      // Also when the sign-in ended and the page could not go to the sign-in page yet, as with an unsent chat question.
+      if (pageStays()) {
         state.quoteSessionRestoreBusy = false;
         setDashboardLoadingState(false);
       }

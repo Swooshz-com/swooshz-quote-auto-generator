@@ -173,7 +173,7 @@ class TabRecoveryRowsTest(unittest.TestCase):
         # Also when nothing holds the list back any more: no save has sent it yet (PR 568 G2 H2).
         self.assertEqual(run_case(self, "owedFileList"), {
             "unchanged": False, "added": True, "removedBesideALostOne": True, "logoReplaced": True,
-            "refreshedWithAChange": True, "everyLostFileRemoved": True, "serverSaysTheSame": False, "sent": False,
+            "refreshedWithAChange": True, "everyLostFileRemoved": True, "onlyTheLogoRemoved": True, "serverSaysTheSame": False, "sent": False,
             "changedWhileSent": True, "lostEverywhere": False})
 
     def test_only_the_apps_own_whole_answer_tells_what_the_server_holds(self):
@@ -192,6 +192,7 @@ class TabRecoveryRowsTest(unittest.TestCase):
         # A file the server lacks: the list goes without it, no save asks again, and it never gets a removed file's content.
         self.assertEqual(result["lacking"], {"reads": 1, "held": False, "contents": ["", "data:image/png;base64,AQ=="]})
         self.assertEqual(result["late"], {"reads": 1, "owedMeanwhile": True, "answered": True, "heldAtEnd": False, "savesStarted": 1})
+        self.assertEqual(result["lateWhileBusy"], {"answered": True, "savesStarted": 0, "owed": True})
         self.assertEqual(result["outdated"], {"used": False, "held": False})
 
     def test_the_servers_logo_stays_while_the_new_one_has_no_content(self):

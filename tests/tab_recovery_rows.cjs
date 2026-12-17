@@ -368,6 +368,11 @@ const cases = {
       refreshedWithAChange: owed(() => {}, (contents) => contents.noteUnsavedCopy()),
       // Nothing holds the list back, so the next save sends it; until then it is owed.
       everyLostFileRemoved: owed((state) => { state.images = [file("image-3", "AQ==")]; }),
+      // Everything is loaded and only the last file in the list goes: the rest is the same as what the server holds.
+      onlyTheLogoRemoved: owed((state) => {
+        state.images = [file("image-1", "AQ=="), file("image-2", "Ag==")];
+        state.headerLogo = null;
+      }, (contents) => contents.noteServerFiles("quote-synthetic-1", ["image-1", "image-2", "logo-1"].map((key) => file(key, "AA==")))),
       serverSaysTheSame: owed(() => {}, (contents) => contents.noteServerFiles("quote-synthetic-1", ["image-1", "image-2", "logo-1"].map((key) => file(key, "AA==")))),
       sent: owed((state, contents) => {
         state.images = [file("image-3", "AQ==")];
@@ -395,12 +400,16 @@ const cases = {
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = Array(3).fill(() => {});
       const getJson = (_url, options) => { server.reads += 1; server.limited = options.signal instanceof AbortSignal; return server.answer; };
       ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
-      return new DraftFileContents({ onLateAnswer: () => { server.savesStarted = (server.savesStarted || 0) + 1; } });
+      const appIsBusy = () => Boolean(server.busy);
+      const queueQuoteSessionDraftStateSave = () => { server.savesStarted += 1; };
+      // The app's own wiring, with the app's own rule for a late answer.
+      ${extract("draftFileContents")}
+      return draftFileContents;
     `);
     const id = "quote-synthetic-1";
     const page = () => {
-      const state = { quoteSessionId: id, pricingDraftVersion: "a".repeat(64), images: [file("image-1")], headerLogo: file("logo-1", "AA==") };
-      const server = { reads: 0, answer: null };
+      const state = { quoteSessionId: id, pricingDraftVersion: "a".repeat(64), activeAppView: "quote", images: [file("image-1")], headerLogo: file("logo-1", "AA==") };
+      const server = { reads: 0, answer: null, savesStarted: 0 };
       const timers = [];
       const contents = run(state, server, timers);
       contents.noteServerFiles(id, null);
@@ -450,6 +459,16 @@ const cases = {
     results.late.answered = await done;
     results.late.heldAtEnd = late.contents.holdsBackList();
     results.late.savesStarted = late.server.savesStarted;
+    // PR 568 G2 L10: no save starts by itself in the middle of a running step; the change stays owed until the next one.
+    const busy = page();
+    busy.server.answer = new Promise((resolve) => { answer = resolve; });
+    const save = busy.contents.loadBeforeSave();
+    busy.timers.forEach((expire) => expire());
+    await save;
+    busy.server.busy = true;
+    const read = busy.contents.loadFromServer();
+    answer(whole);
+    results.lateWhileBusy = { answered: await read, savesStarted: busy.server.savesStarted, owed: busy.contents.listIsOwed() };
     // The list was saved while a read was still running: its answer is older than that list and changes nothing.
     const outdated = page();
     let older;

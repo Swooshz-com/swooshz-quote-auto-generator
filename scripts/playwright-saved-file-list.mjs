@@ -136,11 +136,15 @@ try {
   const otherQuote = await built("b", 21);
   await builder.context().close();
 
-  // Both quotes as the server holds them, put back before each case, so no case depends on another's saves.
+  // Both quotes as the server holds them, put back before each case, so no case depends on another's saves. Quotes a case
+  // made go: the Dashboard would show them before these two.
   const quotesDirectory = path.dirname(path.dirname(run.recordPath(quote)));
   const savedQuotesDirectory = path.join(run.runRoot, "saved-quotes");
   await fs.cp(quotesDirectory, savedQuotesDirectory, { recursive: true });
   const resetServerQuotes = async () => {
+    for (const id of await fs.readdir(quotesDirectory)) {
+      if (id.startsWith("quote-") && ![quote, otherQuote].includes(id)) await fs.rm(path.join(quotesDirectory, id), { recursive: true, force: true });
+    }
     for (const id of [quote, otherQuote]) {
       await fs.rm(path.join(quotesDirectory, id), { recursive: true, force: true });
       await fs.cp(path.join(savedQuotesDirectory, id), path.join(quotesDirectory, id), { recursive: true });
@@ -805,19 +809,170 @@ try {
       && same(out.server, ["a-second.png=a-second", "new-render.png=new-render", "logo=a-logo"]), out);
   }));
 
+  // From now on the page takes this long to read a file staff choose, as from a slow network folder.
+  const readSlowly = (page, ms) => page.evaluate((ms) => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function arrayBuffer() { await new Promise((resolve) => setTimeout(resolve, ms)); return read.call(this); };
+  }, ms);
+
+  // Waits for the page to ask for a new sign-in. If it does not, says what the page shows instead.
+  const askedToSignIn = async (page) => {
+    try { await page.waitForURL(/login/, { timeout: 30000 }); } catch {
+      throw new Error("No sign-in page: " + JSON.stringify(await page.evaluate(() => ({ view: state.activeAppView, files: state.images.map((image) => image.name),
+        loading: elements.dashboardLoadingModal.hidden ? "" : elements.dashboardLoadingTitle.textContent, dialog: document.querySelector("#excelGeneratingModal.is-open #excelGeneratingTitle")?.innerText || "",
+        signInEnded: state.authenticationRecoveryRequested, readingFiles: state.browserRecoveryFileOperations }))));
+    }
+  };
+
   // Staff choose a file and leave at once, while the page still reads it.
   await scenarioStep("aFileStillBeingReadIsSavedBeforeLeaving", () => inBrowser(async (page) => {
     await run.openDashboardQuote(page, quote);
     await stepTab(page, "images");
-    await page.evaluate(() => {
-      const read = File.prototype.arrayBuffer;
-      File.prototype.arrayBuffer = async function arrayBuffer() { await new Promise((resolve) => setTimeout(resolve, 8000)); return read.call(this); };
-    });
+    await readSlowly(page, 8000);
     await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
     const out = result.stillRead = { files: await page.evaluate(() => state.images.length) };
     out.leaving = await pressBack(page, { atOnce: true });
     out.server = await serverFiles(page);
     check("aFileStillBeingReadIsSavedBeforeLeaving", out.files === 2 && out.leaving === "dashboard" && same(out.server, withNewRender), out);
+  }));
+
+  // PR 568 G2 H3: the sign-in has ended, and the answer to the new logo's save says so only while Back to Dashboard waits
+  // for a file still being read. The page keeps its work in this tab and asks for a new sign-in; then all of it is saved.
+  for (const [name, opened] of [["aSignInEndedWhileAFileIsReadLosesNothing", true], ["aSignInEndedWhileAFileIsReadKeepsANewQuote", false]]) {
+    await scenarioStep(name, () => inBrowser(async (page) => {
+      let own = { id: quote, files: original.slice(0, 2) };
+      if (opened) await run.openDashboardQuote(page, quote);
+      else {
+        await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
+        await idle(page);
+        own = await page.evaluate(() => ({ id: state.quoteSessionId, files: state.images.map((image) => `${image.name}=unknown`) }));
+      }
+      await stepTab(page, "quote_company");
+      let leaves;
+      const left = new Promise((resolve) => { leaves = resolve; });
+      // The server's own answer to a page without a sign-in. Its answer to the save itself can come before it has read the
+      // files, and the browser then sees a lost connection instead.
+      let refusal = null;
+      await page.route((url) => url.pathname === "/api/quote-sessions", async (route) => {
+        if (route.request().method() !== "POST" || !refusal) return route.fallback();
+        await left;
+        return route.fulfill(refusal);
+      });
+      const out = result[name] = { deletes: 0 };
+      page.on("request", (request) => { if (request.method() === "DELETE") out.deletes += 1; });
+      await page.context().clearCookies();
+      const refused = await page.request.get(run.server.baseUrl + "/api/quote-sessions");
+      refusal = { status: refused.status(), contentType: "application/json", body: await refused.text() };
+      const saving = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/quote-sessions"), { timeout: 30000 });
+      await page.locator("#headerLogoInput").setInputFiles(await picture(page, "new-logo", 99, 200, 80));
+      await saving;
+      await readSlowly(page, 3000);
+      await run.openPanel(page, "images");
+      await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
+      await page.locator("#backToDashboardButton").click();
+      out.waiting = await page.evaluate(() => state.images.length === 0 || !state.images.some((image) => image.name === "new-render.png"));
+      leaves();
+      await askedToSignIn(page);
+      out.refusal = refusal.status;
+      refusal = null;
+      await signIn(page, run.server.baseUrl);
+      await idle(page);
+      out.leaving = await page.evaluate(() => state.activeAppView) === "dashboard" ? "dashboard" : await pressBack(page);
+      out.server = await serverFiles(page, own.id);
+      check(name, out.refusal === 401 && out.waiting && out.deletes === 0 && out.leaving === "dashboard" && same(out.server, [...own.files, "new-render.png=new-render", "logo=new-logo"]), out);
+    }));
+  }
+
+  // PR 568 G2 L9: another tab keeps the browser's own file store busy. A file already read goes to the server without it.
+  await scenarioStep("leavingDoesNotWaitForTheBrowsersFileStore", () => inBrowser(async (page) => {
+    await run.openDashboardQuote(page, quote);
+    await stepTab(page, "images");
+    const tab = await page.context().newPage();
+    await tab.goto(run.server.baseUrl + "/");
+    await idle(tab);
+    await tab.evaluate(async () => {
+      const db = await openSessionFileDb();
+      const store = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite").objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+      const hold = () => { store.getKey("none").onsuccess = () => { if (!window.storeReleased) hold(); }; };
+      hold();
+    });
+    await page.bringToFront();
+    await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
+    await page.waitForFunction(() => state.images.length === 3, null, { timeout: 20000 });
+    const out = result.storeHeld = { stored: await page.evaluate(() => [...persistedSessionFiles.records.values()].some((file) => file.name === "new-render.png")) };
+    try { out.leaving = await pressBack(page, { atOnce: true }); } finally { await tab.evaluate(() => { window.storeReleased = true; }); }
+    out.server = await serverFiles(page);
+    check("leavingDoesNotWaitForTheBrowsersFileStore", !out.stored && out.leaving === "dashboard" && same(out.server, withNewRender), out);
+  }));
+
+  // Another computer saved the quote, so this page's save is refused while it still reads a file: "Save as a new quote".
+  const refusedWhileReading = async (page, readMs) => {
+    await run.openDashboardQuote(page, quote);
+    const other = await run.signedInPage();
+    await idle(other);
+    await run.openDashboardQuote(other, quote);
+    await addFile(other, "other-render", 61);
+    await stepTab(other, "customer");
+    await other.context().close();
+    await removeFile(page, "a-second.png");
+    await readSlowly(page, readMs);
+    await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
+    await run.openPanel(page, "customer").catch(() => {});
+    await page.waitForFunction(() => document.querySelector("#saveAsNewQuoteButton")?.offsetParent, null, { timeout: 30000 });
+    return page.evaluate(() => state.images.length === 1 && state.browserRecoveryFileOperations === 1);
+  };
+  const copiedQuote = async (page) => {
+    await page.waitForFunction(() => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote" && !appIsBusy(), null, { timeout: 60000 });
+    return serverFiles(page, await page.evaluate(() => state.quoteSessionId));
+  };
+
+  // PR 568 G2 L10: the copy waits for the file, else it would lack it without a word.
+  await scenarioStep("aNewQuoteHoldsAFileStillBeingRead", () => inBrowser(async (page) => {
+    const out = result.copyWhileRead = { reading: await refusedWhileReading(page, 6000) };
+    await page.locator("#saveAsNewQuoteButton").click();
+    out.copy = await copiedQuote(page);
+    out.source = await serverFiles(page);
+    check("aNewQuoteHoldsAFileStillBeingRead", out.reading && same(out.copy, ["a-first.png=a-first", "new-render.png=new-render", "logo=a-logo"])
+      && same(out.source, [...original, "other-render.png=other-render"]), out);
+  }));
+
+  // The sign-in ends while the copy waits for the file. The page keeps its work in this tab and asks for a new sign-in,
+  // instead of staying on the loading screen; after it the work is still there and can be saved as a new quote.
+  await scenarioStep("aSignInEndedWhileACopyWaitsKeepsTheWork", () => inBrowser(async (page) => {
+    const out = result.copySignIn = { reading: await refusedWhileReading(page, 6000) };
+    await page.locator("#saveAsNewQuoteButton").click();
+    await page.context().clearCookies();
+    await page.evaluate(() => { void loadQuoteDashboard({ showLoading: false }); });
+    await askedToSignIn(page);
+    await signIn(page, run.server.baseUrl);
+    await page.waitForFunction(() => document.querySelector("#saveAsNewQuoteButton")?.offsetParent && !appIsBusy(), null, { timeout: 60000 });
+    out.open = await view(page);
+    await page.locator("#saveAsNewQuoteButton").click();
+    out.copy = await copiedQuote(page);
+    check("aSignInEndedWhileACopyWaitsKeepsTheWork", out.reading && same(out.open.files, ["a-first.png=a-first", "new-render.png=new-render"])
+      && same(out.copy, ["a-first.png=a-first", "new-render.png=new-render", "logo=a-logo"]), out);
+  }));
+
+  // The sign-in has ended and an unsent chat question keeps the page from going to the sign-in page. The loading screen
+  // closes, so staff can clear the question and go on: all of their work reaches the new quote after the new sign-in.
+  await scenarioStep("aCopyRefusedByAnEndedSignInGivesThePageBack", () => inBrowser(async (page) => {
+    const savedQuotes = async () => (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions")).json()).quote_sessions.map((saved) => saved.session_id);
+    const before = await savedQuotes();
+    const out = result.copyRefused = { reading: await refusedWhileReading(page, 2000) };
+    await page.waitForFunction(() => state.images.length === 2);
+    await page.evaluate(() => { elements.basisChatPrompt.value = "Synthetic question"; });
+    await page.context().clearCookies();
+    await page.locator("#saveAsNewQuoteButton").click();
+    await page.waitForFunction(() => state.authenticationRecoveryRequested && !appIsBusy(), null, { timeout: 30000 });
+    await page.evaluate(() => { elements.basisChatPrompt.value = ""; });
+    await page.locator("#backToDashboardButton").click();
+    await askedToSignIn(page);
+    await signIn(page, run.server.baseUrl);
+    await idle(page);
+    out.leaving = await page.evaluate(() => state.activeAppView) === "dashboard" ? "dashboard" : await pressBack(page);
+    out.copies = await Promise.all((await savedQuotes()).filter((id) => !before.includes(id)).map((id) => serverFiles(page, id)));
+    check("aCopyRefusedByAnEndedSignInGivesThePageBack", out.leaving === "dashboard" && out.copies.length === 1
+      && same(out.copies[0], ["a-first.png=a-first", "new-render.png=new-render", "logo=a-logo"]), out);
   }));
 
   // Confirm saves the quote's words and prices without its files. It does not make a file still owed count as saved, also
