@@ -9,13 +9,14 @@ starts that thread once its port is bound and stops it when it closes.
 No staff authority and no staff fence are composed, so the service admits no staff caller and the
 runner refuses staff jobs at claim (controller decision C2). The exact-version upload and result
 cleanups are not composed either: they need the sqag_maintenance role, which the web process must
-not hold, an operator's target and a hold decision.
+not hold, an operator's target and a hold decision. Nothing runs them yet.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import hashlib
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -26,7 +27,7 @@ from webapp.quote_api_registry import PostgresCredentialRegistry
 from webapp.quote_results import PrivateResults
 from webapp.quote_service import (
     DEFAULT_MAX_RUNNING, LEASE_SECONDS, AuthorityByMode, PostgresDialect, QuoteJobRunner, QuoteService,
-    RegistryAuthority, ServiceJobAuthority, StoredPriceLists,
+    RegistryAuthority, ServiceError, ServiceJobAuthority, StoredPriceLists,
 )
 from webapp.quote_service_spend import ServiceEvents, ServiceSpendLedger
 from webapp.quote_steps import FeatureCores, FeatureSteps, StepFailed
@@ -97,11 +98,25 @@ class _PrivateFilesOnly:
         raise StepFailed("the composed service has no staff session")
 
 
+def _never_raising(report: Callable[[str, Exception], None]) -> Callable[[str, Exception], None]:
+    """report, with one plain line on stderr when it fails itself: losing a log entry must neither end
+    the runner thread nor leave a job unsettled."""
+    def tell(doing, error):
+        try:
+            report(doing, error)
+        except Exception:
+            with suppress(Exception):
+                sys.stderr.write("The Quotation API runner could not log an error "
+                                 f"({type(error).__name__} during {doing}).\n")
+    return tell
+
+
 class RunnerLoop:
     """One daemon thread that runs queued jobs one at a time and expires requests past their deadline.
 
-    An error is reported, then the thread waits (longer after each error in a row) and carries on: a
-    database outage or a bad job never ends it. close() lets the job in hand finish, up to the job
+    An error run_once or expire raises is reported, then the thread waits (longer after each error in a
+    row) and carries on: a database outage never ends it. A step that fails inside a job is not raised
+    here: the runner reports it and makes that job wait before its next try. close() lets the job in hand finish, up to the job
     lease, because stopping inside a paid call would lose its answer; a job cut short by the process
     ending is recovered by its lease."""
 
@@ -110,7 +125,7 @@ class RunnerLoop:
                  idle_seconds: float = IDLE_SECONDS, sweep_seconds: float = SWEEP_SECONDS,
                  max_backoff_seconds: float = MAX_BACKOFF_SECONDS, stop_seconds: float = LEASE_SECONDS,
                  stop: threading.Event | None = None):
-        self._run_once, self._expire, self._report = run_once, expire, report
+        self._run_once, self._expire, self._report = run_once, expire, _never_raising(report)
         self._clock = clock
         self._idle, self._sweep, self._max_backoff = idle_seconds, sweep_seconds, max_backoff_seconds
         self._stop_seconds = stop_seconds
@@ -195,10 +210,11 @@ class QuoteApiAssembly:
 
         def report(doing, exc):
             server.write_local_log("quote_api_runner_error", server.unexpected_error_log_details(
-                server.new_error_reference(), exc, doing=doing))
+                server.new_error_reference(), exc, doing=doing,
+                code=exc.code if isinstance(exc, ServiceError) else ""))
 
         runner = QuoteJobRunner(**shared, **owners, steps=steps, max_running=configured_max_running(server),
-                                on_error=report)
+                                on_error=_never_raising(report))
         loop = RunnerLoop(run_once=runner.run_once, expire=service.expire_due, report=report,
                           **(loop_options or {}))
         return cls(admission=QuoteApiAdmission(registry=registry), service=service, runner=runner, loop=loop)

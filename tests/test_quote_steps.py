@@ -868,6 +868,8 @@ class StepsCases:
                     with patch:
                         world.runner.run_once()
                     self.assertEqual(world.request(rid).state, "generating")
+                    self.assertFalse(world.runner.run_once())
+                    world.now += 1 + qs.RETRY_SECONDS
                     world.runner.run_once()
                     self.assertEqual(world.request(rid).state, "completed")
                     self.assertEqual(world.renders, renders + 1)

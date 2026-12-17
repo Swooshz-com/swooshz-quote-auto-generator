@@ -402,6 +402,7 @@ class ResultJourneyCases:
                     attempts, end = (1, "needs_input") if case == "pause" else (4, "failed")
                     for _ in range(attempts):
                         h.runner.run_once()
+                        h.world.now += 4 * service.RETRY_SECONDS  # Past the wait before the next try.
                     self.assertEqual(h.world.request(accepted.request_id).state, end)
                     self.assertEqual(h.active_jobs(), 0)  # A failed private export returns its slot.
                     self.assert_code("RESULT_NOT_READY", h.service.result, h.context, accepted.request_id)
@@ -491,7 +492,7 @@ class ResultJourneyCases:
                         self.assertEqual((record.state, job.error_code), expected)
                         self.assertEqual(bool(job.active), expected[0] == "generating")
                         if job.active:
-                            self.assertEqual(job.lease_expires_at, h.world.now)
+                            self.assertEqual(job.lease_expires_at, h.world.now + 1 + service.RETRY_SECONDS)
                         if expected[0] != "completed":
                             self.assertEqual(len(h.opens), renders)
                             self.assertEqual(len(h.result_events()), result_io)
@@ -531,6 +532,8 @@ class ResultJourneyCases:
                     h.reopen()
                     if not committed:
                         self.assert_code("RESULT_NOT_READY", h.service.result, h.context, record.request_id)
+                        self.assertFalse(h.runner.run_once())
+                        h.world.now += 1 + service.RETRY_SECONDS
                         self.assertTrue(h.runner.run_once())
                     else:
                         self.assertFalse(h.runner.run_once())

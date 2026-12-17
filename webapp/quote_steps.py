@@ -175,6 +175,16 @@ def _needs_quote_details(step):
     return run
 
 
+# The rich text a service quote takes from the captured profile: the company's own. The generator prints
+# rich text in place of the plain detail, so a client, project or date text saved in a profile must
+# never reach a service request's payload.
+COMPANY_RICH_TEXT = frozenset({
+    "acceptanceText", "companyDateLabel", "companySignatory", "companyTitle", "dateLabel", "headerDetails",
+    "notesHeading", "paymentTerms", "personLabel", "quoteCompanyName", "stampLabel", "standardNotes",
+    "termsHeading",
+})
+
+
 def service_session_view(request: RequestRecord) -> dict[str, Any]:
     """The session view the shared cores select workspace storage with, for a service request.
 
@@ -429,6 +439,10 @@ class FeatureSteps:
         payload = self._cores.pin_price_list(
             payload, live if live is not None and live["digest"] == price_list["digest"] else price_list)
         payload = self._cores.generation_defaults(payload, auth_session)
+        if request.auth_mode == "service" and isinstance(payload.get("rich_text"), dict):
+            # The staff defaults fill in every rich text the profile holds, another client's included.
+            payload["rich_text"] = {key: value for key, value in payload["rich_text"].items()
+                                    if key in COMPANY_RICH_TEXT}
         errors = self._cores.generation_errors(payload, auth_session)
         if errors:
             if self._cores.pricing_unavailable_messages.intersection(errors):

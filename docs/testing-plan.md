@@ -487,7 +487,7 @@ the owner-approved CI lane.
   recovery (a drafter that raised or a worker that died after the paid mark ends
   RECOVERY_REQUIRED and is never called again, even on its last claim, unless it
   is a service job with no spend attempt: see "Quotation API service spend"); unpaid
-  reruns capped at three claims; late workers after a reclaim or after expiry;
+  reruns capped at three claims, each after its wait; late workers after a reclaim or after expiry;
   the expiry sweep; and the tenant's captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
   an explicit `"tax": {"blank": true}` and keeps them otherwise. Nothing in the
@@ -1797,7 +1797,7 @@ covers the real gateway and transport path. The cases prove:
   cannot be written leaves the row `uncertain` at the job's close; a late answer
   may still settle an `uncertain` row, and `settled` is terminal.
 - A raised draft or a reclaim with no spend attempt reruns unpaid, three claims
-  at most; the old worker's later reservation is refused by its lease token.
+  at most, a raised one after its wait; the old worker's later reservation is refused by its lease token.
   Staff drafts that raised still end `RECOVERY_REQUIRED` (no ledger).
 - Every authority change from the closure table (revoked, disabled, expired,
   revision, scope, caller policy, settings, workspace suspended or not a
@@ -1915,17 +1915,25 @@ cases prove:
   a wrong role and drifted grants, then composes the whole service.
 - Runner loop (M6): idle, working, sweeping, in error and stopping, on a made-up clock,
   with the waits, the backoff cap and the sweep cadence; closing waits for the job in
-  hand, up to a bound.
+  hand, up to a bound; an error that cannot be logged ends neither the loop nor the
+  job's settling.
 - One assembly works a made-up job from the create call to a finished workbook behind
   the app's own HTTP server, and stops with it. A confirm-first caller prices and
   exports through the composed price lists: without `price_lists` that case fails.
 - A step error and a database outage are logged with a reference and no content, and
-  later jobs still finish.
+  later jobs still finish. With the production waits, through the real `run_once`, a
+  failing render and a refused result write are each tried three times, 5 to 60 seconds
+  apart, and logged each time; a 4-second fault costs no paid draft; a second runner
+  cannot take the job sooner; a design that cannot be read is logged.
 - Quote details: the captured profile and the create call's client and project reach the
   brief; left-out details print as "To be confirmed"; a profile that is hidden, deleted,
   incomplete or in another workspace ends in `PRICING_REFERENCE_UNAVAILABLE` with no
   paid call; a storage outage is not taken for a missing profile; the details leave the
   stored request when it expires and are part of what an `Idempotency-Key` stands for.
+- Another client's text planted in every place a profile can hold it prints nowhere in
+  the stored workbook the real generator wrote; the client, project and date cells hold
+  the caller's details or "To be confirmed", and the company's own rich text still
+  prints. A new rich text key fails a test until it is given an owner.
 - The composed runner ends a staff job at claim, the composed service admits no staff
   caller, and `QuoteJobRunner` refuses the service job authority as its staff fence
   (`tests.test_quote_service`).

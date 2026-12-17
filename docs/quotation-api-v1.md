@@ -295,9 +295,11 @@ with `\n` line breaks; blank text and other control characters are INVALID_REQUE
 detail left out prints as "To be confirmed". The estimate's company details, signature
 and quote text come from the client's captured profile, its date is the day the request
 was admitted in Singapore, and its project number is the request ID. A profile that is
-gone, not shared with the workspace or incomplete ends the job in `needs_input` with
-PRICING_REFERENCE_UNAVAILABLE before any paid call. The details are part of the body an
-`Idempotency-Key` stands for, and are deleted when the request expires.
+gone, not shared with the workspace or incomplete fails the job with
+PRICING_REFERENCE_UNAVAILABLE before any paid call, and the request becomes
+`needs_input`. Client, project or date text saved in the profile is never used. The
+details are part of the body an `Idempotency-Key` stands for, and are deleted when the
+request expires.
 
 ### QueueDraftRequest
 
@@ -731,17 +733,21 @@ composed, no thread starts and no extra database read happens.
 
 The runner is one background thread that starts once the port is bound. It claims jobs
 one at a time, looks again 5 seconds after finding none, and expires requests past
-their deadline at the start and every 5 minutes. An error is logged with a support
-reference and no content, and the runner carries on after a wait that grows from 5 to
-60 seconds. `SQAG_QUOTE_API_MAX_RUNNING_JOBS` (1 to 8, default 1) bounds the jobs
+their deadline at the start and every 5 minutes. Every step error is logged with a
+support reference, its v1 code if it has one, and no content. A failed job that may run
+again waits first, whichever process takes it: at least 5 seconds after its first try
+and 10 after its second, and it keeps its running slot meanwhile. An error outside a
+job, such as a lost database, is logged too, and the runner looks again after a wait
+that grows from 5 to 60 seconds. An error that cannot be logged leaves one line on
+stderr and stops nothing. `SQAG_QUOTE_API_MAX_RUNNING_JOBS` (1 to 8, default 1) bounds the jobs
 running at once across every process on the same database; another value refuses
 startup. When the server closes, the job in hand finishes first, for up to the
 15-minute lease; a process killed outright leaves its job to the lease, which another
 claim recovers without repeating a send whose outcome is unknown.
 
 The service admits no staff caller and its runner ends staff jobs at claim with
-AUTH_REQUIRED. The cleanups of abandoned uploads and results stay separate operator
-commands: they need the maintenance role, which the web process must not hold.
+AUTH_REQUIRED. The cleanups of abandoned uploads and results are not composed: they need
+the maintenance role, which the web process must not hold. No command runs them yet.
 
 ## Persisted admission primitives, disabled
 
@@ -798,7 +804,7 @@ Every provider send of a service job is recorded before it is made and settled
 after it (cost and token counts when the provider answered). A send with no
 clear outcome is never repeated: the job ends `RECOVERY_REQUIRED`. A job whose
 analysis raised, or whose worker stopped, before making any send reruns instead,
-three claims at most. A failure before the analysis starts, such as an upload
+three claims at most, each after a wait. A failure before the analysis starts, such as an upload
 that cannot be read, ends the job with its error code (`CAPACITY_UNAVAILABLE`
 when unexpected), and a draft that returns a refusal, such as
 `DESIGN_REQUIRED`, ends with that code.

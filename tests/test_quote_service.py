@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (ROOT / "migrations/001_platform_scoped_storage.sql", ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql",
             ROOT / "migrations/018_quote_api_service_custody.sql")
 START = 1_000_000
+RETRY_WAIT = 4 * qs.RETRY_SECONDS  # Past the longest wait before a failed job's next try.
 FAR = 253402300000
 
 
@@ -283,6 +284,12 @@ class ServiceCases:
         self.steps.reset()
         while self.runner.run_once():
             pass
+        with self.transaction() as connection:
+            waiting = qs._Store(self.dialect).running_jobs(connection, self.now)
+        if waiting:  # A failed job is claimed again only after its wait.
+            self.now += RETRY_WAIT
+            while self.runner.run_once():
+                pass
 
     def request(self, request_id, workspace="ws_a"):
         with self.transaction() as connection:
@@ -603,13 +610,15 @@ class ServiceCases:
         self.steps.on["price"] = lambda r: (_ for _ in ()).throw(RuntimeError()) if next(failures) \
             else qs.StepOutcome("ok", {"lines": []})
         for _ in range(3):
-            self.runner.run_once()
+            self.assertTrue(self.runner.run_once())
+            self.assertFalse(self.runner.run_once())  # Waiting, or done.
+            self.now += RETRY_WAIT
         self.assertEqual(self.request(rid).state, "completed")
         self.assertEqual(self.steps.calls, {"draft": 1, "price": 3, "export": 1})
         rid = self.create("straight").request_id
         self.steps.on["export"] = raises()
         while self.runner.run_once():
-            pass
+            self.now += RETRY_WAIT
         job = self.job(self.last_job(rid))
         self.assertEqual((self.request(rid).state, job.error_code), ("failed", "CAPACITY_UNAVAILABLE"))
         self.assertEqual(self.steps.calls["draft"], 2)
@@ -911,6 +920,7 @@ class ServiceCases:
                 self.steps.on["price"] = raises()
                 for _ in range(qs.MAX_ATTEMPTS + 1):
                     self.runner.run_once()
+                    self.now += RETRY_WAIT
                 return rid
             if name == "expiry_sweep":
                 self.now += qs.RESULT_SECONDS

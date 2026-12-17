@@ -7,25 +7,32 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
+import zipfile
 
 from tests import quote_steps_support as support
 from tests import test_quote_result_storage as result_test
 from tests import test_runtime_privilege_contract as runtime
+from tests.test_generate_quote import cell_value
 from tests.test_quote_steps import timed_out
 from tests.test_quote_upload_storage import create_body
 from tests.test_s3_client_retry_config import isolated_aws_environment, synthetic_env
 from webapp import quote_api_composition as composition
 from webapp import quote_api_details as details
 from webapp import quote_service as qs
+from webapp import quote_steps
 from webapp import server
 from webapp.quote_steps import QuoteDetailsUnavailable
 from webapp.quote_uploads import parse_upload_body
@@ -105,6 +112,21 @@ class RunnerLoopTest(unittest.TestCase):
     def test_backoff_stops_growing_at_its_cap(self):
         waited = self.run_loop([RuntimeError(CANARY)] * 12, waits=12)[1]
         self.assertEqual(waited, [5, 10, 20, 40] + [60] * 8)
+
+    def test_an_error_that_cannot_be_reported_does_not_end_the_loop(self):
+        bad, stop, calls = RuntimeError(CANARY), SteppedStop(4), []
+
+        def run_once():
+            calls.append(stop.now)
+            raise bad
+        loop = composition.RunnerLoop(run_once=run_once, expire=lambda: 0, clock=lambda: stop.now, stop=stop,
+                                      report=mock.Mock(side_effect=OSError(CANARY)))
+        with mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            loop.start()
+            loop._thread.join(10)
+        self.assertEqual(calls, [0, 5, 15, 35])
+        self.assertEqual(stderr.getvalue().count("\n"), 4, "each lost report leaves one line for the operator")
+        self.assertNotIn(CANARY, stderr.getvalue())
 
     def test_sweeps_keep_their_cadence_whether_idle_or_in_error(self):
         idle = self.run_loop([], waits=121)[0]
@@ -319,11 +341,13 @@ class ComposedCases:
     def composed(self, caller_policy="straight_through", change_stores=lambda parts: parts):
         with self.result_world() as h, mock.patch.object(server, "write_local_log") as logs:
             registry = h.use_registry(caller_policy)
+            self.stores_used = change_stores(self.stores(h, registry))
             h.assembly = composition.QuoteApiAssembly.from_server(
-                server, stores=change_stores(self.stores(h, registry)), clock=lambda: h.world.now,
+                server, stores=self.stores_used, clock=lambda: h.world.now,
                 loop_options={"idle_seconds": 0.01, "max_backoff_seconds": 0.02})
             h.logs = lambda: [call.args for call in logs.call_args_list
                               if call.args[0].startswith(("quote_api_runner", "quote_service"))]
+            h.clear_logs = logs.reset_mock
             yield h
 
     def stores(self, h, registry):
@@ -430,6 +454,75 @@ class ComposedCases:
             late = dataclasses.replace(record, created_at=1_800_028_800)
             self.assertEqual(source(late)["quote_date"], "2027-01-16")
 
+    def printed(self, h, request_id):
+        """The stored workbook's first sheet, and every text in the file, for one finished request."""
+        key = h.assembly.service.result(h.context, request_id)["artifacts"]["xlsx"]["sha256"]
+        content, = [body for body, _ in h.provider.objects.values() if hashlib.sha256(body).hexdigest() == key]
+        with zipfile.ZipFile(io.BytesIO(content)) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            texts = "\n".join("".join(ET.fromstring(book.read(name)).itertext())
+                              for name in book.namelist() if name.endswith(".xml"))
+        return (lambda ref: cell_value(sheet, ref)), texts
+
+    @staticmethod
+    def real_render(command, **kwargs):
+        """The real generator on the app's own brief. Service lines carry no catalogue price yet, so each
+        gets a made-up one here; nothing else in the brief changes."""
+        path = Path(command[command.index("--brief") + 1])
+        brief = json.loads(path.read_text(encoding="utf-8"))
+        brief.pop("_pricing_authority_enforced")
+        for line in brief["line_items"]:
+            line.update(status="manual-price", price_mode="Priced", unit_price_override=20.0)
+            line.pop("pricing_authority", None)
+        path.write_text(json.dumps(brief), encoding="utf-8")
+        return support.real_generator(command)
+
+    def test_client_text_saved_in_the_profile_never_prints_on_a_clients_quote(self):
+        # A staff profile import keeps the file's defaults whole, so a profile can hold another client's text.
+        def other(text):
+            return f"<div>Other Customer {text}</div>"
+
+        def plant(profile):
+            defaults = profile["defaults"]
+            defaults.setdefault("rich_text", {}).update(
+                clientName=other("name"), clientAddress=other("address"), clientAttention=other("contact"),
+                clientTitle=other("title"), projectTitle=other("project"), projectNumber=other("number"),
+                quoteDate=other("date"), headerDetails="<div>Own Rich Header</div>",
+                acceptanceText="<div>Own rich acceptance</div>")
+            defaults.update(
+                client=dict.fromkeys(CLIENT, "Other Customer"), project={"title": "Other Customer"},
+                quote_date="2020-01-01", project_number="Other Customer", notes="Other Customer",
+                default_quote_basis={"surfaces": "Other Customer"},
+                fallback_line_items=[{"description": "Other Customer", "quantity": 1, "unit": "No"}])
+            profile.update(default_quote_basis={"surfaces": "Other Customer"}, label="Other Customer",
+                           description="Other Customer")
+        unknown = details.TO_BE_CONFIRMED
+        with self.composed() as h:
+            self.edit_profile(h, plant)
+            h.generator = self.real_render
+            for fields, client, title in (
+                    ({"client": CLIENT, "project": PROJECT}, CLIENT, PROJECT["title"]),
+                    ({}, dict.fromkeys(CLIENT, unknown), unknown)):
+                with self.subTest(given=sorted(fields)):
+                    rid = self.create(h, **fields)
+                    self.assertTrue(h.assembly.runner.run_once())
+                    self.assertEqual(h.world.request(rid).state, "completed")
+                    cell, texts = self.printed(h, rid)
+                    address = client["address"].split("\n")
+                    self.assertEqual(
+                        [cell("A6"), [cell(f"A{7 + row}") for row in range(len(address))], cell("B12"), cell("B13"),
+                         cell("A16"), cell("A18")],
+                        [client["name"], address, client["attention"], client["title"], "46402.0", title])  # 15 January 2027
+                    self.assertNotIn("Other Customer", texts)
+                    self.assertIn("Own Rich Header", texts)
+                    self.assertIn("Own rich acceptance", texts)
+
+    def test_every_rich_text_key_is_the_companys_or_the_requests(self):
+        # A new key has to be given an owner before a service quote can print it.
+        self.assertEqual(quote_steps.COMPANY_RICH_TEXT | {
+            "clientName", "clientAddress", "clientAttention", "clientTitle", "projectTitle", "projectNumber",
+            "quoteDate"}, server.RICH_TEXT_DETAIL_KEYS)
+
     def assert_profile_refused(self, change):
         """One test per case: the composed fixture's tenant needs a PostgreSQL database of its own."""
         with self.composed() as h:
@@ -520,7 +613,12 @@ class ComposedCases:
             with self.serving(h):
                 rid = self.create(h, client=CLIENT)
                 self.wait_until(h, rid, lambda record: h.logs())
-                second = self.create(h, client=CLIENT)
+                second, wait_over = self.create(h, client=CLIENT), h.world.now + 20
+
+                def done(record):
+                    h.world.now = min(h.world.now + 1, wait_over)
+                    return record.state == "completed"
+                self.wait_until(h, rid, done)  # The failed job is tried again once its wait is over.
                 self.wait_for(h, second, "completed")
             entry, = [entry for event, entry in h.logs() if event == "quote_api_runner_error"]
             self.assertEqual((entry["doing"], entry["error_type"]), ("export", "StepFailed"))
@@ -529,6 +627,116 @@ class ComposedCases:
                 self.assertRegex(entry["error_reference"], r"\AERR-[0-9A-F]{8}\Z")
                 for private in (CANARY, CLIENT["name"], rid, h.world.workspace_id):
                     self.assertNotIn(private, json.dumps(entry))
+
+    def run_out(self, h, request_id, waits=12):
+        """Work one request with the production waits, on a made-up clock, until the loop has waited often
+        enough to have ended it. Returns the waits."""
+        stop = SteppedStop(waits)
+        wait = stop.wait
+
+        def moving(seconds):
+            h.world.now += seconds
+            return wait(seconds)
+        stop.wait = moving
+        app = composition.QuoteApiAssembly.from_server(
+            server, stores=self.stores_used, clock=lambda: h.world.now,
+            loop_options={"clock": lambda: stop.now, "stop": stop})
+        app.start()
+        app._loop._thread.join(120)
+        self.assertFalse(app.running)
+        return stop.waited
+
+    def test_a_failed_step_waits_before_each_retry_and_is_logged(self):
+        with self.composed() as h:
+            tries, render = [], h.generator
+
+            def broken(key=None, **kwargs):
+                tries.append(h.world.now)
+                raise RuntimeError(CANARY)
+
+            def store_refuses(key):
+                if result_test.RESULT_PREFIX in key:
+                    broken()
+            for name, code, error in (("render", None, "StepFailed"), ("store", "CAPACITY_UNAVAILABLE", "ServiceError")):
+                with self.subTest(fault=name):
+                    tries.clear()
+                    h.clear_logs()
+                    h.generator = broken if name == "render" else render
+                    h.provider.hooks = {"PUT": store_refuses} if name == "store" else {}
+                    sends = h.world.provider.call_count
+                    rid = self.create(h, client=CLIENT)
+                    self.run_out(h, rid)
+                    record = h.world.request(rid)
+                    self.assertEqual((record.state, h.world.provider.call_count - sends), ("failed", 1))
+                    gaps = [after - before for before, after in zip(tries, tries[1:])]
+                    self.assertEqual(len(tries), qs.MAX_ATTEMPTS)
+                    self.assertTrue(all(5 <= gap <= 60 for gap in gaps), gaps)
+                    self.assertGreater(gaps[1], gaps[0])
+                    entries = [entry for event, entry in h.logs() if event == "quote_api_runner_error"]
+                    self.assertEqual([(entry["doing"], entry["error_type"], entry.get("code")) for entry in entries],
+                                     [("export", error, code)] * qs.MAX_ATTEMPTS)
+                    self.assertNotIn(CANARY, json.dumps(h.logs()))
+
+    def test_a_short_fault_costs_no_paid_draft(self):
+        # The fault lasts as long as two tries in a row used to take; the waits outlast it.
+        with self.composed() as h:
+            render, until = h.generator, h.world.now + 4
+
+            def recovering(command, **kwargs):
+                if h.world.now < until:
+                    raise RuntimeError(CANARY)
+                return render(command, **kwargs)
+            h.generator = recovering
+            rid = self.create(h)
+            self.run_out(h, rid, waits=5)
+            self.assertEqual((h.world.request(rid).state, h.world.provider.call_count), ("completed", 1))
+
+    def test_no_runner_takes_a_failed_job_before_its_wait_is_over(self):
+        with self.composed() as h:
+            def broken(command, **kwargs):
+                raise RuntimeError(CANARY)
+            h.generator = broken
+            rid, later = self.create(h), [0.9]
+            # Two processes on one database. Job times are whole seconds; the wait must not lose the fraction.
+            first, second = (composition.QuoteApiAssembly.from_server(
+                server, stores=self.stores_used, clock=lambda: h.world.now + later[0]).runner for _ in range(2))
+            self.assertTrue(first.run_once())
+            for seconds, taken in ((0, False), (4.9, False), (6.1, True)):
+                later[0] = 0.9 + seconds
+                self.assertEqual(second.run_once(), taken, seconds)
+            self.assertEqual(h.world.request(rid).state, "generating")
+
+    def test_a_design_that_cannot_be_read_is_logged(self):
+        with self.composed() as h:
+            rid = self.create(h)
+
+            def refuse(key):
+                raise RuntimeError(CANARY)
+            h.provider.hooks = {"GET": refuse}
+            self.assertTrue(h.assembly.runner.run_once())
+            self.assertEqual((h.world.request(rid).state, h.world.provider.call_count), ("failed", 0))
+            (event, entry), = h.logs()
+            self.assertEqual((event, entry["doing"], entry["code"]),
+                             ("quote_api_runner_error", "draft", "CAPACITY_UNAVAILABLE"))
+            self.assertNotIn(CANARY, json.dumps(entry))
+
+    def test_a_step_error_that_cannot_be_logged_still_settles_its_job(self):
+        with self.composed() as h:
+            def broken(command, **kwargs):
+                raise RuntimeError(CANARY)
+            h.generator = broken
+            accepted = self.create(h)
+
+            def full_disk(event, _details):
+                if event == "quote_api_runner_error":
+                    raise ValueError(CANARY)
+            with mock.patch.object(server, "write_local_log", side_effect=full_disk), \
+                    mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+                self.assertTrue(h.assembly.runner.run_once())
+            job = h.world.job(h.world.request(accepted).active_job_id)
+            self.assertLess(job.lease_expires_at, h.world.now + 60, "the job was left to its 15-minute lease")
+            self.assertTrue(stderr.getvalue())
+            self.assertNotIn(CANARY, stderr.getvalue())
 
     def test_a_database_outage_is_logged_and_the_job_still_finishes(self):
         down = []
