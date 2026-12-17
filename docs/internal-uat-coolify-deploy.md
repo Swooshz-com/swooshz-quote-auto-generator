@@ -131,9 +131,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Record the image id live runs now (the pin on the `deployment/internal`
      branch) and the previous image id. Keep both images on the server.
    - Record that Coolify auto-deploy and preview deployments are off for live.
-   - The candidate's `webapp/whats_new.json` has an entry for this release at
-     the top, merged before the image is built: dated the day of the release,
-     in words staff understand, saying what changed for them, with no run ids,
+   - Each release adds a plain-words entry to `webapp/whats_new.json` before
+     it deploys: at the top, merged before the image is built, dated the day
+     of the release, saying what changed for staff, with no run ids,
      infrastructure, security details or private data. Staff read it from the
      bell in the top bar (What's new). The agent drafts it; the owner approves
      its wording during the UAT on the copy (8.2), before the deploy.
@@ -159,6 +159,24 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      when neither the fix nor the commit live runs has `webapp/whats_new.json`
      anywhere in its Git history; keep that line as the record. Any other
      candidate without the file, or with a broken one, is refused.
+   - The candidate leaves out nothing live has. A live fix may sit on its own
+     branch, not in `main`'s history, so list live's commits that the
+     candidate lacks. Live's commit is the one its pin names, on the first
+     line the block prints:
+
+     ```powershell
+     git show origin/deployment/internal:deploy/internal/compose.yaml | Select-String "Application image source"
+     git fetch origin <live commit>
+     git log --oneline <candidate commit>..<live commit>
+     ```
+
+     For each commit listed, record where its change is: the candidate's
+     commit that carries it. If one is missing, stop and add it, or get the
+     owner's OK to drop it. An empty list needs no record. Cut the next live
+     fix from live's commit, never from the release before it.
+   - Keep the branch or tag on GitHub that holds live's commit for as long as
+     live runs it: the steps above read that commit, and GitHub may drop one
+     that no branch or tag holds.
 
 2. **Build.** Make the archive from a clean worktree, never the primary
    checkout, then build on the server. The archive keeps LF line endings and
