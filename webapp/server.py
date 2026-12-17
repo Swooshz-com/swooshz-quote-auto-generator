@@ -136,6 +136,7 @@ from webapp.quote_api_auth import (
     AdmissionError, QuoteApiAdmission, RETRY_AFTER_STATUSES, SERVICE_HEADER, SERVICE_FLAG, STAFF_FLAG,
     flag_enabled, quote_operation,
 )
+from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake, trade_know_how
@@ -700,6 +701,7 @@ ALLOWED_LOG_EVENTS = {
     "quote_api_startup_refused",
     "generate_failed",
     "generate_needs_review",
+    "generate_pdf_failed",
     "legacy_job_route_blocked",
     "openai_basis_chat_failed",
     "openai_basis_chat_model_retry",
@@ -709,6 +711,7 @@ ALLOWED_LOG_EVENTS = {
     "ai_pricing_reference_metadata_enrichment_completed",
     "profile_export_failed",
     "profile_export_not_found",
+    "object_artifact_staging_cleanup_failed",
     "quote_artifact_storage_blocked",
     "quote_publication_compensation_failed",
     "quote_publication_projection_failed",
@@ -7816,9 +7819,9 @@ def validate_xlsx_zip_limits(zf: zipfile.ZipFile) -> None:
     for info in zf.infolist():
         total_uncompressed += info.file_size
         if info.file_size > MAX_PRICING_REFERENCE_XLSX_ENTRY_BYTES:
-            raise ValueError("Pricing reference XLSX XML parts are too large.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
         if total_uncompressed > MAX_PRICING_REFERENCE_XLSX_TOTAL_UNCOMPRESSED_BYTES:
-            raise ValueError("Pricing reference XLSX expands to too much XML data.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
 
 
 def read_xlsx_xml_entry(zf: zipfile.ZipFile, name: str) -> bytes:
@@ -7827,7 +7830,7 @@ def read_xlsx_xml_entry(zf: zipfile.ZipFile, name: str) -> bytes:
     except KeyError as exc:
         raise KeyError(name) from exc
     if info.file_size > MAX_PRICING_REFERENCE_XLSX_ENTRY_BYTES:
-        raise ValueError("Pricing reference XLSX XML parts are too large.")
+        raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
     return zf.read(info)
 
 
@@ -7840,7 +7843,7 @@ def xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
     values: list[str] = []
     for si in root.findall(f"{NS_MAIN}si"):
         if len(values) >= MAX_XLSX_SHARED_STRINGS:
-            raise ValueError("Pricing reference XLSX contains too many shared strings.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_MANY_TEXTS_MESSAGE)
         values.append(clean_text("".join(t.text or "" for t in si.iter(f"{NS_MAIN}t")))[:MAX_XLSX_SHARED_STRING_CHARS])
     return values
 
@@ -7857,7 +7860,7 @@ def xlsx_col_index(cell_ref: str, max_columns: int = MAX_PRICING_REFERENCE_XLSX_
     if index < 0 or index >= MAX_XLSX_EXCEL_COLUMNS:
         raise ValueError("Pricing reference XLSX contains a cell outside Excel column bounds.")
     if index >= max_columns:
-        raise ValueError(f"Pricing reference XLSX may contain no more than {max_columns} columns.")
+        raise UploadTooLargeError(f"This workbook uses more than {max_columns} columns. Delete every column after {xlsx_col_name(max_columns - 1)}, then upload it again.")
     return index
 
 
@@ -8774,6 +8777,16 @@ def versioned_index_html() -> bytes:
     return body.encode("utf-8")
 
 
+PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE = "This workbook is too large to read. Remove sheets or rows that are not prices, then upload it again."
+PRICING_REFERENCE_WORKBOOK_TOO_MANY_TEXTS_MESSAGE = (
+    f"This workbook has more than {MAX_XLSX_SHARED_STRINGS:,} different texts. Remove sheets or rows that are not prices, then upload it again."
+)
+
+
+class UploadTooLargeError(ValueError):
+    """An uploaded file over its size limit; the message is fixed text written for the person who chose it."""
+
+
 def decode_data_url_bytes(data_url: Any, max_bytes: int, file_label: str = "Pricing reference file") -> bytes:
     text = str(data_url or "")
     prefix, separator, encoded = text.partition(",")
@@ -8784,7 +8797,7 @@ def decode_data_url_bytes(data_url: Any, max_bytes: int, file_label: str = "Pric
     except binascii.Error as exc:
         raise ValueError("Upload payload is not valid base64.") from exc
     if len(raw) > max_bytes:
-        raise ValueError(f"{file_label} is larger than {max_bytes // (1024 * 1024)} MB.")
+        raise UploadTooLargeError(f"{file_label} is larger than {max_bytes // (1024 * 1024)} MB.")
     return raw
 
 
@@ -10727,6 +10740,7 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
                 result["errors"] = ["AI did not detect editable pricing rows in this upload. Check that the workbook includes item descriptions, units, costs, and markups, or add rows manually in Review Rows."]
                 result["warnings"] = []
                 result["canSave"] = False
+                result["error_code"] = "NEEDS_INPUT"
         finally:
             timings_ms["validate_rows"] = elapsed_milliseconds(validation_started)
         completed_provider = AI_PROVIDER_OPENROUTER
@@ -10739,6 +10753,7 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
         result = pricing_reference_validation_result([], [], 0, filename) | {
             "layout":"ai-normalization-required" if configuration_required else "ai-normalization-failed",
             "errors":([AI_PRICING_IMPORT_NOT_CONFIGURED] if configuration_required else []) + generic_referenced_errors(ref),
+            "error_code":"CAPACITY_UNAVAILABLE" if configuration_required else "ANALYSIS_FAILED",
             "error_reference":ref}
         return result
     finally:
@@ -10756,6 +10771,25 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
 
 
 PRICING_REFERENCE_NO_ROWS_MESSAGE = "This file has no rows to import."
+PRICING_REFERENCE_FILE_UNREADABLE_MESSAGE = "This file could not be read. Check that it opens on your computer, then upload it again."
+PRICING_REFERENCE_CSV_ENCODING_MESSAGE = "This CSV is not saved as UTF-8. Save it as CSV UTF-8 or .xlsx, then upload it again."
+
+
+def pricing_reference_file_refusal(exc: Exception, filename: str) -> dict[str, Any]:
+    """The staff answer for a pricing file that could not be read. The parser's own words go to the log only: they can
+    name archive members, paths or cell contents."""
+    if isinstance(exc, UploadTooLargeError):
+        message, code, reference = str(exc), "UPLOAD_LIMIT_EXCEEDED", ""
+    elif isinstance(exc, UnicodeDecodeError):
+        # Only a CSV is decoded as text; it opens in a spreadsheet, so "check that it opens" would not help.
+        message, code, reference = PRICING_REFERENCE_CSV_ENCODING_MESSAGE, "FILE_UNREADABLE", ""
+    else:
+        message, code, reference = PRICING_REFERENCE_FILE_UNREADABLE_MESSAGE, "FILE_UNREADABLE", new_error_reference()
+        write_local_log("server_error", unexpected_error_log_details(reference, exc, reason="pricing_reference_file_unreadable"))
+    return pricing_reference_validation_result([], [], 0, filename) | {
+        "errors": [f"{message} Reference: {reference}." if reference else message], "error_code": code,
+        **({"error_reference": reference} if reference else {}),
+    }
 
 
 def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
@@ -10811,7 +10845,7 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                     if not ai_rows:
                         # Nothing the AI would read: refuse here instead of a paid call that cannot import anything.
                         route = "no_rows"
-                        result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE]}
+                        result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE], "error_code": "NEEDS_INPUT"}
                     elif result.get("missing") or rows_have_content:
                         route = "ai_normalization"
                         used_ai = True
@@ -10820,7 +10854,7 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                         timings_ms["ai_normalization_total"] = elapsed_milliseconds(ai_started_at)
                 except (OSError, KeyError, UnicodeDecodeError, ValueError, ET.ParseError, csv.Error, zipfile.BadZipFile) as exc:
                     route = "parse_error"
-                    result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [safe_error_messages([str(exc)])[0]]}
+                    result = pricing_reference_file_refusal(exc, filename)
             result["currency"] = detected_currency or (currency if route == "ai_normalization" else clean_text(result.get("currency")) or currency)
         elif extension == "md":
             route = "markdown_ai_normalization"
@@ -10833,7 +10867,7 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                 timings_ms["markdown_extract"] = elapsed_milliseconds(markdown_started_at)
                 if not markdown.strip():
                     route = "no_rows"
-                    result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE]}
+                    result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE], "error_code": "NEEDS_INPUT"}
                 else:
                     used_ai = True
                     ai_started_at = time.perf_counter()
@@ -10842,10 +10876,10 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                     result["currency"] = detected_currency_label(markdown) or currency
             except ValueError as exc:
                 route = "parse_error"
-                result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [safe_error_messages([str(exc)])[0]]}
+                result = pricing_reference_file_refusal(exc, filename)
         else:
             result = pricing_reference_validation_result([], [], 0, filename) | {
-                "errors": ["Upload a .xlsx, .csv, or .md pricing reference file."],
+                "errors": ["Upload a .xlsx, .csv, or .md pricing reference file."], "error_code": "UNSUPPORTED_MEDIA",
             }
         if clean_text(detected_metadata.get("label")) and not clean_text(result.get("suggested_label")):
             result["suggested_label"] = detected_metadata["label"]
@@ -10878,7 +10912,7 @@ def validate_pricing_reference_upload(payload: dict[str, Any]) -> dict[str, Any]
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if extension not in {"xlsx", "csv"}:
         return pricing_reference_validation_result([], [], 0, filename) | {
-            "errors": ["Pricing catalog upload accepts .xlsx or .csv template files only."],
+            "errors": ["Pricing catalog upload accepts .xlsx or .csv template files only."], "error_code": "UNSUPPORTED_MEDIA",
         }
     try:
         raw = decode_data_url_bytes(payload.get("data_url"), MAX_PRICING_REFERENCE_BYTES)
@@ -10905,9 +10939,7 @@ def validate_pricing_reference_upload(payload: dict[str, Any]) -> dict[str, Any]
             )
         return normalized_result
     except (OSError, KeyError, UnicodeDecodeError, ValueError, ET.ParseError, csv.Error, zipfile.BadZipFile) as exc:
-        return pricing_reference_validation_result([], [], 0, filename) | {
-            "errors": [safe_error_messages([str(exc)])[0]],
-        }
+        return pricing_reference_file_refusal(exc, filename)
 
 
 def normalized_host_name(host_header: str) -> str:
@@ -12605,6 +12637,14 @@ QUOTE_TEMPLATE_REFUSAL_REASONS = frozenset({
 
 
 def storage_access_error_payload(exc: SqagStorageAccessError) -> dict[str, Any]:
+    """The staff answer for a refused storage call. It also ends up inside job results, which carry no HTTP status, so
+    its code is set here."""
+    payload = _storage_access_error_answer(exc)
+    payload["error_code"] = error_codes.reason_code(exc.reason) or error_codes.status_code(exc.status)
+    return payload
+
+
+def _storage_access_error_answer(exc: SqagStorageAccessError) -> dict[str, Any]:
     error_reference = new_error_reference()
     write_local_log("server_error", {"error_reference": error_reference, "reason": exc.reason, "status": exc.status, "errors": safe_error_messages([str(exc)])})
     if exc.reason in {"pricing_reference_revision_conflict", "pricing_reference_missing"}:
@@ -19233,7 +19273,7 @@ def pricing_reference_authority_blocked_result(
     *,
     job_id: str = "",
 ) -> dict[str, Any]:
-    result: dict[str, Any] = {"status": "blocked", "errors": list(errors)}
+    result: dict[str, Any] = {"status": "blocked", "errors": list(errors), "error_code": "PRICING_REFERENCE_UNAVAILABLE"}
     if job_id:
         result["job_id"] = job_id
     review = pricing_reference_authority_review(payload, auth_session=auth_session)
@@ -22751,7 +22791,7 @@ def profile_defaults_source_for_payload(payload: dict[str, Any], auth_session: d
 
 
 def profile_defaults_blocked_result() -> dict[str, Any]:
-    return {"status": "blocked", "errors": [PROFILE_SELECTION_ERROR_MESSAGE]}
+    return {"status": "blocked", "errors": [PROFILE_SELECTION_ERROR_MESSAGE], "error_code": "PROFILE_UNAVAILABLE"}
 
 
 def profile_default_quote_basis(profile: ProfilePack | dict[str, Any]) -> dict[str, Any]:
@@ -26405,7 +26445,7 @@ def basis_lines_undecided_answer() -> dict[str, Any]:
     quote, where any other answer lets it go on to Output. This page reads `basis_undecided` and says the message.
     """
     return {"status": "conflict", "reason_code": "quote_draft_stale", "basis_undecided": True,
-            "errors": [BASIS_LINES_UNDECIDED_MESSAGE]}
+            "error_code": "NEEDS_INPUT", "errors": [BASIS_LINES_UNDECIDED_MESSAGE]}
 
 
 BASIS_CONFIRMATION = BasisConfirmation(BasisConfirmationRules(
@@ -30036,10 +30076,12 @@ def protected_ai_draft_blocked_result(error_reference: str, exc: BaseException |
         "status": "blocked",
         "errors": generic_referenced_errors(error_reference),
         "error_reference": clean_text(error_reference),
+        "error_code": "ANALYSIS_FAILED",
     }
     # An answer with nothing quotable (no booth found) lets the page ask for booth renders instead of "Failed".
     if getattr(exc, "diagnostics", {}).get("normalization_rule") == NO_USABLE_QUOTE_BASIS_RULE:
         result["reason_code"] = "no_quote_basis"
+        result["error_code"] = error_codes.reason_code("no_quote_basis")
     return result
 
 
@@ -34004,6 +34046,8 @@ def new_error_reference() -> str:
 
 
 GENERIC_REFERENCED_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening."
+# Routes that run one job's work in the request itself, by that job's type.
+STAFF_ROUTE_JOB_TYPES = {"/api/draft": "draft", "/api/generate": "generate"}
 POST_COMMIT_PROJECTION_FAILURE_CODE = "post_commit_projection_failed"
 POST_COMMIT_PROJECTION_FAILURE_MESSAGE = (
     "Generation completed, but the session view could not be refreshed. Refresh to retry."
@@ -34471,10 +34515,10 @@ def finish_generate_pdf_job(job_id: str, payload: dict[str, Any], auth_session: 
         status = status_map.get(clean_text(result.get("status")), clean_text(result.get("status")) or "failed")
         set_job_state(job_id, status=status, result=result, errors=result.get("errors") or [], _quote_publication_identity=publication_identity)
     except Exception as exc:  # pragma: no cover - defensive worker boundary
-        errors = safe_error_messages([str(exc)])
         error_reference = new_error_reference()
-        write_local_log("generate_pdf_failed", {"job_id": job_id, "error_reference": error_reference, "errors": errors})
-        set_job_state(job_id, status="failed", result={"status": "failed", "errors": errors, "error_reference": error_reference}, errors=errors, error_reference=error_reference)
+        result = failed_result_payload(error_reference)
+        write_local_log("generate_pdf_failed", unexpected_error_log_details(error_reference, exc, job_id=job_id))
+        set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
 
 
 def basis_chat_failed_result(error_reference: str, exc: BaseException) -> dict[str, Any]:
@@ -36009,6 +36053,13 @@ def quote_job_preflight(
     return review_block, "commercial_review_required"
 
 
+def with_refusal_code(result: dict[str, Any], category: str) -> dict[str, Any]:
+    """The finished refusal with the code of its category. Added after the run's evidence is stored, which keeps the
+    category itself."""
+    code = error_codes.reason_code(category)
+    return {**result, "error_code": code} if code and result.get("status") == "blocked" else result
+
+
 @dataclass(frozen=True)
 class QuoteJobRefusal:
     """Why a quote job may not start: the staff message, its forensic category and its result shape."""
@@ -36132,7 +36183,7 @@ def create_job(
             return {"status": "blocked", "errors": ["Generation draft version is invalid."]}
     preflight_block = quote_job_preflight(payload, normalized_type, auth_session)
     if preflight_block:
-        return preflight_block[0]
+        return with_refusal_code(*preflight_block)
     generation_run_id = ""
     validated_session_id = ""
     def blocked(
@@ -36149,7 +36200,7 @@ def create_job(
                 auth_session=auth_session,
                 job_id=job_id,
             )
-        return finish_generation_forensics(
+        return with_refusal_code(finish_generation_forensics(
             generation_run_id,
             result,
             auth_session,
@@ -36161,7 +36212,7 @@ def create_job(
                 )
                 if generation_run_id else None
             ),
-        )
+        ), category)
     visibility_context = job_visibility_context(auth_session)
     requested_job_id = clean_text(requested_job_id)
     if requested_job_id and not re.fullmatch(r"job-[A-Za-z0-9_-]{8,80}", requested_job_id):
@@ -36182,7 +36233,7 @@ def create_job(
             existing = JOBS.get(requested_job_id)
             if existing:
                 if resume_rejected(existing):
-                    return {"status": "blocked", "errors": ["Job request could not be resumed."]}
+                    return with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid")
                 existing = copy.deepcopy(existing)
         if existing:
             return projected_public_job(existing, auth_session)
@@ -36264,12 +36315,12 @@ def create_job(
         if revise_refusal:
             rule, message = revise_refusal
             write_local_log("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule})
-            return {"status": "blocked", "errors": [message]}
+            return {"status": "blocked", "errors": [message], "error_code": "NEEDS_INPUT"}
         conversation, rule = revise_continuation_admission(payload, visibility_context, spend_identity)
         sweep_expired_revise_records()
         if rule:
             write_local_log("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule})
-            return {"status": "blocked", "errors": [REVISE_CONTINUATION_REFUSED_MESSAGE]}
+            return {"status": "blocked", "errors": [REVISE_CONTINUATION_REFUSED_MESSAGE], "error_code": "NEEDS_INPUT"}
         if conversation is not None:
             payload = dict(payload)
             payload[REVISE_CONVERSATION_KEY] = conversation
@@ -36302,6 +36353,7 @@ def create_job(
                 "job_id": job_id,
                 "status": "blocked",
                 "errors": ["Analysis evidence storage is unavailable."],
+                "error_code": "CAPACITY_UNAVAILABLE",
             }
     if generation_run_id:
         payload = dict(payload)
@@ -36843,14 +36895,14 @@ def _run_quote_job(
                 auth_session=auth_session,
                 job_id=job_id,
             )
-        return finish_generation_forensics(
+        return with_refusal_code(finish_generation_forensics(
             generation_run_id,
             result,
             auth_session,
             canonical_manifest=terminal_manifest("blocked", category),
             error_category=category,
             validated_session_id=validated_session_id,
-        )
+        ), category)
 
     payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
     errors = validate_generation_payload(payload, auth_session=auth_session)
@@ -36876,12 +36928,15 @@ def _run_quote_job(
             log_database_pricing_reference_resolution_block(payload)
         if PROFILE_SELECTION_ERROR_MESSAGE in errors:
             log_database_profile_resolution_block(payload)
-        return blocked(
-            errors,
-            "generation_validation_failed",
-            pricing_reference_rejected=bool(
-                pricing_reference_authority_review(payload, auth_session=auth_session)
-            ),
+        review = pricing_reference_authority_review(payload, auth_session=auth_session)
+        # The run's evidence keeps one category; staff see the code of what stopped it.
+        cause = (
+            "profile_invalid" if PROFILE_SELECTION_ERROR_MESSAGE in errors
+            else "pricing_reference_invalid" if review or PRICING_REFERENCE_SELECTION_ERROR_MESSAGE in errors
+            else "generation_validation_failed"
+        )
+        return with_refusal_code(
+            blocked(errors, "generation_validation_failed", pricing_reference_rejected=bool(review)), cause,
         )
     resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
     if resolved_payload is None:
@@ -37738,7 +37793,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(
                     {
                         "status": "failed",
-                        "error_code": POST_COMMIT_PROJECTION_FAILURE_CODE,
+                        "error_code": "RESULT_NOT_READY",
                         "errors": [POST_COMMIT_PROJECTION_FAILURE_MESSAGE],
                         "error_reference": error_reference,
                     },
@@ -37921,7 +37976,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     "profile_id": safe_resource_id(profile_id, ""),
                     "company_id": workspace["company"]["id"],
                 })
-                self.send_json({"status": "failed", "errors": ["Profile export failed."], "error_reference": error_reference}, status=404)
+                self.send_json({"status": "failed", "errors": ["Profile export failed."], "error_reference": error_reference,
+                                "error_code": "PROFILE_UNAVAILABLE"}, status=404)
                 return
             export_profile_id = safe_segment(clean_text(payload.get("profile", {}).get("id")), "company-profile")
             self.send_json_download(f"{export_profile_id}.quote-company-profile.json", payload)
@@ -38350,13 +38406,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 if not image_entries(payload):
                     errors = safe_error_messages([MISSING_IMAGES_MESSAGE])
                     write_local_log("draft_blocked", {"errors": errors})
-                    self.send_json({"status": "blocked", "errors": errors}, status=400)
+                    self.send_json({"status": "blocked", "errors": errors, "error_code": "DESIGN_REQUIRED"}, status=400)
                     return
                 image_error = image_limit_error(payload) or known_details_error(payload)
                 if image_error:
                     errors = safe_error_messages([image_error])
                     write_local_log("draft_blocked", {"errors": errors})
-                    self.send_json({"status": "blocked", "errors": errors}, status=400)
+                    code = "UPLOAD_LIMIT_EXCEEDED" if image_limit_error(payload) else "NEEDS_INPUT"
+                    self.send_json({"status": "blocked", "errors": errors, "error_code": code}, status=400)
                     return
                 try:
                     pricing_reference_error = pricing_reference_authority_error(
@@ -38381,7 +38438,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     if missing_details:
                         errors = safe_error_messages([f"Fill quote details before AI analysis: {', '.join(missing_details)}."])
                         write_local_log("draft_blocked", {"errors": errors})
-                        self.send_json({"status": "blocked", "errors": errors}, status=400)
+                        self.send_json({"status": "blocked", "errors": errors, "error_code": "NEEDS_INPUT"}, status=400)
                         return
                     pricing_reference_error = pricing_reference_authority_error(payload, auth_session=self.current_auth_session())
                     if pricing_reference_error:
@@ -38420,13 +38477,13 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     binding = bind_quote_spend(payload, auth_session, "draft")
                     requested_job_id = clean_text(self.headers.get("Idempotency-Key"))
                     if requested_job_id and not re.fullmatch(r"job-[A-Za-z0-9_-]{8,80}", requested_job_id):
-                        self.send_json({"status": "blocked", "errors": ["Job request could not be resumed."]}, status=400)
+                        self.send_json(with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid"), status=400)
                         return
                     if binding is None:
                         ensure_unbound_spend_request_is_new(requested_job_id, auth_session)
                     spend = claim_quote_spend(binding, requested_job_id or f"job-{secrets.token_hex(12)}")
                     if binding is not None and spend is None:
-                        self.send_json({"status": "blocked", "errors": ["Job request could not be resumed."]}, status=409)
+                        self.send_json(with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid"), status=409)
                         return
                     token = QUOTE_SPEND_CONTEXT.set(spend)
                     try:
@@ -39549,7 +39606,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_redirect("/")
             return
         if platform_launch_mode_enabled():
-            self.send_auth_page("Platform launch required", "Open this quote runner from an approved workspace.",
+            self.send_auth_page("Platform launch required", "Open this quote runner from an approved workspace. Code: AUTH_REQUIRED.",
                                 action_href=configured_platform_home_url() or "/signed-out", action_label="Back", status=401)
             return
         if not internal_password_mode_enabled():
@@ -39559,12 +39616,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Invalid login request."}, status=400)
             return
         if is_rate_limited(effective_rate_limit_client_id(self.client_address[0], single_forwarded_for_header_value(self.headers)), "/login/nonce"):
-            self.send_password_failure(429, "login_rate_limit")
+            self.send_password_failure(429, "login_rate_limit", "RATE_LIMITED")
             return
         try:
             nonce, binding = self.server.internal_auth.begin_login()
         except InternalAuthStateError:
-            self.send_password_failure(503, "login_capacity")
+            self.send_password_failure(503, "login_capacity", "CAPACITY_UNAVAILABLE")
             return
         self.send_auth_page(
             "Staff sign in",
@@ -39596,20 +39653,20 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Not found"}, status=404)
             return
         if deploy_requires_trusted_proxy_guard() or deploy_requires_auth_guard() or not internal_password_config_complete():
-            self.send_password_failure(503, "login_configuration")
+            self.send_password_failure(503, "login_configuration", "CAPACITY_UNAVAILABLE")
             return
         # Unlike authenticated POSTs, this entry uses an atomically consumed browser nonce.
         origin, single_origin = singleton_http_header(self.headers, "Origin")
         expected_origin = request_sqag_origin(self.headers.get("Host", ""))
         if not single_origin or not expected_origin or origin != expected_origin or urlparse(self.path).query:
-            self.send_password_failure(403, "login_origin")
+            self.send_password_failure(403, "login_origin", "CSRF_INVALID")
             return
         referer = self.headers.get("Referer", "")
         if referer and not is_same_origin_request(referer, self.headers.get("Host", "")):
-            self.send_password_failure(403, "login_origin")
+            self.send_password_failure(403, "login_origin", "CSRF_INVALID")
             return
         if is_rate_limited(effective_rate_limit_client_id(self.client_address[0], single_forwarded_for_header_value(self.headers)), "/login"):
-            self.send_password_failure(429, "login_rate_limit")
+            self.send_password_failure(429, "login_rate_limit", "RATE_LIMITED")
             return
         try:
             mime, mime_single = singleton_http_header(self.headers, "Content-Type")
@@ -39645,7 +39702,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             ("Set-Cookie", clear_cookie_header_value("sqag_login_binding")),
         ])
 
-    def send_password_failure(self, status: int, reason: str) -> None:
+    def send_password_failure(self, status: int, reason: str, code: str = "AUTH_REQUIRED") -> None:
         # Drain only an already bounded form body so a Windows TCP close cannot
         # discard the denial response; slow/incomplete input has a short bound.
         length = self.headers.get("Content-Length", "")
@@ -39660,7 +39717,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         write_local_log("security_event", {"reason":reason, "path":"/login", "status":status, "error_reference":reference})
         self.send_auth_page(
             "Could not sign in",
-            f"Try again. If this keeps happening, contact support with reference {reference}.",
+            f"Try again. If this keeps happening, contact support with reference {reference}. Code: {code}.",
             action_label="Try again", status=status,
             extra_headers=[("Set-Cookie", clear_cookie_header_value("sqag_login_binding"))],
         )
@@ -39717,18 +39774,18 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         host_header = self.headers.get("Host", "")
         if not is_same_origin_request(self.headers.get("Origin", ""), host_header):
             write_local_log("security_event", {"reason": "cross_origin", "path": path, "status": 403})
-            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."]}, status=403)
+            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."], "error_code": "CSRF_INVALID"}, status=403)
             return True
         referer = self.headers.get("Referer", "")
         if referer and not is_same_origin_request(referer, host_header):
             write_local_log("security_event", {"reason": "cross_origin_referer", "path": path, "status": 403})
-            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."]}, status=403)
+            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."], "error_code": "CSRF_INVALID"}, status=403)
             return True
         supplied_token = self.headers.get(configured_csrf_header_name(), "")
         expected_token = csrf_token_for_cookie_header(self.headers.get("Cookie", ""), auth_state=self.server.internal_auth)
         if not secrets.compare_digest(supplied_token, expected_token):
             write_local_log("security_event", {"reason": "invalid_csrf", "path": path, "status": 403})
-            self.send_json({"status": "blocked", "errors": ["Missing or invalid local session token."]}, status=403)
+            self.send_json({"status": "blocked", "errors": ["Missing or invalid local session token."], "error_code": "CSRF_INVALID"}, status=403)
             return True
         client_id = self.client_address[0] if self.client_address else "unknown"
         if is_rate_limited(
@@ -39784,6 +39841,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         *,
         extra_headers: list[tuple[str, str]] | None = None,
     ) -> None:
+        # Every failing staff answer names its kind (docs/error-codes.md); an unexpected failure says which work stopped.
+        payload = error_codes.coded_answer(payload, status, STAFF_ROUTE_JOB_TYPES.get(urlparse(self.path).path, ""))
         body = json.dumps(payload, indent=2).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")

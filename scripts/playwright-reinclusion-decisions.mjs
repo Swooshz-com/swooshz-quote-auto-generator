@@ -162,7 +162,7 @@ const confirmOnce = async (where, page) => {
   await run.confirm(page);
   await page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
   if (await page.evaluate(() => state.activeSidePanel) !== "output") {
-    broken.push(where + ", Confirm refused: " + (await page.locator("#aiFailureBanner").innerText()).replace(/\s+/g, " "));
+    broken.push(where + ", Confirm refused: " + (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " "));
     await confirmToOutput(page);
   }
 };

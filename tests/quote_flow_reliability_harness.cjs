@@ -4,6 +4,7 @@ const RECOVERY_ACK_STUB = "var recoveryAcknowledgedDraft = { sessionId: '', vers
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const textConstant = name => source.match(new RegExp(`^const ${name} = "(.*)";$`, "m"))[1];
 function extract(name) {
   const match = new RegExp("(?:async )?function " + name + "\\(").exec(source);
   assert(match, "Missing production function " + name);
@@ -19,7 +20,10 @@ async function generationOutputCases() {
     return rest.slice(0, /^\}/m.exec(rest).index + 1);
   });
   const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
+    + '\n' + source.match(/^const ERROR_CODES = new Set\(\[[^]*?\]\);/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
+    // Where a blocked step speaks is covered by the rendered step-messages test.
+    + '\nvar blockedStepMessage = { say() {}, refresh() {}, forget() {} };'
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
     + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
@@ -259,13 +263,14 @@ async function resumedPdfStatusCases() {
       safeQuoteSessionId: value => value, transitionGenerationContext() {}, PRICING_AUTHORITY_VARIANTS:new Set(['manual']), isPlainObject: value => !!value && typeof value === 'object' && !Array.isArray(value),
       setResultStatus: (label, tone) => calls.statuses.push({ label, tone }),
       renderMessages: (messages, tone) => calls.messages.push({ messages, tone }),
+      withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
       clearPricingReviewMessages() {}, renderPricingMatches() {}, renderMatchSummary() {},
       saveSessionState: () => { calls.localSave++; },
       saveQuoteSessionDraftState: async () => { calls.persistentSave++; },
       updateDownloadButton: () => { calls.updateDownload++; },
       showGeneratedExportReadyModal: () => { calls.modalAttempt++; const ready = !!state.pdfFile; if (ready) calls.readyShown++; return ready; },
     });
-    vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages',
+    vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages', 'showExportFailure',
       'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
       'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB
       + '\nvar draftFileContents = { listIsOwed() { return false; } };', context);
@@ -316,14 +321,24 @@ function fixture(names) {
   elements.excelGeneratingActions.append = function (child) {
     this.childNodes = [...this.childNodes.filter(existing => existing !== child), child];
   };
-  elements.sideNextButton = { getAttribute() { return "false"; } };
+  elements.sideNextButton = { blur() {} };
   const state = { isPreparingOutput: false, activeSidePanel: "customer", quoteSessionLoadError: "" };
   const context = vm.createContext({ state, elements, calls, Promise,
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     quoteSaveConflict: { held: () => false, report: () => false, offerChoices: () => false, beginRun: () => {}, reportAfterRun: () => false },
     QUOTE_SAVE_CONFLICT_MESSAGE: source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = "(.*)";$/m)[1],
     appIsBusy: () => state.isPreparingOutput,
+    nextStepBlockReason: () => "",
+    // Where a blocked step speaks is covered by the rendered step-messages test.
+    blockedStepMessage: { say: (reasonNow) => { calls.push({ blocked: reasonNow() }); }, refresh() {}, forget() {} },
+    missingDetailFields: () => [],
+    QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(), quoteSessionSaveFailureCode: () => "INTERNAL_ERROR",
+    safeQuoteSessionErrorReference: (failure) => failure?.error_reference || "",
+    STEP_BLOCKED_TITLE: textConstant("STEP_BLOCKED_TITLE"), AI_ANALYSIS_BLOCKED_TITLE: textConstant("AI_ANALYSIS_BLOCKED_TITLE"),
+    COMMERCIAL_DETAILS_REASON: textConstant("COMMERCIAL_DETAILS_REASON"), VIEW_ONLY_FILE_REASON: textConstant("VIEW_ONLY_FILE_REASON"),
     GENERIC_FAILURE_MESSAGE: "Failed. Please try again.",
+    // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
+    withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
     newClientErrorReference: () => "ERR-1234ABCD",
     genericFailureMessage: () => "Failed. Reference: ERR-1234ABCD.",
     genericFailureMessages: () => ["Failed. Reference: ERR-1234ABCD."],
@@ -337,7 +352,7 @@ function fixture(names) {
     requestStartAnalysis() { calls.push("analysis_choice"); },
     requestQuoteDependencyChangeConfirmation() { calls.push("dependency_choice"); },
   });
-  vm.runInContext([...new Set(["showQuoteNotSavedModal", ...names])].map(extract).join("\n"), context);
+  vm.runInContext([...new Set(["showQuoteNotSavedModal", "showBlockedAction", "showExportFailure", "stepNotSaved", "quoteSessionDraftSynchronizationFailureMessage", ...names])].map(extract).join("\n"), context);
   return { context, calls, state, elements };
 }
 
@@ -489,6 +504,7 @@ async function lifecycleCases() {
   if (mode === "loading") {
     await lifecycleCases();
     const { context: c, calls, state, elements } = fixture(["withQuoteStepLoading"]);
+    c.showExcelGeneratingModal = ({ message }) => { elements.excelGeneratingModal.hidden = false; elements.excelGeneratingSpinner.hidden = false; elements.excelGeneratingMessage.textContent = message; calls.push("show"); };
     let release;
     const pending = new Promise((resolve) => { release = resolve; });
     const first = c.withQuoteStepLoading(async () => { calls.push("request"); return pending; });
@@ -504,19 +520,23 @@ async function lifecycleCases() {
     assert(!JSON.stringify(calls).includes("private-controlled-failure"));
     assert(calls.some((entry) => entry.errorReference === "ERR-1234ABCD"));
     assert.equal(await c.withQuoteStepLoading(async () => true), true);
-    assert.equal(await c.withQuoteStepLoading(async () => {
-      state.quoteSessionLoadError = "Quote could not be saved. Reference: ERR-1234ABCD.";
-      return false;
+    assert.equal(await c.withQuoteStepLoading(async (saveFailure) => {
+      saveFailure.failure = { fetch_failed: true, error_reference: "ERR-1234ABCD" };
+      // A save waiting behind this one starts at once and clears the text the page shares (#250).
+      state.quoteSessionLoadError = "";
+      return c.stepNotSaved(saveFailure);
     }), false);
+    assert(elements.excelGeneratingMessage.textContent.startsWith("Quote could not be saved because the connection was interrupted."));
     assert(!state.isPreparingOutput && !elements.excelGeneratingModal.hidden);
     assert(elements.excelGeneratingSpinner.hidden && !elements.excelGeneratingActions.hidden);
   } else if (mode === "admission") {
     const { context: c, calls, state } = fixture(["withQuoteStepLoading", "goToNextSidePanel"]);
-    c.elements.sideNextButton.getAttribute = () => "true";
-    c.elements.sideNextButton.blur = () => {};
+    c.nextStepBlockReason = () => "Synthetic reason.";
     await c.goToNextSidePanel();
-    assert.deepEqual(calls, []);
-    c.elements.sideNextButton.getAttribute = () => "false";
+    await c.goToNextSidePanel();
+    assert.deepEqual(calls, [{ blocked: "Synthetic reason." }, { blocked: "Synthetic reason." }], "Every blocked press says why");
+    calls.length = 0;
+    c.nextStepBlockReason = () => "";
     c.quoteDependencyChangesForNext = () => ["pricing_reference"];
     await c.goToNextSidePanel();
     assert.deepEqual(calls, ["dependency_choice"]);
@@ -550,7 +570,7 @@ async function lifecycleCases() {
     assert.equal(state.quoteSessionLoadError, "");
   } else if (mode === "pdf") {
     const { context: c, calls, state, elements } = fixture([
-      "revisionNumber", "pdfFileIsFresh", "handleViewPdf", "viewCurrentPdfFile", "closePdfTabIfSessionEnded", "sessionAllowsDownload", "authenticationRecoveryNavigating",
+      "revisionNumber", "pdfFileIsFresh", "handleViewPdf", "sayDownloadBlocked", "downloadButtonBlockReason", "viewCurrentPdfFile", "closePdfTabIfSessionEnded", "sessionAllowsDownload", "authenticationRecoveryNavigating",
       "showGeneratedExportReadyModal", "handleGeneratedExportReadyAction", "hideExcelGeneratingModal",
     ]);
     elements.sideViewPdfButton = { getAttribute: () => "false" };
@@ -718,7 +738,7 @@ async function lifecycleCases() {
     c.outputRowsValid = () => ({ valid: false, errors: ["Review required"] });
     c.renderOutputValidationMessages = () => { calls.push("blocked"); };
     await c.handleViewPdf(event);
-    assert.deepEqual(calls, ["blocked"]);
+    assert.deepEqual(calls, ["blocked", { blocked: "Price every row first." }]);
     assert.equal(openedUrls.length, 2);
     elements.sideViewPdfButton.getAttribute = () => "false";
     c.commitActiveOutputEditor = () => "blocked";

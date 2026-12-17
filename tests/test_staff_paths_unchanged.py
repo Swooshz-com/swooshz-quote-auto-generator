@@ -391,7 +391,9 @@ class FeatureCoresTest(unittest.TestCase):
                 with self.subTest(draft_refusal=name):
                     core = s.draft_quote_core(payload, auth_session=auth)
                     staff = self.staff_job(paths, name, "draft", payload, f"job-core-draft-{name}")
-                    self.assertEqual((core.refusal, core.result), (category, staff))
+                    # The route adds the failure's code (docs/error-codes.md) to what the core says.
+                    self.assertEqual((core.refusal, {**core.result, "error_code": s.error_codes.reason_code(category)}),
+                                     (category, staff))
             self.assertEqual(provider.call_count, 0, "a refused draft reached the provider")
 
             # Draft analysis.
@@ -407,7 +409,7 @@ class FeatureCoresTest(unittest.TestCase):
                 with self.subTest(pricing=name):
                     pricing = s.price_line_items(copy.deepcopy(payload), auth_session=auth)
                     status, body = paths.call("POST", "/api/line-items/normalize", payload)
-                    expected = ((400, pricing.blocked) if pricing.blocked is not None
+                    expected = ((400, s.error_codes.coded_answer(pricing.blocked, 400)) if pricing.blocked is not None
                                 else (200, {"status": "normalized", "line_items": pricing.line_items}))
                     self.assertEqual((status, json.loads(body)), expected)
             self.assertTrue(s.price_line_items(copy.deepcopy(priced), auth_session=auth).line_items)
