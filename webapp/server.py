@@ -12284,11 +12284,12 @@ def postgres_driver_connection_factory():
         # avoids issuing a statement before callers can establish a read-only
         # transaction for preflight/evidence collection.
         limits = dict(POSTGRES_CONNECTION_LIMITS.get() or {})
-        options = " ".join(filter(None, ("-c search_path=public,pg_catalog", limits.pop("options", ""))))
+        # The search path stays fixed and first; a Quotation API connection only adds its statement limit.
+        extra_options = limits.pop("options", "")
         return psycopg.connect(
             database_url,
             row_factory=dict_row,
-            options=options,
+            options="-c search_path=public,pg_catalog" + (" " + extra_options if extra_options else ""),
             **limits,
         )
 

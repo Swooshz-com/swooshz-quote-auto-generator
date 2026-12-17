@@ -234,7 +234,8 @@ change and retention deletion is a later, separately granted step. It may
 only select workspace state (`sqag_quote_workspaces`) and caller grants
 (`sqag_quote_api_caller_grants`, named scopes and caller policy per caller);
 the operator writes those.
-Maintenance and PUBLIC have no grant on any of the five tables.
+Maintenance and PUBLIC have no grant on any of the five tables (020 later lets
+maintenance read the ids, states and deadlines of requests and jobs).
 
 ## Admission registry column grants
 
@@ -357,10 +358,23 @@ Runtime can read and insert authority and spend-attempt rows, and may update
 only the spend attempt's state, outcome, cost, token counts and settled time.
 Runtime can only insert event rows: it cannot read, change or delete them.
 Maintenance has read-only access to all three tables. Neither role can delete
-or truncate them. Its readiness proof requires the complete 018 schema and
+or truncate them (until 020, below). Its readiness proof requires the complete 018 schema and
 exact runtime privilege inventory; requiring service custody also requires the
 016 upload and 017 result schemas. The 018 readiness function exposes only the
 existence of its exact ID and checksum at ledger sequence 17.
+
+### Quotation API clean-up grants (020)
+
+Migration 020 adds grants only, all to maintenance, for
+`scripts/clean_up_quote_api.py`: DELETE on `sqag_quote_api_events` and
+`sqag_quote_api_spend_attempts` (records past 90 days); SELECT on the ids,
+state and deadline columns of `sqag_quote_requests` and `sqag_quote_jobs`
+(`workspace_id`, `request_id`, `uploads_expire_at`, `expires_at`; `workspace_id`,
+`job_id`, `request_id`, `state`), never their content; and UPDATE of
+`display_name` on `sqag_quote_upload_files`, so the client's file name goes with
+its file. Runtime gains nothing, maintenance still cannot delete the job
+authority, and nobody can truncate the three 018 tables. The app does not need
+020; the clean-up command refuses to start without it.
 
 The runtime role may select, insert and update quote generation admission
 records (`sqag_quote_generation_admissions`). The maintenance role has no

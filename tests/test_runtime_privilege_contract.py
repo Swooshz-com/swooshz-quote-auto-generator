@@ -4986,6 +4986,7 @@ order by object_kind, object_schema, object_name, object_type
                 )
         self.assertEqual(self._inspect()["status"], "ready")
 
+        last, saved_row = self.migrations[-1], saved_rows[-1]
         self._execute_admin(
             "update public.sqag_schema_migrations set checksum_sha256 = %s where migration_id = %s",
             ("0" * 64, last.migration_id),
