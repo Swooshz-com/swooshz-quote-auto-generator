@@ -74,6 +74,8 @@ RECEIPT_SECONDS = 86400
 LEASE_SECONDS = 900
 MAX_ATTEMPTS = 3
 RETRY_SECONDS = 5  # A failed job's first wait; each later one is twice as long.
+# How long past its deadline a request's file stays, so a read that began just before it can end.
+FILE_GRACE_SECONDS = 3600
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_INPUTS_BYTES = 65536
 ACTIVE_STATES = ("drafting", "pricing", "generating")
@@ -316,6 +318,13 @@ class PostgresDialect:
                                           require_service_custody=True):
             raise ServiceError("CAPACITY_UNAVAILABLE")
 
+    def cleanup_granted(self, connection) -> bool:
+        """Migration 020 is applied: this session may delete old service events and read job states."""
+        row = connection.execute(
+            "select pg_catalog.has_table_privilege('public.sqag_quote_api_events', 'DELETE') and "
+            "pg_catalog.has_column_privilege('public.sqag_quote_jobs', 'state', 'SELECT') as granted").fetchone()
+        return _row(row, ("granted",))["granted"] is True
+
 
 class SQLiteDialect(PostgresDialect):
     """Synthetic fixtures only: tables in main, transactions opened with `begin immediate`."""
@@ -361,6 +370,9 @@ class SQLiteDialect(PostgresDialect):
                                   f"({','.join('?' for _ in names)})", names)
         if sorted(row[0] for row in rows) != names:
             raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def cleanup_granted(self, connection) -> bool:
+        return True  # A fixture file has no roles.
 
 
 def _row(row, columns) -> dict[str, Any]:
@@ -496,6 +508,16 @@ class _Store:
         row = self.x(connection, "select count(*) as n from public.sqag_quote_jobs "
                      "where state='running' and lease_expires_at > ?", (now,)).fetchone()
         return int(_row(row, ("n",))["n"])
+
+    def files_released(self, connection, workspace_id, request_id, deadline: str, now: int) -> bool:
+        """The request's deadline column is past with its grace, so no read of these files can start,
+        and none of its jobs is queued or running. A maintenance read: no request content."""
+        rows = self.x(connection, f"select {deadline} from public.sqag_quote_requests "
+                      "where workspace_id=? and request_id=?", (workspace_id, request_id)).fetchall()
+        if len(rows) != 1 or now < _row(rows[0], (deadline,))[deadline] + FILE_GRACE_SECONDS:
+            return False
+        return not self.x(connection, "select job_id from public.sqag_quote_jobs where workspace_id=? and "
+                          "request_id=? and state in ('queued','running')", (workspace_id, request_id)).fetchall()
 
     def insert_job(self, connection, record: RequestRecord, job_id: str, kind: str, formats: str | None,
                    now: int) -> None:

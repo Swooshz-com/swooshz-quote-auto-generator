@@ -44,6 +44,13 @@ class ConfigurationInvalid(RuntimeError):
     """A Quotation API setting the process cannot start with."""
 
 
+def storage_backend_id(server) -> str:
+    """Which storage the configured bucket is, as stored with every upload and result."""
+    place = "\n".join(server.read_dotenv_value(name) for name in (
+        server.OBJECT_STORAGE_ENDPOINT_URL_ENV_NAME, server.OBJECT_STORAGE_BUCKET_ENV_NAME))
+    return "s3-" + hashlib.sha256(place.encode("utf-8")).hexdigest()[:32]
+
+
 @dataclass(frozen=True)
 class QuoteApiStores:
     """Where the composed service keeps its records and files.
@@ -73,13 +80,11 @@ class QuoteApiStores:
                     connection.rollback()
                     raise
 
-        place = "\n".join(server.read_dotenv_value(name) for name in (
-            server.OBJECT_STORAGE_ENDPOINT_URL_ENV_NAME, server.OBJECT_STORAGE_BUCKET_ENV_NAME))
         return cls(
             connections=connections, dialect=PostgresDialect(),
             registry=lambda events: PostgresCredentialRegistry(connection_factory=connections, audit_sink=events),
             backend=server.configured_object_storage_backend(private_reads=True, private_writes=True),
-            backend_id="s3-" + hashlib.sha256(place.encode("utf-8")).hexdigest()[:32])
+            backend_id=storage_backend_id(server))
 
 
 class _PrivateFilesOnly:

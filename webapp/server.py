@@ -110,6 +110,7 @@ from webapp.object_storage import (
     artifact_checksum,
     object_artifact_key,
     object_storage_provider_status,
+    make_single_attempt_s3_delete_object,
     make_single_attempt_s3_get_object,
     make_single_attempt_s3_put_object,
     s3_client_config,
@@ -2167,9 +2168,9 @@ def configured_object_storage_status() -> dict[str, Any]:
 
 
 def configured_object_storage_backend(
-    *, private_reads: bool = False, private_writes: bool = False,
+    *, private_reads: bool = False, private_writes: bool = False, private_deletes: bool = False,
 ) -> S3CompatibleObjectStorageBackend:
-    """Use the same provider settings for the optional single-attempt private read and write clients."""
+    """Use the same provider settings for the optional single-attempt private read, write and delete clients."""
     status = configured_object_storage_status()
     if status.get("provider") != "s3_compatible" or not status.get("configured"):
         raise ObjectStorageConfigurationError("Object storage backend is not available.")
@@ -2191,12 +2192,16 @@ def configured_object_storage_backend(
         private_put_object = None
         if private_writes:
             private_put_object = make_single_attempt_s3_put_object(boto3.client, **options)
+        private_delete_object = None
+        if private_deletes:
+            private_delete_object = make_single_attempt_s3_delete_object(boto3.client, **options)
         return S3CompatibleObjectStorageBackend(
             bucket=read_dotenv_value(OBJECT_STORAGE_BUCKET_ENV_NAME),
             client=client,
             status=status,
             private_get_object=private_get_object,
             private_put_object=private_put_object,
+            private_delete_object=private_delete_object,
         )
     except Exception as exc:
         raise ObjectStorageConfigurationError("Object storage backend is not available.") from exc

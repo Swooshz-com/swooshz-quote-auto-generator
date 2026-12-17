@@ -2554,7 +2554,8 @@ order by object_kind, object_schema, object_name, object_type
                           migration_contract.QUOTE_API_UPLOADS_MIGRATION_ID,
                           migration_contract.QUOTE_API_RESULTS_MIGRATION_ID,
                           migration_contract.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
-                          migration_contract.QUOTE_GENERATION_ADMISSION_MIGRATION_ID])
+                          migration_contract.QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
+                          migration_contract.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
         # The app needs 019's generation admissions in database mode (owner decision INT-SQAG-202612140023 on #209:
         # the next release applies 014 to 019 together), so below 019 quote storage refuses and health fails.
@@ -4883,54 +4884,59 @@ order by object_kind, object_schema, object_name, object_type
             "default ACL drift",
         )
 
-        last = self.migrations[-1]
-        saved_row = self._admin_row(
+        # The last migration that adds objects, with any grant-only one after it: those leave nothing to find.
+        cut = max(index for index, item in enumerate(migration_contract.MIGRATION_OBJECTS)
+                  if item != migration_contract.MigrationObjectSpec(item.migration_id))
+        last_objects = migration_contract.MIGRATION_OBJECTS[cut]
+        suffix = self.migrations[cut:]
+        saved_rows = [self._admin_row(
             "select sequence_no, migration_id, checksum_sha256, applied_at "
             "from public.sqag_schema_migrations where migration_id = %s",
-            (last.migration_id,),
-        )
+            (item.migration_id,),
+        ) for item in suffix]
         self._execute_admin(
-            "delete from public.sqag_schema_migrations where migration_id = %s",
-            (last.migration_id,),
+            "delete from public.sqag_schema_migrations where sequence_no >= %s",
+            (suffix[0].sequence_no,),
         )
         try:
             report = self._inspect()
             self.assertFalse(report["safeToApply"])
             self.assertEqual(report["status"], "unsafe")
-            self.assertEqual(report["pendingMigrationIds"], [last.migration_id])
+            self.assertEqual(report["pendingMigrationIds"], [item.migration_id for item in suffix])
             self.assertEqual(
                 set(report["blockers"]),
                 {
                     *(
                         f"pending_suffix_present:table:public.{table.name}"
-                        for table in migration_contract.MIGRATION_OBJECTS[-1].tables
+                        for table in last_objects.tables
                     ),
                     *(
                         f"pending_suffix_present:index:public.{index.name}"
-                        for index in migration_contract.MIGRATION_OBJECTS[-1].indexes
+                        for index in last_objects.indexes
                     ),
                     *(
                         "pending_suffix_present:trigger:public."
                         f"{trigger.table_name}.{trigger.name}"
-                        for trigger in migration_contract.MIGRATION_OBJECTS[-1].triggers
+                        for trigger in last_objects.triggers
                     ),
                     *(
                         "pending_suffix_present:routine:public."
                         f"{routine.name}({routine.identity_arguments})"
-                        for routine in migration_contract.MIGRATION_OBJECTS[-1].routines
+                        for routine in last_objects.routines
                     ),
                     *(
                         f"applied_prefix_drift:table:public.{mutation.table_name}"
-                        for mutation in migration_contract.MIGRATION_OBJECTS[-1].constraint_mutations
+                        for mutation in last_objects.constraint_mutations
                     ),
                 },
             )
         finally:
-            self._execute_admin(
-                "insert into public.sqag_schema_migrations "
-                "(sequence_no, migration_id, checksum_sha256, applied_at) values (%s, %s, %s, %s)",
-                tuple(saved_row.values()),
-            )
+            for saved_row in saved_rows:
+                self._execute_admin(
+                    "insert into public.sqag_schema_migrations "
+                    "(sequence_no, migration_id, checksum_sha256, applied_at) values (%s, %s, %s, %s)",
+                    tuple(saved_row.values()),
+                )
         restored_report = self._inspect()
         self.assertTrue(restored_report["safeToApply"])
         self.assertEqual(restored_report["status"], "ready")

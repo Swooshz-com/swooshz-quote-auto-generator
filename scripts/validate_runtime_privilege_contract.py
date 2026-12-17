@@ -114,8 +114,8 @@ MAINTENANCE_TABLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "sqag_quote_result_files": ("SELECT",),
     "sqag_quote_result_cleanup": ("SELECT", "INSERT", "UPDATE"),
     "sqag_quote_job_authority": ("SELECT",),
-    "sqag_quote_api_spend_attempts": ("SELECT",),
-    "sqag_quote_api_events": ("SELECT",),
+    "sqag_quote_api_spend_attempts": ("SELECT", "DELETE"),
+    "sqag_quote_api_events": ("SELECT", "DELETE"),
     "sqag_quote_sessions": ("SELECT", "DELETE"),
     "sqag_object_artifacts": ("SELECT", "UPDATE"),
     "sqag_generation_runs": ("SELECT", "UPDATE", "DELETE"),
@@ -136,7 +136,13 @@ RUNTIME_COLUMN_PRIVILEGES = {
     **API_RUNTIME_COLUMN_PRIVILEGES, **API_UPLOAD_RUNTIME_COLUMN_PRIVILEGES, **API_RESULT_RUNTIME_COLUMN_PRIVILEGES,
     **API_SERVICE_CUSTODY_RUNTIME_COLUMN_PRIVILEGES,
 }
-MAINTENANCE_COLUMN_PRIVILEGES = {"sqag_quote_upload_attempts": {"UPDATE": ["abandoned_at"]}, "sqag_quote_result_attempts": {"UPDATE": ["abandoned_at"]}}
+MAINTENANCE_COLUMN_PRIVILEGES = {
+    "sqag_quote_upload_attempts": {"UPDATE": ["abandoned_at"]},
+    "sqag_quote_result_attempts": {"UPDATE": ["abandoned_at"]},
+    "sqag_quote_upload_files": {"UPDATE": ["display_name"]},
+    "sqag_quote_requests": {"SELECT": ["workspace_id", "request_id", "uploads_expire_at", "expires_at"]},
+    "sqag_quote_jobs": {"SELECT": ["workspace_id", "job_id", "request_id", "state"]},
+}
 RUNTIME_FORBIDDEN_TABLES = frozenset({
     "sqag_legal_holds", "sqag_retention_delete_authorizations", "sqag_deletion_receipts",
     "sqag_retention_scan_cursors", LEDGER_TABLE,
