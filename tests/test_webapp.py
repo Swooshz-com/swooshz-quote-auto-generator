@@ -19879,7 +19879,7 @@ function legacySampledFingerprint(dataUrl = "") {
   return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
 
-global.window = { crypto: webcrypto };
+global.window = { crypto: webcrypto, setTimeout, clearTimeout };
 const MAX_REFERENCE_IMAGES = 8;
 const SERVER_JOB_TYPES = new Set(["draft", "basis_chat", "generate", "generate_pdf"]);
 const state = {
@@ -19896,7 +19896,6 @@ function quoteDraftHasAiAnalysis() { return Boolean(state.originalAnalysisSnapsh
 function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function isAcceptedReferenceFile() { return true; }
 function fileToDataUrl(file) { return Promise.resolve(file.dataUrl); }
-const window = { setTimeout, clearTimeout };
 const FILE_READ_MAX_MS = 60000;
 function syncRichTextSources() {}
 function collectQuoteCompanyProfileDetails() { return { company: { name: quoteCompanyName } }; }
@@ -21141,11 +21140,11 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertIn("errors: genericFailureMessages({ error_reference: errorReference })", js)
         self.assertIn("maxFetchFailures = 4", js)
         self.assertIn('getJson(url, { logFetchFailure: false })', js)
+        self.assertIn("ANALYSIS_UNREAD_MESSAGE", js)
         self.assertIn("return { ok, data, aborted: true }", js)
         self.assertIn("isInterruptedJobPoll", js)
         self.assertIn("handleInterruptedJobPoll", js)
         self.assertIn('handleInterruptedJobPoll("draft", polled)', js)
-        self.assertIn("showAiFailureBanner(genericFailureMessage(data))", js)
         self.assertIn('renderMessages(genericFailureMessages(data), "error")', js)
         self.assertIn("fetchFailureLogDetails", js)
         self.assertIn('reason: "fetch_failed"', js)
@@ -21187,8 +21186,11 @@ let renderedMessages = [];
 let workflowStage = "";
 let synced = false;
 const state = { isAnalysisRunning: true, isGenerating: true };
+const ANALYSIS_UNREAD_MESSAGE = source.match(/const ANALYSIS_UNREAD_MESSAGE = "([^"]+)";/)[1];
 function showAiFailureBanner(message) { bannerMessage = message; }
-function setWorkflowStage(stage) { workflowStage = stage; }
+function clearAiFailureBanner() { bannerMessage = ""; }
+// The quote's own step, as it was before this analysis.
+function showQuoteBeforeAnalysis() { workflowStage = "basis_review"; }
 function setResultStatus() {}
 function renderMessages(messages) { renderedMessages = messages; }
 function syncControlStates() { synced = true; }
@@ -21204,8 +21206,11 @@ eval([
 
 const failedPoll = { data: { fetch_failed: true, error_reference: "ERR-1234ABCD" } };
 handleInterruptedJobPoll("draft", failedPoll);
-assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD.");
-assert.strictEqual(workflowStage, "analyzing");
+// The analysis may still be running, so it is not called failed, and checking it again starts no new one (#209).
+assert.match(ANALYSIS_UNREAD_MESSAGE, /may still be running\. Press Re-Analyse to check it again\. This does not start a new analysis\.$/);
+assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-1234ABCD.`]);
+assert.strictEqual(bannerMessage, "");
+assert.strictEqual(workflowStage, "basis_review");
 assert.strictEqual(state.isAnalysisRunning, false);
 handleInterruptedJobPoll("generate_pdf", failedPoll);
 assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD."]);
@@ -21488,7 +21493,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         clear_index = draft_body.index("clearBasisReviewSurface()")
         panel_index = draft_body.index('setSidePanel("basis", { force: true })')
         sync_index = draft_body.index("syncControlStates();", panel_index)
-        job_index = draft_body.index('const started = await startJob("draft"')
+        job_index = draft_body.index("const started = await startDraftJob(")
 
         self.assertLess(banner_index, clear_index)
         self.assertLess(clear_index, panel_index)
@@ -21496,7 +21501,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         self.assertLess(sync_index, job_index)
         self.assertIn("const analysisRequestedAt = new Date().toISOString()", draft_body)
         self.assertIn("started.data.created_at || analysisRequestedAt", draft_body)
-        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt }', draft_body)
+        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId }', draft_body)
         self.assertIn("const hasFeedback = Boolean(state.pendingFeedback.trim())", draft_body)
         self.assertIn("includeDraftContext: hasFeedback", draft_body)
         self.assertIn("const includeDraftContext = options.includeDraftContext !== false", js)
@@ -28892,7 +28897,10 @@ assert.ok(!saveBody.includes("persistLastPricingReferenceSelection(savedReferenc
             handle_body.index("await saveQuoteSessionDraftState({ quoteGenerated: false })"),
         )
         self.assertIn("const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot()", resume_body)
-        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 4)
+        # A finished analysis restores it in the one completion both paths share (#209).
+        self.assertIn("await completeDraftJob(startedJob, polled, quoteCommercialSnapshot);", handle_body)
+        self.assertIn("await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);", resume_body)
+        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 2)
 
     def test_static_quote_commercial_payload_and_draft_paths_use_quote_controls(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
@@ -30228,9 +30236,9 @@ eval([
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        for function_name in ("handleDraftBasis", "handleGenerate"):
+        for function_name, start in (("handleDraftBasis", "await startDraftJob("), ("handleGenerate", "await startJob(")):
             body = js.split(f"async function {function_name}", 1)[1].split("\nasync function ", 1)[0]
-            self.assertLess(body.index("synchronizeDraft: true"), body.index("await startJob("))
+            self.assertLess(body.index("synchronizeDraft: true"), body.index(start))
             self.assertIn("if (!synchronizedSessionId)", body)
         resume_body = js.split("async function ensureSavedServerJobStarted", 1)[1].split("\nasync function ", 1)[0]
         self.assertLess(resume_body.index("synchronizeDraft: true"), resume_body.index("await startJob("))

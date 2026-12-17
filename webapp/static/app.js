@@ -1664,8 +1664,8 @@ function startAnalysisElapsedTimer(startedAt = activeJobStartedAt()) {
 }
 
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
-// An analysis that found nothing quotable in the uploads (owner, #250): AGENTS.md's request for booth renders.
 const ANALYSIS_UNREAD_MESSAGE = "The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis.";
+// An analysis that found nothing quotable in the uploads (owner, #250): AGENTS.md's request for booth renders.
 const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
 const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
@@ -17011,7 +17011,6 @@ function pricedRowsAreComplete(sentRows) {
     });
   };
 }
-
 
 async function applySessionData(data = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;

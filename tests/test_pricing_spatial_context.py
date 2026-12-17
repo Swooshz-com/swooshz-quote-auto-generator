@@ -611,7 +611,7 @@ const quoteSessionDraftStateCanSave = () => true;
 const normalizeBasisTag = (tag) => tag;
 const reincludedCatalogueSelectionKey = (_line, _section, row) => row.source_basis_line_id;
 const outputPriceAuthority = (row) => row.pricing_authority;
-const buildLineItemNormalizePayload = () => ({});
+const buildLineItemNormalizePayload = () => ({line_items: structuredClone(state.lineItems)});
 const normalizeLineItem = (row) => row;
 const pricingAuthorityPrice = (authority) => authority?.price ?? null;
 const retainExcludedBasisPricingRows = (rows) => rows;
@@ -645,7 +645,6 @@ function extract(start, end) {
 eval(extract("function numberOrNull", "\nfunction ")
   + extract("function currentReinclusionRows", "// Saved drafts keep a line")
   + extract("function validQuoteDraftVersion", "function captureOriginalAnalysisSnapshot")
-  + extract("function isPlainObject", "\nfunction ")
   + extract("function pricedRowsAreComplete", "async function applySessionData")
   + extract("function pendingPricingSelections", "function openBlockingClarifications"));
 function setup(count, ordinary = 0, version = baseline) {
