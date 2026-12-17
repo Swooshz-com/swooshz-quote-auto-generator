@@ -21,11 +21,15 @@ const take = (name) => {
   return source.slice(start, source.indexOf("\n}\n", start) + 3);
 };
 const names = ["confirmServerLoadedQuoteSessionDraft", "rememberConfirmedQuoteSessionDraft", "quoteSessionDraftComparisonKey",
-  "quoteSessionDraftFileComparisonKey", "quoteSessionDraftFilesAreConfirmed", "quoteSessionDraftIsConfirmed", "saveQuoteSessionDraftState"];
+  "quoteSessionDraftIsConfirmed", "saveQuoteSessionDraftState"];
+const classAt = source.indexOf("class DraftFileContents {");
+const fileOwner = source.slice(classAt, source.indexOf("\n}\n", classAt) + 3);
 const open = new Function("pageFiles", "sent", `
-  let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "", quoteSessionConfirmedDraftFileKey = "";
+  let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "";
   let quoteSessionDraftSavePromise = null, quoteSessionDraftSaveTimer = null;
-  const state = { quoteSessionId: "quote-opened", pricingDraftVersion: "a".repeat(64), outputRows: [] };
+  const state = { quoteSessionId: "quote-opened", pricingDraftVersion: "a".repeat(64), outputRows: [], images: pageFiles, headerLogo: null };
+  // Every file here is loaded, so no list is held back (tests.test_tab_recovery_rows covers the others).
+  const referenceFileHasPayload = () => true;
   const safeQuoteSessionId = (value) => value, normalizedContentFingerprint = (value) => String(value || "");
   const currentQuoteSessionDraftState = () => ({ quoteDetails: { clientName: "Synthetic Customer" } });
   const sessionFileRecordsFromDraft = () => pageFiles;
@@ -36,7 +40,10 @@ const open = new Function("pageFiles", "sent", `
     return { session_id: state.quoteSessionId };
   };
   ${names.map(take).join("\n")}
-  return { confirm: confirmServerLoadedQuoteSessionDraft, save: saveQuoteSessionDraftState };`);
+  ${fileOwner}
+  const draftFileContents = new DraftFileContents();
+  const confirm = (id, files) => { draftFileContents.noteServerFiles(id, files); confirmServerLoadedQuoteSessionDraft(id); };
+  return { confirm, save: saveQuoteSessionDraftState };`);
 (async () => {
   const [pageFiles, serverFiles] = process.argv.slice(1).map((text) => JSON.parse(text));
   const sent = [];
