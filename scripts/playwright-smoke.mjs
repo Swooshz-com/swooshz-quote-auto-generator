@@ -1403,10 +1403,16 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     { label: "impossible timestamp", type: "confirm_basis", phase: "running", id: "operation-impossible-date", startedAt: "2026-02-31T00:00:00Z" },
     { label: "fresh wrong scope", type: "draft", phase: "running", id: "job-wrong-scope-fresh", startedAt: freshStartedAt, wrongScope: true },
     { label: "stale wrong scope", type: "generate", phase: "starting", id: "job-wrong-scope-stale", startedAt: staleStartedAt, wrongScope: true },
+    // Controls: the same two kinds of copy with a fresh job must ask for it, so the cases above are refused for their
+    // age, timestamp or scope and the watcher sees job polling.
+    { label: "fresh Re control", type: "basis_chat", phase: "running", id: "job-fresh-control-re", startedAt: freshStartedAt, resumes: true },
+    { label: "fresh generate control", type: "generate", phase: "running", id: "job-fresh-control-generate", startedAt: freshStartedAt, resumes: true },
   ];
 
   const observedRequests = [];
-  const jobsPattern = "**/api/jobs*";
+  const problems = [];
+  // Every job request: the start (/api/jobs) and each poll (/api/jobs/<id>).
+  const jobsPattern = /\/api\/jobs(?:[/?]|$)/;
   const normalizePattern = "**/api/line-items/normalize";
   await page.route(jobsPattern, async (route) => {
     const request = route.request();
@@ -1442,6 +1448,12 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     });
   });
 
+  // What the refreshed page found in this browser, read before the app's own script can change it.
+  await page.addInitScript(() => {
+    const key = window.sessionStorage.getItem("test-planted-copy-key");
+    window.__plantedCopyAtBoot = key ? window.localStorage.getItem(key) : null;
+  });
+
   try {
     for (const testCase of cases) {
       const before = await page.evaluate((candidate) => {
@@ -1466,22 +1478,40 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
           id: candidate.id,
           type: candidate.type,
           phase: candidate.phase,
-          browserRecoveryScope: candidate.wrongScope ? `${currentScope}-other` : currentScope,
-          ...(Object.prototype.hasOwnProperty.call(candidate, "startedAt") ? { startedAt: candidate.startedAt } : {}),
-          ...(candidate.type === "basis_chat" ? { text: "Synthetic stale basis revision" } : {}),
+          browserRecoveryScope: currentScope,
           ...(candidate.type === "generate_pdf" ? { viewPdf: true } : {}),
         };
-        window.localStorage.setItem(storageKey, JSON.stringify(saved));
-        if (candidate.type !== "basis_chat" && !candidate.wrongScope && typeof candidate.startedAt === "string" && candidate.startedAt) {
-          state.activeJob = saved.activeJob;
-          saveSessionState();
+        if (candidate.type === "basis_chat") {
+          // A whole Re message in progress on the first basis line, as the app saves one: anything less is refused
+          // for its shape, whatever its age.
+          const section = state.quoteBasisSections.find((entry) => entry.lines.length);
+          if (!section) throw new Error("A saved Re message needs a basis line.");
+          const line = section.lines[0];
+          openBasisChatOverlay("line", { sectionId: section.id, lineIndex: 0, line: basisChatLineContext(line),
+            quantity: line.quantity, unit: line.unit, quantityLabel: basisQuantityLabel(line) });
+          const origin = basisChatProposalOrigin();
+          const lineage = { ...newBasisChatLineage(), requestedJobId: candidate.id, serverJobId: candidate.phase === "running" ? candidate.id : null };
+          saved.activeJob = { ...saved.activeJob, _operationVersion: BASIS_CHAT_OPERATION_VERSION, text: "Synthetic basis revision", proposalOrigin: origin, lineage };
+          saved.basisChat = { ...basisChatBrowserSnapshot(), proposal: null, completionNotice: null,
+            authorityOwner: { status: "running", origin, lineage }, busyOwnerId: lineage.clientOperationId };
+          closeBasisChatOverlay(); // its window state is kept outside this copy and would open in the later cases
         }
-        return { quoteState, currentScope };
+        if (Object.prototype.hasOwnProperty.call(candidate, "startedAt")) saved.activeJob.startedAt = candidate.startedAt;
+        if (candidate.wrongScope) saved.activeJob.browserRecoveryScope = `${currentScope}-other`;
+        // Written as the page goes away, after any save the page still makes, so the refresh finds exactly this copy.
+        const copy = JSON.stringify(saved);
+        window.sessionStorage.setItem("test-planted-copy-key", storageKey);
+        window.addEventListener("pagehide", () => window.localStorage.setItem(storageKey, copy));
+        return { quoteState, plantedJob: JSON.parse(copy).activeJob };
       }, testCase);
       const requestCountBefore = observedRequests.length;
 
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
+      const jobAtBoot = await page.evaluate(() => JSON.parse(window.__plantedCopyAtBoot || "{}").activeJob);
+      if (!isDeepStrictEqual(jobAtBoot, before.plantedJob)) {
+        throw new Error(`${testCase.label} was not in the saved copy at the refresh: ${JSON.stringify(jobAtBoot)}.`);
+      }
       await page.waitForFunction(() => {
         const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return !state.activeJob && !saved.activeJob;
@@ -1510,19 +1540,26 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
       });
 
       const caseRequests = observedRequests.slice(requestCountBefore);
+      if (testCase.resumes) {
+        if (!caseRequests.includes(`GET /api/jobs/${testCase.id}`)) {
+          problems.push(`${testCase.label} was not asked for: ${JSON.stringify(caseRequests)}.`);
+        }
+        continue;
+      }
       if (caseRequests.length) {
-        throw new Error(`${testCase.label} resumed unexpectedly: ${JSON.stringify(caseRequests)}.`);
+        problems.push(`${testCase.label} resumed unexpectedly: ${JSON.stringify(caseRequests)}.`);
       }
       if (after.activeJob || after.busy || !after.exportOverlayHidden || !after.basisChatOverlayHidden) {
-        throw new Error(`${testCase.label} left unsafe recovery state: ${JSON.stringify(after)}.`);
+        problems.push(`${testCase.label} left unsafe recovery state: ${JSON.stringify(after)}.`);
       }
       if (["analyzing", "generating"].includes(after.workflowStage)) {
-        throw new Error(`${testCase.label} restored an unsafe running stage ${after.workflowStage}.`);
+        problems.push(`${testCase.label} restored an unsafe running stage ${after.workflowStage}.`);
       }
       if (!isDeepStrictEqual(JSON.parse(after.quoteState), JSON.parse(before.quoteState))) {
-        throw new Error(`${testCase.label} mutated saved quote data during stale cleanup.`);
+        problems.push(`${testCase.label} mutated saved quote data during stale cleanup.`);
       }
     }
+    if (problems.length) throw new Error(`Expired quote jobs:\n${problems.join("\n")}`);
   } finally {
     await page.unroute(normalizePattern);
     await page.unroute(jobsPattern);

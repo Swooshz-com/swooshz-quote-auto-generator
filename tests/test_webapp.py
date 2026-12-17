@@ -29360,7 +29360,13 @@ async function act() {
     assert(wiringStart > 0 && wiringEnd > wiringStart); eval(source.slice(wiringStart, wiringEnd));
     const click = listeners.get("click"); assert.strictEqual(typeof click, "function");
     if (scenario.readyOnly) {
+      // The ready button returns before its download has checked the session, so wait for the download itself.
+      const startDownload = downloadCurrentExcelFile;
+      let download = null;
+      downloadCurrentExcelFile = (...args) => (download = startDownload(...args));
       handleGeneratedExportReadyAction();
+      assert(download, "Ready action did not reach the Excel download");
+      assert.strictEqual(await settle(download), false, "Ready action offered an obsolete workbook"); await tick();
       assert.deepStrictEqual(effects, { anchor_clicks: 0, location_fallbacks: 0, artifact_requests: 0, modal_hides: 0 }, "Ready action downloaded an obsolete workbook");
     } else {
       const pending = click({ preventDefault() {} }); await tick();
@@ -29542,7 +29548,7 @@ async function act() {
     console.log(JSON.stringify({ originalBoundary: scenario.consumer, unloading: scenario.unloading,
       same_identity: preserve ? state.activeJob.id === starting.id : state.activeJob === null,
       session_posts: calls.filter(call => call.url === "/api/quote-sessions").length,
-      job_posts: 0, provider_calls: 0, exports: 0, production_boundary: required }));
+      job_posts: 0, ai: "switched off", exports: 0, production_boundary: required }));
   } else if (scenario.kind === "queue") {
     const autosave = saveQuoteSessionDraftState();
     await tick(); assert.strictEqual(calls.length, 1);
@@ -29702,10 +29708,10 @@ async function act() {
   assertNoLeaks();
   console.log(JSON.stringify({ scenario, counts: { session_posts: calls.filter(call => call.url === "/api/quote-sessions").length,
     job_posts: calls.filter(call => call.url === "/api/jobs").length, log_posts: logs.length,
-    local_snapshots: snapshots.length, provider_calls: 0, exports: 0 }, boundary: required }));
+    local_snapshots: snapshots.length, ai: "switched off", exports: 0 }, boundary: required }));
 })().catch(error => {
   console.error(JSON.stringify({ scenario, counts: { session_posts: calls.filter(call => call.url === "/api/quote-sessions").length,
-    job_posts: calls.filter(call => call.url === "/api/jobs").length, provider_calls: 0, exports: 0 } }));
+    job_posts: calls.filter(call => call.url === "/api/jobs").length, ai: "switched off", exports: 0 } }));
   console.error(error.stack); process.exitCode = 1;
 });
 `);

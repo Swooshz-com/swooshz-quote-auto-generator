@@ -415,12 +415,13 @@ function control(name, action) {action(); controls.push(name);}
   const before = postCount; await goToNextSidePanel();
   control("unchanged reference no dependency confirmation", () => {
     assert.strictEqual(elements.quoteDependencyConfirmModal.hidden, true);
-    assert.strictEqual(customerStepCheckpointIsCurrent(), true); assert.ok(postCount >= before);
+    assert.strictEqual(customerStepCheckpointIsCurrent(), true);
+    assert.strictEqual(postCount, before, "Next on an unchanged, saved Customer step saves nothing");
   });
   setSidePanel("customer"); selectB();
   control("same panel preserves selection intent", () => {
     const intent = clone(state.pricingReferenceSelectionIntent); setSidePanel("customer");
     assert.deepStrictEqual(state.pricingReferenceSelectionIntent, intent);
   });
-  console.log(JSON.stringify({controls, synthetic_session_save_requests: postCount, provider_requests: 0}));
+  console.log(JSON.stringify({controls, synthetic_session_save_requests: postCount, ai: "switched off"}));
 })().catch(error => {console.error(error); process.exitCode = 1;});
