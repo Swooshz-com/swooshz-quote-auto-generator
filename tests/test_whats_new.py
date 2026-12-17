@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -400,6 +401,68 @@ class ReleaseEntryTest(unittest.TestCase):
         with self.subTest("deleted before a shallow clone begins"):
             self.assertEqual(self.check(deleted, self.clone("--depth", "1", "--branch", "deleted")), (
                 1, "Release notes refused: this clone holds only part of the history. Run: git fetch --unshallow origin"))
+
+    def test_an_id_that_is_not_a_commit_is_refused(self):
+        # Live's own release has no panel, so "none needed" is within reach of a full release given by the wrong id.
+        release = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")])
+        self.git("tag", "-a", "-m", "synthetic", "release", release)
+        ids = {"its tree": f"{release}^{{tree}}", "its notes file": f"{release}:webapp/whats_new.json", "a tag on it": "release"}
+        ids = {name: self.git("rev-parse", rev) for name, rev in ids.items()}
+        old = self.release_without_the_panel("2026-11-26T00:00:00+00:00")
+        self.pin(old)
+        self.assertEqual(self.check(release)[0], 0)
+        for name, wrong in ids.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(wrong), (
+                    1, "Release notes refused: the id given as the candidate commit is not a commit."))
+        with self.subTest("live's pin names a tree"):
+            self.pin(self.git("rev-parse", f"{old}^{{tree}}"))
+            self.assertEqual(self.check(release), (
+                1, "Release notes refused: the id given as the commit live runs is not a commit."))
+
+    def test_a_folder_inside_the_repository_answers_as_its_top_does(self):
+        release = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-04")], files={"docs/guide.txt": b"guide\n"})
+        without = self.commit("2026-12-06T00:00:00+00:00", entries=[])
+        self.pin(self.release_without_the_panel("2026-11-26T00:00:00+00:00"))
+        fix = self.commit("2026-12-05T00:00:00+00:00", files={"docs/guide.txt": b"fixed\n"})
+        for name, commit, code in (("a release with its note", release, 0), ("a release without one", without, 1),
+                                   ("a fix from before the panel", fix, 0)):
+            with self.subTest(name):
+                top = self.check(commit)
+                self.assertEqual(top[0], code, top)
+                self.assertEqual(self.check(commit, self.repo / "docs"), top)
+
+    def test_a_fetch_that_is_never_answered_is_stopped_with_all_it_started(self):
+        """Git's network helper holds the connection, so the server sees it close only when the helper is gone too."""
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        server.settimeout(60)
+        self.git("remote", "set-url", "origin", f"http://127.0.0.1:{server.getsockname()[1]}/stalled.git")
+        # The limit is shortened only to keep the test short; a check that does not keep it runs on to the 60 seconds.
+        short = ("import sys; from scripts import check_whats_new as check; check.GIT_LIMIT_SECONDS = 10; "
+                 "raise SystemExit(check.main(sys.argv[1:]))")
+        output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "output.txt"
+        with output.open("wb") as sink:
+            check = subprocess.Popen([sys.executable, "-c", short, "--repository", str(self.repo), "--release", self.live],
+                                     stdout=sink, stderr=subprocess.STDOUT, cwd=ROOT)
+        self.addCleanup(check.wait)
+        self.addCleanup(check.kill)
+        connection, _ = server.accept()
+        self.addCleanup(connection.close)
+        try:
+            code = check.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("the check was still waiting for a fetch nobody answers, long past its limit")
+        self.assertEqual((code, output.read_text(encoding="utf-8").strip()), (
+            1, "Release notes refused: live's image pin could not be fetched. Run: git fetch origin deployment/internal"))
+        connection.settimeout(10)
+        try:
+            while connection.recv(4096):
+                pass  # the request itself
+        except ConnectionError:
+            pass  # closed without a goodbye
+        except TimeoutError:
+            self.fail("the program git started for the fetch was left running")
 
     def test_the_runbook_runs_it_before_the_build(self):
         runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")

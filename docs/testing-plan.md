@@ -249,7 +249,7 @@ branch-protection setting is changed by this contract.
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
 | Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. |
-| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B10 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved mockup (option C) by hand. |
+| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B11 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved mockup (option C) by hand. |
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
@@ -260,7 +260,7 @@ branch-protection setting is changed by this contract.
 
 These are the exact test steps of the `Validate app` jobs, by job id.
 `Validate app` runs as three work jobs side by side (`validate-checks`: checks
-and the eight browser smokes; `validate-python`: the Python tests in four legs;
+and the eight browser smokes; `validate-python`: the Python tests in five legs;
 `validate-rehearsal`: the rehearsal check) and the final `validate` job, which
 keeps the `Validate app` name, fails unless all three succeeded and proves the
 legs ran every discovered Python test exactly once (see CI layout and time
@@ -284,8 +284,8 @@ commit SHA of the same action, so Dependabot updates still pass).
 <!-- coverage-ci:start -->
 | Job | Step | Command | Scope | Condition |
 | --- | --- | --- | --- | --- |
-| validate-python | Run Python tests | `python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 4 --report _logs/ci-shards/shard-${{ matrix.shard }}.json` | none | none |
-| validate | Check every discovered Python test ran exactly once | `python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards` | none | none |
+| validate-python | Run Python tests | `python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 5 --report _logs/ci-shards/shard-${{ matrix.shard }}.json` | none | none |
+| validate | Check every discovered Python test ran exactly once | `python scripts/check_ci_test_shards.py --of 5 --reports _logs/ci-shards` | none | none |
 | validate-checks | Run AI basis chat stress smoke | `npm run playwright:ai-stress` | none | prerequisites |
 | validate-checks | Run synthetic internal password auth smoke | `npm run playwright:internal-auth` | none | prerequisites |
 | validate-checks | Run app smoke test | `npm run playwright:smoke` | none | prerequisites |
@@ -299,7 +299,7 @@ commit SHA of the same action, so Dependabot updates still pass).
 
 ### CI layout and time budgets
 
-- `scripts/ci_test_shard.py --shard N --of 4` discovers exactly as
+- `scripts/ci_test_shard.py --shard N --of 5` discovers exactly as
   `python -m unittest discover -s tests` does (same loader, start folder,
   pattern and import path), refuses when the discovered files differ from
   `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files to
@@ -309,7 +309,7 @@ commit SHA of the same action, so Dependabot updates still pass).
   class and module set-ups behave as in one discovery run. Its report lists every
   test id started, the tests a class or module set-up skipped, and seconds per
   file.
-- `scripts/check_ci_test_shards.py --of 4` (in the `Validate app` job) fails
+- `scripts/check_ci_test_shards.py --of 5` (in the `Validate app` job) fails
   unless every leg reported, all legs ran this commit with the same discovered
   tests and plan, each leg ran exactly its planned files, the legs together
   covered every discovered test exactly once, each file ran only tests whose
@@ -320,7 +320,7 @@ commit SHA of the same action, so Dependabot updates still pass).
 - Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
   larger budget for a named file only with its reason in `tests/test-times.json`;
   each `Validate app` work job has a 25-minute timeout.
-- Refresh the times: download the four `python-test-report-N` artifacts of a
+- Refresh the times: download the five `python-test-report-N` artifacts of a
   green run and copy each file's `seconds` into `tests/test-times.json`. A new
   test file runs without being measured; measure it when a leg nears its budget.
 - Locally, `python scripts/ci_test_shard.py --shard 1 --of 1` runs the whole
@@ -1559,8 +1559,10 @@ entry), and `tests.test_request_work_budget` for the route's zero database work.
 The release preflight runs `python scripts/check_whats_new.py --release
 <candidate commit>`, which also refuses a candidate with no entry dated after
 the release live runs, or anything it cannot fetch or read. It fetches live's
-pin itself, and answers "none needed" only for a fix whose history, like the
-live commit's, never held the notes file
+pin itself, gives each Git call 30 seconds and then stops it with every
+program it started, refuses an id that is not a commit, and answers "none
+needed" only for a fix whose history, like the live commit's, never held the
+notes file, read from the top of the repository whatever folder it is given
 (`tests.test_whats_new.ReleaseEntryTest`, on made-up Git repositories). CI does
 not run it on pull requests: an entry is owed per release, not per change.
 
@@ -1591,7 +1593,8 @@ edge); blocked storage still shows the dot and opens the panel (B9); while the n
 after an error, the panel says "Loading updates" over the typing dots in exactly the empty state's box, the old error
 goes, and it gives way to the notes, the empty state or the error, also when closed and opened again meanwhile (one
 read); it never shows over notes already there, sits in the panel's one polite live region with the dots hidden from
-screen readers, and the dots stay still with reduced motion (B10). This browser
+screen readers, and the dots stay still with reduced motion (B10); a read with no answer, or only half of one, after
+30 seconds shows the error, and opening again asks again (B11). This browser
 remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the
 dot again.
 
