@@ -126,7 +126,7 @@ class SpendCases:
         job = self.job(accepted.job_id)
         self.assertEqual(self.attempts(accepted.job_id), [])
         self.assertEqual((job.state, job.paid_step, job.lease_expires_at, job.attempts),
-                         ("running", None, self.now, 1))
+                         ("running", None, self.now + 1 + qs.RETRY_SECONDS, 1))
         self.assertEqual(self.steps.sent, 0)
         self.drain()
         self.assertEqual(self.request(accepted.request_id).state, "awaiting_confirmation")
@@ -238,6 +238,7 @@ class SpendCases:
             self.assertTrue(self.runner.run_once())
             job = self.job(accepted.job_id)
             self.assertEqual((job.attempts, job.paid_step), (claim_number, None))
+            self.now += fixture.RETRY_WAIT
         self.runner.run_once()  # the claim closes it: claims used up
         job = self.job(accepted.job_id)
         self.assertEqual((job.state, job.error_code), ("failed", "CAPACITY_UNAVAILABLE"))
@@ -302,6 +303,7 @@ class SpendCases:
         self.runner.run_once()
         # No send was reserved: the mark is cleared and the rerun's claim refuses.
         self.assertEqual(self.job(accepted.job_id).paid_step, None)
+        self.now += fixture.RETRY_WAIT
         self.runner.run_once()
         job = self.job(accepted.job_id)
         self.assertEqual((job.state, job.error_code, self.attempts(accepted.job_id)), ("failed", "AUTH_REQUIRED", []))

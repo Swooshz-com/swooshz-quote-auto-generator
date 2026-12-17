@@ -166,6 +166,11 @@ try {
     { only: (entry) => !entry.line.note && entry.line.quantity !== null && !editedInOutput(entry), fields: sizes });
   await toOutput(page);
   check("first Confirm", await screenRows(page), { only: (entry) => !editedInOutput(entry), fields: sizes });
+  // Each catalogue row shows its reference price, whatever its name holds.
+  const unread = await page.evaluate(() => [...document.querySelectorAll("#pricingMatchesBody tr[data-output-row]")]
+    .filter((tr) => state.outputRows[Number(tr.dataset.outputRow)].pricing_authority?.variant === "catalog"
+      && tr.querySelector('[data-output-label^="Reference price"]').innerText.includes("Unavailable")).map((tr) => tr.innerText));
+  assert(!unread.length, "a catalogue row shows no reference price", unread);
 
   page = await reopen(sessionId, "output");
   for (const [id, step] of steps("output")) await editOutput(page, id, step);

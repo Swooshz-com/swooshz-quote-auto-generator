@@ -84,9 +84,9 @@ class ResultHarness:
             cursor = connection.execute(self.world.dialect.sql(sql), params)
             return cursor.fetchall() if cursor.description else []
 
-    def use_registry(self):
+    def use_registry(self, caller_policy="straight_through"):
         """Replace the stand-in authority with the real registry, its quotas and the production
-        event sink, for one synthetic straight-through caller in the fixture workspace."""
+        event sink, for one synthetic caller in the fixture workspace. Returns the registry."""
         from webapp import quote_api_registry as registry
         from webapp.quote_api_auth import secret_verifier
         from webapp.quote_context import QuoteContext
@@ -107,7 +107,7 @@ class ResultHarness:
                             secret_verifier(bytes(range(32))), "active", 0, 0, 253402300000))
         self.admin_execute("insert into public.sqag_quote_api_caller_grants (tenant_id, caller_id, scopes, "
                            "caller_policy) values (?,?,?,?)",
-                           ("tenant.registry", "caller.registry", "quote.read quote.write", "straight_through"))
+                           ("tenant.registry", "caller.registry", "quote.read quote.write", caller_policy))
         events = ServiceEvents(dialect=world.dialect, clock=lambda: world.now)
         if self.admin:
             real = registry.PostgresCredentialRegistry(connection_factory=world.connections, audit_sink=events)
@@ -124,6 +124,7 @@ class ResultHarness:
         self.jobs = service.ServiceJobAuthority(connections=world.connections, registry=real, dialect=world.dialect,
                                                 events=events)
         self.reopen()
+        return real
 
     def charges(self, operation):
         """The registry caller's quota.charged events for one operation."""
@@ -401,6 +402,7 @@ class ResultJourneyCases:
                     attempts, end = (1, "needs_input") if case == "pause" else (4, "failed")
                     for _ in range(attempts):
                         h.runner.run_once()
+                        h.world.now += 4 * service.RETRY_SECONDS  # Past the wait before the next try.
                     self.assertEqual(h.world.request(accepted.request_id).state, end)
                     self.assertEqual(h.active_jobs(), 0)  # A failed private export returns its slot.
                     self.assert_code("RESULT_NOT_READY", h.service.result, h.context, accepted.request_id)
@@ -490,7 +492,7 @@ class ResultJourneyCases:
                         self.assertEqual((record.state, job.error_code), expected)
                         self.assertEqual(bool(job.active), expected[0] == "generating")
                         if job.active:
-                            self.assertEqual(job.lease_expires_at, h.world.now)
+                            self.assertEqual(job.lease_expires_at, h.world.now + 1 + service.RETRY_SECONDS)
                         if expected[0] != "completed":
                             self.assertEqual(len(h.opens), renders)
                             self.assertEqual(len(h.result_events()), result_io)
@@ -530,6 +532,8 @@ class ResultJourneyCases:
                     h.reopen()
                     if not committed:
                         self.assert_code("RESULT_NOT_READY", h.service.result, h.context, record.request_id)
+                        self.assertFalse(h.runner.run_once())
+                        h.world.now += 1 + service.RETRY_SECONDS
                         self.assertTrue(h.runner.run_once())
                     else:
                         self.assertFalse(h.runner.run_once())

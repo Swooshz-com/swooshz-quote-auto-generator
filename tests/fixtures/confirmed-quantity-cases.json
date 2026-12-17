@@ -21,6 +21,20 @@
       "description": "36 m² synthetic turf roll",
       "unit_hint": "sqm",
       "sale_unit_price": 9.5
+    },
+    {
+      "id": "synthetic-floors-cq-vinyl-roll",
+      "section": "Synthetic Floors",
+      "description": "36 m2 synthetic vinyl roll",
+      "unit_hint": "sqm",
+      "sale_unit_price": 7.5
+    },
+    {
+      "id": "synthetic-rentals-cq-plinth",
+      "section": "Synthetic Rentals",
+      "description": "Synthetic plinth , matt white",
+      "unit_hint": "nos",
+      "sale_unit_price": 21
     }
   ],
   "cases": [
@@ -132,6 +146,70 @@
         "unit": "sqm",
         "description": "36 m² synthetic turf roll",
         "price": 9.5
+      }
+    },
+    {
+      "id": "cq-vinyl-other",
+      "why": "a catalogue name saved with \"m2\", which every quote shows as sqm",
+      "line": {
+        "section": "Synthetic Floors",
+        "text": "[ 36 m2 synthetic vinyl roll ]",
+        "quantity": 30,
+        "unit": "sqm",
+        "pricing_keyword": "synthetic-floors-cq-vinyl-roll"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "40"
+        }
+      ],
+      "bills": {
+        "quantity": 40,
+        "unit": "sqm",
+        "description": "36 sqm synthetic vinyl roll",
+        "price": 7.5
+      }
+    },
+    {
+      "id": "cq-vinyl-same",
+      "why": "the same name at the size it starts with keeps its name and its price",
+      "line": {
+        "section": "Synthetic Floors",
+        "text": "[ 36 m2 synthetic vinyl roll ] - for the store",
+        "quantity": 30,
+        "unit": "sqm",
+        "pricing_keyword": "synthetic-floors-cq-vinyl-roll"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "36"
+        }
+      ],
+      "bills": {
+        "quantity": 36,
+        "unit": "sqm",
+        "description": "36 sqm synthetic vinyl roll",
+        "price": 7.5
+      }
+    },
+    {
+      "id": "cq-plinth-comma",
+      "why": "a catalogue name saved with a space before its comma",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ Synthetic plinth , matt white ]",
+        "quantity": 4,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-plinth"
+      },
+      "staff": [],
+      "bills": {
+        "quantity": 4,
+        "unit": "nos",
+        "description": "Synthetic plinth, matt white",
+        "price": 21
       }
     },
     {
@@ -782,6 +860,20 @@
         "description": "2 nos stool set",
         "quantity": 2,
         "unit": "nos"
+      }
+    },
+    {
+      "why": "a catalogue name saved with \"m2\" at its own size stays whole",
+      "row": {
+        "description": "36 m2 vinyl roll",
+        "quantity": 36,
+        "unit": "sqm",
+        "pricing_reference_description": "36 m2 vinyl roll"
+      },
+      "reads": {
+        "description": "36 sqm vinyl roll",
+        "quantity": 36,
+        "unit": "sqm"
       }
     },
     {
