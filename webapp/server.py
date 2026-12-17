@@ -21177,7 +21177,7 @@ class SourcePicture:
                 break
         return True
 
-    def open(self, *, as_sent: bool = False) -> Any:
+    def pillow_image(self, *, as_sent: bool = False) -> Any:
         """The Pillow image. as_sent=True reads the file just as it is: for a check of what the AI itself receives."""
         from PIL import Image
 
@@ -21236,11 +21236,41 @@ def looks_like_complete_pdf(raw: bytes) -> bool:
     return stripped.startswith(b"%PDF-") and b"%%EOF" in raw[-4096:]
 
 
+# The picture modes a colour profile can describe, by the profile's own name for its colours.
+COLOUR_PROFILE_MODES = {b"RGB ": "RGB", b"GRAY": "L", b"CMYK": "CMYK"}
+COLOUR_PROFILE_CLASSES = frozenset({b"scnr", b"mntr", b"prtr", b"spac"})
+MAX_COLOUR_PROFILE_BYTES = 4 * 1024 * 1024
+MAX_COLOUR_PROFILE_TAGS = 100
+
+
+def picture_in_srgb(image: Any, profile: Any) -> Any:
+    """The picture as plain sRGB, its colours read by the file's colour profile.
+
+    The AI gets colours every reader shows alike and no profile, which can carry text. Without a profile, or with one
+    that does not fit the picture, is damaged or could take long to work out (D2B tags hold steps without a limit),
+    the stored numbers count as sRGB already.
+    """
+    if (
+        isinstance(profile, bytes) and len(profile) <= MAX_COLOUR_PROFILE_BYTES
+        and profile[12:16] in COLOUR_PROFILE_CLASSES and COLOUR_PROFILE_MODES.get(profile[16:20]) == image.mode
+    ):
+        tags = int.from_bytes(profile[128:132], "big")
+        if tags <= MAX_COLOUR_PROFILE_TAGS and not any(
+                profile.startswith(b"D2B", start) for start in range(132, 132 + 12 * tags, 12)):
+            from PIL import ImageCms
+
+            with contextlib.suppress(ImageCms.PyCMSError, OSError):
+                return ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                                                 ImageCms.createProfile("sRGB"), outputMode="RGB",
+                                                 renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC)
+    return image if image.mode == "RGB" else image.convert("RGB")
+
+
 def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
     """Encode a decoded image as the AI copy: long edge at most AI_IMAGE_LONG_EDGE_PX, at most MAX_AI_IMAGE_BYTES.
 
-    Shrink first, then flatten alpha onto white and apply the EXIF orientation,
-    so no full-size RGBA or rotated copy of a large upload is ever made.
+    Shrink first, then flatten alpha onto white, turn the colours into sRGB and apply the EXIF
+    orientation, so no full-size RGBA or rotated copy of a large upload is ever made.
     """
     try:
         from PIL import Image
@@ -21248,22 +21278,21 @@ def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
         return ""
 
     try:
+        profile = image.info.get("icc_profile")
         if image.mode == "I;16":
             # 16-bit grey: Pillow's own conversions clip it to white instead of scaling it.
             image = image.point(lambda level: level * (1 / 256)).convert("L")
-        if image.mode not in {"RGB", "RGBA", "L", "LA"}:
+        if image.mode not in {"RGB", "RGBA", "L", "LA", "CMYK"}:
             transparent = image.mode in {"PA", "RGBa", "La"} or (image.mode == "P" and "transparency" in image.info)
             image = image.convert("RGBA" if transparent else "RGB")
         target = ai_image_target_size(image.size, AI_IMAGE_LONG_EDGE_PX)
         if target != image.size:
             image = image.resize(target, Image.Resampling.BICUBIC, reducing_gap=2.0)
         if image.mode in {"RGBA", "LA"}:
-            background = Image.new("RGB", image.size, (255, 255, 255))
-            rgba = image.convert("RGBA")
-            background.paste(rgba, mask=rgba.getchannel("A"))
+            background = Image.new(image.mode[:-1], image.size, "white")
+            background.paste(image.convert(background.mode), mask=image.getchannel("A"))
             image = background
-        elif image.mode != "RGB":
-            image = image.convert("RGB")
+        image = picture_in_srgb(image, profile)
         transpose = {
             2: Image.Transpose.FLIP_LEFT_RIGHT,
             3: Image.Transpose.ROTATE_180,
@@ -21297,7 +21326,7 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
     The header is checked against the pixel guards before any decode. A file of
     at most MAX_AI_IMAGE_BYTES and AI_IMAGE_LONG_EDGE_PX that holds nothing but the
     picture passes through unchanged; anything else is decoded once (JPEG in draft
-    mode near the target size) and re-encoded as JPEG, which drops EXIF, colour
+    mode near the target size) and re-encoded as sRGB JPEG, which drops EXIF, colour
     profiles, comments and every other extra the upload carries.
     verify=False skips Pillow's structural check (kept off for PDF-embedded
     images, as before). Raises ReferenceImageError with a closed reason; never
@@ -21309,7 +21338,7 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with picture.open() as image:
+            with picture.pillow_image() as image:
                 if image.format != picture.format:
                     raise ReferenceImageError("invalid_media_format")
                 size = image.size
@@ -21317,7 +21346,7 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                     raise ReferenceImageError("media_dimension_limit")
                 if verify:
                     image.verify()
-            with picture.open() as image:
+            with picture.pillow_image() as image:
                 if image.format != picture.format or image.size != size:
                     raise ReferenceImageError("invalid_media_format")
                 target = ai_image_target_size(size, AI_IMAGE_LONG_EDGE_PX)
@@ -28271,7 +28300,7 @@ def validate_draft_media(
                 as_sent = stage != "reference_media"
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", Image.DecompressionBombWarning)
-                    with picture.open(as_sent=as_sent) as image:
+                    with picture.pillow_image(as_sent=as_sent) as image:
                         if image.format != picture.format:
                             draft_request_invalid(stage, "invalid_media_format")
                         if not picture.dimensions_are_allowed(image.size, catalog=stage == "catalog_media"):
@@ -28281,7 +28310,7 @@ def validate_draft_media(
                         if header_only:
                             return mime
                         image.verify()
-                    with picture.open(as_sent=as_sent) as image:
+                    with picture.pillow_image(as_sent=as_sent) as image:
                         image.load()
             except ReferenceImageError as exc:
                 draft_request_invalid(stage, exc.reason)

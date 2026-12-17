@@ -53,10 +53,24 @@ def png_chunk(kind, payload):
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
 
 
-def colour_profile(extra=b""):
-    """A real RGB colour profile with `extra` after its last part."""
+def swapped_profile(extra=b""):
+    """A real RGB colour profile that shows red as blue and blue as red, so a lost profile is easy to see."""
     raw = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    raw = raw.replace(b"rXYZ", b"?XYZ", 1).replace(b"bXYZ", b"rXYZ", 1).replace(b"?XYZ", b"bXYZ", 1)
     return struct.pack(">I", len(raw) + len(extra)) + raw[4:] + extra
+
+
+def cmyk_profile(lab):
+    """A CMYK printer profile that shows every ink mix as one colour, given as 8-bit L, a and b."""
+    identity = bytes(range(256))
+    lut = (b"mft1" + bytes(4) + bytes((4, 3, 2, 0)) + struct.pack(">9i", 65536, 0, 0, 0, 65536, 0, 0, 0, 65536)
+           + identity * 4 + bytes(lab) * 2 ** 4 + identity * 3)
+    white = b"XYZ " + bytes(4) + struct.pack(">3i", 63190, 65536, 54061)
+    tags = struct.pack(">I", 2) + b"A2B0" + struct.pack(">II", 156, len(lut)) + b"wtpt" + struct.pack(">II", 156 + len(lut), len(white))
+    size = 156 + len(lut) + len(white)
+    header = (struct.pack(">I", size) + bytes(4) + struct.pack(">I", 0x02400000) + b"prtrCMYKLab " + bytes(12) + b"acsp"
+              + bytes(28) + struct.pack(">3i", 63190, 65536, 54061) + bytes(48))
+    return header + tags + lut + white
 
 
 def phone_jpeg_with_two_pictures(main, second, **options):
@@ -430,13 +444,13 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             cases[f"small jpeg {label}"] = ("image/jpeg", start + jpeg_segment(code, payload) + plain[2:])
         cases["small jpeg second jfif"] = ("image/jpeg", plain[:20] + jpeg_segment(0xE0, jfif[:5] + secret[:9]) * 3 + plain[20:])
         cases["small jpeg stray bytes"] = ("image/jpeg", plain[:20] + secret + plain[20:])
-        cases["small jpeg icc with text"] = ("image/jpeg", jpeg_bytes(small, icc_profile=colour_profile(secret)))
-        cases["large jpeg icc with text"] = ("image/jpeg", jpeg_bytes(large, icc_profile=colour_profile(secret)))
-        for label, kind, payload in (("profile name", b"iCCP", secret + b"\0\0" + zlib.compress(colour_profile())),
+        cases["small jpeg icc with text"] = ("image/jpeg", jpeg_bytes(small, icc_profile=swapped_profile(secret)))
+        cases["large jpeg icc with text"] = ("image/jpeg", jpeg_bytes(large, icc_profile=swapped_profile(secret)))
+        for label, kind, payload in (("profile name", b"iCCP", secret + b"\0\0" + zlib.compress(swapped_profile())),
                                      ("size chunk", b"pHYs", struct.pack(">IIB", 2835, 2835, 1) + secret)):
             cases[f"small png {label}"] = ("image/png", png[:33] + png_chunk(kind, payload) + png[33:])
         if features.check("webp"):
-            cases["small webp icc with text"] = ("image/webp", webp_bytes(small, icc_profile=colour_profile(secret)))
+            cases["small webp icc with text"] = ("image/webp", webp_bytes(small, icc_profile=swapped_profile(secret)))
         for label, (mime, raw) in cases.items():
             with self.subTest(case=label):
                 hidden = secret[:9] if label == "small jpeg second jfif" else secret
@@ -496,6 +510,42 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         with self.assertRaises(server.OpenAIAnalysisError) as caught:
             server.validate_draft_media(data_url(over), upload=True)
         self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_dimension_limit")
+
+    def test_a_picture_keeps_the_colours_of_its_profile_in_the_ai_copy(self):
+        exif = Image.Exif()
+        exif[0x010E] = "synthetic"
+        red, profile = (200, 30, 30), swapped_profile()
+        small, large = Image.new("RGB", (80, 60), red), Image.new("RGB", (2400, 1800), red)
+        clear = Image.new("RGBA", (80, 60), (*red, 255))
+        cases = {"small jpeg with exif": jpeg_bytes(small, icc_profile=profile, exif=exif, quality=95),
+                 "small jpeg": jpeg_bytes(small, icc_profile=profile, quality=95),
+                 "large jpeg": jpeg_bytes(large, icc_profile=profile, quality=95),
+                 "small png with exif": png_bytes(small, icc_profile=profile, exif=exif),
+                 "small transparent png": png_bytes(clear, icc_profile=profile)}
+        if features.check("webp"):
+            cases["small webp with exif"] = webp_bytes(small, icc_profile=profile, exif=exif, lossless=True)
+        # Orange-red in Lab for every ink mix; without the profile this picture is cyan.
+        cyan = Image.new("CMYK", (80, 60), (255, 0, 0, 0))
+        cases["cmyk jpeg"] = jpeg_bytes(cyan, icc_profile=cmyk_profile((128, 200, 178)), quality=95)
+        for label, raw in cases.items():
+            with self.subTest(case=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+                self.assertNotIn("icc_profile", copy.info)
+                pixel = copy.getpixel((40, 30))
+                if label == "cmyk jpeg":
+                    self.assertGreater(pixel[0], pixel[2] + 100)
+                else:
+                    for channel, expected in zip(pixel, red[::-1], strict=True):
+                        self.assertAlmostEqual(channel, expected, delta=6)
+        # A profile that does not fit, is damaged or could take long leaves the stored numbers as they are.
+        count = struct.unpack(">I", profile[128:132])[0]
+        endless = profile[:128] + struct.pack(">I", count) + b"D2B0" + profile[136:]
+        for label, other in (("damaged", profile[:200]), ("no profile", b"synthetic"), ("endless steps", endless),
+                             ("other colours", cmyk_profile((128, 200, 178))),
+                             ("too large", swapped_profile(bytes(server.MAX_COLOUR_PROFILE_BYTES)))):
+            raw = jpeg_bytes(small, icc_profile=other, quality=95)
+            with self.subTest(profile=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+                for channel, expected in zip(copy.getpixel((40, 30)), red, strict=True):
+                    self.assertAlmostEqual(channel, expected, delta=6)
 
     def test_a_crafted_picture_header_is_refused_within_seconds(self):
         plain, png = jpeg_bytes(Image.new("RGB", (64, 64), "red")), png_bytes(Image.new("RGB", (64, 64), "red"))

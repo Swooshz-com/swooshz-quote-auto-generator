@@ -409,7 +409,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Verifies hosted `soffice --version` and expected font readiness before PDF
   fidelity validation; missing converter or unsupported font resolution fails
   the job rather than being treated as a passing skip.
-- Runs `python scripts/validate_local_pdf_dependency_usage.py` to keep `pypdfium2` and `Pillow` usage on the local PDF rendering path only.
+- Runs `python scripts/validate_local_pdf_dependency_usage.py` to keep `pypdfium2` and `Pillow` usage on the local PDF rendering path only. Pillow's `ImageCms` is allowed in one function of `webapp/server.py`, `picture_in_srgb`, which reads a picture's colour profile from memory.
 - The local PDF dependency guard is separate from hosted workbook conversion: it
   does not prove live PDF success. The hosted readiness step and the real
   workbook-to-PDF/render regression provide the converter/runtime proof; the
