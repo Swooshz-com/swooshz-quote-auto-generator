@@ -1806,6 +1806,15 @@ class RuntimePrivilegeContractPostgresIntegrationTest(unittest.TestCase):
                             identifier,
                         )
                     )
+                # The revoke above also ends column grants, such as 020's reads of job and request states.
+                for privilege, columns in contract.MAINTENANCE_COLUMN_PRIVILEGES.get(table, {}).items():
+                    connection.execute(
+                        self.sql.SQL("grant {} ({}) on table public.{} to sqag_maintenance").format(
+                            self.sql.SQL(privilege),
+                            self.sql.SQL(", ").join(self.sql.Identifier(column) for column in columns),
+                            identifier,
+                        )
+                    )
             connection.execute("revoke all privileges on all sequences in schema public from PUBLIC, sqag_runtime, sqag_maintenance")
             canonical_api_acl = {
                 "sqag_quote_api_admission_lookup", "sqag_quote_api_reject_binding_change",

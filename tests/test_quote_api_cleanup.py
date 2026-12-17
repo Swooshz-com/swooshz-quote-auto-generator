@@ -335,9 +335,13 @@ class PostgresQuoteApiCleanupTest(CleanupCases, unittest.TestCase):
         return code, json.loads(output.getvalue())
 
     def test_the_command_lists_then_deletes_as_the_maintenance_role(self):
+        # Read before the world: the publication fixture clears the environment that names the database.
+        runtime_url = result_test.runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
         with self.cleanup_world() as h:
-            record = self.finished(h)
+            # The command runs on the real clock, so the request is made three real days ago.
             now = int(time.time())
+            h.world.now = now - 3 * DAY
+            record = self.finished(h)
             h.admin_execute("update public.sqag_quote_requests set uploads_expire_at=?", (now - 2 * DAY,))
             h.admin_execute("insert into public.sqag_quote_api_events (event_id, occurred_at, kind, outcome, "
                             "workspace_id) values (?,?,?,?,?)", ("a" * 32, now - 91 * DAY, "quota.charged", "charged",
@@ -355,7 +359,6 @@ class PostgresQuoteApiCleanupTest(CleanupCases, unittest.TestCase):
             self.assertEqual((code, applied["records"]["events"]), (0, {"removed": 1}))
             self.assertEqual(set(h.provider.objects), {STAFF_KEY, result})
             self.assertNotIn("front.png", json.dumps([listed, applied]))
-            runtime_url = result_test.runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
             code, refused = self.command(h, "--apply", url=runtime_url)
             self.assertEqual((code, refused["mode"]), (2, "refused"))
             self.assertIn(result, h.provider.objects)
