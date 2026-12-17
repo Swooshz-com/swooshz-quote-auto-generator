@@ -15,7 +15,9 @@ import json
 from pathlib import Path
 
 from webapp import model_intake, quote_api_registry as registry
-from webapp.api_catalogue import API_LIMITS, ARTIFACT_KINDS, CATALOGUE, FORBIDDEN_FIELDS, PATH_ID, SCOPES
+from webapp.api_catalogue import (
+    API_LIMITS, ARTIFACT_KINDS, CATALOGUE, CREATE_DETAILS, FORBIDDEN_FIELDS, PATH_ID, SCOPES,
+)
 from webapp.api_projection import UNIT_HINTS, VIEWS
 from webapp.quote_api_auth import ERROR_STATUS, RETRY_AFTER_STATUSES, SERVICE_HEADER
 from webapp.quote_states import JOB_STATES, JOB_TRANSITIONS, REQUEST_STATES, REQUEST_TRANSITIONS
@@ -156,10 +158,19 @@ def component_schemas(limits, views=VIEWS, catalogue=CATALOGUE):
             "notes": {"type": "string", "maxLength": limits["notes_utf8_bytes"]},
             "client_reference": {"type": "string", "minLength": 1, "maxLength": 128},
             "design_model": _ref("DesignModel"),
+            **{section: {"type": "object", "additionalProperties": False, "description": (
+                "Optional, for the estimate's " + section + " details. A detail left out shows as "
+                "\"To be confirmed\"."), "properties": {
+                    name: {"type": "string", "minLength": 1, "maxLength": longest}
+                    for name, longest in details.items()}, "required": []}
+               for section, details in CREATE_DETAILS.items()},
         }, "required": [], "anyOf": one_of_designs, "examples": [{
             "design_files": [{"name": "render.test.png", "data_url": (
                 "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")}],
-            "notes": "Synthetic booth render; confirm the measured scope.", "client_reference": "design.test-001"}]},
+            "notes": "Synthetic booth render; confirm the measured scope.", "client_reference": "design.test-001",
+            "client": {"name": "Synthetic Client", "attention": "Sample Contact", "title": "Project Manager",
+                       "address": "1 Example Street\nSingapore 000001"},
+            "project": {"title": "Synthetic Booth"}}]},
         "QueueDraftRequest": {"type": "object", "additionalProperties": False, "properties": {
             "notes": {"type": "string", "maxLength": limits["notes_utf8_bytes"]},
         }, "required": [], "examples": [{"notes": "Confirm the displayed dimensions before pricing."}]},

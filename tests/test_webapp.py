@@ -32552,8 +32552,8 @@ assert.ok(!/AI basis chat|JSON|replacement line/i.test(friendlyError));
 // #430 R2: a reply the app could not use says so in plain words, with its reference.
 assert.strictEqual(
   basisChatFriendlyError({ status: "failed", failure_code: "basis_chat_reply_unusable", error_reference: "ERR-1234ABCD",
-    errors: ["The AI reply could not be used, so the line was not changed. Please say the change another way. Reference: ERR-1234ABCD."] }),
-  "The AI reply could not be used, so the line was not changed. Please say the change another way. Reference: ERR-1234ABCD."
+    errors: ["The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-1234ABCD."] }),
+  "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-1234ABCD."
 );
 // Only the server's fixed admission texts show; any other server text stays generic.
 assert.strictEqual(
@@ -44511,7 +44511,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             self.assertIsNone(self._ledger_price(brief, "letters-row"))
             self.assertEqual(self._ledger_price(brief, "carpet-row"), price)
             # A later operator selection of the per-set item still sees the provider's pieces and refuses it.
-            self._ledger_line(request, "letters-row")["tag"] = "Include"
+            for row_id in ("carpet-row", "letters-row"):
+                self._ledger_line(request, row_id)["tag"] = "Include"
             self._ledger_sync(request)
             resaved = self._ledger_post(runner, headers, "/api/quote-sessions", request)
             selected = self._ledger_select(runner, headers, request, "letters-row", letters, self._ledger_revision(resaved, "letters-row"))
@@ -44634,6 +44635,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     self._ledger_click(request, "carpet-row", self.LEDGER_CARPET)
                     mutate(request)
                     self._ledger_sync(request)
+                    # As Output asks for one row's price: a first Confirm with a line undecided is refused before this.
+                    request["quote_session"]["draft_state"]["outputRows"] = copy.deepcopy(request["line_items"])
                     selected = self._ledger_select(runner, headers, request, "carpet-row", item_id, 0)
                     self.assertEqual(selected["status"], 200, selected["text"][-800:])
                     self.assertEqual(selected["body"]["selections"], [
@@ -44821,6 +44824,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 line.update(tag="Include", text="[ synthetic carpet tile ] - " + carpet_text, unit="sqm", pricing_keyword=self.LEDGER_CARPET)
                 for key in ("custom_pricing", "custom_confirmed", "possible_pricing_matches"):
                     line.pop(key, None)
+                self._ledger_line(request, "matched-row")["tag"] = "Include"
                 self._ledger_sync(request, pricing_basis=basis)
                 lookup = webapp.pricing_catalog_runtime_lookup_for_payload(request, request["profile_id"], auth_session=owner)
                 price = webapp.pricing_reference_sale_unit_price(lookup[self.LEDGER_CARPET])

@@ -323,7 +323,7 @@ function basisChatResult(payload) {
   if (chat.scope === "line" && question.includes("unusable reply")) {
     return {
       status: "failed",
-      errors: ["The AI reply could not be used, so the line was not changed. Please say the change another way. Reference: ERR-0A1B2C3D."],
+      errors: ["The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-0A1B2C3D."],
       error_reference: "ERR-0A1B2C3D",
       failure_code: "basis_chat_reply_unusable",
     };
@@ -598,7 +598,7 @@ async function main() {
     }
     await submitBasisChat(page, "unusable reply");
     await page.locator("#basisChatMessages", {
-      hasText: "The AI reply could not be used, so the line was not changed. Please say the change another way. Reference: ERR-0A1B2C3D.",
+      hasText: "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-0A1B2C3D.",
     }).waitFor({ timeout: 15000 });
     if ((await page.locator("#basisChatPrompt").getAttribute("maxlength")) !== "1000") {
       throw new Error("The Re message box must stop at 1,000 characters.");

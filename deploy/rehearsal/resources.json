@@ -113,7 +113,7 @@
         "SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD"
       ],
       "lifetime": "kept",
-      "created_by": "Owner, once: the operator's own live sign-in, stored in the laptop credential store (toolkit-env) under the entry names listed here. Only the live read-only check uses it, through toolkit env run, so agents never see the values.",
+      "created_by": "Owner, once: the operator's own live sign-in, stored in the laptop credential store (toolkit-env) under the entry names listed here. Only the live read-only check and, with the owner's OK for that release, the feature run on live (doc step 8.6) use it, both through toolkit env run, so agents never see the values.",
       "delete": "Not deleted per run. The owner removes it with toolkit env when it is no longer wanted."
     },
     {
