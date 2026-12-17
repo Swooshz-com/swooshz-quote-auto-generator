@@ -290,11 +290,11 @@ class ReleaseEntryTest(unittest.TestCase):
         self.git("clone", "-q", "--no-local", *args, self.repo.as_uri(), folder.name)
         return Path(folder.name)
 
-    def check(self, commit, repository=None):
+    def check(self, commit, repository=None, **settings):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "check_whats_new.py"), "--repository", str(repository or self.repo),
              "--release", commit],
-            capture_output=True, text=True, cwd=ROOT, timeout=60)
+            env={**os.environ, **settings}, capture_output=True, text=True, cwd=ROOT, timeout=60)
         self.assertEqual(result.stderr, "")
         return result.returncode, result.stdout.strip()
 
@@ -432,23 +432,83 @@ class ReleaseEntryTest(unittest.TestCase):
                 self.assertEqual(top[0], code, top)
                 self.assertEqual(self.check(commit, self.repo / "docs"), top)
 
-    def test_a_fetch_that_is_never_answered_is_stopped_with_all_it_started(self):
-        """Git's network helper holds the connection, so the server sees it close only when the helper is gone too."""
+    def test_a_repository_that_is_not_one_is_named_as_the_problem(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "file.txt").write_bytes(b"synthetic")
+        for name, wrong in (("a plain folder", folder), ("no such folder", folder / "missing"), ("a file", folder / "file.txt")):
+            with self.subTest(name):
+                self.assertEqual(self.check(self.live, wrong), (
+                    1, "Release notes refused: this repository could not be read. Check --repository."))
+
+    def test_git_path_settings_in_the_environment_do_not_change_the_answer(self):
+        # Live's own release has no panel, so a setting that hides the notes file from Git brings "none needed".
+        old = self.release_without_the_panel("2026-11-26T00:00:00+00:00")
+        self.pin(old)
+        other_case = self.commit("2026-12-04T00:00:00+00:00", files={"webapp/Whats_New.json": b"{}"})
+        self.git("checkout", "-q", "-f", "-b", "deleted", self.live)
+        self.git("rm", "-q", "webapp/whats_new.json")
+        self.commit("2026-12-05T00:00:00+00:00")
+        deleted = self.commit("2026-12-06T00:00:00+00:00", files={"docs/guide.txt": b"later\n"})
+        elsewhere = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["git", "init", "-q", str(elsewhere)], check=True, capture_output=True, timeout=60)
+        absent = subprocess.run(["git", "-C", str(elsewhere), "hash-object", "-t", "commit", "-w", "--stdin"], check=True,
+                                input=subprocess.run(["git", "-C", str(self.repo), "cat-file", "commit", deleted], check=True,
+                                                     capture_output=True, timeout=60).stdout + b"not here\n",
+                                capture_output=True, timeout=60).stdout.decode("ascii").strip()
+        (elsewhere / "no-parent").write_text(f"{deleted}\n", encoding="ascii", newline="\n")
+        answers = {
+            deleted: (1, "Release notes refused: webapp/whats_new.json in the candidate could not be read. "
+                         "Put the file back before building."),
+            other_case: (0, "Release notes OK: none needed. Neither this commit nor the release live runs has ever had "
+                            "webapp/whats_new.json, so staff have no What's New panel."),
+            absent: (1, f"Release notes refused: the candidate commit could not be read. Run: git fetch origin {absent}"),
+        }
+        for commit, settings in (
+            (deleted, {}),
+            (other_case, {}),
+            (deleted, {"GIT_LITERAL_PATHSPECS": "1"}),
+            (deleted, {"GIT_GLOB_PATHSPECS": "1", "GIT_NOGLOB_PATHSPECS": "1"}),
+            (other_case, {"GIT_ICASE_PATHSPECS": "1"}),
+            (deleted, {"GIT_DIR": str(elsewhere / ".git")}),
+            (deleted, {"GIT_COMMON_DIR": str(elsewhere / ".git")}),
+            (deleted, {"GIT_WORK_TREE": str(elsewhere)}),
+            (deleted, {"GIT_OBJECT_DIRECTORY": str(elsewhere / ".git" / "objects")}),
+            (absent, {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(elsewhere / ".git" / "objects")}),
+            (deleted, {"GIT_GRAFT_FILE": str(elsewhere / "no-parent")}),
+            (deleted, {"GIT_SHALLOW_FILE": str(elsewhere / "no-parent")}),
+            (deleted, {"GIT_CEILING_DIRECTORIES": str(self.repo)}),
+        ):
+            with self.subTest(" and ".join(settings) or "none"):
+                self.assertEqual(self.check(commit, self.repo / "docs", **settings), answers[commit])
+
+    def listen(self):
         server = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(server.close)
         server.settimeout(60)
-        self.git("remote", "set-url", "origin", f"http://127.0.0.1:{server.getsockname()[1]}/stalled.git")
+        return server, server.getsockname()[1]
+
+    def accept(self, server):
+        connection, _ = server.accept()
+        self.addCleanup(connection.close)
+        return connection
+
+    def start_check(self, repository, port):
+        """The check on a repository whose origin is the server on this port, and the file its answer goes to."""
+        subprocess.run(["git", "-C", str(repository), "remote", "set-url", "origin", f"http://127.0.0.1:{port}/stalled.git"],
+                       check=True, capture_output=True, timeout=60)
         # The limit is shortened only to keep the test short; a check that does not keep it runs on to the 60 seconds.
         short = ("import sys; from scripts import check_whats_new as check; check.GIT_LIMIT_SECONDS = 10; "
                  "raise SystemExit(check.main(sys.argv[1:]))")
         output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "output.txt"
         with output.open("wb") as sink:
-            check = subprocess.Popen([sys.executable, "-c", short, "--repository", str(self.repo), "--release", self.live],
+            check = subprocess.Popen([sys.executable, "-c", short, "--repository", str(repository), "--release", self.live],
                                      stdout=sink, stderr=subprocess.STDOUT, cwd=ROOT)
         self.addCleanup(check.wait)
         self.addCleanup(check.kill)
-        connection, _ = server.accept()
-        self.addCleanup(connection.close)
+        return check, output
+
+    def assert_stopped(self, check, output, connection, program):
+        """The check refuses, and the program that holds the connection is gone: only then does the server see it close."""
         try:
             code = check.wait(timeout=60)
         except subprocess.TimeoutExpired:
@@ -458,11 +518,36 @@ class ReleaseEntryTest(unittest.TestCase):
         connection.settimeout(10)
         try:
             while connection.recv(4096):
-                pass  # the request itself
+                pass  # what it sent before the limit
         except ConnectionError:
             pass  # closed without a goodbye
         except TimeoutError:
-            self.fail("the program git started for the fetch was left running")
+            self.fail(f"{program} was left running")
+
+    def test_a_fetch_that_is_never_answered_is_stopped_with_all_it_started(self):
+        """Two fetches at once, so the limit is waited out once: a silent server holds the program Git started for the
+        network; a server that asks for a password holds the helper Git started through a shell, which never answers."""
+        silent, silent_port = self.listen()
+        asking, asking_port = self.listen()
+        helper_home, helper_port = self.listen()
+        helper = Path(self.enterContext(tempfile.TemporaryDirectory())) / "helper.py"
+        helper.write_text(f"import socket\nsocket.create_connection(('127.0.0.1', {helper_port})).recv(1)\n", encoding="ascii")
+        here = self.clone()
+        # A shell in a shell: on Windows the helper is then no longer listed as anything Git started.
+        for value in ("", f"""!sh -c '"{Path(sys.executable).as_posix()}" "{helper.as_posix()}"; true'; true"""):
+            subprocess.run(["git", "-C", str(here), "config", "--add", "credential.helper", value],
+                           check=True, capture_output=True, timeout=60)
+        network = self.start_check(self.repo, silent_port)
+        through_shell = self.start_check(here, asking_port)
+        network_connection = self.accept(silent)
+        question = self.accept(asking)
+        question.recv(4096)
+        question.sendall(b'HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="synthetic"\r\nContent-Length: 0\r\n\r\n')
+        helper_connection = self.accept(helper_home)
+        with self.subTest("the program for the network"):
+            self.assert_stopped(*network, network_connection, "the program Git started for the fetch")
+        with self.subTest("a helper started through a shell"):
+            self.assert_stopped(*through_shell, helper_connection, "the helper Git started through a shell")
 
     def test_the_runbook_runs_it_before_the_build(self):
         runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")

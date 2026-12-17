@@ -759,7 +759,8 @@ try {
   }
 
   // B11. A read that never gets its answer ends with the error text after 30 seconds, whether nothing came or the reply
-  // stopped half way, and opening again asks again. The page's clock is moved on, so nobody waits.
+  // stopped half way, and opening again asks again. After 29 seconds it still loads, so a slow answer is not given up
+  // too early. The page's clock is moved on, so nobody waits.
   {
     served = { entries: [LATEST] };
     const page = await freshPage({ address: "198.51.100.11" });
@@ -786,6 +787,19 @@ try {
         await page.waitForFunction(() => !whatsNewPanel.loading, null, { timeout: 10000 }).catch(() => {});
         seen = await view(page);
         assert(seen.notice === ERROR_TEXT && !seen.dot && !seen.cards.length, `B11: ${name}: the panel still waits after 30 seconds`, seen);
+        // Asked again with the clock stopped, so the read starts at a known moment and its limit can be timed from there.
+        await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
+        await page.locator("#whatsNewCloseButton").click();
+        await open(page);
+        await page.clock.fastForward(29000);
+        const early = await page.waitForFunction(() => !whatsNewPanel.loading, null, { timeout: 1000 }).then(() => true, () => false);
+        seen = await view(page);
+        assert(!early && seen.notice === "Loading updates", `B11: ${name}: the panel gave up before 29 seconds`, seen);
+        await page.clock.fastForward(1000);
+        await page.waitForFunction(() => !whatsNewPanel.loading, null, { timeout: 10000 }).catch(() => {});
+        seen = await view(page);
+        assert(seen.notice === ERROR_TEXT, `B11: ${name}: the second read still waits after 30 seconds`, seen);
+        await page.clock.resume();
         await page.unroute("**/api/whats-new", stall);
         await page.locator("#whatsNewCloseButton").click();
         await open(page);
