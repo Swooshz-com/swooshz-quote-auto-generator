@@ -1006,6 +1006,13 @@ the owner-approved CI lane.
   without LibreOffice and fails in CI if LibreOffice is missing. Changes to the
   legacy layout path also run `tests.test_generate_quote`,
   `tests.test_profile_layout_safety` and `tests.test_quote_exclusions`.
+- PDF pages: run `python -m unittest tests.test_quote_pdf_pages` after any change
+  to the PDF export, page breaks, row heights or page settings. It prints made-up
+  quotes with the installed LibreOffice (bundled layout, Standard, admin templates
+  with other fonts, row heights, margins, logos and columns, long and rich text)
+  and checks in the real PDF that each page holds exactly the rows between two
+  manual breaks, with its table header and logo, at the workbook's positions and
+  one zoom. It skips locally without LibreOffice and fails in CI if it is missing.
 - Saved quote templates: run `python -m unittest
   tests.test_quote_template_storage tests.test_quote_template_permissions
   tests.test_quote_template_generation tests.test_profile_quote_template_fields
