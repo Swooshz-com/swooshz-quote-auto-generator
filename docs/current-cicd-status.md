@@ -88,9 +88,9 @@ The switches
 `SQAG_QUOTE_API_SERVICE_ENABLED` and
 `SQAG_QUOTE_API_STAFF_TRANSPORT_ENABLED` default off; only exact `true` enables
 their independent admission paths. No CI settings or secrets enable them. Tests
-use synthetic in-memory registry injection and loopback HTTP only. The runtime
-has no default registry composition or v1 work engine; valid admission returns 503,
-never accepted work. No job, trigger, required check, secret requirement
+use synthetic data, a recording AI gateway and loopback HTTP only. Startup composes the
+registry and quote service only with the service switch on
+(`tests.test_quote_api_composition`); valid admission returns 503, never accepted work. No job, trigger, required check, secret requirement
 or deployment behaviour changes. Migration 012 is source only: two registry tables,
 column-only runtime grants and a bounded lookup routine. Full Python discovery
 includes its synthetic SQLite controls; the existing disposable PostgreSQL 17

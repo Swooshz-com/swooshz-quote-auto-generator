@@ -111,6 +111,7 @@ from webapp.object_storage import (
     object_artifact_key,
     object_storage_provider_status,
     make_single_attempt_s3_get_object,
+    make_single_attempt_s3_put_object,
     s3_client_config,
 )
 from webapp.postgres_migrations import EXPECTED_TRIGGER_ROUTINE_LINKS
@@ -649,8 +650,12 @@ RATE_LIMIT_OVERFLOW_BUCKETS: dict[str, list[float]] = {}
 RATE_LIMIT_LAST_PRUNE_AT = 0.0
 RATE_LIMIT_LOCK = threading.Lock()
 class ThreadingHTTPServer(_ThreadingHTTPServer):
-    """Own authentication state for exactly this running HTTP instance."""
-    def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, **kwargs):
+    """Own authentication state, and the composed Quotation API if any, for exactly this running HTTP instance."""
+    def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, quote_api=None,
+                 **kwargs):
+        self.quote_api = quote_api  # QuoteApiAssembly; None while the Quotation API switch is off.
+        if quote_api is not None:
+            quote_api_admission = quote_api.admission
         self.quote_api_admission = quote_api_admission if quote_api_admission is not None else QuoteApiAdmission()
         self.whats_new = whats_new if whats_new is not None else WhatsNewSource()
         self.internal_auth = internal_auth if internal_auth is not None else InternalAuthState()
@@ -658,6 +663,13 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
             internal_auth_policy() if internal_password_config_complete() else None
         )
         super().__init__(*args, **kwargs)
+        if quote_api is not None:
+            quote_api.start()  # Only once the port is bound.
+
+    def server_close(self):
+        super().server_close()
+        if self.quote_api is not None:
+            self.quote_api.close()
 
 AI_LOG_TRACKING_CONTEXT = threading.local()
 QUOTE_SPEND_CONTEXT = contextvars.ContextVar("quote_spend_operation", default=None)
@@ -682,6 +694,7 @@ ALLOWED_LOG_EVENTS = {
     "feedback_submission_failed",
     "forensic_persistence_failed",
     "forensic_reconciliation_failed",
+    "quote_api_runner_error",
     "quote_api_startup_refused",
     "generate_failed",
     "generate_needs_review",
@@ -696,6 +709,8 @@ ALLOWED_LOG_EVENTS = {
     "profile_export_not_found",
     "quote_artifact_storage_blocked",
     "quote_publication_compensation_failed",
+    "quote_service_render_failed",
+    "quote_service_result_unavailable",
     "quote_session_delete_attempt",
     "quote_session_projection_failed",
     "quote_session_update_failed",
@@ -2150,8 +2165,10 @@ def configured_object_storage_status() -> dict[str, Any]:
     return object_storage_provider_status({name: read_dotenv_value(name) for name in env_names})
 
 
-def configured_object_storage_backend(*, private_reads: bool = False) -> S3CompatibleObjectStorageBackend:
-    """Use the same provider settings for the optional deadline-bound read client."""
+def configured_object_storage_backend(
+    *, private_reads: bool = False, private_writes: bool = False,
+) -> S3CompatibleObjectStorageBackend:
+    """Use the same provider settings for the optional single-attempt private read and write clients."""
     status = configured_object_storage_status()
     if status.get("provider") != "s3_compatible" or not status.get("configured"):
         raise ObjectStorageConfigurationError("Object storage backend is not available.")
@@ -2170,11 +2187,15 @@ def configured_object_storage_backend(*, private_reads: bool = False) -> S3Compa
         private_get_object = None
         if private_reads:
             private_get_object = make_single_attempt_s3_get_object(boto3.client, **options)
+        private_put_object = None
+        if private_writes:
+            private_put_object = make_single_attempt_s3_put_object(boto3.client, **options)
         return S3CompatibleObjectStorageBackend(
             bucket=read_dotenv_value(OBJECT_STORAGE_BUCKET_ENV_NAME),
             client=client,
             status=status,
             private_get_object=private_get_object,
+            private_put_object=private_put_object,
         )
     except Exception as exc:
         raise ObjectStorageConfigurationError("Object storage backend is not available.") from exc
@@ -39807,7 +39828,8 @@ def check_quote_api_startup_readiness() -> bool:
                 connection.execute("set local transaction_timeout = '10s'")
                 connection.execute("set local search_path = pg_catalog, public")
                 require_postgres_session_role(connection, SQAG_RUNTIME_DATABASE_ROLE)
-                ready = verify_quote_api_readiness(connection, PROJECT_ROOT / "migrations")
+                ready = verify_quote_api_readiness(
+                    connection, PROJECT_ROOT / "migrations", require_service_custody=True)
             finally:
                 connection.close()
             if ready:
@@ -39817,13 +39839,28 @@ def check_quote_api_startup_readiness() -> bool:
     except Exception:
         reason = "runtime_check_failed"
         operator_message = "Verify the runtime database connection, role and ordered migrations."
-    reference = new_error_reference()
-    write_local_log("quote_api_startup_refused", {"reason": reason, "error_reference": reference})
-    safe_stderr(
-        "Refusing to start the Quotation API because PostgreSQL readiness could not be verified. "
-        f"{operator_message} Reference {reference}.\n"
-    )
+    refuse_quote_api_startup(reason, "PostgreSQL readiness could not be verified", operator_message)
     return False
+
+
+def refuse_quote_api_startup(reason: str, problem: str, operator_message: str, exc: Exception | None = None) -> None:
+    """Tell the operator, with a reference that matches the content-free log entry."""
+    reference = new_error_reference()
+    write_local_log("quote_api_startup_refused", unexpected_error_log_details(reference, exc, reason=reason))
+    safe_stderr(f"Refusing to start the Quotation API because {problem}. {operator_message} Reference {reference}.\n")
+
+
+def composed_quote_api() -> Any | None:
+    """The Quotation API composed for this process, or None after telling the operator why not."""
+    # Imported here: it builds on this module, and nothing loads it while the switch is off.
+    from webapp.quote_api_composition import QuoteApiAssembly
+
+    try:
+        return QuoteApiAssembly.from_server(sys.modules[__name__])
+    except Exception as exc:
+        refuse_quote_api_startup("composition_failed", "its parts could not be set up",
+                                 "Verify the object storage and Quotation API settings.", exc)
+        return None
 
 
 def main() -> int:
@@ -39863,7 +39900,8 @@ def main() -> int:
             "provider settings before starting APP_MODE=deploy.\n"
         )
         return 2
-    if flag_enabled(os.environ.get(SERVICE_FLAG)) and not check_quote_api_startup_readiness():
+    quote_api_enabled = flag_enabled(os.environ.get(SERVICE_FLAG))
+    if quote_api_enabled and not check_quote_api_startup_readiness():
         return 2
     if configured_app_mode() == "deploy" and health_status(force_dependency_probe=True).get("status") != "ok":
         safe_stderr(
@@ -39886,7 +39924,13 @@ def main() -> int:
         write_local_log("forensic_reconciliation_failed", unexpected_error_log_details(error_reference, exc))
         if configured_app_mode() == "deploy":
             return 2
-    server = ThreadingHTTPServer((args.host, args.port), QuoteRunnerHandler)
+    quote_api = {}
+    if quote_api_enabled:
+        assembly = composed_quote_api()
+        if assembly is None:
+            return 2
+        quote_api["quote_api"] = assembly
+    server = ThreadingHTTPServer((args.host, args.port), QuoteRunnerHandler, **quote_api)
     server_address = getattr(server, "server_address", ())
     if isinstance(server_address, tuple) and len(server_address) >= 2:
         bound_host, bound_port = server_address[:2]
@@ -39905,4 +39949,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The app starts as `python webapp/server.py`. The quote service imports webapp.server by name, so
+    # without this it would load a second copy with its own locks (PDFIUM_LOCK) and request contexts.
+    sys.modules["webapp.server"] = sys.modules[__name__]
     raise SystemExit(main())

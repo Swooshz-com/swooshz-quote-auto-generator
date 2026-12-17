@@ -1500,6 +1500,18 @@ class ServiceCases:
                                 ("insert into public.sqag_pricing_references (workspace_id, reference_id, "
                                  "payload_json, created_at, updated_at) values ('ws_a','book_test',?,'','')",
                                  (price_list("book_test"),))])
+        # A request priced before its prices carried a copy of the list (PR 574 G2 L3): nothing says which
+        # rows it was priced on, so it is priced again, unpaid, before it can be exported.
+        priced = self.request(rid).json("priced_json")
+        self.assertTrue(priced.pop("price_list"))
+        self.admin_sql([("update public.sqag_quote_requests set priced_json=? where request_id=?",
+                         (json.dumps(priced), rid))])
+        uncopied = (self.quota_state(), self.request(rid))
+        self.refused_export(context, rid)
+        self.assertEqual((self.quota_state(), self.request(rid)), uncopied)
+        self.price_call(context, rid)
+        self.assertTrue(self.runner.run_once())
+        before = (self.quota_state(), self.request(rid))
         # A service composed without the price lists never exports unchecked.
         with mock.patch.object(self.service, "_price_lists", None):
             self.refused(lambda: self.export_call(context, rid), "CAPACITY_UNAVAILABLE")
@@ -1694,6 +1706,16 @@ class ServiceCases:
         self.assertTrue(self.runner.run_once())
         self.assertEqual(self.request(control.request_id).state, "awaiting_confirmation")
         self.assertEqual(self.steps.calls["draft"], 1)
+
+    def test_the_service_job_authority_is_never_the_staff_fence(self):
+        # PR 543 G2 L2: given as the staff fence it would have admitted every staff job unchecked.
+        with self.assertRaises(ValueError):
+            self.make_runner(staff_fence=self.jobs)
+        queued = self.create("staff")
+        record = self.request(queued.request_id)
+        with self.transaction() as connection:
+            verdict = self.jobs.check(connection, record, queued.job_id, lock=False)
+        self.assertEqual(verdict, qs.JobVerdict(None, True))
 
     def test_job_authority_refuses_to_start_without_migration_018(self):
         self.admin_sql([("drop table public.sqag_quote_api_events", ())])

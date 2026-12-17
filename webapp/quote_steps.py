@@ -24,7 +24,8 @@ request, straight-through or confirm-first, accepts each line the server offers 
 its basis is priced, as the staff page's accept does, so it reaches export with that line "to be
 discussed" and no line drops out (`deferral_session_id`).
 
-The app does not compose this yet. The private upload store supplies originals to the draft
+The app composes this at startup only with the Quotation API switch on
+(`webapp/quote_api_composition.py`). The private upload store supplies originals to the draft
 and export. Private export hands a bounded, verified render batch to the runner. Export never
 writes a staff quote session, publication or forensic run. Every export records what it consumed,
 as staff generation does (#209): the input binding of its render (`service_export_input_binding`),
@@ -36,6 +37,7 @@ from __future__ import annotations
 import base64
 import contextlib
 from dataclasses import dataclass
+import functools
 import hashlib
 import os
 import shutil
@@ -76,6 +78,10 @@ class ArtifactStore(Protocol):
 
 class StepFailed(RuntimeError):
     """A core result no table row covers; raised so the runner never records a silent ok."""
+
+
+class QuoteDetailsUnavailable(Exception):
+    """The quote details source has no usable company details for this request."""
 
 
 @dataclass(frozen=True)
@@ -158,6 +164,26 @@ def _needs(code: str) -> StepOutcome:
     return StepOutcome("needs_input", error_code=code)
 
 
+def _needs_quote_details(step):
+    """A step whose request has no usable company details ends needs_input; details are read before any send."""
+    @functools.wraps(step)
+    def run(self, *args, **kwargs):
+        try:
+            return step(self, *args, **kwargs)
+        except QuoteDetailsUnavailable:
+            return _needs("PRICING_REFERENCE_UNAVAILABLE")
+    return run
+
+
+def service_session_view(request: RequestRecord) -> dict[str, Any]:
+    """The session view the shared cores select workspace storage with, for a service request.
+
+    It carries no staff identity or role; the request is already scoped by the service and runner."""
+    return {"auth_mode": "service", "user": {"subject": request.owner_subject, "platform": {
+        "workspace": {"workspaceId": request.workspace_id},
+    }}}
+
+
 class FeatureSteps:
     """`QuoteSteps` over the shared feature cores. Holds no state of its own between calls."""
 
@@ -222,21 +248,19 @@ class FeatureSteps:
 
     def _workspace_view(self, request):
         if request.auth_mode == "service" and request.has_private_uploads():
-            # The shared cores use this view for workspace storage selection only.
-            # The request is already scoped by the service and runner.
-            return {"auth_mode": "service", "user": {"subject": request.owner_subject, "platform": {
-                "workspace": {"workspaceId": request.workspace_id},
-            }}}
+            return service_session_view(request)
         return self._session_view(request)
 
     # Steps --------------------------------------------------------------------------------
     # Each step shares its database connections across its reads, as a staff request or job stage does.
 
+    @_needs_quote_details
     def draft(self, request: RequestRecord, *, spend=None) -> StepOutcome:
         """spend: the service job's send accounting (ServiceSpendOperation); None for staff."""
         with self._cores.work_scope(), self._cores.no_connection_through_ai(), self._cores.design_copies():
             return self._draft(request, spend)
 
+    @_needs_quote_details
     def draft_private(self, request: RequestRecord, contents: tuple[bytes, ...], *, before_analysis,
                       spend=None) -> StepOutcome:
         """Use originals preflighted by the current job's private manifest."""
@@ -264,14 +288,17 @@ class FeatureSteps:
             payload = model_intake.apply_design_evidence(payload, evidence, max_images=MAX_REFERENCE_IMAGES)
         return payload
 
+    @_needs_quote_details
     def price(self, request: RequestRecord) -> StepOutcome:
         with self._cores.work_scope():
             return self._price(request)
 
+    @_needs_quote_details
     def export(self, request: RequestRecord, formats: tuple[str, ...], tax_rate: str | None) -> StepOutcome:
         with self._cores.work_scope():
             return self._export(request, formats, tax_rate)
 
+    @_needs_quote_details
     def export_private(self, request, formats, contents, *, attempt_id, before_render):
         """Render the leased private batch, leaving publication to the runner."""
         with self._cores.work_scope():

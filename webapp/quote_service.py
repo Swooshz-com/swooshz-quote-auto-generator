@@ -3,8 +3,9 @@
 One owner for the quotation API's persisted state (#306 slice D, migration 014). Commands
 (create, draft, price, export) and reads (poll, basis, result, artifact) take an admitted
 QuoteContext; the job runner claims durable jobs under a lease and runs the injected steps.
-Nothing here is wired into application startup: the v1 adapter (slice E) and the staff routes
-(slice D2) compose it later. Records returned are internal; slice E projects the caller views.
+webapp/quote_api_composition.py composes it at application startup, only with the Quotation API
+switch on; the v1 HTTP adapter (slice E) and the staff routes (slice D2) call it later. Records
+returned are internal; slice E projects the caller views.
 
 Admission order for a command: catalogue scope, audience and caller policy (SCOPE_DENIED,
 before any lookup) -> workspace open (AUTH_REQUIRED) -> authority fence (AUTH_REQUIRED) ->
@@ -513,6 +514,9 @@ class _Store:
             # Retention: the expired request keeps metadata only, never its quote content.
             changes.update(basis_json=None, priced_json=None, result_json=None, notes=None,
                            confirmed_basis_revision=None, priced_basis_revision=None)
+            inputs = record.json("inputs_json")
+            if isinstance(inputs, dict) and inputs.pop("quote_details", None) is not None:
+                changes["inputs_json"] = _dump(inputs)
         self.update_request(connection, record, now, **changes)
 
 
@@ -662,9 +666,9 @@ class ServiceJobAuthority:
     lock, then tenant then caller FOR SHARE, before the request and job locks), so a suspension,
     revoke or policy change either commits first and the check refuses, or waits for it. `spend`
     is the job ledger every service send is reserved in. Staff jobs have no registry, no binding,
-    no ledger and no events; check() passes them, and the runner asks its own staff fence (none
-    is composed, so the runner refuses them). It refuses to start until migration 018 is applied
-    and its runtime grants are exact."""
+    no ledger and no events, so this is never a staff check: check() refuses a staff job, and the
+    runner takes a staff fence of its own (none is composed, so it refuses staff jobs). It refuses to
+    start until migration 018 is applied and its runtime grants are exact."""
 
     def __init__(self, *, connections, registry, dialect, events, spend: ServiceSpendLedger | None = None):
         self._registry = registry
@@ -693,7 +697,7 @@ class ServiceJobAuthority:
 
     def check(self, connection, record, job_id, *, lock):
         if record.auth_mode != "service":
-            return JobVerdict(None, False)
+            return JobVerdict(None, True)
         binding = self._store.job_authority(connection, record.workspace_id, job_id)
         if binding is None or (binding.tenant_id, binding.caller_id) != (record.tenant_id, record.caller_id):
             return JobVerdict(binding, True)
@@ -813,6 +817,8 @@ class QuoteService:
         envelope = parse_upload_body(raw_body)
         notes, client_reference = self._create_text(envelope.notes, envelope.client_reference)
         body = {"designs": envelope.designs(), "notes": notes, "client_reference": client_reference}
+        if envelope.quote_details is not None:
+            body["quote_details"] = envelope.quote_details
         digest = body_digest(body)
 
         def readback(connection):
@@ -850,6 +856,8 @@ class QuoteService:
         except Exception:
             raise ServiceError("CAPACITY_UNAVAILABLE") from None
         inputs = staged.inputs(sources)
+        if envelope.quote_details is not None:
+            inputs["quote_details"] = envelope.quote_details
 
         def apply(connection, now):
             request_id, job_id = self._insert_create(
@@ -1280,14 +1288,20 @@ class QuoteJobRunner:
     jobs: the service jobs' authority; without it every service job is refused at claim.
     staff_fence: the staff jobs' fence; without it every staff job is refused at claim (failed
     AUTH_REQUIRED, no step call, no event). The composed service has none (#306 E5, controller
-    decision C2): its real staff fence ships with the move of staff work onto the API."""
+    decision C2): its real staff fence ships with the move of staff work onto the API. The service
+    job authority cannot be given as the staff fence.
+    on_error: told of each step error the runner handles that has no v1 code, as (step, error), before
+    it settles the job; an error in the runner's own work is raised to the caller."""
 
     def __init__(self, *, connections, dialect, steps: QuoteSteps, clock=time.time,
                  new_token: Callable[[], str] | None = None, lease_seconds: int = LEASE_SECONDS, uploads=None,
                  results=None, max_running: int = DEFAULT_MAX_RUNNING, jobs: JobAuthority | None = None,
-                 staff_fence: StaffJobFence | None = None):
+                 staff_fence: StaffJobFence | None = None,
+                 on_error: Callable[[str, Exception], None] | None = None):
         if results is not None and uploads is None:
             raise ValueError("Private result custody requires private inputs")
+        if isinstance(staff_fence, ServiceJobAuthority):
+            raise ValueError("The service job authority is not a staff fence")
         if type(max_running) is not int or max_running < 1:
             raise ValueError("A positive running-job bound is required")
         self._max_running = max_running
@@ -1295,6 +1309,7 @@ class QuoteJobRunner:
         # Without a job authority or a staff fence, that mode's jobs are refused at claim (fail closed).
         self._jobs = jobs
         self._staff_fence = staff_fence
+        self._on_error = on_error
         self._store = _Store(dialect, jobs=jobs)
         self._steps = steps
         self._clock = clock
@@ -1305,6 +1320,10 @@ class QuoteJobRunner:
 
     def _now(self) -> int:
         return int(self._clock())
+
+    def _handled(self, step, error) -> None:
+        if self._on_error is not None and not isinstance(error, ServiceError):
+            self._on_error(step, error)
 
     def run_once(self) -> bool:
         """Claim and run one job; False when nothing was runnable."""
@@ -1484,7 +1503,8 @@ class QuoteJobRunner:
                     outcome = self._steps.export(record, tuple(formats.split(" ")), record.tax_rate)
                 if type(outcome) is not StepOutcome:
                     raise TypeError("Invalid step outcome")
-            except Exception:
+            except Exception as exc:
+                self._handled(step, exc)
                 self._tx.run(lambda connection: self._step_raised(connection, claim, step))
                 return
             if not self._tx.run(lambda connection: self._finish(connection, claim, step, outcome)):
@@ -1600,13 +1620,15 @@ class QuoteJobRunner:
         except ServiceError as exc:
             self._tx.run(lambda connection: self._private_export_failed(connection, claim, attempt, exc.code))
             return
-        except Exception:
+        except Exception as exc:
+            self._handled("export", exc)
             self._tx.run(lambda connection: self._private_export_failed(
                 connection, claim, attempt, "CAPACITY_UNAVAILABLE"))
             return
         try:
             self._tx.run(publish)
         except Exception as exc:
+            self._handled("publish", exc)
             # A lost terminal acknowledgement does not authorise another attempt.
             try:
                 committed = self._tx.run(lambda connection: self._results.committed(connection, attempt, claim.job_id))
@@ -1693,6 +1715,7 @@ class QuoteJobRunner:
                 # A send's outcome is not fully recorded, whatever the draft returned.
                 raise ServiceError("RECOVERY_REQUIRED")
         except Exception as exc:
+            self._handled("draft", exc)
             if marked:
                 self._tx.run(lambda connection: self._step_raised(connection, claim, "draft"))
             else:
