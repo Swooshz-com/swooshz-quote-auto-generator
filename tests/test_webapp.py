@@ -29961,6 +29961,79 @@ async function act() {
                         "PDF added": 413, "PDF added to the copy": 413, "new quote": 413, "copy of a quote without them": 413})
                     self.assertEqual(len(webapp.read_quote_session_draft_files("quote-older")), 3)
 
+    def test_files_inside_quote_session_get_the_same_page_limit_on_every_route_that_saves_them(self):
+        self.reset_rate_limit_state()
+        self.addCleanup(self.reset_rate_limit_state)
+        message = "PDF references can have up to 96 pages in total across PDFs."
+
+        def body(route, pages):
+            session = {"session_id": "quote-synthetic-nested", "draft_state": {"activeSidePanel": "customer"}, "draft_files": [
+                {"name": "nested.pdf", "session_file_key": "nested", "file_role": "reference", "data_url": synthetic_pdf(pages)}]}
+            payload = {**valid_payload(), "quote_session": session}
+            if route.endswith("/pricing-selections"):
+                payload["pricing_selections"] = [{"source_basis_line_id": "line-1", "item_id": "item-1", "expected_revision": 0}]
+            return {"type": "generate", "payload": payload} if route == "/api/jobs" else payload
+
+        with LocalRunnerServer() as runner:
+            session = self.http_json(runner, "GET", "/api/session")["body"]
+            headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
+            with (mock.patch.object(webapp, "quote_session_storage_for_auth_session") as writer,
+                  mock.patch.object(webapp, "pricing_selection_requests", return_value=[{}]),
+                  mock.patch.object(webapp, "pricing_reference_authority_error", return_value=""),
+                  mock.patch.object(webapp, "payload_with_database_pricing_reference_detail", side_effect=lambda payload, **_: payload),
+                  mock.patch.object(webapp, "apply_pricing_selections", return_value={"status": "saved"}) as selections,
+                  mock.patch.object(webapp, "create_job", return_value={"status": "queued"}) as job,
+                  mock.patch.object(webapp, "run_quote_job", return_value={"status": "generated"}) as generate):
+                save = writer.return_value.create_or_update_quote_session
+                save.return_value = {"session_id": "quote-synthetic-nested"}
+                checksums = writer.return_value.quote_session_file_checksums
+                held = hashlib.sha256(base64.b64decode(synthetic_pdf(97).partition(",")[2])).hexdigest()
+                for route, work in (("/api/quote-sessions", save), ("/api/quote-sessions/pricing-selections", selections),
+                                    ("/api/jobs", job), ("/api/generate", generate)):
+                    for label, pages, known, admitted in (("at the limit", 96, (), True), ("over the limit", 97, (), False),
+                                                          ("over the limit but held", 97, (held,), True)):
+                        with self.subTest(route=route, case=label):
+                            work.reset_mock()
+                            checksums.return_value = frozenset(known)
+                            result = self.http_json(runner, "POST", route, body=body(route, pages), headers=headers)
+                            self.assertEqual(work.call_count, int(admitted))
+                            if admitted:
+                                self.assertLess(result["status"], 300)
+                            else:
+                                self.assertEqual((result["status"], result["body"]), (413, {
+                                    "status": "blocked", "errors": [message], "limit_message": message}))
+
+    def test_quote_save_proves_a_held_pdf_by_its_bytes_and_says_when_storage_is_down(self):
+        self.reset_rate_limit_state()
+        self.addCleanup(self.reset_rate_limit_state)
+        held = hashlib.sha256(b"synthetic older file").hexdigest()
+        files = [{"name": "claimed.pdf", "session_file_key": "claimed", "file_role": "reference", "sha256": held,
+                  "data_url": synthetic_pdf(97)}]
+        with LocalRunnerServer() as runner:
+            session = self.http_json(runner, "GET", "/api/session")["body"]
+            headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
+            with mock.patch.object(webapp, "quote_session_storage_for_auth_session") as writer:
+                save = writer.return_value.create_or_update_quote_session
+                save.return_value = {"session_id": "quote-synthetic-claim"}
+                checksums = writer.return_value.quote_session_file_checksums
+                down = webapp.SqagStorageAccessError("Synthetic storage is down.", status=503, reason="synthetic")
+                # 2048 bytes also sends the PDF down the large-request path, which has its own check.
+                for request_bytes in (webapp.MAX_REQUEST_BYTES, 2048):
+                    with mock.patch.object(webapp, "MAX_REQUEST_BYTES", request_bytes):
+                        with self.subTest(case="claimed checksum", request_bytes=request_bytes):
+                            checksums.side_effect, checksums.return_value = None, frozenset({held})
+                            result = self.http_json(runner, "POST", "/api/quote-sessions", headers=headers,
+                                                    body={"session_id": "quote-synthetic-claim", "draft_files": files})
+                            self.assertEqual(result["status"], 413)
+                            self.assertIn("96 pages", result["body"]["limit_message"])
+                        with self.subTest(case="storage down", request_bytes=request_bytes):
+                            checksums.side_effect = down
+                            result = self.http_json(runner, "POST", "/api/quote-sessions", headers=headers,
+                                                    body={"session_id": "quote-synthetic-claim", "draft_files": files})
+                            self.assertEqual((result["status"], result["body"]["errors"]),
+                                             (503, webapp.storage_access_error_payload(down)["errors"]))
+                save.assert_not_called()
+
     def test_database_quote_file_checksums_show_only_quotes_the_user_can_open(self):
         with tempfile.TemporaryDirectory() as tmp:
             database_url = f"sqlite:///{(Path(tmp) / 'sqag-storage.sqlite3').as_posix()}"
