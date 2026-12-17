@@ -22,7 +22,8 @@ async function generationOutputCases() {
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
-    + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {} };';
+    + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
+    + ' noteCopy(...copy) { this.copy = copy; }, copySourceFor() { return ""; } };';
   const productionSource = constants + '\n' + functions.join('\n');
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });
@@ -174,6 +175,7 @@ async function generationOutputCases() {
     assert.equal(JSON.stringify(c.sourceDraft),sourceBefore,'Source object must be unchanged');
     if(['success','different-reference'].includes(outcome)) {
       assert.equal(st.outputRows.length,1);assert.equal(st.outputRows[0].quantity,7);
+      assert.deepEqual([...c.draftFileContents.copy],['quote-target','quote-original'],'The copy knows the quote its files come from');
       assert.equal(st.originalOutputRows.length,2);assert.equal(st.originalOutputRows[0].quantity,4);
       assert.equal(st.originalOutputRows[1].quantity,9);assert.notEqual(st.originalOutputRows[1].pricing_authority.variant,'catalog');
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.originalOutputRows[1])),null,'Reset cannot revive a source grant');

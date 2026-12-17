@@ -619,12 +619,13 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "matched": ("sqm synthetic carpet tile", "sqm synthetic carpet tile", "sqm synthetic carpet tile", 96),
             "unmatched": ("Raised floor throughout the 8m x 9m booth", "Raised floor throughout the 8m x 9m booth",
                           "Raised floor throughout the 96 sqm booth", 96),
-            # #385 M-d1: the server reads the count back from a bare reference, so line and row keep that count and
-            # the note must not count the line as resized.
+            # #385 M-d1: a bare reference that states a count is not resized, so line and row stay as drafted and the
+            # note must not count the line as resized. The row's own 72 is the count; another size in the words is
+            # part of the name (#334, confirmed quantities).
             "bare reference with its own size": ("[ 72 sqm synthetic carpet tile ]", "sqm synthetic carpet tile",
                                                  "synthetic carpet tile", 72),
             "bare reference with another size": ("[ 70 sqm synthetic carpet tile ]", "sqm synthetic carpet tile",
-                                                 "synthetic carpet tile", 70),
+                                                 "synthetic carpet tile", 72),
         }
         for name, (text, row_text, applied_text, quantity) in cases.items():
             with self.subTest(name):
