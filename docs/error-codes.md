@@ -49,16 +49,16 @@ The HTTP status of a staff-page code is what its cause usually answers with; sta
 1. **Server:** every staff answer leaves through `send_json`, which adds `error_code` to any answer that says something
    failed, from its typed cause first (`REASON_CODES`), then the job it ran, then the HTTP status. The API's own errors
    keep their `error` object unchanged.
-2. **Page:** `errorCodeFrom` reads it; `withErrorCode` writes it after the message. `renderMessages`, the failure banner and
-   the "Quote not saved" dialog add it themselves, so a message cannot reach them without one.
+2. **Page:** `errorCodeFrom` reads it; `withErrorCode` writes it after the message. `renderMessages` and the
+   "Quote not saved" dialog add it themselves, so a message cannot reach them without one.
 3. **Tests:** `tests/test_error_codes.py` fails when the page's list or this page differs from the Python list, when a
-   failing server answer has no code, and when the page gains a failure text that neither carries a code nor is listed
-   under [Texts without a code](#texts-without-a-code).
+   failing server answer has no code, when an event logged with a reference is not one the log keeps, and when the page
+   gains a failure text that neither carries a code nor is listed under [Texts without a code](#texts-without-a-code).
 
 ## Inventory of visible failures
 
 "Before" is what main showed at 962fa15: **coded** (code plus message), **message only**, **unmapped** (nothing, or raw
-technical text) or **log only**. Every row now shows a code and a message.
+technical text) or **log only**. Every row now shows a code and a message, except where it says "Not yet".
 
 | Where | Failure | Before | Codes now |
 | --- | --- | --- | --- |
@@ -74,7 +74,9 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
 | Quote Basis | Confirm refused: lines to decide, too many selections, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
-| Quote Company, Quote Basis | Next or Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
+| Upload, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
+| Quote Basis | Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
+| Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis | Pricing review needed | Message only | PRICING_REFERENCE_UNAVAILABLE |
 | Revise basis line | AI failed, unusable reply, refused message | Message only | ANALYSIS_FAILED, NEEDS_INPUT |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
@@ -82,23 +84,28 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
 | Output | Excel or PDF failed; PDF could not be made | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
+| Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link says nothing; the PDF tab shows the raw answer) | Not yet: the answer carries NOT_FOUND, SCOPE_DENIED or CAPACITY_UNAVAILABLE, the page does not show it |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
+| Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved") | Message only | BASIS_STALE, STATE_CONFLICT |
-| Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT |
+| Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR |
 | Dashboard | Delete not done or not confirmed | Message only | By answer, NOT_FOUND, CONNECTION_LOST |
-| Company profile | Save, delete or export failed | Message only | By answer, PROFILE_UNAVAILABLE |
+| Company profile | Save, delete or export failed | Message only | By answer, PROFILE_UNAVAILABLE, NOT_FOUND |
 | Company profile | A chosen file is not a profile | Unmapped (the browser's own parse error) | FILE_UNREADABLE |
 | Company profile | Logo of the wrong type or size, or not checked | Message only, small text in the menu | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED, FILE_UNREADABLE |
 | Pricing Reference | Import failed: wrong type, too large, no rows, missing columns, AI failed | Message only, in the preview; missing columns by their internal names | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED, NEEDS_INPUT, ANALYSIS_FAILED, CAPACITY_UNAVAILABLE |
-| Pricing Reference | Import failed: the file could not be read | Unmapped (the file reader's own words) | FILE_UNREADABLE |
+| Pricing Reference | Import failed: the file could not be read, or a CSV is not saved as UTF-8 | Unmapped (the file reader's own words) | FILE_UNREADABLE |
+| Pricing Reference | Import failed: more than 64 columns, or more than 2,000 different texts | Message only | UPLOAD_LIMIT_EXCEEDED |
 | Pricing Reference | Load, save, delete or template tag failed | Message only | By answer, PRICING_REFERENCE_UNAVAILABLE, RESULT_NOT_READY, STATE_CONFLICT |
 | Quote Templates | List, save, preview or delete failed | Message only (the reference was called a code) | By answer, NOT_FOUND, STATE_CONFLICT, INVALID_REQUEST, EXPORT_FAILED, RATE_LIMITED, CAPACITY_UNAVAILABLE |
 | What's new | Updates could not be loaded | Message only | By answer, CONNECTION_LOST |
 | Feedback | Not submitted | Message only | By answer, CONNECTION_LOST |
-| Opening the app | Workspace or pricing references could not be loaded | Message only | By answer, PRICING_REFERENCE_UNAVAILABLE |
+| Opening the app | Pricing references could not be loaded | Message only | PRICING_REFERENCE_UNAVAILABLE |
+| Opening the app | The session could not be read | Unmapped (nothing shown) | By answer, CONNECTION_LOST |
 
-Shown where they were: the step message popup (bottom right) for steps, uploads, imports and Logout; the dialog or panel
-the person is in for the rest.
+Shown in the step message popup (bottom right) for steps, uploads, imports, exports and Logout, so it is in view on every
+step; in the dialog or panel the person is in for the rest. Each try says its own outcome, also when the person closed the
+last one's, and a blocked step's message goes when its reason does.
 
 ### Log only, on purpose
 
@@ -110,79 +117,85 @@ could not check says so in words and the report is still sent.
 ## Texts without a code
 
 These read like a failure but are not one on their own: a button's reason for being off, a field to fill in, a title or
-state beside a message that has its code, or a text whose code is added where it is shown. `...` stands for a value.
+state beside a message that has its code, or a text whose code is added where it is shown. `...` stands for a value, and
+"Times" is how often the page has the text.
 
-| Text in `webapp/static/app.js` | Why |
-| --- | --- |
-| `... ... deleted. The other ... could not be confirmed as deleted` | Its code is added where it is shown |
-| `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | Information; nothing failed |
-| `AI analysis failed. ...` | Its code is added where it is shown |
-| `AI failed` | A title, step state or short label; the message beside it has the code |
-| `Add JPG, PNG, WebP or PDF files only.` | Its code is added where it is shown |
-| `Basis operation cannot be bound.` | An internal check; its words never reach the page |
-| `Basis operation runtime owner could not be rebound.` | An internal check; its words never reach the page |
-| `Built in, so it cannot be changed. Copy it to make your own.` | Why a button is off, or what to do next; nothing was tried |
-| `Check your connection and try again.` | Its code is added where it is shown |
-| `Connection interrupted` | A title, step state or short label; the message beside it has the code |
-| `Default pricing references cannot be deleted.` | Why a button is off, or what to do next; nothing was tried |
-| `Draft failed.` | A title, step state or short label; the message beside it has the code |
-| `Excel stopped` | A title, step state or short label; the message beside it has the code |
-| `Failed. Please try again. Contact support if this keeps happening.` | Its code is added where it is shown |
-| `Hidden (does not print)` | Information; nothing failed |
-| `I could not use that question any more. Please send the full change in one message.` | Its code is added where it is shown |
-| `Images from this saved quote are unavailable in this browser. Upload the reference images again before re-analysing.` | Why a button is off, or what to do next; nothing was tried |
-| `Local session unavailable` | A title, step state or short label; the message beside it has the code |
-| `Maximum reference files added` | Why a button is off, or what to do next; nothing was tried |
-| `Not available` | A title, step state or short label; the message beside it has the code |
-| `Not saved` | A title, step state or short label; the message beside it has the code |
-| `Not saved. Your changes are still here.` | A title, step state or short label; the message beside it has the code |
-| `Not saved: ......` | A field to correct, marked where it is |
-| `PDF unavailable` | A title, step state or short label; the message beside it has the code |
-| `Pricing reference unavailable` | A title, step state or short label; the message beside it has the code |
-| `Quote basis exceeds the maximum depth.` | An internal check; its words never reach the page |
-| `Quote basis map does not exactly match its sections.` | An internal check; its words never reach the page |
-| `Quote basis selected-line assertion did not match.` | An internal check; its words never reach the page |
-| `Quote basis selector did not identify a line slot.` | An internal check; its words never reach the page |
-| `Quote basis selector did not identify exactly one section.` | An internal check; its words never reach the page |
-| `Quote context could not be verified. This report will be submitted without an automatic link.` | Information; nothing failed |
-| `Quote could not be saved because the connection was interrupted. Please try again.` | Its code is added where it is shown |
-| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files and try again.` | Its code is added where it is shown |
-| `Quote could not be saved because there were too many requests. Wait a moment and try again.` | Its code is added where it is shown |
-| `Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.` | Its code is added where it is shown |
-| `Quote could not be saved. ...` | Its code is added where it is shown |
-| `Quote could not be saved. Check the quote details and try again.` | Its code is added where it is shown |
-| `Quote could not be saved. Check your permission to save quotes and try again.` | Its code is added where it is shown |
-| `Quote could not be saved. Enter an exchange rate above 0 on the Customer step.` | Its code is added where it is shown |
-| `Quote could not be saved. Please sign in again and try again.` | Its code is added where it is shown |
-| `Quote could not be saved. Please try again before generating the quote.` | Its code is added where it is shown |
-| `Quote templates are not available on this server.` | Information; nothing failed |
-| `Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.` | Why a button is off, or what to do next; nothing was tried |
-| `Reference price could not be confirmed. Reopen the saved quote before trying again.` | Its code is added where it is shown |
-| `Reference price could not be confirmed. Review this row before exporting.` | Its code is added where it is shown |
-| `Reference save failed` | A title, step state or short label; the message beside it has the code |
-| `Reference unavailable` | A title, step state or short label; the message beside it has the code |
-| `Remove one reference to add another. Maximum ... reference files.` | Why a button is off, or what to do next; nothing was tried |
-| `Saved running basis authority could not be owned.` | An internal check; its words never reach the page |
-| `Saved templates are not available on this server yet.` | Its code is added where it is shown |
-| `Sessions could not be loaded.` | A title, step state or short label; the message beside it has the code |
-| `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | Its code is added where it is shown |
-| `The ... column heading is too long.` | A field to correct, marked where it is |
-| `The AI reply could not be used, so the line was not changed. Please say the change another way.` | Its code is added where it is shown |
-| `The export completed but did not return a PDF file.` | Its code is added where it is shown |
-| `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | Its code is added where it is shown |
-| `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | Its code is added where it is shown |
-| `The quote template was not saved.` | A title, step state or short label; the message beside it has the code |
-| `The selected logo could not be securely verified. Please try adding it again.` | Its code is added where it is shown |
-| `The selected reference does not match this item's details. Review the item and choose another reference or enter a price manually.` | A line that needs a decision, marked on its row |
-| `The selected reference is unavailable. Choose another reference or enter a price manually.` | A line that needs a decision, marked on its row |
-| `This column is hidden, so it does not print. Its width is kept for when it is shown again.` | Information; nothing failed |
-| `This deletes the selected quote sessions and their saved exports from the workspace. This cannot be undone.` | A question before deleting |
-| `This deletes this quote session and its saved exports from the workspace. This cannot be undone.` | A question before deleting |
-| `This quote could not be confirmed as deleted` | Its code is added where it is shown |
-| `This quote was not deleted.` | Its code is added where it is shown |
-| `This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.` | A question before deleting |
-| `This removes the selected local dashboard records and any saved local exports for those quote sessions. This cannot be undone.` | A question before deleting |
-| `Updates could not be loaded.` | A title, step state or short label; the message beside it has the code |
-| `Workbook PDF export was unavailable, so no PDF was created.` | Its code is added where it is shown |
-| `Workspace unavailable` | A title, step state or short label; the message beside it has the code |
-| `disabled title="Catalogue price unavailable"` | Why a button is off, or what to do next; nothing was tried |
+| Text in `webapp/static/app.js` | Times | Why |
+| --- | --- | --- |
+| `- file unavailable` | 1 | Information; nothing failed |
+| `... ... deleted. The other ... could not be confirmed as deleted` | 1 | Its code is added where it is shown |
+| `... ... not deleted.` | 1 | Its code is added where it is shown |
+| `... because the quote list could not be read. ...` | 1 | Its code is added where it is shown |
+| `... cannot sit beside the item table or totals. Move it below another block.` | 1 | A field to correct, marked where it is |
+| `... could not be confirmed as deleted. ... no longer in the list.` | 1 | Its code is added where it is shown |
+| `... file... skipped because the maximum is ....` | 1 | Its code is added where it is shown |
+| `... sits beside the block above it, so it cannot come first below the top section. Move it down.` | 1 | A field to correct, marked where it is |
+| `... unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
+| `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
+| `AI analysis failed. ...` | 1 | Its code is added where it is shown |
+| `AI failed` | 1 | A title, step state or short label; the message beside it has the code |
+| `Add JPG, PNG, WebP or PDF files only.` | 1 | Its code is added where it is shown |
+| `Built in, so it cannot be changed. Copy it to make your own.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Cannot delete "..."` | 1 | A title, step state or short label; the message beside it has the code |
+| `Connection interrupted` | 1 | A title, step state or short label; the message beside it has the code |
+| `Default pricing references cannot be deleted.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Draft failed.` | 2 | A title, step state or short label; the message beside it has the code |
+| `Excel stopped` | 1 | A title, step state or short label; the message beside it has the code |
+| `Failed. Please try again. Contact support if this keeps happening.` | 1 | Its code is added where it is shown |
+| `Hidden (does not print)` | 1 | Information; nothing failed |
+| `I could not use that question any more. Please send the full change in one message.` | 1 | Its code is added where it is shown |
+| `Images from this saved quote are unavailable in this browser. Upload the reference images again before re-analysing.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Import error` | 1 | A title, step state or short label; the message beside it has the code |
+| `Local session unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `Maximum reference files added` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Not available` | 2 | A title, step state or short label; the message beside it has the code |
+| `Not found in pricing reference` | 1 | A line that needs a decision, marked on its row |
+| `Not saved` | 1 | A title, step state or short label; the message beside it has the code |
+| `Not saved. Your changes are still here.` | 1 | A title, step state or short label; the message beside it has the code |
+| `Not saved: ......` | 1 | A field to correct, marked where it is |
+| `PDF unavailable` | 2 | A title, step state or short label; the message beside it has the code |
+| `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `Quote context could not be verified. This report will be submitted without an automatic link.` | 1 | Information; nothing failed |
+| `Quote could not be saved because the connection was interrupted. Please try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved because there were too many requests. Wait a moment and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. ...` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. Check the quote details and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. Check your permission to save quotes and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. Enter an exchange rate above 0 on the Customer step.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. Please sign in again and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved. Please try again before generating the quote.` | 1 | Its code is added where it is shown |
+| `Quote templates are not available on this server.` | 1 | Information; nothing failed |
+| `Quote templates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
+| `Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Reference price could not be confirmed. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
+| `Reference price could not be confirmed. Review this row before exporting.` | 1 | Its code is added where it is shown |
+| `Reference save failed` | 1 | A title, step state or short label; the message beside it has the code |
+| `Reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `Remove one reference to add another. Maximum ... reference files.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Sessions could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
+| `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | 1 | Its code is added where it is shown |
+| `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
+| `The AI reply could not be used, so the line was not changed. Please say the change another way.` | 1 | Its code is added where it is shown |
+| `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
+| `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
+| `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | 1 | Its code is added where it is shown |
+| `The quote template was not saved.` | 1 | A title, step state or short label; the message beside it has the code |
+| `The selected logo could not be securely verified. Please try adding it again.` | 1 | Its code is added where it is shown |
+| `The selected reference does not match this item's details. Review the item and choose another reference or enter a price manually.` | 1 | A line that needs a decision, marked on its row |
+| `The selected reference is unavailable. Choose another reference or enter a price manually.` | 1 | A line that needs a decision, marked on its row |
+| `This column is hidden, so it does not print. Its width is kept for when it is shown again.` | 1 | Information; nothing failed |
+| `This deletes the selected quote sessions and their saved exports from the workspace. This cannot be undone.` | 1 | A question before deleting |
+| `This deletes this quote session and its saved exports from the workspace. This cannot be undone.` | 1 | A question before deleting |
+| `This quote could not be confirmed as deleted` | 1 | Its code is added where it is shown |
+| `This quote was not deleted.` | 1 | Its code is added where it is shown |
+| `This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.` | 1 | A question before deleting |
+| `This removes the selected local dashboard records and any saved local exports for those quote sessions. This cannot be undone.` | 1 | A question before deleting |
+| `This workspace cannot keep saved templates.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Updates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
+| `Workbook PDF export was unavailable, so no PDF was created.` | 2 | Its code is added where it is shown |
+| `Workspace unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `disabled title="Catalogue price unavailable"` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `not available` | 1 | A title, step state or short label; the message beside it has the code |

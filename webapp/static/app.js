@@ -1791,25 +1791,19 @@ function fetchFailureLogDetails(url, details = {}) {
   return { url, reason: "fetch_failed", ...details };
 }
 
-function setAiStatusBanner(tone, title, message, options = {}) {
-  if (tone !== "running") stopAnalysisElapsedTimer();
-  const elapsedMarkup = options.elapsed
-    ? '<span class="ai-elapsed" id="analysisElapsed" aria-live="polite">Elapsed 0:00</span>'
-    : "";
-  elements.aiFailureBanner.hidden = false;
-  elements.aiFailureBanner.classList.toggle("is-running", tone === "running");
-  elements.aiFailureBanner.classList.toggle("is-failure", tone !== "running");
-  elements.aiFailureBanner.innerHTML = `
-    <strong>${escapeHtml(title)}</strong>
-    <span class="ai-status-message">${escapeHtml(message)}</span>
-    ${elapsedMarkup}
-  `;
-}
-
+// The banner on Quote Basis says that an analysis runs. A refusal or a failure is said in the step message popup, which
+// shows on every step: Quote Basis and all in it are hidden on the others.
 function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activeJobStartedAt()) {
-  // A new analysis replaces the last one's error.
+  // A new analysis replaces the last one's error, and what kept it from starting.
   renderMessages([], "", { source: "analysis" });
-  setAiStatusBanner("running", "AI analysis running.", message, { elapsed: true });
+  blockedStepMessage.forget();
+  elements.aiFailureBanner.hidden = false;
+  elements.aiFailureBanner.classList.add("is-running");
+  elements.aiFailureBanner.innerHTML = `
+    <strong>AI analysis running.</strong>
+    <span class="ai-status-message">${escapeHtml(message)}</span>
+    <span class="ai-elapsed" id="analysisElapsed" aria-live="polite">Elapsed 0:00</span>
+  `;
   startAnalysisElapsedTimer(startedAt);
 }
 
@@ -1821,34 +1815,99 @@ function showAiFailureBanner(message = "") {
   renderMessages([withErrorCode(text, "ANALYSIS_FAILED")], "error", { source: "analysis" });
 }
 
+const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 // Heads a refusal that is not about the AI analysis.
 const STEP_BLOCKED_TITLE = "This step is blocked.";
+const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
+const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
+const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
+const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
+// What a refused step waits for, where that is not something staff fill in (NEEDS_INPUT).
+const BLOCKED_STEP_CODES = new Map([
+  [ADD_FILES_FOR_STEP_REASON, "DESIGN_REQUIRED"],
+  [ADD_FILES_FOR_ANALYSIS_REASON, "DESIGN_REQUIRED"],
+  [QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
+  [COMMERCIAL_DETAILS_REASON, "PRICING_REFERENCE_UNAVAILABLE"],
+  [VIEW_ONLY_FILE_REASON, "SCOPE_DENIED"],
+]);
 
-// A step that was refused says what it needs; without a code of its own it waits for something from staff.
-function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", title = "AI analysis blocked.", code = "") {
-  const detail = String(message || "").replace(/^AI analysis blocked\.?\s*/i, "").trim() || "Complete the required details, then retry analysis.";
-  setAiStatusBanner("failure", title, withErrorCode(detail, code
-    || (detail === QUOTE_COMMERCIAL_REVIEW_MESSAGE ? "PRICING_REFERENCE_UNAVAILABLE" : "NEEDS_INPUT")));
+function blockedStepCode(reason = "") {
+  return BLOCKED_STEP_CODES.get(reason) || "NEEDS_INPUT";
 }
 
-function showBlockedAction(message = "Complete the required details, then try again.", options = {}) {
-  showAiBlockedBanner(message, options.title, options.code);
+// An analysis the server refused, or whose answer needs a review first.
+function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", code = "") {
+  const detail = String(message || "").replace(/^AI analysis blocked\.?\s*/i, "").trim() || "Complete the required details, then retry analysis.";
+  clearAiFailureBanner();
+  renderMessages([withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail))], "error", { source: "analysis" });
+}
+
+// Why a step was refused, in the step message popup on whichever step staff are, on every press (#250). `reasonNow`
+// gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
+class BlockedStepMessage {
+  static SOURCE = "blocked_step";
+
+  constructor(popup) {
+    this.popup = popup;
+    this.reasonNow = null;
+    this.options = {};
+  }
+
+  // A press: said again, also when staff closed it the last time.
+  say(reasonNow, options = {}) {
+    this.forget();
+    this.reasonNow = reasonNow;
+    this.options = options;
+    const reason = reasonNow();
+    if (reason) this.show(reason);
+  }
+
+  // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
+  refresh() {
+    if (!this.reasonNow) return;
+    if (!this.popup.isOpen() || this.popup.source !== BlockedStepMessage.SOURCE) {
+      this.reasonNow = null;
+      return;
+    }
+    // Work in progress is not what blocked the step.
+    if (appIsBusy() || state.customerStepCheckpointSaveBusy) return;
+    const reason = this.reasonNow();
+    if (reason) this.show(reason);
+    else this.forget();
+  }
+
+  forget() {
+    this.reasonNow = null;
+    renderMessages([], "", { source: BlockedStepMessage.SOURCE });
+  }
+
+  show(reason) {
+    const title = reason === UNRESOLVED_BASIS_LINES_MESSAGE ? BASIS_ROWS_NEED_DECISION_TITLE : this.options.title || AI_ANALYSIS_BLOCKED_TITLE;
+    renderMessages([withErrorCode(`${title} ${reason}`, this.options.code || blockedStepCode(reason))], "error", { source: BlockedStepMessage.SOURCE });
+  }
+}
+
+function showBlockedAction(reasonNow, options = {}) {
+  blockedStepMessage.say(reasonNow, options);
   if (options.details !== false && missingDetailFields().length) setDetailsDrawer(true);
 }
 
 function clearAiFailureBanner() {
   stopAnalysisElapsedTimer();
   elements.aiFailureBanner.hidden = true;
-  elements.aiFailureBanner.classList.remove("is-running", "is-failure");
-  elements.aiFailureBanner.innerHTML = `
-    <strong>AI analysis failed.</strong>
-    <span>${GENERIC_FAILURE_MESSAGE}</span>
-  `;
+  elements.aiFailureBanner.classList.remove("is-running");
+  elements.aiFailureBanner.innerHTML = "";
 }
 
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
-  ["analysis", "file"].forEach((source) => renderMessages([], "", { source }));
+  ["analysis", "file", "export"].forEach((source) => renderMessages([], "", { source }));
+  blockedStepMessage.forget();
+}
+
+// An Excel or PDF that was refused or failed: said until the next try.
+function showExportFailure(messages) {
+  renderMessages(messages, "error", { source: "export" });
 }
 
 function setDetailsDrawer(open) {
@@ -2349,10 +2408,14 @@ async function readImagesFromFiles(files) {
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
   const { unique, duplicateCount } = uniqueImageEntries(images);
+  const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
+  const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
+  const sayLeftOut = () => {
+    if (refusedTypeMessage || overflowMessage) showFileRefusal(`${overflowMessage}${refusedTypeMessage}`, refusedTypeMessage ? "UNSUPPORTED_MEDIA" : "UPLOAD_LIMIT_EXCEEDED");
+  };
   if (!unique.length) {
-    const duplicateMessage = duplicateCount ? `${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
-    const overflowMessage = overflowCount ? `${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
-    setImageUploadStatus([duplicateMessage, overflowMessage].filter(Boolean).join(" "));
+    sayLeftOut();
+    setImageUploadStatus(`${duplicateMessage}${overflowMessage}${refusedTypeMessage}`.trim());
     return;
   }
   const nextImages = [...state.images, ...unique];
@@ -2368,9 +2431,7 @@ async function readImagesFromFiles(files) {
   renderFiles();
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
-  const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
-  const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
-  if (refusedTypeMessage || overflowMessage) showFileRefusal(`${overflowMessage}${refusedTypeMessage}`, refusedTypeMessage ? "UNSUPPORTED_MEDIA" : "UPLOAD_LIMIT_EXCEEDED");
+  sayLeftOut();
   setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
   syncControlStates();
   return true;
@@ -2378,6 +2439,7 @@ async function readImagesFromFiles(files) {
 
 function removeImageAt(index) {
   state.images.splice(index, 1);
+  renderMessages([], "", { source: "file" });
   renderFiles();
   if (!state.images.length) {
     if (!quoteHasDerivedResults()) setWorkflowStage("needs_images");
@@ -7727,7 +7789,7 @@ async function deleteSelectedPreset() {
     state.companyProfiles = state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== preset.id);
     state.selectedPresetValue = lastSelectedPresetValue() || "";
     renderPresetOptions();
-    renderPresetStatus(response.status === 404 ? `"${label}" was not found.` : `Deleted "${label}".`);
+    renderPresetStatus(response.status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
     hideProfileDeleteModal();
   } catch (error) {
     const message = genericFailureMessages(error).join(" ");
@@ -7839,6 +7901,7 @@ async function exportCurrentPreset(event) {
   const selected = selectedPreset();
   const label = selected?.name || elements.quoteCompanyName?.value || "Company Profile";
   let payload = null;
+  renderMessages([], "", { source: "file" });
   if (selected?.source === "company" && !profilePackPayloadForSave()) {
     renderPresetStatus(`Exporting "${selected.name || selected.id}"...`);
     const { ok, data, blob, filename, authenticationRecovery } = await fetchCompanyProfileExport(selected.id);
@@ -10334,9 +10397,8 @@ async function handlePricingReferenceFileChange() {
   if (result.errors?.length && !result.items?.length) {
     // Nothing was imported: that is a failure, not rows to finish.
     const missing = Array.isArray(result.missing) ? result.missing.filter(Boolean) : [];
-    const errors = result.errors.map((message) => (missing.length && /^missing required columns:/i.test(String(message))
-      ? `Missing required columns: ${missing.map(pricingReferenceColumnLabel).join(", ")}.` : message));
-    result.errors = withErrorCodes(errors, errorCodeFrom(result, "NEEDS_INPUT"));
+    result.errors = withErrorCodes(result.errors.map((message) => (missing.length && /^missing required columns:/i.test(String(message))
+      ? `Missing required columns: ${missing.map(pricingReferenceColumnLabel).join(", ")}.` : message)), errorCodeFrom(result, "NEEDS_INPUT"));
     renderMessages(result.errors, "error", { source: "file", anyView: true });
   }
   state.pendingPricingReference = result;
@@ -10947,7 +11009,7 @@ async function confirmQuoteDependencyChange() {
     return;
   }
   if (appIsBusy()) return;
-  await withQuoteStepLoading(async () => {
+  await withQuoteStepLoading(async (saveFailure) => {
     const originPanel = state.activeSidePanel;
     hideQuoteDependencyConfirmModal();
     let generatedStateCleared = false;
@@ -10962,18 +11024,18 @@ async function confirmQuoteDependencyChange() {
       setWorkflowStage(hasReferenceFilesForNavigation() ? "ready_to_analyze" : "needs_images");
     }
     if (!hasReferenceFilesForNavigation()) {
-      const saved = !generatedStateCleared || await saveQuoteSessionDraftState({ quoteGenerated: false });
+      const saved = !generatedStateCleared || await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
       updateSidePanelNav();
-      return Boolean(saved);
+      return saved ? true : stepNotSaved(saveFailure);
     }
     const targetPanel = originPanel === "images" ? "customer" : "quote_company";
     if (originPanel === "customer") {
-      return await advanceCustomerStep();
+      return await advanceCustomerStep(saveFailure);
     }
     const moved = setSidePanel(targetPanel, { notify: true });
     if (!moved) updateSidePanelNav();
     if (generatedStateCleared || moved) {
-      return Boolean(await saveQuoteSessionDraftState({ quoteGenerated: false }));
+      return await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure }) ? true : stepNotSaved(saveFailure);
     }
     return false;
   });
@@ -11387,6 +11449,7 @@ const stepMessagePopup = new StepMessagePopup({
   list: elements.stepMessagePopupMessages,
   closeButton: elements.stepMessagePopupClose,
 });
+const blockedStepMessage = new BlockedStepMessage(stepMessagePopup);
 
 function postCommitProjectionWarningFrom(data = {}) {
   const warning = data?.post_commit_projection;
@@ -11477,11 +11540,20 @@ function waitForUiPaint() {
 function downloadButtonBlockReason(validation, fileReady) {
   if (state.activeSidePanel !== "output") return "";
   if (!validation.valid) return "Price every row first.";
-  if (quoteCommercialReviewRequired()) return "Check the quote's commercial details first.";
+  if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
   // Opened to read: only a file that is already there can be downloaded, nothing is generated.
-  if (state.quoteViewOnly && !fileReady) return "Only an existing file can be opened in a view-only quote.";
+  if (state.quoteViewOnly && !fileReady) return VIEW_ONLY_FILE_REASON;
   return "";
+}
+
+// Download Excel or View PDF pressed while it is off: the reason in view, and each row to price above the table.
+function sayDownloadBlocked(fileReady) {
+  // Work in progress shows its own state.
+  if (appIsBusy()) return;
+  const validation = outputRowsValid();
+  if (!validation.valid) renderOutputValidationMessages(validation.errors);
+  showBlockedAction(() => downloadButtonBlockReason(outputRowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
 }
 
 function updateDownloadButton() {
@@ -11697,8 +11769,7 @@ async function closePdfTabIfSessionEnded(opened) {
 async function handleViewPdf(event) {
   event.preventDefault();
   if (elements.sideViewPdfButton.getAttribute("aria-disabled") === "true") {
-    const validation = outputRowsValid();
-    if (!validation.valid) renderOutputValidationMessages(validation.errors);
+    sayDownloadBlocked(() => pdfFileIsFresh(state.pdfFile));
     return;
   }
   if (commitActiveOutputEditor() === "blocked") return;
@@ -13540,15 +13611,11 @@ function revealBlockedBasisAction() {
     unresolvedRow.classList.add("is-attention");
     unresolvedRow.scrollIntoView({ block: "center", behavior: "smooth" });
     window.setTimeout(() => unresolvedRow.classList.remove("is-attention"), 2600);
-    return;
-  }
-  if (elements.aiFailureBanner && !elements.aiFailureBanner.hidden) {
-    elements.aiFailureBanner.scrollIntoView({ block: "start", behavior: "smooth" });
   }
 }
 
-function showBlockedBasisAction(message = "Resolve the quotation basis before continuing.", title = STEP_BLOCKED_TITLE, code = "") {
-  showBlockedAction(message, { code, details: false, title: message === UNRESOLVED_BASIS_LINES_MESSAGE ? BASIS_ROWS_NEED_DECISION_TITLE : title });
+function showBlockedBasisAction(reasonNow, title = STEP_BLOCKED_TITLE, code = "") {
+  showBlockedAction(reasonNow, { code, details: false, title });
   revealBlockedBasisAction();
 }
 
@@ -16273,6 +16340,11 @@ function missingDetailFields() {
   return [...missingCustomerFields(), ...missingQuoteCompanyFields()];
 }
 
+function missingDetailsReason(prefix) {
+  const missing = missingDetailFields();
+  return missing.length ? `${prefix}: ${missing.join(", ")}.` : "";
+}
+
 function customerDetailsBlockReason(prefix = "Complete Customer details") {
   const missing = missingCustomerFields();
   return missing.length ? `${prefix}: ${missing.join(", ")}.` : "";
@@ -16292,7 +16364,7 @@ function startAnalysisBlockReason() {
   if (state.isAnalysisRunning) return "Analysis is already running.";
   if (state.isGenerating) return "Quotation generation is already running.";
   if (state.isPreparingOutput) return "Output is being prepared.";
-  if (!hasReferenceFilesForNavigation()) return "Add at least one reference file before starting analysis.";
+  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_ANALYSIS_REASON;
   if (!hasReferenceFilesForAnalysis()) return "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
   return customerDetailsBlockReason("Complete Customer details before starting analysis")
     || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis");
@@ -17171,7 +17243,7 @@ async function recoverRequiredAuthentication(status, data = {}) {
       window.location.assign("/login");
       return true;
     } catch (_error) {
-      if (isCurrent()) renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error");
+      if (isCurrent()) renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { anyView: true });
       return false;
     } finally {
       clearQuoteSessionDraftSaveTimer();
@@ -18076,9 +18148,9 @@ function handleQuoteDetailFieldChange(event = {}) {
   }
 }
 
-async function startQuoteSessionDraftSaveAfterCustomerStep() {
+async function startQuoteSessionDraftSaveAfterCustomerStep(saveFailure = {}) {
   if (!markQuoteSessionDraftSaveStartedAfterCustomerStep() && !quoteSessionDraftStateCanSave()) return null;
-  return await saveQuoteSessionDraftState({ quoteGenerated: false });
+  return await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
 }
 
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
@@ -18853,6 +18925,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
   state.dashboardOperation = operation;
+  state.quoteSessionRestoreError = "";
   clearQuoteSessionDraftSaveTimer();
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(operation));
@@ -19052,6 +19125,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     && recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
     && !state.isPageUnloading && !state.authenticationRecoveryRequested && !state.isSigningOut
     && !state.isRecoveryScopeTransitioning;
+  state.quoteSessionRestoreError = "";
   clearQuoteSessionDraftSaveTimer();
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(operation));
@@ -19073,7 +19147,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     // An answer without its file list does not say the quote has no files: the copy would lose them without a word.
     if (!Array.isArray(detailedSession.draft_files) && sessionFileKeysOfCopy(draftState).length) {
       finishDashboardOperation();
-      dashboardRestoreError("The duplicated quote could not be saved.");
+      dashboardRestoreError("The duplicated quote could not be saved.", "INTERNAL_ERROR");
       return false;
     }
     const draftFiles = Array.isArray(detailedSession.draft_files) ? detailedSession.draft_files : [];
@@ -20018,7 +20092,7 @@ function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
   } else {
     state.isGenerating = false;
     setResultStatus("Connection interrupted", "is-warn");
-    renderMessages(genericFailureMessages(data, "CONNECTION_LOST"), "error");
+    showExportFailure(genericFailureMessages(data, "CONNECTION_LOST"));
   }
   syncControlStates();
 }
@@ -20042,7 +20116,8 @@ async function initializeSession() {
     return true;
   }
   if (elements.healthText) elements.healthText.textContent = "Local session unavailable";
-  if (status !== 401 || data?.status !== "auth_required") renderMessages(genericFailureMessages(data), "error");
+  // The app opens on the Dashboard, which is all there is to see when it cannot open.
+  if (status !== 401 || data?.status !== "auth_required") renderMessages(genericFailureMessages(data), "error", { anyView: true });
   return false;
 }
 
@@ -20094,14 +20169,14 @@ async function handleDraftBasis(options = {}) {
 
   if (!state.images.length) {
     setWorkflowStage("needs_images");
-    showBlockedAction(`Please drop at least one ${currentGenerator().imageNoun} before analysis.`, { code: "DESIGN_REQUIRED", details: false });
+    showBlockedAction(() => (state.images.length ? "" : `Please drop at least one ${currentGenerator().imageNoun} before analysis.`), { code: "DESIGN_REQUIRED", details: false });
     syncControlStates();
     return;
   }
   const missing = missingDetailFields();
   if (missing.length) {
     setWorkflowStage("details_review");
-    showBlockedAction(`Fill Customer and Quote Company before AI analysis: ${missing.join(", ")}.`);
+    showBlockedAction(() => missingDetailsReason("Fill Customer and Quote Company before AI analysis"));
     renderBasisEmptyState("Complete the missing Customer and Quote Company details, then start analysis to draft the quote basis.");
     setDetailsDrawer(true);
     syncControlStates();
@@ -20166,7 +20241,7 @@ async function handleDraftBasis(options = {}) {
     const wasBlocked = started.data.status === "blocked";
     setWorkflowStage(wasBlocked ? "details_review" : "ready_to_analyze");
     if (wasBlocked) {
-      showAiBlockedBanner(errors.join(" "), undefined, errorCodeFrom(started.data, "INVALID_REQUEST"));
+      showAiBlockedBanner(errors.join(" "), errorCodeFrom(started.data, "INVALID_REQUEST"));
     } else {
       showAiFailureBanner(genericFailureMessage(started.data, "ANALYSIS_FAILED"));
     }
@@ -20222,11 +20297,11 @@ async function handleDraftBasis(options = {}) {
     const wasBlocked = polled.data.status === "blocked";
     // An analysis that found nothing quotable asks for booth renders, as an error in the popup (#250).
     const noQuoteBasis = (polled.data.result || polled.data).reason_code === "no_quote_basis";
-    // A refusal with a support reference is an analysis error (popup); one without (missing details) keeps the banner.
+    // A refusal with a support reference is an analysis error; one without says what the analysis still needs.
     const analysisError = noQuoteBasis || Boolean(errorReferenceFrom(polled.data.result || polled.data));
     setWorkflowStage(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
     if (wasBlocked && !analysisError) {
-      showAiBlockedBanner(errors.join(" "), undefined, errorCodeFrom(polled.data, "INVALID_REQUEST"));
+      showAiBlockedBanner(errors.join(" "), errorCodeFrom(polled.data, "INVALID_REQUEST"));
     } else {
       showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
     }
@@ -20296,16 +20371,18 @@ async function confirmBasis(options = {}) {
     startedAt: new Date().toISOString(),
   });
   if (!restoredOperation) fillPredictedBasisQuantities();
+  blockedStepMessage.forget();
   const confirmBlockReason = basisConfirmBlockReason();
   if (confirmBlockReason) {
     setWorkflowStage("basis_review");
-    showBlockedBasisAction(confirmBlockReason);
+    showBlockedBasisAction(() => basisConfirmBlockReason());
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
   }
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
+    renderMessages([], "", { source: "analysis" });
     showAiFailureBanner();
     syncControlStates();
     if (restoredOperation) clearActiveJob();
@@ -20313,7 +20390,7 @@ async function confirmBasis(options = {}) {
   }
   if (!state.lineItems.length) {
     setWorkflowStage("basis_review");
-    showBlockedBasisAction("Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming.");
+    showBlockedBasisAction(() => (state.lineItems.length ? "" : "Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming."));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -20322,7 +20399,7 @@ async function confirmBasis(options = {}) {
   if (missing.length) {
     setWorkflowStage("details_review");
     await saveQuoteSessionDraftState({ quoteGenerated: false });
-    showBlockedBasisAction(`Complete Customer and Quote Company details before confirming quotation basis: ${missing.join(", ")}.`);
+    showBlockedBasisAction(() => missingDetailsReason("Complete Customer and Quote Company details before confirming quotation basis"));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -20351,12 +20428,14 @@ async function confirmBasis(options = {}) {
       setResultStatus("Failed", "is-bad");
       const refused = refreshed.data?.selections;
       let message = genericFailureMessage(refreshed.data);
+      let reasonNow = () => message;
       let title;
       let code = refreshed.data?.status === "conflict" ? "BASIS_STALE" : errorCodeFrom(refreshed.data);
       if (refreshed.data?.quote_session_save_failure !== undefined) {
         message = quoteSessionDraftSynchronizationFailureMessage(refreshed.data.quote_session_save_failure);
       } else if (refreshed.data?.refused_reinclusions?.length) {
-        message = refusedReinclusionsMessage(refreshed.data.refused_reinclusions);
+        const refusedLines = () => refusedReinclusionsMessage(refreshed.data.refused_reinclusions);
+        if (refusedLines()) reasonNow = refusedLines;
         title = BASIS_ROWS_NEED_DECISION_TITLE;
         code = "NEEDS_INPUT";
       } else if (refreshed.data?.reason_code === "pricing_selection_invalid") {
@@ -20370,7 +20449,7 @@ async function confirmBasis(options = {}) {
       saveConflict = quoteSaveConflict.held() && (refusedSave !== undefined
         ? Boolean(refusedSave?.draft_stale || refusedSave?.draft_reopen)
         : refreshed.data?.status === "conflict" && message === PRICING_SELECTION_STALE_MESSAGE);
-      if (!saveConflict) showBlockedBasisAction(message, title, code);
+      if (!saveConflict) showBlockedBasisAction(reasonNow, title, code);
       return;
     }
     state.basisConfirmed = true;
@@ -20396,12 +20475,13 @@ async function confirmBasis(options = {}) {
   }
 }
 
+// The refused lines that are still in, or "" once each is excluded.
 function refusedReinclusionsMessage(refused) {
   const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
   const names = (state.quoteBasisSections || []).flatMap((section) => (section.lines || [])
-    .filter((line) => ids.has(line.id) || ids.has(line.source_line_item_id))
+    .filter((line) => (ids.has(line.id) || ids.has(line.source_line_item_id)) && normalizeBasisTag(line.tag) !== "Exclude")
     .map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`));
-  return `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.`;
+  return names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "";
 }
 
 function sameLineItemSourceIdentities(rows, inputRows) {
@@ -20472,8 +20552,11 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
 async function handleGenerate(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.isGenerating || state.quoteViewOnly) return;
+  // Each try says its own outcome: the last one's goes, whether staff closed it or not.
+  renderMessages([], "", { source: "export" });
+  blockedStepMessage.forget();
   if (quoteCommercialReviewRequired()) {
-    showBlockedAction(QUOTE_COMMERCIAL_REVIEW_MESSAGE, { details: false, title: STEP_BLOCKED_TITLE });
+    showBlockedAction(() => (quoteCommercialReviewRequired() ? QUOTE_COMMERCIAL_REVIEW_MESSAGE : ""), { details: false, title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -20498,6 +20581,7 @@ async function handleGenerate(options = {}) {
   }
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
+    renderMessages([], "", { source: "analysis" });
     showAiFailureBanner();
     syncControlStates();
     return;
@@ -20506,7 +20590,7 @@ async function handleGenerate(options = {}) {
   if (missing.length) {
     setWorkflowStage("details_review");
     await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
-    showBlockedAction(`Complete Customer and Quote Company details before generating quotation: ${missing.join(", ")}.`, { title: STEP_BLOCKED_TITLE });
+    showBlockedAction(() => missingDetailsReason("Complete Customer and Quote Company details before generating quotation"), { title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -20544,7 +20628,7 @@ async function handleGenerate(options = {}) {
     clearActiveJob();
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus("Reference save failed", "is-bad");
-    if (!quoteSaveConflict.report()) renderMessages([quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)], "error");
+    if (!quoteSaveConflict.report()) showExportFailure([quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)]);
     syncControlStates();
     return;
   }
@@ -20563,7 +20647,7 @@ async function handleGenerate(options = {}) {
     clearActiveJob();
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus(started.data.status || "Failed", "is-bad");
-    renderMessages(generationFailureMessages(started.data, generationDraftVersion, started.data.status === "blocked"), "error");
+    showExportFailure(generationFailureMessages(started.data, generationDraftVersion, started.data.status === "blocked"));
     syncControlStates();
     return;
   }
@@ -20592,7 +20676,7 @@ async function handleGenerate(options = {}) {
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus(data.status || "Failed", "is-bad");
     const blocked = polled.data.status === "blocked" || data.status === "blocked";
-    renderMessages(generationFailureMessages(data, generationDraftVersion, blocked), "error");
+    showExportFailure(generationFailureMessages(data, generationDraftVersion, blocked));
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
     syncControlStates();
@@ -20631,7 +20715,7 @@ async function handleGenerate(options = {}) {
       const reason = pdfStatus === "workbook_export_unavailable"
         ? "Workbook PDF export was unavailable, so no PDF was created."
         : "The export completed but did not return a PDF file.";
-      renderMessages([withErrorCode(`${reason} Download Excel is still available.`, "EXPORT_FAILED")], "error");
+      showExportFailure([withErrorCode(`${reason} Download Excel is still available.`, "EXPORT_FAILED")]);
     } else {
       setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
       renderMessages([]);
@@ -20865,9 +20949,9 @@ async function resumeSavedJob() {
       hideExcelGeneratingModal();
       setWorkflowStage("completed");
       setResultStatus(restarted.data.status || "Failed", "is-bad");
-      renderMessages(restarted.data.quote_session_save_failure
+      showExportFailure(restarted.data.quote_session_save_failure
         ? [quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)]
-        : generationFailureMessages(restarted.data, submittedVersion), "error");
+        : generationFailureMessages(restarted.data, submittedVersion));
       syncControlStates();
       return;
     }
@@ -20897,7 +20981,7 @@ async function resumeSavedJob() {
       setWorkflowStage("details_review");
       setResultStatus(data.status || "Failed", "is-bad");
       const blocked = polled.data.status === "blocked" || data.status === "blocked";
-      renderMessages(generationFailureMessages(data, resumedJob.submittedDraftVersion, blocked), "error");
+      showExportFailure(generationFailureMessages(data, resumedJob.submittedDraftVersion, blocked));
       renderPricingMatches(state.outputRows);
       renderMatchSummary({ pricing_matches: state.outputRows });
       syncControlStates();
@@ -20931,7 +21015,7 @@ async function resumeSavedJob() {
         const reason = pdfStatus === "workbook_export_unavailable"
           ? "Workbook PDF export was unavailable, so no PDF was created."
           : "The export completed but did not return a PDF file.";
-        renderMessages([withErrorCode(state.downloadFile ? `${reason} Download Excel is still available.` : reason, "EXPORT_FAILED")], "error");
+        showExportFailure([withErrorCode(state.downloadFile ? `${reason} Download Excel is still available.` : reason, "EXPORT_FAILED")]);
       } else {
         setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
         renderMessages([]);
@@ -20974,7 +21058,7 @@ async function checkHealth() {
 function requestStartAnalysis(mode = "standard") {
   const reason = startAnalysisBlockReason();
   if (reason) {
-    showBlockedAction(reason);
+    showBlockedAction(startAnalysisBlockReason);
     syncControlStates();
     return;
   }
@@ -21054,7 +21138,7 @@ function customerStepCheckpointIsCurrent() {
 }
 
 function customerNextBlockReason() {
-  if (!hasReferenceFilesForNavigation()) return "Add reference files before opening this step.";
+  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
   if (!pendingPricingReference() && !currentPricingReference()) return MISSING_PRICING_REFERENCES_MESSAGE;
   return customerDetailsBlockReason();
 }
@@ -21064,16 +21148,21 @@ function checkpointGatedSidePanel(panelName) {
     && !customerStepCheckpointIsCurrent() ? "customer" : panelName;
 }
 
-async function advanceCustomerStep() {
+// A step's save that did not go through, also one that gave no reason: the step always says so.
+function stepNotSaved(saveFailure) {
+  saveFailure.failure ||= {};
+  return false;
+}
+
+async function advanceCustomerStep(saveFailure) {
   if (state.customerStepCheckpointSaveBusy) return false;
   ensureClientQuoteSessionId();
   const checkpoint = customerStepCheckpointForCurrent();
-  if (!checkpoint || !hasReferenceFilesForNavigation()) return false;
+  if (!checkpoint || !hasReferenceFilesForNavigation()) return stepNotSaved(saveFailure);
   if (!state.quoteSessionDraftSaveStarted) markQuoteSessionDraftSaveStartedAfterCustomerStep();
   const draftState = currentQuoteSessionDraftState();
   draftState.customerStepCheckpoint = checkpoint;
   draftState.activeSidePanel = "quote_company";
-  const saveFailure = {};
   state.customerStepCheckpointSaveBusy = true;
   updateSidePanelNav();
   try {
@@ -21083,10 +21172,10 @@ async function advanceCustomerStep() {
       saveFailure,
     });
     // A failed save shows once, in the step's own "Quote not saved" dialog (withQuoteStepLoading).
-    if (!saved || safeQuoteSessionId(saved.session_id) !== checkpoint.sessionId) return false;
+    if (!saved || safeQuoteSessionId(saved.session_id) !== checkpoint.sessionId) return stepNotSaved(saveFailure);
     // An acknowledgement for old Customer inputs must not unlock their replacement.
     if (!quoteCommercialStrictDataEqual(checkpoint, customerStepCheckpointForCurrent())
-      || pendingPricingReferenceSelectionChanged()) return false;
+      || pendingPricingReferenceSelectionChanged()) return stepNotSaved(saveFailure);
     state.customerStepCheckpoint = checkpoint;
   } finally {
     state.customerStepCheckpointSaveBusy = false;
@@ -21105,7 +21194,7 @@ function sidePanelBlockReason(panelName) {
     if (panelName === "output" && !quoteOutputProgressForNavigation()) return "This quote has no Output yet.";
     return "";
   }
-  if (!hasReferenceFilesForNavigation()) return "Add reference files before opening this step.";
+  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
   if (["quote_company", "basis", "output"].includes(panelName)
     && !customerStepCheckpointIsCurrent()) {
     if (panelName === "quote_company") {
@@ -21197,15 +21286,15 @@ function activeSidePanelIndex() {
   return Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(state.activeSidePanel));
 }
 
-// Why Next or Confirm cannot go on from this step: the button's tooltip and what every press says.
-function nextStepBlockReason() {
+// Why Next or Confirm cannot go on from a step: the button's tooltip and what every press says.
+function nextStepBlockReason(step = state.activeSidePanel) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return appBusyTitle();
   if (!state.quoteViewOnly) {
-    if (state.activeSidePanel === "quote_company") return startAnalysisBlockReason();
-    if (state.activeSidePanel === "basis") return basisConfirmBlockReason();
-    if (state.activeSidePanel === "customer") return customerNextBlockReason();
+    if (step === "quote_company") return startAnalysisBlockReason();
+    if (step === "basis") return basisConfirmBlockReason();
+    if (step === "customer") return customerNextBlockReason();
   }
-  return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(activeSidePanelIndex() + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
+  return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(step)) + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
 }
 
 function updateSidePanelNav() {
@@ -21269,6 +21358,7 @@ function updateSidePanelNav() {
   elements.sideNextButton.setAttribute("aria-disabled", String(Boolean(nextBlockReason)));
   elements.sideNextButton.classList.toggle("is-disabled", Boolean(nextBlockReason));
   elements.sideNextButton.title = nextBlockReason || "";
+  blockedStepMessage.refresh();
   updateDownloadButton();
 }
 
@@ -21902,8 +21992,13 @@ const quoteSaveConflict = new QuoteSaveConflict({
   reopenButton: elements.reopenQuoteButton,
 });
 
+// Runs a step's save behind "Preparing Output" and says a failed one in the "Quote not saved" dialog. The operation
+// passes its saves the step's own saveFailure: an autosave waiting behind one starts as it fails, and clears the error
+// the page shares before this step could read it (#250).
 async function withQuoteStepLoading(operation) {
   if (appIsBusy()) return false;
+  const saveFailure = {};
+  let notSaved = "";
   state.isPreparingOutput = true;
   state.quoteSessionLoadError = "";
   showExcelGeneratingModal({
@@ -21915,11 +22010,12 @@ async function withQuoteStepLoading(operation) {
   let result;
   try {
     await waitForUiPaint();
-    result = await operation();
+    result = await operation(saveFailure);
+    if (result === false && saveFailure.failure) notSaved = quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure);
     return result;
   } catch {
     const errorReference = newClientErrorReference();
-    state.quoteSessionLoadError = genericFailureMessage({ error_reference: errorReference });
+    notSaved = genericFailureMessage({ error_reference: errorReference });
     logClientEvent("client_error", { error_reference: errorReference, errors: [GENERIC_FAILURE_MESSAGE] });
     result = false;
     return false;
@@ -21927,8 +22023,7 @@ async function withQuoteStepLoading(operation) {
     state.isPreparingOutput = false;
     if (!state.isPageUnloading) {
       hideExcelGeneratingModal();
-      const notSaved = state.quoteSessionLoadError
-        || (state.pricingDraftVersion === false ? quoteSessionDraftSynchronizationFailureMessage({ draft_stale: true }) : "");
+      notSaved ||= state.pricingDraftVersion === false ? quoteSessionDraftSynchronizationFailureMessage({ draft_stale: true }) : "";
       if (result === false && notSaved) showQuoteNotSavedModal(notSaved);
     }
     syncControlStates();
@@ -21940,12 +22035,13 @@ async function goToNextSidePanel(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const index = activeSidePanelIndex();
   if (state.quoteViewOnly) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
-  const reason = nextStepBlockReason();
-  if (reason) {
-    elements.sideNextButton.title = "";
+  const step = state.activeSidePanel;
+  if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
-    if (state.activeSidePanel === "quote_company") showBlockedAction(reason, { title: quoteHasDerivedResults() ? STEP_BLOCKED_TITLE : undefined });
-    if (state.activeSidePanel === "basis") showBlockedBasisAction(reason);
+    const reasonNow = () => nextStepBlockReason(step);
+    if (step === "basis") showBlockedBasisAction(reasonNow);
+    else if (step === "quote_company") showBlockedAction(reasonNow, { title: quoteHasDerivedResults() ? STEP_BLOCKED_TITLE : AI_ANALYSIS_BLOCKED_TITLE });
+    else showBlockedAction(reasonNow, { details: false, title: STEP_BLOCKED_TITLE });
     return;
   }
   if (!options.dependencyChangeConfirmed) {
@@ -21957,12 +22053,13 @@ async function goToNextSidePanel(options = {}) {
   }
   if (state.activeSidePanel === "quote_company") {
     if (quoteHasDerivedResults()) {
-      return await withQuoteStepLoading(async () => {
+      return await withQuoteStepLoading(async (saveFailure) => {
         const moved = setSidePanel("basis", { notify: true });
         if (!moved) return false;
-        const saved = await saveQuoteSessionDraftState({ quoteGenerated: quoteSessionHasFreshOutputExports() });
-        if (!saved) setSidePanel("quote_company", { force: true });
-        return Boolean(saved);
+        const saved = await saveQuoteSessionDraftState({ quoteGenerated: quoteSessionHasFreshOutputExports(), saveFailure });
+        if (saved) return true;
+        setSidePanel("quote_company", { force: true });
+        return stepNotSaved(saveFailure);
       });
     } else {
       requestStartAnalysis();
@@ -21974,19 +22071,20 @@ async function goToNextSidePanel(options = {}) {
     return;
   }
   if (state.activeSidePanel === "output") return;
-  return await withQuoteStepLoading(async () => {
+  return await withQuoteStepLoading(async (saveFailure) => {
     if (state.activeSidePanel === "customer") {
       applyPendingPricingReferenceSelection();
-      return await advanceCustomerStep();
+      return await advanceCustomerStep(saveFailure);
     }
     const nextPanel = SIDE_PANEL_SEQUENCE[index + 1];
     const moved = setSidePanel(nextPanel, { notify: true });
     if (!moved) return false;
     const saved = nextPanel === "customer"
-      ? await startQuoteSessionDraftSaveAfterCustomerStep()
-      : await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
-    if (!saved) setSidePanel(SIDE_PANEL_SEQUENCE[index], { force: true });
-    return Boolean(saved);
+      ? await startQuoteSessionDraftSaveAfterCustomerStep(saveFailure)
+      : await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length), saveFailure });
+    if (saved) return true;
+    setSidePanel(SIDE_PANEL_SEQUENCE[index], { force: true });
+    return stepNotSaved(saveFailure);
   });
 }
 
@@ -22086,6 +22184,8 @@ function wireEvents() {
       event.preventDefault();
       // Signing out clears this browser's copy, so work this page cannot save asks first (#209).
       if (quoteSaveConflict.report()) return;
+      // Each try says its own outcome, also when staff closed the last one's.
+      renderMessages([], "", { source: "logout" });
         state.isSigningOut = true;
       const href = elements.topbarLogoutLink.getAttribute("href") || "/logout";
       const headers = state.csrfToken
@@ -22140,6 +22240,7 @@ function wireEvents() {
   elements.headerLogoInput.addEventListener("change", (event) => withBrowserRecoveryFileOperation(async () => {
     const presentationBeforeLogoChange = quoteCompanyPresentationSignature();
     const file = (event.target.files || [])[0];
+    renderMessages([], "", { source: "file" });
     const refusal = file ? profileLogoFileRefusal(file) : "";
     if (refusal) {
       // The current logo stays; nothing is saved.
@@ -22240,8 +22341,7 @@ function wireEvents() {
   elements.sideDownloadButton.addEventListener("click", async (event) => {
     event.preventDefault();
     if (elements.sideDownloadButton.getAttribute("aria-disabled") === "true") {
-      const validation = outputRowsValid();
-      if (!validation.valid) renderOutputValidationMessages(validation.errors);
+      sayDownloadBlocked(() => downloadFileIsFresh(state.downloadFile));
       return;
     }
     if (commitActiveOutputEditor() === "blocked") return;

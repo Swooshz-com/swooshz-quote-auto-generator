@@ -1,7 +1,8 @@
 // Step messages you can see (#250): one popup at the bottom right shows them. An error stays until its X is pressed;
 // a warning fades by itself and never hides an error. Cases: an analysis that finds no booth (wrong upload), an Excel
-// refused because the quote's company profile was deleted, Next while offline, a save refused for its exchange rate, and
-// files that cannot be used (Upload, company profile, pricing import). Each says its error code (docs/error-codes.md).
+// refused because the quote's company profile was deleted, Next while offline or blocked, a save refused for its exchange
+// rate, Logout that did not go through, and files that cannot be used (Upload, company profile, logo, pricing import).
+// Each says its error code (docs/error-codes.md) on screen, on every try.
 // Synthetic data, mock provider, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
@@ -35,6 +36,10 @@ const popup = (page) => page.evaluate(() => {
   return { shown: !box.hidden && getComputedStyle(box).display !== "none", error: box.classList.contains("is-error"),
     text: box.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim(),
     inView: rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth,
+    // What staff see: displayed, whole in the window, and nothing over it.
+    onScreen: box.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && rect.width > 0 && rect.height > 0
+      && rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth
+      && box.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
     banner: !document.querySelector("#aiFailureBanner").hidden };
 });
 const waitForPopup = (page) => page.waitForFunction(() => !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 60000 });
@@ -84,27 +89,46 @@ try {
   check(!retried.shown, "the no-booth error stayed after a successful analysis", retried);
   result.retryClearsAnalysisError = true;
 
-  // 1c. Confirm with rows still to decide says why on every press, not only the first; an analysed quote whose Quote
-  // Company details are incomplete does the same on Next. Neither is the AI's doing, so neither says so.
-  // The button is greyed but answers a press.
-  const pressTwice = async (label, expected) => {
-    for (const press of ["first", "second"]) {
-      await page.evaluate(() => { document.querySelector("#aiFailureBanner").hidden = true; });
-      await page.locator("#sideNextButton").click({ force: true });
-      const said = await page.evaluate(() => { const box = document.querySelector("#aiFailureBanner"); return box.hidden ? "" : box.innerText.replace(/\s+/g, " ").trim(); });
-      check(expected.test(said), label + ": the " + press + " press says the wrong thing", said);
-      (result.blockedPresses ||= []).push(label + ", " + press + ": " + said);
+  // 1c. A blocked Next or Confirm says why on every press, where staff can see it, also after the X; its tooltip stays.
+  // The message follows its reason and goes with it. The button is greyed but answers a press.
+  const close = async () => { if ((await popup(page)).shown) await page.locator("#stepMessagePopupClose").click(); };
+  const next = page.locator("#sideNextButton");
+  const pressBlocked = async (label, expected) => {
+    for (const press of ["first", "second", "third, after the X"]) {
+      if (press.startsWith("third")) await close();
+      await next.click({ force: true });
+      const said = await popup(page);
+      check(said.onScreen && said.error && expected.test(said.text), label + ": the " + press + " press is not said on screen", said);
+      check(await next.getAttribute("title"), label + ": the " + press + " press took the button's tooltip away");
+      (result.blockedPresses ||= []).push(label + ", " + press + ": " + (said.onScreen ? said.text : "nothing on screen"));
     }
-    await page.evaluate(() => clearAiFailureBanner());
   };
-  await pressTwice("Confirm", /^Rows need a decision\. Resolve all review lines before confirming quotation basis\. Code: NEEDS_INPUT\.$/);
+  const gone = async (label) => { const left = await popup(page); check(!left.shown, label + ": the message stayed after its reason was gone", left); };
+
+  await pressBlocked("Confirm", /^Rows need a decision\. Resolve all review lines before confirming quotation basis\. Code: NEEDS_INPUT\.$/);
+  // Closed by staff, it does not come back by itself.
+  await close();
+  await page.evaluate(() => syncControlStates());
+  check(!(await popup(page)).shown, "a closed blocked message came back without a press");
   await page.evaluate(() => setSidePanel("quote_company", { force: true }));
   const signatory = await page.locator("#companySignatoryEditor").innerText();
   await page.locator("#companySignatoryEditor").fill("");
-  await pressTwice("Quote Company", /^This step is blocked\. Complete Quote Company details before starting analysis: .+ Code: NEEDS_INPUT\.$/);
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 900 });
+    await pressBlocked(`Quote Company at ${width} px`, /^This step is blocked\. Complete Quote Company details before starting analysis: .+ Code: NEEDS_INPUT\.$/);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.locator("#companySignatoryEditor").fill(signatory);
-  await page.evaluate(() => setSidePanel("basis", { force: true }));
   await idle(page);
+  await gone("Quote Company");
+  await page.evaluate(() => setSidePanel("basis", { force: true }));
+  check(!(await popup(page)).shown && !(await popup(page)).banner, "Quote Basis says it is blocked with nothing missing", await popup(page));
+  // Confirm, its rows decided one by one.
+  await next.click({ force: true });
+  check((await popup(page)).onScreen, "Confirm is not refused on screen");
+  await run.tickOpenLines(page);
+  await idle(page);
+  await gone("Confirm");
 
   // 2. A warning fades by itself, and a warning never hides an error.
   if ((await popup(page)).shown) await page.locator("#stepMessagePopupClose").click();
@@ -163,6 +187,8 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   await run.openPanel(page, "output");
   const profileDirs = await fs.readdir(run.dirs.profiles);
+  const profiles = await Promise.all(profileDirs.map(async (name) => ({ name, files: await Promise.all((await fs.readdir(path.join(run.dirs.profiles, name), { withFileTypes: true }))
+    .filter((entry) => entry.isFile()).map(async (entry) => [entry.name, await fs.readFile(path.join(run.dirs.profiles, name, entry.name))])) })));
   await Promise.all(profileDirs.map((dir) => fs.rm(path.join(run.dirs.profiles, dir), { recursive: true, force: true })));
   await page.locator("#sideDownloadButton").scrollIntoViewIfNeeded();
   await page.locator("#sideDownloadButton").click();
@@ -184,6 +210,28 @@ try {
     if (again.shown) await page.locator("#stepMessagePopupClose").click();
   }
 
+  // Refused, not closed, then it works: the old refusal goes with the new try.
+  await page.locator("#sideDownloadButton").click();
+  await waitForPopup(page);
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+  await Promise.all(profiles.map(({ name, files }) => fs.mkdir(path.join(run.dirs.profiles, name), { recursive: true })
+    .then(() => Promise.all(files.map(([file, body]) => fs.writeFile(path.join(run.dirs.profiles, name, file), body))))));
+  await page.locator("#sideDownloadButton").click();
+  await page.waitForFunction(() => state.downloadFile && !appIsBusy(), null, { timeout: 60000 }).catch(() => {});
+  await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 30000 });
+  const afterGood = { ...(await popup(page)), made: await page.evaluate(() => Boolean(state.downloadFile)) };
+  check(afterGood.made && !afterGood.shown, "a refused Excel's message stayed over the Excel that was made", afterGood);
+  // Download pressed while it is off says why on screen, also from the end of a long Output, and goes once the row is priced.
+  await page.evaluate(() => { window.__row = { ...state.outputRows[0] }; Object.assign(state.outputRows[0], { quantity: null }); syncControlStates(); });
+  for (const press of [1, 2]) {
+    await page.locator("#sideDownloadButton").click({ force: true });
+    const off = await popup(page);
+    check(off.onScreen && off.text === "This step is blocked. Price every row first. Code: NEEDS_INPUT.", "Download pressed while off is not said on screen, press " + press, off);
+    if (press === 1) await close();
+  }
+  await page.evaluate(() => { Object.assign(state.outputRows[0], window.__row); syncControlStates(); renderOutputValidationMessages([]); });
+  await gone("Download Excel");
+
   // 4. Next on Customer while offline says why once, in the step's "Quote not saved" dialog (no second popup).
   await run.openPanel(page, "customer");
   await page.locator("#clientNameEditor").fill("Synthetic Customer Renamed");
@@ -203,6 +251,37 @@ try {
   if (await page.locator("#excelGeneratingModal.is-open").count()) await page.locator("#excelGeneratingCloseButton").click();
   await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 10000 });
   result.offlineNext = offline.dialog;
+
+  // 4-2. The same when the connection takes its time to fail and an autosave waits behind Next's save (a field changed
+  // just before the press): the waiting save starts as Next's fails, and must not take its message away. Said on every press.
+  await idle(page);
+  const slowLoss = (route) => setTimeout(() => route.abort("internetdisconnected").catch(() => {}), 2500);
+  for (const [step, editor, value] of [["customer", "#quoteDate", "2026-12-0"], ["quote_company", "#companySignatoryEditor", "Synthetic Signatory "]]) {
+    if (await page.evaluate(() => state.activeSidePanel) !== step) await run.openPanel(page, step);
+    await page.route("**/api/**", slowLoss);
+    for (const press of [1, 2]) {
+      await page.locator(editor).fill(value + press);
+      const waiting = await page.evaluate(() => { queueQuoteSessionDraftStateSave(); return quoteSessionDraftSaveTimer?.kind; });
+      assert(waiting === "timer", "no autosave waits behind Next on " + step, waiting);
+      await page.locator("#sideNextButton").click();
+      await page.waitForFunction(() => appIsBusy(), null, { timeout: 5000 });
+      await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+      const dialog = page.locator("#excelGeneratingModal.is-open.is-ready");
+      const said = await dialog.count() ? (await dialog.innerText()).replace(/\s+/g, " ").trim() : "";
+      check(said.includes("Quote not saved Quote could not be saved because the connection was interrupted.") && said.includes(" Code: CONNECTION_LOST."),
+        `Next on ${step} with a slow lost connection says nothing on press ${press}`, said);
+      const kept = await page.evaluate(() => [state.activeSidePanel, elements.quoteDate.value, elements.companySignatory.value]);
+      check(kept[0] === step && kept.includes(value + press), `Next on ${step} with a slow lost connection lost the change`, kept);
+      if (await dialog.count()) await page.locator("#excelGeneratingCloseButton").click();
+    }
+    await page.unroute("**/api/**", slowLoss);
+    // Back online, the change is saved.
+    await page.evaluate(() => queueQuoteSessionDraftStateSave());
+    await idle(page);
+    await page.locator("#sideNextButton").click();
+    await page.waitForFunction((from) => state.activeSidePanel !== from && !appIsBusy(), step, { timeout: 30000 });
+  }
+  await run.openPanel(page, "customer");
 
   // 4a. The same holds for a dialog the Escape key does not close itself.
   await page.evaluate(() => { elements.feedbackModal.hidden = false; document.activeElement?.blur?.(); renderMessages(["Synthetic error behind another dialog."], "error"); });
@@ -292,6 +371,21 @@ try {
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
 
+  // Logout that does not go through says so on every try, also after the X, offline or refused.
+  const refuseLogout = { offline: [(route) => route.abort("internetdisconnected"), "CONNECTION_LOST"],
+    refused: [(route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ status: "blocked", errors: ["Synthetic refusal."], error_code: "CSRF_INVALID" }) }), "CSRF_INVALID"] };
+  for (const [how, [answer, code]] of Object.entries(refuseLogout)) {
+    await page.route("**/logout", answer);
+    for (const attempt of [1, 2, 3]) {
+      await page.locator("#topbarLogoutLink").click();
+      await waitForPopup(page).catch(() => {});
+      const logout = await popup(page);
+      check(logout.onScreen && logout.text === `You are still signed in. Please try Logout again. Code: ${code}.`, `Logout ${how}, try ${attempt}, is not said on screen`, logout);
+      await close();
+    }
+    await page.unroute("**/logout", answer);
+  }
+
   // A pricing import that fails says so over Settings, opened from the Dashboard.
   await page.locator("#settingsButton").click();
   await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
@@ -318,6 +412,9 @@ try {
   check((await popup(page)).shown, "an error closed on one quote stayed silent on a new one");
   if ((await popup(page)).shown) await page.locator("#stepMessagePopupClose").click();
 
+  // 9b. Next on Upload with no files says why on every press, and the message goes once a file is added (10).
+  await pressBlocked("Upload", /^This step is blocked\. Add reference files before opening this step\. Code: DESIGN_REQUIRED\.$/);
+
   // 10. A wrong file in Upload says so in the popup, every time, and goes once a right one is added.
   const secretName = "Example Customer Pte Ltd FAKE-KEY-0123456789.txt";
   const wrongFile = { name: secretName, mimeType: "text/plain", buffer: Buffer.from("synthetic") };
@@ -332,6 +429,13 @@ try {
   await page.locator("#imageInput").setInputFiles({ name: "right.png", mimeType: "image/png", buffer: await run.png(page, 80, 60) });
   await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
   check(!(await popup(page)).shown, "the wrong upload message stayed after a right file");
+  await page.locator("#fileList .file-item button").first().click();
+  await next.click({ force: true });
+  check((await popup(page)).onScreen, "Upload's Next is not refused on screen after its file was removed");
+  await page.locator("#imageInput").setInputFiles({ name: "right.png", mimeType: "image/png", buffer: await run.png(page, 80, 60) });
+  await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+  await idle(page);
+  await gone("Upload");
 
   // 11. A company profile file that is not one says so in plain words, never the browser's own, which quote the file.
   await page.evaluate(() => setSidePanel("quote_company", { force: true }));
@@ -344,6 +448,40 @@ try {
     result.badProfileFile = profileFile.text;
     if (profileFile.shown) await page.locator("#stepMessagePopupClose").click();
   }
+
+  // 12. A wrong logo, and a profile that cannot be exported, say so on every try, also after the X.
+  for (const attempt of [1, 2]) {
+    await page.locator("#headerLogoInput").setInputFiles({ name: "logo.gif", mimeType: "image/gif", buffer: Buffer.from("GIF89a") });
+    await waitForPopup(page).catch(() => {});
+    const logo = await popup(page);
+    check(logo.onScreen && / Code: UNSUPPORTED_MEDIA\.$/.test(logo.text), "a wrong logo is not said on screen on try " + attempt, logo);
+    result.wrongLogo = logo.text;
+    if (attempt === 1) await close();
+  }
+  await page.locator("#headerLogoInput").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: await run.png(page, 80, 60) });
+  await page.waitForFunction(() => state.headerLogo?.name === "logo.png", null, { timeout: 20000 });
+  await gone("The wrong logo");
+  await page.route("**/api/settings/profiles/*/export.json", (route) => route.abort("internetdisconnected"));
+  await page.evaluate(() => {
+    state.companyProfiles.push({ id: "synthetic-profile", label: "Synthetic profile", defaults: {} });
+    renderPresetOptions();
+    selectPresetValue(companyProfileOptionValue("synthetic-profile"));
+  });
+  for (const attempt of [1, 2]) {
+    await page.evaluate(() => elements.exportPresetButton.click());
+    await waitForPopup(page).catch(() => {});
+    const exported = await popup(page);
+    check(exported.onScreen && exported.text.endsWith(" Code: CONNECTION_LOST."), "a failed profile export is not said on screen on try " + attempt, exported);
+    await close();
+  }
+
+  // 13. The app that cannot read its session says so over the Dashboard, the first thing staff see.
+  await page.route("**/api/session", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Synthetic."], error_code: "INTERNAL_ERROR" }) }));
+  await page.reload();
+  await waitForPopup(page).catch(() => {});
+  const unopened = await popup(page);
+  check(unopened.onScreen && unopened.text.endsWith(" Code: INTERNAL_ERROR."), "an app that cannot open says nothing", unopened);
+  result.unopened = unopened.text;
 
   if (broken.length) throw new Error(broken.length + " step message checks failed: " + broken.join(" | "));
   run.finish(result);

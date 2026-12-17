@@ -7,13 +7,16 @@ import io
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 from unittest import mock
 
 from webapp import error_codes, server
 from webapp.error_codes import API_ERROR_STATUS, ERROR_CODES, JOB_CODES, REASON_CODES, STATUS_CODES, coded_answer
 from tests import test_webapp as fixtures
+from tests.page_failure_texts import failure_texts_without_code
 
 PAGE = fixtures.ROOT / "webapp" / "static" / "app.js"
 DOC = fixtures.ROOT / "docs" / "error-codes.md"
@@ -67,31 +70,6 @@ def table(text):
     return rows[2:]
 
 
-# A text reads like a failure when it says something did not work. Values in a template are dropped first.
-FAILURE_WORDS = re.compile(
-    r"could not|couldn't|cannot be|can't|\bfailed\b|try again|unavailable|not available|interrupted|expired|larger than"
-    r"|too many|too long|not saved|not deleted|did not|does not|refused|not accepted|already deleted|no longer"
-    r"|incompatible|stopped|unreadable|files only|still signed|maximum|something went wrong|not be verified", re.I)
-LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|`(?:[^`\\]|\\.)*`')
-CODED = re.compile(
-    r"withErrorCodes?\(|failureMessage\(|failureWith\(|refuseReferenceFiles\(|showFileRefusal\(|refuseOutputReferencePricing\("
-    r"|showBlocked(?:Basis)?Action\(|showAi(?:Blocked|Failure)Banner\(|dashboardRestoreError\(|showQuoteNotSavedModal\("
-    r"|error_code: \"[A-Z_]+\"")
-
-
-def failure_texts_without_code(source):
-    """Each failure text in the page whose own line neither codes it nor only throws or logs it."""
-    found = set()
-    for line in source.splitlines():
-        if line.lstrip().startswith("//") or CODED.search(line) or re.search(r"new Error\(", line):
-            continue
-        for literal in LITERAL.findall(line):
-            text = re.sub(r"\$\{(?:[^{}]|\{[^{}]*\})*\}", "...", literal[1:-1]).strip()
-            if " " in text and re.search(r"[A-Z]", text) and FAILURE_WORDS.search(text):
-                found.add(text)
-    return found
-
-
 class OneListTest(unittest.TestCase):
     def test_the_page_has_the_same_codes(self):
         block = re.search(r"const ERROR_CODES = new Set\(\[(.*?)\]\);", PAGE.read_text(encoding="utf-8"), re.S).group(1)
@@ -122,17 +100,53 @@ class OneListTest(unittest.TestCase):
 
 class NewFailureNeedsACodeTest(unittest.TestCase):
     def test_every_failure_text_on_the_page_has_a_code_or_a_stated_reason(self):
-        listed = {text.strip("`") for text, _why in table(section(DOC.read_text(encoding="utf-8"), "Texts without a code"))}
+        rows = table(section(DOC.read_text(encoding="utf-8"), "Texts without a code"))
+        listed = {text.strip("`"): int(times) for text, times, _why in rows}
         found = failure_texts_without_code(PAGE.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(found - listed), [], "Give these failures a code, or list them in docs/error-codes.md with the reason")
-        self.assertEqual(sorted(listed - found), [], "Remove these from docs/error-codes.md: the page no longer has them")
+        more = {text: times for text, times in found.items() if times > listed.get(text, 0)}
+        self.assertEqual(more, {}, "Give these failures a code, or list them in docs/error-codes.md with the reason and how often they are used")
+        fewer = {text: times for text, times in listed.items() if times > found[text]}
+        self.assertEqual(fewer, {}, "Correct these in docs/error-codes.md: the page has them less often")
 
-    def test_a_new_failure_without_a_code_is_caught(self):
+    def test_a_new_failure_without_a_code_is_caught_in_every_shape(self):
         source = PAGE.read_text(encoding="utf-8")
-        added = source + '\nelements.newStatus.textContent = "The synthetic upload could not be saved.";\n'
-        self.assertEqual(failure_texts_without_code(added) - failure_texts_without_code(source), {"The synthetic upload could not be saved."})
-        coded = source + '\nelements.newStatus.textContent = withErrorCode("The synthetic upload could not be saved.", "INTERNAL_ERROR");\n'
-        self.assertEqual(failure_texts_without_code(coded), failure_texts_without_code(source))
+        before = failure_texts_without_code(source)
+        shapes = {
+            "a template without a capital": 'elements.x.innerHTML = `<p>${name} could not be copied.</p>`;',
+            "a status call": 'renderPresetStatus("Profile copy failed.");',
+            "a constant shown elsewhere": 'const SYNTHETIC = "The synthetic copy did not finish.";',
+            "strings joined over two lines": 'elements.x.textContent =\n  "The synthetic copy could not "\n  + "be kept.";',
+            "a template over two lines": 'elements.x.innerHTML = `\n <p>The synthetic copy could not\n be kept.</p>\n`;',
+            "a text inside a template value": 'elements.x.innerHTML = `<p>${bad ? "The synthetic copy could not be kept." : ""}</p>`;',
+            "unable to": 'elements.x.textContent = "Unable to copy the synthetic quote.";',
+            "rejected": 'elements.x.textContent = "The synthetic quote was rejected.";',
+            "invalid": 'elements.x.textContent = "The synthetic file is invalid.";',
+            "cannot": 'elements.x.textContent = "You cannot copy this synthetic quote now.";',
+            "error": 'elements.x.textContent = "Error while copying the synthetic quote.";',
+            "problem": 'elements.x.textContent = "There was a problem with the synthetic quote.";',
+            "not found": 'elements.x.textContent = "The synthetic quote was not found.";',
+            "beside a coded text": 'withErrorCode("A"); elements.x.textContent = "The synthetic copy could not be kept.";',
+            "an error's own words": "elements.x.textContent = error.message;",
+            "the server's own words": 'elements.x.textContent = data.errors.join(" ");',
+            "one more of a listed text": 'elements.x.textContent = "Updates could not be loaded.";',
+        }
+        for name, line in shapes.items():
+            with self.subTest(name):
+                self.assertEqual((failure_texts_without_code(f"{source}\n{line}\n") - before).total(), 1)
+
+    def test_a_coded_thrown_or_compared_text_is_not_a_finding(self):
+        source = PAGE.read_text(encoding="utf-8")
+        before = failure_texts_without_code(source)
+        for line in (
+            'elements.x.textContent = withErrorCode("The synthetic upload could not be saved.", "INTERNAL_ERROR");',
+            'withErrorCode(\n  `${name} could not be saved.`,\n  "INTERNAL_ERROR",\n);',
+            'const answer = { errors: ["The synthetic copy failed."], error_code: "EXPORT_FAILED" };',
+            'throw new Error("The synthetic copy failed.");',
+            'if (data.error === "Not found") leave();',
+            '// The synthetic copy failed.\n/* It could not be kept. */ const pattern = /could not "be/;',
+        ):
+            with self.subTest(line):
+                self.assertEqual(failure_texts_without_code(f"{source}\n{line}\n"), before)
 
     def test_every_failing_page_the_server_writes_names_its_code(self):
         tree = ast.parse((fixtures.ROOT / "webapp" / "server.py").read_text(encoding="utf-8"))
@@ -175,6 +189,91 @@ class ServerAnswersTest(unittest.TestCase):
         self.assertEqual(coded_answer(payload, 500), {**payload, "error_code": "INTERNAL_ERROR"})
         for untouched in ({"error": {"code": "NOT_FOUND", "message": "x"}}, {"status": "completed", "errors": []}, {"status": "ok"}, [1]):
             self.assertEqual(coded_answer(untouched, 200), untouched)
+
+
+class ReferenceIsInTheLogTest(unittest.TestCase):
+    """A reference staff are shown finds its log entry."""
+
+    def test_every_event_logged_with_a_reference_is_kept(self):
+        names = {}
+        for path in (fixtures.ROOT / "webapp").glob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            values = {}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                        values.setdefault(ast.unparse(target), []).append(ast.unparse(node.value))
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "write_local_log" and len(node.args) > 1):
+                    continue
+                # The details, or what the variable that holds them was given; the details helpers put the reference in.
+                details = ast.unparse(node.args[1])
+                if re.search(r"error_reference|error_log_details\(", " ".join([details, *values.get(details, [])])):
+                    event = node.args[0]
+                    for name in (event.body, event.orelse) if isinstance(event, ast.IfExp) else (event,):
+                        if isinstance(name, ast.Constant):
+                            names[name.value] = f"{path.name}:{node.lineno}"
+        self.assertGreater(len(names), 25)
+        dropped = {name: where for name, where in names.items() if not server.is_loggable_event(name)}
+        self.assertEqual(dropped, {}, "Add these to ALLOWED_LOG_EVENTS: their reference would find nothing")
+
+    def test_a_failed_excel_or_pdf_job_is_in_the_log_under_the_reference_shown(self):
+        for worker in (server.finish_generate_job, server.finish_generate_pdf_job):
+            with self.subTest(worker.__name__), tempfile.TemporaryDirectory() as root:
+                shown = {}
+                with mock.patch.object(server, "configured_log_root", return_value=Path(root)), \
+                     mock.patch.object(server, "run_quote_job", side_effect=RuntimeError(PLANTED_TEXT)), \
+                     mock.patch.object(server, "set_job_state", side_effect=lambda _job_id, **state: shown.update(state)):
+                    worker("job-synthetic", {}, None)
+                logged = "".join(path.read_text(encoding="utf-8") for path in Path(root).rglob("*.jsonl"))
+                self.assertRegex(shown["error_reference"], r"^ERR-[0-9A-F]{8}$")
+                self.assertIn(shown["error_reference"], logged)
+                self.assertIn(shown["error_reference"], " ".join(shown["errors"]))
+
+
+def synthetic_workbook(*, note_in="", texts=0):
+    """A small pricing workbook that opens fine: one priced row, maybe a note far right, maybe many different texts."""
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    cell = lambda ref, text: f'<c r="{ref}" t="inlineStr"><is><t>{text}</t></is></c>'
+    heads, row = ("id", "section", "description", "unit"), ("synthetic-carpet", "Floor", "Synthetic carpet", "sqm")
+    rows = "".join(f'<row r="{number}">{"".join(cell(f"{letter}{number}", text) for letter, text in zip("ABCD", values))}'
+                   f'{cell(f"{note_in}{number}", "synthetic note") if note_in and number == 2 else ""}</row>'
+                   for number, values in enumerate((heads, row), start=1))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{office}"><sheets><sheet name="Prices" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        archive.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         f'<Relationship Id="rId1" Type="{office}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        archive.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{main}"><sheetData>{rows}</sheetData></worksheet>')
+        if texts:
+            archive.writestr("xl/sharedStrings.xml", f'<sst xmlns="{main}">' + "".join(f"<si><t>synthetic {number}</t></si>" for number in range(texts)) + "</sst>")
+    return out.getvalue()
+
+
+class GoodPricingFileTest(unittest.TestCase):
+    """A file that opens on the person's computer is never called unreadable: the limit it meets is named (#250)."""
+
+    def test_each_limit_is_named_with_what_to_do(self):
+        cases = {
+            "a note past the last column read": ("prices.xlsx", synthetic_workbook(note_in="CA"), "UPLOAD_LIMIT_EXCEEDED",
+                "This workbook uses more than 64 columns. Delete every column after BL, then upload it again."),
+            "too many different texts": ("prices.xlsx", synthetic_workbook(texts=2100), "UPLOAD_LIMIT_EXCEEDED",
+                "This workbook has more than 2,000 different texts. Remove sheets or rows that are not prices, then upload it again."),
+            "a CSV in another encoding": ("prices.csv", "section,description\nFloor,Synthetic caf\xe9 counter\n".encode("cp1252"), "FILE_UNREADABLE",
+                "This CSV is not saved as UTF-8. Save it as CSV UTF-8 or .xlsx, then upload it again."),
+        }
+        for name, (filename, body, code, message) in cases.items():
+            payload = {"filename": filename, "data_url": "data:application/octet-stream;base64," + base64.b64encode(body).decode()}
+            for read in (server.pricing_reference_import_preview, server.validate_pricing_reference_upload):
+                with self.subTest(name, read=read.__name__), mock.patch.object(server, "write_local_log"), \
+                     mock.patch.object(server, "ai_pricing_reference_import_preview", side_effect=AssertionError("no AI call for a refused file")):
+                    answer = read(payload)
+                self.assertEqual((answer["errors"], answer["error_code"], answer["canSave"]), ([message], code, False))
+
+    def test_a_workbook_at_the_limits_is_read(self):
+        answer = server.xlsx_rows_with_numbers_from_bytes(synthetic_workbook(note_in="BL", texts=2000))
+        self.assertEqual(len(answer), 2)
 
 
 class NoLeakTest(unittest.TestCase):

@@ -686,6 +686,7 @@ ALLOWED_LOG_EVENTS = {
     "quote_api_startup_refused",
     "generate_failed",
     "generate_needs_review",
+    "generate_pdf_failed",
     "legacy_job_route_blocked",
     "openai_basis_chat_failed",
     "openai_basis_chat_model_retry",
@@ -695,8 +696,13 @@ ALLOWED_LOG_EVENTS = {
     "ai_pricing_reference_metadata_enrichment_completed",
     "profile_export_failed",
     "profile_export_not_found",
+    "object_artifact_staging_cleanup_failed",
     "quote_artifact_storage_blocked",
     "quote_publication_compensation_failed",
+    "quote_publication_projection_failed",
+    "quote_publication_read_failed",
+    "quote_service_render_failed",
+    "quote_service_result_unavailable",
     "quote_session_delete_attempt",
     "quote_session_projection_failed",
     "quote_session_update_failed",
@@ -7803,7 +7809,7 @@ def xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
     values: list[str] = []
     for si in root.findall(f"{NS_MAIN}si"):
         if len(values) >= MAX_XLSX_SHARED_STRINGS:
-            raise ValueError("Pricing reference XLSX contains too many shared strings.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_MANY_TEXTS_MESSAGE)
         values.append(clean_text("".join(t.text or "" for t in si.iter(f"{NS_MAIN}t")))[:MAX_XLSX_SHARED_STRING_CHARS])
     return values
 
@@ -7820,7 +7826,7 @@ def xlsx_col_index(cell_ref: str, max_columns: int = MAX_PRICING_REFERENCE_XLSX_
     if index < 0 or index >= MAX_XLSX_EXCEL_COLUMNS:
         raise ValueError("Pricing reference XLSX contains a cell outside Excel column bounds.")
     if index >= max_columns:
-        raise ValueError(f"Pricing reference XLSX may contain no more than {max_columns} columns.")
+        raise UploadTooLargeError(f"This workbook uses more than {max_columns} columns. Delete every column after {xlsx_col_name(max_columns - 1)}, then upload it again.")
     return index
 
 
@@ -8738,6 +8744,9 @@ def versioned_index_html() -> bytes:
 
 
 PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE = "This workbook is too large to read. Remove sheets or rows that are not prices, then upload it again."
+PRICING_REFERENCE_WORKBOOK_TOO_MANY_TEXTS_MESSAGE = (
+    f"This workbook has more than {MAX_XLSX_SHARED_STRINGS:,} different texts. Remove sheets or rows that are not prices, then upload it again."
+)
 
 
 class UploadTooLargeError(ValueError):
@@ -10729,6 +10738,7 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
 
 PRICING_REFERENCE_NO_ROWS_MESSAGE = "This file has no rows to import."
 PRICING_REFERENCE_FILE_UNREADABLE_MESSAGE = "This file could not be read. Check that it opens on your computer, then upload it again."
+PRICING_REFERENCE_CSV_ENCODING_MESSAGE = "This CSV is not saved as UTF-8. Save it as CSV UTF-8 or .xlsx, then upload it again."
 
 
 def pricing_reference_file_refusal(exc: Exception, filename: str) -> dict[str, Any]:
@@ -10736,6 +10746,9 @@ def pricing_reference_file_refusal(exc: Exception, filename: str) -> dict[str, A
     name archive members, paths or cell contents."""
     if isinstance(exc, UploadTooLargeError):
         message, code, reference = str(exc), "UPLOAD_LIMIT_EXCEEDED", ""
+    elif isinstance(exc, UnicodeDecodeError):
+        # Only a CSV is decoded as text; it opens in a spreadsheet, so "check that it opens" would not help.
+        message, code, reference = PRICING_REFERENCE_CSV_ENCODING_MESSAGE, "FILE_UNREADABLE", ""
     else:
         message, code, reference = PRICING_REFERENCE_FILE_UNREADABLE_MESSAGE, "FILE_UNREADABLE", new_error_reference()
         write_local_log("server_error", unexpected_error_log_details(reference, exc, reason="pricing_reference_file_unreadable"))

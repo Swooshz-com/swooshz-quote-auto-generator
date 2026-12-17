@@ -526,11 +526,11 @@ async function main() {
     try {
       await waitUntil(() => trace.normalizations.length > normalizationBefore, "application quote-basis normalization response");
     } catch (error) {
-      const banner = (await page.locator("#aiFailureBanner").innerText().catch(() => "")).trim();
+      const refusal = (await page.locator("#stepMessagePopupMessages").innerText().catch(() => "")).trim();
       const result = (await page.locator("#resultStatus").innerText().catch(() => "")).trim();
       const next = await page.locator("#sideNextButton").evaluate((element) => ({ text: element.innerText, title: element.title, disabled: element.getAttribute("aria-disabled") }));
       const stateSummary = await page.evaluate(() => typeof state === "undefined" ? { available: false } : { available: true, aiFailed: state.aiFailed, draftSource: state.draftSource, workflowStage: state.workflowStage, activeSidePanel: state.activeSidePanel, lineItems: state.lineItems?.length, quoteBasisSections: state.quoteBasisSections?.length, quoteSessionId: state.quoteSessionId, appBusy: appIsBusy(), isAnalysisRunning: state.isAnalysisRunning, isGenerating: state.isGenerating, isPreparingOutput: state.isPreparingOutput, quoteSessionRestoreBusy: state.quoteSessionRestoreBusy, quoteSessionDashboardBusy: state.quoteSessionDashboardBusy, missingDetails: missingDetailFields(), basisBlockReason: basisConfirmBlockReason(), commercialReviewRequired: quoteCommercialReviewRequired(), unresolvedConfirmLines: unresolvedConfirmLines().length, activeJob: state.activeJob?.type });
-      throw new Error("Normalization not triggered: " + JSON.stringify({ banner, result, next, stateSummary, original: safeErrorText(error) }));
+      throw new Error("Normalization not triggered: " + JSON.stringify({ refusal, result, next, stateSummary, original: safeErrorText(error) }));
     }
     const normalization = trace.normalizations.at(-1);
     assert(normalization.status === 200 && normalization.body.status === "normalized", "Application quote-basis normalization failed.");

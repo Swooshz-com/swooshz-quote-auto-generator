@@ -19591,7 +19591,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("Complete Customer details before starting analysis", js)
         self.assertIn("Complete Quote Company details before starting analysis", js)
         self.assertIn("Complete Customer details before opening Quote Company", js)
-        self.assertIn('if (state.activeSidePanel === "quote_company") return startAnalysisBlockReason();', js)
+        self.assertIn('if (step === "quote_company") return startAnalysisBlockReason();', js)
         self.assertNotIn("|| (isBasisStep ? basisBlockReason : sidePanelBlockReason(nextPanel))", js)
         self.assertIn('elements.sideNextButton.setAttribute("aria-disabled"', js)
         self.assertIn('elements.sideNextButton.classList.add("primary-button")', js)
@@ -20639,7 +20639,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         static_dir = ROOT / "webapp" / "static"
         js = (static_dir / "app.js").read_text(encoding="utf-8")
 
-        self.assertIn('if (state.activeSidePanel === "quote_company") return startAnalysisBlockReason();', js)
+        self.assertIn('if (step === "quote_company") return startAnalysisBlockReason();', js)
         self.assertIn('if (panelName === "quote_company")', js)
         self.assertIn('customerDetailsBlockReason("Complete Customer details before opening Quote Company")', js)
         self.assertNotIn('isAnalysisStep ? startAnalysisBlockReason()', js)
@@ -20733,6 +20733,9 @@ let checkpointVerified = true;
 function customerStepCheckpointIsCurrent() { return checkpointVerified; }
 // A usable rate; the refusal of one that is not is covered by scripts/playwright-reset-draft-confirm.mjs.
 function collectQuoteExchangeRate() { return 1; }
+for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON"]) {
+  globalThis[name] = source.match(new RegExp(`const ${name} = "(.*)";`))[1];
+}
 
 const BASIS_FIELDS = eval(source.match(/const BASIS_FIELDS = (\[[\s\S]*?\n\]);/)[1]);
 const UNRESOLVED_BASIS_LINES_MESSAGE = source.match(/const UNRESOLVED_BASIS_LINES_MESSAGE = "(.*)";/)[1];
@@ -21142,7 +21145,7 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertIn("handleInterruptedJobPoll", js)
         self.assertIn('handleInterruptedJobPoll("draft", polled)', js)
         self.assertIn('showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"))', js)
-        self.assertIn('renderMessages(genericFailureMessages(data, "CONNECTION_LOST"), "error")', js)
+        self.assertIn('showExportFailure(genericFailureMessages(data, "CONNECTION_LOST"))', js)
         self.assertIn("fetchFailureLogDetails", js)
         self.assertIn('reason: "fetch_failed"', js)
         self.assertNotIn("Local server connection failed", js)
@@ -21188,6 +21191,7 @@ function showAiFailureBanner(message) { bannerMessage = message; }
 function setWorkflowStage(stage) { workflowStage = stage; }
 function setResultStatus() {}
 function renderMessages(messages) { renderedMessages = messages; }
+function showExportFailure(messages) { renderedMessages = messages; }
 function syncControlStates() { synced = true; }
 
 eval([
@@ -23782,6 +23786,7 @@ function hasReferenceFilesForNavigation() { return state.images.some((image) => 
 function hasReferenceFilesForAnalysis() { return state.images.some((image) => image?.data_url); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
+const blockedStepMessage = { refresh() {} };
 eval([
   "pricingReferenceSelectValue",
   "pricingReferenceSelectionFromValue",
@@ -23953,6 +23958,7 @@ function activeSidePanelIndex() { return Math.max(0, SIDE_PANEL_SEQUENCE.indexOf
 function hasReferenceFilesForNavigation() { return state.images.some((image) => image?.data_url || image?.session_file_key || image?.name); }
 function hasReferenceFilesForAnalysis() { return state.images.some((image) => image?.data_url); }
 
+const blockedStepMessage = { refresh() {} };
 eval(["nextStepBlockReason", "updateSidePanelNav"].map(extractFunction).join("\n"));
 
 updateSidePanelNav();
@@ -29047,6 +29053,8 @@ const syntheticSaveSessionState = () => snapshots.push(JSON.parse(JSON.stringify
 })));
 const syncControlStates = () => {};
 const renderMessages = items => messages.push(...items);
+const showExportFailure = renderMessages;
+const blockedStepMessage = { forget() {}, refresh() {} };
 const resultStatuses = [];
 const setResultStatus = (label, tone) => resultStatuses.push({ label, tone });
 const renderQuoteCommercialReviewState = () => {};
@@ -29128,7 +29136,7 @@ const clearBasisReviewSurface = () => {};
 const setSidePanel = value => { state.activeSidePanel = value; };
 const showAiFailureBanner = value => messages.push(value);
 const showAiBlockedBanner = value => messages.push(value);
-const showBlockedAction = value => messages.push(value);
+const showBlockedAction = reasonNow => messages.push(reasonNow());
 const buildPayload = () => ({ synthetic: true, line_items: state.lineItems });
 const buildLineItemNormalizePayload = () => ({ line_items: state.lineItems });
 const applyDraftPricingReferenceReview = () => {};
@@ -31712,8 +31720,7 @@ assert.ok(!standardHtml.includes(">High Quality<"));
         self.assertIn('confirmBasis();', js)
         next_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
         blocked_basis_body = js.split("function showBlockedBasisAction", 1)[1].split("function basisTagLabel", 1)[0]
-        self.assertIn('state.activeSidePanel === "basis"', next_body)
-        self.assertIn("showBlockedBasisAction(reason);", next_body)
+        self.assertIn('if (step === "basis") showBlockedBasisAction(reasonNow);', next_body)
         self.assertIn("revealBlockedBasisAction();", blocked_basis_body)
         self.assertIn("function firstUnresolvedBasisLineRef", js)
         self.assertIn("function revealBlockedBasisAction", js)
@@ -33684,12 +33691,12 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("state.basisConfirmed = false;", confirm_body)
         self.assertIn('refreshed.data?.status === "conflict"', confirm_body)
         self.assertIn("PRICING_SELECTION_STALE_MESSAGE", confirm_body)
-        self.assertIn("showBlockedBasisAction(message, title, code);", confirm_body)
+        self.assertIn("showBlockedBasisAction(reasonNow, title, code);", confirm_body)
         self.assertNotIn("Pricing refresh unavailable", confirm_body)
         missing_branch = confirm_body.split("if (missing.length)", 1)[1].split("state.isPreparingOutput", 1)[0]
         confirm_block_branch = confirm_body.split("if (confirmBlockReason)", 1)[1].split("if (state.aiFailed)", 1)[0]
         empty_items_branch = confirm_body.split("if (!state.lineItems.length)", 1)[1].split("const missing", 1)[0]
-        self.assertIn("showBlockedBasisAction(confirmBlockReason);", confirm_block_branch)
+        self.assertIn("showBlockedBasisAction(() => basisConfirmBlockReason());", confirm_block_branch)
         self.assertIn("showBlockedBasisAction(", empty_items_branch)
         self.assertIn("await saveQuoteSessionDraftState({ quoteGenerated: false });", missing_branch)
         self.assertIn("showBlockedBasisAction(", missing_branch)

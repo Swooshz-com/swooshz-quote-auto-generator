@@ -71,8 +71,9 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await expectBadges({ [PM]: "Confirm", [WASTE]: "Confirm" }, "new quote");
     // Confirm pressed with undecided rows says what is needed, not that the AI analysis is blocked.
     await page.locator("#sideNextButton").click({ force: true }); // greyed, but it answers a press with the reason
-    const banner = (await page.locator("#aiFailureBanner").innerText()).replace(/\\s+/g, " ").trim();
-    assert(banner === "Rows need a decision. Resolve all review lines before confirming quotation basis. Code: NEEDS_INPUT.", "Confirm with undecided rows shows the wrong message", banner);
+    const refusal = (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\\s+/g, " ").trim();
+    assert(refusal === "Rows need a decision. Resolve all review lines before confirming quotation basis. Code: NEEDS_INPUT.", "Confirm with undecided rows shows the wrong message", refusal);
+    await page.locator("#stepMessagePopupClose").click();
     for (const id of [PM, WASTE]) {
       const row = await rowOf(id);
       assert(await row.locator("[data-basis-tag='Include']").count() === 1 && await row.locator("[data-basis-tag='Exclude']").count() === 1,
