@@ -1,0 +1,831 @@
+{
+  "about": "Confirmed quantities: the size staff set or confirm on a line is the size Output, the saved quote, a reopened quote, a copy and the workbook hold, whatever size the catalogue name, the line's words or an AI reply starts with. `cases` are walked by scripts/playwright-confirmed-quantities.mjs through the real page, saved quote, copy and workbook, where `outputs` names an output whose answer differs on purpose; `readings` are read by the page's and the server's own row readers in tests/test_confirmed_quantities.py. Synthetic data only. Money rounding and the API are later slices.",
+  "catalogue": [
+    {
+      "id": "synthetic-rentals-cq-stool-set",
+      "section": "Synthetic Rentals",
+      "description": "2 nos synthetic stool set",
+      "unit_hint": "nos",
+      "sale_unit_price": 45
+    },
+    {
+      "id": "synthetic-floors-cq-carpet-roll",
+      "section": "Synthetic Floors",
+      "description": "36 sqm synthetic carpet roll",
+      "unit_hint": "sqm",
+      "sale_unit_price": 12.5
+    },
+    {
+      "id": "synthetic-floors-cq-turf-roll",
+      "section": "Synthetic Floors",
+      "description": "36 m² synthetic turf roll",
+      "unit_hint": "sqm",
+      "sale_unit_price": 9.5
+    }
+  ],
+  "cases": [
+    {
+      "id": "cq-stool-other",
+      "why": "a catalogue name that starts with a size, sized differently by staff",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ 2 nos synthetic stool set ]",
+        "quantity": 3,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-stool-set"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "5"
+        }
+      ],
+      "bills": {
+        "quantity": 5,
+        "unit": "nos",
+        "description": "2 nos synthetic stool set",
+        "price": 45
+      }
+    },
+    {
+      "id": "cq-stool-same",
+      "why": "the same name at the size it starts with keeps its name and its price",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ 2 nos synthetic stool set ] - by the entrance",
+        "quantity": 3,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-stool-set"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "2"
+        }
+      ],
+      "bills": {
+        "quantity": 2,
+        "unit": "nos",
+        "description": "2 nos synthetic stool set",
+        "price": 45
+      }
+    },
+    {
+      "id": "cq-stool-ticked",
+      "why": "a size staff confirm with the tick alone",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ 2 nos synthetic stool set ] - by the window",
+        "quantity": 7,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-stool-set"
+      },
+      "staff": [],
+      "bills": {
+        "quantity": 7,
+        "unit": "nos",
+        "description": "2 nos synthetic stool set",
+        "price": 45
+      }
+    },
+    {
+      "id": "cq-carpet-roll",
+      "why": "a name that starts with an area",
+      "line": {
+        "section": "Synthetic Floors",
+        "text": "[ 36 sqm synthetic carpet roll ]",
+        "quantity": 30,
+        "unit": "sqm",
+        "pricing_keyword": "synthetic-floors-cq-carpet-roll"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "40"
+        }
+      ],
+      "bills": {
+        "quantity": 40,
+        "unit": "sqm",
+        "description": "36 sqm synthetic carpet roll",
+        "price": 12.5
+      }
+    },
+    {
+      "id": "cq-turf-roll",
+      "why": "a name that starts with an area written with the square-metre sign",
+      "line": {
+        "section": "Synthetic Floors",
+        "text": "[ 36 m² synthetic turf roll ]",
+        "quantity": 30,
+        "unit": "sqm",
+        "pricing_keyword": "synthetic-floors-cq-turf-roll"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "40"
+        }
+      ],
+      "bills": {
+        "quantity": 40,
+        "unit": "sqm",
+        "description": "36 m² synthetic turf roll",
+        "price": 9.5
+      }
+    },
+    {
+      "id": "cq-output-quantity",
+      "why": "a matched row's quantity changed in Output",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ 2 nos synthetic stool set ] - in the corner",
+        "quantity": 3,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-stool-set"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "quantity",
+          "value": "9"
+        }
+      ],
+      "bills": {
+        "quantity": 9,
+        "unit": "nos",
+        "description": "2 nos synthetic stool set",
+        "price": 45
+      }
+    },
+    {
+      "id": "cq-re-quantity",
+      "why": "a size asked for in Re on a matched line",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ 2 nos synthetic stool set ] - for the rear",
+        "quantity": 3,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-stool-set"
+      },
+      "staff": [
+        {
+          "at": "re",
+          "message": "quantity should be 6",
+          "reply": {
+            "text": "[ 2 nos synthetic stool set ] - for the rear",
+            "quantity": 6,
+            "unit": "nos"
+          }
+        }
+      ],
+      "bills": {
+        "quantity": 6,
+        "unit": "nos",
+        "description": "2 nos synthetic stool set",
+        "price": 45
+      }
+    },
+    {
+      "id": "cq-retyped-other",
+      "why": "an Output description retyped to start with another size",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Lounge stools in white",
+        "quantity": 5,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "description",
+          "value": "2 nos white stools per table"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "8.5"
+        }
+      ],
+      "bills": {
+        "quantity": 5,
+        "unit": "nos",
+        "description": "2 nos white stools per table",
+        "price": 8.5
+      }
+    },
+    {
+      "id": "cq-retyped-same",
+      "why": "an Output description retyped to start with the row's own size keeps its words and typed price",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Bar stools in black",
+        "quantity": 5,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "description",
+          "value": "5 nos black bar stools"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "9.5"
+        }
+      ],
+      "bills": {
+        "quantity": 5,
+        "unit": "nos",
+        "description": "5 nos black bar stools",
+        "price": 9.5
+      }
+    },
+    {
+      "id": "cq-note-sized",
+      "why": "a note whose words start with a size, sized by staff",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "36 sqm floor area assumed",
+        "note": true
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "40 sqm"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "3"
+        }
+      ],
+      "bills": {
+        "quantity": 40,
+        "unit": "sqm",
+        "description": "floor area assumed",
+        "price": 3
+      }
+    },
+    {
+      "id": "cq-note-counted",
+      "why": "a count asked for in Re on a note, with no unit, is a number of items",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Access panels to be reviewed",
+        "note": true
+      },
+      "staff": [
+        {
+          "at": "re",
+          "message": "make it 3",
+          "reply": {
+            "text": "Access panels to be reviewed",
+            "quantity": 3,
+            "unit": null
+          }
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "4"
+        }
+      ],
+      "bills": {
+        "quantity": 3,
+        "unit": "nos",
+        "description": "Access panels to be reviewed",
+        "price": 4
+      }
+    },
+    {
+      "id": "cq-note-reworded",
+      "why": "a wording-only Re on a note whose reply moves the size out of its words: still a note",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "24 sqm ceiling area to be measured on site",
+        "note": true
+      },
+      "staff": [
+        {
+          "at": "re",
+          "message": "please say by the organiser",
+          "reply": {
+            "text": "ceiling area to be measured by the organiser",
+            "quantity": 24,
+            "unit": "sqm"
+          }
+        }
+      ],
+      "bills": null
+    },
+    {
+      "id": "cq-re-wording-after-typed",
+      "why": "a wording-only Re after staff typed a size: theirs stays, not the AI's first one",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ 2 nos synthetic stool set ] - for the store",
+        "quantity": 3,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-stool-set"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "4"
+        },
+        {
+          "at": "re",
+          "message": "say for the pantry",
+          "reply": {
+            "text": "[ 2 nos synthetic stool set ] - for the pantry",
+            "quantity": null,
+            "unit": null
+          }
+        }
+      ],
+      "bills": {
+        "quantity": 4,
+        "unit": "nos",
+        "description": "2 nos synthetic stool set",
+        "price": 45
+      }
+    },
+    {
+      "id": "cq-unit-matched",
+      "why": "a matched row's unit changed in Output: its catalogue price is for another unit, so staff price it",
+      "line": {
+        "section": "Synthetic Rentals",
+        "text": "[ 2 nos synthetic stool set ] - for the hall",
+        "quantity": 3,
+        "unit": "nos",
+        "pricing_keyword": "synthetic-rentals-cq-stool-set"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "unit",
+          "value": "m"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "31"
+        }
+      ],
+      "bills": {
+        "quantity": 3,
+        "unit": "m",
+        "description": "2 nos synthetic stool set",
+        "price": 31
+      }
+    },
+    {
+      "id": "cq-twin-edited",
+      "why": "two lines with the same words: the size typed on one stays on that one",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Side table in oak",
+        "quantity": 2,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "6"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "11"
+        }
+      ],
+      "bills": {
+        "quantity": 6,
+        "unit": "nos",
+        "description": "Side table in oak",
+        "price": 11
+      }
+    },
+    {
+      "id": "cq-twin-restored",
+      "why": "the other line with the same words, left out and ticked back in, keeps its own size",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Side table in oak",
+        "quantity": 4,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "tag": "Exclude"
+        },
+        {
+          "at": "basis",
+          "tag": "Custom"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "12"
+        }
+      ],
+      "bills": {
+        "quantity": 4,
+        "unit": "nos",
+        "description": "Side table in oak",
+        "price": 12
+      }
+    },
+    {
+      "id": "cq-unit-area",
+      "why": "a count changed to an area in Output",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Stage deck in grey",
+        "quantity": 4,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "unit",
+          "value": "sqm"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "5"
+        }
+      ],
+      "bills": {
+        "quantity": 4,
+        "unit": "sqm",
+        "description": "Stage deck in grey",
+        "price": 5
+      }
+    },
+    {
+      "id": "cq-unit-length",
+      "why": "an area changed to a length in Output",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Ceiling trim in black",
+        "quantity": 6,
+        "unit": "sqm"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "unit",
+          "value": "m"
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "2.5"
+        }
+      ],
+      "bills": {
+        "quantity": 6,
+        "unit": "m",
+        "description": "Ceiling trim in black",
+        "price": 2.5
+      }
+    },
+    {
+      "id": "cq-price-zero",
+      "why": "a typed price of zero is a price",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Loan easel in pine",
+        "quantity": 3,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "price",
+          "value": "0"
+        }
+      ],
+      "bills": {
+        "quantity": 3,
+        "unit": "nos",
+        "description": "Loan easel in pine",
+        "price": 0
+      }
+    },
+    {
+      "id": "cq-included",
+      "why": "an Included row keeps its size",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Cable cover in rubber",
+        "quantity": 7,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "price",
+          "value": "Included"
+        }
+      ],
+      "bills": {
+        "quantity": 7,
+        "unit": "nos",
+        "description": "Cable cover in rubber",
+        "mode": "Included"
+      }
+    },
+    {
+      "id": "cq-price-missing",
+      "why": "a row with no price yet keeps its size while Output asks for the price",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Mirror panel in bronze",
+        "quantity": 8,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "finish",
+          "field": "price",
+          "value": "7"
+        }
+      ],
+      "bills": {
+        "quantity": 8,
+        "unit": "nos",
+        "description": "Mirror panel in bronze",
+        "price": 7
+      },
+      "outputs": {
+        "Output": {
+          "price": null
+        },
+        "saved Output rows": {
+          "price": null
+        },
+        "saved line items": {
+          "price": null
+        }
+      }
+    },
+    {
+      "id": "cq-size-missing",
+      "why": "a line nobody sized is 1 nos in the quote (the API keeps it unknown: a later slice)",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Planter box in cedar",
+        "quantity": null,
+        "unit": null
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "price",
+          "value": "6"
+        }
+      ],
+      "bills": {
+        "quantity": 1,
+        "unit": "nos",
+        "description": "Planter box in cedar",
+        "price": 6
+      }
+    }
+  ],
+  "readings": [
+    {
+      "why": "another quantity",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 5,
+        "unit": "nos"
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 5,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "another quantity, as text",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": "5",
+        "unit": "nos"
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 5,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "another unit at the same number",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "sqm"
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "sqm"
+      }
+    },
+    {
+      "why": "another quantity and no unit: the words never give one",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 5,
+        "unit": ""
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 5,
+        "unit": ""
+      }
+    },
+    {
+      "why": "an area written with the square-metre sign",
+      "row": {
+        "description": "36 m² turf roll",
+        "quantity": 40,
+        "unit": "sqm"
+      },
+      "reads": {
+        "description": "36 m² turf roll",
+        "quantity": 40,
+        "unit": "sqm"
+      }
+    },
+    {
+      "why": "the same size again",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos"
+      },
+      "reads": {
+        "description": "stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "the same size again in a unit's other spelling",
+      "row": {
+        "description": "36 sqm turf roll",
+        "quantity": 36,
+        "unit": "m2"
+      },
+      "reads": {
+        "description": "turf roll",
+        "quantity": 36,
+        "unit": "sqm"
+      }
+    },
+    {
+      "why": "the same size again in sets",
+      "row": {
+        "description": "3 sets easel clips",
+        "quantity": 3,
+        "unit": "sets"
+      },
+      "reads": {
+        "description": "easel clips",
+        "quantity": 3,
+        "unit": "sets"
+      }
+    },
+    {
+      "why": "the same length again",
+      "row": {
+        "description": "12 m length truss",
+        "quantity": 12,
+        "unit": "m"
+      },
+      "reads": {
+        "description": "truss",
+        "quantity": 12,
+        "unit": "m"
+      }
+    },
+    {
+      "why": "the same number and no unit",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": ""
+      },
+      "reads": {
+        "description": "stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "no quantity: the words give the size",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": "",
+        "unit": ""
+      },
+      "reads": {
+        "description": "stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "a quantity of zero is no size",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 0,
+        "unit": ""
+      },
+      "reads": {
+        "description": "stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "the row's own catalogue name at its own size stays whole",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos",
+        "pricing_reference_description": "2 nos stool set"
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "a saved catalogue name at its own size stays whole",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos",
+        "catalog_description": "2 nos stool set"
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "a catalogue name never sizes its row",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": "",
+        "unit": "nos",
+        "pricing_reference_description": "2 nos stool set"
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": null,
+        "unit": "nos"
+      }
+    },
+    {
+      "why": "words a price was typed for stay whole",
+      "row": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos",
+        "source_basis_line_id": "r1",
+        "section": "Synthetic Rentals",
+        "price_mode": "Priced",
+        "pricing_keyword": "",
+        "pricing_authority": {
+          "schema": "swooshz.pricing-authority.v1",
+          "version": 1,
+          "variant": "historical",
+          "context": {
+            "source_basis_line_id": "r1",
+            "section": "Synthetic Rentals",
+            "description": "2 nos stool set",
+            "unit": "nos",
+            "pricing_keyword": ""
+          }
+        }
+      },
+      "reads": {
+        "description": "2 nos stool set",
+        "quantity": 2,
+        "unit": "nos"
+      }
+    }
+  ]
+}

@@ -136,12 +136,18 @@ class QuoteTemplateEditorEndpointsTest(permissions_test.QuoteTemplatePermissions
         self.assertEqual(status, 500)
         self.assertRegex(body.get("error_reference", ""), r"^ERR-[0-9A-F]{8}$")
         self.assertNotIn("synthetic crash", json.dumps(body))
-        for bad in ("docx", "", 7, None, [], ["xlsx"], {"xlsx": 1}):
+        # The last three would leave the preview folder or add a header if the format were used as text.
+        steering = ("/../../../other.xlsx", "xlsx/../../../other", 'xlsx"\r\nX-Synthetic: 1')
+        for bad in ("docx", "", 7, None, [], ["xlsx"], {"xlsx": 1}, *steering):
             reset_rate_limits()  # more checks than the 6-a-minute preview limit allows
             with self.subTest(format=bad), mock.patch.object(s, "render_quote_template_preview") as render:
                 status, body = self.call(admin, "POST", route, {"definition": definition("Draft"), "format": bad})
                 self.assertEqual(status, 400, body)
                 render.assert_not_called()
+        for bad in steering:
+            with self.subTest(renderer=bad), mock.patch.object(s.subprocess, "run") as child:
+                self.assertRaises(ValueError, s.render_quote_template_preview, definition("Draft"), bad)
+                child.assert_not_called()
         # A broken draft is refused before anything renders, with the reader's own words.
         broken = definition("Draft")
         broken["blocks"] = []
