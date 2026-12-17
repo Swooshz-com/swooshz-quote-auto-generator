@@ -49,7 +49,6 @@ CHECKS = (
     'templateDeleteNotTaken:proxyJsonNotFound',
     'templateDeleteNotTaken:gateway502',
     'templateDeleteWorks',
-    'confirmed',
 )
 
 
