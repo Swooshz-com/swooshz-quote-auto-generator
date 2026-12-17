@@ -20415,18 +20415,19 @@ async function confirmBasis(options = {}) {
   });
   if (!restoredOperation) fillPredictedBasisQuantities();
   blockedStepMessage.forget();
-  const confirmBlockReason = basisConfirmBlockReason();
-  if (confirmBlockReason) {
-    setWorkflowStage("basis_review");
-    showBlockedBasisAction(() => basisConfirmBlockReason());
-    syncControlStates();
-    if (restoredOperation) clearActiveJob();
-    return;
-  }
+  // A failed analysis leaves nothing to confirm but its placeholder line: say the failure again, on every press (#250).
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
     renderMessages([], "", { source: "analysis" });
     showAiFailureBanner();
+    syncControlStates();
+    if (restoredOperation) clearActiveJob();
+    return;
+  }
+  const confirmBlockReason = basisConfirmBlockReason();
+  if (confirmBlockReason) {
+    setWorkflowStage("basis_review");
+    showBlockedBasisAction(() => basisConfirmBlockReason());
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -22099,6 +22100,8 @@ async function goToNextSidePanel(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
+  // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
+  if (step === "basis" && state.aiFailed && !state.quoteViewOnly) return confirmBasis();
   if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();

@@ -21104,17 +21104,31 @@ global.document = {
     appendChild() { appended = true; },
   },
 };
-global.window = { location: { href: "" } };
+global.window = { location: { href: "" }, setTimeout };
+// The page reads the saved file once, then saves it from a local blob link (#250).
+const requested = [];
+global.fetch = async (url) => {
+  requested.push(url);
+  return { ok: true, status: 200, headers: { get: () => null }, blob: async () => new Blob(["synthetic workbook"]) };
+};
+const messages = [];
+const renderMessages = (items, tone, options) => messages.push({ items, tone, source: options?.source });
 
 const state = { downloadFileRevision: 1, outputRevision: 1 };
 eval(extractFunction("revisionNumber"));
 eval(extractFunction("downloadFileIsFresh"));
 eval(extractFunction("sessionAllowsDownload"));
+eval(extractFunction("filenameFromContentDisposition"));
+eval(extractFunction("downloadBlobFile"));
+eval(extractFunction("fetchFile"));
+eval(extractFunction("downloadSavedFile"));
 eval(extractFunction("downloadCurrentExcelFile"));
 (async () => {
 assert.strictEqual(await downloadCurrentExcelFile({ url: "/api/download/quote.xlsx", name: "quote.xlsx" }), true);
-assert.strictEqual(anchor.href, "/api/download/quote.xlsx");
+assert.deepStrictEqual(requested, ["/api/download/quote.xlsx"]);
+assert.ok(anchor.href.startsWith("blob:"), anchor.href);
 assert.strictEqual(anchor.download, "quote.xlsx");
+assert.deepStrictEqual(messages, [{ items: [], tone: "", source: "download" }]);
 assert.strictEqual(clicked, true);
 assert.strictEqual(appended, true);
 assert.strictEqual(removed, true);
@@ -23830,7 +23844,8 @@ assert.strictEqual(summary.textContent, MISSING_PRICING_REFERENCES_MESSAGE);
 
 updateSidePanelNav();
 assert.strictEqual(button.textContent, "Next: Quote Company");
-assert.strictEqual(button.disabled, true);
+// Greyed but still pressable, so a press says why (#250).
+assert.strictEqual(button.disabled, false);
 assert.strictEqual(button["aria-disabled"], "true");
 
 state.defaultPricingReferenceId = "default-ref";
@@ -24782,6 +24797,8 @@ eval([
   "syncSelectedPricingReference",
   "quoteCommercialSnapshotPricingBasis",
   "recoverFromAuthenticationResponse",
+  "replyWasCut",
+  "jsonFromResponse",
   "deleteRepoPricingReference",
 ].map(extractFunction).join("\n"));
 
@@ -28995,7 +29012,8 @@ const document = {
     return spendNodes.get(id);
   },
   body: { appendChild() {}, classList: { remove() {} } }, createElement: () => ({
-  click() { effects.anchor_clicks += 1; effects.artifact_requests += 1; if (scenario.anchorThrows) throw Error("Synthetic anchor failure"); }, remove() {} }) };
+  // The page reads a saved file first (one artifact request), then saves it from a local blob link (#250).
+  click() { effects.anchor_clicks += 1; if (!String(this.href || "").startsWith("blob:")) effects.artifact_requests += 1; if (scenario.anchorThrows) throw Error("Synthetic anchor failure"); }, remove() {} }) };
 window.location = { set href(value) { effects.location_fallbacks += 1; effects.artifact_requests += 1; } };
 const outputRowsValid = () => ({ valid: true, errors: [] });
 const outputRowsToLineItems = () => [{ description: "Synthetic current row", quantity: state.outputRows[0].quantity, unit: "sqm" }];
@@ -29071,6 +29089,10 @@ const syntheticApplySessionData = async data => { state.csrfToken = data.csrf_to
 const responseFor = (status, data) => ({ ok: status >= 200 && status < 300, status,
   json: async () => { if (scenario.malformed) throw new SyntaxError(CANARY); if (scenario.bodyAbort) throw new DOMException(CANARY, "AbortError"); return data; } });
 async function fetch(url, options) {
+  if (["/api/synthetic-prior.xlsx", "/api/synthetic-current.xlsx"].includes(url) && !options) {
+    effects.artifact_requests += 1;
+    return { ok: true, status: 200, headers: { get: () => null }, blob: async () => new Blob(["synthetic workbook"]) };
+  }
   assert(["/api/quote-sessions", "/api/jobs", "/api/log", "/api/session", "/api/jobs/job-synthetic-stable", "/api/line-items/normalize"].includes(url), "Non-synthetic transport denied");
   if (url === "/api/quote-sessions" && !options) { calls.push({ url, method: "GET" }); return responseFor(200, { quote_sessions: persisted ? [persisted] : [] }); }
   if (url === "/api/jobs/job-synthetic-stable") {
@@ -29230,7 +29252,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
   "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode",
-  "newClientErrorReference", "stringifyPricingReferenceJson", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
+  "newClientErrorReference", "stringifyPricingReferenceJson", "replyWasCut", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",
   "recordSavedExclusions", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "restorePendingReinclusions",
@@ -29245,7 +29267,7 @@ if (scenario.refreshBoundary) required.push("markPageUnloading");
 if (scenario.tentativeBoundary) required.push("handleBeforeUnload");
 const pricingReferenceShouldWarnBeforeUnload = () => false;
 if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
-if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction"); }
+if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
 if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
@@ -31803,7 +31825,7 @@ assert.ok(!standardHtml.includes(">High Quality<"));
         self.assertIn('confirmBasis();', js)
         next_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
         blocked_basis_body = js.split("function showBlockedBasisAction", 1)[1].split("function basisTagLabel", 1)[0]
-        self.assertIn('if (step === "basis") showBlockedBasisAction(reasonNow);', next_body)
+        self.assertIn('if (step === "basis" && !state.quoteViewOnly) showBlockedBasisAction(reasonNow);', next_body)
         self.assertIn("revealBlockedBasisAction();", blocked_basis_body)
         self.assertIn("function firstUnresolvedBasisLineRef", js)
         self.assertIn("function revealBlockedBasisAction", js)

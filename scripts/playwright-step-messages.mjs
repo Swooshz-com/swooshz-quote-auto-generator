@@ -1,7 +1,9 @@
 // Step messages you can see (#250): one popup at the bottom right shows them. An error stays until its X is pressed;
 // a warning fades by itself and never hides an error. Cases: an analysis that finds no booth (wrong upload), an Excel
 // refused because the quote's company profile was deleted, Next while offline or blocked, a save refused for its exchange
-// rate, Logout that did not go through, and files that cannot be used (Upload, company profile, logo, pricing import).
+// rate, Logout that did not go through, files that cannot be used (Upload, company profile, logo, pricing import), a
+// saved Excel that cannot be downloaded (Output and Dashboard) or a View PDF tab of one, Customer's Next with a field
+// missing, Confirm after a failed analysis, and a Dashboard quote that could not be opened or copied.
 // Each says its error code (docs/error-codes.md) on screen, on every try.
 // Synthetic data, mock provider, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
@@ -262,6 +264,33 @@ try {
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
   check(savedName === "quotation.xlsx" && !(await popup(page)).shown, "the saved Excel did not download once it was given", { savedName, popup: await popup(page) });
   result.savedFileGivenAgain = savedName;
+  // The same older link from the Dashboard says why over the Dashboard; Modify then reopens the quote.
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  // Cards toggle in and out of the selection: click until the saved quote is the only one selected.
+  const selectOnly = async (id) => {
+    for (let clicks = 0; clicks < 10; clicks += 1) {
+      const selected = await page.evaluate(() => dashboardSelectedSessionIds());
+      if (selected.length === 1 && selected[0] === id) return;
+      const other = selected.find((value) => value !== id);
+      await page.locator(`#dashboardSessionsList [data-quote-session-id="${other || id}"]`).first().click();
+    }
+    throw new Error("the saved quote could not be selected alone on the Dashboard");
+  };
+  await selectOnly(savedQuoteId);
+  await page.route("**/api/quote-sessions/*/download/xlsx*", oldLink);
+  await page.locator("#dashboardSelectedSessionPanel .dashboard-export-action-row").getByText("XLSX").first().click();
+  await waitForPopup(page).catch(() => {});
+  const dashboardFile = await popup(page);
+  await page.unroute("**/api/quote-sessions/*/download/xlsx*", oldLink);
+  check(dashboardFile.onScreen && /^This file is no longer available: .+ Code: NOT_FOUND\.$/.test(dashboardFile.text) && downloads.length === 1,
+    "a refused saved Excel is not said on the Dashboard", dashboardFile);
+  await close();
+  // The popup's X is a click outside the cards, which clears the selection.
+  await selectOnly(savedQuoteId);
+  await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]`).click();
+  await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+  await idle(page);
 
   // 4. Next on Customer with a field missing is greyed, but a press says why on screen, every press, also after the X
   // (#250); it used to be switched off, so a press said nothing.
@@ -378,18 +407,6 @@ try {
     && /Reference: ERR-[0-9A-F]{8}\. Code: ANALYSIS_FAILED\.$/.test(failed.text), "an ordinary analysis failure did not show in the popup", failed);
   if (failed.shown) await page.locator("#stepMessagePopupClose").click();
   result.analysisFailure = failed.text.replace(/ERR-[0-9A-F]{8}/, "ERR-…");
-  // 7b. Confirm on that quote says the failed analysis again, on every press, also after the X (#250, PR 587 G2 L5).
-  if (await page.evaluate(() => state.activeSidePanel) !== "basis") await page.evaluate(() => setSidePanel("basis", { force: true }));
-  for (const press of [1, 2]) {
-    await next.click({ force: true });
-    await waitForPopup(page).catch(() => {});
-    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
-    const again = await popup(page);
-    check(again.onScreen && again.text.startsWith("AI analysis failed. Please try again.") && / Code: ANALYSIS_FAILED\.$/.test(again.text),
-      "Confirm after a failed analysis is silent on press " + press, again);
-    await close();
-  }
-
   // 8. A pricing review error shows once; closed, it stays closed (and silent) on every step until its cause changes.
   await page.evaluate(() => {
     window.__stepMessageWrites = 0;
@@ -421,18 +438,7 @@ try {
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
 
-  // 9b. A saved file the Dashboard cannot get says why over the Dashboard, and a View PDF tab that opens a refused file
-  // reads it in plain words, not the server's JSON (#250).
-  const card = page.locator(`#dashboardSessionsList [data-quote-session-id="${savedQuoteId}"]`);
-  await card.click();
-  await page.route("**/api/quote-sessions/*/download/xlsx*", oldLink);
-  await page.locator("#dashboardSelectedSessionPanel .dashboard-export-action-row").getByText("XLSX").first().click();
-  await waitForPopup(page).catch(() => {});
-  const dashboardFile = await popup(page);
-  await page.unroute("**/api/quote-sessions/*/download/xlsx*", oldLink);
-  check(dashboardFile.onScreen && /^This file is no longer available: .+ Code: NOT_FOUND\.$/.test(dashboardFile.text) && !downloads.length,
-    "a refused saved Excel is not said on the Dashboard", dashboardFile);
-  await close();
+  // 9b. A View PDF tab that opens a refused file reads it in plain words, not the server's JSON (#250).
   const tab = await page.context().newPage();
   const tabAnswer = await tab.goto(`${run.server.baseUrl}/api/quote-sessions/${savedQuoteId}/view/pdf?publication=${"0".repeat(64)}`);
   const tabText = (await tab.locator("body").innerText()).trim();
@@ -450,9 +456,11 @@ try {
     await route.fulfill({ response, json: body });
   };
   const restoreMessage = () => page.locator("#dashboardSelectedSessionPanel .dashboard-restore-message").innerText({ timeout: 2000 }).catch(() => "");
-  for (const [label, action, said] of [["opened", "modify-session", /^This quote session does not have saved draft data to modify\. Code: STATE_CONFLICT\.$/],
-    ["copied", "duplicate-session", /^This quote session does not have saved draft data to duplicate\. Code: STATE_CONFLICT\.$/]]) {
-    await card.click();
+  // Copied first: once Modify opened the quote, Duplicate copies the page's own draft of it instead.
+  check(await page.evaluate((id) => state.quoteSessionId !== id, savedQuoteId), "the page still holds the saved quote, so Duplicate would copy its own draft");
+  for (const [label, action, said] of [["copied", "duplicate-session", /^This quote session does not have saved draft data to duplicate\. Code: STATE_CONFLICT\.$/],
+    ["opened", "modify-session", /^This quote session does not have saved draft data to modify\. Code: STATE_CONFLICT\.$/]]) {
+    await selectOnly(savedQuoteId);
     await page.route(`**/api/quote-sessions/${savedQuoteId}`, noDraft);
     await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="${action}"]`).click();
     await page.waitForFunction(() => !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
@@ -471,6 +479,29 @@ try {
     check(!after.message, `the old "could not open" message stayed after the quote was ${label} again`, after);
     (result.oldOpenMessageCleared ||= []).push(label);
   }
+
+  // 9d. After an analysis the AI failed (the server's local starter draft, which the mock AI never gives, so the page's own
+  // handler is given that answer), Confirm says the failure again on every press, also after the X (#250, PR 587 G2 L5).
+  // It used to stop first at the placeholder line the failure left ("Rows need a decision").
+  await selectOnly(savedQuoteId);
+  await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]`).click();
+  await page.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+  await idle(page);
+  await page.evaluate(() => showAiFailedDraftState({ status: "drafted", source: "local", ai_failed: true, error_reference: "ERR-0000ABCD" }));
+  const failedAnswer = await popup(page);
+  check(failedAnswer.onScreen && /^AI analysis failed\. .+ Code: ANALYSIS_FAILED\.$/.test(failedAnswer.text), "an analysis the AI failed was not said", failedAnswer);
+  if (failedAnswer.shown) await close();
+  for (const press of [1, 2]) {
+    await next.click({ force: true });
+    await waitForPopup(page).catch(() => {});
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    const again = await popup(page);
+    check(again.onScreen && /^AI analysis failed\. .+ Code: ANALYSIS_FAILED\.$/.test(again.text), "Confirm after a failed analysis did not say it on press " + press, again);
+    (result.confirmAfterFailedAnalysis ||= []).push(again.text);
+    await close();
+  }
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
 
   // Logout that does not go through says so on every try, also after the X, offline or refused.
   const refuseLogout = { offline: [(route) => route.abort("internetdisconnected"), "CONNECTION_LOST"],
