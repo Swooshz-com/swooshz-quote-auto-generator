@@ -1,0 +1,325 @@
+"""A quote service's price job grants catalogue prices for the reference it runs on (#334).
+
+One canned AI reply goes through the real analysis, pricing cores, generator and workbook; only the
+provider's HTTPS answer is made up. Every expected amount is a fixed figure: 12 sqm at 20.00 is
+240.00, and 9 % tax makes the printed total 261.60. The grants hold no database-specific code, so
+these run on SQLite; `test_quote_api_composition` walks one priced quote on PostgreSQL too. All data
+is synthetic.
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import dataclasses
+import io
+import json
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+from unittest import mock
+
+from tests import quote_steps_support as sup
+from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
+from tests.publication_storage_support import s
+from tests.test_generate_quote import cell_value
+from tests.test_quote_steps import StepsCases, deferral_draft
+from webapp import quote_service as qs
+from webapp import quote_steps
+
+REVISIONS = {"basis_revision": 1, "confirmed_basis_revision": 1}
+TO_BE_DISCUSSED = "Price to be discussed"
+
+
+def item(price=20.0, **changes):
+    """One saved row of a company reference; the generator prices from its cost and markup."""
+    return {"id": "workspace-row", "section": "Graphics", "description": "Workspace printed graphics",
+            "unit_hint": "sqm", "sale_unit_price": price, "internal_cost": price / 2, "markup_multiplier": 2.0,
+            **changes}
+
+
+COUNTER = item(100.0, id="counter-row", section="Furniture", description="Curved reception counter", unit_hint="nos")
+
+
+def canned(*graphics):
+    """The analysis: b1, which no reference row matches, and these graphics lines, or b2 for the catalogue's row.
+
+    A line is (id, wording, the catalogue id the AI names, quantity, unit)."""
+    draft = {**deferral_draft(), "analysis_findings": []}
+    if graphics:
+        draft["line_items"][1:] = [
+            {**draft["line_items"][1], "description": text, "pricing_keyword": keyword, "source_basis_line_id": line_id,
+             "quantity": quantity, "unit": unit} for line_id, text, keyword, quantity, unit in graphics]
+        draft["quote_basis_sections"][1]["lines"] = [
+            {**draft["quote_basis_sections"][1]["lines"][0], "id": line_id, "text": text, "pricing_keyword": keyword,
+             "quantity": quantity, "unit": unit} for line_id, text, keyword, quantity, unit in graphics]
+    return draft
+
+
+class Flow:
+    """One confirm-first service caller's drafted request; `printed` reads the stored workbook."""
+
+    def __init__(self, test, world, items=()):
+        self.test, self.world, self.charged = test, world, []
+        if items:
+            self.save_reference(world.authority.pricing_reference_id, *items)
+        self.context = dataclasses.replace(world.straight(), caller_policy="confirm_first")
+        self.rid = world.create(self.context).request_id
+        test.assertTrue(world.runner.run_once())
+        test.assertEqual(self.state(), "awaiting_confirmation")
+
+    def charge(self, connection, context, operation, *, check_only=False):
+        self.charged.append(operation)
+
+    def state(self):
+        return self.world.request(self.rid).state
+
+    def error(self):
+        with self.world.connections() as connection:
+            rows = connection.execute("select error_code from sqag_quote_jobs where request_id=? "
+                                      "order by created_at desc, job_id desc", (self.rid,)).fetchall()
+        return rows[0]["error_code"]
+
+    def price(self):
+        self.world.service.price(self.context, idempotency_key=self.world.key(), quote_request_id=self.rid, **REVISIONS)
+        self.test.assertTrue(self.world.runner.run_once())
+        return self.rows()
+
+    def rows(self):
+        data = self.world.request(self.rid).json("priced_json")
+        return None if data is None else {row["source_basis_line_id"]: row for row in data["line_items"]}
+
+    def grants(self):
+        return self.world.request(self.rid).json("priced_json")["price_grants"]
+
+    def export(self):
+        self.world.service.export(self.context, self.rid, idempotency_key=self.world.key(), formats=["xlsx"],
+                                  **REVISIONS)
+        self.test.assertTrue(self.world.runner.run_once())
+
+    def printed(self):
+        """{description: amount cell} of the stored workbook's lines, with its three totals."""
+        content, _digest = self.world.artifacts.files[(self.rid, "xlsx")]
+        with zipfile.ZipFile(io.BytesIO(content)) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        cells = {row: [cell_value(sheet, f"{column}{row}") for column in "BCDE"] for row in range(22, 60)}
+        lines = {service: amount for quantity, service, _total, amount in cells.values() if quantity and service}
+        totals = {label: float(amount) for _quantity, _service, label, amount in cells.values()
+                  if label and amount}
+        return lines, totals
+
+    def save_reference(self, reference_id, *items):
+        """Save a company reference in the caller's workspace with these rows."""
+        storage = self.world.fixture.storage
+        base = storage.pricing_reference_detail(self.world.authority.pricing_reference_id, source="company")
+        storage.save_pricing_reference({**base, "id": reference_id, "label": reference_id, "items": list(items)})
+
+    def switch(self, *items):
+        """Make another saved reference, holding these rows, the workspace's active one."""
+        self.save_reference("switched-reference", *items)
+        self.world.authority.pricing_reference_id = "switched-reference"
+
+
+class ServicePriceGrantsTest(unittest.TestCase):
+    normalize = StepsCases.normalize
+
+    @contextlib.contextmanager
+    def analysed(self, draft=None):
+        """A world whose AI gives this canned reply and whose workbooks the real generator makes."""
+        def reply(request):
+            return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"],
+                                                          json.dumps(draft or canned())))
+        with sup.composed_world() as world, sup.real_provider_path(world, reply) as provider:
+            world.fixture.generator.side_effect = sup.real_generator
+            world.sends = lambda: provider.sends
+            yield world
+
+    @contextlib.contextmanager
+    def flow(self, draft=None, items=()):
+        with self.analysed(draft) as world:
+            flow = Flow(self, world, items)
+            with mock.patch.object(world.authority, "charge", side_effect=flow.charge):
+                yield flow
+            self.assertEqual(world.sends(), 1, "a second paid call was made")
+
+    def test_a_straight_through_quote_prices_its_matched_line_and_stores_the_workbook(self):
+        with self.analysed() as world:
+            staff_rows = world.staff_rows()
+            rid = world.create(world.straight()).request_id
+            self.assertTrue(world.runner.run_once())
+            record = world.request(rid)
+            self.assertEqual(record.state, "completed")
+            flow = object.__new__(Flow)
+            flow.world, flow.rid = world, rid
+            self.assertEqual(flow.printed(), (
+                {"Workspace printed graphics": "240.0", "Synthetic raised platform": TO_BE_DISCUSSED},
+                {"Total": 240.0, "GST 9%": 21.6, "Total including GST": 261.6}))
+            totals = record.json("priced_json")["outcome"]["totals"]
+            self.assertEqual((totals["known_subtotal"], totals["priced_line_count"], totals["deferred_line_count"],
+                              totals["unresolved_line_count"]), (240.0, 1, 1, 0))
+            self.assertEqual((world.sends(), world.staff_rows()), (1, staff_rows))
+
+    def test_the_rows_are_the_ones_staff_get_for_the_same_analysis(self):
+        with self.flow() as flow:
+            flow.price()
+            record = flow.world.request(flow.rid)
+            basis, priced = record.json("basis_json"), record.json("priced_json")
+            receipts = {row_id: row["deferred_pricing"] for row_id, row in flow.rows().items() if "deferred_pricing" in row}
+            body = {**flow.world.steps._payload(record), **quote_steps.confirmed_basis(basis),
+                    "session_id": quote_steps.deferral_session_id(record),
+                    "quote_basis_sections": priced["quote_basis_sections"]}
+            body["line_items"] = [{**row, "deferred_pricing": receipts[row["source_basis_line_id"]]}
+                                  if row["source_basis_line_id"] in receipts else row for row in body["line_items"]]
+            sealed = {**body, "pricing_analysis_seal": basis["pricing_analysis_seal"]}
+            status, response = self.normalize(flow.world, sealed)
+            self.assertEqual((status, json.loads(response)["line_items"]), (200, priced["line_items"]))
+            # A browser cannot hand the server a grant of its own.
+            for forged in (flow.grants(), {"ledger": {}, "seal_grants": flow.grants()}):
+                status, response = self.normalize(flow.world, {**body, "_service_price_grants": forged})
+                rows = {row["source_basis_line_id"]: row for row in json.loads(response)["line_items"]}
+                self.assertEqual((status, rows["b2"]["status"]), (200, "unmatched"))
+                self.assertNotIn("unit_price_override", rows["b2"])
+
+    def test_pricing_again_uses_only_the_reference_the_price_job_runs_on(self):
+        # PR 561 G2 L1: with grants fixed at the draft, pricing again left the line unmatched and the
+        # export ended NEEDS_INPUT. 12 sqm at 41.00 is 492.00; with 9 % tax 536.28.
+        with self.flow() as flow:
+            own = flow.world.authority.pricing_reference_id
+            self.assertEqual(flow.price()["b2"]["unit_price_override"], 20.0)
+            for name, reference_id, row, change in (
+                    ("its price was edited", own, item(33.5), lambda row: flow.save_reference(own, row)),
+                    ("another reference, same id", "switched-reference", item(37.0), flow.switch),
+                    ("another reference, other id", "switched-reference", item(41.0, id="renumbered-7"), flow.switch)):
+                with self.subTest(reference=name):
+                    change(row)
+                    charged = list(flow.charged)
+                    with self.assertRaises(qs.ServiceError) as refused:
+                        flow.export()
+                    self.assertEqual((refused.exception.code, flow.charged), ("BASIS_STALE", charged))
+                    self.assertEqual(flow.price()["b2"]["unit_price_override"], row["sale_unit_price"])
+                    grant = flow.grants()["b2"]["grant"]
+                    self.assertEqual((grant["reference_id"], grant["catalog_item_id"]), (reference_id, row["id"]))
+            flow.export()
+            self.assertEqual(flow.state(), "completed", flow.error())
+            lines, totals = flow.printed()
+            self.assertEqual((lines["Workspace printed graphics"], totals["Total"], totals["Total including GST"]),
+                             ("492.0", 492.0, 536.28))
+
+    def test_a_line_whose_item_the_reference_no_longer_has_is_priced_later(self):
+        # An id alone is no match: two references can use one id for different items. The line goes back
+        # to the wording it was measured in.
+        draft = canned(("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"),
+                       ("b3", "Workspace printed graphics with a fabric finish", "workspace-row", 5, "sqm"),
+                       ("b4", "Curved reception counter", "counter-row", 2, "nos"))
+        truss = dict(price=977.0, description="Hanging steel truss", section="Rigging", unit_hint="nos")
+        with self.flow(draft, (item(), COUNTER)) as flow:
+            self.assertEqual(set(flow.price()), {"b1", "b2", "b3", "b4"})
+            self.assertEqual(set(flow.grants()), {"b2", "b3", "b4"})
+            for name, row in (("the item is gone", item(**truss, id="truss-row")),
+                              ("another item has its id", item(**truss))):
+                with self.subTest(case=name):
+                    flow.switch(row, COUNTER)
+                    rows = flow.price()
+                    self.assertEqual(set(flow.grants()), {"b4"})
+                    self.assertFalse({"unit_price_override", "catalog_unit_price"} & (rows["b2"].keys() | rows["b3"].keys()))
+            flow.export()
+            self.assertEqual(flow.state(), "completed", flow.error())
+            self.assertEqual(flow.printed()[0], {
+                "Synthetic raised platform": TO_BE_DISCUSSED, "Workspace printed graphics": TO_BE_DISCUSSED,
+                "With a fabric finish": TO_BE_DISCUSSED, "Curved reception counter": "200.0"})
+
+    def test_the_ai_reply_never_decides_a_price(self):
+        # Another client's item id and an invented one give no price; nor does a price the AI wrote.
+        draft = canned(("b2", "Illuminated tower", "another-client-row", 12, "sqm"),
+                       ("b3", "Hanging light ring", "invented-row", 3, "nos"),
+                       ("b4", "Curved reception counter", "counter-row", 2, "nos"))
+        for row in draft["line_items"][1:]:
+            row.update(display_price="1.00", price_mode="Priced")
+        with self.analysed(draft) as world:
+            storage = world.fixture.storage
+            foreign = copy.copy(storage)
+            foreign.workspace_id = "ws-another-client"
+            base = storage.pricing_reference_detail(world.authority.pricing_reference_id, source="company")
+            foreign.save_pricing_reference({**base, "id": "another-client-reference", "items": [
+                item(5.0, id="another-client-row", description="Illuminated tower")]})
+            flow = Flow(self, world, (item(), COUNTER))
+            flow.price()
+            self.assertEqual(set(flow.grants()), {"b4"})
+            flow.export()
+            self.assertEqual(flow.state(), "completed", flow.error())
+            self.assertEqual(flow.printed()[0], {
+                "Synthetic raised platform": TO_BE_DISCUSSED, "Illuminated tower": TO_BE_DISCUSSED,
+                "Hanging light ring": TO_BE_DISCUSSED, "Curved reception counter": "200.0"})
+
+    def test_a_line_measured_in_another_unit_is_left_for_a_person(self):
+        with self.flow(canned(("b2", "Workspace printed graphics", "workspace-row", 12, "nos"))) as flow:
+            flow.price()
+            self.assertEqual(flow.grants(), {})
+            flow.export()
+            self.assertEqual((flow.state(), flow.error(), flow.world.artifacts.files), ("needs_input", "NEEDS_INPUT", {}))
+
+    def test_a_line_the_price_job_returns_no_row_for_stops_the_quote(self):
+        # The reference holds a near match for b2, so the server offers no "price later" for it and prices no
+        # row. b4 is priced, so without the check this quote would be stored with b2 silently missing.
+        draft = canned(("b2", "Curved lightbox tower", "", 12, "sqm"),
+                       ("b4", "Curved reception counter", "counter-row", 2, "nos"))
+        with self.flow(draft, (item(), {**COUNTER, "section": "Graphics"})) as flow:
+            rows = flow.price()
+            self.assertEqual((set(rows), rows["b4"]["unit_price_override"]), ({"b1", "b4"}, 100.0))
+            flow.export()
+            self.assertEqual((flow.state(), flow.error(), flow.world.artifacts.files), ("needs_input", "NEEDS_INPUT", {}))
+
+    def test_a_changed_price_or_grant_in_the_stored_rows_prints_nothing(self):
+        def price(data):
+            for row in data["line_items"]:
+                if row["source_basis_line_id"] == "b2":
+                    row.update(unit_price_override=1.0, effective_unit_price=1.0, catalog_unit_price=1.0)
+                    row["pricing_authority"]["price"] = 1.0
+
+        def grant(**changes):
+            return lambda data: data["price_grants"]["b2"]["grant"].update(changes)
+        with self.flow() as flow:
+            flow.price()
+            record = flow.world.request(flow.rid)
+            for name, change, state in (
+                    ("nothing", lambda data: None, "ok"), ("the price", price, "needs_input"),
+                    ("no grants", lambda data: data.pop("price_grants"), "needs_input"),
+                    ("another reference's grant", grant(catalog_digest="sha256:" + "0" * 64), "needs_input"),
+                    ("another item's grant", grant(catalog_item_id="another-row"), "needs_input"),
+                    ("a grant that was withdrawn", grant(state="superseded"), "needs_input"),
+                    ("a damaged grant", grant(catalog_unit=None), "needs_input")):
+                with self.subTest(changed=name):
+                    data = record.json("priced_json")
+                    change(data)
+                    flow.world.artifacts.files.clear()
+                    outcome = flow.world.steps.export(
+                        dataclasses.replace(record, priced_json=json.dumps(data)), ("xlsx",), record.tax_rate)
+                    self.assertEqual((outcome.status, len(flow.world.artifacts.files)), (state, int(state == "ok")))
+
+    def test_only_this_workspaces_unchanged_seal_grants_a_price(self):
+        with self.flow() as flow:
+            record = flow.world.request(flow.rid)
+            basis, auth = record.json("basis_json"), flow.world.fixture.auth
+            payload = {**flow.world.steps._payload(record), **quote_steps.confirmed_basis(basis)}
+            payload = s.payload_pinned_to_price_list(payload, s.service_price_list(payload, auth))
+            seal, grants = basis["pricing_analysis_seal"], flow.world.cores.grants
+            self.assertEqual(set(grants.issue(payload, seal, auth)[1]), {"b2"})
+            changed = copy.deepcopy(seal)
+            changed["rows"][0]["quantity"] = 99
+            body = {key: value for key, value in seal.items() if key != "mac"}
+            foreign = {**body, "mac": s.pricing_analysis_seal_mac(
+                s.pricing_analysis_seal_key(), json.dumps(["database", "ws-another-client", ""]), body)}
+            for name, other in (("changed", changed), ("another workspace's", foreign), ("missing", None)):
+                with self.subTest(seal=name):
+                    self.assertEqual(grants.issue(payload, other, auth), (payload, {}))
+
+    def test_a_price_job_whose_reference_is_gone_is_refused(self):
+        with self.flow() as flow:
+            flow.world.service.price(flow.context, idempotency_key=flow.world.key(), quote_request_id=flow.rid, **REVISIONS)
+            self.assertTrue(flow.world.fixture.storage.delete_pricing_reference(flow.world.authority.pricing_reference_id))
+            self.assertTrue(flow.world.runner.run_once())
+            self.assertEqual((flow.state(), flow.error(), flow.rows()),
+                             ("needs_input", "PRICING_REFERENCE_UNAVAILABLE", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

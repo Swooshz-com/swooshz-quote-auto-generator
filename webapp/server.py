@@ -26064,6 +26064,10 @@ def pricing_ledger_view_for_payload(
     storage: Any = None,
 ) -> PricingLedgerView:
     """The server's current grants for the quote a request names, plus a fresh unsaved analysis seal."""
+    held = payload.get("_service_price_grants")
+    if isinstance(held, PricingLedgerView):
+        # A quote-service job: the grants its price job issued. Request JSON can never hold this type.
+        return held
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
     session_id = safe_quote_session_id(session.get("session_id"), "")
     metadata: dict[str, Any] = {}

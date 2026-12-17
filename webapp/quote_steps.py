@@ -18,8 +18,9 @@ database stage right before the analysis, before the page batches (sent from poo
 before each send on its own thread.
 
 The price step keeps, with its rows, the basis and the pricing-reference rows (`price_list`) they
-were priced on, internal costs included, and their #334 quote outcome,
-which the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). Every
+were priced on, internal costs included, the catalogue price grants it issued on that list
+(`webapp/service_price_grants.py`), which the export prints by, and their #334 quote outcome, which
+the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). Every
 request, straight-through or confirm-first, accepts each line the server offers to price later when
 its basis is priced, as the staff page's accept does, so it reaches export with that line "to be
 discussed" and no line drops out (`deferral_session_id`).
@@ -49,6 +50,7 @@ import zipfile
 
 from webapp import model_intake
 from webapp.quote_service import RequestRecord, ServiceError, StepOutcome
+from webapp.service_price_grants import ServicePriceGrants
 
 
 ARTIFACT_FILES = {"xlsx": ("quotation.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
@@ -119,6 +121,7 @@ class FeatureCores:
     # price_list(payload, auth_session): the live rows with their digest, as the request keeps them, or None.
     price_list: Callable[..., dict[str, Any] | None]
     pin_price_list: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]  # run a payload on those rows
+    grants: ServicePriceGrants  # the catalogue prices a price job may use, held for its export
 
     @classmethod
     def from_server(cls, server) -> "FeatureCores":
@@ -147,6 +150,7 @@ class FeatureCores:
             defer=server.project_deferred_pricing,
             price_list=server.service_price_list,
             pin_price_list=server.payload_pinned_to_price_list,
+            grants=ServicePriceGrants(server),
         )
 
 
@@ -373,7 +377,9 @@ class FeatureSteps:
         price_list = self._cores.price_list(payload, auth_session)
         if price_list is None:
             return _needs("PRICING_REFERENCE_UNAVAILABLE")
-        payload = self._accept_price_later(request, self._cores.pin_price_list(payload, price_list), auth_session)
+        payload, grants = self._cores.grants.issue(
+            self._cores.pin_price_list(payload, price_list), basis.get("pricing_analysis_seal"), auth_session)
+        payload = self._accept_price_later(request, self._cores.grants.hold(payload, grants), auth_session)
         pricing = self._cores.price(payload, auth_session)
         if pricing.blocked is not None:
             # Every refusal of the pricing chain is the reference's: review, exchange rate or authority.
@@ -383,7 +389,7 @@ class FeatureSteps:
         outcome = self._cores.outcome({"project": project, "quote_basis_sections": sections,
                                        "line_items": pricing.line_items})
         return StepOutcome("ok", {"line_items": pricing.line_items, "quote_basis_sections": sections,
-                                  "outcome": outcome, "price_list": price_list})
+                                  "outcome": outcome, "price_list": price_list, "price_grants": grants})
 
     def _accept_price_later(self, request, payload, auth_session):
         """Accept each line the server offers to price later, as the staff page's accept does.
@@ -433,11 +439,14 @@ class FeatureSteps:
             # The basis the rows were priced on, with any line accepted to be priced later.
             payload["quote_basis_sections"] = priced["quote_basis_sections"]
         payload["session_id"] = deferral_session_id(request)
+        if unpriced_row_ids(basis, priced):
+            return _needs("NEEDS_INPUT")
         # Admission checked the live rows were still these; an edit since then does not reach this export.
         # While they are the same, the live copy is used, for the reference's current tax label.
         live = self._cores.price_list(payload, auth_session)
         payload = self._cores.pin_price_list(
             payload, live if live is not None and live["digest"] == price_list["digest"] else price_list)
+        payload = self._cores.grants.hold(payload, priced.get("price_grants"))
         payload = self._cores.generation_defaults(payload, auth_session)
         if request.auth_mode == "service" and isinstance(payload.get("rich_text"), dict):
             # The staff defaults fill in every rich text the profile holds, another client's included.
@@ -642,6 +651,17 @@ def deferral_session_id(request: RequestRecord) -> str:
     digest = hashlib.sha256("\0".join(("sqag.quote-service.deferral.v1", request.workspace_id,
                                          request.request_id)).encode("utf-8")).hexdigest()
     return "quote-svc-" + digest[:40]
+
+
+def unpriced_row_ids(basis: dict[str, Any], priced: dict[str, Any]) -> set[str]:
+    """The drafted rows the price job returned no row for.
+
+    The server prices only approved lines, so a line it neither priced nor offered to price later
+    (the reference has a near match a person should look at) has no row. The staff page shows that
+    line as still to settle; a service quote stops for a person instead of printing without it."""
+    drafted, kept = ({row.get("source_basis_line_id") for row in source.get("line_items") or [] if isinstance(row, dict)}
+                     for source in (basis, priced))
+    return {row_id for row_id in drafted - kept if row_id}
 
 
 def confirmed_basis(basis: dict[str, Any]) -> dict[str, Any]:
