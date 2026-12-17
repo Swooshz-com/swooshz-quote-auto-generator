@@ -22,7 +22,7 @@ async function generationOutputCases() {
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
-    + '\nvar draftFileContents = { noteServerFiles() {}, holdsBackList() { return false; }, async load() {},'
+    + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
     + ' noteCopy(...copy) { this.copy = copy; }, copySourceFor() { return ""; } };';
   const productionSource = constants + '\n' + functions.join('\n');
   function productionContext() {
@@ -266,8 +266,9 @@ async function resumedPdfStatusCases() {
       showGeneratedExportReadyModal: () => { calls.modalAttempt++; const ready = !!state.pdfFile; if (ready) calls.readyShown++; return ready; },
     });
     vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages',
-      'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement',
-      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB, context);
+      'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
+      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB
+      + '\nvar draftFileContents = { listIsOwed() { return false; } };', context);
     await context.resumeSavedJob();
     assert.equal(state.pricingDraftVersion, scenario === 'stale_no_entry' ? anotherVersion
       : scenario === 'postcommit_warning' ? submittedVersion : committedVersion, 'Generation can only acknowledge its submitted draft');

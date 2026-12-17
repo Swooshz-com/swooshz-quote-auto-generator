@@ -2125,7 +2125,7 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
         return quoteSessionDraftIsConfirmed(
           sessionId,
           quoteSessionDraftComparisonKey(draftState),
-          quoteSessionDraftFileComparisonKey(draftFiles),
+          draftFiles,
         );
       }, null, { timeout: 15000 });
     } catch (error) {
