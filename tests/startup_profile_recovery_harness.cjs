@@ -66,6 +66,7 @@ async function check(mode) {
     resumeDashboardOperation: async () => calls.push(['resume-dashboard']),
     loadQuoteDashboard: async () => calls.push(['load-dashboard']),
     restoreRestorableOverlay: () => calls.push(['overlay']),
+    withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
     // A restored quote this page cannot save says so once at the end of boot (#209).
     quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; } },

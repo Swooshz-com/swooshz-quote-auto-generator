@@ -2815,6 +2815,7 @@ class WebappServerTest(unittest.TestCase):
             "status": "blocked",
             "errors": [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE],
             "quoteCommercialReview": expected_review,
+            "error_code": "PRICING_REFERENCE_UNAVAILABLE",
         }
         jobs_before = copy.deepcopy(webapp.JOBS)
         with LocalRunnerServer() as runner:
@@ -3266,6 +3267,7 @@ class WebappServerTest(unittest.TestCase):
             "status": "blocked",
             "errors": [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE],
             "quoteCommercialReview": expected_review,
+            "error_code": "PRICING_REFERENCE_UNAVAILABLE",
         }
         jobs_before = copy.deepcopy(webapp.JOBS)
         with LocalRunnerServer() as runner:
@@ -8362,7 +8364,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(response["status"], 502)
         self.assertEqual(
             response["body"],
-            {"status": "blocked", "errors": ["Platform launch could not be completed."]},
+            {"status": "blocked", "errors": ["Platform launch could not be completed."], "error_code": "CAPACITY_UNAVAILABLE"},
         )
         warm.assert_called_once_with()
         register.assert_called_once()
@@ -8459,7 +8461,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     headers = {"Origin": env["SQAG_PLATFORM_BASE_URL"]}
                     first, second = (self.http_json(runner, "POST", path, headers=headers) for _ in range(2))
                     self.assertNotEqual(first["status"], 429)
-                    self.assertEqual((second["status"], second["body"]), (429, {"status": "blocked", "errors": [message]}))
+                    self.assertEqual((second["status"], second["body"]), (429, {"status": "blocked", "errors": [message], "error_code": "RATE_LIMITED"}))
                     logs.assert_any_call("abuse_signal", {"reason": "rate_limit", "path": path, "status": 429})
 
     def test_platform_finalization_rate_limit_blocks_platform_request_amplification(self):
@@ -9868,7 +9870,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             self.assertEqual(response.status, 403)
                             self.assertEqual(
                                 body,
-                                {"status": "blocked", "errors": ["Platform launch could not be completed."]},
+                                {"status": "blocked", "errors": ["Platform launch could not be completed."], "error_code": "SCOPE_DENIED"},
                             )
                             self.assertIsNone(response.getheader(webapp.PLATFORM_FINALIZATION_HANDLE_HEADER))
                             self.assertIsNone(response.getheader("Set-Cookie"))
@@ -12322,7 +12324,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         })
 
         self.assertTrue(result["errors"])
-        self.assertIn("invalid cell reference", " ".join(result["errors"]))
+        self.assertEqual(result["error_code"], "FILE_UNREADABLE")
 
     def test_xlsx_rows_for_ai_uses_real_excel_column_labels(self):
         raw = xlsx_with_sheet_rows([
@@ -12368,6 +12370,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         self.assertTrue(result["errors"])
         self.assertIn("too large", " ".join(result["errors"]))
+        self.assertEqual(result["error_code"], "UPLOAD_LIMIT_EXCEEDED")
 
     def test_pricing_reference_validate_endpoint_rejects_malicious_xlsx_safely(self):
         raw = xlsx_with_single_cell("AAAAAA1", "section")
@@ -12391,7 +12394,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             response = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
 
         self.assertTrue(response["errors"])
-        self.assertIn("invalid cell reference", " ".join(response["errors"]))
+        self.assertEqual(response["error_code"], "FILE_UNREADABLE")
 
     def test_session_endpoint_includes_current_permissions(self):
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
@@ -16440,7 +16443,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                         runner,
                         "/api/quote-sessions/quote-run466-partial/download/pdf",
                     ),
-                    (404, b'{\n  "error": "Not found"\n}'),
+                    (404, b'{\n  "error": "Not found",\n  "error_code": "NOT_FOUND"\n}'),
                 )
                 partial_followup_response = self._post_local_quote_session(
                     runner,
@@ -17095,7 +17098,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     self.assertEqual(persistent_status, 503, persistent_body)
                     self.assertEqual(
                         persistent_body["error_code"],
-                        "post_commit_projection_failed",
+                        "RESULT_NOT_READY",
                     )
                     persistent_metadata = webapp.read_quote_session_metadata("quote-run472")
                     persistent_publication_id = persistent_metadata["publication"]["active_publication_id"]
@@ -23326,6 +23329,7 @@ function fileToText(file) { return Promise.resolve(file.text); }
 function applyQuoteDetails(defaults) { appliedDefaults = defaults; }
 function renderPresetStatus(message = "") { statuses.push(message); }
 function clearGeneratedQuoteState() { clearedGeneratedState = true; }
+function renderMessages() {}
 function invalidateGeneratedExportsForPresentationChange() {}
 function setWorkflowStage(stage) { workflowStage = stage; }
 function updatePresetButtons() { buttonUpdates += 1; }
@@ -23803,6 +23807,7 @@ eval([
   "renderSelectedPricingReferenceSummary",
   "quoteCommercialSnapshotPricingBasis",
   "renderProfileOptions",
+  "nextStepBlockReason",
   "updateSidePanelNav",
   "customerNextBlockReason",
   "pendingPricingReference",
@@ -23949,7 +23954,7 @@ function activeSidePanelIndex() { return Math.max(0, SIDE_PANEL_SEQUENCE.indexOf
 function hasReferenceFilesForNavigation() { return state.images.some((image) => image?.data_url || image?.session_file_key || image?.name); }
 function hasReferenceFilesForAnalysis() { return state.images.some((image) => image?.data_url); }
 
-eval(extractFunction("updateSidePanelNav"));
+eval(["nextStepBlockReason", "updateSidePanelNav"].map(extractFunction).join("\n"));
 
 updateSidePanelNav();
 assert.strictEqual(elements.analyseAgainButton.hidden, false);
@@ -28020,6 +28025,7 @@ function setResultStatus() {}
 function setWorkflowStage(value) { state.workflowStage = value; }
 function showAiFailureBanner() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function restoredQuoteSessionSidePanel() { return "images"; }
 function setSidePanel() {}
 function renderQuoteCommercialReviewState() {}
@@ -28310,6 +28316,7 @@ function setResultStatus() {}
 function setWorkflowStage(value) { state.workflowStage = value; }
 function showAiFailureBanner() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function restoredQuoteSessionSidePanel() { return "images"; }
 function setSidePanel() {}
 function renderQuoteCommercialReviewState() {}
@@ -28581,6 +28588,7 @@ function setResultStatus() {}
 function setWorkflowStage(value) { state.workflowStage = value; }
 function showAiFailureBanner() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function restoredQuoteSessionSidePanel() { return "images"; }
 function setSidePanel() {}
 function renderQuoteCommercialReviewState() {}
@@ -29289,7 +29297,7 @@ if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowser
 if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
-  "applyQuoteSessionSnapshot", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
+  "applyQuoteSessionSnapshot", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
   "dashboardDraftPayloadIsReferenceFile", "dashboardDraftLogoSessionFileKey",
   "dashboardDraftImagePayloadMatches", "dashboardDraftImageFileFieldsMatch", "quoteCommercialSnapshotRawValues", "normalizeQuoteCommercialSnapshot",
   "quoteCommercialSnapshotPricingBasis", "quoteCommercialStrictDataEqual", "quoteCommercialRestorationReviewReason",
@@ -29883,7 +29891,8 @@ async function act() {
                             self.assertEqual(result["status"], 200 if admitted else 413)
                             self.assertEqual(save.call_count, int(admitted))
                             if not admitted:
-                                self.assertEqual(result["body"], {"status": "blocked", "errors": [message], "limit_message": message})
+                                self.assertEqual(result["body"], {"status": "blocked", "errors": [message], "limit_message": message,
+                                                                  "error_code": "UPLOAD_LIMIT_EXCEEDED"})
                 # One file listed twice is stored once, and a PDF the server cannot count is kept as before
                 # (the analysis checks it).
                 for draft_files in (files(60) * 2, [damaged]):
@@ -33673,7 +33682,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("state.basisConfirmed = false;", confirm_body)
         self.assertIn('refreshed.data?.status === "conflict"', confirm_body)
         self.assertIn("PRICING_SELECTION_STALE_MESSAGE", confirm_body)
-        self.assertIn("showBlockedBasisAction(message, title);", confirm_body)
+        self.assertIn("showBlockedBasisAction(message, title, code);", confirm_body)
         self.assertNotIn("Pricing refresh unavailable", confirm_body)
         missing_branch = confirm_body.split("if (missing.length)", 1)[1].split("state.isPreparingOutput", 1)[0]
         confirm_block_branch = confirm_body.split("if (confirmBlockReason)", 1)[1].split("if (state.aiFailed)", 1)[0]

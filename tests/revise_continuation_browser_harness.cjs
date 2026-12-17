@@ -238,7 +238,7 @@ function resetBasis() {
   assert.strictEqual(state.basisChat.completionNotice.kind, "error");
   request = await send("5 m wide please", { blocked: BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE });
   assert.strictEqual(request.continues_job_id, open);
-  assert.strictEqual(state.basisChat.completionNotice.message, BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE);
+  assert.strictEqual(state.basisChat.completionNotice.message, BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE + " Code: NEEDS_INPUT.");
   assert.strictEqual(state.basisChat.completionNotice.continuation, undefined);
   request = await send("Feature wall 5m W x 3m H", { result: ANSWER });
   assert.ok(!("continues_job_id" in request), "a refused question is not sent again");

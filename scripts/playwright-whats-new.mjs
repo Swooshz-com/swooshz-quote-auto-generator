@@ -220,7 +220,7 @@ try {
     // the one just seen, so a reader that dropped only the bad entry, or stopped at it, would show a card and the dot.
     // Only a well-formed ERR- reference is ever shown.
     const list = (entries) => ({ status: 200, body: JSON.stringify({ entries }) });
-    const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected.";
+    const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Code: INTERNAL_ERROR.";
     const cases = [
       ["bad month", list([NEWER, note("2026-13-01", "Bad month", ["A point."])])],
       ["bad day", list([NEWER, note("2026-11-32", "Bad day", ["A point."])])],
@@ -733,7 +733,7 @@ try {
     seen = await view(page);
     check("error replaces loading", seen.notice === ERROR_TEXT + " Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR.", seen);
     for (const [name, answer, notes, expected] of [
-      ["retry, reply lost", "dropped", null, ERROR_TEXT],
+      ["retry, reply lost", "dropped", null, ERROR_TEXT + " Code: CONNECTION_LOST."],
       ["retry, fails again", null, null, ERROR_TEXT + " Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR."],
       ["retry, no notes", null, { entries: [] }, "No updates yetChanges show here after each update to the app."],
     ]) {

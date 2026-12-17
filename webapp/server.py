@@ -7779,9 +7779,9 @@ def validate_xlsx_zip_limits(zf: zipfile.ZipFile) -> None:
     for info in zf.infolist():
         total_uncompressed += info.file_size
         if info.file_size > MAX_PRICING_REFERENCE_XLSX_ENTRY_BYTES:
-            raise ValueError("Pricing reference XLSX XML parts are too large.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
         if total_uncompressed > MAX_PRICING_REFERENCE_XLSX_TOTAL_UNCOMPRESSED_BYTES:
-            raise ValueError("Pricing reference XLSX expands to too much XML data.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
 
 
 def read_xlsx_xml_entry(zf: zipfile.ZipFile, name: str) -> bytes:
@@ -7790,7 +7790,7 @@ def read_xlsx_xml_entry(zf: zipfile.ZipFile, name: str) -> bytes:
     except KeyError as exc:
         raise KeyError(name) from exc
     if info.file_size > MAX_PRICING_REFERENCE_XLSX_ENTRY_BYTES:
-        raise ValueError("Pricing reference XLSX XML parts are too large.")
+        raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
     return zf.read(info)
 
 
@@ -8735,6 +8735,9 @@ def versioned_index_html() -> bytes:
         body,
     )
     return body.encode("utf-8")
+
+
+PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE = "This workbook is too large to read. Remove sheets or rows that are not prices, then upload it again."
 
 
 class UploadTooLargeError(ValueError):
@@ -19200,7 +19203,7 @@ def pricing_reference_authority_blocked_result(
     *,
     job_id: str = "",
 ) -> dict[str, Any]:
-    result: dict[str, Any] = {"status": "blocked", "errors": list(errors)}
+    result: dict[str, Any] = {"status": "blocked", "errors": list(errors), "error_code": "PRICING_REFERENCE_UNAVAILABLE"}
     if job_id:
         result["job_id"] = job_id
     review = pricing_reference_authority_review(payload, auth_session=auth_session)
@@ -29746,10 +29749,12 @@ def protected_ai_draft_blocked_result(error_reference: str, exc: BaseException |
         "status": "blocked",
         "errors": generic_referenced_errors(error_reference),
         "error_reference": clean_text(error_reference),
+        "error_code": "ANALYSIS_FAILED",
     }
     # An answer with nothing quotable (no booth found) lets the page ask for booth renders instead of "Failed".
     if getattr(exc, "diagnostics", {}).get("normalization_rule") == NO_USABLE_QUOTE_BASIS_RULE:
         result["reason_code"] = "no_quote_basis"
+        result["error_code"] = error_codes.reason_code("no_quote_basis")
     return result
 
 
@@ -35846,7 +35851,7 @@ def create_job(
             return {"status": "blocked", "errors": ["Generation draft version is invalid."]}
     preflight_block = quote_job_preflight(payload, normalized_type, auth_session)
     if preflight_block:
-        return preflight_block[0]
+        return with_refusal_code(*preflight_block)
     generation_run_id = ""
     validated_session_id = ""
     def blocked(
@@ -35896,7 +35901,7 @@ def create_job(
             existing = JOBS.get(requested_job_id)
             if existing:
                 if resume_rejected(existing):
-                    return {"status": "blocked", "errors": ["Job request could not be resumed."]}
+                    return with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid")
                 existing = copy.deepcopy(existing)
         if existing:
             return projected_public_job(existing, auth_session)
@@ -35978,12 +35983,12 @@ def create_job(
         if revise_refusal:
             rule, message = revise_refusal
             write_local_log("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule})
-            return {"status": "blocked", "errors": [message]}
+            return {"status": "blocked", "errors": [message], "error_code": "NEEDS_INPUT"}
         conversation, rule = revise_continuation_admission(payload, visibility_context, spend_identity)
         sweep_expired_revise_records()
         if rule:
             write_local_log("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule})
-            return {"status": "blocked", "errors": [REVISE_CONTINUATION_REFUSED_MESSAGE]}
+            return {"status": "blocked", "errors": [REVISE_CONTINUATION_REFUSED_MESSAGE], "error_code": "NEEDS_INPUT"}
         if conversation is not None:
             payload = dict(payload)
             payload[REVISE_CONVERSATION_KEY] = conversation
@@ -36016,6 +36021,7 @@ def create_job(
                 "job_id": job_id,
                 "status": "blocked",
                 "errors": ["Analysis evidence storage is unavailable."],
+                "error_code": "CAPACITY_UNAVAILABLE",
             }
     if generation_run_id:
         payload = dict(payload)
@@ -38069,7 +38075,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 if image_error:
                     errors = safe_error_messages([image_error])
                     write_local_log("draft_blocked", {"errors": errors})
-                    self.send_json({"status": "blocked", "errors": errors}, status=400)
+                    code = "UPLOAD_LIMIT_EXCEEDED" if image_limit_error(payload) else "NEEDS_INPUT"
+                    self.send_json({"status": "blocked", "errors": errors, "error_code": code}, status=400)
                     return
                 try:
                     pricing_reference_error = pricing_reference_authority_error(
@@ -38133,13 +38140,13 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     binding = bind_quote_spend(payload, auth_session, "draft")
                     requested_job_id = clean_text(self.headers.get("Idempotency-Key"))
                     if requested_job_id and not re.fullmatch(r"job-[A-Za-z0-9_-]{8,80}", requested_job_id):
-                        self.send_json({"status": "blocked", "errors": ["Job request could not be resumed."]}, status=400)
+                        self.send_json(with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid"), status=400)
                         return
                     if binding is None:
                         ensure_unbound_spend_request_is_new(requested_job_id, auth_session)
                     spend = claim_quote_spend(binding, requested_job_id or f"job-{secrets.token_hex(12)}")
                     if binding is not None and spend is None:
-                        self.send_json({"status": "blocked", "errors": ["Job request could not be resumed."]}, status=409)
+                        self.send_json(with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid"), status=409)
                         return
                     token = QUOTE_SPEND_CONTEXT.set(spend)
                     try:

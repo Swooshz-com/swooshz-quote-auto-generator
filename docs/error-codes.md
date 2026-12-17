@@ -74,6 +74,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
 | Quote Basis | Confirm refused: lines to decide, too many selections, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
+| Quote Company, Quote Basis | Next or Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
 | Quote Basis | Pricing review needed | Message only | PRICING_REFERENCE_UNAVAILABLE |
 | Revise basis line | AI failed, unusable reply, refused message | Message only | ANALYSIS_FAILED, NEEDS_INPUT |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |

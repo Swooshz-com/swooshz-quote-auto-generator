@@ -1822,6 +1822,9 @@ function showAiFailureBanner(message = "") {
   renderMessages([withErrorCode(text, "ANALYSIS_FAILED")], "error", { source: "analysis" });
 }
 
+// Heads a refusal that is not about the AI analysis.
+const STEP_BLOCKED_TITLE = "This step is blocked.";
+
 // A step that was refused says what it needs; without a code of its own it waits for something from staff.
 function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", title = "AI analysis blocked.", code = "") {
   const detail = String(message || "").replace(/^AI analysis blocked\.?\s*/i, "").trim() || "Complete the required details, then retry analysis.";
@@ -13395,7 +13398,7 @@ function revealBlockedBasisAction() {
   }
 }
 
-function showBlockedBasisAction(message = "Resolve the quotation basis before continuing.", title = undefined, code = "") {
+function showBlockedBasisAction(message = "Resolve the quotation basis before continuing.", title = STEP_BLOCKED_TITLE, code = "") {
   showBlockedAction(message, { code, details: false, title: message === UNRESOLVED_BASIS_LINES_MESSAGE ? BASIS_ROWS_NEED_DECISION_TITLE : title });
   revealBlockedBasisAction();
 }
@@ -15799,7 +15802,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
     ? (operation.continuesJobId ? canonicalBasisChatContinuation({ jobId: operation.continuesJobId, origin: operation.proposalOrigin }) : null)
     : (options.continuation ? canonicalBasisChatContinuation(options.continuation) : null);
   // A failed reply leaves its question open (the server keeps it until expiry); a refused one does not.
-  const failedNotice = (message) => [message, message === BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE ? null : continuation];
+  const failedNotice = (message) => [message, message.startsWith(BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE) ? null : continuation];
   if (!operation && !canStartAnalysis()) return null;
   if (!operation) {
     const origin = basisChatProposalOrigin();
@@ -20328,7 +20331,7 @@ async function handleGenerate(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.isGenerating || state.quoteViewOnly) return;
   if (quoteCommercialReviewRequired()) {
-    showBlockedAction(QUOTE_COMMERCIAL_REVIEW_MESSAGE, { details: false });
+    showBlockedAction(QUOTE_COMMERCIAL_REVIEW_MESSAGE, { details: false, title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -20361,7 +20364,7 @@ async function handleGenerate(options = {}) {
   if (missing.length) {
     setWorkflowStage("details_review");
     await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
-    showBlockedAction(`Complete Customer and Quote Company details before generating quotation: ${missing.join(", ")}.`);
+    showBlockedAction(`Complete Customer and Quote Company details before generating quotation: ${missing.join(", ")}.`, { title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -21052,11 +21055,20 @@ function activeSidePanelIndex() {
   return Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(state.activeSidePanel));
 }
 
+// Why Next or Confirm cannot go on from this step: the button's tooltip and what every press says.
+function nextStepBlockReason() {
+  if (appIsBusy() || state.customerStepCheckpointSaveBusy) return appBusyTitle();
+  if (!state.quoteViewOnly) {
+    if (state.activeSidePanel === "quote_company") return startAnalysisBlockReason();
+    if (state.activeSidePanel === "basis") return basisConfirmBlockReason();
+    if (state.activeSidePanel === "customer") return customerNextBlockReason();
+  }
+  return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(activeSidePanelIndex() + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
+}
+
 function updateSidePanelNav() {
   if (!elements.sideBackButton || !elements.sideNextButton) return;
   const index = activeSidePanelIndex();
-  const lastIndex = SIDE_PANEL_SEQUENCE.length - 1;
-  const isQuoteCompanyStep = state.activeSidePanel === "quote_company";
   const isBasisStep = state.activeSidePanel === "basis";
   const isOutputStep = state.activeSidePanel === "output";
   const busy = appIsBusy() || state.customerStepCheckpointSaveBusy;
@@ -21109,22 +21121,7 @@ function updateSidePanelNav() {
   elements.sideNextButton.textContent = (!(state.quoteViewOnly && isBasisStep) && nextLabels[state.activeSidePanel]) || "Next";
   elements.sideNextButton.classList.add("primary-button");
   elements.sideNextButton.classList.remove("secondary-button");
-  const nextPanel = SIDE_PANEL_SEQUENCE[Math.min(index + 1, lastIndex)];
-  const basisBlockReason = isBasisStep ? basisConfirmBlockReason() : "";
-  let nextBlockReason = "";
-  if (busy) {
-    nextBlockReason = appBusyTitle();
-  } else if (state.quoteViewOnly) {
-    nextBlockReason = sidePanelBlockReason(nextPanel);
-  } else if (isQuoteCompanyStep) {
-    nextBlockReason = startAnalysisBlockReason();
-  } else if (isBasisStep) {
-    nextBlockReason = basisBlockReason;
-  } else if (state.activeSidePanel === "customer") {
-    nextBlockReason = customerNextBlockReason();
-  } else {
-    nextBlockReason = sidePanelBlockReason(nextPanel);
-  }
+  const nextBlockReason = nextStepBlockReason();
   const shouldDisableNextButton = state.activeSidePanel === "customer" && Boolean(nextBlockReason);
   elements.sideNextButton.disabled = shouldDisableNextButton;
   elements.sideNextButton.setAttribute("aria-disabled", String(Boolean(nextBlockReason)));
@@ -21796,11 +21793,11 @@ async function goToNextSidePanel(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const index = activeSidePanelIndex();
   if (state.quoteViewOnly) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
-  if (elements.sideNextButton?.getAttribute("aria-disabled") === "true") {
-    const reason = elements.sideNextButton.title || "This step is not ready yet.";
+  const reason = nextStepBlockReason();
+  if (reason) {
     elements.sideNextButton.title = "";
     elements.sideNextButton.blur();
-    if (state.activeSidePanel === "quote_company") showBlockedAction(reason);
+    if (state.activeSidePanel === "quote_company") showBlockedAction(reason, { title: quoteHasDerivedResults() ? STEP_BLOCKED_TITLE : undefined });
     if (state.activeSidePanel === "basis") showBlockedBasisAction(reason);
     return;
   }

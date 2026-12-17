@@ -92,7 +92,7 @@ JOB_CODES = MappingProxyType({
 STATUS_CODES = MappingProxyType({
     400: "INVALID_REQUEST", 401: "AUTH_REQUIRED", 403: "SCOPE_DENIED", 404: "NOT_FOUND", 409: "STATE_CONFLICT",
     410: "RESULT_EXPIRED", 413: "UPLOAD_LIMIT_EXCEEDED", 415: "UNSUPPORTED_MEDIA", 422: "NEEDS_INPUT",
-    429: "RATE_LIMITED", 502: "ANALYSIS_FAILED", 503: "CAPACITY_UNAVAILABLE",
+    429: "RATE_LIMITED", 502: "CAPACITY_UNAVAILABLE", 503: "CAPACITY_UNAVAILABLE",
 })
 
 _FAILED_STATUSES = MappingProxyType({
@@ -135,7 +135,7 @@ def failure_code(payload: dict[str, Any], status: int = 200, job_type: Any = "")
     )
     if cause:
         return cause
-    if payload.get("status") == "failed" and status in {200, 500}:
+    if payload.get("status") == "failed" and status in {200, 500, 502}:
         job_code = JOB_CODES.get(job_type if isinstance(job_type, str) else "")
         if job_code:
             return job_code

@@ -153,6 +153,7 @@ function setWorkflowStage(value) {state.workflowStage = value;}
 function invalidateBasisChatAuthority() {}
 function renderBasisEmptyState() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function renderMessages() {}
 function renderMatchSummary() {}
 function renderPricingMatches() {}
@@ -194,7 +195,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "sho
   "customerStepCheckpointIsCurrent",
   "customerNextBlockReason",
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
-  "activeSidePanelIndex", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
+  "activeSidePanelIndex", "nextStepBlockReason", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
   "commitActiveOutputEditor", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
 let recoveryAcknowledgedDraft = {sessionId: "", version: "", fingerprint: ""};
 eval(functions.map(extract).join("\n"));

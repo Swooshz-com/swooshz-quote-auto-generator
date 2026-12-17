@@ -260,6 +260,7 @@ async function resumedPdfStatusCases() {
       safeQuoteSessionId: value => value, transitionGenerationContext() {}, PRICING_AUTHORITY_VARIANTS:new Set(['manual']), isPlainObject: value => !!value && typeof value === 'object' && !Array.isArray(value),
       setResultStatus: (label, tone) => calls.statuses.push({ label, tone }),
       renderMessages: (messages, tone) => calls.messages.push({ messages, tone }),
+      withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
       clearPricingReviewMessages() {}, renderPricingMatches() {}, renderMatchSummary() {},
       saveSessionState: () => { calls.localSave++; },
       saveQuoteSessionDraftState: async () => { calls.persistentSave++; },
@@ -316,13 +317,14 @@ function fixture(names) {
   elements.excelGeneratingActions.append = function (child) {
     this.childNodes = [...this.childNodes.filter(existing => existing !== child), child];
   };
-  elements.sideNextButton = { getAttribute() { return "false"; } };
+  elements.sideNextButton = { blur() {} };
   const state = { isPreparingOutput: false, activeSidePanel: "customer", quoteSessionLoadError: "" };
   const context = vm.createContext({ state, elements, calls, Promise,
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     quoteSaveConflict: { held: () => false, report: () => false, offerChoices: () => false, beginRun: () => {}, reportAfterRun: () => false },
     QUOTE_SAVE_CONFLICT_MESSAGE: source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = "(.*)";$/m)[1],
     appIsBusy: () => state.isPreparingOutput,
+    nextStepBlockReason: () => "",
     GENERIC_FAILURE_MESSAGE: "Failed. Please try again.",
     // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
     withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
@@ -514,11 +516,10 @@ async function lifecycleCases() {
     assert(elements.excelGeneratingSpinner.hidden && !elements.excelGeneratingActions.hidden);
   } else if (mode === "admission") {
     const { context: c, calls, state } = fixture(["withQuoteStepLoading", "goToNextSidePanel"]);
-    c.elements.sideNextButton.getAttribute = () => "true";
-    c.elements.sideNextButton.blur = () => {};
+    c.nextStepBlockReason = () => "Synthetic reason.";
     await c.goToNextSidePanel();
     assert.deepEqual(calls, []);
-    c.elements.sideNextButton.getAttribute = () => "false";
+    c.nextStepBlockReason = () => "";
     c.quoteDependencyChangesForNext = () => ["pricing_reference"];
     await c.goToNextSidePanel();
     assert.deepEqual(calls, ["dependency_choice"]);

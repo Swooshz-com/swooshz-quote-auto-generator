@@ -84,6 +84,28 @@ try {
   check(!retried.shown, "the no-booth error stayed after a successful analysis", retried);
   result.retryClearsAnalysisError = true;
 
+  // 1c. Confirm with rows still to decide says why on every press, not only the first; an analysed quote whose Quote
+  // Company details are incomplete does the same on Next. Neither is the AI's doing, so neither says so.
+  // The button is greyed but answers a press.
+  const pressTwice = async (label, expected) => {
+    for (const press of ["first", "second"]) {
+      await page.evaluate(() => { document.querySelector("#aiFailureBanner").hidden = true; });
+      await page.locator("#sideNextButton").click({ force: true });
+      const said = await page.evaluate(() => { const box = document.querySelector("#aiFailureBanner"); return box.hidden ? "" : box.innerText.replace(/\s+/g, " ").trim(); });
+      check(expected.test(said), label + ": the " + press + " press says the wrong thing", said);
+      (result.blockedPresses ||= []).push(label + ", " + press + ": " + said);
+    }
+    await page.evaluate(() => clearAiFailureBanner());
+  };
+  await pressTwice("Confirm", /^Rows need a decision\. Resolve all review lines before confirming quotation basis\. Code: NEEDS_INPUT\.$/);
+  await page.evaluate(() => setSidePanel("quote_company", { force: true }));
+  const signatory = await page.locator("#companySignatoryEditor").innerText();
+  await page.locator("#companySignatoryEditor").fill("");
+  await pressTwice("Quote Company", /^This step is blocked\. Complete Quote Company details before starting analysis: .+ Code: NEEDS_INPUT\.$/);
+  await page.locator("#companySignatoryEditor").fill(signatory);
+  await page.evaluate(() => setSidePanel("basis", { force: true }));
+  await idle(page);
+
   // 2. A warning fades by itself, and a warning never hides an error.
   if ((await popup(page)).shown) await page.locator("#stepMessagePopupClose").click();
   await page.evaluate(() => renderMessages(["Synthetic warning."], "warn"));
@@ -269,6 +291,27 @@ try {
   check(!(await popup(page)).shown, "a closed analysis error came back on the same quote");
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+
+  // A pricing import that fails says so over Settings, opened from the Dashboard.
+  await page.locator("#settingsButton").click();
+  await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
+  await page.locator("#pricingReferenceImportTab").click();
+  for (const [name, body, pattern] of [
+    ["prices.txt", "synthetic", /^Upload a \.xlsx, \.csv, or \.md pricing reference file\. Code: UNSUPPORTED_MEDIA\.$/],
+    ["prices.csv", "", /^This file has no rows to import\. Code: NEEDS_INPUT\.$/],
+    ["prices.xlsx", "Example Customer Pte Ltd FAKE-KEY-0123456789", /^This file could not be read\. .* Reference: ERR-[0-9A-F]{8}\. Code: FILE_UNREADABLE\.$/],
+  ]) {
+    await page.locator("#pricingReferenceFile").setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from(body) });
+    await page.waitForFunction(() => !document.querySelector("#stepMessagePopup").hidden && !state.pricingReferenceImportBusy, null, { timeout: 30000 }).catch(() => {});
+    const importFailed = { ...(await popup(page)), panel: await page.locator("#pricingReferencePreview").innerText() };
+    check(importFailed.error && importFailed.inView && pattern.test(importFailed.text) && !/Example Customer|FAKE-KEY/.test(importFailed.text + importFailed.panel),
+      "a failed pricing import was not said: " + name, importFailed);
+    if (importFailed.shown) await page.locator("#stepMessagePopupClose").click();
+    (result.failedImports ||= []).push(importFailed.text.replace(/ERR-[0-9A-F]{8}/, "ERR-..."));
+  }
+  await page.locator("#pricingReferenceCancelButton").click();
+  await page.locator("#pricingReferenceModal").waitFor({ state: "hidden" });
+
   await page.locator("#newQuoteButton").click();
   await page.locator("#imageIntake").waitFor({ state: "visible" });
   await page.evaluate(() => showAiFailureBanner());
@@ -302,25 +345,6 @@ try {
     if (profileFile.shown) await page.locator("#stepMessagePopupClose").click();
   }
 
-  // 12. A pricing import that fails says so over Settings, opened from the Dashboard.
-  await page.locator("#backToDashboardButton").click();
-  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
-  await page.locator("#settingsButton").click();
-  await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
-  await page.locator("#pricingReferenceImportTab").click();
-  for (const [name, body, pattern] of [
-    ["prices.txt", "synthetic", /^Upload a \.xlsx, \.csv, or \.md pricing reference file\. Code: UNSUPPORTED_MEDIA\.$/],
-    ["prices.csv", "", /^This file has no rows to import\. Code: NEEDS_INPUT\.$/],
-    ["prices.xlsx", "Example Customer Pte Ltd FAKE-KEY-0123456789", /^This file could not be read\. .* Reference: ERR-[0-9A-F]{8}\. Code: FILE_UNREADABLE\.$/],
-  ]) {
-    await page.locator("#pricingReferenceFile").setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from(body) });
-    await page.waitForFunction(() => !document.querySelector("#stepMessagePopup").hidden && !state.pricingReferenceImportBusy, null, { timeout: 30000 }).catch(() => {});
-    const importFailed = { ...(await popup(page)), panel: await page.locator("#pricingReferencePreview").innerText() };
-    check(importFailed.error && importFailed.inView && pattern.test(importFailed.text) && !/Example Customer|FAKE-KEY/.test(importFailed.text + importFailed.panel),
-      "a failed pricing import was not said: " + name, importFailed);
-    if (importFailed.shown) await page.locator("#stepMessagePopupClose").click();
-    (result.failedImports ||= []).push(importFailed.text.replace(/ERR-[0-9A-F]{8}/, "ERR-..."));
-  }
   if (broken.length) throw new Error(broken.length + " step message checks failed: " + broken.join(" | "));
   run.finish(result);
 } catch (error) {

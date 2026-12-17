@@ -149,6 +149,7 @@ class ServerAnswersTest(unittest.TestCase):
     def test_one_failure_of_each_family_carries_its_code(self):
         families = [
             ("analysis", {"type": "draft", "status": "failed", "result": {"status": "failed", "errors": ["x"]}, "errors": ["x"]}, 200, "ANALYSIS_FAILED"),
+            ("analysis answer not usable", {"type": "draft", "status": "blocked", "errors": ["x"], "result": server.protected_ai_draft_blocked_result("ERR-0BAD5170")}, 200, "ANALYSIS_FAILED"),
             ("no booth", {"type": "draft", "status": "failed", "errors": ["x"], "result": {"status": "failed", "errors": ["x"], "reason_code": "no_quote_basis"}}, 200, "DESIGN_REQUIRED"),
             ("revise", {"type": "basis_chat", "status": "failed", "result": {"status": "failed", "errors": ["x"]}, "errors": ["x"]}, 200, "ANALYSIS_FAILED"),
             ("excel", {"type": "generate", "status": "failed", "result": {"status": "failed", "errors": ["x"]}, "errors": ["x"]}, 200, "EXPORT_FAILED"),
