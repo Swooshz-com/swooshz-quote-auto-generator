@@ -238,32 +238,42 @@ try {
   // saved; once it is given again, it downloads and the message is gone (#250). The real server answers: the quote's
   // own link asked with a publication that is not its current one, as an old link is; then no answer at all.
   const savedQuoteId = await page.evaluate(() => state.quoteSessionId);
+  // Each Download Excel press saves the quote first, and this page already sends about 30 saves a minute (the limit):
+  // the presses run in another browser of the same staff member, its own client for that limit. They save the quote,
+  // so this page leaves it first and opens it again after, as staff on two computers would.
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  const filePage = await run.signedInPage({ address: "192.0.2.27" });
+  await run.openDashboardQuote(filePage, savedQuoteId);
+  await run.openPanel(filePage, "output");
   const downloads = [];
-  page.on("download", (download) => downloads.push(download.suggestedFilename()));
+  filePage.on("download", (download) => downloads.push(download.suggestedFilename()));
   const oldLink = (route) => route.continue({ url: route.request().url().replace(/publication=[0-9a-f]+/, "publication=" + "0".repeat(64)) });
   const noAnswer = (route) => route.abort("internetdisconnected");
   for (const [how, answer, expected] of [
     ["replaced", oldLink, /^This file is no longer available: a newer file replaced it, or the quote was deleted\. Open the quote again to get its current file\. Code: NOT_FOUND\.$/],
     ["lost", noAnswer, /^The file could not be downloaded\. Please try again\. Contact support if this keeps happening\. Reference: ERR-[0-9A-F]{8}\. Code: CONNECTION_LOST\.$/],
   ]) {
-    await page.route("**/api/quote-sessions/*/download/xlsx*", answer);
+    await filePage.route("**/api/quote-sessions/*/download/xlsx*", answer);
     for (const press of [1, 2]) {
-      await page.locator("#sideDownloadButton").click();
-      await page.waitForFunction(() => !appIsBusy() && !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 60000 }).catch(() => {});
-      const refusedFile = await popup(page);
+      await filePage.locator("#sideDownloadButton").click();
+      await filePage.waitForFunction(() => !appIsBusy() && !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 60000 }).catch(() => {});
+      const refusedFile = await popup(filePage);
       check(refusedFile.onScreen && refusedFile.error && expected.test(refusedFile.text), `a ${how} saved Excel is not said on press ${press}`, refusedFile);
       (result.savedFileRefusals ||= []).push(refusedFile.text.replace(/ERR-[0-9A-F]{8}/, "ERR-..."));
-      await close();
+      if ((await popup(filePage)).shown) await filePage.locator("#stepMessagePopupClose").click();
     }
-    await page.unroute("**/api/quote-sessions/*/download/xlsx*", answer);
+    await filePage.unroute("**/api/quote-sessions/*/download/xlsx*", answer);
   }
   check(!downloads.length, "a refused saved Excel was saved as a file", downloads);
-  const given = page.waitForEvent("download", { timeout: 60000 }).then((download) => download.suggestedFilename(), () => "");
-  await page.locator("#sideDownloadButton").click();
+  const given = filePage.waitForEvent("download", { timeout: 60000 }).then((download) => download.suggestedFilename(), () => "");
+  await filePage.locator("#sideDownloadButton").click();
   const savedName = await given;
-  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
-  check(savedName === "quotation.xlsx" && !(await popup(page)).shown, "the saved Excel did not download once it was given", { savedName, popup: await popup(page) });
+  await filePage.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+  check(savedName === "quotation.xlsx" && !(await popup(filePage)).shown, "the saved Excel did not download once it was given", { savedName, popup: await popup(filePage) });
   result.savedFileGivenAgain = savedName;
+  await filePage.context().close();
+  await run.openDashboardQuote(page, savedQuoteId);
   // The same older link from the Dashboard says why over the Dashboard. The Dashboard checks run in a second browser of
   // the same staff member, its own client for the per-minute save limit, so this page saves no more than before.
   const dash = await run.signedInPage({ address: "192.0.2.25" });
