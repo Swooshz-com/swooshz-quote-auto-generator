@@ -116,7 +116,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await reopen();
     await expectBadges({ [PM]: "Confirm", [WASTE]: "Confirm" }, "reopened undecided");
 
-    // 4. The same without leaving the quote; then Re-Analyse keeps both decisions.
+    // 4. The same without leaving the quote; then Re-Analyse returns both rows to Confirm too (INT-SQAG-202612170011).
     await tickAndX("tick or X did not apply after Reset");
     await resetDraft("Reset Draft did not return the standard rows to Confirm");
     await tickAndX("tick or X did not apply before Re-Analyse");
@@ -127,8 +127,9 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await confirmStart.waitFor({ state: "visible", timeout: 30000 });
     await confirmStart.click();
     await page.waitForFunction(() => state.originalAnalysisSnapshot && state.originalAnalysisSnapshot !== window.__standardRowsSnapshot && !appIsBusy(), null, { timeout: 90000 });
-    await expectRows("Include", "Exclude", "Re-Analyse lost the standard row decisions or duplicated a row");
-    await expectBadges({ [PM]: "Include", [WASTE]: "Exclude" }, "Re-Analyse");
+    await expectRows("Confirm", "Confirm", "Re-Analyse did not return the standard rows to Confirm or duplicated a row");
+    await expectBadges({ [PM]: "Confirm", [WASTE]: "Confirm" }, "Re-Analyse");
+    await tickAndX("tick or X did not apply after Re-Analyse");
     result.standardServiceBadges = badgeSeen;
     result.standardServiceRows = { newQuote: "PASS", tickAndX: "PASS", dashboardModifyReset: "PASS", reset: "PASS", reAnalyse: "PASS" };
   }`);
