@@ -452,9 +452,8 @@ class ConnectionLimitsTest(unittest.TestCase):
 class LogEventsTest(unittest.TestCase):
     # Written but never logged since before #306; each needs its own decision. Only ever shorten this.
     KNOWN_DROPPED = {
-        "forensic_manifest_compacted", "generate_pdf_failed", "object_artifact_staging_cleanup_failed",
-        "pdf_page_render_unavailable", "pricing_reference_resolution_blocked", "profile_resolution_blocked",
-        "runtime_database_warm"}
+        "forensic_manifest_compacted", "pdf_page_render_unavailable", "pricing_reference_resolution_blocked",
+        "profile_resolution_blocked", "runtime_database_warm"}
 
     def test_every_other_event_the_app_writes_reaches_the_log(self):
         # A name missing from the allow-list is dropped without a word, which hid two staff failures.

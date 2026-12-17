@@ -13876,10 +13876,10 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("Internal catalog reference images follow", content[-2]["text"])
         self.assertEqual(content[-1]["image_url"], image_url)
 
-    def test_openai_prompt_uses_compact_profile_context_without_logo_or_presets(self):
+    def test_openai_prompt_carries_no_profile_logo_or_presets(self):
         prompt = draft_prompt(valid_payload())
 
-        self.assertIn('"profile"', prompt)
+        self.assertNotIn('"profile"', prompt)  # No word of the company profile goes out (#306 L10).
         self.assertIn('"pricing_catalog"', prompt)
         self.assertNotIn("quote_detail_presets", prompt)
         self.assertNotIn("logo_data_url", prompt)
