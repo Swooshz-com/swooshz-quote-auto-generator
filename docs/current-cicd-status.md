@@ -586,7 +586,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Each process retains at most 4,096 ordinary client/normalized-route
   rate-limit buckets. When that map is full, previously unseen identities share
   one fail-closed overflow bucket per normalized configured route; overflow
-  cardinality is therefore capped at the 14 configured rate-limited routes.
+  cardinality is therefore capped at one per configured rate-limited route.
   Traffic-triggered global pruning runs at most once every 15 seconds under the
   rate-limit lock and removes fully expired ordinary and overflow buckets.
   Active ordinary buckets are not evicted to admit rotating attacker identities.
