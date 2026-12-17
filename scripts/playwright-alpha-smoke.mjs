@@ -18,7 +18,7 @@ const workspaceId = "workspace-internal-alpha";
 const expectedCustomer = "Synthetic Alpha Customer";
 const expectedProject = "Synthetic Internal Exhibition Alpha";
 const expectedProjectNumber = "ALPHA-" + Date.now().toString(36).toUpperCase();
-const trace = { quoteSaves: [], quoteSaveRequests: [], normalizations: [], jobs: [], jobStarts: [], externalRequests: [], aiDraftRequests: [], consoleProblems: [], pageErrors: [], pending: [] };
+const trace = { quoteSaves: [], quoteSaveRequests: [], normalizations: [], jobs: [], jobStarts: [], externalRequests: [], aiRequests: [], consoleProblems: [], pageErrors: [], pending: [] };
 const quoteSaveRequestRecords = new WeakMap();
 let quoteSaveSequence = 0;
 
@@ -183,9 +183,14 @@ function attachTrace(page, baseUrl) {
       trace.quoteSaveRequests.push(record);
     }
     // Counted when sent: trace.jobs holds a job only once its answer has come back.
-    if (url.origin === baseUrl && url.pathname === "/api/jobs" && browserRequest.method() === "POST") trace.jobStarts.push(safeJsonRequest(browserRequest)?.type || "");
+    if (url.origin === baseUrl && url.pathname === "/api/jobs" && browserRequest.method() === "POST") {
+      const type = safeJsonRequest(browserRequest)?.type || "unreadable";
+      trace.jobStarts.push(type);
+      // Making the Excel or the PDF uses no AI; analysis and Re messages do.
+      if (!["generate", "generate_pdf"].includes(type)) trace.aiRequests.push(type);
+    }
     if (url.origin !== baseUrl) trace.externalRequests.push(url.origin);
-    if (url.pathname === "/api/draft") trace.aiDraftRequests.push(browserRequest.method());
+    if (url.pathname === "/api/draft") trace.aiRequests.push("draft");
   });
   page.on("response", (response) => {
     const task = (async () => {
@@ -501,7 +506,7 @@ async function main() {
     assert(seededReadback.draft_state?.outputRows?.length === 0, "Fixture setup unexpectedly injected output rows.");
     assert(seededReadback.draft_state?.quoteBasisSections?.length === fixtureItems.length, "Initial basis fixture did not persist.");
     assert(seededReadback.draft_state?.draftSource === "edited" && seededReadback.draft_state?.aiFailed === false && seededReadback.draft_state?.lineItems?.length === fixtureItems.length, "Initial deterministic basis fixture did not persist in a non-failed state.");
-    assert(trace.aiDraftRequests.length === 0, "AI analysis was called during the no-provider alpha run.");
+    assert(trace.aiRequests.length === 0, `AI was asked for while the quote was set up: ${trace.aiRequests.join(", ")}`);
 
     reopenContext = await browser.newContext({ acceptDownloads: true, storageState: await context.storageState() });
     page = await reopenContext.newPage();
@@ -890,7 +895,7 @@ async function main() {
 
     await Promise.allSettled(trace.pending);
     assert(trace.externalRequests.length === 0, `Browser requested external origins: ${[...new Set(trace.externalRequests)].join(", ")}`);
-    assert(trace.aiDraftRequests.length === 0, "AI draft endpoint was called despite provider calls being unauthorized.");
+    assert(trace.aiRequests.length === 0, `AI was asked for during the run: ${trace.aiRequests.join(", ")}`);
     assert(trace.consoleProblems.length === 0, `Browser console errors/warnings: ${trace.consoleProblems.slice(0, 5).join(" | ")}`);
     assert(trace.pageErrors.length === 0, `Browser runtime errors: ${trace.pageErrors.slice(0, 5).join(" | ")}`);
 

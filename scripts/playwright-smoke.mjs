@@ -1078,6 +1078,8 @@ async function verifyGenerationLoadingModalSurvivesRefresh(page) {
         await page.locator("#excelGeneratingModal > .modal-backdrop").click({ position: { x: 5, y: 5 } });
       }
       await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 15000 });
+      await page.waitForTimeout(150);
+      if (postCount !== 2) throw new Error("The finished " + testCase.type + " was started again: " + postCount + " requests.");
     } finally {
       if (typeof releaseFirstPost === "function") releaseFirstPost();
       if (typeof releaseFinalSave === "function") releaseFinalSave();
@@ -1101,6 +1103,11 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
   for (const testCase of cases) {
     let finishJob = false;
     let duplicateGenerationStarts = 0;
+    const requireNoDuplicateStart = () => {
+      if (duplicateGenerationStarts !== 0) {
+        throw new Error(`Refresh created ${duplicateGenerationStarts} duplicate ${testCase.type} job(s).`);
+      }
+    };
     const startRoutePattern = "**/api/jobs";
     await page.route(startRoutePattern, async (route) => {
       if (route.request().method() !== "POST") {
@@ -1174,9 +1181,7 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
       if (restoredJobId !== testCase.id) {
         throw new Error(`Expected refreshed ${testCase.type} job ${testCase.id}, found ${restoredJobId}.`);
       }
-      if (duplicateGenerationStarts !== 0) {
-        throw new Error(`Refresh created ${duplicateGenerationStarts} duplicate ${testCase.type} job(s).`);
-      }
+      requireNoDuplicateStart();
 
       finishJob = true;
       if (testCase.terminalStatus === "completed") {
@@ -1190,6 +1195,9 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
         const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
         return !saved.activeJob;
       }, null, { timeout: 15000 });
+      // Counted again now the job is over: its end could start another one.
+      await page.waitForTimeout(150);
+      requireNoDuplicateStart();
     } finally {
       await page.unroute(routePattern);
       await page.unroute(startRoutePattern);
@@ -1236,6 +1244,7 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
       const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return saved.activeJob?.id === jobId;
     }, interruptedJob.id, { timeout: 15000 });
+    await page.waitForTimeout(150);
     if (interruptedDuplicateStarts !== 0) {
       throw new Error(`Interrupted refresh created ${interruptedDuplicateStarts} duplicate generation job(s).`);
     }
@@ -1400,7 +1409,11 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
     { label: "empty timestamp", type: "generate", phase: "starting", id: "job-empty-time-123456", startedAt: "" },
     { label: "malformed timestamp", type: "generate_pdf", phase: "running", id: "job-bad-time-12345678", startedAt: "not-a-date" },
     { label: "non-string timestamp", type: "basis_chat", phase: "starting", id: "job-number-time-12345", startedAt: Date.now() },
-    { label: "impossible timestamp", type: "confirm_basis", phase: "running", id: "operation-impossible-date", startedAt: "2026-02-31T00:00:00Z" },
+    // A browser reads 31 February as 3 March, so the page's clock stands just after that: only the date itself can
+    // refuse these jobs. The control shows a real date is taken at that clock.
+    { label: "impossible timestamp", type: "confirm_basis", phase: "running", id: "operation-impossible-date", startedAt: "2026-02-31T00:00:00Z", clock: "2026-03-03T00:00:10Z" },
+    { label: "impossible Re timestamp", type: "basis_chat", phase: "running", id: "job-impossible-date-re", startedAt: "2026-02-31T00:00:00Z", clock: "2026-03-03T00:00:10Z" },
+    { label: "real date control", type: "generate", phase: "running", id: "job-real-date-control", startedAt: "2026-03-03T00:00:00Z", clock: "2026-03-03T00:00:10Z", resumes: true },
     { label: "fresh wrong scope", type: "draft", phase: "running", id: "job-wrong-scope-fresh", startedAt: freshStartedAt, wrongScope: true },
     { label: "stale wrong scope", type: "generate", phase: "starting", id: "job-wrong-scope-stale", startedAt: staleStartedAt, wrongScope: true },
     // Controls: the same two kinds of copy with a fresh job must ask for it, so the cases above are refused for their
@@ -1452,6 +1465,14 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
   await page.addInitScript(() => {
     const key = window.sessionStorage.getItem("test-planted-copy-key");
     window.__plantedCopyAtBoot = key ? window.localStorage.getItem(key) : null;
+    const clock = window.sessionStorage.getItem("test-page-clock");
+    if (!clock) return;
+    const PageDate = window.Date;
+    const shift = PageDate.parse(clock) - PageDate.now();
+    window.Date = class extends PageDate {
+      constructor(...parts) { if (parts.length) super(...parts); else super(PageDate.now() + shift); }
+      static now() { return PageDate.now() + shift; }
+    };
   });
 
   try {
@@ -1501,6 +1522,7 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
         // Written as the page goes away, after any save the page still makes, so the refresh finds exactly this copy.
         const copy = JSON.stringify(saved);
         window.sessionStorage.setItem("test-planted-copy-key", storageKey);
+        window.sessionStorage.setItem("test-page-clock", candidate.clock || "");
         window.addEventListener("pagehide", () => window.localStorage.setItem(storageKey, copy));
         return { quoteState, plantedJob: JSON.parse(copy).activeJob };
       }, testCase);

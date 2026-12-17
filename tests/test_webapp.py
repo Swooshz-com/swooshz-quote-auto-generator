@@ -20104,7 +20104,10 @@ assert.ok(restore(job("draft", "running", futureBy(ACTIVE_JOB_CLOCK_SKEW_MS))));
 assert.strictEqual(restore(job("draft", "running", futureBy(ACTIVE_JOB_CLOCK_SKEW_MS + 1))), null);
 assert.strictEqual(restore(job("draft", "running", "")), null);
 assert.strictEqual(restore(job("draft", "running", "not-a-date")), null);
-assert.strictEqual(restore(job("draft", "running", "2026-02-31T00:00:00Z")), null);
+// A browser reads 31 February as 3 March, so the clock stands just after that: only the date itself can refuse the job.
+const onThirdOfMarch = (value) => normalizeActiveJob(value, { restoring: true, nowMs: Date.parse("2026-03-03T00:00:10Z") });
+assert.ok(onThirdOfMarch(job("draft", "running", "2026-03-03T00:00:00Z")));
+assert.strictEqual(onThirdOfMarch(job("draft", "running", "2026-02-31T00:00:00Z")), null, "a date that does not exist");
 assert.strictEqual(restore(job("draft", "running", nowMs)), null);
 assert.strictEqual(restore(job("draft", "invalid", atAge(1000))), null);
 assert.strictEqual(restore(job("draft", "running", atAge(1000), { browserRecoveryScope: "scope-b" })), null);

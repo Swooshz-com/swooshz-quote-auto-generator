@@ -69,7 +69,7 @@ HARNESS_COPY_SESSION_SECRET = "synthetic-copy-service-session-secret-with-enough
 
 
 class HarnessHandler(webapp.QuoteRunnerHandler):
-    # Every quote file address asked for, whatever the answer: the browser tells the page nothing about the request
+    # Every download address asked for, whatever the answer: the browser tells the page nothing about the request
     # behind a file download, so only the server can say whether one was sent.
     file_requests = []
 
@@ -78,7 +78,7 @@ class HarnessHandler(webapp.QuoteRunnerHandler):
         if route == HARNESS_FILE_REQUESTS_ROUTE and isinstance(getattr(self.server, "harness_clock", None), HarnessClock):
             self.send_json({"paths": list(self.file_requests)})
             return
-        if route.startswith("/api/quote-sessions/") and ("/download/" in route or "/view/" in route):
+        if "/download/" in route or route.endswith(("/export.xlsx", "/template.xlsx")):
             self.file_requests.append(route)
         super().do_GET()
 

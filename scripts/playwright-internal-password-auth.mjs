@@ -304,9 +304,9 @@ try {
     assert.equal(await target.locator("#authPageMessage").innerText(), ENDED_NOTE);
   }
   const idleXlsxUrl = "/api/quote-sessions/quote-idle-fixture/download/xlsx"; // the server's own Excel address
-  async function xlsxRequests() {
+  async function fileRequests() {
     const api = await request.newContext();
-    try { return (await (await api.get(base + "/__harness/file-requests")).json()).paths.filter(path => path === idleXlsxUrl).length; }
+    try { return (await (await api.get(base + "/__harness/file-requests")).json()).paths; }
     finally { await api.dispose(); }
   }
   const idleQuotes = [{
@@ -351,12 +351,13 @@ try {
     await exportLink.waitFor();
     assert.equal(await exportLink.getAttribute("href"), idleXlsxUrl);
     await advanceClock(72 * HOUR + 1);
+    const filesBefore = await fileRequests();
     let downloads = 0;
     idlePage.on("download", () => { downloads++; });
     await exportLink.click({ noWaitAfter: true });
     await endedSignInPage(idlePage);
     assert.equal(downloads, 0);
-    assert.equal(await xlsxRequests(), 0, "The Dashboard asked for an Excel file after the session ended");
+    assert.deepEqual(await fileRequests(), filesBefore, "The Dashboard asked for a file after the session ended");
     // E8: after signing in again the Dashboard opens.
     await signIn(idlePage, base);
     await onDashboard(idlePage);
@@ -466,21 +467,27 @@ try {
       state.downloadFileRevision = 1;
       return downloadCurrentExcelFile({ url, name: "quotation.xlsx" });
     }, idleXlsxUrl);
+    const downloadTemplate = page => page.evaluate(() => downloadPricingReferenceTemplate({ preventDefault() {} }));
+    const exportReference = page => page.evaluate(() => exportSelectedPricingReference({ preventDefault() {} }));
+    // Signed in, the same click does reach the server at this address, so the count below can see one. Its own
+    // download is waited for: the browser tells the page about it late, and it must not be counted after the end.
+    const reachesServer = async (page, act, address) => {
+      const before = await fileRequests();
+      const download = page.waitForEvent("download");
+      await act(page);
+      await download;
+      return (await fileRequests()).slice(before.length).includes(address);
+    };
     const actions = [
-      // Signed in, the same click does reach the server, so the count below can see one.
-      ["Excel download", async page => {
-        const before = await xlsxRequests();
-        await downloadExcel(page);
-        for (let wait = 0; wait < 50 && await xlsxRequests() === before; wait += 1) await page.waitForTimeout(100);
-        return await xlsxRequests() > before;
-      }, downloadExcel],
+      ["Excel download", page => reachesServer(page, downloadExcel, idleXlsxUrl), downloadExcel],
       ["PDF tab", null, page => page.evaluate(() => viewCurrentPdfFile({ url: "/api/quote-sessions/quote-idle-fixture/view/pdf" }))],
-      ["pricing reference template", page => page.evaluate(() => canManagePricingReferences()),
-        page => page.evaluate(() => downloadPricingReferenceTemplate({ preventDefault() {} }))],
-      ["pricing reference export", page => page.evaluate(() => {
-        deletionPricingReference = () => ({ id: "reference-idle", source: "company", label: "Idle reference" });
-        return pricingReferenceExportBlockReason() === "";
-      }), page => page.evaluate(() => exportSelectedPricingReference({ preventDefault() {} }))],
+      ["pricing reference template", page => reachesServer(page, downloadTemplate, "/api/pricing-reference/template.xlsx"), downloadTemplate],
+      ["pricing reference export", async page => {
+        await page.evaluate(() => {
+          deletionPricingReference = () => ({ id: "reference-idle", source: "company", label: "Idle reference" });
+        });
+        return reachesServer(page, exportReference, "/api/settings/pricing-references/reference-idle/export.xlsx");
+      }, exportReference],
       ["feedback submit", page => page.evaluate(async () => {
         // Opened while signed in (it loads its context), submitted after the end.
         await showFeedbackModal();
@@ -497,7 +504,7 @@ try {
       await onDashboard(idlePage);
       if (prepare) assert.equal(await prepare(idlePage), true, label + " was not ready to run");
       await advanceClock(72 * HOUR + 1);
-      const excelRequests = await xlsxRequests();
+      const filesBefore = await fileRequests();
       let downloads = 0;
       const tabs = [];
       idle.on("page", tab => tabs.push(tab));
@@ -511,7 +518,7 @@ try {
       void act(idlePage).catch(() => {});
       await endedSignInPage(idlePage);
       assert.equal(downloads, 0, label + " downloaded a file after the session ended");
-      assert.equal(await xlsxRequests(), excelRequests, label + " asked for an Excel file after the session ended");
+      assert.deepEqual(await fileRequests(), filesBefore, label + " asked for a file after the session ended");
       for (const tab of tabs) if (!tab.isClosed()) await tab.waitForEvent("close");
       assert.equal(tabs.length, label === "PDF tab" ? 1 : 0, label + " opened an unexpected tab");
       assert.deepEqual(failures, [], label + " showed a failure before sign-in");
