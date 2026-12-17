@@ -379,8 +379,8 @@ class CoverageMatrixTests(unittest.TestCase):
         self.assertEqual(scope_skips(sources), declared)
 
     def test_workflow_mutations_cannot_silently_narrow_or_suppress_coverage(self):
-        leg = LEG_COMMAND.format(legs=4)
-        gate = GATE_COMMAND.format(legs=4)
+        leg = LEG_COMMAND.format(legs=5)
+        gate = GATE_COMMAND.format(legs=5)
         mutations = (
             # Each case the guard blocked before the split, on its new step.
             (leg, 'python -m unittest tests.test_generate_quote'),
@@ -397,14 +397,14 @@ class CoverageMatrixTests(unittest.TestCase):
             ('      - name: Run Python tests', '      - name: Run Python tests\n        continue-on-error: true'),
             ('      - name: Run app smoke test', '      - name: Run app smoke test\n        shell: custom'),
             # The split: legs, the matrix and the gate.
-            ('shard: [1, 2, 3, 4]', 'shard: [1, 2, 3]'),
-            ('shard: [1, 2, 3, 4]', 'shard: [1, 2, 3, 4, 5]'),
-            ('--of 4 --report', '--of 5 --report'),
+            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 4]'),
+            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 4, 5, 6]'),
+            ('--of 5 --report', '--of 6 --report'),
             ('--shard ${{ matrix.shard }}', '--shard 1'),
             ('fail-fast: false', 'fail-fast: true'),
-            ('        shard: [1, 2, 3, 4]\n', '        shard: [1, 2, 3, 4]\n        include:\n          - shard: 1\n'),
-            (gate, gate.replace('--of 4', '--of 3')),
-            (gate, 'python scripts/check_ci_test_shards.py --of 4 --reports _logs/ci-shards || true'),
+            ('        shard: [1, 2, 3, 4, 5]\n', '        shard: [1, 2, 3, 4, 5]\n        include:\n          - shard: 1\n'),
+            (gate, gate.replace('--of 5', '--of 4')),
+            (gate, 'python scripts/check_ci_test_shards.py --of 5 --reports _logs/ci-shards || true'),
             ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
             ('    if: ${{ always() }}\n    timeout-minutes: 10\n', '    timeout-minutes: 10\n'),
@@ -426,17 +426,17 @@ class CoverageMatrixTests(unittest.TestCase):
 
     def test_invariants_hold_even_when_the_pinned_copy_is_updated_to_match(self):
         """A pinned-copy refresh is reviewable, but these rules cannot be waved through with it."""
-        leg = LEG_COMMAND.format(legs=4)
+        leg = LEG_COMMAND.format(legs=5)
         mutations = (
             ('npm run playwright:ai-stress', 'npm run playwright:ai-stress || true'),
             ('      - name: Run Python tests\n', '      - name: Run Python tests\n        continue-on-error: true\n'),
             ('      - name: Run app smoke test\n', '      - name: Run app smoke test\n        shell: custom\n'),
             (f'if: {JOB_CONDITION}', 'if: false'),
-            ('shard: [1, 2, 3, 4]', 'shard: [1, 2, 4]'),
-            ('--of 4 --report', '--of 5 --report'),
+            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 5]'),
+            ('--of 5 --report', '--of 6 --report'),
             ('fail-fast: false', 'fail-fast: true'),
-            ('        shard: [1, 2, 3, 4]\n', '        shard: [1, 2, 3, 4]\n        include:\n          - shard: 1\n'),
-            ('--of 4 --reports', '--of 3 --reports'),
+            ('        shard: [1, 2, 3, 4, 5]\n', '        shard: [1, 2, 3, 4, 5]\n        include:\n          - shard: 1\n'),
+            ('--of 5 --reports', '--of 4 --reports'),
             ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
             # A cancelled run would skip Validate app, and GitHub counts a skipped job as passed.
