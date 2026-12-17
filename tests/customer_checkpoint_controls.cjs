@@ -166,12 +166,14 @@ function basisConfirmBlockReason() {return "";}
 function referenceFilesChangedSinceAnalysis() {return false;}
 function requestStartAnalysis() {throw new Error("Analysis must never be chained");}
 function confirmBasis() {throw new Error("Basis confirmation not part of these controls");}
+// Where a blocked step speaks is covered by the rendered step-messages test.
+const blockedStepMessage = {say() {}, refresh() {}, forget() {}};
 function showBlockedAction() {}
 function showBlockedBasisAction() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}};
 const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
-const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "showQuoteNotSavedModal",
+const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal",
   "safeQuoteSessionId", "isPlainObject", "revisionNumber", "splitLines",
   "normalizeTextNewlines", "normalizedContentFingerprint", "pendingPricingReference",
   "safeQuoteSessionErrorReference", "canStartAnalysis", "startQuoteSessionDraftSaveAfterCustomerStep",
