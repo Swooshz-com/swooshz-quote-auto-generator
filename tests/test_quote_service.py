@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (ROOT / "migrations/001_platform_scoped_storage.sql", ROOT / "migrations/012_quote_api_admission.sql", ROOT / "migrations/014_quote_service.sql",
             ROOT / "migrations/018_quote_api_service_custody.sql")
 START = 1_000_000
+RETRY_WAIT = 4 * qs.RETRY_SECONDS  # Past the longest wait before a failed job's next try.
 FAR = 253402300000
 
 
@@ -283,6 +284,12 @@ class ServiceCases:
         self.steps.reset()
         while self.runner.run_once():
             pass
+        with self.transaction() as connection:
+            waiting = qs._Store(self.dialect).running_jobs(connection, self.now)
+        if waiting:  # A failed job is claimed again only after its wait.
+            self.now += RETRY_WAIT
+            while self.runner.run_once():
+                pass
 
     def request(self, request_id, workspace="ws_a"):
         with self.transaction() as connection:
@@ -603,13 +610,15 @@ class ServiceCases:
         self.steps.on["price"] = lambda r: (_ for _ in ()).throw(RuntimeError()) if next(failures) \
             else qs.StepOutcome("ok", {"lines": []})
         for _ in range(3):
-            self.runner.run_once()
+            self.assertTrue(self.runner.run_once())
+            self.assertFalse(self.runner.run_once())  # Waiting, or done.
+            self.now += RETRY_WAIT
         self.assertEqual(self.request(rid).state, "completed")
         self.assertEqual(self.steps.calls, {"draft": 1, "price": 3, "export": 1})
         rid = self.create("straight").request_id
         self.steps.on["export"] = raises()
         while self.runner.run_once():
-            pass
+            self.now += RETRY_WAIT
         job = self.job(self.last_job(rid))
         self.assertEqual((self.request(rid).state, job.error_code), ("failed", "CAPACITY_UNAVAILABLE"))
         self.assertEqual(self.steps.calls["draft"], 2)
@@ -911,6 +920,7 @@ class ServiceCases:
                 self.steps.on["price"] = raises()
                 for _ in range(qs.MAX_ATTEMPTS + 1):
                     self.runner.run_once()
+                    self.now += RETRY_WAIT
                 return rid
             if name == "expiry_sweep":
                 self.now += qs.RESULT_SECONDS
@@ -1500,6 +1510,18 @@ class ServiceCases:
                                 ("insert into public.sqag_pricing_references (workspace_id, reference_id, "
                                  "payload_json, created_at, updated_at) values ('ws_a','book_test',?,'','')",
                                  (price_list("book_test"),))])
+        # A request priced before its prices carried a copy of the list (PR 574 G2 L3): nothing says which
+        # rows it was priced on, so it is priced again, unpaid, before it can be exported.
+        priced = self.request(rid).json("priced_json")
+        self.assertTrue(priced.pop("price_list"))
+        self.admin_sql([("update public.sqag_quote_requests set priced_json=? where request_id=?",
+                         (json.dumps(priced), rid))])
+        uncopied = (self.quota_state(), self.request(rid))
+        self.refused_export(context, rid)
+        self.assertEqual((self.quota_state(), self.request(rid)), uncopied)
+        self.price_call(context, rid)
+        self.assertTrue(self.runner.run_once())
+        before = (self.quota_state(), self.request(rid))
         # A service composed without the price lists never exports unchecked.
         with mock.patch.object(self.service, "_price_lists", None):
             self.refused(lambda: self.export_call(context, rid), "CAPACITY_UNAVAILABLE")
@@ -1694,6 +1716,16 @@ class ServiceCases:
         self.assertTrue(self.runner.run_once())
         self.assertEqual(self.request(control.request_id).state, "awaiting_confirmation")
         self.assertEqual(self.steps.calls["draft"], 1)
+
+    def test_the_service_job_authority_is_never_the_staff_fence(self):
+        # PR 543 G2 L2: given as the staff fence it would have admitted every staff job unchecked.
+        with self.assertRaises(ValueError):
+            self.make_runner(staff_fence=self.jobs)
+        queued = self.create("staff")
+        record = self.request(queued.request_id)
+        with self.transaction() as connection:
+            verdict = self.jobs.check(connection, record, queued.job_id, lock=False)
+        self.assertEqual(verdict, qs.JobVerdict(None, True))
 
     def test_job_authority_refuses_to_start_without_migration_018(self):
         self.admin_sql([("drop table public.sqag_quote_api_events", ())])

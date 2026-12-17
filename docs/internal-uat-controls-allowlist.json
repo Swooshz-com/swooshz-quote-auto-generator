@@ -28,7 +28,7 @@
     },
     "qtNode(\"button\") with no name in webapp/static/app.js": {
       "count": 8,
-      "reason": "Quote Templates editor buttons with only shared style classes: the more menu's items, Make a copy, Edit, Done, Add column and Remove column (page and item table). QT-02, QT-04 and QT-08 use them by their labels."
+      "reason": "Quote Templates editor buttons with only shared style classes: the more menu's items, Make a copy, Edit, Done, Add column and Remove column (page and item table). QT-02, QT-04, QT-08 and QT-10 use them by their labels."
     },
     "qtNode(\"select\") with no name in webapp/static/app.js": {
       "count": 1,

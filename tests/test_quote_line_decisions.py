@@ -195,7 +195,7 @@ class QuoteLineDecisionsTest(unittest.TestCase):
             key: "captured" if s.quote_commercial_value_is_present(value) else "intentional_empty"
             for key, value in s.quote_commercial_snapshot_raw_values(details).items()
         }
-        draft.update(quoteBasisSections=copy.deepcopy(SECTIONS), lineItems=copy.deepcopy(ROWS), basisConfirmed=True,
+        draft.update(quoteBasisSections=copy.deepcopy(SECTIONS), lineItems=copy.deepcopy(ROWS), basisConfirmed=False,
                      originalOutputRows=copy.deepcopy(draft["outputRows"]), profileId=generation["profile_id"],
                      pricingReferenceId=generation["pricing_reference_id"],
                      pricingReferenceSource=generation["pricing_reference_source"])

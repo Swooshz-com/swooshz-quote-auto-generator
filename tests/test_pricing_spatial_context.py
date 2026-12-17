@@ -617,7 +617,9 @@ const pricingAuthorityPrice = (authority) => authority?.price ?? null;
 const retainExcludedBasisPricingRows = (rows) => rows;
 const clearQuoteSessionDraftSaveTimer = () => ({});
 const saveSessionState = () => recoveryCopies.push(structuredClone(state));
-const queueQuoteSessionDraftStateSave = () => assert.fail("unsafe autosave");
+let autosaves = null; // Counted where one is safe.
+const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail("unsafe autosave") : autosaves += 1);
+const commitActiveOutputEditor = () => "idle";
 const recordSavedExclusions = () => {};
 const withoutReincludedSelection = ({ reincluded_catalog_selection, ...row }) => row;
 let draftSaves, draftSaveAnswer;
@@ -633,6 +635,7 @@ const postJson = async (path, payload) => {
 };
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
 function rememberRecoveryAcknowledgedDraft() {}
+const draftFileContents = { listIsOwed: () => false };
 function extract(start, end) {
   const first = app.indexOf(start);
   const last = app.indexOf(end, first);
@@ -734,6 +737,18 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.deepEqual(state.pricingIssues, refused.data.refused_reinclusions);
   assert.deepEqual(state.lineItems.map((row) => Boolean(row.reincluded_catalog_selection)), [false, true, false]);
   assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
+  // The server found a line undecided and saved nothing: the quote stays open at its version with every line, and the
+  // edits the request was to carry are saved after it.
+  setup(2, 2);
+  response = {ok: false, status: 409, data: {status: "conflict", reason_code: "quote_draft_stale", basis_undecided: true}};
+  const rows = structuredClone(state.lineItems);
+  autosaves = 0;
+  assert.equal((await refreshLineItemsFromServer()).data.basis_undecided, true);
+  assert.equal(state.pricingDraftVersion, baseline);
+  assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
+  assert.deepEqual(state.lineItems, rows);
+  assert.equal(autosaves, 1);
+  autosaves = null;
   // A draft that cannot be saved holds Confirm with that reason; nothing is sent and the lines stay.
   setup(2, 1);
   draftSaveAnswer = { session: null, failure: { status: 0, fetch_failed: true } };

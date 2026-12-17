@@ -585,6 +585,30 @@ class StepsCases:
             self.assertTrue(flow.world.runner.run_once())
             self.assertEqual(flow.world.request(flow.rid).state, "completed")
 
+    def test_a_staff_job_whose_list_is_edited_after_it_started_drops_the_price_later_receipt(self):
+        # PR 574 G2 L4: only a service job is held to the rows it was priced on. A staff job takes its own
+        # copy of the list when it starts, and still checks a price-later receipt against today's rows.
+        with self.priced_caller() as flow:
+            flow.price()
+            record, auth = flow.world.request(flow.rid), flow.world.fixture.auth
+            priced = record.json("priced_json")
+            payload = {**flow.world.steps._payload(record), "line_items": priced["line_items"],
+                       "quote_basis_sections": priced["quote_basis_sections"],
+                       "session_id": quote_steps.deferral_session_id(record)}
+            self.assertIsNone(s.quote_job_preflight(payload, "draft", auth))
+            held = s.pricing_reference_snapshot_for_payload(payload)
+            self.assertFalse(held.pinned)
+
+            def receipt(job):
+                priced_now = s.price_line_items(job, auth)
+                self.assertIsNone(priced_now.blocked)
+                return flow._receipt(priced_now.line_items)
+            service_job = s.payload_pinned_to_price_list(payload, priced["price_list"])
+            self.assertRegex(flow.receipt(), "^[0-9a-f]{64}$")
+            self.assertEqual((receipt(payload), receipt(service_job)), (flow.receipt(), flow.receipt()))
+            flow.edit_rows()
+            self.assertEqual((receipt(payload), receipt(service_job)), (None, flow.receipt()))
+
     def test_an_export_of_a_deleted_price_list_is_refused_before_any_charge(self):
         # Pricing again cannot help while the list is gone, so the caller is not told to; once it is back
         # the old prices stand.
@@ -844,6 +868,8 @@ class StepsCases:
                     with patch:
                         world.runner.run_once()
                     self.assertEqual(world.request(rid).state, "generating")
+                    self.assertFalse(world.runner.run_once())
+                    world.now += 1 + qs.RETRY_SECONDS
                     world.runner.run_once()
                     self.assertEqual(world.request(rid).state, "completed")
                     self.assertEqual(world.renders, renders + 1)

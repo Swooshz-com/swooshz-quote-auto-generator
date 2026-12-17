@@ -57,6 +57,22 @@ call), checks the answer again and reads its `.glb` like any other; `NoConverter
 refuses in plain words. A conversion can take minutes, so only a background job may
 pass a converter; no app path does yet.
 
+## Quote Basis confirmation
+
+`webapp/basis_confirmation.py` decides whether a save may confirm its Quote Basis. Every
+quote save, file or database, passes `require_confirmable_basis` in `webapp/server.py`
+before it writes: a draft marked confirmed with an undecided line (tagged Confirm, or
+Custom whose typed price was not accepted) is refused with 409 and nothing is saved,
+whatever page sent it. Confirm's first request for catalogue prices is refused the same
+way, unless the draft already holds Output, which asks for one row's price on the same
+route. A draft stays confirmed through its later saves, so an older quote confirmed with
+undecided lines still opens, edits, duplicates and generates: the save goes through while
+it is that same Confirm (the same decisions, and first Output rows for the same lines).
+The refusal carries the reason code of a stale draft, so a page loaded before this rule
+also stops, plus `basis_undecided`, for which the page shows the plain reason. The page
+answers Confirm itself with its own copy of the rule (`unresolvedConfirmLines` in
+`webapp/static/app.js`); `tests/test_basis_confirmation.py` runs the same quotes through both.
+
 ## Quote outcome
 
 `webapp/quote_outcome.py` turns a draft into its outcome: Detected booth facts,
@@ -78,7 +94,8 @@ its words ("36 sqm floor area assumed") stays in the words and is never read as 
 quantity (`normalize_basis_lines`, `normalizeBasisLines`), in the AI's draft and Re
 replies too (`provider_row_measurement`); a Re reply sets a note's size only to the whole
 size staff asked for in their own messages, leaves it alone when they only changed words, and is
-refused with nothing changed when the message does not settle it (`revise_note_size`). Once staff size the note, its Output row leaves
+refused with nothing changed when the message does not settle it or the reply left a part of the
+asked size out (`revise_note_size`). Once staff size the note, its Output row leaves
 the size in the words out (`basis_line_row_text`, `basisLineRowText`). On every line and
 row a quantity in its field wins over a size at the start of the words ("2 nos stool set").
 With no quantity, that size gives the quantity and the unit, also over a unit in its field; with
@@ -211,7 +228,15 @@ observes the exact version until authoritative absence. Interrupted render
 scratch requires positive custody and writer-exit evidence before the exact
 directory can be removed. There is no automatic cleanup scheduler.
 
-The HTTP adapter remains disabled and the app does not compose the worker.
+`webapp/quote_api_composition.py` (`QuoteApiAssembly`) is the composition root. `main()`
+builds it only with `SQAG_QUOTE_API_SERVICE_ENABLED` exactly `true`, after the startup
+readiness check and before the port opens, and hands it to the HTTP server, which starts
+its `RunnerLoop` (one daemon thread: claim and run jobs, expire requests past their
+deadline, log errors without content, back off and carry on) once the port is bound and
+stops it on close. It composes no staff authority or staff fence and no maintenance
+cleanup. `webapp/quote_api_details.py` (`ServiceQuoteDetails`) supplies each quote's
+company details from the request's own workspace and captured profile, and its client
+and project from the create call. No v1 HTTP operation reaches the service yet.
 Until a service request can carry confirmed catalogue
 prices (staff keep them in a quote session's pricing ledger), its rows price as
 unmatched and the real generator asks for confirmation (`NEEDS_INPUT`). Staff
@@ -241,3 +266,76 @@ PostgreSQL state, code that runs on these connections must not use any: no
 one rollback round trip when its block left a transaction open; closing it
 used not to wait. `tests/test_request_work_budget.py` holds each
 route's connection, schema-check, statement and object-read counts.
+
+## Access and protected data
+
+The app protects company profiles with their layouts and logos, pricing
+references, quotes with their uploads and files, sign-in sessions and launch
+tokens, the AI, database and object storage credentials, and the repository
+itself. The guards below assume four kinds of actor: a signed-in person trying
+to reach another person's or workspace's data, an outside site or caller that
+forges a host, origin or callback, a malformed or hostile upload, and a
+contributor who commits private data by mistake.
+
+`webapp/server.py` checks every request in this order:
+
+- `block_untrusted_host` refuses an unknown `Host`; only the exact health GET
+  skips it.
+- `block_unauthenticated_request`, when sign-in is required, answers a caller
+  without a session only for static files, `/api/health`, `/privacy`, `/terms`
+  and the sign-in and launch routes. A deploy whose sign-in or proxy settings
+  are incomplete answers 503.
+- `block_unsafe_post` guards changes, deletes and the support feedback detail
+  and evidence reads (the feedback list has only the sign-in and permission
+  checks): an `Origin` or `Referer`, when sent, must match the host, the CSRF
+  header must be right, and a rate limit applies.
+
+Cross-origin preflight is refused outside the Platform finalisation and quote
+API admission routes. `send_security_headers` sets no-store, nosniff, frame denial,
+same-origin referrer, opener and resource policies, a strict content security
+policy and a permissions policy. Static and download paths must resolve inside
+their own root.
+
+In database storage, profiles, pricing references and quotes come only from the
+workspace's own rows; a missing row stops the work, and the local and bundled
+packs are never used instead. While `protected_job_routes_enabled()` is true
+(deploy mode, database storage, database or object artifacts, or Platform
+launch), `/api/jobs/{id}` answers only the person who started the job, in the
+same workspace, `/api/jobs/{id}/files/...` is 404, and a failed AI draft stops
+with a support reference. The local starter draft exists only in plain local
+mode.
+
+Reading the stored evidence behind a feedback report
+(`GET /api/support/feedback/{id}/evidence?reason=...`) needs the support permission and
+the CSRF header. It resolves the exact run, reads and hashes the stored files
+again when the run lists any, and writes audit events. Each minute allows 12
+detail reads, 30 status changes and 6 evidence reads.
+
+## Draft files, publication and generation records
+
+In object artifact mode a draft's reference files are stored objects, and the
+saved row never holds their bytes inline. Opening a draft checks each file's name, type, size and
+SHA-256; a missing or different file answers 503. A read never repairs: an
+older row that still holds inline bytes answers 503 with `recovery_required`
+until the maintenance tool in
+[storage mode](platform-scoped-storage-mode.md#maintenance-tools) moves it. The
+name shown to staff is kept apart from the stored name. Generation is refused
+with 409 when the files sent differ from the saved draft's.
+
+Generated files are staged under their run first. One transaction then checks
+the stored size and hash again, marks the old version superseded and switches
+the quote row only if its publication state has not changed since. A draft or
+pricing saved meanwhile is kept. A job removes only the scratch folders it
+created itself (`scratch_ownership`). A failed cleanup after publication is
+logged as a warning; before publication it fails the job.
+
+A generated quote keeps its own record of the profile and price list that made
+it (id, name, source and a checksum of those), so renaming or deleting either
+later does not change it (`quote_session_generation_snapshot`).
+
+The generation record (`webapp/forensics.py`) holds at most 1 MiB of request
+evidence; a larger or invalid request is recorded as a refused run
+(`request_evidence_too_large`, `request_evidence_invalid`). The manifest has
+the same limit, and its large fields are cut to summaries to fit. At startup, a
+run that is unfinished after 15 minutes and not active is marked `abandoned`,
+with its manifest, audit event and telemetry in one transaction.

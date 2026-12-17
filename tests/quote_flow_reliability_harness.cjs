@@ -22,7 +22,7 @@ async function generationOutputCases() {
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
-    + '\nvar draftFileContents = { noteServerFiles() {}, holdsBackList() { return false; }, async load() {},'
+    + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
     + ' noteCopy(...copy) { this.copy = copy; }, copySourceFor() { return ""; } };';
   const productionSource = constants + '\n' + functions.join('\n');
   function productionContext() {
@@ -187,7 +187,7 @@ async function generationOutputCases() {
     } else if(['operation','scope','epoch','target','auth','departure'].includes(outcome))assert.equal(st.outputRows[0].source_basis_line_id,'unrelated-sentinel');
     duplicateCases++;
   }
-  console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,provider_requests:0}));
+  console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,ai:'switched off'}));
 }
 
 async function generationContractCases() {
@@ -222,7 +222,7 @@ async function generationContractCases() {
       if(expected==='failed')assert.equal(result.files.length,0);
       assert.equal(c.state.outputRows[0].source_basis_line_id,'same');cases++;
     }
-  console.log(JSON.stringify({generation_contract_cases:cases,provider_requests:0}));
+  console.log(JSON.stringify({generation_contract_cases:cases,ai:'switched off'}));
 }
 
 async function resumedPdfStatusCases() {
@@ -266,8 +266,9 @@ async function resumedPdfStatusCases() {
       showGeneratedExportReadyModal: () => { calls.modalAttempt++; const ready = !!state.pdfFile; if (ready) calls.readyShown++; return ready; },
     });
     vm.runInContext(['adoptGenerationOutputRows', 'resumeSavedJob', 'validQuoteDraftVersion', 'acknowledgeGeneratedQuoteDraft', 'generationFailureMessages',
-      'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement',
-      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB, context);
+      'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
+      'setDownloadFiles', 'revisionNumber', 'postCommitProjectionWarningFrom', 'postCommitProjectionWarningMessage'].map(extract).join('\n') + '\n' + RECOVERY_ACK_STUB
+      + '\nvar draftFileContents = { listIsOwed() { return false; } };', context);
     await context.resumeSavedJob();
     assert.equal(state.pricingDraftVersion, scenario === 'stale_no_entry' ? anotherVersion
       : scenario === 'postcommit_warning' ? submittedVersion : committedVersion, 'Generation can only acknowledge its submitted draft');
@@ -480,7 +481,7 @@ async function lifecycleCases() {
     assert.equal(Boolean(s.authenticationRecoveryRequested), departure === "stopped");
     assert.equal(s.csrfToken, departure === "stopped" ? "" : "synthetic-token");
   }
-  console.log(JSON.stringify({ lifecycle_cases: cases, handler_events: "actual beforeunload/pagehide", provider_requests: 0 }));
+  console.log(JSON.stringify({ lifecycle_cases: cases, handler_events: "actual beforeunload/pagehide", ai: 'switched off' }));
 }
 
 (async () => {
