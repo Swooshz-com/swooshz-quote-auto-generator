@@ -29,7 +29,6 @@
   "tests/test_api_catalogue.py": 0.1,
   "tests/test_api_projection.py": 0.1,
   "tests/test_applied_size_browser.py": 11.7,
-  "tests/test_architecture_fallback_audit.py": 4.6,
   "tests/test_assert_postgres17_output_safety.py": 0.1,
   "tests/test_basis_confirmation.py": 12.4,
   "tests/test_basis_dimension_contract.py": 0.2,

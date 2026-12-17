@@ -16,8 +16,8 @@ SQAG/SAQG deploy/auth scaffolding. It is a repo-specific readiness guide for
 Koncept/Swooshz internal testing only.
 
 This document does not approve a production launch, public SaaS access,
-customer portal access, ecommerce, billing, DB-backed multi-user mode, or full
-Swooshz platform integration. It also does not move platform-owned account,
+customer portal access, ecommerce, billing, or full Swooshz platform
+integration. It also does not move platform-owned account,
 membership, legal, billing, or app-whitelist work into SQAG.
 
 ## Current Repo-Supported Knobs
@@ -117,14 +117,13 @@ Signed session cookies in deploy mode use `Secure`, `HttpOnly`, and
   access contract for stable bindings and credential/policy invalidation.
 - Provider tokens, raw provider responses, authorization codes,
   `OIDC_CLIENT_SECRET`, and `SESSION_SECRET` must not be printed or returned.
-- In-memory jobs are acceptable for local mode and a first single-instance UAT
-  deploy only. Multi-instance deployment requires durable job, upload, download,
-  log, pricing-reference, and quote-session storage partitioned by authenticated
-  user/account.
+- Running jobs are held in the memory of one app instance, so the app must stay
+  single-instance. Profiles, pricing references and quote sessions are database
+  rows kept per workspace, and files are in object storage.
 
 ## Recommended Internal UAT Shape
 
-Use this shape only for local/offline validation of the gated UAT boundary:
+Use this shape for the gated internal app:
 
 - Single UAT host.
 - Single app instance.
@@ -156,10 +155,8 @@ For an already-prepared Coolify host, use the SQAG-specific adapter in
 SSH, firewall, DNS, TLS, and server maintenance guidance belongs to the
 toolkit/infrastructure workflow, not this repo.
 
-Before separately approved hosted qualification, use
-`docs/internal-uat-login-and-pre-vps-dry-run.md` for the approved-tester login
-expectations, offline Coolify env template check, synthetic password and independent Platform route coverage,
-and safe synthetic deploy preflight.
+Staff sign-in behaviour is in [staff access](internal-password-auth-mode.md).
+The offline Coolify env template check and the deploy preflight are below.
 
 ## Explicitly Not Ready
 
@@ -169,8 +166,6 @@ The current SQAG repo is not ready for:
 - Public SaaS.
 - Customer portal access.
 - Multi-instance deployment.
-- DB-backed session/history.
-- Durable per-user storage partitioning.
 - Billing, credits, checkout, orders, or ecommerce.
 - User, account, team, membership, or customer-management models.
 - Platform-owned app whitelist/account membership.
