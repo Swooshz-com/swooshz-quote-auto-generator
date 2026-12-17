@@ -393,8 +393,10 @@ in Git.
 
 ## Disabled quote service registry
 
-The injected `webapp/quote_api_registry.py` adapters have no default composition,
-configuration discovery, cache, automatic DDL or fallback. PostgreSQL migration
+With `SQAG_QUOTE_API_SERVICE_ENABLED` exactly `true`, startup composes the
+PostgreSQL registry in `webapp/quote_api_registry.py` with the rest of the
+Quotation API ([startup composition](quotation-api-v1.md)); with the switch off
+nothing composes it. It has no cache, automatic DDL or fallback. PostgreSQL migration
 012 requires separate exact-target application approval; its SQLite counterpart
 is synthetic-fixture-only and is absent from runtime startup migrations.
 Both quote API transport flags retain their default-off behaviour. Registry
