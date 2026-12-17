@@ -2,10 +2,11 @@
 // internal password mode live runs. The notes come from a route stub with synthetic text, plus one read of the real
 // /api/whats-new. Covers B1 to B9 of the plan: first visit, a newer note, Full changelog, no notes, a failed read,
 // note text that looks like markup, keyboard and click-outside closing, the top bar at six widths and at every width from 300
-// to 1340 px in both views, blocked storage. B10: notes still loading, on first load and on retry.
+// to 1340 px in both views, blocked storage. B10: notes still loading, on first load and on retry. B11: a read that is never answered.
 // Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -755,6 +756,49 @@ try {
     assert(!problems.length, "B10: the loading state is wrong", problems);
     await page.context().close();
     passed("B10-loading-first-load-and-retry");
+  }
+
+  // B11. A read that never gets its answer ends with the error text after 30 seconds, whether nothing came or the reply
+  // stopped half way, and opening again asks again. The page's clock is moved on, so nobody waits.
+  {
+    served = { entries: [LATEST] };
+    const page = await freshPage({ address: "198.51.100.11" });
+    const ERROR_TEXT = "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected.";
+    // Answers with the start of a reply and then nothing more.
+    const stalled = http.createServer((request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.write('{"entries": [');
+    });
+    await new Promise((resolve) => stalled.listen(0, "127.0.0.1", resolve));
+    const halfReply = (route) => route.continue({ url: `http://127.0.0.1:${stalled.address().port}/` });
+    try {
+      await page.clock.install();
+      for (const [name, stall] of [["no answer", () => {}], ["half an answer", halfReply]]) {
+        await page.route("**/api/whats-new", stall);
+        const asked = page.waitForRequest("**/api/whats-new");
+        await page.reload();
+        await asked;
+        await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy, null, { timeout: 60000 });
+        await open(page);
+        let seen = await view(page);
+        assert(seen.notice === "Loading updates", `B11: ${name}: the panel is not loading before the limit`, seen);
+        await page.clock.fastForward(30000);
+        await page.waitForFunction(() => !whatsNewPanel.loading, null, { timeout: 10000 }).catch(() => {});
+        seen = await view(page);
+        assert(seen.notice === ERROR_TEXT && !seen.dot && !seen.cards.length, `B11: ${name}: the panel still waits after 30 seconds`, seen);
+        await page.unroute("**/api/whats-new", stall);
+        await page.locator("#whatsNewCloseButton").click();
+        await open(page);
+        await page.waitForFunction(() => whatsNewPanel.status === "ready", null, { timeout: 10000 });
+        seen = await view(page);
+        assert(seen.title === "Updated 10 Dec 2026" && !seen.notice, `B11: ${name}: opening again did not bring the notes`, seen);
+      }
+    } finally {
+      stalled.closeAllConnections();
+      stalled.close();
+    }
+    await page.context().close();
+    passed("B11-read-never-answered");
   }
 
   // The real route: the repository's own notes file, read after sign-in.

@@ -241,3 +241,76 @@ PostgreSQL state, code that runs on these connections must not use any: no
 one rollback round trip when its block left a transaction open; closing it
 used not to wait. `tests/test_request_work_budget.py` holds each
 route's connection, schema-check, statement and object-read counts.
+
+## Access and protected data
+
+The app protects company profiles with their layouts and logos, pricing
+references, quotes with their uploads and files, sign-in sessions and launch
+tokens, the AI, database and object storage credentials, and the repository
+itself. The guards below assume four kinds of actor: a signed-in person trying
+to reach another person's or workspace's data, an outside site or caller that
+forges a host, origin or callback, a malformed or hostile upload, and a
+contributor who commits private data by mistake.
+
+`webapp/server.py` checks every request in this order:
+
+- `block_untrusted_host` refuses an unknown `Host`; only the exact health GET
+  skips it.
+- `block_unauthenticated_request`, when sign-in is required, answers a caller
+  without a session only for static files, `/api/health`, `/privacy`, `/terms`
+  and the sign-in and launch routes. A deploy whose sign-in or proxy settings
+  are incomplete answers 503.
+- `block_unsafe_post` guards changes, deletes and the support feedback detail
+  and evidence reads (the feedback list has only the sign-in and permission
+  checks): an `Origin` or `Referer`, when sent, must match the host, the CSRF
+  header must be right, and a rate limit applies.
+
+Cross-origin preflight is refused outside the Platform finalisation and quote
+API admission routes. `send_security_headers` sets no-store, nosniff, frame denial,
+same-origin referrer, opener and resource policies, a strict content security
+policy and a permissions policy. Static and download paths must resolve inside
+their own root.
+
+In database storage, profiles, pricing references and quotes come only from the
+workspace's own rows; a missing row stops the work, and the local and bundled
+packs are never used instead. While `protected_job_routes_enabled()` is true
+(deploy mode, database storage, database or object artifacts, or Platform
+launch), `/api/jobs/{id}` answers only the person who started the job, in the
+same workspace, `/api/jobs/{id}/files/...` is 404, and a failed AI draft stops
+with a support reference. The local starter draft exists only in plain local
+mode.
+
+Reading the stored evidence behind a feedback report
+(`GET /api/support/feedback/{id}/evidence?reason=...`) needs the support permission and
+the CSRF header. It resolves the exact run, reads and hashes the stored files
+again when the run lists any, and writes audit events. Each minute allows 12
+detail reads, 30 status changes and 6 evidence reads.
+
+## Draft files, publication and generation records
+
+In object artifact mode a draft's reference files are stored objects, and the
+saved row never holds their bytes inline. Opening a draft checks each file's name, type, size and
+SHA-256; a missing or different file answers 503. A read never repairs: an
+older row that still holds inline bytes answers 503 with `recovery_required`
+until the maintenance tool in
+[storage mode](platform-scoped-storage-mode.md#maintenance-tools) moves it. The
+name shown to staff is kept apart from the stored name. Generation is refused
+with 409 when the files sent differ from the saved draft's.
+
+Generated files are staged under their run first. One transaction then checks
+the stored size and hash again, marks the old version superseded and switches
+the quote row only if its publication state has not changed since. A draft or
+pricing saved meanwhile is kept. A job removes only the scratch folders it
+created itself (`scratch_ownership`). A failed cleanup after publication is
+logged as a warning; before publication it fails the job.
+
+A generated quote keeps its own record of the profile and price list that made
+it (id, name, source and a checksum of those), so renaming or deleting either
+later does not change it (`quote_session_generation_snapshot`).
+
+The generation record (`webapp/forensics.py`) holds at most 1 MiB of request
+evidence; a larger or invalid request is recorded as a refused run
+(`request_evidence_too_large`, `request_evidence_invalid`). The manifest has
+the same limit, and its large fields are cut to summaries to fit. At startup, a
+run that is unfinished after 15 minutes and not active is marked `abandoned`,
+with its manifest, audit event and telemetry in one transaction.

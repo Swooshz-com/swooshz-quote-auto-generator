@@ -18,8 +18,11 @@ in a merge is still in the history, so that candidate is refused.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -34,7 +37,31 @@ from webapp.whats_new import (  # noqa: E402
 )
 
 NOTES = DEFAULT_PATH.relative_to(ROOT).as_posix()
+GIT_LIMIT_SECONDS = 30
 PIN_SOURCE = re.compile("^" + re.escape(SOURCE_LINE.strip()).replace(re.escape("{}"), "(.*)") + "$", re.MULTILINE)
+
+
+def run_within(command: list[str], seconds: float) -> tuple[int, bytes]:
+    """The command's exit code and output. Past the limit it is stopped with every program it started: git leaves the
+    network to a helper that outlives it, and on Windows keeps anyone reading git's output waiting."""
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        output, _ = process.communicate(timeout=seconds)
+    except BaseException:  # the limit, or Ctrl+C
+        stop_with_children(process)
+        raise
+    return process.returncode, output
+
+
+def stop_with_children(process: subprocess.Popen) -> None:
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10, check=False)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)  # its own session, so its own group
+    process.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.communicate(timeout=10)
 
 
 class ReleaseNotes:
@@ -43,12 +70,18 @@ class ReleaseNotes:
     def __init__(self, repository: Path) -> None:
         self._repository = repository
 
+    def require_commit(self, what: str, commit: str) -> None:
+        # Git answers a tree's or a file's id with an empty history, which would read as "never had the notes file".
+        if self._git(what, f"Run: git fetch origin {commit}", "cat-file", "-t", commit).strip() != b"commit":
+            raise WhatsNewError(f"the id given as {what} is not a commit.")
+
     def ever_had_notes(self, what: str, commit: str) -> bool:
         if self._git("this repository", "Check --repository.", "rev-parse", "--is-shallow-repository").strip() != b"false":
             raise WhatsNewError("this clone holds only part of the history. Run: git fetch --unshallow origin")
-        # --full-history also follows the side of a merge whose notes file the merge dropped.
+        # --full-history also follows the side of a merge whose notes file the merge dropped. ":/" reads the path from
+        # the top of the repository, whichever of its folders --repository names.
         return bool(self._git(what, f"Run: git fetch origin {commit}",
-                              "log", "-1", "--full-history", "--format=%H", commit, "--", NOTES))
+                              "log", "-1", "--full-history", "--format=%H", commit, "--", f":/{NOTES}"))
 
     def entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
         raw = self._git(f"{NOTES} in the candidate", "Put the file back before building.", "show", f"{commit}:{NOTES}")
@@ -70,21 +103,23 @@ class ReleaseNotes:
 
     def _git(self, what: str, advice: str, *args: str) -> bytes:
         try:
-            result = subprocess.run(["git", "-C", str(self._repository), *args], capture_output=True, timeout=30, check=False)
+            code, output = run_within(["git", "-C", str(self._repository), *args], GIT_LIMIT_SECONDS)
         except (OSError, subprocess.TimeoutExpired):
-            result = None
-        if result is None or result.returncode:
+            code, output = 1, b""
+        if code:
             raise WhatsNewError(f"{what} could not be {'fetched' if args[0] == 'fetch' else 'read'}. {advice}")
-        return result.stdout
+        return output
 
 
 def release_line(notes: ReleaseNotes, commit: str) -> str:
     if not COMMIT_RE.fullmatch(commit):
         raise WhatsNewError("--release needs the candidate's full 40-character commit.")
+    notes.require_commit("the candidate commit", commit)
     candidate_had_notes = notes.ever_had_notes("the candidate commit", commit)
     # A candidate with a broken file is told so before anything about live.
     entries = notes.entries(commit) if candidate_had_notes else ()
     live_commit = notes.live_commit()
+    notes.require_commit("the commit live runs", live_commit)
     live = notes.release_day(live_commit)
     if not candidate_had_notes:
         if notes.ever_had_notes("the commit live runs", live_commit):

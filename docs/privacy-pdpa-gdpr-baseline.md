@@ -38,15 +38,20 @@ This baseline covers:
 - Document every AI provider and infrastructure sub-processor before production launch.
 - Review cross-border transfer requirements before sending personal data or confidential business data to any provider outside the user's jurisdiction.
 
-## Current Local Development Behavior
+## Current Behavior
 
-- The local app stores workflow state in the browser, writes generated files under local repo output directories, and writes diagnostics under the root `_logs` folder.
+- The internal app has staff sign-in, keeps profiles, pricing references and quotes as database rows per workspace, and keeps files in object storage. Retention periods for records and files are in `docs/internal-alpha-retention-policy.json`, and for live logs in `docs/hosted-observability-policy.json`; an operator runs the deletion tools in `docs/platform-scoped-storage-mode.md`, and nothing schedules them.
+- The privacy notice (`/privacy`) and terms (`/terms`) pages are served by the app and open without sign-in.
+- In local mode the app writes generated files under local repo output directories and diagnostics under the root `_logs` folder.
 - Uploaded images, uploaded PDFs, rendered PDF page images, and quote data may be sent to the configured AI provider when analysis is run.
 - All maintained AI inference uses the OpenRouter Responses gateway, with an explicitly configured model and provider endpoint for each operation and no direct OpenAI or DeepSeek inference transport or provider/model fallback.
-- Pricing references saved through the local app are stored as repo pricing-reference packs.
-- Error UI should show a short retry/support message with an error reference, while detailed provider errors stay in local logs.
+- Pricing references saved in local mode are stored as packs in the git-ignored `_pricing-references` folder unless another folder is set.
+- Error UI should show a short retry/support message with an error reference, while detailed provider errors stay in server-side logs.
 
-## Production Launch Checklist
+## Public Launch Checklist
+
+Parts of this list exist for the internal app; check each one again before any
+external launch.
 
 - Publish the current privacy notice and link it from the app shell.
 - Publish reviewed Terms of Use and any required data-handling notice or agreement before external customer access.

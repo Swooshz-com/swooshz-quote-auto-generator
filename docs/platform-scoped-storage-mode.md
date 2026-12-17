@@ -1,17 +1,18 @@
 # SQAG Platform-Scoped Storage Mode
 
-This runbook covers the first SQAG-owned app-data storage boundary for platform
-team mode. It is disabled by default. Existing local/internal mode continues to
-use local runtime storage under `QUOTE_DATA_ROOT` and related local roots. The
-artifact layer is separately gated so app-data database mode can be tested before
-database-backed file artifacts are enabled.
+This runbook covers where the app keeps profiles, pricing references, quotes
+and generated files. Local mode is the default and uses runtime storage under
+`QUOTE_DATA_ROOT` and related local roots. The internal app runs database mode
+with object artifacts: rows in Postgres and file bytes in S3-compatible object
+storage. App data and artifacts have separate settings.
 
 ## Boundary
 
 Swooshz Platform owns users, login, platform sessions, workspaces, membership
 roles, app access, invites, and billing. SQAG stores only quote-generator app
-data scoped to the platform workspace ID present in the signed SQAG platform
-session.
+data scoped to one workspace ID: the one in the signed SQAG platform session,
+or, with staff password sign-in, the configured internal workspace
+([staff access](internal-password-auth-mode.md)).
 
 SQAG storage must not store raw platform launch tokens, provider tokens, raw
 provider claims, auth codes, OIDC state, nonce, platform cookies, platform
@@ -27,8 +28,9 @@ $env:SQAG_STORAGE_MODE="local"
 $env:SQAG_ARTIFACT_STORAGE_MODE="local"
 ```
 
-Database mode requires a valid platform-launched SQAG session and a configured
-SQAG database URL:
+Database mode requires a configured SQAG database URL and a signed-in session
+that carries a workspace: a platform-launched one, as below, or a staff password
+one, whose settings are in [staff access](internal-password-auth-mode.md).
 
 ```powershell
 $env:SQAG_PLATFORM_LAUNCH_MODE="platform"
@@ -77,12 +79,8 @@ is covered by tests. Power-loss durability depends on the filesystem.
 
 ## Migration
 
-SQLite remains the local-UAT migration path. Review the migrations, then apply
-them explicitly:
-
-- `migrations/001_platform_scoped_storage.sql` for workspace-scoped app data
-- `migrations/002_platform_scoped_artifacts.sql` for workspace-scoped file and quote artifacts
-- `migrations/003_object_artifact_metadata.sql` for generated object-artifact metadata
+SQLite remains the local-UAT migration path. Review the files in `migrations/`,
+then apply them explicitly:
 
 ```powershell
 $env:SQAG_DATABASE_URL="sqlite:///C:/path/to/local/sqag-storage.sqlite3"
@@ -132,8 +130,8 @@ production-readiness evidence. Active runtime configuration uses
 `SQAG_STORAGE_MODE`, `SQAG_ARTIFACT_STORAGE_MODE`, `SQAG_DATABASE_URL`, and
 canonical `SQAG_OBJECT_STORAGE_*` names only.
 
-Object artifact mode is production groundwork, not production readiness. The
-required environment variable names are:
+The internal app stores its files in object artifact mode. The required
+environment variable names are:
 
 - `SQAG_OBJECT_STORAGE_PROVIDER`
 - `SQAG_OBJECT_STORAGE_ENDPOINT_URL`
@@ -147,11 +145,11 @@ Do not print or commit provider values, bucket values, endpoints, access keys,
 secret keys, object keys, DB URLs, generated artifacts, uploaded content, or
 private paths.
 
-The current S3-compatible adapter supports mocked/stubbed store, retrieve,
-delete, workspace metadata checks, and checksum validation. This evidence does
-not prove live provider credentials, provider IAM policy, network reachability,
-DB+object backup/restore, retention/delete jobs, alert delivery, or production
-deployment operations.
+The S3-compatible adapter stores, retrieves and deletes files and checks their
+workspace metadata and checksum. Repository tests run it against stubs, so they
+do not prove live provider credentials, provider IAM policy, network
+reachability, DB+object backup/restore, retention/delete jobs, alert delivery,
+or production deployment operations.
 
 The live-provider verifier is explicit opt-in. In addition to the provider env
 names above, it requires `SQAG_LIVE_OBJECT_STORAGE_EVIDENCE` to be enabled by an
@@ -175,26 +173,12 @@ verifier fails closed and production readiness remains false. A test-injected or
 synthetic backend can exercise verifier logic, but it is not live-provider
 evidence and cannot satisfy hosted/protected/deploy readiness.
 
-Sanitized live-provider evidence was run on 2026-07-07 with operator-supplied
-env names and no provider values committed or printed. The live verifier
-reported `status=passed`,
-`test_injected_backend=false`, `live_provider_evidence_supported=true`, and all
-store, retrieve, checksum, content type, byte size, wrong-workspace, delete,
-tombstone, and missing-object checks true. This proves only the metadata-only
-live S3-compatible provider path for synthetic generated XLSX/PDF bytes. After
-the SQAG namespace cleanup, this evidence is historical/pre-namespace evidence
-and must not be treated as post-rename proof. Production readiness still
-requires post-rename live database evidence, post-rename live DB+object
-backup/restore evidence, post-rename live retention/delete evidence, Platform
-app-key migration plus live Platform-to-SQAG smoke, operations evidence, hosted
-observability and smoke evidence, session/business hardening, and final audit.
-
 ## Production Database Readiness Boundary
 
-SQLite remains local-UAT and synthetic verifier storage only. The intended
-production database direction is Neon/Postgres-compatible metadata storage for
-workspace-scoped profiles, pricing references, quote sessions, and object
-artifact metadata. The database stores rows and metadata only; generated
+SQLite remains local-UAT and synthetic verifier storage only. The hosted
+database is Neon/Postgres-compatible metadata storage for workspace-scoped
+profiles, pricing references, quote sessions, and object artifact metadata.
+The database stores rows and metadata only; generated
 XLSX/PDF bytes stay in object storage.
 
 `scripts/verify_production_database_provider.py` is the current metadata-only
@@ -215,23 +199,6 @@ tables, does not store generated XLSX/PDF artifact bytes in the database, and
 does not touch R2/object storage. Output remains booleans/counts/schema version
 only and omits DB URLs, hostnames, usernames, provider values, object keys,
 artifact bytes, private paths, and tenant/customer/staff/profile/pricing data.
-
-Sanitized live DB evidence was run on 2026-07-07 with the existing guarded
-SQAG metadata migrations applied through `scripts/migrate_sqag_storage.py` after
-the first verifier pass reported the runtime schema missing. The rerun reported
-`status=passed`, `database_family=postgres_compatible`,
-`live_database_evidence_enabled=true`, `test_injected_backend=false`,
-`live_database_evidence_supported=true`,
-`production_database_evidence_supported=true`, `connection_attempted=true`,
-runtime schema available for the required profile, pricing-reference,
-quote-session, and object-artifact metadata tables, synthetic metadata CRUD
-verified, two-workspace isolation verified, object artifact metadata pairing
-verified, `cleanup_completed=true`, and `db_blob_artifact_rows_written=0`.
-The readiness checker credited only `production_database_evidence=passed` for
-the DB path; it did not rerun or touch R2/S3-compatible object storage. After
-the SQAG namespace cleanup and table rename, this run is historical/pre-namespace
-evidence. Post-rename live production database evidence must be rerun before the
-current SQAG namespace can receive live DB readiness credit.
 
 Passing this DB evidence can drop only the `postgres_neon_database_evidence_missing`
 blocker. It does not make SQAG production-ready. Remaining blockers still include
@@ -295,44 +262,7 @@ alert delivery, hosted smoke evidence, production deployment operations
 evidence, live Platform-to-SQAG launch smoke, session/business hardening, and
 the final production audit are complete.
 
-Sanitized live DB+object backup/restore evidence was run by an operator on
-2026-07-07 after the verifier/runtime metadata pairing fix landed. The
-non-test-injected drill reported `status=passed`,
-`live_db_object_backup_restore_evidence_supported=true`,
-`test_injected_backend=false`, active DB write-read verified, active object
-write-read verified, restore DB write-read verified, restore object write-read
-verified, restore DB could not read active synthetic rows before restore,
-restore object target could not read the active synthetic object before
-restore, `checksum_match=true`, DB+object metadata pairing verified, workspace
-isolation preserved, content type and byte size matched, and
-`cleanup_completed=true`. It used synthetic
-namespaced DB rows and one tiny synthetic generated artifact object only:
-`active_db_synthetic_rows_written=7`,
-`active_object_synthetic_objects_written=1`,
-`restore_db_synthetic_rows_written=7`,
-`restore_object_synthetic_objects_written=1`, and
-`db_blob_artifact_rows_written=0`. The restore targets were isolated from the
-active targets, no destructive restore over active live targets occurred, and
-cleanup completed.
-
-The operator run and this documentation include only sanitized booleans,
-counts, schema/status fields, and blocker categories. No secrets, private
-values, provider values, DB URLs, hostnames, usernames, passwords, connection
-strings, endpoints, bucket names, object keys, access keys, secret keys, OAuth
-values, cookies/tokens, private paths, tenant/customer/staff/profile/pricing
-data, generated quote contents, artifact bytes, backup dumps, or restore dumps
-were printed or committed. After the SQAG namespace cleanup and table/object
-metadata rename, this run is historical/pre-namespace evidence. Post-rename live
-DB+object backup/restore evidence must be rerun before the current SQAG namespace
-can receive live backup/restore readiness credit. This evidence may remove only
-`db_object_backup_restore_live_evidence_missing`; no unrelated production
-blocker is removed, and `production_ready=false` remains until live
-retention/delete evidence, hosted logging/monitoring and alert delivery,
-hosted smoke evidence, production deployment operations evidence, live
-Platform-to-SQAG launch smoke, session/business hardening, and the final
-production audit are complete.
-
-Live retention/delete evidence now has an opt-in operator drill path:
+Live retention/delete evidence has an opt-in operator drill path:
 
 ```powershell
 python scripts/verify_live_retention_delete.py
@@ -366,13 +296,68 @@ run can remove only `object_retention_delete_live_evidence_missing`;
 `production_ready=false` remains until hosted logging/monitoring and alert
 delivery, hosted smoke evidence, production deployment operations evidence,
 live Platform-to-SQAG launch smoke, session/business hardening, and the final
-production audit are complete. No live retention/delete pass evidence is claimed
-in this PR; post-rename live retention/delete evidence remains required.
+production audit are complete.
+
+## Maintenance Tools
+
+Nothing runs these on a schedule or at startup. A run against the live app needs
+the owner's OK naming it.
+
+- `scripts/migrate_inline_draft_files_to_object_storage.py --workspace-id <id>`
+  moves draft reference files that an older quote row still holds inline into
+  object storage. It needs `SQAG_DATABASE_URL` and object artifact mode, and only
+  counts rows unless `--apply` is given. `--limit` takes 1 to 1000 rows (default
+  100) and `--after-session-id` continues from the last run's `next_cursor`. It
+  reports candidate, migrated, failed and remaining counts. A row that fails
+  keeps its inline files.
+- `scripts/enforce_forensic_retention.py --workspace-id <id>` permanently deletes
+  one workspace's old records, **whole saved quotes and their files included**.
+  It takes exactly one of `--dry-run` and `--apply`.
+  - **What `--apply` deletes**, once past its date:
+    - Generation records: each AI draft, Excel or PDF attempt (a run), failed
+      ones too, with its evidence, audit and activity events.
+    - Whole saved quotes: when an expired run is the only run a quote has left,
+      the quote goes with it, with every version, Excel, PDF and uploaded
+      reference file. This includes a quote that was drafted but never generated.
+    - Older versions of a quote that stays, with their files.
+    - Closed feedback, with its history, audit and activity events.
+    - Other audit and activity events, and old deletion receipts.
+  - **The date it counts from:** three calendar years from the start of the run,
+    the last closing of the feedback, the event, or the deletion a receipt
+    records. Saving or editing a quote later does not move its date, so a quote
+    saved today can go if its last run is over three years old. An activity event
+    linked to a run or feedback takes the date that record had at the time.
+  - **What it keeps:** anything under a legal hold, with the quote it belongs to;
+    open feedback; a run with linked feedback, or with an evidence, audit or
+    activity record not yet past its own date; a quote that still has another
+    run, linked feedback or an activity event from outside the expired run; a
+    quote with no run at all; and a kept quote's current version with its run.
+    Closed feedback and other runs stop protecting a quote once they are deleted
+    themselves, which can happen in the same run of the tool.
+  - **The dry run does not mention quotes.** Neither does the `--apply` report:
+    both only count records (`parents_processed` is runs and feedback together).
+    List the quotes at risk separately before asking for the owner's OK.
+  - **Which database:** `--use-configured-database` uses the Postgres one in
+    `SQAG_MAINTENANCE_DATABASE_URL`; `--database-url` accepts only a local SQLite
+    database. With neither, the tool uses (and creates) a local
+    `forensics.sqlite3` under `QUOTE_DATA_ROOT` and `--apply` still reports
+    `completed`, so that result says nothing about the live app.
+  - **Size of one run:** `--batch-size` takes 1 to 500 (default 100), and one run
+    scans at most 16 times the batch, never over 5,000 records.
+- `scripts/enforce_log_retention.py --mode production` (90 days) or
+  `--mode local_uat` (30 days) removes old `.jsonl` and `.md` logs, only with
+  `--apply`. A custom `--log-root` must be repeated in `--expected-log-root`.
+  `--legal-hold-manifest` names a file whose `held_relative_paths` are kept.
+
+Retention periods for records and files are in
+`docs/internal-alpha-retention-policy.json`. Its 30 days for logs is for local
+testing only; the 90 days for live logs is in
+`docs/hosted-observability-policy.json`.
 
 ## Workspace Scope
 
-Database rows are keyed by the platform workspace ID from the SQAG platform
-session. Profiles, pricing references, and quote sessions saved by workspace A
+Database rows are keyed by the session's workspace ID (see
+[Boundary](#boundary)). Profiles, pricing references, and quote sessions saved by workspace A
 must not list, read, export, or delete from workspace B.
 
 ## Included App Data
@@ -380,9 +365,11 @@ must not list, read, export, or delete from workspace B.
 The boundary covers:
 
 - quote-company profile list, save, delete, and export payload resolution
-- profile pack layout asset persistence when artifact database mode is enabled
+- profile pack layout asset persistence when artifact database or object mode is
+  enabled
 - pricing-reference list, detail, save, delete, and export payload resolution
-- pricing-reference visual asset persistence when artifact database mode is enabled
+- pricing-reference visual asset persistence when artifact database or object
+  mode is enabled
 - quote-session list, read, save, delete, and download metadata resolution
 - generated `quotation.xlsx` and optional `quotation.pdf` artifact persistence
   when artifact database mode is enabled
@@ -392,7 +379,7 @@ The boundary covers:
   synthetic lifecycle evidence for generated quote artifacts
 
 Local profile/pricing/session/artifact behavior remains the default and continues
-to use existing runtime storage. Database artifact mode enforces allowed generated
+to use runtime storage. Database artifact mode enforces allowed generated
 quote artifact names, workspace keys, and size limits. It does not store arbitrary
 uploaded reference files as permanent artifacts.
 
