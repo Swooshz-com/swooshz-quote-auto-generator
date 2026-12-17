@@ -226,7 +226,8 @@ const scenarios = {
   },
 
   // A quote from before PDFs had a page limit holds 97 pages (#384). Staff can still refresh, change the price, the logo
-  // and the photos, make the Excel and duplicate it, each sending its files again; only adding a PDF is refused.
+  // and the photos, make the Excel and duplicate it; only adding a PDF is refused. A logo, a photo and a duplicate send the
+  // files again, the long PDF with them. A price alone need not: the server said at the refresh that it holds them all.
   "older-quote-over-the-page-limit": {
     draft: cannedDraft([carpet(36), counter(2)]),
     async steps(flow) {
@@ -236,7 +237,7 @@ const scenarios = {
         return { files: draft_files.map((file) => file.name).sort(), price: draft_state.outputRows.find((row) => row.description.startsWith("Reception")).unit_price_override };
       };
       const expectSaved = async (label, saves, files, id, held) => {
-        assert(saves.length && saves.every((save) => save.startsWith("200 ")) && saves.includes(`200 with ${files} files`), `${label}: not saved with its files`, saves);
+        assert(saves.length && saves.every((save) => save.startsWith("200 ")) && (files === null || saves.includes(`200 with ${files} files`)), `${label}: not saved with its files`, saves);
         const now = await saved(id);
         assert(held(now), `${label}: the server does not hold the change`, now);
       };
@@ -261,7 +262,8 @@ const scenarios = {
       await flow.run.openDashboardQuote(flow.page, id);
       await refresh();
       await flow.run.openPanel(flow.page, "output");
-      await expectSaved("price after a refresh", await flow.savesOf(() => flow.typePrice("Reception counter with timber top", "452")), 3, id, (now) => Number(now.price) === 452);
+      await expectSaved("price after a refresh", await flow.savesOf(() => flow.typePrice("Reception counter with timber top", "452")), null, id,
+        (now) => Number(now.price) === 452 && now.files.length === 3 && now.files.includes("older.pdf"));
       await flow.excel();
 
       await refresh();

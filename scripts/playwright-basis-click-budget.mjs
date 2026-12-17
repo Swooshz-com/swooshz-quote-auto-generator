@@ -75,7 +75,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const files = await page.evaluate(() => {
       const records = sessionFileRecordsFromDraft();
       return { count: records.length, dataUrlChars: records.reduce((total, record) => total + record.data_url.length, 0),
-        onServer: quoteSessionDraftFilesAreConfirmed(state.quoteSessionId, quoteSessionDraftFileComparisonKey(records)) };
+        onServer: draftFileContents.listIsConfirmed(state.quoteSessionId, records) };
     });
     assert(files.count >= 5 && files.dataUrlChars >= 16_000_000 && files.onServer, "the fixture lacks real-sized saved reference files", files);
     const shape = await page.evaluate(() => {

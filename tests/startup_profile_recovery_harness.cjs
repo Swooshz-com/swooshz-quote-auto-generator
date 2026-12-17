@@ -134,9 +134,10 @@ async function checkSaveCompletionBoundary() {
       currentBrowserRecoveryScope: () => c.scope,
       commitActiveOutputEditor: () => null, quoteSessionDraftStateCanSave: () => true,
       currentQuoteSessionDraftState: () => ({ rows: ['synthetic-row'] }), sessionFileRecordsFromDraft: () => [],
-      quoteSessionDraftComparisonKey: () => 'draft', quoteSessionDraftFileComparisonKey: () => 'files',
+      quoteSessionDraftComparisonKey: () => 'draft',
+      draftFileContents: { holdsBackList: () => false, listIsConfirmed: () => confirmed },
       safeQuoteSessionId: value => value || '', ensureClientQuoteSessionId: () => c.state.quoteSessionId,
-      quoteSessionDraftIsConfirmed: () => confirmed, quoteSessionDraftFilesAreConfirmed: () => confirmed,
+      quoteSessionDraftIsConfirmed: () => confirmed,
       saveSessionState: () => {
         storage.set('quote', JSON.stringify({ savedAt: ++revision, rows: ['synthetic-row'] }));
         storage.set('workspace', JSON.stringify({ savedAt: revision, menu: 'output' }));
