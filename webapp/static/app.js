@@ -1971,11 +1971,13 @@ function hasReferenceFilesForAnalysis() {
 // Counts a PDF's pages from its own page tree, the number the server's PDF reader uses, so PDFs over the
 // page limit are refused when they are added. Anything unusual (encrypted, damaged, an uncommon layout)
 // counts as 0, not known: the server counts every PDF it is sent and decides. A hostile file cannot keep the page
-// busy: the rows read and the bytes unpacked are limited for the whole file, and every step checks the time.
+// busy: the rows read and the bytes unpacked are limited for the whole file, every loop checks the time, and the
+// steps that cannot stop midway get a part of limited size.
 class PdfPageCount {
   static WINDOW = 1024 * 1024;
   static MAX_MS = 2000;
   static MAX_UNPACKED = 16 * 1024 * 1024;
+  static MAX_STREAM = 4 * 1024 * 1024;
   static MAX_SECTIONS = 100;
   static MAX_ROWS = 1000000;
 
@@ -2033,6 +2035,7 @@ class PdfPageCount {
     at += table[0].length;
     for (let header; (header = /^\s*(\d+) (\d+)\s+/.exec(this.text(at, 64)));) {
       at += header[0].length;
+      if (this.rows + Number(header[2]) > PdfPageCount.MAX_ROWS) throw new Error("Too many objects");
       const rows = this.text(at, Number(header[2]) * 20);
       for (let row = 0; row < Number(header[2]); row += 1) {
         this.countRow();
@@ -2093,7 +2096,8 @@ class PdfPageCount {
     if (!(entries.First <= PdfPageCount.WINDOW)) throw new Error("Other object stream");
     const index = this.numbers(data.slice(0, entries.First));
     if (index[place.position * 2] !== number) throw new Error("Wrong object");
-    return data.slice(entries.First + index[place.position * 2 + 1]);
+    const start = entries.First + index[place.position * 2 + 1];
+    return data.slice(start, start + PdfPageCount.WINDOW);
   }
 
   async stream(at) {
@@ -2101,7 +2105,7 @@ class PdfPageCount {
     const header = /^\s*\d+\s+\d+\s+obj\s*/.exec(text)[0].length;
     const { entries, end } = this.dictionary(text.slice(header));
     const start = header + end + /^\s*stream\r?\n/.exec(text.slice(header + end, header + end + 64))[0].length;
-    if (!Number.isInteger(entries.Length)) throw new Error("No stream length");
+    if (!(entries.Length <= PdfPageCount.MAX_STREAM)) throw new Error("No stream length, or a large one");
     let data = this.text(at + start, entries.Length);
     if (entries.Filter) {
       if (!/^\[?\s*\/FlateDecode\s*\]?$/.test(entries.Filter)) throw new Error("Other compression");
@@ -2112,7 +2116,8 @@ class PdfPageCount {
   }
 
   async unpack(data) {
-    const bytes = Uint8Array.from(data, (character) => character.charCodeAt(0));
+    const bytes = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i += 1) bytes[i] = data.charCodeAt(i);
     const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
     const parts = [];
     for (let chunk; !(chunk = await reader.read()).done;) {
@@ -2153,6 +2158,7 @@ class PdfPageCount {
     let depth = 0;
     let nested = 0;
     do {
+      this.checkTime();
       const start = token.lastIndex;
       const [part] = token.exec(text);
       if (part === "<<" || part === "[") {
