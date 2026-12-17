@@ -166,8 +166,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      ```powershell
      git show origin/deployment/internal:deploy/internal/compose.yaml | Select-String "Application image source"
-     git fetch origin <live's commit>
-     git log --oneline <candidate commit>..<live's commit>
+     git fetch origin <live commit>
+     git log --oneline <candidate commit>..<live commit>
      ```
 
      For each commit listed, record where its change is: the candidate's
