@@ -1,7 +1,9 @@
 # Release UAT checklist
 
-Every agent UAT before a live deploy runs every line of this checklist on the
-copy of live (release runbook [step 8.2](internal-uat-coolify-deploy.md)).
+The agent runs every line of this checklist twice in a release: on the copy of
+live before the deploy (release runbook
+[step 8.2](internal-uat-coolify-deploy.md)), and on live straight after it
+(step 8.6), with made-up items only. The release is done when both have passed.
 The owner's own UAT is then only the lines marked for a human eye, any line
 the agent could not run, and a fix-before-live-or-later decision on each
 failure that does not block (see Results). The list covers the app as it is
@@ -45,7 +47,8 @@ messages current by hand.
 - **Where:** on the copy of live, signed in as the runbook says, after Pass A
   passes (runbook step 8.1). Lines that need a fresh workspace or a second
   sign-in (staff role, another browser) may also run on a local synthetic
-  server; say which in the result.
+  server; say which in the result. The second run is on live, after the
+  runbook's read-only check: the same lines, except those step 8.6 leaves out.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
@@ -74,6 +77,10 @@ messages current by hand.
 - The copy holds real customer quotes. Open them only where a line says so
   (reopen, view only, downloads). Never change a quote the run did not make,
   except where a line asks for it on a quote the login owns.
+- On live, never change or delete anything the run did not make, whatever a
+  line asks: run such a line on a made-up item of this run instead. Delete the
+  run's pricing reference, template and profile at the end; its quotes are
+  deleted too, or left for the owner to look at and named in the result.
 - Evidence holds ids, counts, hashes, sizes, timings and screenshots of
   synthetic quotes only. Never copy customer names, prices, files or quote
   text into evidence, chat or issues.

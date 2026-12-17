@@ -51,7 +51,9 @@ create, test, delete, with no new decisions per run.
   Pass A also runs the Quote Basis click probe on the largest of those quotes.
   Between the two, the agent and then the owner test the candidate on the copy
   (UAT), and live waits for the owner's UAT pass. If Pass B fails,
-  `scripts/live_rollback.py` pins and deploys the previous image. Paid AI on a
+  `scripts/live_rollback.py` pins and deploys the previous image. After Pass B
+  the agent runs the same feature checklist on live with made-up items, and
+  live is rolled back if it fails (step 8.6). Paid AI on a
   run is capped at US$1 (`scripts/lib/ai-budget.mjs`) and never starts without
   `--ai-ok`.
 - **Production-branch guard:** `scripts/neon_branch_guard.py` checks a database
@@ -693,8 +695,36 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `APP_MIGRATION_HEAD` there: the oldest head the app's quote storage works on, which the
      release applies on live before its deploy.
 
-9. **Delete and record.** Runs after the live deploy (8.4 passed or 8.5
-   finished), or when the owner abandons the candidate or its 24 hours run
+   **8.6 The same feature run on live, then the owner's turn.** A release is
+   done only when the feature run that passed on the copy has also passed on
+   live (owner, INT-SQAG-202612170004). Run it as soon as 8.4 and 8.5 keep the
+   candidate.
+   - **What runs:** every line of the [release UAT checklist](internal-uat.md),
+     plus this release's own UAT steps, with the same scripts and steps as on
+     the copy. Only two kinds of line are left out, each recorded `NOT RUN`
+     with its reason and where it last passed: a line live cannot run (a staff
+     sign-in live does not have, the rollback drill), and a line that would
+     change something staff share, even for seconds (the workspace's default
+     template).
+   - **Made-up items only:** the run makes its own quotes, pricing reference,
+     template and profile, named `TEST - live check` with the run's tag. Read
+     what exists before the first write. The run refuses, before it is sent,
+     any write to an item that existed then. It changes and deletes only what
+     it made, and at the end checks that nothing from before is gone.
+   - **Paid AI** stays inside the owner's recorded cap for the live run. Agree
+     that cap before the switch, so the run never stops half way on live.
+   - **Any failure the copy did not show rolls live back** to the previous
+     image by hand, as 8.5 says for a failed identity check, and the fix
+     goes back to the builder. A failure of the run's own script is corrected and the run
+     repeated; it is not a pass.
+   - **Then the owner:** tell the owner live passed, what was not run on live
+     and why, that staff should save and reload any page opened before the
+     switch, and the few lines that need a human eye. The test copies stay up
+     until the live run has passed or live has been rolled back, inside the 24
+     hours of 8.2.
+
+9. **Delete and record.** Runs after the live deploy (8.6 passed or live was
+   rolled back), or when the owner abandons the candidate or its 24 hours run
    out (8.2).
    - Empty the rehearsal bucket: run the map's `clear_setup`, then its
      `clear_command` (`--mode clear`, which reports zero remaining). Then
