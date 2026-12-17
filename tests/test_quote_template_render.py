@@ -68,12 +68,14 @@ def synthetic_brief(**updates):
 
 
 def synthetic_lines(count, sections=1, description="Printed panel with lamination ", status="matched"):
+    # At 120.00 a sqm: 2.5 x 120.00 = 300.00, 3.5 x 120.00 = 420.00 and 4 x 120.00 = 480.00.
+    sizes = ((4, 480.0), (2.5, 300.0), (3.5, 420.0))
     price = quote.PriceRow(1, "Graphics", "Panel", "sqm", 120, 1, 1, "")
     return [
         quote.QuoteLine(
-            section=f"Section {1 + (index - 1) * sections // count}", quantity=2.5 if index % 3 else 4, unit="sqm",
+            section=f"Section {1 + (index - 1) * sections // count}", quantity=sizes[index % 3][0], unit="sqm",
             description=description * (1 + index % 4), pricing_keyword="Panel", display_price="", matched_price=price,
-            amount=300.0 + index, match_status=status, match_candidates=[],
+            amount=sizes[index % 3][1], match_status=status, match_candidates=[],
         )
         for index in range(1, count + 1)
     ]
@@ -526,7 +528,7 @@ class TemplateRenderTest(unittest.TestCase):
         self.assertEqual(cell_text(summary, f"B{item_row}"), "2.5")
         self.assertEqual(cell_text(summary, f"C{item_row}"), "sqm")
         self.assertEqual(summary["cells"][f"D{item_row}"], (("number", 120.0), "#,##0.00"))
-        self.assertEqual(summary["cells"][f"E{item_row}"], (("number", 301.0), "#,##0.00"))
+        self.assertEqual(summary["cells"][f"E{item_row}"], (("number", 300.0), "#,##0.00"))
         self.assertEqual(summary["columns"], [(index, width, False) for index, width in enumerate([40, 9, 8, 13, 15, 7, 12], start=1)])
         self.assertEqual(summary["print_area"].split(":")[0], "Quotation!$A$1")
         self.assertTrue(summary["print_area"].startswith("Quotation!$A$1:$G$"))
@@ -673,26 +675,29 @@ class TemplateRenderTest(unittest.TestCase):
     def test_unit_price_uses_the_exchange_rate(self):
         summary, _ = self.summary(custom_template(), synthetic_brief(currency="USD", exchange_rate=0.74))
         row = item_rows(summary)[0]
-        self.assertEqual(summary["cells"][f"D{row}"], (("number", round(120 * 0.74, 2)), "#,##0.00"))
-        self.assertEqual(summary["cells"][f"E{row}"], (("number", round(301 * 0.74, 2)), "#,##0.00"))
+        self.assertEqual(summary["cells"][f"D{row}"], (("number", 88.80), "#,##0.00"))  # 120.00 x 0.74
+        self.assertEqual(summary["cells"][f"E{row}"], (("number", 222.00), "#,##0.00"))  # 300.00 x 0.74
 
     def test_unit_price_uses_a_manual_override(self):
         lines = synthetic_lines(3)
-        lines[1].unit_price_override = 99.5
+        lines[1].unit_price_override, lines[1].amount = 99.5, 348.25  # 3.5 x 99.50
         summary, _ = self.summary(custom_template(), self.brief, lines)
         second = item_rows(summary)[1]
         self.assertEqual(summary["cells"][f"D{second}"], (("number", 99.5), "#,##0.00"))
+        self.assertEqual(summary["cells"][f"E{second}"], (("number", 348.25), "#,##0.00"))
         self.assertEqual(summary["cells"][f"D{item_rows(summary)[0]}"], (("number", 120.0), "#,##0.00"))
 
     def test_cached_totals_equal_the_item_amounts(self):
         summary, path = self.summary(custom_template())
+        # Each row as a reader sees it: text, quantity, unit, rate and amount, where quantity times rate is the amount.
+        self.assertEqual([tuple(summary["cells"][f"{column}{row}"][0][1] for column in "ABCDE") for row in item_rows(summary)],
+                         [("Printed panel with lamination", "2.5", "sqm", 120.0, 300.0),
+                          ("Printed panel with lamination", "3.5", "sqm", 120.0, 420.0),
+                          ("Printed panel with lamination", "4", "sqm", 120.0, 480.0)])
         subtotal_row = split_ref(find_refs(summary, "Subtotal")[0])[1]
         cached = cached_formula_values(path)
-        expected_subtotal = round(sum(line.amount for line in self.lines), 2)
-        expected_tax = round(expected_subtotal * 0.09, 2)
-        self.assertEqual(cached[f"E{subtotal_row}"], expected_subtotal)
-        self.assertEqual(cached[f"E{subtotal_row + 1}"], expected_tax)
-        self.assertEqual(cached[f"E{subtotal_row + 2}"], round(expected_subtotal + expected_tax, 2))
+        # 300.00 + 420.00 + 480.00 = 1,200.00; GST 9% = 108.00; together 1,308.00.
+        self.assertEqual([cached[f"E{subtotal_row + offset}"] for offset in range(3)], [1200.00, 108.00, 1308.00])
 
     def test_currency_row_and_totals_use_the_brief_currency(self):
         # Standard: the currency sits under the Estimate heading (E21) and on each of the three totals rows (F).

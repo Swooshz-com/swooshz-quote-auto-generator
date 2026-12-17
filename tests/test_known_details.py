@@ -403,8 +403,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertNotIn("staff_booth_size", draft["project"])  # the raw AI reading never reaches the client
         carpet = self.row(draft, CARPET)
         self.assertEqual((carpet["quantity"], carpet["status"]), (93, "matched"))
-        # The catalogue price is applied to the staff area, not the AI's 36 sqm.
-        self.assertAlmostEqual(carpet["pricing_basis_amount"], round(93 * carpet["catalog_unit_price"], 2))
+        # The catalogue price is applied to the staff area, not the AI's 36 sqm: 93 x 14.40 = 1,339.20.
+        self.assertEqual((carpet["catalog_unit_price"], carpet["pricing_basis_amount"]), (14.40, 1339.20))
         # A partial area line is not the full footprint, so it stays as the AI sized it.
         graphic = self.row(draft, GRAPHIC)
         self.assertEqual((graphic["quantity"], graphic["status"]), (12, "matched"))
