@@ -64,7 +64,7 @@ try {
     assert.equal((await failed).status(),403);
     const retry = page.getByRole("link", { name: "Try again", exact: true });
     await assertAuthLayout("Could not sign in", retry);
-    assert.match(await page.locator("#authPageMessage").innerText(), /support with reference /);
+    assert.match(await page.locator("#authPageMessage").innerText(), /support with reference ERR-[0-9A-F]{8}\. Code: AUTH_REQUIRED\./);
     assert.equal(await retry.getAttribute("href"), "/login");
     assert.equal((await context.request.get(base+"/api/session")).status(),401);
   }

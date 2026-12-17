@@ -13,6 +13,8 @@ from tests import test_webapp as fixtures
 webapp = fixtures.webapp
 INVALID_RATES = (0, -1, "abc", "", None)
 REFUSED = {"status": "blocked", "errors": ["Enter an exchange rate above 0 on the Customer step."], "reason_code": "exchange_rate_invalid"}
+# Every answer that leaves the server also names its code.
+REFUSED_ANSWER = {**REFUSED, "error_code": "NEEDS_INPUT"}
 
 
 def request(runner, method: str, path: str, body: dict | None = None, headers: dict | None = None):
@@ -85,7 +87,7 @@ class ExchangeRateRefusalTest(unittest.TestCase):
                 for label, path, body in route_requests(rate):
                     with self.subTest(route=label, rate=rate):
                         status, reply, _ = request(runner, "POST", path, body, headers)
-                        self.assertEqual((status, reply), (400, REFUSED))
+                        self.assertEqual((status, reply), (400, REFUSED_ANSWER))
         self.assertEqual(webapp.JOBS, jobs_before)
 
     def test_a_saved_quote_with_an_unusable_rate_is_refused(self):

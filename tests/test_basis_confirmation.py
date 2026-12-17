@@ -144,6 +144,8 @@ class ConfirmRoutesTest(unittest.TestCase):
         self.assertEqual((body["status"], body["reason_code"]), ("conflict", "quote_draft_stale"))
         self.assertIs(body["basis_undecided"], True)
         self.assertEqual(body["errors"], [MESSAGE])
+        # The same code as the page's own check, not that the quote changed.
+        self.assertEqual(body["error_code"], "NEEDS_INPUT")
 
     def saved_by_an_earlier_release(self, backend, session_id, **draft):
         """A confirmed quote whose saved lines look undecided: live 83309d9 accepted such a Confirm."""
@@ -307,6 +309,7 @@ class GenerateRouteTest(unittest.TestCase):
             _job, job, _content = case.attempt("undecided", pdf=False)
             self.assertEqual(job["status"], "failed", job)
             self.assertEqual(job["errors"], [MESSAGE])
+            self.assertEqual(webapp.error_codes.coded_answer(job)["error_code"], "NEEDS_INPUT")
             self.assertEqual(case.metadata()["draft_state"], saved)
             self.assertNotEqual((case.metadata().get("publication") or {}).get("state"), "published")
 

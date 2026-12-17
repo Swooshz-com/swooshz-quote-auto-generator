@@ -5,6 +5,7 @@
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("confirm-line-order");
+const REFUSAL = "Rows need a decision. Resolve all review lines before confirming quotation basis. Code: NEEDS_INPUT.";
 const PM = "standard-project-management-fee";
 const WASTE = "standard-waste-disposal";
 const FLOORS = "Synthetic Floors", STRUCTURES = "Synthetic Structures", LIGHTING = "Synthetic Lighting And AV";
@@ -75,6 +76,7 @@ const pressConfirm = async (page) => {
     const box = document.querySelector(`#basisReviewSurface .basis-line-row[data-basis-key="${id}"]`).getBoundingClientRect();
     return box.top >= 0 && box.bottom <= window.innerHeight;
   }, marked[0], { timeout: 30000 });
+  same((await page.locator("#stepMessagePopup").innerText()).replace(/\s+/g, " ").trim(), REFUSAL, "Confirm does not say why it stopped");
   assert(await page.evaluate(() => state.activeSidePanel === "basis"), "Confirm left Quote Basis with lines undecided");
   return marked[0];
 };
