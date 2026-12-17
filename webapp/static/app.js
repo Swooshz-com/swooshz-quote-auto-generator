@@ -21215,16 +21215,18 @@ const resetDraftConfirm = new ResetDraftConfirm({
 // shows only when a newer note arrives; the first visit marks only the newest note New. A list the server refuses, or
 // one that is not in the expected shape, shows "Updates could not be loaded" in the same layout as "No updates yet",
 // never part of a list. While a read has nothing to show yet, that same box says "Loading updates" with the typing dots
-// (owner, INT-SQAG-202612160004). Note text is set with textContent only, so it never becomes markup.
+// (owner, INT-SQAG-202612160004); a read with no whole answer by READ_LIMIT_MS is given up and shows the error.
+// Note text is set with textContent only, so it never becomes markup.
 class WhatsNewPanel {
   static SEEN_STORAGE_KEY = "swooshz_whats_new_seen_v1";
   static DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
   static REFERENCE = /^ERR-[0-9A-F]{4,}$/;
   static OLDER_ROWS = 2;
+  static READ_LIMIT_MS = 30000;
   static MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
   // storage returns the browser's local storage; reaching it can throw (blocked storage), so every use is guarded.
-  constructor(nodes, { storage = () => window.localStorage, request = (url) => fetch(url, { headers: { Accept: "application/json" } }) } = {}) {
+  constructor(nodes, { storage = () => window.localStorage, request = (url, signal) => fetch(url, { headers: { Accept: "application/json" }, signal }) } = {}) {
     this.nodes = nodes;
     this.storage = storage;
     this.request = request;
@@ -21276,13 +21278,17 @@ class WhatsNewPanel {
   async fetchEntries() {
     let entries = null;
     let reference = "";
+    const limit = new AbortController();
+    const timer = window.setTimeout(() => limit.abort(), WhatsNewPanel.READ_LIMIT_MS);
     try {
-      const response = await this.request("/api/whats-new");
+      const response = await this.request("/api/whats-new", limit.signal);
       const data = await response.json().catch(() => null);
       if (response.ok) entries = WhatsNewPanel.validEntries(data);
       else if (WhatsNewPanel.REFERENCE.test(data?.error_reference || "")) reference = data.error_reference;
     } catch {
       entries = null;
+    } finally {
+      window.clearTimeout(timer);
     }
     this.status = entries ? "ready" : "error";
     this.entries = entries || [];
