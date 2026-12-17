@@ -207,7 +207,7 @@
   "tests/test_trade_know_how.py": 6.1,
   "tests/test_uat_checklist_controls.py": 2.2,
   "tests/test_unexpected_error_diagnostics.py": 0.0,
-  "tests/test_unreadable_copy_browser.py": 35.0,
+  "tests/test_unreadable_copy_browser.py": 22.8,
   "tests/test_validate_dynamic_pricing_reference_rules.py": 2.3,
   "tests/test_view_only_quotes.py": 63.5,
   "tests/test_view_pdf_ready_screen.py": 0.0,
