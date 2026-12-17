@@ -643,6 +643,8 @@ function extract(start, end) {
 eval(extract("function numberOrNull", "\nfunction ")
   + extract("function currentReinclusionRows", "// Saved drafts keep a line")
   + extract("function validQuoteDraftVersion", "function captureOriginalAnalysisSnapshot")
+  + extract("function isPlainObject", "\nfunction ")
+  + extract("function pricedRowsAreComplete", "async function applySessionData")
   + extract("function pendingPricingSelections", "function openBlockingClarifications"));
 function setup(count, ordinary = 0, version = baseline) {
   const ids = Array.from({length: count}, (_, index) => "synthetic-row-" + index);

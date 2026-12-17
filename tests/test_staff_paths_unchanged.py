@@ -408,7 +408,7 @@ class FeatureCoresTest(unittest.TestCase):
                     pricing = s.price_line_items(copy.deepcopy(payload), auth_session=auth)
                     status, body = paths.call("POST", "/api/line-items/normalize", payload)
                     expected = ((400, pricing.blocked) if pricing.blocked is not None
-                                else (200, {"status": "normalized", "line_items": pricing.line_items}))
+                                else (200, s.normalized_line_items_answer(payload, pricing.line_items)))
                     self.assertEqual((status, json.loads(body)), expected)
             self.assertTrue(s.price_line_items(copy.deepcopy(priced), auth_session=auth).line_items)
 
