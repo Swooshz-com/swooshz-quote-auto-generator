@@ -5,12 +5,14 @@ storage is in memory.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import dataclasses
 import hashlib
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -45,7 +47,8 @@ PROJECT = {"title": "Synthetic Booth 2027"}
 
 
 class SteppedStop:
-    """A stop event whose waits advance a made-up clock; it stops the loop after `waits` of them."""
+    """The loop's stop and wake events in one; their waits advance a made-up clock, and it stops the loop
+    after `waits` of them."""
 
     def __init__(self, waits):
         self.now, self.left, self.waited, self.stopped = 0.0, waits, [], False
@@ -55,6 +58,9 @@ class SteppedStop:
 
     def set(self):
         self.stopped = True
+
+    def clear(self):
+        """The wake event's; a stop stays set."""
 
     def wait(self, seconds):
         self.waited.append(seconds)
@@ -67,12 +73,12 @@ class SteppedStop:
 class RunnerLoopTest(unittest.TestCase):
     """M6: idle, working, sweeping, in error and stopping, with every wait on a made-up clock."""
 
-    def run_loop(self, jobs, sweeps=(), waits=4):
-        """Run the loop to its stop. jobs and sweeps: what each call returns or raises in turn; a job
-        call past the end finds nothing to run. Returns (calls, waits, reports)."""
+    def run_loop(self, jobs, sweeps=(), waits=4, due=(), **options):
+        """Run the loop to its stop. jobs, sweeps and due: what each call returns or raises in turn; a job
+        call past the end finds nothing to run, a due call nothing due. Returns (calls, waits, reports)."""
         stop = SteppedStop(waits)
         calls, reports = [], []
-        scripts = {"run": list(jobs), "sweep": list(sweeps)}
+        scripts = {"run": list(jobs), "sweep": list(sweeps), "due": list(due)}
 
         def play(name, last):
             answer = scripts[name].pop(0) if scripts[name] else last
@@ -84,8 +90,9 @@ class RunnerLoopTest(unittest.TestCase):
             return answer
         loop = composition.RunnerLoop(
             run_once=lambda: play("run", False), expire=lambda: play("sweep", 0),
+            next_due=lambda: play("due", (None, None)),
             report=lambda doing, exc: reports.append((doing, type(exc).__name__)),
-            clock=lambda: stop.now, stop=stop)
+            clock=lambda: stop.now, stop=stop, woken=stop, **options)
         with mock.patch.object(stop, "set", wraps=stop.set):
             loop.start()
             loop._thread.join(10)  # The script ends the loop; close() would cut it short.
@@ -120,7 +127,7 @@ class RunnerLoopTest(unittest.TestCase):
             calls.append(stop.now)
             raise bad
         loop = composition.RunnerLoop(run_once=run_once, expire=lambda: 0, clock=lambda: stop.now, stop=stop,
-                                      report=mock.Mock(side_effect=OSError(CANARY)))
+                                      woken=stop, report=mock.Mock(side_effect=OSError(CANARY)))
         with mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
             loop.start()
             loop._thread.join(10)
@@ -135,6 +142,54 @@ class RunnerLoopTest(unittest.TestCase):
         calls = self.run_loop([], [RuntimeError(CANARY)] * 9, waits=121)[0]
         self.assertEqual(calls.count("sweep"), 3)
         self.assertGreater(calls.count("run"), 100)
+
+    def test_after_its_first_minutes_an_idle_loop_leaves_the_database_alone(self):
+        def idle(due, waits=3):
+            return self.run_loop([], due=due, waits=waits, warm_seconds=0)
+        cases = {
+            "nothing due": ([], [3600, 3600, 3600]),
+            "a job another process holds frees up": ([(40, None)], [40, 3600, 3600]),
+            "a queued job this runner may not take yet": ([(0, None)], [5, 3600, 3600]),
+            "a request expires later": ([(None, 900)], [900, 3600, 3600]),
+            "one expires inside the sweep's cadence": ([(None, 20)], [300, 3600, 3600]),
+            "the nearer of the two": ([(700, 400)], [400, 3600, 3600]),
+            "far away": ([(90_000, 90_000)], [3600, 3600, 3600]),
+        }
+        for name, (due, waits) in cases.items():
+            with self.subTest(due=name):
+                calls, waited, reports = idle(due)
+                self.assertEqual((waited, reports), (waits, []))
+                self.assertEqual(calls.count("run"), 3)
+        # Ten minutes of looks every five seconds after the start, then at most one an hour.
+        calls, waited, _ = self.run_loop([], waits=125)
+        self.assertEqual(waited, [5] * 120 + [3600] * 5)
+        self.assertEqual(calls.count("due"), 5)
+        bad = RuntimeError(CANARY)
+        self.assertEqual(idle([bad, bad], waits=3)[1:], ([5, 10, 3600], [("run", "RuntimeError")] * 2))
+
+    def test_a_command_wakes_a_sleeping_loop_at_once_even_while_it_looks(self):
+        looks, looking, go_on = [], threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        def run_once():
+            looks.append(1)
+            looking.set()
+            if len(looks) == 1:
+                go_on.wait(10)
+            return False
+        loop = composition.RunnerLoop(run_once=run_once, expire=lambda: 0, report=lambda *a: self.fail(a),
+                                      warm_seconds=0)
+        self.addCleanup(loop.close)
+        loop.start()
+        self.assertTrue(looking.wait(10))
+        looking.clear()
+        loop.wake()  # The command commits after this look read the table and before the loop sleeps.
+        go_on.set()
+        self.assertTrue(looking.wait(10), "the loop slept through a command")
+        looking.clear()
+        self.assertFalse(looking.wait(0.2), "nothing woke the loop, yet it looked")
+        loop.wake()
+        self.assertTrue(looking.wait(10))
 
     def test_close_lets_the_job_in_hand_finish_and_starts_no_other(self):
         started, release, runs = threading.Event(), threading.Event(), []
@@ -167,11 +222,20 @@ class RunnerLoopTest(unittest.TestCase):
         def stuck():
             started.set()
             release.wait(10)
-        loop = composition.RunnerLoop(run_once=stuck, expire=lambda: 0, report=lambda *a: None, stop_seconds=0.05)
+        told, reports = [], []
+
+        def give_back():
+            told.append("give back")
+            raise RuntimeError(CANARY)
+        loop = composition.RunnerLoop(run_once=stuck, expire=lambda: 0, stop_seconds=0.05, give_back=give_back,
+                                      stopping=lambda: told.append("stopping"),
+                                      report=lambda doing, exc: reports.append((doing, type(exc).__name__)))
         loop.start()
         self.assertTrue(started.wait(10))
         loop.close()
         self.assertTrue(loop.running, "a stuck job must not hold the process past the bound")
+        self.assertEqual((told, reports), (["stopping", "give back"], [("stop", "RuntimeError")]))
+        self.assertLess(composition.STOP_SECONDS, 10, "a container stop kills the process after ten seconds")
 
 
 class CreateDetailsTest(unittest.TestCase):
@@ -204,7 +268,9 @@ class StartupMatrixTest(unittest.TestCase):
     """M1: switch, readiness, composition and port, each way. What starts is asserted, not only the exit code."""
 
     def setUp(self):
-        self.enterContext(mock.patch.dict(os.environ, {"APP_MODE": "local", "SQAG_DISABLE_DOTENV": "1"}, clear=True))
+        self.enterContext(mock.patch.dict(os.environ, {
+            "APP_MODE": "local", "SQAG_DISABLE_DOTENV": "1",
+            server.OPENROUTER_API_KEY_ENV_NAME: support.SYNTHETIC_PROVIDER_KEY}, clear=True))
         self.startup = self.enterContext(mock.patch.multiple(
             server, parse_args=mock.DEFAULT, configured_output_root=mock.DEFAULT, configured_tmp_root=mock.DEFAULT,
             reconcile_forensic_runs_on_startup=mock.DEFAULT, check_quote_api_startup_readiness=mock.DEFAULT,
@@ -275,6 +341,44 @@ class StartupMatrixTest(unittest.TestCase):
         self.assertIn(entry["error_reference"], message)
         self.assertNotIn(CANARY, message + json.dumps(entry))
 
+    def test_no_ai_key_stops_startup_before_anything_is_composed(self):
+        os.environ[server.SERVICE_FLAG] = "true"
+        for value in (None, "", "  "):
+            with self.subTest(key=value), mock.patch.object(server.ThreadingHTTPServer, "server_bind") as bind:
+                os.environ.pop(server.OPENROUTER_API_KEY_ENV_NAME, None)
+                if value is not None:
+                    os.environ[server.OPENROUTER_API_KEY_ENV_NAME] = value
+                self.assertEqual(self.start(), {"exit": 2})
+                bind.assert_not_called()
+                self.compose.assert_not_called()
+                (event, entry), _ = self.startup["write_local_log"].call_args
+                self.assertEqual((event, entry["reason"]), ("quote_api_startup_refused", "ai_key_missing"))
+                self.assertIn(entry["error_reference"], self.startup["safe_stderr"].call_args.args[0])
+        # With the switch off the app starts without a key, as it always has.
+        del os.environ[server.SERVICE_FLAG]
+        self.assertEqual(self.start()["exit"], 0)
+
+    def test_a_container_stop_closes_the_service_and_then_ends_the_process_as_before(self):
+        os.environ[server.SERVICE_FLAG] = "true"
+        before, killed = signal.getsignal(signal.SIGTERM), threading.Event()
+
+        def serve_until_stopped(httpd, *args, **kwargs):
+            handler = signal.getsignal(signal.SIGTERM)
+            self.assertIsNot(handler, before)
+            with mock.patch.object(composition.os, "kill", side_effect=lambda *a: killed.set()) as kill:
+                handler(signal.SIGTERM, None)
+                self.assertTrue(killed.wait(20))
+            kill.assert_called_once_with(os.getpid(), signal.SIGTERM)
+            self.assertFalse(self.assembly.running)
+            self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        with mock.patch.object(server.ThreadingHTTPServer, "serve_forever", serve_until_stopped):
+            self.assertEqual(server.main(), 0)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        del os.environ[server.SERVICE_FLAG]
+        with mock.patch.object(server.ThreadingHTTPServer, "serve_forever",
+                               lambda httpd: self.assertIs(signal.getsignal(signal.SIGTERM), before)):
+            self.assertEqual(server.main(), 0)
+
     def test_ready_starts_one_runner_after_the_port_is_bound_and_stops_it(self):
         os.environ[server.SERVICE_FLAG] = "true"
         order, bind = [], server.ThreadingHTTPServer.server_bind
@@ -330,11 +434,48 @@ class SettingsTest(unittest.TestCase):
                             first.backend_id)
 
 
+class ConnectionLimitsTest(unittest.TestCase):
+    def test_only_the_quotation_api_asks_for_limits(self):
+        with mock.patch("psycopg.connect") as connect:
+            opener = server.postgres_driver_connection_factory()
+            opener("postgresql://database.example.test/synthetic")
+            with server.time_limited_database_connections():
+                opener("postgresql://database.example.test/synthetic")
+        staff, service = (call.kwargs for call in connect.call_args_list)
+        staff.pop("row_factory"), service.pop("row_factory")
+        self.assertEqual(staff, {"options": "-c search_path=public,pg_catalog"})
+        self.assertEqual(service, {
+            "options": "-c search_path=public,pg_catalog -c statement_timeout=30000", "connect_timeout": 10,
+            "keepalives_idle": 15, "keepalives_interval": 5, "keepalives_count": 3, "tcp_user_timeout": 30_000})
+
+
+class LogEventsTest(unittest.TestCase):
+    # Written but never logged since before #306; each needs its own decision. Only ever shorten this.
+    KNOWN_DROPPED = {
+        "forensic_manifest_compacted", "generate_pdf_failed", "object_artifact_staging_cleanup_failed",
+        "pdf_page_render_unavailable", "pricing_reference_resolution_blocked", "profile_resolution_blocked",
+        "runtime_database_warm"}
+
+    def test_every_other_event_the_app_writes_reaches_the_log(self):
+        # A name missing from the allow-list is dropped without a word, which hid two staff failures.
+        written = {}
+        for path in sorted((Path(server.PROJECT_ROOT) / "webapp").glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+                        and getattr(node.func, "attr", getattr(node.func, "id", "")) == "write_local_log"):
+                    written.setdefault(node.args[0].value, path.name)
+        self.assertGreater(len(written), 30)
+        self.assertEqual({name for name in written if not server.is_loggable_event(name)}, self.KNOWN_DROPPED)
+        self.assertLess({"quote_publication_projection_failed", "quote_publication_read_failed",
+                         "quote_service_job_failed"}, set(written))
+
+
 class ComposedCases:
     """One assembly from `QuoteApiAssembly.from_server` on the publication fixture: the real registry,
     service, stores, steps and runner; the recording gateway and the fixture's renderer."""
 
     database_url = None
+    loop_options: dict = {}
     result_world = result_test.ResultJourneyCases.result_world
 
     @contextlib.contextmanager
@@ -344,7 +485,7 @@ class ComposedCases:
             self.stores_used = change_stores(self.stores(h, registry))
             h.assembly = composition.QuoteApiAssembly.from_server(
                 server, stores=self.stores_used, clock=lambda: h.world.now,
-                loop_options={"idle_seconds": 0.01, "max_backoff_seconds": 0.02})
+                loop_options={"idle_seconds": 0.01, "max_backoff_seconds": 0.02, **self.loop_options})
             h.logs = lambda: [call.args for call in logs.call_args_list
                               if call.args[0].startswith(("quote_api_runner", "quote_service"))]
             h.clear_logs = logs.reset_mock
@@ -534,7 +675,9 @@ class ComposedCases:
             self.assertEqual((h.world.request(rid).state, h.world.job(accepted.job_id).error_code),
                              ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
             self.assertEqual((h.world.provider.call_count, h.world.attempts(rid), h.world.briefs), (0, [], []))
-            self.assertEqual(h.logs(), [], "a refusal is not an error")
+            # A refusal is not an error, but its job failed: one entry carries the reference a caller quotes.
+            self.assertEqual([(event, entry["code"]) for event, entry in h.logs()],
+                             [("quote_service_job_failed", "PRICING_REFERENCE_UNAVAILABLE")])
 
     def test_a_profile_hidden_from_the_service_is_refused_before_any_paid_call(self):
         self.assert_profile_refused(lambda profile: profile["_access"].update(visibility="user"))
@@ -578,14 +721,19 @@ class ComposedCases:
 
     def test_the_client_details_leave_with_the_request(self):
         with self.composed() as h:
-            rid = self.create(h, client=CLIENT, project=PROJECT)
+            rid = self.create(h, client=CLIENT, project=PROJECT, client_reference="synthetic-po-1", notes="Synthetic")
+            self.assertEqual(h.world.request(rid).client_reference, "synthetic-po-1")
             self.assertTrue(h.assembly.runner.run_once())
             kept = h.world.request(rid).json("inputs_json")
             self.assertEqual(kept["quote_details"], {"client": CLIENT, "project": PROJECT})
             h.world.now = h.world.request(rid).expires_at
             self.assertEqual(h.assembly.service.expire_due(), 1)
             record = h.world.request(rid)
-            self.assertEqual((record.state, record.json("inputs_json")), ("expired", {key: value for key, value in kept.items() if key != "quote_details"}))
+            design, = kept["designs"]
+            self.assertEqual(design["name"], "front.png")
+            del kept["quote_details"], design["name"]
+            self.assertEqual((record.state, record.json("inputs_json")), ("expired", kept))
+            self.assertEqual((record.client_reference, record.notes), (None, None))
 
     def test_the_client_details_are_part_of_what_a_key_means(self):
         with self.composed() as h:
@@ -640,7 +788,7 @@ class ComposedCases:
         stop.wait = moving
         app = composition.QuoteApiAssembly.from_server(
             server, stores=self.stores_used, clock=lambda: h.world.now,
-            loop_options={"clock": lambda: stop.now, "stop": stop})
+            loop_options={"clock": lambda: stop.now, "stop": stop, "woken": stop})
         app.start()
         app._loop._thread.join(120)
         self.assertFalse(app.running)
@@ -675,6 +823,18 @@ class ComposedCases:
                     entries = [entry for event, entry in h.logs() if event == "quote_api_runner_error"]
                     self.assertEqual([(entry["doing"], entry["error_type"], entry.get("code")) for entry in entries],
                                      [("export", error, code)] * qs.MAX_ATTEMPTS)
+                    # One reference for the job: in each try's entry, in the entry that it failed, on each poll.
+                    job_id, = [job["job_id"] for job in self.jobs(h, rid)]
+                    polls = [h.assembly.service.poll(h.context, job_id) for _ in range(2)]
+                    self.assertEqual(polls[0], polls[1])
+                    self.assertEqual((polls[0]["state"], polls[0]["error_code"]), ("failed", "CAPACITY_UNAVAILABLE"))
+                    reference = polls[0]["error_reference"]
+                    self.assertRegex(reference, r"\AERR-[0-9A-F]{8}\Z")
+                    self.assertEqual({entry["error_reference"] for _event, entry in h.logs()
+                                      if _event != "quote_service_render_failed"}, {reference})
+                    self.assertEqual([entry for event, entry in h.logs() if event == "quote_service_job_failed"],
+                                     [{"error_reference": reference, "kind": "straight_through",
+                                       "code": "CAPACITY_UNAVAILABLE"}])
                     self.assertNotIn(CANARY, json.dumps(h.logs()))
 
     def test_a_short_fault_costs_no_paid_draft(self):
@@ -715,9 +875,10 @@ class ComposedCases:
             h.provider.hooks = {"GET": refuse}
             self.assertTrue(h.assembly.runner.run_once())
             self.assertEqual((h.world.request(rid).state, h.world.provider.call_count), ("failed", 0))
-            (event, entry), = h.logs()
+            (event, entry), (ended, last) = h.logs()
             self.assertEqual((event, entry["doing"], entry["code"]),
                              ("quote_api_runner_error", "draft", "CAPACITY_UNAVAILABLE"))
+            self.assertEqual((ended, last["error_reference"]), ("quote_service_job_failed", entry["error_reference"]))
             self.assertNotIn(CANARY, json.dumps(entry))
 
     def test_a_step_error_that_cannot_be_logged_still_settles_its_job(self):
@@ -761,6 +922,163 @@ class ComposedCases:
             self.assertNotIn(CANARY, json.dumps(h.logs()))
             self.assertEqual(h.world.provider.call_count, 1)
 
+    def jobs(self, h, request_id):
+        rows = h.admin_execute("select job_id, state, error_code, paid_step, attempts from public.sqag_quote_jobs "
+                               "where request_id=? order by created_at, job_id", (request_id,))
+        return [qs._row(row, ("job_id", "state", "error_code", "paid_step", "attempts")) for row in rows]
+
+    def test_a_job_that_did_not_fail_has_no_reference_and_a_rolled_back_failure_is_not_logged(self):
+        with self.composed() as h:
+            rid = self.create(h)
+            job_id = self.jobs(h, rid)[0]["job_id"]
+            self.assertIsNone(h.assembly.service.poll(h.context, job_id)["error_reference"])
+            h.world.now = h.world.request(rid).expires_at
+            with mock.patch.object(qs._Store, "update_request", side_effect=RuntimeError(CANARY)), \
+                    self.assertRaises(RuntimeError):
+                h.assembly.service.expire_due()
+            self.assertEqual(h.logs(), [])
+            self.assertEqual(h.assembly.service.expire_due(), 1)
+            self.assertEqual(h.logs(), [("quote_service_job_failed", {
+                "error_reference": qs.job_reference(h.world.workspace_id, job_id), "kind": "straight_through",
+                "code": "RESULT_EXPIRED"})])
+            others = {qs.job_reference(*key) for key in ((h.world.workspace_id, "other"), ("other", job_id))}
+            self.assertNotIn(h.logs()[0][1]["error_reference"], others)
+
+    def test_an_oversize_result_is_logged(self):
+        with self.composed() as h, mock.patch.object(qs, "MAX_JSON_BYTES", 64):
+            rid = self.create(h, client=CLIENT)
+            self.assertTrue(h.assembly.runner.run_once())
+            job, = self.jobs(h, rid)
+            self.assertEqual((h.world.request(rid).state, job["error_code"]), ("failed", "ANALYSIS_FAILED"))
+            reference = qs.job_reference(h.world.workspace_id, job["job_id"])
+            self.assertEqual([(event, entry["error_reference"], entry.get("doing"), entry["code"])
+                              for event, entry in h.logs()],
+                             [("quote_api_runner_error", reference, "draft", "ANALYSIS_FAILED"),
+                              ("quote_service_job_failed", reference, None, "ANALYSIS_FAILED")])
+            self.assertNotIn(CLIENT["name"], json.dumps(h.logs()))
+
+    def test_a_publish_that_fails_is_logged_and_its_job_runs_again(self):
+        with self.composed() as h:
+            rid = self.create(h, client=CLIENT)
+            results = h.assembly.runner._results
+            with mock.patch.object(results, "publish", side_effect=RuntimeError(CANARY)):
+                self.assertTrue(h.assembly.runner.run_once())
+            job, = self.jobs(h, rid)
+            (event, entry), = h.logs()
+            self.assertEqual((event, entry["doing"], entry["error_type"], entry["error_reference"], job["state"]),
+                             ("quote_api_runner_error", "publish", "RuntimeError",
+                              qs.job_reference(h.world.workspace_id, job["job_id"]), "running"))
+            self.assertNotIn(CANARY, json.dumps(entry))
+            h.world.now += 60
+            self.assertTrue(h.assembly.runner.run_once())
+            self.assertEqual((h.world.request(rid).state, h.world.provider.call_count), ("completed", 1))
+
+    def test_a_sleeping_runner_wakes_for_a_command(self):
+        self.loop_options = {"idle_seconds": 60, "warm_seconds": 0}
+        with self.composed() as h:
+            with self.serving(h):
+                h.assembly._loop._woken.clear()
+                time.sleep(0.2)
+                rid = self.create(h)
+                self.wait_for(h, rid, "completed")
+
+    def test_what_is_due_next(self):
+        with self.composed() as h:
+            runner = h.assembly.runner
+            self.assertEqual(runner.next_due(), (None, None))
+            rid = self.create(h)
+            left = h.world.request(rid).expires_at - h.world.now
+            self.assertEqual(runner.next_due(), (0, left))
+            runner.claim()
+            h.world.now += 10
+            self.assertEqual(runner.next_due(), (qs.LEASE_SECONDS - 10, left - 10))
+            h.world.now += left
+            self.assertEqual(runner.next_due(), (0, 0))
+            h.assembly.service.expire_due()
+            self.assertEqual(runner.next_due(), (None, None))
+
+    @contextlib.contextmanager
+    def stopped_inside(self, h, owner, name, before=lambda: None):
+        """Start the assembly and stop it while its job is inside the call `owner.name`. Yields a function
+        that lets that call return and waits for its thread to end."""
+        inside, release, call = threading.Event(), threading.Event(), getattr(owner, name)
+
+        def held(*args, **kwargs):
+            before()
+            inside.set()
+            release.wait(60)
+            return call(*args, **kwargs)
+
+        def let_go():
+            release.set()
+            h.assembly._loop._thread.join(60)
+            self.assertFalse(h.assembly.running)
+        setattr(owner, name, held)
+        try:
+            h.assembly.start()
+            self.assertTrue(inside.wait(60), h.logs())
+            h.assembly.close()
+            self.assertTrue(h.assembly.running)
+            yield let_go
+        finally:
+            let_go()
+            setattr(owner, name, call)
+
+    def test_a_stop_frees_an_unpaid_job_at_once_and_the_next_process_finishes_it(self):
+        self.loop_options = {"stop_seconds": 0.05}
+        with self.composed() as h:
+            rid = self.create(h)
+            h.world.now += 1
+            waiting = self.create(h)
+            with self.stopped_inside(h, h, "generator") as let_go:
+                job, = self.jobs(h, rid)
+                self.assertEqual((job["state"], h.world.job(job["job_id"]).lease_expires_at),
+                                 ("running", h.world.now))
+                let_go()
+            # The stopped thread's render came back late: nothing of it was kept, and it took no other job.
+            self.assertEqual((h.world.request(rid).state, self.jobs(h, rid)[0]["attempts"]), ("generating", 1))
+            self.assertEqual(self.jobs(h, waiting)[0]["state"], "queued")
+            second = composition.QuoteApiAssembly.from_server(
+                server, stores=self.stores_used, clock=lambda: h.world.now)
+            self.assertTrue(second.runner.run_once())
+            self.assertTrue(second.runner.run_once())
+            self.assertEqual([h.world.request(each).state for each in (rid, waiting)], ["completed", "completed"])
+            self.assertEqual(h.world.provider.call_count, 2, "one paid draft for each request")
+
+    def test_a_stop_ends_a_job_whose_paid_call_is_out_and_never_sends_it_again(self):
+        self.loop_options = {"stop_seconds": 0.05}
+        with self.composed() as h:
+            def send():
+                spend = server.QUOTE_SPEND_CONTEXT.get()
+                self.assertIsNotNone(spend.reserve(operation="draft", model="synthetic/model"))
+            rid = self.create(h)
+            with self.stopped_inside(h, h.world.provider, "side_effect", before=send) as let_go:
+                job, = self.jobs(h, rid)
+                self.assertEqual((h.world.request(rid).state, job["state"], job["error_code"]),
+                                 ("failed", "failed", "RECOVERY_REQUIRED"))
+                let_go()
+            self.assertEqual((h.world.request(rid).state, self.jobs(h, rid)), ("failed", [job]))
+            second = composition.QuoteApiAssembly.from_server(server, stores=self.stores_used,
+                                                              clock=lambda: h.world.now)
+            self.assertFalse(second.runner.run_once())
+            self.assertEqual(h.world.provider.call_count, 1)
+
+    def test_a_stopping_runner_starts_no_paid_call_and_gives_the_job_back(self):
+        with self.composed() as h:
+            rid = self.create(h)
+            uploads = h.assembly.runner._uploads
+            load = uploads.load
+
+            def stopped_while_loading(*args):
+                h.assembly.runner.stop()
+                return load(*args)
+            with mock.patch.object(uploads, "load", stopped_while_loading):
+                self.assertTrue(h.assembly.runner.run_once())
+            job, = self.jobs(h, rid)
+            self.assertEqual((job["state"], job["paid_step"], h.world.provider.call_count), ("running", None, 0))
+            self.assertEqual(h.world.job(job["job_id"]).lease_expires_at, h.world.now)
+            self.assertFalse(h.assembly.runner.run_once(), "a stopped runner claims nothing")
+
     def test_the_loop_expires_requests_past_their_deadline(self):
         with self.composed() as h:
             rid = self.create(h)
@@ -779,7 +1097,8 @@ class ComposedCases:
             self.assertEqual(steps.mock_calls, [])
             job = h.world.job(queued.job_id)
             self.assertEqual((job.state, job.error_code, job.attempts), ("failed", "AUTH_REQUIRED", 0))
-            self.assertEqual((h.world.provider.call_count, h.logs()), (0, []))
+            self.assertEqual((h.world.provider.call_count, [(event, entry["code"]) for event, entry in h.logs()]),
+                             (0, [("quote_service_job_failed", "AUTH_REQUIRED")]))
             with self.assertRaises(qs.ServiceError) as refused:
                 h.assembly.service.basis(h.world.staff(), queued.request_id)
             self.assertEqual(refused.exception.code, "AUTH_REQUIRED")
@@ -793,6 +1112,25 @@ class SQLiteComposedTest(ComposedCases, unittest.TestCase):
 @unittest.skipUnless(runtime.postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")
 class PostgresComposedTest(ComposedCases, unittest.TestCase):
     """The same journeys with the app's own PostgreSQL connections and registry, as sqag_runtime."""
+
+    def test_the_services_connections_and_its_steps_give_up_in_time(self):
+        with self.composed() as h:
+            limits = []
+
+            def statement_timeout(connection):
+                row = connection.execute("select current_setting('statement_timeout') as value").fetchone()
+                limits.append(row["value"])
+            url = runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
+            with mock.patch.object(server, "configured_database_url", return_value=url), \
+                    mock.patch.object(server, "configured_object_storage_backend"):
+                with composition.QuoteApiStores.from_server(server).connections() as connection:
+                    statement_timeout(connection)
+            with h.assembly.runner._steps._cores.work_scope(), \
+                    server.postgres_storage_connection(url, expected_role="sqag_runtime") as connection:
+                statement_timeout(connection)
+            with server.postgres_storage_connection(url, expected_role="sqag_runtime") as connection:
+                statement_timeout(connection)  # The staff app's own connections keep the server's setting.
+            self.assertEqual(limits, ["30s", "30s", "0"])
 
     setUpClass = classmethod(result_test.PostgresQuoteResultStorageTest.setUpClass.__func__)
     setUp = result_test.PostgresQuoteResultStorageTest.setUp

@@ -711,6 +711,9 @@ ALLOWED_LOG_EVENTS = {
     "profile_export_not_found",
     "quote_artifact_storage_blocked",
     "quote_publication_compensation_failed",
+    "quote_publication_projection_failed",
+    "quote_publication_read_failed",
+    "quote_service_job_failed",
     "quote_service_render_failed",
     "quote_service_result_unavailable",
     "quote_session_delete_attempt",
@@ -12213,6 +12216,25 @@ def require_postgres_session_role(connection: PostgresConnectionAdapter, expecte
         )
 
 
+# Set for the Quotation API only, whose runner nobody is waiting on: a lost network or a stuck lock must
+# fail its step, not hang it. The staff app's own connections are unchanged.
+POSTGRES_CONNECTION_LIMITS = contextvars.ContextVar("postgres_connection_limits", default=None)
+TIME_LIMITED_CONNECTION = {
+    "connect_timeout": 10, "keepalives_idle": 15, "keepalives_interval": 5, "keepalives_count": 3,
+    "tcp_user_timeout": 30_000, "options": "-c statement_timeout=30000",
+}
+
+
+@contextlib.contextmanager
+def time_limited_database_connections():
+    """PostgreSQL connections opened inside give up on a silent server and on a statement over 30 seconds."""
+    token = POSTGRES_CONNECTION_LIMITS.set(TIME_LIMITED_CONNECTION)
+    try:
+        yield
+    finally:
+        POSTGRES_CONNECTION_LIMITS.reset(token)
+
+
 def postgres_driver_connection_factory():
     try:
         import psycopg
@@ -12229,10 +12251,13 @@ def postgres_driver_connection_factory():
         # namespace before any application SQL runs. Using libpq options
         # avoids issuing a statement before callers can establish a read-only
         # transaction for preflight/evidence collection.
+        limits = dict(POSTGRES_CONNECTION_LIMITS.get() or {})
+        options = " ".join(filter(None, ("-c search_path=public,pg_catalog", limits.pop("options", ""))))
         return psycopg.connect(
             database_url,
             row_factory=dict_row,
-            options="-c search_path=public,pg_catalog",
+            options=options,
+            **limits,
         )
 
     return connect
@@ -40158,6 +40183,11 @@ def composed_quote_api() -> Any | None:
     # Imported here: it builds on this module, and nothing loads it while the switch is off.
     from webapp.quote_api_composition import QuoteApiAssembly
 
+    if not read_dotenv_value(OPENROUTER_API_KEY_ENV_NAME).strip():
+        # Every job needs the paid draft; without a key each would be accepted, charged to quota, then fail.
+        refuse_quote_api_startup("ai_key_missing", "no AI provider key is set",
+                                 f"Set {OPENROUTER_API_KEY_ENV_NAME} or turn the Quotation API off.")
+        return None
     try:
         return QuoteApiAssembly.from_server(sys.modules[__name__])
     except Exception as exc:
@@ -40227,12 +40257,12 @@ def main() -> int:
         write_local_log("forensic_reconciliation_failed", unexpected_error_log_details(error_reference, exc))
         if configured_app_mode() == "deploy":
             return 2
-    quote_api = {}
+    quote_api, on_stop_signal = {}, contextlib.nullcontext()
     if quote_api_enabled:
         assembly = composed_quote_api()
         if assembly is None:
             return 2
-        quote_api["quote_api"] = assembly
+        quote_api["quote_api"], on_stop_signal = assembly, assembly.closed_by_stop_signal()
     server = ThreadingHTTPServer((args.host, args.port), QuoteRunnerHandler, **quote_api)
     server_address = getattr(server, "server_address", ())
     if isinstance(server_address, tuple) and len(server_address) >= 2:
@@ -40243,7 +40273,8 @@ def main() -> int:
     safe_stdout(f"SQAG_SERVER_ENDPOINT={endpoint}\n")
     safe_stdout(f"Swooshz Quote Generator listening on {endpoint}/")
     try:
-        server.serve_forever()
+        with on_stop_signal:
+            server.serve_forever()
     except KeyboardInterrupt:
         safe_stdout("\nStopping local quote runner.")
     finally:
