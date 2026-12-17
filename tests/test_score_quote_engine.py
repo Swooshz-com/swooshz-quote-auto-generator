@@ -758,6 +758,11 @@ class EveryOrderTests(unittest.TestCase):
             ("a wall three times, with one kept out", (wall(24), wall(24, excluded=True)), (row(24), row(24), row(24), row(6, "r9")),
              ((1, 1), (0, 1), (0, 1), (1, 4), (2, 4))),
             ("two walls, each charged twice", (wall(24), wall(24)), (row(24),) * 4, ((2, 2), (0, 2), (0, 2), (0, 4), (2, 4))),
+            # Which wall the 13 is on top of decides whether the 10 is right: it was taken for the 12 (PR 579 G2 round 4 H4).
+            ("two walls of their own size, each charged twice", (wall(12), wall(10)), (row(12), row(12), row(10), row(10)), ((2, 2), (0, 2), (0, 2), (0, 4), (2, 4))),
+            ("the same, one of them read too large the second time", (wall(12), wall(10)), (row(12), row(12), row(10), row(13)), None),
+            ("the same, the second time the size of neither", (wall(12), wall(10)), (row(12), row(12), row(10), row(26)), None),
+            ("two of three walls charged twice, one of them read wrong", (wall(24), wall(12), wall(8)), (row(24), row(12), row(8), row(24), row(26)), None),
             ("both walls at once, and again in two lines", (wall(24), wall(12)), (row(36), row(20), row(16)), None),
             ("both walls at once, and one of them again", (wall(24), wall(12)), (row(36), row(24)), None),
             # Or one wall without a price, and a wrong size for the other: as few lines out of place (PR 579 G2 round 3 H3).
@@ -908,6 +913,33 @@ class EveryOrderTests(unittest.TestCase):
                         figures = self.figures((wall(2), wall(2)), tuple(lines[at] for at in quoted), [{listed.index(place) for place in links[at]} for at in quoted])
                         found = None if isinstance(figures, list) else figures["quantity_agrees"].count
                         self.assertEqual(found, right, (size, named, listed, quoted))
+
+    def test_a_row_too_many_is_never_on_top_of_a_wall_it_does_not_name(self) -> None:
+        # One row for both walls, as a person said, and a further one of the other wall's size for one of them only.
+        for named, right in ((0, 1), (1, 0)):
+            figures = self.figures((self.wall(24, excluded=True), self.wall(12)), (self.row(36), self.row(12)), [{0, 1}, {named}], only_these=(0,))
+            self.assertEqual(figures["quantity_agrees"].count, right, named)
+
+    def test_rows_too_many_never_leave_more_sizes_right_than_they_do_in_truth(self) -> None:
+        # Every wall quoted right, and some charged again at their size or at one that fits nothing. A row too many of a wall's size
+        # is on top of that wall; any other could be on top of every wall it names. The scorer answers only where the same number of
+        # sizes is right whichever it is, so the answer is the truth (PR 579 G2 round 4 H4).
+        chance, seen = random.Random(581), collections.Counter()
+        for _ in range(1500):
+            sizes = [chance.choice((chance.randint(2, 40), round(chance.uniform(2, 40), 1))) for _ in range(chance.randint(2, 4))]
+            again = [chance.randrange(len(sizes)) for _ in range(chance.randint(1, 3))]
+            lines = [*((size, {place}) for place, size in enumerate(sizes)),
+                     *((chance.choice((sizes[place], round(sizes[place] * chance.choice((0.8, 1.1, 1.3, 2.2)) + 0.013, 3))), {place}) for place in again)]
+            chance.shuffle(lines)
+            every = set(range(len(sizes)))
+            # Walls of one size can change places: what counts is how many of them were charged again.
+            links = [named if chance.random() < 0.1 else every for _size, named in lines]
+            figures = self.figures(tuple(map(self.wall, sizes)), tuple(self.row(size) for size, _named in lines), links)
+            seen[isinstance(figures, list), len(again)] += 1
+            if not isinstance(figures, list):
+                self.assertEqual([figures[key].count for key in self.KEYS], [len(sizes), 0, len(sizes) - len(set(again)), 0, len(again)], (sizes, lines, links))
+        for count in (1, 2, 3):
+            self.assertGreater(seen[False, count], 50, seen)
 
     def test_objects_nobody_sized_each_get_the_line_that_can_only_be_theirs(self) -> None:
         labels = tuple(score.replace(self.wall(None), label_id=f"label-{number}") for number in (1, 2))
@@ -1076,6 +1108,22 @@ class WorseQuoteTests(unittest.TestCase):
             only_these = frozenset(place for place in range(len(lines)) if chance.random() < 0.15)
             compared += self.assert_never_better(labels, lines, links, only_these, chance.shuffle)
         self.assertGreater(compared, 8000)
+
+    def test_a_worse_quote_never_scores_better_where_walls_are_charged_twice(self) -> None:
+        # Two or three walls whose sizes do not add up to each other, each quoted right, two or three of them charged again
+        # (PR 579 G2 round 4 H4). With walls of 24 and 12 the scorer asks, which hides a wrong answer.
+        wall, row = EveryOrderTests.wall, EveryOrderTests.row
+        chance, compared = random.Random(582), 0
+        for sizes in ((12, 10), (3, 2), (24, 10), (60, 8), (10.5, 7.25)):
+            compared += self.assert_never_better(tuple(map(wall, sizes)), tuple(map(row, (*sizes, *sizes))), [{0, 1}] * 4, shuffle=chance.shuffle)
+        for _ in range(745):
+            sizes = [chance.choice((chance.randint(2, 30), round(chance.uniform(2, 30), 1))) for _ in range(chance.randint(2, 3))]
+            labels = tuple(wall(size, excluded=place > 0 and chance.random() < 0.15) for place, size in enumerate(sizes))
+            again = [size if chance.random() < 0.7 else round(size * chance.choice((0.8, 1.1, 1.3, 2.2)), 2) for size in chance.choices(sizes, k=chance.randint(1, 3))]
+            lines = (*(row(label.quantity) for label in labels if not label.excluded), *(row(size, chance.choice(("r1", "r1", "r1", "r1", None, "r9"))) for size in again))
+            links = [set(range(len(sizes))) if chance.random() < 0.85 else {chance.randrange(len(sizes))} for _ in lines]
+            compared += self.assert_never_better(labels, lines, links, shuffle=chance.shuffle)
+        self.assertGreater(compared, 4000)
 
     def test_a_right_quote_scores_as_right_in_any_lines(self) -> None:
         # Objects staff want, each with its right row and size: in a line each, some in one line together, one in several. Some lines

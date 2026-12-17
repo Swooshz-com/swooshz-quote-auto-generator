@@ -1186,8 +1186,9 @@ class Scope:
             raise Unclear(several)
 
     def _shown(self, on_top: list[int], stands: list[Stand], unsaid: set[int]) -> dict[int, int]:
-        """The object that each line left over shows in: one it has the size of, else one whose size it makes wrong. Where it
-        could make a size wrong or not, only a person knows."""
+        """The object that each line left over shows in. One that has the size of an object it names is on top of that object. Any
+        other could be on top of every object it names, so unless the same number of sizes is right whichever it is, only a
+        person knows. Those of an object's size go first: until then nobody can tell which sizes the others could make wrong."""
         stand_of = {place: stand for stand in stands for place in stand.objects}
         lines_of = {place: [row for row in stand.lines if self._linked(self.lines[row], self.labels[place])] for place, stand in stand_of.items()}
 
@@ -1201,16 +1202,16 @@ class Scope:
 
         shows_in = {}
         names = [set(self.links[line.line_id]) for line in self.lines]
-        for row in on_top:
+        named = {row: [place for place in sorted(lines_of) if self._linked(self.lines[row], self.labels[place])] for row in on_top}
+        own = {row: [place for place in named[row] if same_size(row, place)] for row in on_top}
+        for row in sorted(on_top, key=lambda row: not own[row]):
             # Which object it is on top of depends on where a line beside it goes that names others too.
             beside = [other for other in unsaid if len(names[other]) > 1 and names[other] & names[row] and names[other] != names[row]]
             if beside:
                 self._ask([row, *beside])
-            could = [place for place in sorted(lines_of) if self._linked(self.lines[row], self.labels[place])]
-            again = [place for place in could if same_size(row, place)]
-            could = again or could
+            could = own[row] or named[row]
             spoils = [place for place in could if agrees(place, lines_of[place]) and not agrees(place, [*lines_of[place], row])]
-            if unsaid and not again and 0 < len(spoils) < len(could):
+            if unsaid and not own[row] and 0 < len(spoils) < len(could):
                 self._ask([row])
             shows_in[row] = (spoils or could)[0]
             lines_of[shows_in[row]].append(row)

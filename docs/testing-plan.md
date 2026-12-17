@@ -2321,6 +2321,11 @@ line fields.
   staff kept out with another: the other line's size can then be the right one. Covered and left out always are, except where
   an added line is the first one, or the first with the right row, for an object:
   that line is not one too many.
+- Two or three walls quoted right and two or three of them charged again, at
+  their size or another: no worse quote puts a size right (750 mixes), and where
+  the scorer answers, exactly the walls that were charged once read right (1,500
+  mixes). Where a line too many could be on top of two walls and that decides a
+  size, it asks.
 - A right quote scores as right with a line per object, with objects together in
   one line or with one object in two, also where a person named the object of
   some lines only: 8,000 mixes, most with objects staff kept out. Where the
