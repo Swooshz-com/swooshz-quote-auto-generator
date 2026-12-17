@@ -605,7 +605,8 @@ class WhatsNewRouteTest(unittest.TestCase):
             answers = [self.get_notes(cookie) for _ in range(4)]
         self.assertEqual([status for status, _, _ in answers], [200, 200, 200, 429])
         self.assertEqual(answers[-1][2], {
-            "status": "blocked", "errors": ["Too many local runner requests. Wait a moment and retry."]})
+            "status": "blocked", "errors": ["Too many local runner requests. Wait a moment and retry."],
+            "error_code": "RATE_LIMITED"})
         self.logs.assert_any_call("abuse_signal", {"reason": "rate_limit", "path": "/api/whats-new", "status": 429})
         self.assertEqual(webapp.POST_RATE_LIMITS["/api/whats-new"], 60)
 

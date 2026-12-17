@@ -138,6 +138,34 @@ def stacked_index_pdf(pages, indexes, unpacked, parms=b"", index=b"/Index[0 0]")
     return raw + b"startxref\n%d\n%%%%EOF\n" % before
 
 
+def large_packed_index_pdf(size):
+    """A PDF whose compressed index is `size` packed bytes that do not unpack."""
+    head = b"%PDF-1.5\n"
+    index = b"1 0 obj\n<</Type/XRef/Size 1/W[1 4 2]/Root 2 0 R/Filter/FlateDecode/Length %d>>\nstream\n" % size
+    return head + index + b"A" * size + b"\nendstream\nendobj\n\nstartxref\n%d\n%%%%EOF\n" % len(head)
+
+
+def long_index_pdf(pages, size):
+    """A PDF whose index stream, stored without compression, has `size` bytes: its rows, then padding no reader needs."""
+    parts = [b"%PDF-1.5\n", b"1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n", b"2 0 obj\n<</Type/Pages/Count %d/Kids[]>>\nendobj\n" % pages]
+    first, second, index = (sum(map(len, parts[:n])) for n in (1, 2, 3))
+    rows = struct.pack(">BIH", 0, 0, 0) + struct.pack(">BIH", 1, first, 0) + struct.pack(">BIH", 1, second, 0)
+    parts += [b"3 0 obj\n<</Type/XRef/Size 3/W[1 4 2]/Root 1 0 R/Length %d>>\nstream\n" % size, rows.ljust(size, b"\0"),
+              b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % index]
+    return b"".join(parts)
+
+
+def large_object_pdf(size):
+    """A small PDF whose catalog, kept in a compressed object stream, unpacks to `size` bytes of tiny parts."""
+    head = b"%PDF-1.5\n"
+    packed = zlib.compress(b"5 0 <<" + b"/A 1" * (size // 4) + b">>", 9)
+    objects = b"3 0 obj\n<</Type/ObjStm/N 1/First 4/Filter/FlateDecode/Length %d>>\nstream\n" % len(packed) + packed + b"\nendstream\nendobj\n"
+    at = len(head) + len(objects)
+    rows = struct.pack(">BIH", 1, len(head), 0) + struct.pack(">BIH", 0, 0, 0) + struct.pack(">BIH", 2, 3, 0)
+    index = b"4 0 obj\n<</Type/XRef/Size 6/W[1 4 2]/Index[3 3]/Root 5 0 R/Length %d>>\nstream\n" % len(rows) + rows
+    return head + objects + index + b"\nendstream\nendobj\n\nstartxref\n%d\n%%%%EOF\n" % at
+
+
 class PdfReferenceLimitsTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(socket.socket, "connect", side_effect=AssertionError("Network disabled")))
@@ -363,10 +391,25 @@ class PdfReferenceLimitsTest(unittest.TestCase):
                 pages, milliseconds = self.browser_counts([raw], timed)
                 self.assertEqual(pages, 0)
                 self.assertLess(milliseconds, 4000)
+        # One step of these held the page for 3 to 10 s, and no time limit can stop a step midway.
+        frozen = ("(async () => { let last = performance.now(), longest = 0;"
+                  " const beat = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; };"
+                  " const timer = setInterval(beat, 5); const pages = await PdfPageCount.of(files[0], Infinity); beat(); clearInterval(timer);"
+                  " return [pages, longest]; })()")
+        for label, raw in (("large packed index", large_packed_index_pdf(47 * 1024 * 1024)),
+                           ("small file with a large object", large_object_pdf(15 * 1024 * 1024))):
+            with self.subTest(case=label):
+                pages, milliseconds = self.browser_counts([raw], frozen)
+                self.assertEqual(pages, 0)
+                self.assertLess(milliseconds, 1000)
         # Each limit without the clock: bytes unpacked across the whole file, then rows.
         rows = [stacked_index_pdf(2, 1, 64, index=b"/Index[500 %d]" % count).replace(b"/W[1 4 2]", b"/W[0 0 0]") for count in (999000, 1000001)]
         self.assertEqual(self.browser_counts([stacked_index_pdf(2, 3, size * 1024 * 1024) for size in (5, 6)] + rows,
                                              "Promise.all(files.map(file => PdfPageCount.of(file, Infinity)))"), [2, 0, 2, 0])
+        # The length of one stream, which is decoded in a single step.
+        limit = 4 * 1024 * 1024
+        self.assertEqual(self.browser_counts([long_index_pdf(2, limit), long_index_pdf(2, limit + 1)],
+                                             "Promise.all(files.map(file => PdfPageCount.of(file, Infinity)))"), [2, 0])
         # The clock alone: files that are counted together share it.
         self.assertEqual(self.browser_counts([plain_pdf(2)], "Promise.all(files.map(file => PdfPageCount.of(file, Date.now() - 1)))"), [0])
 
@@ -454,7 +497,8 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             " for (let i = source.indexOf(') {', start) + 2; i < source.length; i++) {"
             "  if (source[i] === '{') depth++; if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1); } };"
             "const GENERIC_FAILURE_MESSAGE = eval(source.match(/^const GENERIC_FAILURE_MESSAGE = (.+);$/m)[1]);"
-            "eval(['errorReferenceFrom', 'genericFailureMessage', 'analysisJobFailureMessage'].map(take).join('\\n'));"
+            "const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\\(\\[[^]*?\\]\\));/)[1]);"
+            "eval(['errorReferenceFrom', 'errorCodeFrom', 'withErrorCode', 'failureMessage', 'genericFailureMessage', 'analysisJobFailureMessage'].map(take).join('\\n'));"
             "const result = JSON.parse(process.argv[1]);"
             "console.log(JSON.stringify([analysisJobFailureMessage(result),"
             " analysisJobFailureMessage({ status: 'failed', error_reference: result.error_reference })]));"
@@ -463,8 +507,8 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         reference = result["error_reference"]
         self.assertEqual(json.loads(completed.stdout), [
-            f"PDF references can have up to 96 pages in total across PDFs. Reference: {reference}.",
-            f"Failed. Please try again. Contact support if this keeps happening. Reference: {reference}.",
+            f"PDF references can have up to 96 pages in total across PDFs. Reference: {reference}. Code: UPLOAD_LIMIT_EXCEEDED.",
+            f"Failed. Please try again. Contact support if this keeps happening. Reference: {reference}. Code: ANALYSIS_FAILED.",
         ])
         failure = next(call.args[1] for call in log.call_args_list if call.args[0] == "draft_failed")
         self.assertEqual(failure["pdf_total_pages"], 120)

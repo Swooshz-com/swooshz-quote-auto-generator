@@ -51,7 +51,7 @@ function serverLogHolds(reference) {
   return files.some((name) => readFileSync(path.join(dir("logs"), name), "utf8").includes(`"error_reference": "${reference}"`));
 }
 
-const supportCode = (text) => text.match(/contact support with code (ERR-[0-9A-F]{8})/)?.[1] || "";
+const supportCode = (text) => text.match(/contact support with reference (ERR-[0-9A-F]{8})\. Code: [A-Z_]+\./)?.[1] || "";
 const focusId = (page) => page.evaluate(() => document.activeElement.id || document.activeElement.tagName);
 
 const editorState = (page) => page.evaluate(() => ({
@@ -569,18 +569,18 @@ try {
 
   step("a failed preview and a failed save show the support code, and the code stays");
   await startChangedCopy(page, "Fails");
-  const failure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_reference: "ERR-1234ABCD" }) };
+  const failure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_code: "INTERNAL_ERROR", error_reference: "ERR-1234ABCD" }) };
   expectedFailures = [500];
   await page.route(`**${API}/preview`, (route) => route.fulfill(failure));
   await page.locator("#qtPreviewPdf").click();
-  await page.locator("#qtFooterNote").getByText("The preview could not be made. Try again, or contact support with code ERR-1234ABCD.").waitFor();
+  await page.locator("#qtFooterNote").getByText("The preview could not be made. Try again, or contact support with reference ERR-1234ABCD. Code: INTERNAL_ERROR.").waitFor();
   await shot(page, "preview-failed", ".pricing-reference-settings-panel");
   await page.waitForTimeout(4500); // longer than a passing note
   assert.equal(supportCode(await page.locator("#qtFooterNote").innerText()), "ERR-1234ABCD");
   await page.unroute(`**${API}/preview`);
   await page.route(`**${API}`, (route) => (route.request().method() === "POST" ? route.fulfill(failure) : route.fallback()));
   await page.locator("#qtSaveButton").click();
-  await page.locator("#qtSaveError").getByText("Your changes are still here; try Save again. If it keeps happening, contact support with code ERR-1234ABCD.").waitFor();
+  await page.locator("#qtSaveError").getByText("Your changes are still here; try Save again. If it keeps happening, contact support with reference ERR-1234ABCD. Code: INTERNAL_ERROR.").waitFor();
   await page.unroute(`**${API}`);
   await discard(page);
   expectedFailures = [];
@@ -766,14 +766,14 @@ try {
   assert.equal(await tagged("synthetic-tag-b"), extra.id, "a pack save keeps its tag");
 
   step("a save that fails shows the support code and keeps the saved choice");
-  const tagFailure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_reference: "ERR-1234ABCD" }) };
+  const tagFailure = { status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Failed."], error_code: "INTERNAL_ERROR", error_reference: "ERR-1234ABCD" }) };
   expectedFailures = [500];
   await page.route(`**/synthetic-tag-b${TAG}`, (route) => route.fulfill(tagFailure));
   await tagSelect.selectOption("standard");
   await tagStatus.getByText("The quote template was not saved.").waitFor();
   assert.equal(await tagStatus.getAttribute("class").then((value) => value.includes("is-blocked")), true);
   assert.equal(await tagStatus.locator("span").textContent(), "Not saved");
-  assert.equal(await tagStatus.locator("p").innerText(), "This pricing reference changed or the connection dropped. Reload Settings and pick again. Reference: ERR-1234ABCD");
+  assert.equal(await tagStatus.locator("p").innerText(), "This pricing reference changed or the connection dropped. Reload Settings and pick again. Reference: ERR-1234ABCD. Code: INTERNAL_ERROR.");
   await page.unroute(`**/synthetic-tag-b${TAG}`);
   expectedFailures = [];
   assert.equal(await tagged("synthetic-tag-b"), extra.id, "a failed save changes nothing");
@@ -926,7 +926,7 @@ try {
   await page.locator("#settingsTemplatesTab").click();
   await page.locator("#qtListError").waitFor({ state: "visible" });
   const listError = await page.locator("#qtListErrorText").innerText();
-  assert.match(listError, /^Saved templates are not available on this server yet\. If it keeps happening, contact support with code ERR-[0-9A-F]{8}\.$/);
+  assert.match(listError, /^Saved templates are not available on this server yet\. If it keeps happening, contact support with reference ERR-[0-9A-F]{8}\. Code: CAPACITY_UNAVAILABLE\.$/);
   assert.ok(serverLogHolds(supportCode(listError)), "the support code on the page is in the server log");
   await shot(page, "list-error", ".pricing-reference-settings-panel");
   assert.deepEqual(problems, [], "admin page problems");

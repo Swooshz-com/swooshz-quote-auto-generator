@@ -115,6 +115,8 @@ function newClientErrorReference() {return "ERR-12345678";}
 function quoteSessionDraftSynchronizationFailureMessage() {return "Synthetic save failure";}
 function logClientEvent() {}
 const GENERIC_FAILURE_MESSAGE = "Synthetic referenced failure";
+// Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
+function withErrorCode(text) {return text;}
 function genericFailureMessage() {return "Synthetic failure. Reference: ERR-12345678.";}
 async function waitForUiPaint() {}
 function showExcelGeneratingModal() {
@@ -150,6 +152,7 @@ function setWorkflowStage(value) {state.workflowStage = value;}
 function invalidateBasisChatAuthority() {}
 function renderBasisEmptyState() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function renderMessages() {}
 function renderMatchSummary() {}
 function renderPricingMatches() {}
@@ -163,12 +166,14 @@ function basisConfirmBlockReason() {return "";}
 function referenceFilesChangedSinceAnalysis() {return false;}
 function requestStartAnalysis() {throw new Error("Analysis must never be chained");}
 function confirmBasis() {throw new Error("Basis confirmation not part of these controls");}
+// Where a blocked step speaks is covered by the rendered step-messages test.
+const blockedStepMessage = {say() {}, refresh() {}, forget() {}};
 function showBlockedAction() {}
 function showBlockedBasisAction() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}};
 const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
-const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "showQuoteNotSavedModal",
+const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal",
   "safeQuoteSessionId", "isPlainObject", "revisionNumber", "splitLines",
   "normalizeTextNewlines", "normalizedContentFingerprint", "pendingPricingReference",
   "safeQuoteSessionErrorReference", "canStartAnalysis", "startQuoteSessionDraftSaveAfterCustomerStep",
@@ -190,7 +195,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "sho
   "customerStepCheckpointIsCurrent",
   "customerNextBlockReason",
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
-  "activeSidePanelIndex", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
+  "activeSidePanelIndex", "nextStepBlockReason", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
   "commitActiveOutputEditor", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
 let recoveryAcknowledgedDraft = {sessionId: "", version: "", fingerprint: ""};
 eval(functions.map(extract).join("\n"));

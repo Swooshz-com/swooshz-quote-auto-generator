@@ -193,11 +193,21 @@ try {
   const refused = await answer;
   assert(refused.status() === 409, "the line without saved evidence was not refused", refused.status());
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
-  const banner = page.locator("#aiFailureBanner");
-  assert(await banner.isVisible(), "the refusal is not visible on Quote Basis");
-  result.refusal = (await banner.innerText()).replace(/\s+/g, " ").trim();
+  const popup = page.locator("#stepMessagePopup");
+  assert(await popup.isVisible(), "the refusal is not visible on Quote Basis");
+  result.refusal = (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " ").trim();
   assert(result.refusal.startsWith("Rows need a decision.") && result.refusal.includes("synthetic printed wall graphic") && !result.refusal.includes("hanging banner"), "the refusal does not name its line", result.refusal);
   assert((await tagsOf(page))["re-graphic"] === "Include", "the refused line lost its tick");
+  // Excluding the line it names takes the refusal away.
+  await run.tag(page, "re-graphic", "Exclude");
+  assert(!(await popup.isVisible()), "the refusal stayed after its line was excluded");
+  // Ticked back in, it is refused again, and said again.
+  await run.tag(page, "re-graphic", "Include");
+  await run.confirm(page);
+  await popup.waitFor({ state: "visible", timeout: 30000 });
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  const again = (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " ").trim();
+  assert(again === result.refusal, "the second refusal does not say the same", again);
   await toDashboard(page);
   await run.openDashboardQuote(page, sessionId);
   await run.openPanel(page, "basis");

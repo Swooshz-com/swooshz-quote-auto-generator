@@ -1679,13 +1679,50 @@ const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
 
 function errorReferenceFrom(data = {}) {
   if (!data || typeof data !== "object") return "";
-  return String(
+  const reference = String(
     data.error_reference
     || data.errorReference
     || data.result?.error_reference
     || data.result?.errorReference
     || ""
   ).trim();
+  // Only a reference is ever shown as one.
+  return /^ERR-[A-Za-z0-9-]{4,24}$/.test(reference) ? reference : "";
+}
+
+// The codes a failure can show beside its message: the same list as webapp/error_codes.py (a test compares the two), so
+// the page and the API name a failure alike. docs/error-codes.md says where each shows.
+const ERROR_CODES = new Set([
+  "INVALID_REQUEST", "AUTH_REQUIRED", "SCOPE_DENIED", "CSRF_INVALID", "NOT_FOUND", "BASIS_STALE", "IDEMPOTENCY_CONFLICT",
+  "RESULT_NOT_READY", "STATE_CONFLICT", "RESULT_EXPIRED", "UPLOAD_LIMIT_EXCEEDED", "UNSUPPORTED_MEDIA", "DESIGN_REQUIRED",
+  "NEEDS_INPUT", "PRICING_REFERENCE_UNAVAILABLE", "RATE_LIMITED", "QUOTA_EXCEEDED", "ANALYSIS_FAILED", "CAPACITY_UNAVAILABLE",
+  "RECOVERY_REQUIRED", "CONNECTION_LOST", "FILE_UNREADABLE", "PROFILE_UNAVAILABLE", "EXPORT_FAILED", "INTERNAL_ERROR",
+]);
+
+// The code of a failed answer: no answer at all, else the server's own code. Only a listed code is ever shown.
+function errorCodeFrom(data = {}, fallback = "INTERNAL_ERROR") {
+  if (!data || typeof data !== "object") return fallback;
+  if (data.fetch_failed === true) return "CONNECTION_LOST";
+  return [data.error_code, data.result?.error_code].find((code) => ERROR_CODES.has(code)) || fallback;
+}
+
+// A failure's message with its code at the end, once.
+function withErrorCode(message = "", code = "INTERNAL_ERROR") {
+  const text = String(message || "").trim();
+  if (ERROR_CODES.has(text.match(/ Code: ([A-Z_]+)\.$/)?.[1])) return text;
+  return `${text}${/[.!?]$/.test(text) ? "" : "."} Code: ${ERROR_CODES.has(code) ? code : "INTERNAL_ERROR"}.`;
+}
+
+// Several messages of one failure are one failure: the code closes the last one.
+function withErrorCodes(messages = [], code = "INTERNAL_ERROR") {
+  const texts = (Array.isArray(messages) ? messages : [messages]).map((message) => String(message || "").trim()).filter(Boolean);
+  return texts.map((text, index) => (index === texts.length - 1 ? withErrorCode(text, code) : text));
+}
+
+// What staff read for a failure: the message, the reference of this one occurrence, and the code of its kind.
+function failureMessage(message, data = {}, fallback = "INTERNAL_ERROR") {
+  const reference = errorReferenceFrom(data);
+  return withErrorCode(reference ? `${message} Reference: ${reference}.` : message, errorCodeFrom(data, fallback));
 }
 
 function newClientErrorReference() {
@@ -1706,13 +1743,12 @@ const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or sessio
 // A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
 const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
-function genericFailureMessage(data = {}) {
-  const reference = typeof data === "string" ? "" : errorReferenceFrom(data);
-  return reference ? `${GENERIC_FAILURE_MESSAGE} Reference: ${reference}.` : GENERIC_FAILURE_MESSAGE;
+function genericFailureMessage(data = {}, fallback = "INTERNAL_ERROR") {
+  return failureMessage(GENERIC_FAILURE_MESSAGE, data, fallback);
 }
 
-function genericFailureMessages(data = {}) {
-  return [genericFailureMessage(data)];
+function genericFailureMessages(data = {}, fallback = "INTERNAL_ERROR") {
+  return [genericFailureMessage(data, fallback)];
 }
 
 function aiAnalysisInvalidReferenceMessage(data = {}) {
@@ -1740,76 +1776,138 @@ function aiAnalysisInvalidReferenceMessage(data = {}) {
 // A failed analysis that hit a reference limit (such as PDF pages) says which limit; else the generic failure.
 function analysisJobFailureMessage(data = {}) {
   if (data && typeof data === "object" && data.reason_code === "no_quote_basis") {
-    const reference = errorReferenceFrom(data);
-    return reference ? `${NO_QUOTE_BASIS_MESSAGE} Reference: ${reference}.` : NO_QUOTE_BASIS_MESSAGE;
+    return failureMessage(NO_QUOTE_BASIS_MESSAGE, data, "DESIGN_REQUIRED");
   }
   const limitMessage = data && typeof data === "object" && typeof data.limit_message === "string" ? data.limit_message.trim() : "";
-  if (!limitMessage) return genericFailureMessage(data);
-  const reference = errorReferenceFrom(data);
-  return reference ? `${limitMessage} Reference: ${reference}.` : limitMessage;
+  return limitMessage ? failureMessage(limitMessage, data, "UPLOAD_LIMIT_EXCEEDED") : genericFailureMessage(data, "ANALYSIS_FAILED");
 }
 
 function aiAnalysisFailureMessage(data = {}) {
   const invalidReferenceMessage = aiAnalysisInvalidReferenceMessage(data);
-  if (invalidReferenceMessage) {
-    const reference = typeof data === "string" ? "" : errorReferenceFrom(data);
-    return reference ? `${invalidReferenceMessage} Reference: ${reference}.` : invalidReferenceMessage;
-  }
-  return genericFailureMessage(data);
+  return failureMessage(invalidReferenceMessage || GENERIC_FAILURE_MESSAGE, data, "ANALYSIS_FAILED");
 }
 
 function fetchFailureLogDetails(url, details = {}) {
   return { url, reason: "fetch_failed", ...details };
 }
 
-function setAiStatusBanner(tone, title, message, options = {}) {
-  if (tone !== "running") stopAnalysisElapsedTimer();
-  const elapsedMarkup = options.elapsed
-    ? '<span class="ai-elapsed" id="analysisElapsed" aria-live="polite">Elapsed 0:00</span>'
-    : "";
-  elements.aiFailureBanner.hidden = false;
-  elements.aiFailureBanner.classList.toggle("is-running", tone === "running");
-  elements.aiFailureBanner.classList.toggle("is-failure", tone !== "running");
-  elements.aiFailureBanner.innerHTML = `
-    <strong>${escapeHtml(title)}</strong>
-    <span class="ai-status-message">${escapeHtml(message)}</span>
-    ${elapsedMarkup}
-  `;
-}
-
+// The banner on Quote Basis says that an analysis runs. A refusal or a failure is said in the step message popup, which
+// shows on every step: Quote Basis and all in it are hidden on the others.
 function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activeJobStartedAt()) {
-  // A new analysis replaces the last one's error.
+  // A new analysis replaces the last one's error, and what kept it from starting.
   renderMessages([], "", { source: "analysis" });
-  setAiStatusBanner("running", "AI analysis running.", message, { elapsed: true });
+  blockedStepMessage.forget();
+  elements.aiFailureBanner.hidden = false;
+  elements.aiFailureBanner.classList.add("is-running");
+  elements.aiFailureBanner.innerHTML = `
+    <strong>AI analysis running.</strong>
+    <span class="ai-status-message">${escapeHtml(message)}</span>
+    <span class="ai-elapsed" id="analysisElapsed" aria-live="polite">Elapsed 0:00</span>
+  `;
   startAnalysisElapsedTimer(startedAt);
 }
 
 // A failed analysis is an error in the step message popup, not a banner in the page (owner, #250).
-function showAiFailureBanner(message = GENERIC_FAILURE_MESSAGE) {
-  const detail = String(message || "").replace(/^AI analysis failed\.?\s*/i, "").trim() || GENERIC_FAILURE_MESSAGE;
+function showAiFailureBanner(message = "") {
+  const detail = String(message || "").replace(/^AI analysis failed\.?\s*/i, "").trim() || genericFailureMessage({}, "ANALYSIS_FAILED");
   clearAiFailureBanner();
   const text = detail.startsWith(NO_QUOTE_BASIS_MESSAGE) ? detail : `AI analysis failed. ${detail.replace(/^Failed\.\s*/, "")}`;
-  renderMessages([text], "error", { source: "analysis" });
+  renderMessages([withErrorCode(text, "ANALYSIS_FAILED")], "error", { source: "analysis" });
 }
 
-function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", title = "AI analysis blocked.") {
+const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
+// Heads a refusal that is not about the AI analysis.
+const STEP_BLOCKED_TITLE = "This step is blocked.";
+const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
+const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
+const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
+const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
+// What a refused step waits for, where that is not something staff fill in (NEEDS_INPUT).
+const BLOCKED_STEP_CODES = new Map([
+  [ADD_FILES_FOR_STEP_REASON, "DESIGN_REQUIRED"],
+  [ADD_FILES_FOR_ANALYSIS_REASON, "DESIGN_REQUIRED"],
+  [QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
+  [COMMERCIAL_DETAILS_REASON, "PRICING_REFERENCE_UNAVAILABLE"],
+  [VIEW_ONLY_FILE_REASON, "SCOPE_DENIED"],
+]);
+
+function blockedStepCode(reason = "") {
+  return BLOCKED_STEP_CODES.get(reason) || "NEEDS_INPUT";
+}
+
+// An analysis the server refused, or whose answer needs a review first.
+function showAiBlockedBanner(message = "Complete the required details, then retry analysis.", code = "") {
   const detail = String(message || "").replace(/^AI analysis blocked\.?\s*/i, "").trim() || "Complete the required details, then retry analysis.";
-  setAiStatusBanner("failure", title, detail);
+  clearAiFailureBanner();
+  renderMessages([withErrorCode(`${AI_ANALYSIS_BLOCKED_TITLE} ${detail}`, code || blockedStepCode(detail))], "error", { source: "analysis" });
 }
 
-function showBlockedAction(message = "Complete the required details, then try again.", options = {}) {
-  showAiBlockedBanner(message, options.title);
+// Why a step was refused, in the step message popup on whichever step staff are, on every press (#250). `reasonNow`
+// gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
+class BlockedStepMessage {
+  static SOURCE = "blocked_step";
+
+  constructor(popup) {
+    this.popup = popup;
+    this.reasonNow = null;
+    this.options = {};
+  }
+
+  // A press: said again, also when staff closed it the last time.
+  say(reasonNow, options = {}) {
+    this.forget();
+    this.reasonNow = reasonNow;
+    this.options = options;
+    const reason = reasonNow();
+    if (reason) this.show(reason);
+  }
+
+  // The page changed: the message keeps up with its reason while it is open. One staff closed stays closed.
+  refresh() {
+    if (!this.reasonNow) return;
+    if (!this.popup.isOpen() || this.popup.source !== BlockedStepMessage.SOURCE) {
+      this.reasonNow = null;
+      return;
+    }
+    // Work in progress is not what blocked the step.
+    if (appIsBusy() || state.customerStepCheckpointSaveBusy) return;
+    const reason = this.reasonNow();
+    if (reason) this.show(reason);
+    else this.forget();
+  }
+
+  forget() {
+    this.reasonNow = null;
+    renderMessages([], "", { source: BlockedStepMessage.SOURCE });
+  }
+
+  show(reason) {
+    const title = reason === UNRESOLVED_BASIS_LINES_MESSAGE ? BASIS_ROWS_NEED_DECISION_TITLE : this.options.title || AI_ANALYSIS_BLOCKED_TITLE;
+    renderMessages([withErrorCode(`${title} ${reason}`, this.options.code || blockedStepCode(reason))], "error", { source: BlockedStepMessage.SOURCE });
+  }
+}
+
+function showBlockedAction(reasonNow, options = {}) {
+  blockedStepMessage.say(reasonNow, options);
   if (options.details !== false && missingDetailFields().length) setDetailsDrawer(true);
 }
 
 function clearAiFailureBanner() {
   stopAnalysisElapsedTimer();
   elements.aiFailureBanner.hidden = true;
-  elements.aiFailureBanner.classList.remove("is-running", "is-failure");
-  elements.aiFailureBanner.innerHTML = `
-    <strong>AI analysis failed.</strong>
-    <span>${GENERIC_FAILURE_MESSAGE}</span>
-  `;
+  elements.aiFailureBanner.classList.remove("is-running");
+  elements.aiFailureBanner.innerHTML = "";
+}
+
+// Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
+function forgetQuoteErrors() {
+  ["analysis", "file", "export"].forEach((source) => renderMessages([], "", { source }));
+  blockedStepMessage.forget();
+}
+
+// An Excel or PDF that was refused or failed: said until the next try.
+function showExportFailure(messages) {
+  renderMessages(messages, "error", { source: "export" });
 }
 
 function setDetailsDrawer(open) {
@@ -1857,6 +1955,17 @@ function profileLogoFileRefusal(file = {}) {
 // The analysis takes these types only (the server refuses others, such as GIF, when it starts).
 const ACCEPTED_REFERENCE_FILE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 const ACCEPTED_REFERENCE_FILES_MESSAGE = "Add JPG, PNG, WebP or PDF files only.";
+
+// A file staff chose that was not taken, in Upload, the company profile or Settings: said in the popup.
+function showFileRefusal(message, code) {
+  renderMessages([withErrorCode(message, code)], "error", { source: "file", anyView: true });
+}
+
+// The same beside the upload.
+function refuseReferenceFiles(message, code) {
+  setImageUploadStatus(message);
+  showFileRefusal(message, code);
+}
 
 function isAcceptedReferenceFile(file = {}) {
   const type = String(file.type || "").toLowerCase();
@@ -1971,11 +2080,13 @@ function hasReferenceFilesForAnalysis() {
 // Counts a PDF's pages from its own page tree, the number the server's PDF reader uses, so PDFs over the
 // page limit are refused when they are added. Anything unusual (encrypted, damaged, an uncommon layout)
 // counts as 0, not known: the server counts every PDF it is sent and decides. A hostile file cannot keep the page
-// busy: the rows read and the bytes unpacked are limited for the whole file, and every step checks the time.
+// busy: the rows read and the bytes unpacked are limited for the whole file, every loop checks the time, and the
+// steps that cannot stop midway get a part of limited size.
 class PdfPageCount {
   static WINDOW = 1024 * 1024;
   static MAX_MS = 2000;
   static MAX_UNPACKED = 16 * 1024 * 1024;
+  static MAX_STREAM = 4 * 1024 * 1024;
   static MAX_SECTIONS = 100;
   static MAX_ROWS = 1000000;
 
@@ -2033,6 +2144,7 @@ class PdfPageCount {
     at += table[0].length;
     for (let header; (header = /^\s*(\d+) (\d+)\s+/.exec(this.text(at, 64)));) {
       at += header[0].length;
+      if (this.rows + Number(header[2]) > PdfPageCount.MAX_ROWS) throw new Error("Too many objects");
       const rows = this.text(at, Number(header[2]) * 20);
       for (let row = 0; row < Number(header[2]); row += 1) {
         this.countRow();
@@ -2093,7 +2205,8 @@ class PdfPageCount {
     if (!(entries.First <= PdfPageCount.WINDOW)) throw new Error("Other object stream");
     const index = this.numbers(data.slice(0, entries.First));
     if (index[place.position * 2] !== number) throw new Error("Wrong object");
-    return data.slice(entries.First + index[place.position * 2 + 1]);
+    const start = entries.First + index[place.position * 2 + 1];
+    return data.slice(start, start + PdfPageCount.WINDOW);
   }
 
   async stream(at) {
@@ -2101,7 +2214,7 @@ class PdfPageCount {
     const header = /^\s*\d+\s+\d+\s+obj\s*/.exec(text)[0].length;
     const { entries, end } = this.dictionary(text.slice(header));
     const start = header + end + /^\s*stream\r?\n/.exec(text.slice(header + end, header + end + 64))[0].length;
-    if (!Number.isInteger(entries.Length)) throw new Error("No stream length");
+    if (!(entries.Length <= PdfPageCount.MAX_STREAM)) throw new Error("No stream length, or a large one");
     let data = this.text(at + start, entries.Length);
     if (entries.Filter) {
       if (!/^\[?\s*\/FlateDecode\s*\]?$/.test(entries.Filter)) throw new Error("Other compression");
@@ -2112,7 +2225,8 @@ class PdfPageCount {
   }
 
   async unpack(data) {
-    const bytes = Uint8Array.from(data, (character) => character.charCodeAt(0));
+    const bytes = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i += 1) bytes[i] = data.charCodeAt(i);
     const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
     const parts = [];
     for (let chunk; !(chunk = await reader.read()).done;) {
@@ -2153,6 +2267,7 @@ class PdfPageCount {
     let depth = 0;
     let nested = 0;
     do {
+      this.checkTime();
       const start = token.lastIndex;
       const [part] = token.exec(text);
       if (part === "<<" || part === "[") {
@@ -2269,13 +2384,14 @@ async function waitForDraftFileReads(loading) {
 async function readImagesFromFiles(files) {
   const referenceFiles = Array.from(files).filter(isAcceptedReferenceFile);
   const refusedTypeMessage = referenceFiles.length < Array.from(files).length ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "";
+  renderMessages([], "", { source: "file" });
   if (!referenceFiles.length) {
-    if (Array.from(files).length) setImageUploadStatus(ACCEPTED_REFERENCE_FILES_MESSAGE);
+    if (Array.from(files).length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
   const capacity = imageCapacity();
   if (!capacity) {
-    setImageUploadStatus(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`);
+    refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   const overflowCount = Math.max(0, referenceFiles.length - capacity);
@@ -2284,41 +2400,44 @@ async function readImagesFromFiles(files) {
     return file.size > limit * 1024 * 1024;
   });
   if (oversizedFile) {
-    setImageUploadStatus(`Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`);
+    refuseReferenceFiles(`Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   let images;
   try {
     images = await filesToImageEntries(referenceFiles, capacity);
   } catch {
-    setImageUploadStatus("The selected file could not be securely verified. Please try adding it again.");
+    refuseReferenceFiles("The selected file could not be securely verified. Please try adding it again.", "FILE_UNREADABLE");
     return;
   }
   if (!images.length) return;
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
   const { unique, duplicateCount } = uniqueImageEntries(images);
+  const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
+  const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
+  const sayLeftOut = () => {
+    if (refusedTypeMessage || overflowMessage) showFileRefusal(`${overflowMessage}${refusedTypeMessage}`, refusedTypeMessage ? "UNSUPPORTED_MEDIA" : "UPLOAD_LIMIT_EXCEEDED");
+  };
   if (!unique.length) {
-    const duplicateMessage = duplicateCount ? `${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
-    const overflowMessage = overflowCount ? `${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
-    setImageUploadStatus([duplicateMessage, overflowMessage].filter(Boolean).join(" "));
+    sayLeftOut();
+    setImageUploadStatus(`${duplicateMessage}${overflowMessage}${refusedTypeMessage}`.trim());
     return;
   }
   const nextImages = [...state.images, ...unique];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
-    setImageUploadStatus(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`);
+    refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   if (unique.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
-    setImageUploadStatus(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`);
+    refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
   state.images = nextImages;
   renderFiles();
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
-  const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
-  const overflowMessage = overflowCount ? ` ${overflowCount} file${overflowCount === 1 ? "" : "s"} skipped because the maximum is ${MAX_REFERENCE_IMAGES}.` : "";
+  sayLeftOut();
   setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
   syncControlStates();
   return true;
@@ -2326,6 +2445,7 @@ async function readImagesFromFiles(files) {
 
 function removeImageAt(index) {
   state.images.splice(index, 1);
+  renderMessages([], "", { source: "file" });
   renderFiles();
   if (!state.images.length) {
     if (!quoteHasDerivedResults()) setWorkflowStage("needs_images");
@@ -3419,7 +3539,7 @@ function renderQuoteCommercialReviewState() {
     return false;
   }
   const review = state.quoteCommercialReview || {};
-  renderMessages([QUOTE_COMMERCIAL_REVIEW_MESSAGE], "error", {
+  renderMessages([withErrorCode(QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE")], "error", {
     source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
   });
   setResultStatus("Pricing review required", "is-warn");
@@ -6439,6 +6559,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   setResultStatus(state.aiFailed ? "No usable AI draft" : state.downloadFile ? "Completed" : "No job yet", state.aiFailed ? "is-bad" : state.downloadFile ? "is-ok" : "");
   setWorkflowStage(restoredWorkflowStage(rejectedRestoredActiveJob || options.suppressAutomaticOperations === true
     ? { ...restoredState, workflowStage: "" } : restoredState));
+  forgetQuoteErrors();
   if (state.aiFailed) {
     showAiFailureBanner();
   } else {
@@ -7653,10 +7774,12 @@ async function deleteSelectedPreset() {
   updatePresetButtons();
   renderProfileDeleteModal();
   try {
-    const response = await fetch(`/api/settings/profiles/${encodeURIComponent(preset.id)}?revision=${encodeURIComponent(preset.revision ?? 0)}`, {
+    const url = `/api/settings/profiles/${encodeURIComponent(preset.id)}?revision=${encodeURIComponent(preset.revision ?? 0)}`;
+    const response = await fetch(url, {
       method: "DELETE",
       headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    });
+    }).catch(() => null);
+    if (!response) throw postJsonFetchFailure(url).data;
     const data = await response.json().catch(() => ({}));
     if (await recoverFromAuthenticationResponse(response, data)) {
       state.profileDeleteBusy = false;
@@ -7672,7 +7795,7 @@ async function deleteSelectedPreset() {
     state.companyProfiles = state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== preset.id);
     state.selectedPresetValue = lastSelectedPresetValue() || "";
     renderPresetOptions();
-    renderPresetStatus(response.status === 404 ? `"${label}" was not found.` : `Deleted "${label}".`);
+    renderPresetStatus(response.status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
     hideProfileDeleteModal();
   } catch (error) {
     const message = genericFailureMessages(error).join(" ");
@@ -7784,12 +7907,15 @@ async function exportCurrentPreset(event) {
   const selected = selectedPreset();
   const label = selected?.name || elements.quoteCompanyName?.value || "Company Profile";
   let payload = null;
+  renderMessages([], "", { source: "file" });
   if (selected?.source === "company" && !profilePackPayloadForSave()) {
     renderPresetStatus(`Exporting "${selected.name || selected.id}"...`);
     const { ok, data, blob, filename, authenticationRecovery } = await fetchCompanyProfileExport(selected.id);
     if (authenticationRecovery) return;
     if (!ok) {
-      renderPresetStatus(genericFailureMessages(data).join(" "));
+      const message = genericFailureMessage(data);
+      renderPresetStatus(message);
+      showFileRefusal(message);
       return;
     }
     downloadBlobFile(filename, blob);
@@ -7831,10 +7957,14 @@ function normalizeImportedCompanyProfile(data = {}, fallbackLabel = "Imported Co
   });
 }
 
+// Said for every profile file the page cannot use, never the browser's own words, which quote the file.
+const PROFILE_FILE_UNREADABLE_MESSAGE = "This is not a company profile file. Choose a .json file saved with Export Profile.";
+
 async function handlePresetImportFileChange() {
   const file = elements.importPresetFile?.files?.[0];
   if (!file) return;
   clearPendingProfilePack();
+  renderMessages([], "", { source: "file" });
   try {
     const text = await fileToText(file);
     const data = JSON.parse(text);
@@ -7844,8 +7974,9 @@ async function handlePresetImportFileChange() {
     const layoutCopy = importedPack?.quotation_layout ? " Layout workbook included." : "";
     renderPresetStatus(`Ready to import "${imported.label}". Save it as a profile to overwrite the current profile settings defaults.${layoutCopy}`);
     openProfileNameModal({ mode: "import", profile: imported });
-  } catch (error) {
-    renderPresetStatus(error?.message || "Could not import that company profile JSON.");
+  } catch {
+    renderPresetStatus(withErrorCode(PROFILE_FILE_UNREADABLE_MESSAGE, "FILE_UNREADABLE"));
+    showFileRefusal(PROFILE_FILE_UNREADABLE_MESSAGE, "FILE_UNREADABLE");
   } finally {
     if (elements.importPresetFile) elements.importPresetFile.value = "";
     updatePresetButtons();
@@ -10203,11 +10334,11 @@ function applyPricingReferenceImportMetadata(result = {}) {
 async function validatePricingReferenceFile(file) {
   if (!file) return pricingReferenceValidationResult([], [], 0, "");
   if (file.size > MAX_PRICING_REFERENCE_FILE_BYTES) {
-    return { ...pricingReferenceValidationResult([], [], 0, file.name), errors: ["Pricing reference file is larger than 10 MB."] };
+    return { ...pricingReferenceValidationResult([], [], 0, file.name), errors: ["Pricing reference file is larger than 10 MB."], error_code: "UPLOAD_LIMIT_EXCEEDED" };
   }
   const extension = file.name.split(".").pop().toLowerCase();
   if (!["csv", "xlsx", "md"].includes(extension)) {
-    return { ...pricingReferenceValidationResult([], [], 0, file.name), errors: ["Upload a .xlsx, .csv, or .md pricing reference file."] };
+    return { ...pricingReferenceValidationResult([], [], 0, file.name), errors: ["Upload a .xlsx, .csv, or .md pricing reference file."], error_code: "UNSUPPORTED_MEDIA" };
   }
   const { ok, data } = await postJson("/api/settings/pricing-references/import-preview", {
     filename: file.name,
@@ -10243,6 +10374,7 @@ async function handlePricingReferenceFileChange() {
     elements.pricingReferenceName.value = "";
   }
   state.editingPricingReferenceId = "";
+  renderMessages([], "", { source: "file" });
   const importToken = `${Date.now()}-${file.name}-${file.size}`;
   state.pricingReferenceImportToken = importToken;
   state.pricingReferenceImportBusy = true;
@@ -10268,6 +10400,13 @@ async function handlePricingReferenceFileChange() {
     };
   }
   if (state.pricingReferenceImportToken !== importToken) return;
+  if (result.errors?.length && !result.items?.length) {
+    // Nothing was imported: that is a failure, not rows to finish.
+    const missing = Array.isArray(result.missing) ? result.missing.filter(Boolean) : [];
+    result.errors = withErrorCodes(result.errors.map((message) => (missing.length && /^missing required columns:/i.test(String(message))
+      ? `Missing required columns: ${missing.map(pricingReferenceColumnLabel).join(", ")}.` : message)), errorCodeFrom(result, "NEEDS_INPUT"));
+    renderMessages(result.errors, "error", { source: "file", anyView: true });
+  }
   state.pendingPricingReference = result;
   state.pricingReferenceImportBusy = false;
   stopElapsedTimer("pricingReferenceImportElapsed");
@@ -10442,7 +10581,7 @@ async function editSelectedPricingReference(options = {}) {
     state.editingPricingReferenceId = "";
     state.pendingPricingReference = {
       ...pricingReferenceValidationResult([], [], 0, summaryReference?.label || "Pricing reference"),
-      errors: ["Could not load editable pricing reference rows."],
+      errors: [withErrorCode("Could not load editable pricing reference rows.", "PRICING_REFERENCE_UNAVAILABLE")],
     };
     renderPricingReferencePreview({
       ...state.pendingPricingReference,
@@ -10592,7 +10731,7 @@ async function savePricingReferenceFromModal(event) {
       : metadataEnrichmentStatus === "completed"
         ? "Saved successfully. Matching clues updated."
         : metadataEnrichmentStatus === "failed"
-          ? "Saved, but matching clue enrichment did not complete."
+          ? withErrorCode("Saved, but matching clue enrichment did not complete.", "ANALYSIS_FAILED")
           : "Saved successfully.";
     setPricingReferenceSaveButtonState({
       canSave: Boolean(state.pendingPricingReference?.canSave),
@@ -10605,7 +10744,7 @@ async function savePricingReferenceFromModal(event) {
     stopElapsedTimer("pricingReferenceSaveElapsed");
     const fallbackResult = state.pendingPricingReference || result || pricingReferenceValidationResult([], [], 0, "");
     const errors = didSave
-      ? ["Saved, but the settings list could not refresh. Reload the app and check the pricing reference list."]
+      ? [withErrorCode("Saved, but the settings list could not refresh. Reload the app and check the pricing reference list.", "RESULT_NOT_READY")]
       : genericFailureMessages(error);
     const failureResult = {
       ...fallbackResult,
@@ -10644,10 +10783,12 @@ async function deleteRepoPricingReference(referenceId, source = "") {
   updatePricingReferenceDeleteButton();
   try {
     const query = `?source=${encodeURIComponent(normalizedSource)}`;
-    const { ok, data, response } = await fetch(`/api/settings/pricing-references/${encodeURIComponent(reference.id)}${query}`, {
+    const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}${query}`;
+    const { ok, data, response } = await fetch(url, {
       method: "DELETE",
       headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    }).then(async (response) => ({ ok: response.ok, response, data: await response.json().catch(() => ({})) }));
+    }).then(async (response) => ({ ok: response.ok, response, data: await response.json().catch(() => ({})) }),
+      () => { throw postJsonFetchFailure(url).data; });
     if (await recoverFromAuthenticationResponse(response, data)) {
       hidePricingReferenceDeleteConfirm();
       return;
@@ -10874,7 +11015,7 @@ async function confirmQuoteDependencyChange() {
     return;
   }
   if (appIsBusy()) return;
-  await withQuoteStepLoading(async () => {
+  await withQuoteStepLoading(async (saveFailure) => {
     const originPanel = state.activeSidePanel;
     hideQuoteDependencyConfirmModal();
     let generatedStateCleared = false;
@@ -10889,18 +11030,18 @@ async function confirmQuoteDependencyChange() {
       setWorkflowStage(hasReferenceFilesForNavigation() ? "ready_to_analyze" : "needs_images");
     }
     if (!hasReferenceFilesForNavigation()) {
-      const saved = !generatedStateCleared || await saveQuoteSessionDraftState({ quoteGenerated: false });
+      const saved = !generatedStateCleared || await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
       updateSidePanelNav();
-      return Boolean(saved);
+      return saved ? true : stepNotSaved(saveFailure);
     }
     const targetPanel = originPanel === "images" ? "customer" : "quote_company";
     if (originPanel === "customer") {
-      return await advanceCustomerStep();
+      return await advanceCustomerStep(saveFailure);
     }
     const moved = setSidePanel(targetPanel, { notify: true });
     if (!moved) updateSidePanelNav();
     if (generatedStateCleared || moved) {
-      return Boolean(await saveQuoteSessionDraftState({ quoteGenerated: false }));
+      return await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure }) ? true : stepNotSaved(saveFailure);
     }
     return false;
   });
@@ -10958,6 +11099,7 @@ function clearGeneratedQuoteState() {
   state.originalAnalysisSnapshot = null;
   renderBasisEmptyState();
   clearAiFailureBanner();
+  forgetQuoteErrors();
   renderMessages([]);
   setDownloadFiles([]);
   renderMatchSummary({});
@@ -11209,8 +11351,10 @@ function renderMessages(messages = [], tone = "", options = {}) {
   // The page is already leaving for sign-in; a failure here would only flash.
   if (tone === "error" && authenticationRecoveryNavigating()) return;
   // Step messages belong to the quote's steps; the Dashboard shows its own errors.
-  if (state.activeAppView !== "quote" && (messages.length || !options.source)) return;
-  stepMessagePopup.show(messages, tone, options);
+  // A file staff chose (anyView) is answered where they chose it, Settings over the Dashboard included.
+  if (!options.anyView && state.activeAppView !== "quote" && (messages.length || !options.source)) return;
+  // An error says its code, whoever wrote it.
+  stepMessagePopup.show(tone === "error" ? withErrorCodes(messages) : messages, tone, options);
 }
 
 class StepMessagePopup {
@@ -11311,6 +11455,7 @@ const stepMessagePopup = new StepMessagePopup({
   list: elements.stepMessagePopupMessages,
   closeButton: elements.stepMessagePopupClose,
 });
+const blockedStepMessage = new BlockedStepMessage(stepMessagePopup);
 
 function postCommitProjectionWarningFrom(data = {}) {
   const warning = data?.post_commit_projection;
@@ -11322,7 +11467,7 @@ function postCommitProjectionWarningFrom(data = {}) {
 }
 
 function postCommitProjectionWarningMessage(warning = {}) {
-  return String(warning.message || "Generation completed, but the session view could not be refreshed. Refresh to retry.").trim();
+  return withErrorCode(warning.message || "Generation completed, but the session view could not be refreshed. Refresh to retry.", "RESULT_NOT_READY");
 }
 
 function setDownloadFiles(files = [], quoteSessionExports = null) {
@@ -11401,11 +11546,20 @@ function waitForUiPaint() {
 function downloadButtonBlockReason(validation, fileReady) {
   if (state.activeSidePanel !== "output") return "";
   if (!validation.valid) return "Price every row first.";
-  if (quoteCommercialReviewRequired()) return "Check the quote's commercial details first.";
+  if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
   // Opened to read: only a file that is already there can be downloaded, nothing is generated.
-  if (state.quoteViewOnly && !fileReady) return "Only an existing file can be opened in a view-only quote.";
+  if (state.quoteViewOnly && !fileReady) return VIEW_ONLY_FILE_REASON;
   return "";
+}
+
+// Download Excel or View PDF pressed while it is off: the reason in view, and each row to price above the table.
+function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.downloadFile)) {
+  // Work in progress shows its own state.
+  if (appIsBusy()) return;
+  const validation = outputRowsValid();
+  if (!validation.valid) renderOutputValidationMessages(validation.errors);
+  showBlockedAction(() => downloadButtonBlockReason(outputRowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
 }
 
 function updateDownloadButton() {
@@ -11621,8 +11775,7 @@ async function closePdfTabIfSessionEnded(opened) {
 async function handleViewPdf(event) {
   event.preventDefault();
   if (elements.sideViewPdfButton.getAttribute("aria-disabled") === "true") {
-    const validation = outputRowsValid();
-    if (!validation.valid) renderOutputValidationMessages(validation.errors);
+    sayDownloadBlocked(() => pdfFileIsFresh(state.pdfFile));
     return;
   }
   if (commitActiveOutputEditor() === "blocked") return;
@@ -13100,9 +13253,9 @@ function applyOutputIncludedAction(button) {
 }
 
 // "Use reference price" never does nothing: a row it cannot price says why, and the price can still be typed.
-function refuseOutputReferencePricing(index, reason) {
+function refuseOutputReferencePricing(index, reason, code = "NEEDS_INPUT") {
   const label = Number.isInteger(index) && index >= 0 ? `Row ${index + 1}: ` : "";
-  renderOutputValidationMessages([label + reason]);
+  renderOutputValidationMessages([withErrorCode(label + reason, code)]);
   return "unchanged";
 }
 
@@ -13114,7 +13267,7 @@ async function applyOutputReferencePricing(button) {
   const index = state.outputRows.indexOf(pending?.row);
   if (!pending || index < 0 || pending.revision !== state.outputRevision
     || !button.closest(".output-edit-cell")?.contains(pending.editor)) {
-    return refuseOutputReferencePricing(Number(button.dataset?.outputRow), "This row changed before its reference price was used. Choose Use reference price again.");
+    return refuseOutputReferencePricing(Number(button.dataset?.outputRow), "This row changed before its reference price was used. Choose Use reference price again.", "BASIS_STALE");
   }
   const row = state.outputRows[index];
   const price = outputCatalogueBaseline(row);
@@ -13172,7 +13325,7 @@ async function applyOutputReferencePricing(button) {
     const expectedVersion = state.pricingDraftVersion;
     if (!validQuoteDraftVersion(expectedVersion)) {
       requireQuoteDraftReopen();
-      renderOutputValidationMessages([PRICING_SELECTION_STALE_MESSAGE]);
+      renderOutputValidationMessages([withErrorCode(PRICING_SELECTION_STALE_MESSAGE, "BASIS_STALE")]);
       return "blocked";
     }
     const selection = { source_basis_line_id: rowId, catalog_item_id: item.id,
@@ -13185,7 +13338,7 @@ async function applyOutputReferencePricing(button) {
     let result = await postJson("/api/line-items/normalize", payload, requestOptions);
     if (!operation.current()) return "blocked";
     if (state.pricingDraftVersion !== expectedVersion) {
-      renderOutputValidationMessages([PRICING_SELECTION_STALE_MESSAGE]);
+      renderOutputValidationMessages([withErrorCode(PRICING_SELECTION_STALE_MESSAGE, "BASIS_STALE")]);
       return "blocked";
     }
     const normalized = Array.isArray(result.data?.line_items)
@@ -13218,7 +13371,8 @@ async function applyOutputReferencePricing(button) {
       const message = data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
         : state.pricingDraftVersion === false ? "Reference price could not be confirmed. Reopen the saved quote before trying again."
         : "Reference price could not be confirmed. Review this row before exporting.";
-      renderOutputValidationMessages([message]);
+      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? "BASIS_STALE"
+        : errorCodeFrom(data, "PRICING_REFERENCE_UNAVAILABLE"))]);
       return "blocked";
     }
     if (restored && outputPriceAuthority(row)?.variant === "catalog"
@@ -13231,7 +13385,7 @@ async function applyOutputReferencePricing(button) {
     queueQuoteSessionDraftStateSave({ quoteGenerated: true });
     return "committed";
   } catch {
-    if (operation.current()) renderOutputValidationMessages(["Reference price could not be confirmed. Review this row before exporting."]);
+    if (operation.current()) renderOutputValidationMessages([withErrorCode("Reference price could not be confirmed. Review this row before exporting.", "PRICING_REFERENCE_UNAVAILABLE")]);
     return "blocked";
   } finally {
     if (state.outputReferenceSelection === operation) {
@@ -13376,7 +13530,7 @@ function renderBasisEmptyState(message = "Load images, complete Customer and Quo
   `;
 }
 
-function renderBasisFailureState(message = GENERIC_FAILURE_MESSAGE) {
+function renderBasisFailureState(message = genericFailureMessage({}, "ANALYSIS_FAILED")) {
   elements.basisReviewSurface.innerHTML = `
     <div class="basis-empty-state basis-empty-state-error">
       <strong>AI analysis did not complete</strong>
@@ -13463,15 +13617,11 @@ function revealBlockedBasisAction() {
     unresolvedRow.classList.add("is-attention");
     unresolvedRow.scrollIntoView({ block: "center", behavior: "smooth" });
     window.setTimeout(() => unresolvedRow.classList.remove("is-attention"), 2600);
-    return;
-  }
-  if (elements.aiFailureBanner && !elements.aiFailureBanner.hidden) {
-    elements.aiFailureBanner.scrollIntoView({ block: "start", behavior: "smooth" });
   }
 }
 
-function showBlockedBasisAction(message = "Resolve the quotation basis before continuing.", title = undefined) {
-  showBlockedAction(message, { details: false, title: message === UNRESOLVED_BASIS_LINES_MESSAGE ? BASIS_ROWS_NEED_DECISION_TITLE : title });
+function showBlockedBasisAction(reasonNow, title = STEP_BLOCKED_TITLE, code = "") {
+  showBlockedAction(reasonNow, { code, details: false, title });
   revealBlockedBasisAction();
 }
 
@@ -14422,7 +14572,7 @@ function quoteBasisHeaderHtml(source, reviewLineCount, outputLineCount, aiFailed
             <span>${escapeHtml(statusText)}</span>
             ${qualityPill}
           </div>
-          <p>${aiFailed ? GENERIC_FAILURE_MESSAGE : "Please review the AI takeoff and revise individual lines where needed."}</p>
+          <p>${aiFailed ? genericFailureMessage({}, "ANALYSIS_FAILED") : "Please review the AI takeoff and revise individual lines where needed."}</p>
         </div>
         <div class="quote-basis-source">
           <span class="pricing-reference-source-line" aria-label="Selected pricing reference context">
@@ -14444,7 +14594,7 @@ function renderQuoteBasisMessage(basis = state.quoteBasis, source = "") {
     return `
       <div class="basis-empty-state basis-empty-state-error">
         <strong>AI analysis did not complete</strong>
-        <p>${GENERIC_FAILURE_MESSAGE}</p>
+        <p>${genericFailureMessage({}, "ANALYSIS_FAILED")}</p>
       </div>
     `;
   }
@@ -15661,14 +15811,13 @@ function setBasisChatProposal(proposal, authoritativeLineage, token) {
 function basisChatFriendlyError(messages = []) {
   if (messages && typeof messages === "object" && !Array.isArray(messages)) {
     if (messages.failure_code === BASIS_CHAT_REPLY_UNUSABLE_CODE) {
-      const reference = errorReferenceFrom(messages);
-      return reference ? `${BASIS_CHAT_REPLY_UNUSABLE_MESSAGE} Reference: ${reference}.` : BASIS_CHAT_REPLY_UNUSABLE_MESSAGE;
+      return failureMessage(BASIS_CHAT_REPLY_UNUSABLE_MESSAGE, messages, "ANALYSIS_FAILED");
     }
     if (messages.status === "blocked" && typeof messages.errors?.[0] === "string"
-      && BASIS_CHAT_ADMISSION_MESSAGES.has(messages.errors[0])) return messages.errors[0];
-    return genericFailureMessage(messages);
+      && BASIS_CHAT_ADMISSION_MESSAGES.has(messages.errors[0])) return withErrorCode(messages.errors[0], errorCodeFrom(messages, "NEEDS_INPUT"));
+    return genericFailureMessage(messages, "ANALYSIS_FAILED");
   }
-  return genericFailureMessage();
+  return genericFailureMessage({}, "ANALYSIS_FAILED");
 }
 
 function renderBasisChatBusyControls(isBusy) {
@@ -15875,7 +16024,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
     ? (operation.continuesJobId ? canonicalBasisChatContinuation({ jobId: operation.continuesJobId, origin: operation.proposalOrigin }) : null)
     : (options.continuation ? canonicalBasisChatContinuation(options.continuation) : null);
   // A failed reply leaves its question open (the server keeps it until expiry); a refused one does not.
-  const failedNotice = (message) => [message, message === BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE ? null : continuation];
+  const failedNotice = (message) => [message, message.startsWith(BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE) ? null : continuation];
   if (!operation && !canStartAnalysis()) return null;
   if (!operation) {
     const origin = basisChatProposalOrigin();
@@ -15952,7 +16101,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
       return { preserved: true };
     }
     if (!basisChatOperationIsCurrent(operation, token) || polled.invalid) {
-      if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation);
+      if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
       return { errorDisplayed: true };
     }
     const job = polled.job;
@@ -15973,11 +16122,11 @@ async function buildAiBasisChatResponse(text, options = {}) {
     const answer = typeof replyText === "string" && replyText ? replyText : null;
     const asked = isQuestion ? { jobId: operation.lineage.serverJobId, origin: operation.proposalOrigin } : null;
     if (answer && !finishBasisChatNotice(operation, isQuestion ? "clarification" : "answer", answer, typingMessage, token, asked)) return { superseded: true };
-    if (!answer && !finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation)) return { superseded: true };
+    if (!answer && !finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation)) return { superseded: true };
     return answer ? { answer, noticeDisplayed: true } : { errorDisplayed: true };
   } catch (_error) {
     if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
-    finishBasisChatNotice(operation, "error", GENERIC_FAILURE_MESSAGE, typingMessage, token, continuation);
+    finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
     return { errorDisplayed: true };
   } finally {
     if (!preserveOwnership && basisChatOperationIsCurrent(operation, token)) {
@@ -16014,7 +16163,7 @@ async function handleBasisChatSubmit(event) {
   }
   if (aiResult?.errorDisplayed) return;
 
-  if (!elements.basisChatOverlay.hidden) appendBasisChatMessage("assistant", GENERIC_FAILURE_MESSAGE);
+  if (!elements.basisChatOverlay.hidden) appendBasisChatMessage("assistant", basisChatFriendlyError());
 }
 
 // The browser copy is saved too, so the dropped proposal does not come back on refresh.
@@ -16197,6 +16346,11 @@ function missingDetailFields() {
   return [...missingCustomerFields(), ...missingQuoteCompanyFields()];
 }
 
+function missingDetailsReason(prefix) {
+  const missing = missingDetailFields();
+  return missing.length ? `${prefix}: ${missing.join(", ")}.` : "";
+}
+
 function customerDetailsBlockReason(prefix = "Complete Customer details") {
   const missing = missingCustomerFields();
   return missing.length ? `${prefix}: ${missing.join(", ")}.` : "";
@@ -16216,7 +16370,7 @@ function startAnalysisBlockReason() {
   if (state.isAnalysisRunning) return "Analysis is already running.";
   if (state.isGenerating) return "Quotation generation is already running.";
   if (state.isPreparingOutput) return "Output is being prepared.";
-  if (!hasReferenceFilesForNavigation()) return "Add at least one reference file before starting analysis.";
+  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_ANALYSIS_REASON;
   if (!hasReferenceFilesForAnalysis()) return "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
   return customerDetailsBlockReason("Complete Customer details before starting analysis")
     || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis");
@@ -16754,7 +16908,7 @@ function postJsonFetchFailure(url) {
       page_unloading: state.isPageUnloading,
       message: "fetch_failed",
       error_reference: errorReference,
-      errors: genericFailureMessages({ error_reference: errorReference }),
+      errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: true }),
     },
     status: 0,
   };
@@ -16877,7 +17031,7 @@ async function submitFeedback(event) {
     elements.feedbackManualReference.value = "";
   } catch {
     elements.feedbackStatus.hidden = false;
-    elements.feedbackStatus.textContent = "Feedback could not be submitted. Please try again.";
+    elements.feedbackStatus.textContent = withErrorCode("Feedback could not be submitted. Please try again.", "CONNECTION_LOST");
   } finally {
     elements.submitFeedbackButton.disabled = false;
   }
@@ -16920,7 +17074,7 @@ async function jsonFromResponse(response, options = {}) {
         fetch_failed: bodyInterrupted,
         page_unloading: bodyInterrupted && state.isPageUnloading,
         error_reference: errorReference,
-        errors: genericFailureMessages({ error_reference: errorReference }),
+        errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: bodyInterrupted }),
       };
     }
     return { status: "failed", errors: genericFailureMessages() };
@@ -17101,7 +17255,7 @@ async function recoverRequiredAuthentication(status, data = {}) {
       window.location.assign("/login");
       return true;
     } catch (_error) {
-      if (isCurrent()) renderMessages(["Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again."], "error");
+      if (isCurrent()) renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { anyView: true });
       return false;
     } finally {
       clearQuoteSessionDraftSaveTimer();
@@ -17185,7 +17339,7 @@ async function getJson(url, options = {}) {
         page_unloading: state.isPageUnloading,
         message: "fetch_failed",
         error_reference: errorReference,
-        errors: genericFailureMessages({ error_reference: errorReference }),
+        errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: true }),
       },
     };
   }
@@ -17704,6 +17858,7 @@ function quoteSessionSaveFailureFrom(result = {}) {
   return {
     status: Number.isInteger(result.status) ? result.status : 0,
     error_reference: safeQuoteSessionErrorReference(data),
+    error_code: errorCodeFrom(data),
     fetch_failed: data.fetch_failed === true,
     page_unloading: data.page_unloading === true,
     review_reason: review?.reason_code || "",
@@ -17713,6 +17868,15 @@ function quoteSessionSaveFailureFrom(result = {}) {
     // One of the server's fixed file-limit messages (PDF pages, picture size): shown as it is.
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
   };
+}
+
+// The code of a save that did not go through: what this page found out about it, else what the server said.
+function quoteSessionSaveFailureCode(failure = null) {
+  if (failure?.draft_stale) return "BASIS_STALE";
+  if (failure?.draft_reopen) return "RESULT_NOT_READY";
+  if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) return "PRICING_REFERENCE_UNAVAILABLE";
+  if (failure?.exchange_rate_invalid) return "NEEDS_INPUT";
+  return errorCodeFrom(failure);
 }
 
 function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
@@ -17743,7 +17907,7 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = "Quote could not be saved because there were too many requests. Wait a moment and try again.";
   }
   const reference = safeQuoteSessionErrorReference(failure);
-  return reference ? `${message} Reference: ${reference}.` : message;
+  return withErrorCode(reference ? `${message} Reference: ${reference}.` : message, quoteSessionSaveFailureCode(failure));
 }
 
 function clearQuoteSessionDraftSaveTimer() {
@@ -17999,9 +18163,9 @@ function handleQuoteDetailFieldChange(event = {}) {
   }
 }
 
-async function startQuoteSessionDraftSaveAfterCustomerStep() {
+async function startQuoteSessionDraftSaveAfterCustomerStep(saveFailure = {}) {
   if (!markQuoteSessionDraftSaveStartedAfterCustomerStep() && !quoteSessionDraftStateCanSave()) return null;
-  return await saveQuoteSessionDraftState({ quoteGenerated: false });
+  return await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
 }
 
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
@@ -18681,8 +18845,8 @@ async function loadQuoteSessionDetail(sessionId = "") {
   return session;
 }
 
-function dashboardRestoreError(message) {
-  state.quoteSessionRestoreError = message || "This quote session does not have saved draft data to modify.";
+function dashboardRestoreError(message, code = "STATE_CONFLICT") {
+  state.quoteSessionRestoreError = withErrorCode(message || "This quote session does not have saved draft data to modify.", code);
   renderQuoteDashboard();
 }
 
@@ -18776,6 +18940,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
   state.dashboardOperation = operation;
+  state.quoteSessionRestoreError = "";
   clearQuoteSessionDraftSaveTimer();
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(operation));
@@ -18929,7 +19094,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const restored = await applyQuoteSessionSnapshot({ ...draftState, quoteSessionId: targetSessionId, quoteSessionDraftSaveStarted: true }, {
     sessionId: targetSessionId, forceQuoteView: false, createDraft: true,
   });
-  if (!restored) return { error: "This quote session was saved with an incompatible draft format." };
+  if (!restored) return { error: withErrorCode("This quote session was saved with an incompatible draft format.", "STATE_CONFLICT") };
   draftFileContents.noteCopy(targetSessionId, sourceSessionId);
   await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
@@ -18975,6 +19140,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     && recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
     && !state.isPageUnloading && !state.authenticationRecoveryRequested && !state.isSigningOut
     && !state.isRecoveryScopeTransitioning;
+  state.quoteSessionRestoreError = "";
   clearQuoteSessionDraftSaveTimer();
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions(operation));
@@ -18996,7 +19162,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     // An answer without its file list does not say the quote has no files: the copy would lose them without a word.
     if (!Array.isArray(detailedSession.draft_files) && sessionFileKeysOfCopy(draftState).length) {
       finishDashboardOperation();
-      dashboardRestoreError("The duplicated quote could not be saved.");
+      dashboardRestoreError("The duplicated quote could not be saved.", "INTERNAL_ERROR");
       return false;
     }
     const draftFiles = Array.isArray(detailedSession.draft_files) ? detailedSession.draft_files : [];
@@ -19012,7 +19178,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     if (copied.error !== undefined) {
       if (!state.isPageUnloading) {
         clearDashboardOperation();
-        dashboardRestoreError(copied.error || "The duplicated quote could not be saved.");
+        dashboardRestoreError(copied.error || "The duplicated quote could not be saved.", "INTERNAL_ERROR");
       }
       return false;
     }
@@ -19423,8 +19589,8 @@ async function deleteQuoteSessionById(sessionId) {
       // The CSRF refresh itself found the session ended and started sign-in.
       return { ok: false, data, authenticationRecovery: true };
     }
-  } catch (error) {
-    return { ok: false, data: error };
+  } catch {
+    return postJsonFetchFailure(url);
   }
   // Only the server's own word counts: a 404 also answers for a held quote or one this user may not delete, and a
   // reply cut off before its end says nothing.
@@ -19468,7 +19634,7 @@ function quoteSessionDeleteOutcomeMessage({ total, deleted, listed, missing, lis
   }
   if (listed) parts.push(genericFailureMessage(failure));
   else parts.push(`Contact support if this keeps happening.${reference ? ` Reference: ${reference}.` : ""}`);
-  return parts.join(" ");
+  return withErrorCode(parts.join(" "), errorCodeFrom(failure, "NOT_FOUND"));
 }
 
 function showQuoteSessionDeleteNotConfirmedModal(message) {
@@ -19860,7 +20026,7 @@ function renderQuoteDashboard() {
   }
   renderDashboardPageControls(filtered);
   if (elements.dashboardErrorState) elements.dashboardErrorState.hidden = !hasError;
-  if (elements.dashboardErrorText) elements.dashboardErrorText.textContent = state.quoteSessionLoadError || GENERIC_FAILURE_MESSAGE;
+  if (elements.dashboardErrorText) elements.dashboardErrorText.textContent = withErrorCode(state.quoteSessionLoadError || GENERIC_FAILURE_MESSAGE);
   if (elements.dashboardEmptyState) {
     elements.dashboardEmptyState.hidden = hasError || hasRows;
     if (elements.dashboardEmptyEyebrow) elements.dashboardEmptyEyebrow.textContent = hasSessions ? "NO MATCHES" : "QUOTE LIST";
@@ -19886,10 +20052,10 @@ function delay(ms) {
 }
 
 async function startJob(type, payload, options = {}) {
-  if (state.quoteViewOnly) return { ok: false, data: { status: "blocked", errors: [VIEW_ONLY_QUOTE_NOTE] } };
+  if (state.quoteViewOnly) return { ok: false, data: { status: "blocked", errors: [VIEW_ONLY_QUOTE_NOTE], error_code: "SCOPE_DENIED" } };
   // Synchronization may have awaited: admit again at the actual dispatch boundary.
   if (commitActiveOutputEditor({ commit: false }) === "blocked") {
-    return { ok: false, data: { status: "blocked", errors: ["Resolve the pending output price or cancel it with Escape before continuing."] } };
+    return { ok: false, data: { status: "blocked", errors: ["Resolve the pending output price or cancel it with Escape before continuing."], error_code: "NEEDS_INPUT" } };
   }
   return postJson("/api/jobs", {
     type,
@@ -19936,12 +20102,12 @@ function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
   const data = polled?.data || polled || {};
   if (jobType === "draft") {
     state.isAnalysisRunning = false;
-    showAiFailureBanner(genericFailureMessage(data));
+    showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"));
     setWorkflowStage("analyzing");
   } else {
     state.isGenerating = false;
     setResultStatus("Connection interrupted", "is-warn");
-    renderMessages(genericFailureMessages(data), "error");
+    showExportFailure(genericFailureMessages(data, "CONNECTION_LOST"));
   }
   syncControlStates();
 }
@@ -19965,7 +20131,8 @@ async function initializeSession() {
     return true;
   }
   if (elements.healthText) elements.healthText.textContent = "Local session unavailable";
-  if (status !== 401 || data?.status !== "auth_required") renderMessages(genericFailureMessages(data), "error");
+  // The app opens on the Dashboard, which is all there is to see when it cannot open.
+  if (status !== 401 || data?.status !== "auth_required") renderMessages(genericFailureMessages(data), "error", { anyView: true });
   return false;
 }
 
@@ -20017,14 +20184,14 @@ async function handleDraftBasis(options = {}) {
 
   if (!state.images.length) {
     setWorkflowStage("needs_images");
-    showBlockedAction(`Please drop at least one ${currentGenerator().imageNoun} before analysis.`, { details: false });
+    showBlockedAction(() => (state.images.length ? "" : `Please drop at least one ${currentGenerator().imageNoun} before analysis.`), { code: "DESIGN_REQUIRED", details: false });
     syncControlStates();
     return;
   }
   const missing = missingDetailFields();
   if (missing.length) {
     setWorkflowStage("details_review");
-    showBlockedAction(`Fill Customer and Quote Company before AI analysis: ${missing.join(", ")}.`);
+    showBlockedAction(() => missingDetailsReason("Fill Customer and Quote Company before AI analysis"));
     renderBasisEmptyState("Complete the missing Customer and Quote Company details, then start analysis to draft the quote basis.");
     setDetailsDrawer(true);
     syncControlStates();
@@ -20089,9 +20256,9 @@ async function handleDraftBasis(options = {}) {
     const wasBlocked = started.data.status === "blocked";
     setWorkflowStage(wasBlocked ? "details_review" : "ready_to_analyze");
     if (wasBlocked) {
-      showAiBlockedBanner(errors.join(" "));
+      showAiBlockedBanner(errors.join(" "), errorCodeFrom(started.data, "INVALID_REQUEST"));
     } else {
-      showAiFailureBanner(genericFailureMessage(started.data));
+      showAiFailureBanner(genericFailureMessage(started.data, "ANALYSIS_FAILED"));
     }
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_start_failed" });
     syncControlStates();
@@ -20145,11 +20312,11 @@ async function handleDraftBasis(options = {}) {
     const wasBlocked = polled.data.status === "blocked";
     // An analysis that found nothing quotable asks for booth renders, as an error in the popup (#250).
     const noQuoteBasis = (polled.data.result || polled.data).reason_code === "no_quote_basis";
-    // A refusal with a support reference is an analysis error (popup); one without (missing details) keeps the banner.
+    // A refusal with a support reference is an analysis error; one without says what the analysis still needs.
     const analysisError = noQuoteBasis || Boolean(errorReferenceFrom(polled.data.result || polled.data));
     setWorkflowStage(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
     if (wasBlocked && !analysisError) {
-      showAiBlockedBanner(errors.join(" "));
+      showAiBlockedBanner(errors.join(" "), errorCodeFrom(polled.data, "INVALID_REQUEST"));
     } else {
       showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
     }
@@ -20219,16 +20386,18 @@ async function confirmBasis(options = {}) {
     startedAt: new Date().toISOString(),
   });
   if (!restoredOperation) fillPredictedBasisQuantities();
+  blockedStepMessage.forget();
   const confirmBlockReason = basisConfirmBlockReason();
   if (confirmBlockReason) {
     setWorkflowStage("basis_review");
-    showBlockedBasisAction(confirmBlockReason);
+    showBlockedBasisAction(() => basisConfirmBlockReason());
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
   }
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
+    renderMessages([], "", { source: "analysis" });
     showAiFailureBanner();
     syncControlStates();
     if (restoredOperation) clearActiveJob();
@@ -20236,7 +20405,7 @@ async function confirmBasis(options = {}) {
   }
   if (!state.lineItems.length) {
     setWorkflowStage("basis_review");
-    showBlockedBasisAction("Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming.");
+    showBlockedBasisAction(() => (state.lineItems.length ? "" : "Quote basis has no line items ready for output. Re-run analysis or resolve the quote basis before confirming."));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -20245,7 +20414,7 @@ async function confirmBasis(options = {}) {
   if (missing.length) {
     setWorkflowStage("details_review");
     await saveQuoteSessionDraftState({ quoteGenerated: false });
-    showBlockedBasisAction(`Complete Customer and Quote Company details before confirming quotation basis: ${missing.join(", ")}.`);
+    showBlockedBasisAction(() => missingDetailsReason("Complete Customer and Quote Company details before confirming quotation basis"));
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -20275,14 +20444,19 @@ async function confirmBasis(options = {}) {
       setResultStatus("Failed", "is-bad");
       const refused = refreshed.data?.selections;
       let message = genericFailureMessage(refreshed.data);
+      let reasonNow = () => message;
       let title;
+      let code = refreshed.data?.status === "conflict" ? "BASIS_STALE" : errorCodeFrom(refreshed.data);
       if (refreshed.data?.quote_session_save_failure !== undefined) {
         message = quoteSessionDraftSynchronizationFailureMessage(refreshed.data.quote_session_save_failure);
       } else if (refreshed.data?.basis_undecided === true) {
         message = UNRESOLVED_BASIS_LINES_MESSAGE;
+        code = "NEEDS_INPUT";
       } else if (refreshed.data?.refused_reinclusions?.length) {
-        message = refusedReinclusionsMessage(refreshed.data.refused_reinclusions);
+        const refusedLines = () => refusedReinclusionsMessage(refreshed.data.refused_reinclusions);
+        if (refusedLines()) reasonNow = refusedLines;
         title = BASIS_ROWS_NEED_DECISION_TITLE;
+        code = "NEEDS_INPUT";
       } else if (refreshed.data?.reason_code === "pricing_selection_invalid") {
         message = "The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.";
       } else if (refreshed.data?.status === "conflict") {
@@ -20294,7 +20468,7 @@ async function confirmBasis(options = {}) {
       saveConflict = quoteSaveConflict.held() && (refusedSave !== undefined
         ? Boolean(refusedSave?.draft_stale || refusedSave?.draft_reopen)
         : refreshed.data?.status === "conflict" && message === PRICING_SELECTION_STALE_MESSAGE);
-      if (!saveConflict) showBlockedBasisAction(message, title);
+      if (!saveConflict) showBlockedBasisAction(reasonNow, title, code);
       return;
     }
     state.basisConfirmed = true;
@@ -20310,7 +20484,7 @@ async function confirmBasis(options = {}) {
       Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, basisConfirmed: false });
       setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
-      showBlockedBasisAction(UNRESOLVED_BASIS_LINES_MESSAGE);
+      showBlockedBasisAction(() => UNRESOLVED_BASIS_LINES_MESSAGE);
       return;
     }
     renderPricingMatches(state.outputRows);
@@ -20328,12 +20502,13 @@ async function confirmBasis(options = {}) {
   }
 }
 
+// The refused lines that are still in, or "" once each is excluded.
 function refusedReinclusionsMessage(refused) {
   const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
   const names = (state.quoteBasisSections || []).flatMap((section) => (section.lines || [])
-    .filter((line) => ids.has(line.id) || ids.has(line.source_line_item_id))
+    .filter((line) => (ids.has(line.id) || ids.has(line.source_line_item_id)) && normalizeBasisTag(line.tag) !== "Exclude")
     .map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`));
-  return `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.`;
+  return names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "";
 }
 
 function sameLineItemSourceIdentities(rows, inputRows) {
@@ -20391,7 +20566,7 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
   });
   if (!valid || (data.status === "completed"
     && (!usableExistingRows || !sameLineItemSourceIdentities(existingRows, capturedRows)))) {
-    return { ...data, status: "failed", files: [], committed_files: [], errors: [GENERIC_FAILURE_MESSAGE] };
+    return { ...data, status: "failed", files: [], committed_files: [], errors: [GENERIC_FAILURE_MESSAGE], error_code: "EXPORT_FAILED" };
   }
   // Publication is bound to the exact saved Output representation. A completed
   // job validates correspondence but keeps that representation; rewriting its
@@ -20404,8 +20579,11 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
 async function handleGenerate(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (state.isGenerating || state.quoteViewOnly) return;
+  // Each try says its own outcome: the last one's goes, whether staff closed it or not.
+  renderMessages([], "", { source: "export" });
+  blockedStepMessage.forget();
   if (quoteCommercialReviewRequired()) {
-    showBlockedAction(QUOTE_COMMERCIAL_REVIEW_MESSAGE, { details: false });
+    showBlockedAction(() => (quoteCommercialReviewRequired() ? QUOTE_COMMERCIAL_REVIEW_MESSAGE : ""), { details: false, title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -20430,6 +20608,7 @@ async function handleGenerate(options = {}) {
   }
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
+    renderMessages([], "", { source: "analysis" });
     showAiFailureBanner();
     syncControlStates();
     return;
@@ -20438,7 +20617,7 @@ async function handleGenerate(options = {}) {
   if (missing.length) {
     setWorkflowStage("details_review");
     await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
-    showBlockedAction(`Complete Customer and Quote Company details before generating quotation: ${missing.join(", ")}.`);
+    showBlockedAction(() => missingDetailsReason("Complete Customer and Quote Company details before generating quotation"), { title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -20476,7 +20655,7 @@ async function handleGenerate(options = {}) {
     clearActiveJob();
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus("Reference save failed", "is-bad");
-    if (!quoteSaveConflict.report()) renderMessages([quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)], "error");
+    if (!quoteSaveConflict.report()) showExportFailure([quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)]);
     syncControlStates();
     return;
   }
@@ -20495,7 +20674,7 @@ async function handleGenerate(options = {}) {
     clearActiveJob();
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus(started.data.status || "Failed", "is-bad");
-    renderMessages(generationFailureMessages(started.data, generationDraftVersion, started.data.status === "blocked"), "error");
+    showExportFailure(generationFailureMessages(started.data, generationDraftVersion, started.data.status === "blocked"));
     syncControlStates();
     return;
   }
@@ -20524,7 +20703,7 @@ async function handleGenerate(options = {}) {
     setWorkflowStage(state.activeSidePanel === "output" ? "completed" : "details_review");
     setResultStatus(data.status || "Failed", "is-bad");
     const blocked = polled.data.status === "blocked" || data.status === "blocked";
-    renderMessages(generationFailureMessages(data, generationDraftVersion, blocked), "error");
+    showExportFailure(generationFailureMessages(data, generationDraftVersion, blocked));
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
     syncControlStates();
@@ -20563,7 +20742,7 @@ async function handleGenerate(options = {}) {
       const reason = pdfStatus === "workbook_export_unavailable"
         ? "Workbook PDF export was unavailable, so no PDF was created."
         : "The export completed but did not return a PDF file.";
-      renderMessages([`${reason} Download Excel is still available.`], "error");
+      showExportFailure([withErrorCode(`${reason} Download Excel is still available.`, "EXPORT_FAILED")]);
     } else {
       setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
       renderMessages([]);
@@ -20584,16 +20763,17 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
   if (data?.reason_code === "superseded_generation") {
     // The newer run publishes to the quote; Reopen loads it.
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
-    return quoteSaveConflict.reportRun({ message: GENERATION_SUPERSEDED_MESSAGE, title: "Excel stopped" })
-      ? [] : [GENERATION_SUPERSEDED_MESSAGE];
+    const message = withErrorCode(GENERATION_SUPERSEDED_MESSAGE, "STATE_CONFLICT");
+    return quoteSaveConflict.reportRun({ message, title: "Excel stopped" }) ? [] : [message];
   }
-  if (data?.basis_undecided === true) return [UNRESOLVED_BASIS_LINES_MESSAGE];
+  if (data?.basis_undecided === true) return [withErrorCode(UNRESOLVED_BASIS_LINES_MESSAGE, "NEEDS_INPUT")];
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
-    return quoteSaveConflict.report() ? [] : [QUOTE_SAVE_CONFLICT_MESSAGE];
+    return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
   }
-  return blocked ? (data?.errors || ["Generation blocked."]) : genericFailureMessages(data);
+  return blocked ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
+    : genericFailureMessages(data, "EXPORT_FAILED");
 }
 
 async function ensureSavedServerJobStarted(activeJob) {
@@ -20603,7 +20783,7 @@ async function ensureSavedServerJobStarted(activeJob) {
   if (["generate", "generate_pdf"].includes(activeJob.type)) {
     if (Object.prototype.hasOwnProperty.call(activeJob, "outputRowsSchema")
       && activeJob.outputRowsSchema !== "swooshz.quote-output-rows.v1") {
-      return { ok: false, data: { status: "failed", errors: [GENERIC_FAILURE_MESSAGE] } };
+      return { ok: false, data: { status: "failed", errors: [GENERIC_FAILURE_MESSAGE], error_code: "EXPORT_FAILED" } };
     }
     activeJob = { ...activeJob, outputRowsSchema: "swooshz.quote-output-rows.v1" };
     state.activeJob = activeJob;
@@ -20698,7 +20878,7 @@ async function resumeSavedJob() {
     else if (aiResult?.answer && shouldShowOverlay && !aiResult.noticeDisplayed
       && basisChatRuntimeTokenIsCurrent(restoreToken)) appendBasisChatMessage("assistant", aiResult.answer);
     else if (shouldShowOverlay && !aiResult?.errorDisplayed && !aiResult?.preserved && !aiResult?.superseded) {
-      appendBasisChatMessage("assistant", "I could not produce a useful basis change. Please rephrase the request.");
+      appendBasisChatMessage("assistant", withErrorCode("I could not produce a useful basis change. Please rephrase the request.", "ANALYSIS_FAILED"));
     }
     return;
   }
@@ -20719,7 +20899,7 @@ async function resumeSavedJob() {
       setWorkflowStage("ready_to_analyze");
       showAiFailureBanner(restarted.data.quote_session_save_failure
         ? quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)
-        : genericFailureMessage(restarted.data));
+        : genericFailureMessage(restarted.data, "ANALYSIS_FAILED"));
       restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_failed" });
       syncControlStates();
       return;
@@ -20797,9 +20977,9 @@ async function resumeSavedJob() {
       hideExcelGeneratingModal();
       setWorkflowStage("completed");
       setResultStatus(restarted.data.status || "Failed", "is-bad");
-      renderMessages(restarted.data.quote_session_save_failure
+      showExportFailure(restarted.data.quote_session_save_failure
         ? [quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)]
-        : generationFailureMessages(restarted.data, submittedVersion), "error");
+        : generationFailureMessages(restarted.data, submittedVersion));
       syncControlStates();
       return;
     }
@@ -20829,7 +21009,7 @@ async function resumeSavedJob() {
       setWorkflowStage("details_review");
       setResultStatus(data.status || "Failed", "is-bad");
       const blocked = polled.data.status === "blocked" || data.status === "blocked";
-      renderMessages(generationFailureMessages(data, resumedJob.submittedDraftVersion, blocked), "error");
+      showExportFailure(generationFailureMessages(data, resumedJob.submittedDraftVersion, blocked));
       renderPricingMatches(state.outputRows);
       renderMatchSummary({ pricing_matches: state.outputRows });
       syncControlStates();
@@ -20863,7 +21043,7 @@ async function resumeSavedJob() {
         const reason = pdfStatus === "workbook_export_unavailable"
           ? "Workbook PDF export was unavailable, so no PDF was created."
           : "The export completed but did not return a PDF file.";
-        renderMessages([state.downloadFile ? `${reason} Download Excel is still available.` : reason], "error");
+        showExportFailure([withErrorCode(state.downloadFile ? `${reason} Download Excel is still available.` : reason, "EXPORT_FAILED")]);
       } else {
         setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
         renderMessages([]);
@@ -20906,7 +21086,7 @@ async function checkHealth() {
 function requestStartAnalysis(mode = "standard") {
   const reason = startAnalysisBlockReason();
   if (reason) {
-    showBlockedAction(reason);
+    showBlockedAction(startAnalysisBlockReason);
     syncControlStates();
     return;
   }
@@ -20986,7 +21166,7 @@ function customerStepCheckpointIsCurrent() {
 }
 
 function customerNextBlockReason() {
-  if (!hasReferenceFilesForNavigation()) return "Add reference files before opening this step.";
+  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
   if (!pendingPricingReference() && !currentPricingReference()) return MISSING_PRICING_REFERENCES_MESSAGE;
   return customerDetailsBlockReason();
 }
@@ -20996,16 +21176,21 @@ function checkpointGatedSidePanel(panelName) {
     && !customerStepCheckpointIsCurrent() ? "customer" : panelName;
 }
 
-async function advanceCustomerStep() {
+// A step's save that did not go through, also one that gave no reason: the step always says so.
+function stepNotSaved(saveFailure) {
+  saveFailure.failure ||= {};
+  return false;
+}
+
+async function advanceCustomerStep(saveFailure) {
   if (state.customerStepCheckpointSaveBusy) return false;
   ensureClientQuoteSessionId();
   const checkpoint = customerStepCheckpointForCurrent();
-  if (!checkpoint || !hasReferenceFilesForNavigation()) return false;
+  if (!checkpoint || !hasReferenceFilesForNavigation()) return stepNotSaved(saveFailure);
   if (!state.quoteSessionDraftSaveStarted) markQuoteSessionDraftSaveStartedAfterCustomerStep();
   const draftState = currentQuoteSessionDraftState();
   draftState.customerStepCheckpoint = checkpoint;
   draftState.activeSidePanel = "quote_company";
-  const saveFailure = {};
   state.customerStepCheckpointSaveBusy = true;
   updateSidePanelNav();
   try {
@@ -21015,10 +21200,10 @@ async function advanceCustomerStep() {
       saveFailure,
     });
     // A failed save shows once, in the step's own "Quote not saved" dialog (withQuoteStepLoading).
-    if (!saved || safeQuoteSessionId(saved.session_id) !== checkpoint.sessionId) return false;
+    if (!saved || safeQuoteSessionId(saved.session_id) !== checkpoint.sessionId) return stepNotSaved(saveFailure);
     // An acknowledgement for old Customer inputs must not unlock their replacement.
     if (!quoteCommercialStrictDataEqual(checkpoint, customerStepCheckpointForCurrent())
-      || pendingPricingReferenceSelectionChanged()) return false;
+      || pendingPricingReferenceSelectionChanged()) return stepNotSaved(saveFailure);
     state.customerStepCheckpoint = checkpoint;
   } finally {
     state.customerStepCheckpointSaveBusy = false;
@@ -21037,7 +21222,7 @@ function sidePanelBlockReason(panelName) {
     if (panelName === "output" && !quoteOutputProgressForNavigation()) return "This quote has no Output yet.";
     return "";
   }
-  if (!hasReferenceFilesForNavigation()) return "Add reference files before opening this step.";
+  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
   if (["quote_company", "basis", "output"].includes(panelName)
     && !customerStepCheckpointIsCurrent()) {
     if (panelName === "quote_company") {
@@ -21129,11 +21314,20 @@ function activeSidePanelIndex() {
   return Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(state.activeSidePanel));
 }
 
+// Why Next or Confirm cannot go on from a step: the button's tooltip and what every press says.
+function nextStepBlockReason(step = state.activeSidePanel) {
+  if (appIsBusy() || state.customerStepCheckpointSaveBusy) return appBusyTitle();
+  if (!state.quoteViewOnly) {
+    if (step === "quote_company") return startAnalysisBlockReason();
+    if (step === "basis") return basisConfirmBlockReason();
+    if (step === "customer") return customerNextBlockReason();
+  }
+  return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(step)) + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
+}
+
 function updateSidePanelNav() {
   if (!elements.sideBackButton || !elements.sideNextButton) return;
   const index = activeSidePanelIndex();
-  const lastIndex = SIDE_PANEL_SEQUENCE.length - 1;
-  const isQuoteCompanyStep = state.activeSidePanel === "quote_company";
   const isBasisStep = state.activeSidePanel === "basis";
   const isOutputStep = state.activeSidePanel === "output";
   const busy = appIsBusy() || state.customerStepCheckpointSaveBusy;
@@ -21186,27 +21380,13 @@ function updateSidePanelNav() {
   elements.sideNextButton.textContent = (!(state.quoteViewOnly && isBasisStep) && nextLabels[state.activeSidePanel]) || "Next";
   elements.sideNextButton.classList.add("primary-button");
   elements.sideNextButton.classList.remove("secondary-button");
-  const nextPanel = SIDE_PANEL_SEQUENCE[Math.min(index + 1, lastIndex)];
-  const basisBlockReason = isBasisStep ? basisConfirmBlockReason() : "";
-  let nextBlockReason = "";
-  if (busy) {
-    nextBlockReason = appBusyTitle();
-  } else if (state.quoteViewOnly) {
-    nextBlockReason = sidePanelBlockReason(nextPanel);
-  } else if (isQuoteCompanyStep) {
-    nextBlockReason = startAnalysisBlockReason();
-  } else if (isBasisStep) {
-    nextBlockReason = basisBlockReason;
-  } else if (state.activeSidePanel === "customer") {
-    nextBlockReason = customerNextBlockReason();
-  } else {
-    nextBlockReason = sidePanelBlockReason(nextPanel);
-  }
+  const nextBlockReason = nextStepBlockReason();
   const shouldDisableNextButton = state.activeSidePanel === "customer" && Boolean(nextBlockReason);
   elements.sideNextButton.disabled = shouldDisableNextButton;
   elements.sideNextButton.setAttribute("aria-disabled", String(Boolean(nextBlockReason)));
   elements.sideNextButton.classList.toggle("is-disabled", Boolean(nextBlockReason));
   elements.sideNextButton.title = nextBlockReason || "";
+  blockedStepMessage.refresh();
   updateDownloadButton();
 }
 
@@ -21396,6 +21576,7 @@ class WhatsNewPanel {
     this.status = "idle"; // idle (not asked yet), loading, ready or error
     this.entries = [];
     this.errorReference = "";
+    this.errorCode = "";
     this.loading = null;
     this.view = "latest";
     this.baseline = "";
@@ -21441,11 +21622,17 @@ class WhatsNewPanel {
   async fetchEntries() {
     let entries = null;
     let reference = "";
+    let code = "CONNECTION_LOST";
     const limit = new AbortController();
     const timer = window.setTimeout(() => limit.abort(), WhatsNewPanel.READ_LIMIT_MS);
     try {
       const response = await this.request("/api/whats-new", limit.signal);
-      const data = await response.json().catch(() => null);
+      // A reply that stops part way is a lost connection, like no reply; only a whole one can be unreadable.
+      const data = await response.json().catch((error) => {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+      });
+      code = errorCodeFrom(data);
       if (response.ok) entries = WhatsNewPanel.validEntries(data);
       else if (WhatsNewPanel.REFERENCE.test(data?.error_reference || "")) reference = data.error_reference;
     } catch {
@@ -21456,6 +21643,7 @@ class WhatsNewPanel {
     this.status = entries ? "ready" : "error";
     this.entries = entries || [];
     this.errorReference = entries ? "" : reference;
+    this.errorCode = entries ? "" : code;
     this.syncDot();
     if (this.isOpen()) this.render();
   }
@@ -21565,8 +21753,8 @@ class WhatsNewPanel {
     if (this.status === "loading") {
       content = [this.notice("Loading updates", WhatsNewPanel.typingDots())];
     } else if (this.status === "error") {
-      const detail = "Close this and try again in a moment. Your quotes are not affected."
-        + (this.errorReference ? ` Reference: ${this.errorReference}.` : "");
+      const detail = withErrorCode("Close this and try again in a moment. Your quotes are not affected."
+        + (this.errorReference ? ` Reference: ${this.errorReference}.` : ""), this.errorCode);
       content = [this.notice("Updates could not be loaded.", detail)];
     } else if (this.status === "ready" && !ready) {
       content = [this.notice("No updates yet", "Changes show here after each update to the app.")];
@@ -21680,7 +21868,7 @@ const whatsNewPanel = new WhatsNewPanel({
 });
 
 function showQuoteNotSavedModal(message, title = "Quote not saved") {
-  showExcelGeneratingModal({ eyebrow: "Quote workspace", title, message });
+  showExcelGeneratingModal({ eyebrow: "Quote workspace", title, message: withErrorCode(message) });
   elements.excelGeneratingSpinner.hidden = true;
   elements.excelGeneratingActions.hidden = false;
   elements.excelGeneratingActionButton.hidden = true;
@@ -21721,7 +21909,7 @@ class QuoteSaveConflict {
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
   report({ once = false, message = QUOTE_SAVE_CONFLICT_MESSAGE, title } = {}) {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
-    showQuoteNotSavedModal(message || QUOTE_SAVE_CONFLICT_MESSAGE, title);
+    showQuoteNotSavedModal(withErrorCode(message || QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE"), title);
     return true;
   }
 
@@ -21831,7 +22019,7 @@ class QuoteSaveConflict {
     state.quoteSessionRestoreError = "";
     const reopened = await modifyDashboardQuote(state.quoteSessionId);
     if (!reopened && this.held() && state.activeAppView === "quote") {
-      showQuoteNotSavedModal(state.quoteSessionRestoreError || QUOTE_SAVE_CONFLICT_MESSAGE);
+      showQuoteNotSavedModal(state.quoteSessionRestoreError || withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE"));
     }
     return reopened;
   }
@@ -21842,8 +22030,13 @@ const quoteSaveConflict = new QuoteSaveConflict({
   reopenButton: elements.reopenQuoteButton,
 });
 
+// Runs a step's save behind "Preparing Output" and says a failed one in the "Quote not saved" dialog. The operation
+// passes its saves the step's own saveFailure: an autosave waiting behind one starts as it fails, and clears the error
+// the page shares before this step could read it (#250).
 async function withQuoteStepLoading(operation) {
   if (appIsBusy()) return false;
+  const saveFailure = {};
+  let notSaved = "";
   state.isPreparingOutput = true;
   state.quoteSessionLoadError = "";
   showExcelGeneratingModal({
@@ -21855,11 +22048,12 @@ async function withQuoteStepLoading(operation) {
   let result;
   try {
     await waitForUiPaint();
-    result = await operation();
+    result = await operation(saveFailure);
+    if (result === false && saveFailure.failure) notSaved = quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure);
     return result;
   } catch {
     const errorReference = newClientErrorReference();
-    state.quoteSessionLoadError = genericFailureMessage({ error_reference: errorReference });
+    notSaved = genericFailureMessage({ error_reference: errorReference });
     logClientEvent("client_error", { error_reference: errorReference, errors: [GENERIC_FAILURE_MESSAGE] });
     result = false;
     return false;
@@ -21867,8 +22061,7 @@ async function withQuoteStepLoading(operation) {
     state.isPreparingOutput = false;
     if (!state.isPageUnloading) {
       hideExcelGeneratingModal();
-      const notSaved = state.quoteSessionLoadError
-        || (state.pricingDraftVersion === false ? quoteSessionDraftSynchronizationFailureMessage({ draft_stale: true }) : "");
+      notSaved ||= state.pricingDraftVersion === false ? quoteSessionDraftSynchronizationFailureMessage({ draft_stale: true }) : "";
       if (result === false && notSaved) showQuoteNotSavedModal(notSaved);
     }
     syncControlStates();
@@ -21880,12 +22073,13 @@ async function goToNextSidePanel(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const index = activeSidePanelIndex();
   if (state.quoteViewOnly) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
-  if (elements.sideNextButton?.getAttribute("aria-disabled") === "true") {
-    const reason = elements.sideNextButton.title || "This step is not ready yet.";
-    elements.sideNextButton.title = "";
+  const step = state.activeSidePanel;
+  if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
-    if (state.activeSidePanel === "quote_company") showBlockedAction(reason);
-    if (state.activeSidePanel === "basis") showBlockedBasisAction(reason);
+    const reasonNow = () => nextStepBlockReason(step);
+    if (step === "basis") showBlockedBasisAction(reasonNow);
+    else if (step === "quote_company") showBlockedAction(reasonNow, { title: quoteHasDerivedResults() ? STEP_BLOCKED_TITLE : AI_ANALYSIS_BLOCKED_TITLE });
+    else showBlockedAction(reasonNow, { details: false, title: STEP_BLOCKED_TITLE });
     return;
   }
   if (!options.dependencyChangeConfirmed) {
@@ -21897,12 +22091,13 @@ async function goToNextSidePanel(options = {}) {
   }
   if (state.activeSidePanel === "quote_company") {
     if (quoteHasDerivedResults()) {
-      return await withQuoteStepLoading(async () => {
+      return await withQuoteStepLoading(async (saveFailure) => {
         const moved = setSidePanel("basis", { notify: true });
         if (!moved) return false;
-        const saved = await saveQuoteSessionDraftState({ quoteGenerated: quoteSessionHasFreshOutputExports() });
-        if (!saved) setSidePanel("quote_company", { force: true });
-        return Boolean(saved);
+        const saved = await saveQuoteSessionDraftState({ quoteGenerated: quoteSessionHasFreshOutputExports(), saveFailure });
+        if (saved) return true;
+        setSidePanel("quote_company", { force: true });
+        return stepNotSaved(saveFailure);
       });
     } else {
       requestStartAnalysis();
@@ -21914,19 +22109,20 @@ async function goToNextSidePanel(options = {}) {
     return;
   }
   if (state.activeSidePanel === "output") return;
-  return await withQuoteStepLoading(async () => {
+  return await withQuoteStepLoading(async (saveFailure) => {
     if (state.activeSidePanel === "customer") {
       applyPendingPricingReferenceSelection();
-      return await advanceCustomerStep();
+      return await advanceCustomerStep(saveFailure);
     }
     const nextPanel = SIDE_PANEL_SEQUENCE[index + 1];
     const moved = setSidePanel(nextPanel, { notify: true });
     if (!moved) return false;
     const saved = nextPanel === "customer"
-      ? await startQuoteSessionDraftSaveAfterCustomerStep()
-      : await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
-    if (!saved) setSidePanel(SIDE_PANEL_SEQUENCE[index], { force: true });
-    return Boolean(saved);
+      ? await startQuoteSessionDraftSaveAfterCustomerStep(saveFailure)
+      : await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length), saveFailure });
+    if (saved) return true;
+    setSidePanel(SIDE_PANEL_SEQUENCE[index], { force: true });
+    return stepNotSaved(saveFailure);
   });
 }
 
@@ -22011,6 +22207,11 @@ function handleBeforeUnload(event) {
   return "";
 }
 
+// Signing out did not go through: staff are still signed in, so a shared computer is not safe to leave.
+function showLogoutFailure(data) {
+  renderMessages([failureMessage("You are still signed in. Please try Logout again.", data)], "error", { source: "logout", anyView: true });
+}
+
 function wireEvents() {
   quoteTemplatesSettings.bind();
   pricingReferenceTemplateTag.bind();
@@ -22021,11 +22222,14 @@ function wireEvents() {
       event.preventDefault();
       // Signing out clears this browser's copy, so work this page cannot save asks first (#209).
       if (quoteSaveConflict.report()) return;
+      // Each try says its own outcome, also when staff closed the last one's.
+      renderMessages([], "", { source: "logout" });
         state.isSigningOut = true;
       const href = elements.topbarLogoutLink.getAttribute("href") || "/logout";
       const headers = state.csrfToken
         ? { [state.csrfHeaderName]: state.csrfToken }
         : {};
+      let signedOut = false;
       try {
         const response = await fetch(href, {
           method: "POST",
@@ -22040,13 +22244,19 @@ function wireEvents() {
             window.location.assign("/signed-out");
             return;
           }
-          if (!response.ok) { state.isSigningOut = false; return; }
+          if (!response.ok) {
+            state.isSigningOut = false;
+            showLogoutFailure(await jsonFromResponse(response));
+            return;
+          }
+          signedOut = true;
         const logoutLocation = response.headers.get("X-SQAG-Logout-Location") || "/signed-out";
           markPageUnloading();
           await purgeBrowserRecoveryState();
         window.location.assign(logoutLocation);
       } catch (_error) {
           state.isSigningOut = false;
+          if (!signedOut) showLogoutFailure({ fetch_failed: true });
         return;
       }
     });
@@ -22068,10 +22278,12 @@ function wireEvents() {
   elements.headerLogoInput.addEventListener("change", (event) => withBrowserRecoveryFileOperation(async () => {
     const presentationBeforeLogoChange = quoteCompanyPresentationSignature();
     const file = (event.target.files || [])[0];
+    renderMessages([], "", { source: "file" });
     const refusal = file ? profileLogoFileRefusal(file) : "";
     if (refusal) {
       // The current logo stays; nothing is saved.
       renderPresetStatus(refusal);
+      showFileRefusal(refusal, Number(file.size) > PROFILE_LOGO_MAX_BYTES ? "UPLOAD_LIMIT_EXCEEDED" : "UNSUPPORTED_MEDIA");
       event.target.value = "";
       return;
     }
@@ -22084,7 +22296,9 @@ function wireEvents() {
         ? await sha256ContentFingerprint(arrayBuffer)
         : await contentFingerprintFromDataUrl(dataUrl);
       if (!contentFingerprint) {
-        renderPresetStatus("The selected logo could not be securely verified. Please try adding it again.");
+        const message = "The selected logo could not be securely verified. Please try adding it again.";
+        renderPresetStatus(message);
+        showFileRefusal(message, "FILE_UNREADABLE");
         event.target.value = "";
         return;
       }
@@ -22165,8 +22379,7 @@ function wireEvents() {
   elements.sideDownloadButton.addEventListener("click", async (event) => {
     event.preventDefault();
     if (elements.sideDownloadButton.getAttribute("aria-disabled") === "true") {
-      const validation = outputRowsValid();
-      if (!validation.valid) renderOutputValidationMessages(validation.errors);
+      sayDownloadBlocked();
       return;
     }
     if (commitActiveOutputEditor() === "blocked") return;
@@ -22670,7 +22883,7 @@ async function boot() {
     if (!profilesReady) {
       setDashboardLoadingState(true, {
         title: "Workspace unavailable",
-        message: "Pricing references could not be loaded. Refresh this page to try again. Your saved quote has not been changed.",
+        message: withErrorCode("Pricing references could not be loaded. Refresh this page to try again. Your saved quote has not been changed.", "PRICING_REFERENCE_UNAVAILABLE"),
       });
       return;
     }
@@ -23512,10 +23725,10 @@ class QuoteTemplatesSettings {
     this.noteTimer = null;
   }
 
-  // The code the server logged with the failure, in the words of the approved mockup.
-  supportCode(data) {
+  // The message with the reference the server logged with the failure, and the code of its kind.
+  failureWith(message, data, fallback = "INTERNAL_ERROR") {
     const reference = errorReferenceFrom(data);
-    return reference ? ` If it keeps happening, contact support with code ${reference}.` : "";
+    return withErrorCode(message + (reference ? ` If it keeps happening, contact support with reference ${reference}.` : ""), errorCodeFrom(data, fallback));
   }
 
   // Redrawing the list drops the focus; this puts it on a template's row, or on the nearest control left.
@@ -23625,9 +23838,9 @@ class QuoteTemplatesSettings {
     if (request !== this.listRequest) return;
     if (!ok || !Array.isArray(data?.templates)) {
       this.list.status = "error";
-      this.list.errorText = (status === 503
+      this.list.errorText = this.failureWith(status === 503
         ? "Saved templates are not available on this server yet."
-        : "Check your connection and try again.") + this.supportCode(data);
+        : "Check your connection and try again.", data);
       this.renderList();
       return;
     }
@@ -23666,7 +23879,7 @@ class QuoteTemplatesSettings {
     this.setBanner(this.el("qtLimitMessage"), full ? "Limit reached." : "", full ? this.limitText() : "");
     this.el("qtListLoading").hidden = status !== "loading";
     this.el("qtListError").hidden = status !== "error";
-    if (this.el("qtListErrorText")) this.el("qtListErrorText").textContent = this.list.errorText || "Check your connection and try again.";
+    if (this.el("qtListErrorText")) this.el("qtListErrorText").textContent = withErrorCode(this.list.errorText || "Check your connection and try again.");
     this.el("qtEmpty").hidden = !(ready && this.list.savedCount === 0 && !full);
     list.hidden = !ready;
     if (!ready) return;
@@ -23773,7 +23986,7 @@ class QuoteTemplatesSettings {
     this.focusRow(id);
   }
 
-  failureText(data) { return `Something went wrong. Try again.${this.supportCode(data)}`; }
+  failureText(data) { return this.failureWith("Something went wrong. Try again.", data); }
 
   /* ---------- Editor: open, save, cancel ---------- */
 
@@ -23951,11 +24164,11 @@ class QuoteTemplatesSettings {
 
   saveFailureText(status, data) {
     const reason = data?.reason || data?.failure_kind || "";
-    if (status === 409 && reason === "template_limit_reached") return this.limitText();
-    if (status === 409) return "Someone saved this template since you opened it. Go back to All templates and open it again.";
-    if (status === 404) return "Someone deleted this template since you opened it, so it cannot be saved. Go back to All templates.";
-    if (status === 400) return "The layout was not accepted. Check the blocks and columns you changed, then try Save again.";
-    return `Something went wrong. Your changes are still here; try Save again.${this.supportCode(data)}`;
+    if (status === 409 && reason === "template_limit_reached") return withErrorCode(this.limitText(), "STATE_CONFLICT");
+    if (status === 409) return withErrorCode("Someone saved this template since you opened it. Go back to All templates and open it again.", "STATE_CONFLICT");
+    if (status === 404) return withErrorCode("Someone deleted this template since you opened it, so it cannot be saved. Go back to All templates.", "NOT_FOUND");
+    if (status === 400) return withErrorCode("The layout was not accepted. Check the blocks and columns you changed, then try Save again.", "INVALID_REQUEST");
+    return this.failureWith("Something went wrong. Your changes are still here; try Save again.", data);
   }
 
   /* ---------- Preview Excel and PDF ---------- */
@@ -23988,10 +24201,10 @@ class QuoteTemplatesSettings {
     if (!result.ok) {
       if (this.editor !== editor) return;
       const reference = errorReferenceFrom(result.data);
-      if (result.status === 503 && format === "pdf") this.flashNote("PDF preview is not available on this server right now. Use Preview Excel instead.");
-      else if (result.status === 429) this.flashNote("Too many previews in a minute. Wait a moment and try again.");
-      else if (reference) this.holdNote(`The preview could not be made. Try again, or contact support with code ${reference}.`);
-      else this.flashNote("The preview could not be made. Try again.");
+      if (result.status === 503 && format === "pdf") this.flashNote(withErrorCode("PDF preview is not available on this server right now. Use Preview Excel instead.", "CAPACITY_UNAVAILABLE"));
+      else if (result.status === 429) this.flashNote(withErrorCode("Too many previews in a minute. Wait a moment and try again.", "RATE_LIMITED"));
+      else if (reference) this.holdNote(withErrorCode(`The preview could not be made. Try again, or contact support with reference ${reference}.`, errorCodeFrom(result.data, "EXPORT_FAILED")));
+      else this.flashNote(withErrorCode("The preview could not be made. Try again.", errorCodeFrom(result.data, "EXPORT_FAILED")));
       return;
     }
     // Both files download: a PDF opened from page memory would inherit this page's content security
@@ -24747,8 +24960,8 @@ class QuoteTemplatesSettings {
       const outdated = status === 409 || status === 404;
       this.el("qtDeleteConfirm").disabled = outdated;
       this.setNotice(this.el("qtDeleteError"), status === 409
-        ? "Someone changed this template since the list loaded. Close this, check the list, then try again."
-        : status === 404 ? "This template was already deleted. Close this to see the list." : this.failureText(data));
+        ? withErrorCode("Someone changed this template since the list loaded. Close this, check the list, then try again.", "STATE_CONFLICT")
+        : status === 404 ? withErrorCode("This template was already deleted. Close this to see the list.", "NOT_FOUND") : this.failureText(data));
       this.el(outdated ? "qtDeleteCancel" : "qtDeleteConfirm").focus();
       this.loadList();
       return;
@@ -24767,7 +24980,7 @@ async function quoteTemplateDeleteRequest(url) {
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };
     return { ok: response.ok, status: response.status, data };
   } catch (error) {
-    return { ok: false, status: 0, data: {} };
+    return postJsonFetchFailure(url);
   }
 }
 
@@ -24780,7 +24993,7 @@ async function quoteTemplatePreviewRequest(url, payload) {
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };
     return { ok: false, status: response.status, data };
   } catch (error) {
-    return { ok: false, status: 0, data: {} };
+    return postJsonFetchFailure(url);
   }
 }
 
@@ -24909,8 +25122,7 @@ class PricingReferenceTemplateTag {
     // A failed save stays on show; a "Saved" notice gives way once its template is deleted or the list fails.
     if (notice && notice.kind !== "saved") return notice;
     if (this.loadFailure) {
-      const code = errorReferenceFrom(this.loadFailure);
-      return { kind: "blocked", eyebrow: "Not available", title: "Quote templates could not be loaded.", text: `Reload Settings and try again.${code ? ` Reference: ${code}` : ""}` };
+      return { kind: "blocked", eyebrow: "Not available", title: "Quote templates could not be loaded.", text: failureMessage("Reload Settings and try again.", this.loadFailure) };
     }
     if (!this.available || String(reference.source || "").trim() !== "company") {
       return { kind: "warn", eyebrow: "Not available", title: "Quote templates are not available on this server.", text: "Quotes use the Standard layout." };
@@ -25018,13 +25230,12 @@ class PricingReferenceTemplateTag {
         text: "Quotes already made keep their files. The next Excel or PDF uses this template.",
       };
     } else {
-      const code = errorReferenceFrom(data);
       this.notice = {
         key: pick.key,
         kind: "blocked",
         eyebrow: "Not saved",
         title: "The quote template was not saved.",
-        text: `This pricing reference changed or the connection dropped. Reload Settings and pick again.${code ? ` Reference: ${code}` : ""}`,
+        text: failureMessage("This pricing reference changed or the connection dropped. Reload Settings and pick again.", data, "STATE_CONFLICT"),
       };
     }
     this.render();
