@@ -57,7 +57,6 @@ let quoteSessionDraftSaveTimer = null;
 let quoteSessionDraftSavePromise = null;
 let quoteSessionConfirmedDraftSessionId = "";
 let quoteSessionConfirmedDraftKey = "";
-let quoteSessionConfirmedDraftFileKey = "";
 function node(value = "Synthetic") {
   return {value, textContent: "", hidden: false, disabled: false, title: "", attrs: {},
     dataset: {}, classList: {toggle() {}, add() {}, remove() {}}, focus() {}, blur() {},
@@ -171,7 +170,7 @@ function showBlockedAction() {}
 function showBlockedBasisAction() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
 const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}};
-const draftFileContents = {noteServerFiles() {}, holdsBackList() {return false;}, copySourceFor() {return "";}};
+const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
 const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "showQuoteNotSavedModal",
   "safeQuoteSessionId", "isPlainObject", "revisionNumber", "splitLines",
   "normalizeTextNewlines", "normalizedContentFingerprint", "pendingPricingReference",
@@ -185,8 +184,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "sho
   "confirmQuoteDependencyChange", "missingCustomerFields", "customerDetailsBlockReason",
   "missingQuoteCompanyFields", "missingDetailFields", "startAnalysisBlockReason", "quoteCompanyDetailsBlockReason",
   "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "buildSessionSnapshot", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
-  "quoteSessionDraftComparisonKey", "quoteSessionDraftFileComparisonKey", "rememberConfirmedQuoteSessionDraft",
-  "quoteSessionDraftFilesAreConfirmed", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
+  "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
   "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",
   "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
@@ -214,7 +212,7 @@ function fresh() {
   activeOutputEditor = null; blockedEditorCommits = 0;
   quoteSessionInitialSavePromise = null; quoteSessionDraftSavePromise = null;
   quoteSessionDraftSaveTimer = null;
-  quoteSessionConfirmedDraftSessionId = ""; quoteSessionConfirmedDraftKey = ""; quoteSessionConfirmedDraftFileKey = "";
+  quoteSessionConfirmedDraftSessionId = ""; quoteSessionConfirmedDraftKey = "";
   elements.profileSelect.value = "company::reference-a";
   elements.quoteDate.value = "2026-10-13";
   elements.quoteDependencyConfirmModal.hidden = true;

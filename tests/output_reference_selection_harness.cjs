@@ -69,7 +69,7 @@ async function run(test = {}) {
     quoteSessionDraftComparisonKey:JSON.stringify,
     rememberConfirmedQuoteSessionDraft:(id,key)=>checkpoints.push({id,key}),
     // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
-    rememberRecoveryAcknowledgedDraft:()=>{},
+    rememberRecoveryAcknowledgedDraft:()=>{},draftFileContents:{listIsOwed:()=>false},
     quoteSessionSaveFailureFrom:()=>({}),
     PRICING_SELECTION_STALE_MESSAGE:'Synthetic stale selection',
     genericFailureMessage:()=> 'Synthetic safe failure',
@@ -169,7 +169,7 @@ async function run(test = {}) {
     'normalizeBasisTag',
     'currentReinclusionRows', 'withoutReincludedSelection', 'retainExcludedBasisPricingRows',
     'validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
-    'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement',
+    'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
     'requireQuoteDraftReopen',
     'refuseOutputReferencePricing', 'applyOutputReferencePricing',
   ].map(extract).join('\n'),c);
