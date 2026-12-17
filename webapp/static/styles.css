@@ -659,7 +659,7 @@ button {
   cursor: pointer;
 }
 
-/* "No updates yet" and "Updates could not be loaded" share this look (owner, 13 Dec). */
+/* "No updates yet", "Updates could not be loaded" (owner, 13 Dec) and "Loading updates" (16 Dec) share this look. */
 .whats-new-empty {
   padding: 16px;
   border: 1px dashed #c4d1df;
@@ -6822,6 +6822,7 @@ td input {
   gap: 8px;
 }
 
+/* Also the What's new panel's "Loading updates". */
 .basis-chat-typing-dots {
   display: inline-flex;
   align-items: center;

@@ -14,11 +14,12 @@ import unittest
 from unittest import mock
 import zlib
 
-from PIL import Image, ImageFile, ImageOps, features
+from PIL import Image, ImageFile, ImageOps, PngImagePlugin, features
 
 from tests import test_openai_draft_request_contract as draft_contract
 from tests.test_pdf_reference_limits import padded_pdf
 from webapp import server
+from webapp.api_catalogue import API_LIMITS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,9 +32,9 @@ def jpeg_bytes(image, **options):
     return stream.getvalue()
 
 
-def png_bytes(image):
+def png_bytes(image, **options):
     stream = io.BytesIO()
-    image.save(stream, format="PNG")
+    image.save(stream, format="PNG", **options)
     return stream.getvalue()
 
 
@@ -60,6 +61,32 @@ def padded_jpeg(size, base=None):
     padded = raw[:2] + b"".join(segments) + raw[2:]
     assert len(padded) == size
     return padded
+
+
+def multi_scan_jpeg(width, height, sampling=((2, 2), (1, 1), (1, 1)), adobe=False):
+    """A real mid-grey sequential (SOF0) JPEG that stores each colour channel in its own scan.
+
+    Pillow cannot write this layout, so the entropy data is written directly: every 8x8 block is
+    two bits (DC difference 0, end of block). libjpeg holds the whole picture for it, as it does
+    for a progressive file.
+    """
+    def segment(code, payload):
+        return bytes((0xFF, code)) + struct.pack(">H", len(payload) + 2) + payload
+
+    widest, tallest = max(h for h, _ in sampling), max(v for _, v in sampling)
+    frame = struct.pack(">BHHB", 8, height, width, len(sampling))
+    one_code = bytes([1] + [0] * 15) + b"\0"
+    parts = [b"\xff\xd8", segment(0xEE, b"Adobe" + struct.pack(">HHHB", 100, 0, 0, 0)) if adobe else b"",
+             segment(0xDB, b"\0" + b"\1" * 64)]
+    for index, (h, v) in enumerate(sampling, 1):
+        frame += struct.pack(">BBB", index, h << 4 | v, 0)
+    parts += [segment(0xC0, frame), segment(0xC4, b"\0" + one_code + b"\x10" + one_code)]
+    for index, (h, v) in enumerate(sampling, 1):
+        across, down = -(-width * h // widest), -(-height * v // tallest)
+        bits = 2 * -(-across // 8) * -(-down // 8)
+        parts += [segment(0xDA, struct.pack(">BBBBBB", 1, index, 0, 0, 63, 0)), bytes(bits // 8),
+                  bytes((0xFF >> bits % 8,)) if bits % 8 else b""]
+    return b"".join(parts) + b"\xff\xd9"
 
 
 def jpeg_with_header_size(width, height):
@@ -127,8 +154,6 @@ class ReferenceImageLimitsTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(socket.socket, "connect", side_effect=AssertionError("Network disabled")))
         self.enterContext(mock.patch.object(socket, "create_connection", side_effect=AssertionError("Network disabled")))
-        server._AI_IMAGE_COPIES.clear()
-        self.addCleanup(server._AI_IMAGE_COPIES.clear)
 
     def draft_fixture(self):
         fixture = draft_contract.DraftRequestContractTest()
@@ -136,12 +161,13 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         return fixture
 
-    def read_json(self, path, payload):
+    def read_json(self, path, payload, held=frozenset()):
         body = json.dumps(payload).encode("utf-8")
         handler = object.__new__(server.QuoteRunnerHandler)
         handler.path = path
         handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(body))}
         handler.rfile = io.BytesIO(body)
+        handler.quote_files_held = lambda _payload: held
         return handler.read_json()
 
     def test_limits_match_the_pdf_ceiling_and_ai_copy_matches_pdf_pages(self):
@@ -287,7 +313,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                     server.validate_draft_media(data_url(raw, mime), header_only=True)
         message = server.failed_result_payload("ERR-IMAGE-LIMIT", exception=caught.exception)["errors"][0]
         self.assertIn("89 megapixels", message)
-        self.assertIn("40 megapixels for progressive JPG", message)
+        self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive", message)
         self.assertIn("ERR-IMAGE-LIMIT", message)
 
     def test_pixel_guards_admit_images_exactly_at_the_cap(self):
@@ -306,7 +332,9 @@ class ReferenceImageLimitsTest(unittest.TestCase):
 
     def test_pass_through_only_for_small_upright_images(self):
         small = jpeg_bytes(Image.new("RGB", (1600, 900), (30, 60, 90)))
-        exact = padded_jpeg(server.MAX_AI_IMAGE_BYTES, small)
+        # 0xFF fill bytes before a marker are legal padding that carries nothing.
+        exact = small[:2] + b"\xff" * (server.MAX_AI_IMAGE_BYTES - len(small)) + small[2:]
+        self.assertEqual(len(exact), server.MAX_AI_IMAGE_BYTES)
         self.assertEqual(server.ai_image_data_url_from_bytes(exact), data_url(exact))
         cases = {
             "one byte over": padded_jpeg(server.MAX_AI_IMAGE_BYTES + 1, small),
@@ -322,6 +350,74 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 with Image.open(io.BytesIO(decode_data_url(copy))) as image:
                     self.assertLessEqual(max(image.size), server.AI_IMAGE_LONG_EDGE_PX)
                     self.assertEqual(image.size[0] < image.size[1], label == "rotated")
+
+    def test_16_bit_grey_keeps_its_tones_in_the_ai_copy(self):
+        # Pillow turns every 16-bit tone above 255 into white unless it is scaled first.
+        def ramp(width, height):
+            row = struct.pack(f"<{width}H", *(x * 65535 // (width - 1) for x in range(width)))
+            return Image.frombytes("I;16", (width, height), row * height)
+
+        extra = PngImagePlugin.PngInfo()
+        extra.add_text("Comment", "synthetic")
+        for label, raw in (("small", png_bytes(ramp(400, 300), pnginfo=extra)), ("large", png_bytes(ramp(2400, 1800)))):
+            with self.subTest(case=label), Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(raw)))) as copy:
+                self.assertEqual(copy.format, "JPEG")
+                grey = copy.convert("L")
+                for part in (0, 0.25, 0.5, 0.75, 1):
+                    self.assertAlmostEqual(grey.getpixel((int(part * (grey.width - 1)), 5)), part * 255, delta=4)
+
+    def test_ai_copy_never_carries_the_uploads_hidden_text(self):
+        secret = b"SYNTHETIC-HIDDEN-TEXT"
+        exif = Image.Exif()
+        exif[0x010E] = secret.decode()
+        text = PngImagePlugin.PngInfo()
+        text.add_text("Comment", secret.decode())
+        small, large = Image.new("RGB", (80, 60), (30, 60, 90)), Image.new("RGB", (2400, 1800), (30, 60, 90))
+        plain = jpeg_bytes(small)
+        grey_scans = multi_scan_jpeg(80, 60)
+        second_scan = grey_scans.index(b"\xff\xda", grey_scans.index(b"\xff\xda") + 2)
+        comment = b"\xff\xfe" + struct.pack(">H", len(secret) + 2) + secret
+        cases = {
+            "large jpeg comment": ("image/jpeg", jpeg_bytes(large, comment=secret)),
+            "large png text": ("image/png", png_bytes(large, pnginfo=text)),
+            "small jpeg comment": ("image/jpeg", jpeg_bytes(small, comment=secret)),
+            "small jpeg exif": ("image/jpeg", jpeg_bytes(small, exif=exif)),
+            "small jpeg xmp": ("image/jpeg", jpeg_bytes(small, xmp=b"<x>" + secret + b"</x>")),
+            "small jpeg between scans": ("image/jpeg", grey_scans[:second_scan] + comment + grey_scans[second_scan:]),
+            "small jpeg after the picture": ("image/jpeg", plain + secret),
+            "small png text": ("image/png", png_bytes(small, pnginfo=text)),
+            "small png exif": ("image/png", png_bytes(small, exif=exif)),
+            "small png after the picture": ("image/png", png_bytes(small) + secret),
+        }
+        if features.check("webp"):
+            for label, options in (("exif", {"exif": exif}), ("xmp", {"xmp": secret})):
+                stream = io.BytesIO()
+                small.save(stream, format="WEBP", **options)
+                cases[f"small webp {label}"] = ("image/webp", stream.getvalue())
+        for label, (mime, raw) in cases.items():
+            with self.subTest(case=label):
+                self.assertIn(secret, raw)
+                with Image.open(io.BytesIO(raw)) as original:
+                    original.load()
+                copy = decode_data_url(server.ai_image_data_url_from_bytes(raw))
+                self.assertNotIn(secret, copy)
+                with Image.open(io.BytesIO(copy)) as image:
+                    self.assertEqual((image.format, max(image.size)), ("JPEG", min(1600, max(original.size))))
+        # The stored original keeps every byte; small files with nothing hidden are still sent as they are.
+        mime, raw = cases["small jpeg exif"]
+        stored = server.quote_session_draft_file_record({"name": "r.jpg", "data_url": data_url(raw, mime),
+                                                         "session_file_key": "r", "file_role": "reference"})
+        self.assertEqual(decode_data_url(stored["data_url"]), raw)
+        clean = {"image/jpeg": [plain, jpeg_bytes(small, progressive=True, dpi=(72, 72)), jpeg_bytes(small.convert("CMYK"))],
+                 "image/png": [png_bytes(small, dpi=(72, 72)), png_bytes(small.convert("P"), transparency=0)]}
+        if features.check("webp"):
+            stream = io.BytesIO()
+            small.save(stream, format="WEBP")
+            clean["image/webp"] = [stream.getvalue()]
+        for mime, pictures in clean.items():
+            for number, raw in enumerate(pictures):
+                with self.subTest(clean=mime, number=number):
+                    self.assertEqual(server.ai_image_data_url_from_bytes(raw), data_url(raw, mime))
 
     def test_transparent_png_is_flattened_onto_white(self):
         image = Image.new("RGBA", (2400, 30), (0, 0, 0, 0))
@@ -354,12 +450,11 @@ class ReferenceImageLimitsTest(unittest.TestCase):
 
     def test_progressive_jpeg_gets_the_40_mp_cap_from_its_header(self):
         allowed = server.prompt_image_dimensions_are_allowed
-        self.assertTrue(allowed((8000, 5000), "JPEG", progressive=True))
-        self.assertFalse(allowed((8000, 5001), "JPEG", progressive=True))
+        self.assertTrue(allowed((8000, 5000), "JPEG", held_whole=True))
+        self.assertFalse(allowed((8000, 5001), "JPEG", held_whole=True))
         self.assertTrue(allowed((8000, 5001), "JPEG"))
         over = jpeg_bytes(gradient_image(8000, 5001, "L"), quality=75, progressive=True)
-        with Image.open(io.BytesIO(over)) as image:
-            self.assertTrue(server.image_is_progressive_jpeg(image))
+        self.assertTrue(server.JpegLayout.read(over).held_whole)
         with mock.patch.object(ImageFile.ImageFile, "load",
                                side_effect=AssertionError("over-limit image reached pixel decode")):
             with self.assertRaises(server.OpenAIAnalysisError) as caught:
@@ -369,7 +464,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 server.validate_draft_media(data_url(over), header_only=True)
             self.assertEqual(server.compressed_prompt_image_data_url(over), "")
         message = server.failed_result_payload("ERR-PROGRESSIVE", exception=caught.exception)["errors"][0]
-        self.assertIn("40 megapixels for progressive JPG", message)
+        self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive", message)
         # At the cap, and a baseline JPEG one pixel over it, still reach the AI shrunk.
         at_cap = jpeg_bytes(gradient_image(8000, 5000, "L"), quality=75, progressive=True)
         baseline = jpeg_bytes(gradient_image(8000, 5001, "L"), quality=75)
@@ -378,6 +473,48 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 self.assertEqual(server.validate_draft_media(data_url(raw), upload=True), "image/jpeg")
                 with Image.open(io.BytesIO(decode_data_url(server.ai_image_copy_for_upload(raw)))) as copy:
                     self.assertEqual(max(copy.size), server.AI_IMAGE_LONG_EDGE_PX)
+
+    def test_jpeg_held_whole_in_memory_gets_the_40_mp_cap_whatever_its_type(self):
+        over = {"three colours": multi_scan_jpeg(8000, 5001), "four colours": multi_scan_jpeg(8000, 5001, ((1, 1),) * 4, adobe=True)}
+        for label, raw in over.items():
+            with Image.open(io.BytesIO(raw)) as image:
+                self.assertFalse(image.info.get("progressive"))
+                self.assertEqual(image.size, (8000, 5001))
+            with self.subTest(case=label), mock.patch.object(
+                ImageFile.ImageFile, "load", side_effect=AssertionError("over-limit image reached pixel decode")
+            ):
+                for options in ({"upload": True}, {"header_only": True}):
+                    with self.assertRaises(server.OpenAIAnalysisError) as caught:
+                        server.validate_draft_media(data_url(raw), **options)
+                    self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_dimension_limit")
+                self.assertEqual(server.compressed_prompt_image_data_url(raw), "")
+        message = server.draft_failure_message(caught.exception.diagnostics)
+        self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive or saved in separate colour scans", message)
+        at_cap = multi_scan_jpeg(8000, 5000)
+        self.assertEqual(server.validate_draft_media(data_url(at_cap), upload=True), "image/jpeg")
+        with Image.open(io.BytesIO(decode_data_url(server.ai_image_data_url_from_bytes(at_cap)))) as copy:
+            self.assertEqual(copy.size, (1600, 1000))
+
+    def test_jpeg_layout_reads_the_header_as_the_decoder_does(self):
+        small = Image.new("RGB", (64, 48), (30, 60, 90))
+        plain = jpeg_bytes(small)
+        frame, scan = plain.index(b"\xff\xc0"), plain.index(b"\xff\xda")
+        split = multi_scan_jpeg(64, 48)
+        # A second frame header, or a first one hidden in a comment, must not pass for the real one.
+        hidden = b"\xff\xfe" + struct.pack(">H", 21) + plain[frame:frame + 19]
+        one_pass = {"plain": plain, "grey": jpeg_bytes(small.convert("L")), "cmyk": jpeg_bytes(small.convert("CMYK")),
+                    "fill bytes": plain[:2] + b"\xff" * 999 + plain[2:],
+                    "restart marker and stray bytes": plain[:2] + b"\xff\xd0\0\1" + plain[2:]}
+        held = {"progressive": jpeg_bytes(small, progressive=True), "one scan per colour": split,
+                "hidden frame": split[:2] + hidden + split[2:],
+                "two frames": plain[:frame] + plain[frame:frame + 19] + plain[frame:],
+                "no scan": plain[:scan], "no frame": plain[:frame], "cut length": plain[:scan + 3],
+                "lossless frame": plain[:frame] + b"\xff\xc3" + plain[frame + 2:],
+                "endless segments": plain[:2] + b"\xff\xfe\0\2" * 100_000 + plain[2:]}
+        for expected, cases in ((False, one_pass), (True, held)):
+            for label, raw in cases.items():
+                with self.subTest(case=label):
+                    self.assertIs(server.JpegLayout.read(raw).held_whole, expected)
 
     def test_catalogue_pictures_keep_their_4096_px_and_9_mp_limits(self):
         self.assertEqual((server.MAX_CATALOG_IMAGE_WIDTH, server.MAX_CATALOG_IMAGE_HEIGHT,
@@ -415,6 +552,8 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         with self.assertRaises(server.OpenAIAnalysisError) as caught:
             server.validate_draft_responses_envelope(body, "standard")
         self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_dimension_limit")
+        self.assertEqual(caught.exception.diagnostics["request_validation_stage"], "catalog_media")
+        self.assertEqual(server.draft_failure_message(caught.exception.diagnostics), "")
 
     def test_catalogue_picture_is_decoded_once_per_draft(self):
         fixture = self.draft_fixture()
@@ -442,8 +581,13 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         for url in oversized:
             body = json.loads(json.dumps(valid))
             body["input"][0]["content"][1]["image_url"] = url
-            with self.subTest(size=len(url)), self.assertRaises(server.OpenAIAnalysisError):
-                server.validate_draft_responses_envelope(body, "standard")
+            with self.subTest(size=len(url)):
+                with self.assertRaises(server.OpenAIAnalysisError) as caught:
+                    server.validate_draft_responses_envelope(body, "standard")
+                # A fault in what the app built, so staff are not told to shrink their upload.
+                self.assertEqual(caught.exception.diagnostics["request_validation_stage"], "request_envelope")
+                self.assertNotIn("too large to read", json.dumps(
+                    server.failed_result_payload("ERR-OUTBOUND", exception=caught.exception)))
         body = json.loads(json.dumps(valid))
         body["input"][0]["content"][1]["image_url"] = data_url(jpeg_bytes(Image.new("RGB", (1600, 2))))
         server.validate_draft_responses_envelope(body, "standard")
@@ -453,26 +597,70 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         urls = [data_url(jpeg_bytes(Image.new("RGB", (2400, 1800), color))) for color in ("red", "blue")]
         with mock.patch.object(server, "ai_image_data_url_from_bytes", wraps=server.ai_image_data_url_from_bytes) as normalise:
             payload = fixture.payload(*urls)
-            server.validate_draft_references(payload)
-            fixture.capture(payload)
-            server.validate_draft_references(payload)
-        self.assertEqual(normalise.call_count, 2)
+            with server.DraftImageCopies.scope():
+                server.validate_draft_references(payload)
+                fixture.capture(payload)
+                server.validate_draft_references(payload)
+            self.assertEqual(normalise.call_count, 2)
+
+    def test_the_whole_staff_draft_decodes_each_upload_once_and_keeps_no_copy(self):
+        fixture = self.draft_fixture()
+        payload = fixture.payload(data_url(jpeg_bytes(Image.new("RGB", (2400, 1800), "red"))))
+        with (mock.patch.object(server, "ai_image_data_url_from_bytes", wraps=server.ai_image_data_url_from_bytes) as normalise,
+              mock.patch.object(server, "pricing_reference_authority_error", return_value=""),
+              mock.patch.object(server, "protected_ai_draft_mode_enabled", return_value=False),
+              mock.patch.object(server, "write_local_log")):
+            for drafts in (1, 2):
+                server.finish_draft_job(f"synthetic-job-{drafts}", payload)
+                self.assertEqual(fixture.send.call_count, drafts)
+                # The next draft, or another workspace's, starts without this one's pictures.
+                self.assertEqual(normalise.call_count, drafts)
+        self.assertIsNone(server.DraftImageCopies.current())
 
     def test_failed_normalise_after_validation_never_sends_the_original(self):
         fixture = self.draft_fixture()
         url = data_url(jpeg_bytes(Image.new("RGB", (2400, 1800), "red")))
         server.validate_draft_references(fixture.payload(url))
-        server._AI_IMAGE_COPIES.clear()
         with mock.patch.object(server, "ai_image_data_url_from_bytes", side_effect=server.ReferenceImageError("media_decode_failed")):
             with self.assertRaises(server.DraftBatchError) as caught:
                 server.prepare_draft_media(fixture.payload(url)["images"])
         self.assertEqual(caught.exception.diagnostics["batch_failure_reason"], "image_normalise")
         self.assertEqual(caught.exception.diagnostics["source_number"], 1)
 
-    def test_cache_is_bounded(self):
-        for n in range(3 * server.MAX_REFERENCE_IMAGES):
-            server.ai_image_copy_for_upload(jpeg_bytes(Image.new("RGB", (4, 4), (n, 0, 0))))
-        self.assertEqual(len(server._AI_IMAGE_COPIES), 2 * server.MAX_REFERENCE_IMAGES)
+    def test_oversized_logo_keeps_its_own_12_mib_limit_on_the_server(self):
+        self.assertEqual(server.MAX_QUOTE_LOGO_BYTES, 12 * MIB)
+        for size, role, kept in ((12 * MIB, "quote_company_logo", True), (12 * MIB + 1, "quote_company_logo", False),
+                                 (12 * MIB + 1, "logo", False), (12 * MIB + 1, "reference", True)):
+            with self.subTest(size=size, role=role):
+                files = [{"name": "synthetic.jpg", "data_url": data_url(padded_jpeg(size)),
+                          "session_file_key": "synthetic", "file_role": role}]
+                self.assertEqual(len(server.quote_session_draft_files({"draft_files": files})), int(kept))
+
+    def test_large_request_names_the_known_limit_it_breaks(self):
+        over = data_url(compressible_png(8000, 5001), "image/png")
+        for path, payload in (
+            ("/api/draft", {"images": [{"name": "r.png", "data_url": over}]}),
+            ("/api/quote-sessions", {"draft_files": [{"name": "r.png", "data_url": over, "session_file_key": "r",
+                                                      "file_role": "reference"}]}),
+        ):
+            with self.subTest(path=path), mock.patch.object(server, "MAX_REQUEST_BYTES", 1024):
+                with self.assertRaises(server.RequestBodyError) as caught:
+                    self.read_json(path, payload)
+                self.assertEqual(caught.exception.status, 413)
+                self.assertEqual(caught.exception.limit_message, server.REFERENCE_IMAGE_DIMENSION_MESSAGE)
+
+    def test_large_save_keeps_a_file_the_quote_already_holds(self):
+        # Saved before the limit that it breaks: a separate-scan JPEG over 40 MP and a PDF over 96 pages.
+        for name, url in (("r.jpg", data_url(multi_scan_jpeg(8000, 5001))), ("r.pdf", draft_contract.synthetic_pdf(97))):
+            held = {hashlib.sha256(decode_data_url(url)).hexdigest()}
+            save = {"draft_files": [{"name": name, "data_url": url, "session_file_key": "r", "file_role": "reference"}]}
+            with self.subTest(file=name), mock.patch.object(server, "MAX_REQUEST_BYTES", 1024):
+                self.assertEqual(self.read_json("/api/quote-sessions", save, held), save)
+                for path, payload, known in (("/api/quote-sessions", save, {"another file"}),
+                                             ("/api/draft", {"images": save["draft_files"]}, held)):
+                    with self.assertRaises(server.RequestBodyError) as caught:
+                        self.read_json(path, payload, known)
+                    self.assertTrue(caught.exception.limit_message)
 
     def test_normaliser_memory_stays_bounded_at_the_caps(self):
         # VmHWM is this process's own peak; ru_maxrss would carry the test
@@ -493,7 +681,10 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             "except OSError:\n"
             "    pass\n"
             "before = status('VmRSS')\n"
-            "server.ai_image_data_url_from_bytes(raw)\n"
+            "try:\n"
+            "    server.ai_image_data_url_from_bytes(raw)\n"
+            "except server.ReferenceImageError as exc:\n"
+            "    assert exc.reason == 'media_dimension_limit', exc.reason\n"
             "print((status('VmHWM') - before) // 1024)\n"
         )
         if not Path("/proc/self/status").exists():
@@ -505,6 +696,10 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                                                     progressive=True), 450),
             ("progressive-cmyk-40mp.jpg", jpeg_bytes(gradient_image(8000, 5000, "CMYK"), quality=90,
                                                      subsampling=0, progressive=True), 450),
+            ("multi-scan-444-40mp.jpg", multi_scan_jpeg(8000, 5000, ((1, 1),) * 3), 450),
+            ("multi-scan-cmyk-40mp.jpg", multi_scan_jpeg(8000, 5000, ((1, 1),) * 4, adobe=True), 450),
+            # Refused from the header: at this size the decoder would hold about 530 MiB.
+            ("multi-scan-444-89mp.jpg", multi_scan_jpeg(14351, 6235, ((1, 1),) * 3), 16),
         )
         with tempfile.TemporaryDirectory() as folder:
             for name, raw, limit_mib in cases:
@@ -525,7 +720,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         self.assertIn("const MAX_REFERENCE_IMAGE_MIB = 48;", js)
         self.assertIn("Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.", js)
         api = (ROOT / "docs/quotation-api-v1.md").read_text(encoding="utf-8")
-        self.assertIn("48 MiB per image", api)
+        self.assertIn(f"{API_LIMITS['image_bytes'] // 1024 // 1024} MiB per image", api)
         self.assertIn("1600 px", api)
 
 

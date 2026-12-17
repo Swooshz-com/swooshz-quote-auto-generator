@@ -135,8 +135,15 @@ def serve(storage: str) -> int:
         *args, **kwargs
     ).replace("; Secure", "")
 
+    # While this file is beside the scenario, quotes are saved as before the PDF page limit: for quotes that hold more.
+    page_limit, before_page_limit = webapp.MAX_DRAFT_PDF_PAGES, scenario_path.parent / 'before-pdf-page-limit'
+    class OwnerUatHandler(HarnessHandler):
+        def do_POST(self):
+            webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
+            super().do_POST()
+
     clock = HarnessClock()
-    server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), HarnessHandler)
+    server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), OwnerUatHandler)
     server.internal_auth = webapp.InternalAuthState(clock=clock)
     server.harness_clock = clock
     host, port = server.server_address

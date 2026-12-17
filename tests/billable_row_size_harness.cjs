@@ -91,6 +91,7 @@ vm.runInContext(`
         row: size(row), sent_row: row && size(normalizeLineItem(outputRowsToLineItems([row])[0])),
       };
     }),
+    row_readings: (input.row_readings || []).map((row) => size(normalizeLineItem(row))),
     leading_sizes: (input.leading_sizes || []).map((text) => leadingQuantityPrefix(text)),
     revised_rows: (input.revisions || []).map(({ row, before, line }) =>
       size(normalizeLineItem(revisedQuoteRowForApply(row, before, line)))),
