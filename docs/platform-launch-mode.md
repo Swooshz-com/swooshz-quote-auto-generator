@@ -142,11 +142,11 @@ values.
 
 ## Deferred Work
 
-This adapter does not add production deployment, object storage, billing,
+This adapter does not add production deployment, billing,
 public signup, member management, or SQAG-owned accounts. Platform-scoped
-database storage for app data and generated artifacts is available behind its
-own explicit storage flags; multi-instance durable jobs and object storage are
-future work.
+database storage for app data and object storage for files are available behind
+their own explicit storage flags (`docs/platform-scoped-storage-mode.md`);
+multi-instance durable jobs are future work.
 
 For the operator smoke that ties launch consume, Platform workspace context,
 database quote-session rows, generated XLSX artifacts, and dashboard download
