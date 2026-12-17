@@ -320,7 +320,7 @@ commit SHA of the same action, so Dependabot updates still pass).
 - Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
   larger budget for a named file only with its reason in `tests/test-times.json`;
   each `Validate app` work job has a 25-minute timeout.
-- Refresh the times: download the four `python-test-report-N` artifacts of a
+- Refresh the times: download the five `python-test-report-N` artifacts of a
   green run and copy each file's `seconds` into `tests/test-times.json`. A new
   test file runs without being measured; measure it when a leg nears its budget.
 - Locally, `python scripts/ci_test_shard.py --shard 1 --of 1` runs the whole
