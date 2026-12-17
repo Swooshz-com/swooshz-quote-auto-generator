@@ -1114,13 +1114,14 @@ class PostgresComposedTest(ComposedCases, unittest.TestCase):
     """The same journeys with the app's own PostgreSQL connections and registry, as sqag_runtime."""
 
     def test_the_services_connections_and_its_steps_give_up_in_time(self):
+        # Read before the world: the publication fixture clears the environment that names the database.
+        url = runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
         with self.composed() as h:
             limits = []
 
             def statement_timeout(connection):
                 row = connection.execute("select current_setting('statement_timeout') as value").fetchone()
                 limits.append(row["value"])
-            url = runtime.safe_postgres_url("sqag_runtime", self.runtime.database_name)
             with mock.patch.object(server, "configured_database_url", return_value=url), \
                     mock.patch.object(server, "configured_object_storage_backend"):
                 with composition.QuoteApiStores.from_server(server).connections() as connection:

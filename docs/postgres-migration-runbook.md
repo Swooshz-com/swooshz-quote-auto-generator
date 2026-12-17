@@ -30,6 +30,7 @@ chat, logs, screenshots, and command history.
 16. `017_quote_api_staged_results_postgres.sql`
 17. `018_quote_api_service_custody_postgres.sql`
 18. `019_quote_generation_admission_postgres.sql`
+19. `020_quote_api_cleanup_grants_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -179,6 +180,15 @@ refuses every request in database mode and, in deploy mode, the app refuses to
 start, so apply 014 through 019 before
 deploying it (the next release does both, as the paragraph above says).
 Application rollback can retain the additive table and its ledger entry.
+
+Migration 020 is grants only: no table, column, function or row changes, and
+`sqag_runtime` gains nothing. It lets `sqag_maintenance` run the Quotation API
+clean-up (`scripts/clean_up_quote_api.py`): delete service events and provider
+send records, read the ids, states and deadlines of requests and jobs (never
+their content), and blank the client's file name of a deleted upload. The app
+does not need it; the clean-up command refuses to start without it. Like every
+migration, its live apply waits for the owner's approval of the named target
+and checksum at release time; until then the ledger simply has it pending.
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete

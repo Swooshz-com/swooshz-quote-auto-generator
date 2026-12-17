@@ -1947,8 +1947,24 @@ cases prove:
   a wrong role and drifted grants, then composes the whole service.
 - Runner loop (M6): idle, working, sweeping, in error and stopping, on a made-up clock,
   with the waits, the backoff cap and the sweep cadence; closing waits for the job in
-  hand, up to a bound; an error that cannot be logged ends neither the loop nor the
-  job's settling.
+  hand, up to a bound, then gives it back; an error that cannot be logged ends neither
+  the loop nor the job's settling.
+- Idle database (L6): for its first 10 minutes the loop looks every 5 seconds, then it
+  sleeps until the next job or request deadline or one hour; a command wakes it at once,
+  even one that lands while it looks. Only the Quotation API's connections carry the
+  connect, keepalive and 30-second statement limits; on PostgreSQL the service's and the
+  steps' connections run with `statement_timeout` 30s and a staff connection with 0.
+- Container stop (L5): SIGTERM through the real `main()` closes the service, then ends
+  the process with the handler it had before; with the switch off no handler is set. A
+  stopping runner claims nothing and starts no paid call; an unpaid job in hand goes back
+  at once and the next process finishes it; a job whose paid call is out fails with
+  RECOVERY_REQUIRED and the call is never sent again.
+- No AI key (L4): startup refuses the switch before anything is composed.
+- Failed jobs: each has one support reference, the same on every poll and in its
+  `quote_service_job_failed` entry; a failure rolled back with its transaction is not
+  logged; an oversize result and a failed publish are logged (L9). Every event the app
+  writes is on the log allow-list, apart from a fixed list of older ones that may only
+  shrink.
 - One assembly works a made-up job from the create call to a finished workbook behind
   the app's own HTTP server, and stops with it. A confirm-first caller prices and
   exports through the composed price lists: without `price_lists` that case fails.
@@ -1966,12 +1982,42 @@ cases prove:
   the stored workbook the real generator wrote; the client, project and date cells hold
   the caller's details or "To be confirmed", and the company's own rich text still
   prints. A new rich text key fails a test until it is given an owner.
+- The draft prompt carries no word of the company profile (label, description, id or
+  the staff page's generator label), in the staff app and the Quotation API alike; a
+  missing or foreign profile is still refused first
+  (`tests.test_webapp.WebappServerTest.test_ai_prompt_carries_no_word_of_the_profile`, L10).
 - The composed runner ends a staff job at claim, the composed service admits no staff
   caller, and `QuoteJobRunner` refuses the service job authority as its staff fence
   (`tests.test_quote_service`).
 
 Not covered: the v1 HTTP operations (not served yet), a real AI call, real object
 storage and a deployed process.
+
+## Quotation API clean-up
+
+Run `python -m unittest tests.test_quote_api_cleanup` (SQLite always; the PostgreSQL
+class when `SQAG_TEST_POSTGRES_*` names the disposable PostgreSQL 17 service, as
+`sqag_maintenance` with migration 020). The real service, runner and clean-up run over
+made-up data and a recording S3 client; a staff file in the same bucket and the staff
+tables must be unchanged after every case. The cases prove:
+
+- Files go only after their own deadline plus an hour (uploads by `uploads_expire_at`,
+  results by `expires_at`), never while a job of the request is queued or running; a
+  list touches no storage; the client's file name goes with its upload.
+- An upload that never became a request goes once its lease is past; a write whose
+  answer was lost is waited out; a held request keeps every file until released; a
+  delete with no answer is reported and sent again only with `--retry-unconfirmed`;
+  files of another bucket are counted and left.
+- Records older than 90 days go; a send record stays while its job may still run.
+- A killed render's work folder goes once its lease is an hour past; a live one, or an
+  entry that is not a render folder, stays.
+- The command lists by default, deletes only with `--apply`, prints counts only, and
+  exits 0, 1 or 2; it refuses the runtime role's address, a database without 020 (the
+  app's readiness is unchanged there) and hides the text of a database or storage error.
+- Migration 020 grants the clean-up and nothing more: the runtime role gains nothing,
+  and maintenance still cannot read request content.
+
+Not covered: real object storage, a deployed process and a scheduled run.
 
 ## Quote admission registry source
 
