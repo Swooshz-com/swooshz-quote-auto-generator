@@ -113,7 +113,7 @@ class ReviseContinuationTest(ReviseRouteFixture, unittest.TestCase):
             self.assertEqual(len(context_of(bodies[0])["conversation"]), number)
             parent = job["job_id"]
         job, bodies, claims, logs = self.reply(parent, "6m wide", [proposal("Feature wall 6m W x 3m H with laminate finish")])
-        self.assertEqual((job, len(bodies), claims), ({"status": "blocked", "errors": [REFUSED]}, 0, 0))
+        self.assertEqual((job, len(bodies), claims), ({"status": "blocked", "errors": [REFUSED], "error_code": "NEEDS_INPUT"}, 0, 0))
         self.assertIn(("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": "continuation_limit"}), logs)
 
     def test_refused_continuations_send_and_claim_nothing(self):
@@ -166,7 +166,7 @@ class ReviseContinuationTest(ReviseRouteFixture, unittest.TestCase):
         for name, (run, rule) in cases.items():
             with self.subTest(case=name):
                 job, bodies, claims, logs = run()
-                self.assertEqual(job, {"status": "blocked", "errors": [REFUSED]})
+                self.assertEqual(job, {"status": "blocked", "errors": [REFUSED], "error_code": "NEEDS_INPUT"})
                 self.assertEqual((len(bodies), claims), (0, 0))
                 self.assertIn(("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule}), logs)
                 self.assertIn(rule, webapp.log_meaning("basis_chat_blocked", {"rule": rule}, "test"))
@@ -188,7 +188,7 @@ class ReviseContinuationTest(ReviseRouteFixture, unittest.TestCase):
         }.items():
             with self.subTest(case=name):
                 job, bodies, claims, logs = self.reply(parent, "5 m wide", [], auth_session=session)
-                self.assertEqual((job, len(bodies), claims), ({"status": "blocked", "errors": [REFUSED]}, 0, 0))
+                self.assertEqual((job, len(bodies), claims), ({"status": "blocked", "errors": [REFUSED], "error_code": "NEEDS_INPUT"}, 0, 0))
                 self.assertIn(("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": "continuation_missing"}), logs)
         job, bodies, claims, _logs = self.reply(parent, "5 m wide", [proposal(FIVE_WIDE, quantity=15, unit="sqm")], auth_session=owner)
         self.assertEqual((job["status"], len(bodies), claims), ("completed", 1, 1))
@@ -206,7 +206,7 @@ class ReviseContinuationTest(ReviseRouteFixture, unittest.TestCase):
         parent = job["job_id"]
         job, bodies, claims, logs = self.run_job(
             quote_payload("quote-re-second", "5 m wide", continues_job_id=parent), [])
-        self.assertEqual((job, len(bodies), claims), ({"status": "blocked", "errors": [REFUSED]}, 0, 0))
+        self.assertEqual((job, len(bodies), claims), ({"status": "blocked", "errors": [REFUSED], "error_code": "NEEDS_INPUT"}, 0, 0))
         self.assertIn(("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": "continuation_missing"}), logs)
         job, bodies, claims, _logs = self.run_job(
             quote_payload("quote-re-first", "5 m wide", continues_job_id=parent), [proposal(FIVE_WIDE, quantity=15, unit="sqm")])

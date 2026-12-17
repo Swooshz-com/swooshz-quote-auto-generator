@@ -1042,7 +1042,7 @@ try {
     await idle(page);
     out.after = await quotes();
     out.said = await page.evaluate(() => state.quoteSessionRestoreError);
-    check("noCopyIsMadeWithoutTheFiles", out.after === out.before && out.said === "The duplicated quote could not be saved.", out);
+    check("noCopyIsMadeWithoutTheFiles", out.after === out.before && out.said === "The duplicated quote could not be saved. Code: INTERNAL_ERROR.", out);
   }));
 
   // "Save as a new quote" needs the server's whole answer: each other one refuses the copy and keeps the page's work.
