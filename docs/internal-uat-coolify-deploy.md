@@ -881,8 +881,8 @@ or hyphens, matching deploy runtime preflight. Neither value may be printed.
 Rate-limit state is also bounded per SQAG process. The ordinary map holds at
 most 4,096 client/normalized-route buckets. At capacity, unseen identities
 share one overflow bucket per normalized configured route instead of evicting
-an active ordinary client; the overflow map is capped at the 14 configured
-rate-limited routes and fails closed if that finite state is unavailable.
+an active ordinary client; the overflow map is capped at one per configured
+rate-limited route and fails closed if that finite state is unavailable.
 Traffic triggers global stale-bucket pruning at most once every 15 seconds.
 This is a per-process availability guard, not a cross-replica global throttle.
 
