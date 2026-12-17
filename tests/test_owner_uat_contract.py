@@ -102,7 +102,7 @@ class OwnerUatContractTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         evidence = json.loads(result.stdout)['analysis']['ownerUat']
         self.assertEqual(evidence['status'], 'FXUI_G3_RENDERED_SERVER_CURRENT_XLSX_PASS')
-        self.assertEqual(evidence['providerCalls'], 0)
+        self.assertEqual(evidence['ai'], 'switched off')
         workbook = Path(evidence['workbookPath'])
         self.assertTrue(workbook.resolve().is_relative_to(Path(evidence_root).resolve()))
         ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}

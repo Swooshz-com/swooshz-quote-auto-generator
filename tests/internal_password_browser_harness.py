@@ -61,6 +61,7 @@ class HarnessClock:
 
 HARNESS_CLOCK_ROUTE = "/__harness/clock"
 HARNESS_SESSION_SECRET_ROUTE = "/__harness/session-secret"
+HARNESS_FILE_REQUESTS_ROUTE = "/__harness/file-requests"
 # A copy of live runs as its own service with its own generated SESSION_SECRET
 # (deploy/rehearsal/resources.json), over the same quote rows.
 HARNESS_SESSION_SECRET = "synthetic-browser-session-secret-with-enough-entropy"
@@ -68,6 +69,19 @@ HARNESS_COPY_SESSION_SECRET = "synthetic-copy-service-session-secret-with-enough
 
 
 class HarnessHandler(webapp.QuoteRunnerHandler):
+    # Every download address asked for, whatever the answer: the browser tells the page nothing about the request
+    # behind a file download, so only the server can say whether one was sent.
+    file_requests = []
+
+    def do_GET(self):
+        route = urlparse(self.path).path
+        if route == HARNESS_FILE_REQUESTS_ROUTE and isinstance(getattr(self.server, "harness_clock", None), HarnessClock):
+            self.send_json({"paths": list(self.file_requests)})
+            return
+        if "/download/" in route or route.endswith(("/export.xlsx", "/template.xlsx")):
+            self.file_requests.append(route)
+        super().do_GET()
+
     def do_POST(self):
         # Exist only on this loopback harness when main() installs a clock;
         # nothing in webapp/ knows about them.

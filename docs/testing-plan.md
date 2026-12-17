@@ -1446,6 +1446,28 @@ any HTTP 429 observed on quote-session endpoints fails the run. The separate
 `npm run playwright:smoke -- --recovery-only` CI step retains expired-job and
 Customer Next selection-commit checks on fresh state; the broad default run
 does not invoke those two checks. No server rate limit is loosened.
+
+A check that nothing happened must first be able to see the thing it forbids:
+
+- Expired jobs (`verifyExpiredQuoteJobsDoNotResume`) counts job polls as well as
+  job starts, reads the planted job back as the refreshed page boots, and has three
+  jobs that must be resumed. A start date that does not exist is tried with the
+  clock just after the day a browser reads it as, so its age cannot refuse it.
+- Duplicate job starts after a refresh are counted again once the job is over.
+- A request is counted when it is sent, never when its answer arrives: the basis
+  repair browser check (`network`), and the alpha smoke's saved-PDF reuse
+  (`trace.jobStarts`) and its "no AI" checks (`trace.aiRequests`: any job that does
+  not just make the Excel or the PDF), kept by
+  `python -m unittest tests.test_ci_browser_scope`.
+- The signed-out file checks (quote Excel, pricing reference template and export)
+  use the server's own addresses, and the harness records each request
+  (`/__harness/file-requests`): a link download shows the page no request. Signed
+  in, the same click must be seen, and its own download event must have arrived
+  before anything is counted: the browser reports it late.
+- A refused download is waited for before its effects are read, and the Customer
+  step check states the exact number of saves.
+- A harness that cannot call a provider prints `ai: "switched off"`, not a count
+  of zero calls.
 Run both full browser commands in an environment with Playwright Chromium and,
 for the native alpha smoke, LibreOffice and the declared Python PDF dependencies.
 Missing local dependencies are a test gap, not a passing browser result.
