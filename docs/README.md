@@ -36,8 +36,9 @@ See [the repo map](repo-map.md) (`docs/repo-map.md`) for parts, entry points, so
 - `docs/trade-know-how-pack.md`: the trade tips the AI draft reads, one pack per
   industry.
 - `docs/ai-gateway.md`: the one route for AI calls, its settings, limits and errors.
-- `docs/internal-uat.md`: release UAT checklist that every agent UAT runs on
-  the copy of live before a deploy; the owner checks only its gaps.
+- `docs/internal-uat.md`: release UAT checklist the agent runs twice in a
+  release, on the copy of live before the deploy and on live after it; the
+  owner checks only its gaps.
 - `docs/internal-uat-controls-allowlist.json`: screen controls the release UAT
   checklist leaves out, with the reason for each.
 - `docs/internal-uat-deploy-auth-readiness.md`: existing gated single-instance

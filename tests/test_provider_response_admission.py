@@ -538,15 +538,15 @@ class ProviderHTTPContractTest(unittest.TestCase):
                     "id": reference_id, "digest": reference["digest_sha256"]})
                 chosen = provenance.ProviderSourceSelectionTest.browser(self, request, reference)
                 request["quote_basis_sections"] = chosen["sections"]
+                # Include both actual physical identities: prices are asked for at Confirm, with every line decided.
+                for section in request["quote_basis_sections"]:
+                    for line in section["lines"]: line["tag"] = "Include"
                 self.fixture._ledger_sync(request)
                 selected = self.fixture._ledger_post(runner, headers, "/api/quote-sessions/pricing-selections",
                                                      {**request, "pricing_selections": chosen["pending"]})
                 self.assertEqual(selected["status"], 200, selected["text"][-1000:])
                 self.assertEqual(selected["body"]["selections"], [{"source_basis_line_id": "dimension-note", "status": "selected"}])
                 request["line_items"] = selected["body"]["line_items"]
-                # Include both actual physical identities before production Output mapping.
-                for section in request["quote_basis_sections"]:
-                    for line in section["lines"]: line["tag"] = "Include"
                 output = provenance.ProviderSourceSelectionTest.browser(self, request, reference, request["line_items"])["output"]
                 self.assertEqual({row["id"] for row in output}, expected_ids)
                 self.assertEqual({row["unit"] for row in output}, {"sqm"})

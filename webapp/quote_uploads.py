@@ -90,6 +90,7 @@ class UploadEnvelope:
     files: tuple[EncodedFile, ...]
     notes: object
     client_reference: object
+    quote_details: dict | None = None  # the client and project details given, checked
 
     def designs(self):
         return [item.digest_entry() for item in self.files]
@@ -137,6 +138,7 @@ def _encoded_length_ok(encoded, limit):
 def parse_upload_body(raw_body):
     """Validate the wire body's shape with no base64 decode; returns an UploadEnvelope."""
     from webapp import server
+    from webapp.quote_api_details import create_details
 
     if type(raw_body) is not bytes or len(raw_body) > server.MAX_JOB_REQUEST_BYTES:
         raise ServiceError("INVALID_REQUEST")
@@ -176,7 +178,7 @@ def parse_upload_body(raw_body):
         if not _encoded_length_ok(encoded, min(limit, server.MAX_DRAFT_SOURCE_BYTES)):
             raise ServiceError("DESIGN_REQUIRED")
         files.append(EncodedFile(name, media, encoded, entry is model))
-    return UploadEnvelope(tuple(files), body.get("notes"), body.get("client_reference"))
+    return UploadEnvelope(tuple(files), body.get("notes"), body.get("client_reference"), create_details(body))
 
 
 def _metadata(workspace, version, media, size, digest, timestamp):

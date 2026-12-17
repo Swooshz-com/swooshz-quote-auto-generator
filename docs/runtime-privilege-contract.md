@@ -286,7 +286,7 @@ execute permission.
 
 When `SQAG_QUOTE_API_SERVICE_ENABLED` is exactly `true`, startup verifies the
 function's definition and ACL, the API schema and effective runtime privileges,
-and the proof of migration 014. It uses a fresh, time-bounded read-only
+and the proofs of migrations 014, 016, 017 and 018. It uses a fresh, time-bounded read-only
 transaction with both PostgreSQL roles checked as `sqag_runtime`. A failed check
 exits with status 2 and a support reference before reconciliation or listener
 creation. Flag-off and staff-only startup skip this proof.

@@ -1,11 +1,12 @@
-"""Injected admission storage; never composed by application startup.
+"""Injected admission storage. Application startup composes the PostgreSQL adapter only with the
+Quotation API switch on (webapp/quote_api_composition.py).
 
 PostgreSQL connections must authenticate directly as sqag_runtime and use READ
 COMMITTED. SQLite is a synthetic-fixture adapter only, with explicit fixture DDL.
 Mutation callers own the transaction and must supply a trusted audit sink whose
 stage(connection, event) enlists durable evidence in that same transaction; the production
 sink is webapp.quote_service_spend.ServiceEvents (a `quota.charged` event with registry ids).
-Neither it nor an operator protocol is composed at startup yet.
+No operator protocol is composed.
 Worker fence (#306 E4): job_binding records the authority a job is admitted under and
 revalidate_job checks it again at claim (no locks) and before paid work (tenant then caller
 FOR SHARE), from the same current-authority check the command fence uses.

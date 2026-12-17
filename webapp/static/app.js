@@ -1669,7 +1669,7 @@ const ANALYSIS_UNREAD_MESSAGE = "The analysis result could not be read. It may s
 const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
 const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
-const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way.";
+const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.";
 // #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
 const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
@@ -3876,7 +3876,7 @@ function normalizeLineItem(item = {}) {
   // name, so they are neither read nor cut (server.py `row_quantity_parts`).
   const words = canonicalAuthorityText(cleanCustomerQuoteLineText(item.description || ""));
   const settled = Boolean(words) && [item.pricing_authority?.context?.description, item.pricing_reference_description, item.catalog_description]
-    .some((value) => typeof value === "string" && canonicalAuthorityText(value) === words);
+    .some((value) => typeof value === "string" && canonicalAuthorityText(cleanCustomerQuoteLineText(value)) === words);
   const quantityParts = settled
     ? { text: words, quantity: item.quantity ?? "", unit: normalizeUnit(item.unit || "") }
     : normalizedLineTextQuantityParts(item.description || "", item.quantity ?? "", item.unit || "");
@@ -12562,7 +12562,7 @@ function outputCatalogueBaseline(row = {}) {
   const item = outputReferenceCatalogItem(row, reference);
   if (!item) return null;
   const context = pricingAuthorityContext(row);
-  const description = pricingAuthorityCatalogDescription(item);
+  const description = canonicalPricingAuthorityText(cleanCustomerQuoteLineText(pricingAuthorityCatalogDescription(item)));
   const section = canonicalPricingAuthorityText(item.section || "");
   const unit = canonicalPricingAuthorityUnit(item.unit || item.unit_hint || "");
   const bracketed = bracketedCatalogReferenceParts(context.description);
@@ -16476,6 +16476,12 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
           if (!acknowledgement) return conflict();
           rememberPricingSelectionAcknowledgement(acknowledgement, draftKey);
         } else {
+          if (result?.data?.basis_undecided === true) {
+            // The server found a line undecided and saved nothing (#334): the draft is still the one it holds.
+            state.pricingDraftVersion = expectedVersion;
+            saveSessionState();
+            return result;
+          }
           const refused = refusedReinclusions(result, selections);
           if (refused.length) {
             // Refused before anything was saved: the draft is still the one on the server, so staff
@@ -16495,7 +16501,7 @@ async function refreshLineItemsFromServer({ waitForPaint = false } = {}) {
       quoteSessionDraftSaveTimer = null;
       // The browser recovery draft already contains the edits. On conflict, keep the newer server draft intact.
       if (state.pricingDraftVersion !== false && !reinclusions && hold.options && !result?.ok
-        && result?.status !== 409 && result?.data?.status !== "conflict"
+        && (result?.data?.basis_undecided === true || (result?.status !== 409 && result?.data?.status !== "conflict"))
         && isSessionCurrent() && !state.isPageUnloading) {
         if (commitActiveOutputEditor({ commit: false }) === "blocked") blockedOutputDraftSaveOptions = hold.options;
         else queueQuoteSessionDraftStateSave(hold.options);
@@ -17786,7 +17792,8 @@ function quoteSessionSaveFailureFrom(result = {}) {
     fetch_failed: data.fetch_failed === true,
     page_unloading: data.page_unloading === true,
     review_reason: review?.reason_code || "",
-    draft_stale: data.status === "conflict" && data.reason_code === "quote_draft_stale",
+    draft_stale: data.status === "conflict" && data.reason_code === "quote_draft_stale" && data.basis_undecided !== true,
+    basis_undecided: data.basis_undecided === true,
     exchange_rate_invalid: data.reason_code === "exchange_rate_invalid",
     // One of the server's fixed file-limit messages (PDF pages, picture size): shown as it is.
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
@@ -17797,6 +17804,8 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   let message = "Quote could not be saved. Please try again before generating the quote.";
   if (failure?.draft_stale) {
     message = QUOTE_SAVE_CONFLICT_MESSAGE;
+  } else if (failure?.basis_undecided) {
+    message = UNRESOLVED_BASIS_LINES_MESSAGE;
   } else if (failure?.draft_reopen) {
     message = "Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.";
   } else if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) {
@@ -20398,6 +20407,7 @@ async function confirmBasis(options = {}) {
   // A quote changed elsewhere is said in the "Quote not saved" dialog once Preparing Output closes, not as an
   // "AI analysis blocked." banner (#209).
   let saveConflict = false;
+  const { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues } = state;
   try {
     const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });
     if (!refreshed.ok) {
@@ -20413,6 +20423,8 @@ async function confirmBasis(options = {}) {
       let title;
       if (refreshed.data?.quote_session_save_failure !== undefined) {
         message = quoteSessionDraftSynchronizationFailureMessage(refreshed.data.quote_session_save_failure);
+      } else if (refreshed.data?.basis_undecided === true) {
+        message = UNRESOLVED_BASIS_LINES_MESSAGE;
       } else if (refreshed.data?.refused_reinclusions?.length) {
         message = refusedReinclusionsMessage(refreshed.data.refused_reinclusions);
         title = BASIS_ROWS_NEED_DECISION_TITLE;
@@ -20438,6 +20450,14 @@ async function confirmBasis(options = {}) {
     const saveFailure = {};
     await saveQuoteSessionDraftState({ quoteGenerated: true, saveFailure });
     clearActiveJob();
+    if (saveFailure.failure?.basis_undecided) {
+      // The server found a line undecided: the quote goes back to its rows from before this Confirm.
+      Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, basisConfirmed: false });
+      setWorkflowStage("basis_review");
+      setResultStatus("Failed", "is-bad");
+      showBlockedBasisAction(UNRESOLVED_BASIS_LINES_MESSAGE);
+      return;
+    }
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");
@@ -20712,6 +20732,7 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     return quoteSaveConflict.reportRun({ message: GENERATION_SUPERSEDED_MESSAGE, title: "Excel stopped" })
       ? [] : [GENERATION_SUPERSEDED_MESSAGE];
   }
+  if (data?.basis_undecided === true) return [UNRESOLVED_BASIS_LINES_MESSAGE];
   if (data?.reason_code === "quote_draft_stale") {
     if (state.pricingDraftVersion === submittedVersion) requireQuoteDraftReopen();
     // Said in the "Quote not saved" dialog when this page holds the work (#209).

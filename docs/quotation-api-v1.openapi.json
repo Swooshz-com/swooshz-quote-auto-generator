@@ -118,7 +118,16 @@
                   }
                 ],
                 "notes": "Synthetic booth render; confirm the measured scope.",
-                "client_reference": "design.test-001"
+                "client_reference": "design.test-001",
+                "client": {
+                  "name": "Synthetic Client",
+                  "attention": "Sample Contact",
+                  "title": "Project Manager",
+                  "address": "1 Example Street\nSingapore 000001"
+                },
+                "project": {
+                  "title": "Synthetic Booth"
+                }
               }
             }
           }
@@ -1147,6 +1156,47 @@
           },
           "design_model": {
             "$ref": "#/components/schemas/DesignModel"
+          },
+          "client": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Optional, for the estimate's client details. A detail left out shows as \"To be confirmed\".",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "attention": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "required": []
+          },
+          "project": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Optional, for the estimate's project details. A detail left out shows as \"To be confirmed\".",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": []
           }
         },
         "required": [],
@@ -1171,7 +1221,16 @@
               }
             ],
             "notes": "Synthetic booth render; confirm the measured scope.",
-            "client_reference": "design.test-001"
+            "client_reference": "design.test-001",
+            "client": {
+              "name": "Synthetic Client",
+              "attention": "Sample Contact",
+              "title": "Project Manager",
+              "address": "1 Example Street\nSingapore 000001"
+            },
+            "project": {
+              "title": "Synthetic Booth"
+            }
           }
         ]
       },
