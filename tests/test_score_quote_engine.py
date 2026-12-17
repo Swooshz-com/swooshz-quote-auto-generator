@@ -7,6 +7,7 @@ small quotes by hand. A canary stands in every text a person or an engine could 
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import hashlib
 import io
@@ -531,6 +532,20 @@ class LikeObjectTests(ScoreCase):
             self.assertEqual((one["covered_matched"], two["covered_matched"]), (measured(2, 2), measured(1, 2)))
             self.assertEqual([entry["label_id"] for entry in (*one["to_check"], *two["to_check"])], [f"label-{large}", f"label-{small}"])
 
+    def test_a_wall_in_two_rows_one_of_them_named_cannot_turn_the_gate(self) -> None:
+        # Both engines quote the wall of 24 right and leave the other out, one in two rows. The person could place only one of the
+        # two, and the other has the size of what is left out (PR 579 G2 round 3 H3).
+        for kept_out, right in ((True, measured(1, 1)), (False, measured(1, 2))):
+            labels = [label(1, row="syn-001", quantity=24, unit="sqm"), label(2, row="syn-001", quantity=8, unit="sqm", excluded=kept_out)]
+            results = [result(line("a", "syn-001", 24, "sqm")), result(line("a", "syn-001", 16, "sqm"), line("b", "syn-001", 8, "sqm"), engine="two_stage")]
+            one = ("job-01", "one_stage", {"a": 1})
+            self.assert_refused("links.quotes[1].lines[1].label_id names several objects", [job(*labels)], results, [one, ("job-01", "two_stage", {"a": 1, "b": (1, 2)})])
+            code, report, printed = self.run_score([job(*labels)], results, [one, ("job-01", "two_stage", {"a": 1, "b": 1})])
+            self.assertEqual(code, 0, printed)
+            self.out.unlink()
+            for quote in report["quotes"]:
+                self.assertEqual((quote["covered_matched"], quote["quantity_agrees"]), (right, right))
+
     def test_what_staff_kept_out_takes_no_right_line_from_a_like_object(self) -> None:
         # Through the command: one quote in two accepted forms read covered 1 of 1 and 0 of 1 (PR 579 G2 round 2 H2).
         def counters(*kept_out: bool) -> list[dict]:
@@ -557,6 +572,14 @@ class LikeObjectTests(ScoreCase):
             # Linked each to its own, as the refusal says, they score.
             own = self.score(walls, lines, {str(number): number for number in range(1, count + 1)})
             self.assertEqual(own["quantity_agrees"], measured(count, count))
+        # So are ten walls with one size wrong, where the ways to read them run out only later, and sixty lines for three walls.
+        sizes = [24.1, 12.3, 8.7, 6.2, 30.4, 18.9, 9.6, 15.5, 21.8, 3.3]
+        walls = [label(number, row="syn-001", quantity=size, unit="sqm") for number, size in enumerate(sizes, 1)]
+        for labels, sizes in ((walls, [*sizes[:-1], 99.5]),
+                              ([label(number, row="syn-001", quantity=100, unit="sqm") for number in (1, 2, 3)], [50.1 + number / 10 for number in range(60)])):
+            lines = [line(str(number), "syn-001", size, "sqm") for number, size in enumerate(sizes)]
+            self.assert_refused("links.quotes[0].lines: one list joins too many", [job(*labels)], [result(*lines)],
+                                [("job-01", "one_stage", {str(number): tuple(range(1, len(labels) + 1)) for number in range(len(lines))})])
         # One line for more different walls than anyone could try is refused at once too, and can be said to be for them all.
         walls = [label(number, row="syn-001", quantity=number + number / 7, unit="sqm") for number in range(1, 41)]
         lines = [line("a", "syn-001", 820 + 820 / 7, "sqm")]
@@ -635,11 +658,13 @@ class LikeObjectTests(ScoreCase):
         self.assertEqual((quote["covered_matched"], quote["excluded_scope_matches"], quote["wrong_matches"]),
                          (measured(1, 1), measured(1, 1), measured(0, 1)))
 
-    def test_objects_with_different_valid_rows_each_get_one_they_can_take(self) -> None:
-        # Label 1 could take the only row label 2 can have, so it must make way.
-        quote = self.score([label(1, rows=["syn-001", "syn-002"]), label(2, row="syn-001")],
-                           [line("a", "syn-001"), line("b", "syn-002")], {"a": (1, 2), "b": (1, 2)})
-        self.assertEqual((quote["covered_matched"], quote["wrong_matches"]), (measured(2, 2), measured(0, 2)))
+    def test_objects_with_different_valid_rows_that_nobody_sized_are_asked_about(self) -> None:
+        # Both are right one way round. The other way round, label 2 has a wrong row, and no size tells which it is.
+        labels, lines = [label(1, rows=["syn-001", "syn-002"]), label(2, row="syn-001")], [line("a", "syn-001"), line("b", "syn-002")]
+        self.assert_refused("lines[0].label_id names several objects", [job(*labels)], [result(*lines)], [("job-01", "one_stage", {"a": (1, 2), "b": (1, 2)})])
+        for links, covered, wrong in (({"a": 2, "b": 1}, 2, 0), ({"a": 1, "b": 2}, 1, 1)):
+            quote = self.score(labels, lines, links)
+            self.assertEqual((quote["covered_matched"], quote["wrong_matches"]), (measured(covered, 2), measured(wrong, 2)))
 
     def test_walls_are_shared_out_by_their_area(self) -> None:
         self.each_form([label(1, row="syn-001", quantity=24, unit="sqm"), label(2, row="syn-001", quantity=12, unit="sqm")], {
@@ -689,7 +714,8 @@ class EveryOrderTests(unittest.TestCase):
         return score.Line(0, "", row_id, quantity, unit, None, "priced" if row_id else "unresolved", True)
 
     @staticmethod
-    def figures(labels: tuple, lines: tuple, links: list | None = None, *, only_these: Collection[int] = (), linked: bool = True) -> dict[str, score.Metric] | list:
+    def figures(labels: tuple, lines: tuple, links: list | None = None, *, only_these: Collection[int] = (), linked: bool = True,
+                asked_by_place: bool = False) -> dict[str, score.Metric] | list:
         """The score with the labels and lines numbered in the order given; `links` holds each line's labels by their places (None:
         every line is linked to every label). When a person has to say more, the lines they are asked about."""
         labels = tuple(score.replace(label, label_id=f"label-{number}") for number, label in enumerate(labels))
@@ -704,6 +730,8 @@ class EveryOrderTests(unittest.TestCase):
         except score.TooManyWays:
             return []
         except score.Unclear as exc:
+            if asked_by_place:
+                return [place for place, line in enumerate(lines) if line.line_id in exc.line_ids]
             return sorted((line.quantity or 0, line.row_id or "", len(places)) for line, places in zip(lines, links) if line.line_id in exc.line_ids)
 
     def test_each_row_goes_to_the_objects_it_fits_in_every_order(self) -> None:
@@ -732,7 +760,8 @@ class EveryOrderTests(unittest.TestCase):
             ("two walls, each charged twice", (wall(24), wall(24)), (row(24),) * 4, ((2, 2), (0, 2), (0, 2), (0, 4), (2, 4))),
             ("both walls at once, and again in two lines", (wall(24), wall(12)), (row(36), row(20), row(16)), None),
             ("both walls at once, and one of them again", (wall(24), wall(12)), (row(36), row(24)), None),
-            ("both walls at once, and one again without a price", (wall(24), wall(12)), (row(36), row(24, None)), ((2, 2), (0, 2), (2, 2), (0, 1), (1, 2))),
+            # Or one wall without a price, and a wrong size for the other: as few lines out of place (PR 579 G2 round 3 H3).
+            ("both walls at once, and one again without a price", (wall(24), wall(12)), (row(36), row(24, None)), None),
             ("a wall that two others make up too", (wall(24), wall(12)), (row(24), row(12), row(12)), None),
             ("right in total for two of three walls", (wall(24), wall(24), wall(12)), (row(20), row(16)), None),
             ("right in total, one on a wrong row", (wall(24), wall(12)), (row(20, "r9"), row(16)), ((1, 2), (0, 2), (0, 2), (1, 2), (0, 2))),
@@ -753,19 +782,21 @@ class EveryOrderTests(unittest.TestCase):
             ("a row of one wall's size that two others make up too", (wall(12), wall(24), wall(36)), (row(36),), None),
             ("two walls in two rows, the size of a third together", (wall(12), wall(24), wall(36)), (row(12), row(24)), None),
             ("the same, with the third quoted too", (wall(12), wall(24), wall(36)), (row(12), row(24), row(36)), ((3, 3), (0, 3), (3, 3), (0, 3), (0, 3))),
-            ("a row for two small walls, or a small and a large one", (wall(10), wall(10), wall(10), wall(20)), (row(30, None), row(8), row(11)), None),
+            ("a row for two small walls, or a small and a large one", (wall(10), wall(10), wall(10), wall(20)), (row(30, None), row(8), row(11)),
+             ((2, 4), (0, 4), (2, 4), (0, 2), (0, 3))),
             ("two of three walls in one row", (wall(10), wall(12), wall(8)), (row(18),), ((2, 3), (1, 3), (2, 3), (0, 1), (0, 1))),
             ("one exact, one short", (wall(12), wall(24)), (row(12), row(20)), ((2, 2), (0, 2), (1, 2), (0, 2), (0, 2))),
             ("split elsewhere, right in total", (wall(12), wall(24)), (row(20), row(16)), ((2, 2), (0, 2), (2, 2), (0, 2), (0, 2))),
             ("both far off, each its own wall", (wall(12), wall(24)), (row(24), row(5)), ((2, 2), (0, 2), (1, 2), (0, 2), (0, 2))),
             ("one of two walls in two rows", (wall(24), wall(24)), (row(14), row(10)), None),
             ("three walls all short", (wall(24), wall(24), wall(24)), (row(20), row(20), row(20)), ((3, 3), (0, 3), (0, 3), (0, 3), (0, 3))),
-            ("both in one row, and a row on top", (wall(12), wall(24)), (row(36), row(5)), ((2, 2), (0, 2), (1, 2), (0, 2), (1, 2))),
+            # Or a wrong size for each wall.
+            ("both in one row, and a row on top", (wall(12), wall(24)), (row(36), row(5)), None),
             ("a wrong row of the large wall's size", (wall(12), wall(24)), (row(24, "r9"), row(18)), ((1, 2), (0, 2), (1, 2), (1, 2), (0, 2))),
             ("the right row nearest a wall a wrong row fits", (wall(12), wall(24)), (row(24, "r9"), row(22)), ((1, 2), (0, 2), (1, 2), (1, 2), (0, 2))),
             ("rows for walls with a row each", (wall(12), wall(24, "r2")), (row(24), row(12, "r2")), None),
-            ("a right row before unpriced ones", (wall(1), wall(1)), (row(2), row(1, None), row(1, None)),
-             ((2, 2), (0, 2), (2, 2), (0, 1), (2, 3))),
+            # Or a row each without a price, and one on top instead of two.
+            ("a right row for both, and two unpriced ones", (wall(1), wall(1)), (row(2), row(1, None), row(1, None)), None),
             ("a wall staff kept out, quoted", (wall(24), wall(12, excluded=True)), (row(12),), ((0, 1), (1, 1), (0, 1), (0, 1), (0, 1))),
             ("a like wall staff kept out, one quoted", (wall(24), wall(24, excluded=True)), (row(24),), ((1, 1), (0, 1), (1, 1), (0, 1), (0, 1))),
             ("a like wall staff kept out, one quoted short", (wall(24), wall(24, excluded=True)), (row(20),), None),
@@ -785,7 +816,8 @@ class EveryOrderTests(unittest.TestCase):
             ("the one kept out, in two rows", (wall(24), kept(12)), (row(8), row(4)), None),
             # The total is right only with what staff kept out, and sizes differ from the third decimal on (PR 579 G2 round 2 L11).
             ("right in total with the one kept out", (wall(24), kept(12)), (row(20), row(16)), None),
-            ("right in total for walls with other valid rows", (wall(24), wall(12, "r1", "r2", mapping="alternatives")), (row(20), row(16)), None),
+            ("right in total for walls with other valid rows", (wall(24), wall(12, "r1", "r2", mapping="alternatives")), (row(20), row(16)),
+             ((2, 2), (0, 2), (2, 2), (0, 2), (0, 2))),
             ("sqm and lots add up to nothing", tuple(score.replace(label, unit="") for label in (wall(12), wall(8), kept(24))), (row(16), row(4, unit="lot")), None),
             ("right in total in two units", tuple(score.replace(wall(size), unit="") for size in (24, 12)), (row(20), row(16, unit="lot")),
              ((2, 2), (0, 2), (0, 2), (0, 2), (0, 2))),
@@ -795,8 +827,13 @@ class EveryOrderTests(unittest.TestCase):
             ("three rows that hold what two walls need", (wall(2), wall(2)), (row(1), row(1), row(3)), None),
             # Ten times what both need is too large for the wall staff wanted (PR 565 G2 L9).
             ("far too much, with one kept out", (wall(24), wall(12, excluded=True)), (row(360),), None),
-            ("rows for two walls nobody sized", (wall(None), wall(None, "r2")), (row(10, "r2"), row(11)),
-             ((2, 2), (0, 2), (None, None), (0, 2), (0, 2))),
+            # The rows could be the wrong way round, and no size says so.
+            ("rows for two walls nobody sized", (wall(None), wall(None, "r2")), (row(10, "r2"), row(11)), None),
+            ("right in total, beside a like one kept out", (wall(24), wall(12), kept(12)), (row(20), row(16)), ((2, 2), (0, 2), (2, 2), (0, 2), (0, 2))),
+            ("two walls in one row, twice", (wall(2), wall(3), wall(2)), (row(36), row(5), row(5)), ((3, 3), (0, 3), (1, 3), (0, 3), (1, 3))),
+            ("a wall, and a wrong size for one of two kept out", (wall(24), kept(12), kept(8)), (row(24), row(21)), ((1, 1), (0, 1), (1, 1), (0, 2), (0, 2))),
+            # A total is not right beside a line left over: the 16 could be part of it (PR 579 G2 round 3 L12).
+            ("right in total beside a line on top", (wall(3), wall(2)), (row(1.1), row(3.9), row(16, "r9")), None),
         ):
             for labels_listed, lines_listed in itertools.product(itertools.permutations(labels), itertools.permutations(lines)):
                 with self.subTest(name, labels=[label.quantity for label in labels_listed], lines=[line.quantity for line in lines_listed]):
@@ -855,16 +892,18 @@ class EveryOrderTests(unittest.TestCase):
                 self.assertEqual(self.figures(listed, tuple(map(self.row, sizes)), linked=False)["quantity_agrees"],
                                  score.Metric.measured(right, 2, partly=True))
 
-    def test_lines_on_top_each_make_another_size_wrong_where_they_can(self) -> None:
-        # Two lines too many, one of them for the second wall only: each wall's size is wrong, however large they are.
+    def test_a_line_on_top_of_one_of_two_walls_is_asked_about(self) -> None:
+        # Two lines too many, one of them for the second wall only. The other makes the first wall's size wrong too, or not:
+        # the scorer took it for the first until PR 579 G2 round 3 H3.
         wall, row = self.wall, self.row
         for size in (2, 977.77, 0.713):
-            for listed in itertools.permutations(range(2)):
-                for quoted in itertools.permutations(range(4)):
-                    lines, links = (row(size, None), row(2, "r2"), row(2, None), row(14, None)), [{0, 1}, {0}, {1}, {1}]
-                    figures = self.figures((wall(2), wall(2)), tuple(lines[at] for at in quoted), [{listed.index(place) for place in links[at]} for at in quoted],
-                                           only_these=[now for now, at in enumerate(quoted) if at == 3])
-                    self.assertEqual(figures["quantity_agrees"], score.Metric.measured(0, 2), (size, listed, quoted))
+            for named, right in (({0, 1}, None), ({0}, 0), ({1}, 1)):
+                for listed in itertools.permutations(range(2)):
+                    for quoted in itertools.permutations(range(4)):
+                        lines, links = (row(size, None), row(2, "r2"), row(2, None), row(14, None)), [named, {0}, {1}, {1}]
+                        figures = self.figures((wall(2), wall(2)), tuple(lines[at] for at in quoted), [{listed.index(place) for place in links[at]} for at in quoted])
+                        found = None if isinstance(figures, list) else figures["quantity_agrees"].count
+                        self.assertEqual(found, right, (size, named, listed, quoted))
 
     def test_objects_nobody_sized_each_get_the_line_that_can_only_be_theirs(self) -> None:
         labels = tuple(score.replace(self.wall(None), label_id=f"label-{number}") for number in (1, 2))
@@ -874,14 +913,43 @@ class EveryOrderTests(unittest.TestCase):
                 metrics = score.Scorer(score.Job("job-01", None, True, labels), lines).by_links({either: ("label-1", "label-2"), only: (own,)}).metrics
                 self.assertEqual((metrics["covered_matched"], metrics["duplicated_lines"]), (score.Metric.measured(2, 2), score.Metric.measured(0, 2)))
 
-    def test_a_line_stands_only_for_the_objects_it_is_linked_to(self) -> None:
-        labels = tuple(score.replace(self.wall(quantity), label_id=f"label-{quantity}") for quantity in (12, 24))
-        lines = tuple(score.replace(self.row(12), number=number, line_id=f"line-{number}") for number in (1, 2))
-        # The first 12 is for the large wall, as the person said, so the second is the small one.
-        score_ = score.Scorer(score.Job("job-01", None, True, labels), lines).by_links({"line-1": ("label-24",), "line-2": ("label-12", "label-24")})
-        self.assertEqual((score_.metrics["covered_matched"], score_.metrics["quantity_agrees"]),
-                         (score.Metric.measured(2, 2), score.Metric.measured(1, 2)))
-        self.assertEqual(score_.to_check, [{"result": "wrong_size", "label_id": "label-24", "line_number": 1}])
+    def test_a_line_a_person_named_for_one_object_can_be_part_of_it(self) -> None:
+        # One row of the list names only its own object and has not its size. With the other row it makes up that object exactly,
+        # or the other is a like one quoted too: only a person knows. The scorer took the second, so a right quote lost its size
+        # and one that left an object out covered it (PR 579 G2 round 3 H3).
+        wall, row = self.wall, self.row
+        for labels, lines, settled in (
+            ((wall(24), wall(8, excluded=True)), (row(16), row(8)), ((1, 1), (0, 1), (1, 1))),
+            ((wall(3), wall(1, excluded=True)), (row(2), row(1)), ((1, 1), (0, 1), (1, 1))),
+            ((wall(24), wall(12)), (row(12), row(12)), ((1, 2), (1, 2), (1, 2))),
+            # Together they hold both walls, the second row a part of each: it stays 20 and 16 for the 24 when named so.
+            ((wall(24), wall(12)), (row(20), row(16)), ((1, 2), (1, 2), (0, 2))),
+            ((wall(24), wall(8)), (row(16), row(8)), ((1, 2), (1, 2), (1, 2))),
+        ):
+            for listed, quoted in itertools.product(itertools.permutations(range(2)), repeat=2):
+                def found(links: list) -> dict | list:
+                    return self.figures(tuple(labels[place] for place in listed), tuple(lines[at] for at in quoted),
+                                        [{listed.index(place) for place in links[at]} for at in quoted])
+
+                # Only the row that names both is asked about.
+                self.assertEqual(found([{0}, {0, 1}]), [(lines[1].quantity, "r1", 2)], (labels, listed, quoted))
+                figures = found([{0}, {0}])
+                self.assertEqual(tuple((figures[key].count, figures[key].of) for key in self.KEYS[:3]), settled)
+
+    def test_what_a_person_named_is_not_asked_about_again(self) -> None:
+        wall, row = self.wall, self.row
+        for name, labels, lines, links, covered, left_out, sizes in (
+            ("both named", (wall(24), wall(8)), (row(16), row(8)), [{0}, {1}], 2, 0, 1),
+            ("one named, and all three quoted", (wall(24), wall(8)), (row(16), row(8), row(8)), [{0}, {0, 1}, {0, 1}], 2, 0, 2),
+            ("one named that cannot be for the wall left out", (wall(1), wall(1), wall(2)), (row(2, "r9"), row(2, "r9")), [{0, 1, 2}, {0}], 0, 1, 1),
+            ("the one kept out named, not the like one staff want", (wall(24), wall(24, excluded=True)), (row(5.77), row(24)), [{0, 1}, {1}], 1, 0, 0),
+        ):
+            for listed, quoted in itertools.product(itertools.permutations(range(len(labels))), itertools.permutations(range(len(lines)))):
+                with self.subTest(name, listed=listed, quoted=quoted):
+                    figures = self.figures(tuple(labels[place] for place in listed), tuple(lines[at] for at in quoted),
+                                           [{listed.index(place) for place in links[at]} for at in quoted])
+                    self.assertIsInstance(figures, dict)
+                    self.assertEqual(tuple(figures[key].count for key in self.KEYS[:3]), (covered, left_out, sizes))
 
 
 class WorseQuoteTests(unittest.TestCase):
@@ -923,6 +991,12 @@ class WorseQuoteTests(unittest.TestCase):
             """Two lines share an object and a person said what one is for: without either, the other can be right for its own."""
             return any(links[at] & links[other] and only_these & {at, other} for other in range(len(lines)) if other != at)
 
+        def half_of_one_kept_out(at: int) -> bool:
+            """With others it makes up an object staff kept out: without it, one of those can be right for an object they want."""
+            others = [line.quantity or 0 for place, line in enumerate(lines) if place != at]
+            return any(label.excluded and label.quantity and any(math.isclose((lines[at].quantity or 0) + math.fsum(chosen), label.quantity)
+                       for count in range(1, len(others) + 1) for chosen in itertools.combinations(others, count)) for label in labels)
+
         before, compared = figures(lines, links, only_these), 0
         if isinstance(before, list):
             return 0
@@ -938,7 +1012,7 @@ class WorseQuoteTests(unittest.TestCase):
                     less = figures((*lines[:at], *lines[at + 1:]), [*links[:at], *links[at + 1:]], {place - (place > at) for place in only_these if place != at})
                     charged_twice[at] = before["duplicated_lines"].count > (0 if isinstance(less, list) else less["duplicated_lines"].count)
                 # Without a line the report itself calls charged on top, or one of two for the same object, the other's size can be right.
-                if charged_twice[at] or beside_a_said_one(at):
+                if charged_twice[at] or beside_a_said_one(at) or half_of_one_kept_out(at):
                     del never_up[1:]
             if kind in ("wrong row", "size"):
                 never_down.append("wrong_matches")
@@ -979,7 +1053,9 @@ class WorseQuoteTests(unittest.TestCase):
                  (wall(24), wall(24, excluded=True), wall(24, excluded=True)), (wall(1), wall(1), wall(1, excluded=True), wall(1, excluded=True)),
                  (wall(24), wall(12), wall(24, excluded=True)), (wall(12), wall(6, excluded=True), wall(6, excluded=True)),
                  (wall(24), wall(12), wall(36, excluded=True)), (wall(10), wall(10), wall(10), wall(20)), (wall(20), wall(10), wall(10, excluded=True)),
-                 (wall(2), wall(2)))
+                 (wall(2), wall(2)), (wall(12), wall(24, excluded=True)),
+                 # A line could move off an object that has a size but no unit (PR 579 G2 round 3 L13).
+                 (score.replace(wall(1), unit=""), wall(4), wall(3)), (wall(12), score.replace(wall(6), unit=""), wall(6, "r2"), wall(12)))
         compared = 0
         for _ in range(5000):
             labels = chance.choice(mixes)
@@ -993,39 +1069,48 @@ class WorseQuoteTests(unittest.TestCase):
             compared += self.assert_never_better(labels, lines, links, only_these, chance.shuffle)
         self.assertGreater(compared, 8000)
 
-    def test_a_right_quote_scores_the_same_in_any_lines(self) -> None:
-        # Objects staff want, a line each, against the same with some in one line together or one in several (PR 579 G2 round 2 H2).
+    def test_a_right_quote_scores_as_right_in_any_lines(self) -> None:
+        # Objects staff want, each with its right row and size: in a line each, some in one line together, one in several. Some lines
+        # name only what they are for, and what the scorer asks is answered as its refusal says (PR 579 G2 rounds 2 and 3, H2 and H3).
         # Two like objects in two rows or in one row of 2 score the same (INT-SQAG-202612040008), whatever staff kept out.
         wall, row = EveryOrderTests.wall, EveryOrderTests.row
-        chance, compared, beside_kept_out = random.Random(580), 0, 0
-
-        def scored(labels: tuple, sizes: list[float]) -> tuple | None:
-            figures = EveryOrderTests.figures(tuple(chance.sample(labels, len(labels))), tuple(map(row, chance.sample(sizes, len(sizes)))))
-            return None if isinstance(figures, list) else tuple(figures[key].count for key in ("covered_matched", "left_out", "quantity_agrees", "unit_agrees", "wrong_matches"))
-
+        chance, seen = random.Random(580), collections.Counter()
         for _ in range(8000):
             sizes = chance.choice(((24,), (1,), (24, 12), (1, 2), (24, 12, 36), (24, 12, 8), (24, 12, None), (10, 20, 30), (6, 12)))
-            labels = tuple(wall(chance.choice(sizes), excluded=chance.random() < 0.4) for _ in range(chance.randint(1, 5)))
-            plain = [label.quantity for label in labels if label.quantity and not label.excluded and chance.random() < 0.85]
-            if not plain:
+            labels = [wall(chance.choice(sizes), excluded=chance.random() < 0.4) for _ in range(chance.randint(1, 5))]
+            quoted = [place for place, label in enumerate(labels) if label.quantity and not label.excluded and chance.random() < 0.85]
+            if not quoted:
                 continue
-            left, other = chance.sample(plain, len(plain)), []
+            left, lines = chance.sample(quoted, len(quoted)), []
             while left:
-                size, way = left.pop(), chance.random()
-                if way < 0.4 and left:
-                    size += math.fsum(left.pop() for _ in range(chance.randint(1, min(2, len(left)))))
-                elif way < 0.8:
+                held, way = {left.pop()}, chance.random()
+                if way < 0.3 and left:
+                    held |= {left.pop() for _ in range(chance.randint(1, min(2, len(left))))}
+                size = math.fsum(labels[place].quantity for place in held)
+                if 0.3 <= way < 0.6:
                     part = chance.choice([size / 2, size / 3, *(one for one in (*sizes, 4, 8, 16) if one and one < size)])
-                    other.append(part)
+                    lines.append((part, held))
                     size -= part
-                other.append(size)
-            was, now = scored(labels, plain), scored(labels, other)
-            if None not in (was, now) and sorted(plain) != sorted(other):
-                compared += 1
-                beside_kept_out += any(label.excluded for label in labels)
-                self.assertEqual(now, was, (labels, plain, other))
-        self.assertGreater(compared, 1500)
-        self.assertGreater(beside_kept_out, 500)
+                lines.append((size, held))
+            chance.shuffle(lines)
+            every = set(range(len(labels)))
+            links, only_these, figures = [held if chance.random() < 0.3 else every for _size, held in lines], set(), []
+            for asked in range(len(lines) + 1):
+                figures = EveryOrderTests.figures(tuple(labels), tuple(row(size) for size, _held in lines), links, only_these=only_these, asked_by_place=True)
+                if not isinstance(figures, list) or not figures:
+                    break
+                links[figures[0]] = lines[figures[0]][1]
+                only_these |= {figures[0]} if len(links[figures[0]]) > 1 else set()
+            if isinstance(figures, list):
+                # The list holds too many sizes.
+                self.assertEqual(figures, [])
+                continue
+            seen.update(scored=1, asked=asked > 0, beside_kept_out=any(label.excluded for label in labels), named=any(len(named) < len(every) for named in links))
+            wanted = sum(not label.excluded for label in labels)
+            self.assertEqual([figures[key].count for key in ("covered_matched", "left_out", "quantity_agrees", "unit_agrees", "wrong_matches", "duplicated_lines")],
+                             [len(quoted), wanted - len(quoted), len(quoted), len(quoted), 0, 0], (labels, lines, links, only_these))
+        for kind, least in (("scored", 6000), ("asked", 1500), ("beside_kept_out", 4000), ("named", 3000)):
+            self.assertGreater(seen[kind], least, kind)
 
 
 class RowIdScoreTests(ScoreCase):
@@ -1448,7 +1533,7 @@ class LabelStageTests(ScoreCase):
         self.assert_refused(f"scope labels.jobs[0].labels[1]{said}", [job(*tiny)], [result(*lines)], links)
         self.assert_refused(f"confirmed labels.jobs[0].labels[1]{said}", [job(*tiny)], [result(*lines)], links, stages=score.STAGES[2:])
         self.assert_refused(f"]{said}", [job(*objects)], [result(lines[0], line("b", "syn-001", 0.0000004, "sqm"))], links)
-        self.assertEqual(self.score(objects, [lines[0], line("b", "syn-001", 0.000001, "sqm")], links[0][2])["covered_matched"], measured(2, 2))
+        self.assertEqual(self.score(objects, [line("a", "syn-001", 24, "sqm"), line("b", "syn-001", 0.000001, "sqm")], links[0][2])["covered_matched"], measured(2, 2))
 
     def test_jobs_the_owner_has_not_confirmed_are_said(self) -> None:
         _code, _report, printed = self.run_score(

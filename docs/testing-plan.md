@@ -2249,15 +2249,17 @@ line fields.
   of seven lines, in every order, and on 5,000 larger mixes in shuffled orders,
   with like and unlike objects staff kept out. The sizes are not compared where
   the line that loses its price or row, or goes, is one the report counted as a
-  duplicate, or shares an object with an `only_these` line: the other line's
-  size can then be the right one. Covered and left out always are, except where
+  duplicate, shares an object with an `only_these` line, or makes up an object
+  staff kept out with another: the other line's size can then be the right one. Covered and left out always are, except where
   an added line is the first one, or the first with the right row, for an object:
   that line is not one too many.
-- A right quote scores the same with a line per object, with objects together in
-  one line or with one object in two, or it is asked about: 8,000 mixes, most
-  with objects staff kept out.
-- A line whose size does not settle which of its objects it is for is refused,
-  and naming one object or adding `only_these` is always accepted. A list with
+- A right quote scores as right with a line per object, with objects together in
+  one line or with one object in two, also where a person named the object of
+  some lines only: 8,000 mixes, most with objects staff kept out. Where the
+  scorer asks, the test answers as the refusal says until there is a score.
+- A list that can be read another way with no more lines out of place and other
+  figures is refused, whichever of its lines causes the doubt, and naming one
+  object or adding `only_these` is always accepted. A list with
   too many different sizes is refused, not left running, and so is a size too
   small to compare, with its place.
 - Lines for nothing in the renders are counted whether they have a row or not.

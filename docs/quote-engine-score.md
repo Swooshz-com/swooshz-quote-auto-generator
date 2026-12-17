@@ -254,22 +254,31 @@ exactly the size of one object kept out, and of no wanted one, is for that objec
 A right quote scores the same with a line per object, with some objects together in one line or with one object in
 several lines, or else the scorer asks. What staff kept out makes no difference to that.
 
-**When the scorer asks.** A guess could make the quote look better or worse than it is, so the scorer refuses a line
-that names several objects, and asks which it is for, when:
+**When the scorer asks.** A guess could make the quote look better or worse than it is. So the scorer also reads the
+lines in every other way, those that a person linked to one object included. A line is out of place in a reading when it
+is left over, or when it has not the size of its object although it has the size of one, or could make one up with
+others. (A size that fits nowhere is as wrong on one object as on another.) When another reading has no more lines out of
+place and gives another figure, only a person knows which is true: the scorer refuses the lines of that list that name
+several objects. For example:
 
-- its size could be read two ways that score differently: one line of 36 for walls of 36, 24 and 12 is the first, or the
-  other two together, and lines of 24 and 12 could be the 36 in two lines;
-- it has the size of none of them, nor of several together, and the lines and objects do not pair off one to one. One
-  line of 26 for walls of 24 and 12 could be the 24 read too large or both read short, and 14 and 10 for two walls of
-  24 could be one wall in two lines or two walls read short;
-- what staff kept out could be what it is for: 16 and 8 for a wall of 24 and a like one kept out;
-- a line of a wrong size stands beside one left over, or beside an object in several lines: 1, 1 and 3 for two groups of 2;
-- objects with different rows are in one list and their sizes do not pair them off;
-- a line left over could as well be one of those that fit;
-- the list holds too many different sizes to try them all. About twelve that all differ and fit take a few seconds;
-  round numbers that also add up to each other reach the limit sooner.
+- one line of 36 for walls of 36, 24 and 12 is the first, or the other two together, and lines of 24 and 12 could be the
+  36 in two lines;
+- 16 that you linked to a wall of 24, beside 8 linked to that wall and another of 8: the 24 in two lines, or the 24 read
+  as 16 and the 8;
+- one line of 26 for walls of 24 and 12 could be the 24 read too large, or both read short; 14 and 10 for two walls of
+  24 could be one wall in two lines, or two walls read short;
+- 16 and 8 for a wall of 24 and a like one kept out could be either;
+- 36 and 5 for walls of 24 and 12: both walls and a line too many, or a wrong size for each;
+- objects with different rows that nobody sized could have their rows the wrong way round.
 
-Naming one object per line, with `only_these` where a line is for several, always works.
+It also asks which object a line left over is on top of, where that decides whether a size is right, or where a line
+beside it that names others too could take its place. And it refuses a list that holds too many different sizes to try
+them all. About twelve that all differ and fit take a few seconds; round numbers that also add up to each other reach the
+limit sooner.
+
+Where each line names one object, the scorer takes your word for it, apart from a line that quotes enough for a like
+object too (step 6). Naming one object per line, with `only_these` where a line is for several, always works. The scorer picks without asking in two places only: a like object
+staff want goes before one they kept out, and without links the rows are compared as a set, which never counts for a gate.
 
 **Sizes.** A size is right when the lines that are right for the object hold exactly it; when none is right, when all
 its lines do. Lines without a price or with a wrong row do not add up: 14 with a price and 10 without are no wall of
@@ -284,7 +293,12 @@ only one left, and it can be the right one:
 
 - the object was charged twice (`duplicated_lines` counted it), and the customer now pays once. When the line that goes
   was the only one with a right row, `covered_matched` falls at the same time;
-- a person said one of the two is for several objects (`only_these`) and the other is for one of those.
+- a person said one of the two is for several objects (`only_these`) and the other is for one of those;
+- the two together were an object staff kept out, and the other has the size of one they want: of 30, 30 and 15 for a wall
+  of 30 and one of 60 kept out, a 30.
+
+An object with a size but no unit is no exception: where a line that gets worse could move off it, to one that has a unit,
+the scorer asks.
 
 A line added for an object that had none is not one too many. The object is no longer left out, and a right unit counts
 in `unit_agrees`. A line with the right row, for an object no line had it for, raises `covered_matched`. Both hold even when
