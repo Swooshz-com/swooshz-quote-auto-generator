@@ -199,6 +199,9 @@ class ProviderSourceSelectionTest(unittest.TestCase):
                         "description": CATALOG[0]["description"], "unit": "sqm", "section": "Surfaces"}]
                 chosen = self.browser(request, reference)
                 request["quote_basis_sections"] = chosen["sections"]
+                # Prices are asked for at Confirm, once staff have decided the other lines too.
+                for other in (other for section in chosen["sections"] for other in section["lines"] if other["id"] != "dimension-note"):
+                    other["tag"] = "Include"
                 self.fixture._ledger_sync(request)
                 selected = self.fixture._ledger_post(runner, headers, "/api/quote-sessions/pricing-selections",
                                                      {**request, "pricing_selections": chosen["pending"]})

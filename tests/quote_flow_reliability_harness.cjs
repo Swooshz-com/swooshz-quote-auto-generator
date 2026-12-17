@@ -191,7 +191,7 @@ async function generationOutputCases() {
     } else if(['operation','scope','epoch','target','auth','departure'].includes(outcome))assert.equal(st.outputRows[0].source_basis_line_id,'unrelated-sentinel');
     duplicateCases++;
   }
-  console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,provider_requests:0}));
+  console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,ai:'switched off'}));
 }
 
 async function generationContractCases() {
@@ -226,7 +226,7 @@ async function generationContractCases() {
       if(expected==='failed')assert.equal(result.files.length,0);
       assert.equal(c.state.outputRows[0].source_basis_line_id,'same');cases++;
     }
-  console.log(JSON.stringify({generation_contract_cases:cases,provider_requests:0}));
+  console.log(JSON.stringify({generation_contract_cases:cases,ai:'switched off'}));
 }
 
 async function resumedPdfStatusCases() {
@@ -496,7 +496,7 @@ async function lifecycleCases() {
     assert.equal(Boolean(s.authenticationRecoveryRequested), departure === "stopped");
     assert.equal(s.csrfToken, departure === "stopped" ? "" : "synthetic-token");
   }
-  console.log(JSON.stringify({ lifecycle_cases: cases, handler_events: "actual beforeunload/pagehide", provider_requests: 0 }));
+  console.log(JSON.stringify({ lifecycle_cases: cases, handler_events: "actual beforeunload/pagehide", ai: 'switched off' }));
 }
 
 (async () => {

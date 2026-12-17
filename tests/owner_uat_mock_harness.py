@@ -89,7 +89,7 @@ def serve(storage: str) -> int:
         # The provider path turns the AI's quantity_estimated flags into Est. marks before admission.
         if scenario.get('mark_estimates'): webapp.mark_ai_estimated_quantities(raw)
         mock_invocations += 1
-        (Path(sys.argv[2]).parent/'mock-provider-count.json').write_text(json.dumps({'mock_invocations':mock_invocations,'real_provider_calls':0})+'\n')
+        (Path(sys.argv[2]).parent/'mock-provider-count.json').write_text(json.dumps({'mock_invocations':mock_invocations,'ai':'switched off'})+'\n')
         return webapp.normalize_ai_draft(raw,payload,require_confidence=True,auth_session=auth_session)
     original_reader = webapp.read_dotenv_value
     webapp.read_dotenv_value = lambda name: 'ordinary-mock-only-no-network' if name == webapp.OPENROUTER_API_KEY_ENV_NAME else original_reader(name)

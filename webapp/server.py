@@ -111,6 +111,7 @@ from webapp.object_storage import (
     object_artifact_key,
     object_storage_provider_status,
     make_single_attempt_s3_get_object,
+    make_single_attempt_s3_put_object,
     s3_client_config,
 )
 from webapp.postgres_migrations import EXPECTED_TRIGGER_ROUTINE_LINKS
@@ -139,6 +140,7 @@ from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake, trade_know_how
 from webapp.duplicate_rows import DuplicateRowCheck
+from webapp.basis_confirmation import BasisConfirmation, BasisConfirmationRules
 from webapp.quote_outcome import QuoteOutcomeBuilder, QuoteOutcomeRules, outcome_counts
 from webapp.quote_engine import (
     PreparedDraftMedia,
@@ -650,8 +652,12 @@ RATE_LIMIT_OVERFLOW_BUCKETS: dict[str, list[float]] = {}
 RATE_LIMIT_LAST_PRUNE_AT = 0.0
 RATE_LIMIT_LOCK = threading.Lock()
 class ThreadingHTTPServer(_ThreadingHTTPServer):
-    """Own authentication state for exactly this running HTTP instance."""
-    def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, **kwargs):
+    """Own authentication state, and the composed Quotation API if any, for exactly this running HTTP instance."""
+    def __init__(self, *args, internal_auth=None, quote_api_admission=None, whats_new=None, quote_api=None,
+                 **kwargs):
+        self.quote_api = quote_api  # QuoteApiAssembly; None while the Quotation API switch is off.
+        if quote_api is not None:
+            quote_api_admission = quote_api.admission
         self.quote_api_admission = quote_api_admission if quote_api_admission is not None else QuoteApiAdmission()
         self.whats_new = whats_new if whats_new is not None else WhatsNewSource()
         self.internal_auth = internal_auth if internal_auth is not None else InternalAuthState()
@@ -659,6 +665,13 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
             internal_auth_policy() if internal_password_config_complete() else None
         )
         super().__init__(*args, **kwargs)
+        if quote_api is not None:
+            quote_api.start()  # Only once the port is bound.
+
+    def server_close(self):
+        super().server_close()
+        if self.quote_api is not None:
+            self.quote_api.close()
 
 AI_LOG_TRACKING_CONTEXT = threading.local()
 QUOTE_SPEND_CONTEXT = contextvars.ContextVar("quote_spend_operation", default=None)
@@ -683,6 +696,7 @@ ALLOWED_LOG_EVENTS = {
     "feedback_submission_failed",
     "forensic_persistence_failed",
     "forensic_reconciliation_failed",
+    "quote_api_runner_error",
     "quote_api_startup_refused",
     "generate_failed",
     "generate_needs_review",
@@ -2157,8 +2171,10 @@ def configured_object_storage_status() -> dict[str, Any]:
     return object_storage_provider_status({name: read_dotenv_value(name) for name in env_names})
 
 
-def configured_object_storage_backend(*, private_reads: bool = False) -> S3CompatibleObjectStorageBackend:
-    """Use the same provider settings for the optional deadline-bound read client."""
+def configured_object_storage_backend(
+    *, private_reads: bool = False, private_writes: bool = False,
+) -> S3CompatibleObjectStorageBackend:
+    """Use the same provider settings for the optional single-attempt private read and write clients."""
     status = configured_object_storage_status()
     if status.get("provider") != "s3_compatible" or not status.get("configured"):
         raise ObjectStorageConfigurationError("Object storage backend is not available.")
@@ -2177,11 +2193,15 @@ def configured_object_storage_backend(*, private_reads: bool = False) -> S3Compa
         private_get_object = None
         if private_reads:
             private_get_object = make_single_attempt_s3_get_object(boto3.client, **options)
+        private_put_object = None
+        if private_writes:
+            private_put_object = make_single_attempt_s3_put_object(boto3.client, **options)
         return S3CompatibleObjectStorageBackend(
             bucket=read_dotenv_value(OBJECT_STORAGE_BUCKET_ENV_NAME),
             client=client,
             status=status,
             private_get_object=private_get_object,
+            private_put_object=private_put_object,
         )
     except Exception as exc:
         raise ObjectStorageConfigurationError("Object storage backend is not available.") from exc
@@ -5980,7 +6000,8 @@ def row_quantity_parts(row: dict[str, Any]) -> dict[str, Any]:
     authority = row.get("pricing_authority") if isinstance(row.get("pricing_authority"), dict) else {}
     context = authority.get("context") if isinstance(authority.get("context"), dict) else {}
     settled = (context.get("description"), row.get("pricing_reference_description"), row.get("catalog_description"))
-    if words and any(isinstance(value, str) and canonical_pricing_authority_text(value) == words for value in settled):
+    if words and any(isinstance(value, str)
+                     and canonical_pricing_authority_text(clean_customer_quote_line_text(value)) == words for value in settled):
         return {"text": words, "quantity": clean_text(row.get("quantity")),
                 "unit": normalize_pricing_unit(row.get("unit")), "from_text_prefix": False}
     return normalized_line_text_quantity_parts(row.get("description"), row.get("quantity"), row.get("unit"))
@@ -6829,6 +6850,13 @@ def pricing_authority_reference_identity(reference_authority: dict[str, Any] | N
     )
 
 
+def pricing_authority_catalog_name(catalog_item: dict[str, Any] | None) -> str:
+    """The item's name exactly as the pricing reference holds it, which the page and the Excel generator compare with.
+    The catalogue lookup cleans `description` for quotes ("m2" to "sqm") and keeps the saved name beside it."""
+    item = catalog_item or {}
+    return canonical_pricing_authority_text(item.get("pricing_reference_description") or item.get("description"))
+
+
 def build_pricing_authority(
     variant: str,
     row: dict[str, Any],
@@ -6860,7 +6888,7 @@ def build_pricing_authority(
                 "catalog_item_id": item_id,
                 "catalog_digest": digest,
                 "catalog_section": canonical_pricing_authority_text((catalog_item or {}).get("section")) or "General",
-                "catalog_description": canonical_pricing_authority_text((catalog_item or {}).get("description")),
+                "catalog_description": pricing_authority_catalog_name(catalog_item),
                 "catalog_unit": canonical_pricing_authority_unit(catalog_item_unit_hint(catalog_item)),
             })
             if not source or not reference_id or not digest or not item_id:
@@ -6954,7 +6982,7 @@ def normalize_pricing_authority(
             return None
         actual_id = clean_text((catalog_item or {}).get("id"))
         actual_price = pricing_reference_sale_unit_price(catalog_item or {})
-        actual_description = canonical_pricing_authority_text((catalog_item or {}).get("description"))
+        actual_description = pricing_authority_catalog_name(catalog_item)
         actual_unit = canonical_pricing_authority_unit(catalog_item_unit_hint(catalog_item))
         actual_section = canonical_pricing_authority_text((catalog_item or {}).get("section")) or "General"
         selected_catalog_id = clean_text(row.get("pricing_keyword"))
@@ -17685,6 +17713,7 @@ class DatabaseSqagStorage:
             raise SqagStorageAccessError("You do not have permission to perform this action.", status=403, reason="quote_session_not_editable")
         if draft_precondition:
             draft_precondition.require_current(existing)
+        require_confirmable_basis(patch, existing, lambda source_id: self._read_quote_session_metadata(source_id)[0])
         if isinstance(patch.get("draft_files"), list):
             quote_session_draft_files(patch)
         expected_unchanged_drafts = None
@@ -23518,7 +23547,8 @@ REVISE_LINE_NO_LINE_MESSAGE = "Select a quote basis line and use Re to change it
 REVISE_LINE_STALE_MESSAGE = "This line has changed since it was selected. Close Re, open it again on the line and resend."
 BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable"
 BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = (
-    "The AI reply could not be used, so the line was not changed. Please say the change another way."
+    "The AI reply could not be used, so the line was not changed. Please say the change another way. "
+    "To change the quantity, you can also click it on the line and type it."
 )
 
 
@@ -23752,63 +23782,127 @@ def revise_operator_messages(payload: dict[str, Any]) -> list[str]:
             *(clean_multiline(turn.get("operator")) for turn in revise_conversation_turns(payload))]
 
 
-def revise_named_units(words: str) -> list[str]:
-    """What the one or two words at the start of `words` count, when the row readers know them as a unit."""
-    first = re.match(r"\s*([^\W\d_][\w.^\u00b2]*)(?:\s+([^\W\d_][\w.^\u00b2]*))?", words)
+REVISE_METRE_RE = re.compile(r"\bmet(?:re|er)s?\b", re.IGNORECASE)
+REVISE_UNIT_RE = re.compile(r"\s*([^\W\d_][\w.^\u00b2]*)(?:\s+([^\W\d_][\w.^\u00b2]*))?")
+# Number words only say that staff asked for a size the reply did not give; a size to bill is typed in digits.
+REVISE_NUMBER_WORDS = {word: value for value, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen".split())} | {word: 10 * value for value, word in enumerate(
+        "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)} | {"hundred": 100, "thousand": 1000}
+REVISE_WORDED_NUMBER_RE = re.compile(
+    r"\b(?:{0})(?:(?:\s+and\s+|[\s-]+)(?:{0}))*\b".format("|".join(REVISE_NUMBER_WORDS)), re.IGNORECASE)
+
+
+def revise_unit_at(words: str) -> tuple[str, int]:
+    """What the one or two words at the start of `words` count, when the row readers know them as a unit, and where
+    the unit ends; ("", 0) otherwise."""
+    first = REVISE_UNIT_RE.match(words)
     if not first:
-        return []
-    spellings = [first.group(1), *([f"{first.group(1)} {first.group(2)}"] if first.group(2) else [])]
-    counts = [pricing_unit_quantity_basis(normalize_quantity_prefix_unit(spelling.replace(".", ""))) for spelling in spellings]
-    return [basis for basis in counts if not basis.startswith("other:")]
+        return "", 0
+    spellings = [(first.group(1), first.end(1))]
+    if first.group(2):
+        spellings.insert(0, (f"{first.group(1)} {first.group(2)}", first.end(2)))
+    for spelling, end in spellings:
+        spelling = REVISE_METRE_RE.sub("m", spelling.replace(".", ""))
+        counts = pricing_unit_quantity_basis(normalize_quantity_prefix_unit(re.sub(r"(?i)^square m\b", "sqm", spelling)))
+        if not counts.startswith("other:"):
+            return counts, end
+    return "", 0
+
+
+def revise_units_named(message: str) -> set[str]:
+    """What staff say a note counts, in a message that gives no size. "no" and "unit" name none. "set", "lot" and
+    "piece" are also plain English ("set it to sqm"), so they count only where no other unit is named."""
+    clear, plain, at = set(), set(), 0
+    for word in re.finditer(r"(?<!['\u2019])\b[^\W\d_]+", message):
+        counts, end = revise_unit_at(message[word.start():])
+        if word.start() < at or not counts or word.group().lower() in {"no", "unit", "units"}:
+            continue
+        at = word.start() + end
+        (plain if word.group().lower() in {"set", "lot", "piece"} else clear).add(counts)
+    return clear or plain
 
 
 def revise_sizes_in(text: Any) -> list[tuple[Decimal, str]]:
     """Each number in the text with what it counts: the unit written after it, or "" when no known unit is."""
     cleaned = clean_multiline(text)
-    sizes = []
-    for match in REVISE_LINE_NUMBER_RE.finditer(cleaned):
-        units = revise_named_units(cleaned[match.end():])
-        sizes.append((Decimal(match.group().replace(",", "")), units[-1] if units else ""))
-    return sizes
+    return [(Decimal(match.group().replace(",", "")), revise_unit_at(cleaned[match.end():])[0])
+            for match in REVISE_LINE_NUMBER_RE.finditer(cleaned)]
+
+
+def revise_worded_numbers(text: Any) -> set[Decimal]:
+    """The numbers written in words ("thirty-six sqm" is 36). A "one" before no unit is no number ("this one")."""
+    cleaned = clean_multiline(text)
+    numbers = set()
+    for match in REVISE_WORDED_NUMBER_RE.finditer(cleaned):
+        words = [word for word in re.split(r"[\s-]+", match.group().lower()) if word != "and"]
+        if words == ["one"] and not revise_unit_at(cleaned[match.end():])[0]:
+            continue
+        total = group = 0
+        for value in map(REVISE_NUMBER_WORDS.get, words):
+            if value == 1000:
+                total, group = total + (group or 1) * value, 0
+            else:
+                group = (group or 1) * value if value == 100 else group + value
+        numbers.add(Decimal(total + group))
+    return numbers
 
 
 def revise_note_size(
     payload: dict[str, Any], current_line: dict[str, Any], replacement_line: dict[str, Any], quantity: Decimal | None, unit: str,
 ) -> tuple[Decimal | None, str]:
     """The size a reply sets on a note: the whole size staff asked for, (None, "") to leave the note's size as it is, or
-    a refusal where their message does not settle it. Never a part of a size.
+    a refusal where their message does not settle it. Never a part of a size, nor the new words without it.
 
     A note's words often hold a size that is not one to bill, and the AI may move it into the fields of a reply that
     only changes words. So a size counts when staff typed its number and no other unit with it, and the number did not
-    go into the new words. A note's first size comes with no new words, and the size its words already hold counts
-    only when staff write it out and change nothing else.
+    go into the new words. A new unit for the size the note has counts when staff named that unit and no other number.
+    A note's first size comes with no new words, and the size its words already hold counts only when staff write it
+    out and change nothing else.
     """
     sized = not is_unsized_note_line(current_line)
     current_quantity = revise_line_quantity_number(current_line.get("quantity")) if sized else None
     current_unit = normalize_pricing_unit(current_line.get("unit")) or "nos"
-    wanted = quantity if quantity is not None else current_quantity
-    if wanted is None or (quantity is None and not unit):
-        return None, ""
-    unit = unit or current_unit
-    counts = pricing_unit_quantity_basis(unit)
     messages = revise_operator_messages(payload)
-    typed = [named for message in messages for number, named in revise_sizes_in(message) if number == wanted]
+    asked = {number for message in messages for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
     old_text, new_text = (clean_text(line.get("text")).lower() for line in (current_line, replacement_line))
     old_sizes, new_sizes = revise_sizes_in(old_text), revise_sizes_in(new_text)
+    tag = replacement_line.get("tag")
+
+    def keep_size() -> tuple[None, str]:
+        """The reply changes words or the tag only. A number staff gave that is nowhere on the line then is a size the
+        reply left out, and so is a new size at the start of a sized note's words. A line staff exclude bills nothing."""
+        held = {number for number, _unit in (*old_sizes, *new_sizes)} | {current_quantity}
+        held |= revise_worded_numbers(old_text) | revise_worded_numbers(new_text)
+        own_size, new_size = leading_quantity_prefix(old_text), leading_quantity_prefix(new_text)
+        resized = sized and own_size and new_size and any(own_size[key] != new_size[key] for key in ("quantity", "unit"))
+        if (asked - held or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude"):
+            revise_line_refused("note_size_unconfirmed")
+        return None, ""
+
+    wanted = quantity if quantity is not None else current_quantity
+    if wanted is None or (quantity is None and not unit):
+        return keep_size()
+    unit = REVISE_METRE_RE.sub("m", unit or current_unit)
+    counts = pricing_unit_quantity_basis(unit)
+    typed = [named for message in messages for number, named in revise_sizes_in(message) if number == wanted]
     in_new_words = any(size[0] == wanted and new_sizes.count(size) > old_sizes.count(size) for size in new_sizes)
     if (wanted, counts) == (current_quantity, pricing_unit_quantity_basis(current_unit)) and (
             in_new_words or counts in typed or not any(typed)):
-        return None, ""  # the size the note has now, said again
-    named = counts in typed or (wanted == current_quantity and any(
-        counts in revise_named_units(message[word.start():]) for message in messages for word in re.finditer(r"\b[^\W\d_]", message)))
+        return keep_size()  # the size the note has now, said again
+    named = counts in typed
+    if not named and wanted == current_quantity and asked <= {current_quantity}:
+        units = set().union(*map(revise_units_named, messages)) - {pricing_unit_quantity_basis(current_unit)}
+        # A unit the row readers do not know ("rolls") counts as staff wrote it.
+        named = units == {counts} or not units and counts.startswith("other:") and any(
+            re.search(rf"(?i)\b{re.escape(unit)}\b", message) for message in messages)
 
     if (wanted, counts) in old_sizes:
-        tag = replacement_line.get("tag")
         if named and new_text == old_text and (
                 tag is None or normalize_basis_tag(tag) == normalize_basis_tag(current_line.get("tag"))):
             return wanted, unit
-        if not named and (in_new_words or not typed):
-            return None, ""
+        if not named and (in_new_words or wanted not in asked):
+            return keep_size()
     elif not in_new_words and (named or "" in typed):
         own_size = leading_quantity_prefix(old_text)
         if sized or new_text in {old_text, own_size["text"] if own_size else old_text}:
@@ -25444,6 +25538,7 @@ PRICING_LEDGER_MAX_ANALYSES = 20
 QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS = 200
 PRICING_ANALYSIS_SEAL_MAX_ROWS = QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
 PRICING_SELECTION_MAX = 100
+BASIS_LINES_UNDECIDED_MESSAGE = "Resolve all review lines before confirming quotation basis."
 PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again."
 PRICING_LEDGER_LOCKS: dict[tuple[str, str], threading.RLock] = {}
 PRICING_LEDGER_LOCKS_LOCK = threading.Lock()
@@ -26172,6 +26267,57 @@ class PricingSelectionConflict(Exception):
         super().__init__("Pricing selection is stale.")
         self.refusals = refusals
         self.public_ledger = public_ledger
+
+
+class BasisLinesUndecided(PricingSelectionConflict):
+    """A Confirm refused because a Quote Basis line is undecided; nothing was saved (`webapp/basis_confirmation.py`)."""
+
+
+def basis_lines_undecided_answer() -> dict[str, Any]:
+    """The refusal every route gives.
+
+    A page opened before an update knows only `quote_draft_stale`: it stops there and asks staff to reopen the
+    quote, where any other answer lets it go on to Output. This page reads `basis_undecided` and says the message.
+    """
+    return {"status": "conflict", "reason_code": "quote_draft_stale", "basis_undecided": True,
+            "error_code": "NEEDS_INPUT", "errors": [BASIS_LINES_UNDECIDED_MESSAGE]}
+
+
+BASIS_CONFIRMATION = BasisConfirmation(BasisConfirmationRules(
+    read_lines=normalize_basis_lines,
+    split_text=multiline_list,
+    tag=normalize_basis_tag,
+    is_booth_fact=is_informational_dimension_basis_line,
+    text_keys=QUOTE_BASIS_KEYS,
+))
+
+
+def copied_quote_draft(patch: dict[str, Any], read_metadata: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    """The saved draft of the quote a new one was copied from, or {} when it names none this user can open.
+
+    A page opened before an update does not name the source, but its copy still holds the source's Customer step."""
+    draft = patch.get("draft_state") if isinstance(patch.get("draft_state"), dict) else {}
+    checkpoint = draft.get("customerStepCheckpoint") if isinstance(draft.get("customerStepCheckpoint"), dict) else {}
+    own_id = safe_quote_session_id(patch.get("session_id"), "")
+    source_id = safe_quote_session_id(patch.get("copied_from_session_id") or checkpoint.get("sessionId"), "")
+    if not source_id or source_id == own_id:
+        return {}
+    source = read_metadata(source_id).get("draft_state")
+    return source if isinstance(source, dict) else {}
+
+
+def require_confirmable_basis(
+    patch: dict[str, Any], existing: dict[str, Any], read_metadata: Callable[[str], dict[str, Any]],
+) -> None:
+    """Every write of a quote's draft asks this before it changes anything (#334)."""
+    draft = patch.get("draft_state")
+    if not isinstance(draft, dict) or not draft.get("basisConfirmed"):
+        return
+    saved = existing.get("draft_state") if isinstance(existing, dict) else None
+    if BASIS_CONFIRMATION.refuses_save(
+        quote_session_draft_state(patch), saved, lambda: copied_quote_draft(patch, read_metadata),
+    ):
+        raise BasisLinesUndecided([], public_pricing_ledger(existing or {}))
 
 
 def pricing_selection_requests(value: Any) -> list[dict[str, Any]] | None:
@@ -26909,6 +27055,8 @@ def apply_pricing_selections(
         ]
         if stale:
             raise PricingSelectionConflict(stale, public_pricing_ledger(existing))
+        if BASIS_CONFIRMATION.refuses_pricing(quote_session_draft_state(quote_session_patch_payload(payload))):
+            raise BasisLinesUndecided([], public_pricing_ledger(existing))
         reference = pricing_authority_reference_identity(exact_pricing_reference_authority(payload, auth_session=auth_session))
         lookup = pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session)
         staged = None
@@ -33142,6 +33290,7 @@ def create_or_update_quote_session(
     existing = read_quote_session_metadata(resolved_session_id)
     if draft_precondition:
         draft_precondition.require_current(existing or {})
+    require_confirmable_basis(patch, existing, read_quote_session_metadata)
     transaction = LocalQuoteSessionTransaction(
         session_id=resolved_session_id,
         session_directory=quote_session_dir(resolved_session_id),
@@ -36110,7 +36259,9 @@ def generation_superseded(job_id: str) -> dict[str, Any]:
     }
 
 
-def generation_draft_conflict(job_id: str) -> dict[str, Any]:
+def generation_draft_conflict(job_id: str, conflict: PricingSelectionConflict | None = None) -> dict[str, Any]:
+    if isinstance(conflict, BasisLinesUndecided):
+        return {**basis_lines_undecided_answer(), "job_id": job_id, "status": "failed"}
     return {
         "job_id": job_id, "status": "failed", "reason_code": "quote_draft_stale",
         "errors": [PRICING_SELECTION_STALE_MESSAGE],
@@ -36881,8 +37032,8 @@ def _run_quote_job(
             )
         except GenerationSuperseded:
             result = generation_superseded(job_id)
-        except PricingSelectionConflict:
-            result = generation_draft_conflict(job_id)
+        except PricingSelectionConflict as exc:
+            result = generation_draft_conflict(job_id, exc)
         except SqagStorageAccessError as exc:
             storage_error = storage_access_error_payload(exc)
             result["_forensic_transient_files"] = copy.deepcopy(
@@ -38045,6 +38196,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     operation_route=parsed.path,
                     purpose="quote_session_saved",
                 )
+            except BasisLinesUndecided:
+                self.send_json(basis_lines_undecided_answer(), status=409)
+                return
             except PricingSelectionConflict:
                 self.send_json({"status": "conflict", "reason_code": "quote_draft_stale",
                                 "errors": [PRICING_SELECTION_STALE_MESSAGE]}, status=409)
@@ -38537,6 +38691,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         try:
             result = apply_pricing_selections(resolved_payload, selections, storage, auth_session=self.current_auth_session())
+        except BasisLinesUndecided:
+            self.send_json(basis_lines_undecided_answer(), status=409)
+            return
         except PricingSelectionConflict as exc:
             self.send_json({
                 "status": "conflict",
@@ -39870,7 +40027,8 @@ def check_quote_api_startup_readiness() -> bool:
                 connection.execute("set local transaction_timeout = '10s'")
                 connection.execute("set local search_path = pg_catalog, public")
                 require_postgres_session_role(connection, SQAG_RUNTIME_DATABASE_ROLE)
-                ready = verify_quote_api_readiness(connection, PROJECT_ROOT / "migrations")
+                ready = verify_quote_api_readiness(
+                    connection, PROJECT_ROOT / "migrations", require_service_custody=True)
             finally:
                 connection.close()
             if ready:
@@ -39880,13 +40038,28 @@ def check_quote_api_startup_readiness() -> bool:
     except Exception:
         reason = "runtime_check_failed"
         operator_message = "Verify the runtime database connection, role and ordered migrations."
-    reference = new_error_reference()
-    write_local_log("quote_api_startup_refused", {"reason": reason, "error_reference": reference})
-    safe_stderr(
-        "Refusing to start the Quotation API because PostgreSQL readiness could not be verified. "
-        f"{operator_message} Reference {reference}.\n"
-    )
+    refuse_quote_api_startup(reason, "PostgreSQL readiness could not be verified", operator_message)
     return False
+
+
+def refuse_quote_api_startup(reason: str, problem: str, operator_message: str, exc: Exception | None = None) -> None:
+    """Tell the operator, with a reference that matches the content-free log entry."""
+    reference = new_error_reference()
+    write_local_log("quote_api_startup_refused", unexpected_error_log_details(reference, exc, reason=reason))
+    safe_stderr(f"Refusing to start the Quotation API because {problem}. {operator_message} Reference {reference}.\n")
+
+
+def composed_quote_api() -> Any | None:
+    """The Quotation API composed for this process, or None after telling the operator why not."""
+    # Imported here: it builds on this module, and nothing loads it while the switch is off.
+    from webapp.quote_api_composition import QuoteApiAssembly
+
+    try:
+        return QuoteApiAssembly.from_server(sys.modules[__name__])
+    except Exception as exc:
+        refuse_quote_api_startup("composition_failed", "its parts could not be set up",
+                                 "Verify the object storage and Quotation API settings.", exc)
+        return None
 
 
 def main() -> int:
@@ -39926,7 +40099,8 @@ def main() -> int:
             "provider settings before starting APP_MODE=deploy.\n"
         )
         return 2
-    if flag_enabled(os.environ.get(SERVICE_FLAG)) and not check_quote_api_startup_readiness():
+    quote_api_enabled = flag_enabled(os.environ.get(SERVICE_FLAG))
+    if quote_api_enabled and not check_quote_api_startup_readiness():
         return 2
     if configured_app_mode() == "deploy" and health_status(force_dependency_probe=True).get("status") != "ok":
         safe_stderr(
@@ -39949,7 +40123,13 @@ def main() -> int:
         write_local_log("forensic_reconciliation_failed", unexpected_error_log_details(error_reference, exc))
         if configured_app_mode() == "deploy":
             return 2
-    server = ThreadingHTTPServer((args.host, args.port), QuoteRunnerHandler)
+    quote_api = {}
+    if quote_api_enabled:
+        assembly = composed_quote_api()
+        if assembly is None:
+            return 2
+        quote_api["quote_api"] = assembly
+    server = ThreadingHTTPServer((args.host, args.port), QuoteRunnerHandler, **quote_api)
     server_address = getattr(server, "server_address", ())
     if isinstance(server_address, tuple) and len(server_address) >= 2:
         bound_host, bound_port = server_address[:2]
@@ -39968,4 +40148,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The app starts as `python webapp/server.py`. The quote service imports webapp.server by name, so
+    # without this it would load a second copy with its own locks (PDFIUM_LOCK) and request contexts.
+    sys.modules["webapp.server"] = sys.modules[__name__]
     raise SystemExit(main())

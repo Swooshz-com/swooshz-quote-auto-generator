@@ -277,6 +277,8 @@ try {
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (!browserBoundary.admit(url.href)) return route.abort("blockedbyclient");
+    // Logged when the page sends it: a check that nothing was sent must not miss a request still held or delayed below.
+    network.push({ at: Date.now(), method: route.request().method(), path: url.pathname });
     if (url.pathname === "/api/jobs" && route.request().method() === "POST"
       && ["generate", "generate_pdf"].includes(route.request().postDataJSON()?.type)) generationRequests += 1;
     if (exportPollGate && !exportPollGate.jobId && url.pathname.startsWith("/api/jobs/") && route.request().method() === "GET") {
@@ -302,7 +304,6 @@ try {
     if (latencyMs > 0 && route.request().method() === "POST" && ["/api/line-items/normalize", "/api/quote-sessions", "/api/quote-sessions/pricing-selections"].includes(url.pathname)) {
       await new Promise((resolve) => setTimeout(resolve, latencyMs));
     }
-    network.push({ at: Date.now(), method: route.request().method(), path: url.pathname });
     return route.continue();
   });
   await page.addInitScript(() => {
@@ -507,6 +508,7 @@ try {
 
   // U2: tick / cross / possible-match responsiveness on the large basis.
   const fillers = cases.filter((entry) => entry.kind === "filler");
+  const networkBeforeClicks = network.length;
   for (const [index, entry] of fillers.entries()) {
     const draft = draftLines.find((line) => line.id === entry.id);
     if (index % 3 === 0 && draft?.matches.length) await timedClick(page, await possibleMatchControl(page, entry.id, draft.matches[0]), "possible_match", timings);
@@ -602,6 +604,10 @@ try {
   // The preparing state must paint before the (delayed) normalisation round trip can finish.
   assert(latencyMs < 500 || preparingVisibleMs < latencyMs, "preparing state waited for network work", result.confirm);
   assert(timings.every((sample) => !sample.requests.some((entry) => entry.endsWith("/api/line-items/normalize") || entry.endsWith("/api/quote-sessions/pricing-selections"))), "a basis click waited on normalisation", timings.map((sample) => sample.requests));
+  // Nor after a click was timed, or from a click that was not: only Confirm sends the lines to be priced.
+  const pricedBeforeConfirm = network.slice(networkBeforeClicks, networkBefore).filter((entry) => entry.method === "POST"
+    && ["/api/line-items/normalize", "/api/quote-sessions/pricing-selections"].includes(entry.path));
+  assert(pricedBeforeConfirm.length === 0, "a basis click sent the lines to be priced before Confirm", pricedBeforeConfirm);
   // A save of this same tab is never reported as a change from another tab.
   assert(result.selectionStatuses.length === 1 && result.selectionStatuses[0] === 200, "single-tab Confirm selection was refused", result.selectionStatuses);
   // The selection clicks become prices only through one server-recorded selection request at Confirm.
@@ -759,9 +765,9 @@ try {
       assert(generationRequests === resumeBefore.generationRequests, "resume started another generation");
       assert(metadata.publication?.active_publication_id === resumeBefore.publicationId, "resume changed committed publication");
       assert(JSON.stringify((await fs.readdir(dirs.output)).sort()) === JSON.stringify(resumeBefore.outputDirectories), "resume created another output directory");
-      assert(JSON.stringify(provider) === JSON.stringify(resumeBefore.provider) && provider.real_provider_calls === 0, "resume changed provider counters", provider);
+      assert(JSON.stringify(provider) === JSON.stringify(resumeBefore.provider) && provider.ai === "switched off", "resume changed provider counters", provider);
       result.resumeExport = { status: "PASS", generationRequests, publicationUnchanged: true, outputDirectoriesUnchanged: true,
-        providerUnchanged: true, strictMarkerPreserved: true, realProviderCalls: 0, freshProtectedBytes: protectedBytes.length };
+        providerUnchanged: true, strictMarkerPreserved: true, ai: "switched off", freshProtectedBytes: protectedBytes.length };
     }
     // Bind each amount to its own workbook row (description + quantity) and check the totals block.
     const quantityText = (quantity, unit) => String(quantity) + " " + unit;

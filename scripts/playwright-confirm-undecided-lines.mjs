@@ -1,7 +1,8 @@
 // Confirm is refused while any line is undecided, also on a quote that already has an Excel (#569): Re-Analyse puts
 // the lines back to Confirm, and a Confirm with only some decided would leave the others out of Output and the next
 // Excel. A finished quote still opens, moves between steps, duplicates and generates as before, also an older one
-// whose saved lines look undecided. Synthetic data, loopback only, no paid AI.
+// whose saved lines look undecided. The server refuses such a Confirm too (#334), so a page opened before an update,
+// which lacks the page's own check, cannot drop a line. Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -66,6 +67,52 @@ const checkRefused = async (page, message) => {
   assert(seen.step === "basis", message + ": Confirm went through with undecided lines", seen);
   same(await page.evaluate(() => JSON.stringify([state.outputRows, state.downloadFile])), before, message + ": a refused Confirm changed the quote");
 };
+// A page whose own check lets every Confirm through, so the server decides. One opened "before the update" it does not know
+// the server's reason either: it shows its message for a quote it can no longer save to.
+const pageWithoutItsCheck = async ({ beforeTheUpdate }) => {
+  const change = (source, from, to) => {
+    assert(source.includes(from), "app.js no longer holds " + from);
+    return source.replaceAll(from, to);
+  };
+  const check = "function basisConfirmBlockReason(sections = state.quoteBasisSections) {";
+  let source = change(await fs.readFile("webapp/static/app.js", "utf8"), check, check + ' if (!quoteCommercialReviewRequired()) return "";');
+  if (beforeTheUpdate) source = change(source, "basis_undecided", "not_known_yet");
+  const page = await run.signedInPage();
+  await page.route(/\/static\/app\.js/, (route) => route.fulfill({ contentType: "text/javascript", body: source }));
+  await page.reload();
+  await page.locator("#newQuoteButton").waitFor({ state: "visible", timeout: 30000 });
+  return page;
+};
+// Presses Confirm on such a page and returns the text it then shows; the saved quote must not change by a byte.
+const confirmRefusedByServer = async (page, quoteId, message) => {
+  await run.openPanel(page, "basis");
+  await idle(page);
+  assert(await undecided(page) > 0, message + ": no line is undecided");
+  const saved = await fs.readFile(run.recordPath(quoteId), "utf8");
+  const answer = page.waitForResponse((response) => response.request().method() === "POST" && response.status() === 409, { timeout: 60000 });
+  await page.locator("#sideNextButton").click({ force: true });
+  const body = await (await answer).json();
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+  same(body.errors, [REFUSAL], message + ": the server gave another reason");
+  same(await fs.readFile(run.recordPath(quoteId), "utf8"), saved, message + ": a refused Confirm changed the saved quote");
+  return page.evaluate(() => document.body.innerText);
+};
+// A page that knows the server's reason says it on screen with its code on every press, the third after the X.
+const saysWhyOnEveryPress = async (page, quoteId, message) => {
+  for (const press of ["first", "second", "third, after the X"]) {
+    if (press.startsWith("third")) await page.locator("#stepMessagePopupClose").click();
+    await confirmRefusedByServer(page, quoteId, message);
+    const said = await page.evaluate(() => {
+      const box = document.querySelector("#stepMessagePopup");
+      const rect = box.getBoundingClientRect();
+      return { step: state.activeSidePanel, text: box.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim(),
+        onScreen: box.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && rect.top >= 0 && rect.left >= 0
+          && rect.bottom <= innerHeight && rect.right <= innerWidth
+          && box.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)) };
+    });
+    same(said, { step: "basis", text: "Rows need a decision. " + REFUSAL + " Code: NEEDS_INPUT.", onScreen: true }, message + ": the " + press + " press does not say why on screen");
+  }
+};
 const toDashboard = async (page) => {
   await idle(page);
   await page.locator("#backToDashboardButton").click();
@@ -106,6 +153,19 @@ try {
   assert(await page.evaluate(() => Boolean(state.downloadFile)), "the quote lost its Excel before Confirm");
   await checkRefused(page, "after Re-Analyse");
   result.refusedAfterReAnalyse = { undecided: await undecided(page) };
+  await page.context().close();
+
+  // The same quote in a page opened before the update: the server refuses, nothing is saved and staff are told to
+  // reopen it.
+  page = await pageWithoutItsCheck({ beforeTheUpdate: true });
+  await run.openDashboardQuote(page, quoteId);
+  assert((await confirmRefusedByServer(page, quoteId, "before the update")).includes("Quote not saved"), "a page opened before the update did not stop");
+  await page.context().close();
+  // A page that knows the reason says it and can go on: the same page then decides the lines and confirms.
+  page = await pageWithoutItsCheck({ beforeTheUpdate: false });
+  await run.openDashboardQuote(page, quoteId);
+  await saysWhyOnEveryPress(page, quoteId, "after the update");
+  assert(!(await page.evaluate(() => document.body.innerText)).includes("Quote not saved"), "the page that knows the reason asked to reopen the quote");
 
   // Once every line is decided, Confirm goes through and Output holds every line again.
   await decideEveryLine(page);
@@ -141,6 +201,19 @@ try {
   // Confirm would leave those two lines out of its Output, so it is refused and the saved rows stay.
   await run.openPanel(page, "basis");
   await checkRefused(page, "on the older quote");
+  // Nor can a page without the check replace its saved Output with fewer rows.
+  // A page that stays open after the refusal saves the quote as not confirmed, so the saved quote is put back for the next steps.
+  const confirmed = await fs.readFile(run.recordPath(quoteId));
+  for (const beforeTheUpdate of [true, false]) {
+    const other = await pageWithoutItsCheck({ beforeTheUpdate });
+    await run.openDashboardQuote(other, quoteId);
+    if (beforeTheUpdate) {
+      const shown = await confirmRefusedByServer(other, quoteId, "on the older quote, before the update");
+      assert(shown.includes("Quote not saved"), "the refusal was not shown on the older quote", shown.slice(0, 2000));
+    } else await saysWhyOnEveryPress(other, quoteId, "on the older quote, after the update");
+    await other.context().close();
+  }
+  await fs.writeFile(run.recordPath(quoteId), confirmed);
 
   // Its copy opens at Output with every row: the decided ones priced for the copy, the undecided catalogue one asking
   // for its price.

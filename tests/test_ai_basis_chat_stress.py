@@ -287,7 +287,7 @@ WALL = "Feature wall 4m W x 3m H with laminate finish"
 SPOT = "[ nos. 10W LED Spotlight ] - Ceiling spotlights over the counter."
 STOOL = "[ White Backless Reception Stool ] - White backless reception stools, arranged two at each reception counter."
 NEW_DOOR = "White flush hinged door with digital keypad lock for the utility store."
-UNUSABLE_REPLY_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way."
+UNUSABLE_REPLY_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it."
 TOO_LONG = "Please keep the message to 1,000 characters or fewer."
 STALE = "This line has changed since it was selected. Close Re, open it again on the line and resend."
 

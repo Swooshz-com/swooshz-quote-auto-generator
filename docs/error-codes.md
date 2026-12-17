@@ -73,7 +73,7 @@ technical text) or **log only**. Every row now shows a code and a message, excep
 | Start Analysis | No booth renders, or files with no booth in them | Message only | DESIGN_REQUIRED |
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
-| Quote Basis | Confirm refused: lines to decide, too many selections, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
+| Quote Basis | Confirm refused, by the page or the server: lines to decide, too many selections, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
 | Upload, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
 | Quote Basis | Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
@@ -178,7 +178,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Sessions could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
 | `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | 1 | Its code is added where it is shown |
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
-| `The AI reply could not be used, so the line was not changed. Please say the change another way.` | 1 | Its code is added where it is shown |
+| `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | 1 | Its code is added where it is shown |

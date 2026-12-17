@@ -91,12 +91,12 @@ Missing or ambiguous configuration blocks work without a bundled/default fallbac
 
 ## Disabled admission boundary
 
-The HTTP server implements admission scaffolding only. There is no production
-credential registry, quote engine, resource repository, replay store or queue
-behind v1. Even valid synthetic admission returns 503 CAPACITY_UNAVAILABLE,
-before reading a body or accepting work. Tests alone inject an in-memory registry.
-The remaining endpoint, schema, quota and publication behaviour below is a
-contract proposal, not implemented functionality.
+The HTTP server implements admission only: no v1 operation is served yet. Even valid
+admission returns 503 CAPACITY_UNAVAILABLE, before reading a body or accepting work.
+With the service switch off there is no credential registry, quote engine, replay
+store or queue behind v1 either; with it on, startup composes them (see
+[Startup composition](#startup-composition)) but no HTTP operation reaches them.
+The endpoint and schema behaviour below is the contract those operations will serve.
 
 `SQAG_QUOTE_API_SERVICE_ENABLED` and
 `SQAG_QUOTE_API_STAFF_TRANSPORT_ENABLED` are independent switches. Only the exact
@@ -179,13 +179,14 @@ Pricing the same revision again runs on the active book's current rows, unpaid a
 with no redraft, and export then works. That price call needs a new
 `Idempotency-Key`: its body is the same as before, so the old key returns the old
 receipt, prices nothing and leaves export refused. A refused export keeps no
-receipt, so its own key can be sent again. A save that leaves every row as it was,
-matching words included, does not refuse export. A staff save can refresh the
+receipt, so its own key can be sent again. A save that leaves the currency and every
+row as they were, matching words included, does not refuse export. A staff save can refresh the
 matching words, so even a rename, a tax label change or an edit that was put back
 may ask the client to price again. A book that was deleted refuses export with
 PRICING_REFERENCE_UNAVAILABLE, also before any work or charge. Do not price again
-until the book is back or another one is active: that price job ends in NEEDS_INPUT
-and the request then needs a paid redraft.
+until the book is back or another one is active: a price job run while the book is
+gone fails with PRICING_REFERENCE_UNAVAILABLE, the request becomes `needs_input`, and
+it then needs a paid redraft.
 
 A change of active book, profile or tax after a job is admitted but before a worker
 claims it stops that job with AUTH_REQUIRED. A job a worker has already claimed
@@ -275,9 +276,30 @@ requires an `Idempotency-Key`, for example `request-example-001`.
     }
   ],
   "notes": "Synthetic booth render; confirm the measured scope.",
-  "client_reference": "design.test-001"
+  "client_reference": "design.test-001",
+  "client": {
+    "name": "Synthetic Client",
+    "attention": "Sample Contact",
+    "title": "Project Manager",
+    "address": "1 Example Street\nSingapore 000001"
+  },
+  "project": {
+    "title": "Synthetic Booth"
+  }
 }
 ```
+
+`client` and `project`, and every field in them, are optional (owner decision
+INT-SQAG-202612140018 Q4 A). Each takes up to 200 characters, the address up to 500
+with `\n` line breaks; blank text and other control characters are INVALID_REQUEST. A
+detail left out prints as "To be confirmed". The estimate's company details, signature
+and quote text come from the client's captured profile, its date is the day the request
+was admitted in Singapore, and its project number is the request ID. A profile that is
+gone, not shared with the workspace or incomplete fails the job with
+PRICING_REFERENCE_UNAVAILABLE before any paid call, and the request becomes
+`needs_input`. Client, project or date text saved in the profile is never used. The
+details are part of the body an `Idempotency-Key` stands for, and are deleted when the
+request expires.
 
 ### QueueDraftRequest
 
@@ -701,11 +723,39 @@ privacy/rendering, retention execution or installed behaviour. Those belong to l
 implementation and independent review. This slice authorises no implementation,
 public exposure, provider calls, database, deployment, credentials or UI changes.
 
+## Startup composition
+
+With `SQAG_QUOTE_API_SERVICE_ENABLED` exactly `true`, startup proves migrations 014 and
+016 to 018, their runtime grants and the `sqag_runtime` role, then composes one quote
+service for the process: the credential registry, the service with its price lists,
+private uploads and results on the app's object storage, the event and send records, and
+one job runner. A failed check or a part that cannot be set up ends startup with exit
+status 2 and a support reference before the port opens. With any other value nothing is
+composed, no thread starts and no extra database read happens.
+
+The runner is one background thread that starts once the port is bound. It claims jobs
+one at a time, looks again 5 seconds after finding none, and expires requests past
+their deadline at the start and every 5 minutes. Every step error is logged with a
+support reference, its v1 code if it has one, and no content. A failed job that may run
+again waits first, whichever process takes it: at least 5 seconds after its first try
+and 10 after its second, and it keeps its running slot meanwhile. An error outside a
+job, such as a lost database, is logged too, and the runner looks again after a wait
+that grows from 5 to 60 seconds. An error that cannot be logged leaves one line on
+stderr and stops nothing. `SQAG_QUOTE_API_MAX_RUNNING_JOBS` (1 to 8, default 1) bounds the jobs
+running at once across every process on the same database; another value refuses
+startup. When the server closes, the job in hand finishes first, for up to the
+15-minute lease; a process killed outright leaves its job to the lease, which another
+claim recovers without repeating a send whose outcome is unknown.
+
+The service admits no staff caller and its runner ends staff jobs at claim with
+AUTH_REQUIRED. The cleanups of abandoned uploads and results are not composed: they need
+the maintenance role, which the web process must not hold. No command runs them yet.
+
 ## Persisted admission primitives, disabled
 
-The injected registry now has source-only PostgreSQL and synthetic SQLite
-adapters. Nothing composes them into a default path; both transport flags stay
-off and valid admission still returns 503 before quote work. Lookup is fresh,
+The registry has a PostgreSQL adapter and a synthetic SQLite one for tests. Startup
+composes the PostgreSQL adapter only with the service switch on; both transport
+switches stay off, and valid admission still returns 503 before quote work. Lookup is fresh,
 with fixed-byte verifiers and canonical ID/subject/revision/policy validation.
 The immutable context contains neither verifier nor policy body.
 
@@ -756,7 +806,7 @@ Every provider send of a service job is recorded before it is made and settled
 after it (cost and token counts when the provider answered). A send with no
 clear outcome is never repeated: the job ends `RECOVERY_REQUIRED`. A job whose
 analysis raised, or whose worker stopped, before making any send reruns instead,
-three claims at most. A failure before the analysis starts, such as an upload
+three claims at most, each after a wait. A failure before the analysis starts, such as an upload
 that cannot be read, ends the job with its error code (`CAPACITY_UNAVAILABLE`
 when unexpected), and a draft that returns a refusal, such as
 `DESIGN_REQUIRED`, ends with that code.

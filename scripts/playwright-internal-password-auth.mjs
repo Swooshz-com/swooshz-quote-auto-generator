@@ -303,10 +303,16 @@ try {
     await target.getByRole("heading", { name: "Staff sign in", exact: true }).waitFor();
     assert.equal(await target.locator("#authPageMessage").innerText(), ENDED_NOTE);
   }
+  const idleXlsxUrl = "/api/quote-sessions/quote-idle-fixture/download/xlsx"; // the server's own Excel address
+  async function fileRequests() {
+    const api = await request.newContext();
+    try { return (await (await api.get(base + "/__harness/file-requests")).json()).paths; }
+    finally { await api.dispose(); }
+  }
   const idleQuotes = [{
     session_id: "quote-idle-fixture", customer_summary: { customer_name: "Idle fixture" },
     created_by: "alpha-admin" + "@" + "example.test", dashboard_summary_only: true,
-    exports: { xlsx: { exists: true, url: "/api/quote-sessions/quote-idle-fixture/exports/quotation.xlsx" } },
+    exports: { xlsx: { exists: true, url: idleXlsxUrl } },
   }];
   {
     const { idle, idlePage, blocked } = await idleContext();
@@ -343,12 +349,15 @@ try {
     await idlePage.locator(".dashboard-session-card").filter({ hasText: "Idle fixture" }).click();
     const exportLink = idlePage.locator("#dashboardSidePanel a.dashboard-export-link").first();
     await exportLink.waitFor();
+    assert.equal(await exportLink.getAttribute("href"), idleXlsxUrl);
     await advanceClock(72 * HOUR + 1);
+    const filesBefore = await fileRequests();
     let downloads = 0;
     idlePage.on("download", () => { downloads++; });
     await exportLink.click({ noWaitAfter: true });
     await endedSignInPage(idlePage);
     assert.equal(downloads, 0);
+    assert.deepEqual(await fileRequests(), filesBefore, "The Dashboard asked for a file after the session ended");
     // E8: after signing in again the Dashboard opens.
     await signIn(idlePage, base);
     await onDashboard(idlePage);
@@ -453,20 +462,32 @@ try {
   {
     // E9: after the session really ended (server clock past 72 h), downloads,
     // the PDF tab and feedback submit go to sign-in: no file, no tab left open.
-    const xlsxUrl = "/api/quote-sessions/quote-idle-fixture/exports/quotation.xlsx";
+    const downloadExcel = page => page.evaluate(url => {
+      state.outputRevision = 1;
+      state.downloadFileRevision = 1;
+      return downloadCurrentExcelFile({ url, name: "quotation.xlsx" });
+    }, idleXlsxUrl);
+    const downloadTemplate = page => page.evaluate(() => downloadPricingReferenceTemplate({ preventDefault() {} }));
+    const exportReference = page => page.evaluate(() => exportSelectedPricingReference({ preventDefault() {} }));
+    // Signed in, the same click does reach the server at this address, so the count below can see one. Its own
+    // download is waited for: the browser tells the page about it late, and it must not be counted after the end.
+    const reachesServer = async (page, act, address) => {
+      const before = await fileRequests();
+      const download = page.waitForEvent("download");
+      await act(page);
+      await download;
+      return (await fileRequests()).slice(before.length).includes(address);
+    };
     const actions = [
-      ["Excel download", null, page => page.evaluate(url => {
-        state.outputRevision = 1;
-        state.downloadFileRevision = 1;
-        return downloadCurrentExcelFile({ url, name: "quotation.xlsx" });
-      }, xlsxUrl)],
+      ["Excel download", page => reachesServer(page, downloadExcel, idleXlsxUrl), downloadExcel],
       ["PDF tab", null, page => page.evaluate(() => viewCurrentPdfFile({ url: "/api/quote-sessions/quote-idle-fixture/view/pdf" }))],
-      ["pricing reference template", page => page.evaluate(() => canManagePricingReferences()),
-        page => page.evaluate(() => downloadPricingReferenceTemplate({ preventDefault() {} }))],
-      ["pricing reference export", page => page.evaluate(() => {
-        deletionPricingReference = () => ({ id: "reference-idle", source: "company", label: "Idle reference" });
-        return pricingReferenceExportBlockReason() === "";
-      }), page => page.evaluate(() => exportSelectedPricingReference({ preventDefault() {} }))],
+      ["pricing reference template", page => reachesServer(page, downloadTemplate, "/api/pricing-reference/template.xlsx"), downloadTemplate],
+      ["pricing reference export", async page => {
+        await page.evaluate(() => {
+          deletionPricingReference = () => ({ id: "reference-idle", source: "company", label: "Idle reference" });
+        });
+        return reachesServer(page, exportReference, "/api/settings/pricing-references/reference-idle/export.xlsx");
+      }, exportReference],
       ["feedback submit", page => page.evaluate(async () => {
         // Opened while signed in (it loads its context), submitted after the end.
         await showFeedbackModal();
@@ -483,6 +504,7 @@ try {
       await onDashboard(idlePage);
       if (prepare) assert.equal(await prepare(idlePage), true, label + " was not ready to run");
       await advanceClock(72 * HOUR + 1);
+      const filesBefore = await fileRequests();
       let downloads = 0;
       const tabs = [];
       idle.on("page", tab => tabs.push(tab));
@@ -496,6 +518,7 @@ try {
       void act(idlePage).catch(() => {});
       await endedSignInPage(idlePage);
       assert.equal(downloads, 0, label + " downloaded a file after the session ended");
+      assert.deepEqual(await fileRequests(), filesBefore, label + " asked for a file after the session ended");
       for (const tab of tabs) if (!tab.isClosed()) await tab.waitForEvent("close");
       assert.equal(tabs.length, label === "PDF tab" ? 1 : 0, label + " opened an unexpected tab");
       assert.deepEqual(failures, [], label + " showed a failure before sign-in");
@@ -503,7 +526,7 @@ try {
       await idle.close();
     }
   }
-  console.log(JSON.stringify({status:"passed",browser:channel||"chromium",real_provider_calls:0}));
+  console.log(JSON.stringify({status:"passed",browser:channel||"chromium",ai:"switched off"}));
 } finally {
   if(browser) await browser.close();
   if(harness.exitCode===null) { const exited=new Promise(resolve=>harness.once("exit",resolve)); harness.kill(); await exited; }

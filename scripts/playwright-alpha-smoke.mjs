@@ -18,7 +18,7 @@ const workspaceId = "workspace-internal-alpha";
 const expectedCustomer = "Synthetic Alpha Customer";
 const expectedProject = "Synthetic Internal Exhibition Alpha";
 const expectedProjectNumber = "ALPHA-" + Date.now().toString(36).toUpperCase();
-const trace = { quoteSaves: [], quoteSaveRequests: [], normalizations: [], jobs: [], externalRequests: [], aiDraftRequests: [], consoleProblems: [], pageErrors: [], pending: [] };
+const trace = { quoteSaves: [], quoteSaveRequests: [], normalizations: [], jobs: [], jobStarts: [], externalRequests: [], aiRequests: [], consoleProblems: [], pageErrors: [], pending: [] };
 const quoteSaveRequestRecords = new WeakMap();
 let quoteSaveSequence = 0;
 
@@ -182,8 +182,15 @@ function attachTrace(page, baseUrl) {
       quoteSaveRequestRecords.set(browserRequest, record);
       trace.quoteSaveRequests.push(record);
     }
+    // Counted when sent: trace.jobs holds a job only once its answer has come back.
+    if (url.origin === baseUrl && url.pathname === "/api/jobs" && browserRequest.method() === "POST") {
+      const type = safeJsonRequest(browserRequest)?.type || "unreadable";
+      trace.jobStarts.push(type);
+      // Making the Excel or the PDF uses no AI; analysis and Re messages do.
+      if (!["generate", "generate_pdf"].includes(type)) trace.aiRequests.push(type);
+    }
     if (url.origin !== baseUrl) trace.externalRequests.push(url.origin);
-    if (url.pathname === "/api/draft") trace.aiDraftRequests.push(browserRequest.method());
+    if (url.pathname === "/api/draft") trace.aiRequests.push("draft");
   });
   page.on("response", (response) => {
     const task = (async () => {
@@ -499,7 +506,7 @@ async function main() {
     assert(seededReadback.draft_state?.outputRows?.length === 0, "Fixture setup unexpectedly injected output rows.");
     assert(seededReadback.draft_state?.quoteBasisSections?.length === fixtureItems.length, "Initial basis fixture did not persist.");
     assert(seededReadback.draft_state?.draftSource === "edited" && seededReadback.draft_state?.aiFailed === false && seededReadback.draft_state?.lineItems?.length === fixtureItems.length, "Initial deterministic basis fixture did not persist in a non-failed state.");
-    assert(trace.aiDraftRequests.length === 0, "AI analysis was called during the no-provider alpha run.");
+    assert(trace.aiRequests.length === 0, `AI was asked for while the quote was set up: ${trace.aiRequests.join(", ")}`);
 
     reopenContext = await browser.newContext({ acceptDownloads: true, storageState: await context.storageState() });
     page = await reopenContext.newPage();
@@ -836,7 +843,7 @@ async function main() {
     assert(new URL(await page.locator("#sideDownloadButton").getAttribute("href"), baseUrl).toString() === currentXlsxUrl, "Reopened quote does not point to current XLSX.");
     const currentPdfViewUrl = new URL(afterPdf.exports.pdf.view_url, baseUrl).toString();
     assert(new URL(await page.locator("#sideViewPdfButton").getAttribute("href"), baseUrl).toString() === currentPdfViewUrl, "Reopened quote does not point to the current protected PDF view.");
-    const reuseJobCount = trace.jobs.length;
+    const reuseJobCount = trace.jobStarts.length;
     const pagesBeforeReuse = page.context().pages().length;
     const requestsBeforeReuse = pdfPopupRequests.length;
     const popupsBeforeReuse = observedPdfPopups.length;
@@ -846,7 +853,7 @@ async function main() {
     assert((await page.locator("#excelGeneratingActionButton").innerText()).trim() === "Open PDF", "Saved PDF action is missing.");
     assert(await page.locator("#excelGeneratingSpinner").isHidden(), "Saved PDF must not show generation loading.");
     assert(page.context().pages().length === pagesBeforeReuse && observedPdfPopups.length === popupsBeforeReuse && pdfPopupRequests.length === requestsBeforeReuse, "Saved PDF opened before its ready action.");
-    assert(trace.jobs.length === reuseJobCount, "Saved PDF ready screen regenerated the quote.");
+    assert(trace.jobStarts.length === reuseJobCount, "Saved PDF ready screen regenerated the quote.");
     const reusePopupPromise = page.waitForEvent("popup", { timeout: 30000 });
     const reuseResponsePromise = page.context().waitForEvent("response", {
       predicate: (response) => response.url() === currentPdfViewUrl,
@@ -856,7 +863,7 @@ async function main() {
     const [reusedPopup, reusedResponse] = await Promise.all([reusePopupPromise, reuseResponsePromise]);
     assert(reusedResponse.status() === 200 && (reusedResponse.headers()["content-type"] || "").includes("application/pdf")
       && (reusedResponse.headers()["content-disposition"] || "").startsWith("inline;"), "Reopened PDF did not reuse its protected inline artifact.");
-    assert(trace.jobs.length === reuseJobCount, "Viewing a current saved PDF dispatched an unnecessary generation job.");
+    assert(trace.jobStarts.length === reuseJobCount, "Viewing a current saved PDF dispatched an unnecessary generation job.");
     await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 15000 });
     await reusedPopup.close();
     const postGenerationState = await quoteSessionDetail(api, baseUrl, sessionId);
@@ -865,6 +872,7 @@ async function main() {
     assert(postGenerationState.exports?.xlsx?.sha256 === currentXlsx.sha256 && postGenerationState.exports?.pdf?.sha256 === currentPdf.sha256, "Post-generation readback changed artifact identity.");
     assert(Number(postGenerationState.draft_state?.outputRows?.find((row) => row.description === pricedItem.description)?.quantity) === 2, "Post-generation durable state changed the latest edit.");
 
+    assert(trace.jobStarts.length === reuseJobCount, "A quote job started after the saved PDF was opened.");
     const authorizedSessionBeforeLogout = await api.get(baseUrl + "/api/session");
     assert(authorizedSessionBeforeLogout.status() === 200, "Authenticated API context lost its session before logout.");
     assert((await authorizedSessionBeforeLogout.json()).authenticated === true, "Authenticated API context was not authenticated before logout.");
@@ -887,7 +895,7 @@ async function main() {
 
     await Promise.allSettled(trace.pending);
     assert(trace.externalRequests.length === 0, `Browser requested external origins: ${[...new Set(trace.externalRequests)].join(", ")}`);
-    assert(trace.aiDraftRequests.length === 0, "AI draft endpoint was called despite provider calls being unauthorized.");
+    assert(trace.aiRequests.length === 0, `AI was asked for during the run: ${trace.aiRequests.join(", ")}`);
     assert(trace.consoleProblems.length === 0, `Browser console errors/warnings: ${trace.consoleProblems.slice(0, 5).join(" | ")}`);
     assert(trace.pageErrors.length === 0, `Browser runtime errors: ${trace.pageErrors.slice(0, 5).join(" | ")}`);
 
@@ -920,7 +928,7 @@ async function main() {
       },
       authority: {
         mode: "explicit local synthetic auth and temporary local JSON/artifact roots",
-        live_provider_called: false,
+        ai: "switched off",
         hosted_oidc_finality_claimed: false,
         hosted_database_or_object_storage_claimed: false,
         accepted_g2_backend_evidence_reused: true,

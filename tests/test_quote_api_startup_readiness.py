@@ -4,7 +4,13 @@ import unittest
 from unittest import mock
 
 from tests.disposable_database_mode import DisposableDatabase, DisposableDatabaseError, bootstrap_settings, role_url
+from tests.test_s3_client_retry_config import synthetic_env
 from webapp import postgres_migrations as migrations, quote_api_readiness as readiness, server
+
+# The migrations whose proofs startup checks, in ledger order: requests and jobs, private uploads,
+# staged results, service job authority with spend and events.
+PROVEN = (migrations.QUOTE_SERVICE_MIGRATION_ID, migrations.QUOTE_API_UPLOADS_MIGRATION_ID,
+          migrations.QUOTE_API_RESULTS_MIGRATION_ID, migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID)
 
 
 class QuoteApiStartupReadinessTest(unittest.TestCase):
@@ -25,6 +31,7 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
             safe_stdout=mock.DEFAULT,
             safe_stderr=mock.DEFAULT,
             write_local_log=mock.DEFAULT,
+            composed_quote_api=mock.DEFAULT,
         ))
         self.startup["parse_args"].return_value = SimpleNamespace(
             check_deploy_uat_env=False, check_production_readiness=False,
@@ -41,6 +48,7 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
 
     def assert_refused(self, reason=None):
         self.startup["ThreadingHTTPServer"].assert_not_called()
+        self.startup["composed_quote_api"].assert_not_called()
         self.startup["reconcile_forensic_runs_on_startup"].assert_not_called()
         self.startup["write_local_log"].assert_called_once()
         _, details = self.startup["write_local_log"].call_args.args
@@ -60,6 +68,7 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
                 self.assertEqual(server.main(), 0)
                 self.startup["ThreadingHTTPServer"].assert_called_once()
         self.connect.assert_not_called()
+        self.startup["composed_quote_api"].assert_not_called()
 
     def test_enabled_refuses_unsupported_storage_or_connection_failure(self):
         for settings in ({"SQAG_DATABASE_URL": "sqlite:///private-canary"},
@@ -139,12 +148,13 @@ class QuoteApiStartupReadinessTest(unittest.TestCase):
                     "set local transaction_timeout = '10s'",
                     "set local search_path = pg_catalog, public",
                 ])
-                self.assertEqual(len(executed), 5)
-                self.assertIn("public.sqag_quote_api_startup_ready", executed[-1])
-                self.assertEqual(self.raw.execute.call_args.args[1], (
-                    next(item.checksum_sha256 for item in migrations.migration_manifest(server.PROJECT_ROOT / "migrations")
-                         if item.migration_id == migrations.QUOTE_SERVICE_MIGRATION_ID),
-                ))
+                # Every proof when each is good; the first bad one ends the check.
+                proofs = self.raw.execute.call_args_list[4:]
+                checksums = {item.migration_id: item.checksum_sha256
+                             for item in migrations.migration_manifest(server.PROJECT_ROOT / "migrations")}
+                self.assertEqual([call.args[1] for call in proofs],
+                                 [(checksums[name],) for name in (PROVEN[:1] if expected else PROVEN)])
+                self.assertIn("public.sqag_quote_api_startup_ready", proofs[0].args[0])
                 if expected:
                     self.assert_refused()
 
@@ -158,11 +168,12 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
         self.database = DisposableDatabase(self.settings, migration_head="013_quote_templates_postgres.sql")
         self.addCleanup(self.database.drop)
         self.database.create()
-        self.manifest = tuple(item for item in migrations.migration_manifest(server.PROJECT_ROOT / "migrations")
-                              if item.sequence_no <= 14)
+        manifest = migrations.migration_manifest(server.PROJECT_ROOT / "migrations")
+        self.migrations = {item.migration_id: item for item in manifest}
+        self.manifest = tuple(item for item in manifest if item.sequence_no <= self.migrations[PROVEN[-1]].sequence_no)
         self.environment = {
             "APP_MODE": "local", "SQAG_DISABLE_DOTENV": "1", "SQAG_STORAGE_MODE": "database",
-            "SQAG_DATABASE_URL": self.database.runtime_url,
+            "SQAG_DATABASE_URL": self.database.runtime_url, **synthetic_env(),
         }
         plan = self.enterContext(mock.patch.multiple(
             server, parse_args=mock.DEFAULT, configured_output_root=mock.DEFAULT,
@@ -190,6 +201,13 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
             result = server.main()
         self.assertEqual(self.listener.call_count, int(result == 0))
         self.assertEqual(self.reconcile.call_count, int(result == 0))
+        if result == 0:
+            # The whole service is composed on the checked database, and only with the switch on.
+            assembly = self.listener.call_args.kwargs.get("quote_api")
+            self.assertEqual(assembly is not None, enabled)
+            if enabled:
+                self.assertIsNotNone(assembly.admission._registry)
+                self.assertFalse(assembly.running)
         if result:
             _, details = self.log.call_args.args
             self.assertIn(details["error_reference"], self.stderr.call_args.args[0])
@@ -203,18 +221,22 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
         with server.postgres_storage_connection(
             migrator_url, expected_role=server.SQAG_MIGRATOR_DATABASE_ROLE,
         ) as migrator:
-            migrations.apply_postgres_migrations(migrator, self.manifest[:-1])
-            migrator.commit()
-            self.assertEqual(self.run_startup(), 2)
+            for last in range(self.migrations[PROVEN[0]].sequence_no, self.manifest[-1].sequence_no):
+                with self.subTest(database_at=last):
+                    migrations.apply_postgres_migrations(
+                        migrator, tuple(item for item in self.manifest if item.sequence_no <= last))
+                    migrator.commit()
+                    self.assertEqual(self.run_startup(), 2)
             migrations.apply_postgres_migrations(migrator, self.manifest)
             self.assertEqual(self.run_startup(), 2, "an uncommitted function must be invisible")
             migrator.commit()
-            def verify_snapshot(connection, path):
+            def verify_snapshot(connection, path, **options):
                 self.assertEqual(connection.execute("show transaction_read_only").fetchone(), {"transaction_read_only": "on"})
                 self.assertEqual(connection.execute("show transaction_isolation").fetchone(),
                                  {"transaction_isolation": "repeatable read"})
                 self.assertEqual(connection.execute("show transaction_timeout").fetchone(), {"transaction_timeout": "10s"})
-                return readiness.verify_quote_api_readiness(connection, path)
+                self.assertEqual(options, {"require_service_custody": True})
+                return readiness.verify_quote_api_readiness(connection, path, **options)
 
             with mock.patch.object(server, "verify_quote_api_readiness", side_effect=verify_snapshot) as verify:
                 self.assertEqual(self.run_startup(), 0)
@@ -235,6 +257,8 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
                  "grant update on public.sqag_quote_jobs to sqag_runtime"),
                 ("revoke select (workspace_id) on public.sqag_quote_api_tenants from sqag_runtime",
                  "grant select (workspace_id) on public.sqag_quote_api_tenants to sqag_runtime"),
+                ("revoke insert on public.sqag_quote_api_spend_attempts from sqag_runtime",
+                 "grant insert on public.sqag_quote_api_spend_attempts to sqag_runtime"),
                 ("grant execute on function public.sqag_quote_api_startup_ready(text) to public",
                  "revoke execute on function public.sqag_quote_api_startup_ready(text) from public"),
                 ("create or replace function public.sqag_quote_api_startup_ready(text) returns boolean "
@@ -246,11 +270,12 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
                     migrator.commit()
                     self.assertEqual(self.run_startup(), 2)
                     if repair:
-                        params = (self.manifest[-2].checksum_sha256,) if "?" in repair else ()
+                        params = (self.migrations[PROVEN[0]].checksum_sha256,) if "?" in repair else ()
                         migrator.execute(repair, params)
                     else:
                         migrator.execute("drop function public.sqag_quote_api_startup_ready(text)")
-                        migrations.execute_migration_sql(migrator, self.manifest[-1].path.read_text(encoding="utf-8"))
+                        migrations.execute_migration_sql(migrator, self.migrations[
+                            migrations.QUOTE_API_READINESS_MIGRATION_ID].path.read_text(encoding="utf-8"))
                     migrator.commit()
                     self.assertEqual(self.run_startup(), 0)
 
