@@ -292,17 +292,32 @@ try {
     "a refused saved Excel is not said on the Dashboard", dashboardFile);
   await dashClose();
 
-  // 4. Next on Customer with a field missing is greyed, but a press says why on screen, every press, also after the X
-  // (#250); it used to be switched off, so a press said nothing.
-  await run.openPanel(page, "customer");
-  await page.locator("#clientNameEditor").fill("");
-  await idle(page);
-  await pressBlocked("Customer with a field missing", /^This step is blocked\. Complete Customer details: .+\. Code: NEEDS_INPUT\.$/);
-  check(await next.getAttribute("aria-disabled") === "true", "Customer's Next is not greyed with a field missing");
+  // 4. Next on Customer with fields missing is greyed, but a press says why on screen, every press, also after the X
+  // (#250); it used to be switched off, so a press said nothing. A new quote in another browser of the same staff member,
+  // its own client for the per-minute save limit, so this page saves no more than before.
+  const customerPage = await run.signedInPage({ address: "192.0.2.26" });
+  await customerPage.locator("#newQuoteButton").click();
+  await customerPage.locator("#imageIntake").waitFor({ state: "visible" });
+  await customerPage.locator("#imageInput").setInputFiles([{ name: "customer-render.png", mimeType: "image/png", buffer: await run.png(customerPage, 800, 600) }]);
+  await customerPage.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+  await customerPage.locator("#sideNextButton").click();
+  await customerPage.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+  await idle(customerPage);
+  const customerNext = customerPage.locator("#sideNextButton");
+  for (const press of ["first", "second", "third, after the X"]) {
+    if (press.startsWith("third") && (await popup(customerPage)).shown) await customerPage.locator("#stepMessagePopupClose").click();
+    await customerNext.click({ force: true });
+    const said = await popup(customerPage);
+    check(said.onScreen && said.error && /^This step is blocked\. Complete Customer details: .+\. Code: NEEDS_INPUT\.$/.test(said.text),
+      "Customer with fields missing: the " + press + " press is not said on screen", said);
+    (result.blockedPresses ||= []).push("Customer with fields missing, " + press + ": " + (said.onScreen ? said.text : "nothing on screen"));
+  }
+  check(await customerNext.getAttribute("aria-disabled") === "true" && await customerPage.locator("#customerDetailsPanel").isVisible(),
+    "Customer's Next is not greyed with fields missing, or it moved on");
+  await customerPage.context().close();
   // Next on Customer while offline says why once, in the step's "Quote not saved" dialog (no second popup).
+  await run.openPanel(page, "customer");
   await page.locator("#clientNameEditor").fill("Synthetic Customer Renamed");
-  await idle(page);
-  await gone("Customer");
   await idle(page);
   await page.context().setOffline(true);
   await page.locator("#sideNextButton").click();
