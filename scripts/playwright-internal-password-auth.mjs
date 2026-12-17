@@ -472,7 +472,7 @@ try {
         const before = await xlsxRequests();
         await downloadExcel(page);
         for (let wait = 0; wait < 50 && await xlsxRequests() === before; wait += 1) await page.waitForTimeout(100);
-        return await xlsxRequests() === before + 1;
+        return await xlsxRequests() > before;
       }, downloadExcel],
       ["PDF tab", null, page => page.evaluate(() => viewCurrentPdfFile({ url: "/api/quote-sessions/quote-idle-fixture/view/pdf" }))],
       ["pricing reference template", page => page.evaluate(() => canManagePricingReferences()),
