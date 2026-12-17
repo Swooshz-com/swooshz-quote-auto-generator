@@ -12,10 +12,10 @@ import hmac
 import math
 import re
 import time
-from types import MappingProxyType
 from typing import Protocol
 
 from webapp.api_catalogue import CALLER_POLICIES, CATALOGUE
+from webapp.error_codes import API_ERROR_STATUS
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS
 
 
@@ -27,16 +27,9 @@ DUMMY_VERIFIER = hashlib.sha256(TOKEN_DOMAIN + b"unknown-credential-dummy").dige
 # Staff writes carry the session-bound CSRF check.
 _STAFF_MUTATIONS = CATALOGUE.names(scope="quote.write")
 _TOKEN_RE = re.compile(r"sqagq1\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})", re.ASCII)
-# Every v1 error code and its HTTP status, in display order. The API spec's error
+# Every v1 error code and its HTTP status, in display order, from the one list of codes. The API spec's error
 # responses come from this table; a code's status never changes once published.
-ERROR_STATUS = MappingProxyType({
-    "INVALID_REQUEST": 400, "AUTH_REQUIRED": 401, "SCOPE_DENIED": 403, "CSRF_INVALID": 403,
-    "NOT_FOUND": 404, "BASIS_STALE": 409, "IDEMPOTENCY_CONFLICT": 409, "RESULT_NOT_READY": 409,
-    "STATE_CONFLICT": 409, "RESULT_EXPIRED": 410, "UPLOAD_LIMIT_EXCEEDED": 413, "UNSUPPORTED_MEDIA": 415,
-    "DESIGN_REQUIRED": 422, "NEEDS_INPUT": 422, "PRICING_REFERENCE_UNAVAILABLE": 422,
-    "RATE_LIMITED": 429, "QUOTA_EXCEEDED": 429, "ANALYSIS_FAILED": 502,
-    "CAPACITY_UNAVAILABLE": 503, "RECOVERY_REQUIRED": 503,
-})
+ERROR_STATUS = API_ERROR_STATUS
 # Statuses whose answer tells the caller when to retry (the admission boundary sends Retry-After).
 RETRY_AFTER_STATUSES = frozenset({429, 503})
 # The codes admission raises today: message and whether a retry can help.

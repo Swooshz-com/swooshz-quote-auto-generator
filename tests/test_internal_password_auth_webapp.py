@@ -350,7 +350,7 @@ class InternalPasswordAuthWebappTest(unittest.TestCase):
                 with self.subTest(target=target):
                     status, headers, body = self.http("GET", target)
                     self.assertEqual(status, 404)
-                    self.assertEqual(json.loads(body), {"error": "Not found"})
+                    self.assertEqual(json.loads(body), {"error": "Not found", "error_code": "NOT_FOUND"})
                     self.assertFalse(headers.get_all("Set-Cookie"))
             # The existing host guard refuses invalid deploy configuration first.
             for changes in ({"SQAG_TRUSTED_PROXY_CIDRS": ""}, {"OIDC_CLIENT_ID": "retired-client"}):
@@ -384,7 +384,7 @@ class InternalPasswordAuthWebappTest(unittest.TestCase):
                 for route in ("/login", "/callback?state=old&code=old"):
                     status, headers, body = self.http("GET", route, {"Host": "127.0.0.1"})
                     self.assertEqual(status, 404)
-                    self.assertEqual(json.loads(body), {"error": "Not found"})
+                    self.assertEqual(json.loads(body), {"error": "Not found", "error_code": "NOT_FOUND"})
                     self.assertFalse(headers.get_all("Set-Cookie"))
         provider.assert_not_called()
 
