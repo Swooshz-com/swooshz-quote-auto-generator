@@ -15,7 +15,7 @@ const EARLIER_FILES = "swooshz_quote_session_files_v1";
 const otherTab = "f".repeat(32);
 const readableTab = "e".repeat(32);
 
-const only = process.argv[2] ? new RegExp(process.argv[2]) : null;
+const only = process.argv[2] || "";
 const result = { checks: {} };
 const failed = [];
 const check = (name, ok, detail) => {
@@ -23,7 +23,7 @@ const check = (name, ok, detail) => {
   if (!ok) failed.push({ name, detail });
 };
 const testCase = async (name, body) => {
-  if (only && !only.test(name)) return;
+  if (!name.includes(only)) return;
   const page = await run.signedInPage();
   try {
     await booted(page);

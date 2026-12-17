@@ -30,9 +30,9 @@ const check = (name, ok, detail) => {
   if (!ok) failed.push({ name, detail });
 };
 // One case's failure (a wait that times out on the old build) is recorded and the next case still runs.
-const only = process.argv[2] ? new RegExp(process.argv[2]) : null;
+const only = process.argv[2] || "";
 const testCase = async (name, body) => {
-  if (only && !only.test(name)) return;
+  if (!name.includes(only)) return;
   const page = await run.signedInPage({ address: `198.51.100.${1 + Object.keys(result.checks).length % 250}` });
   const starts = [];
   page.on("request", (request) => {
@@ -209,7 +209,7 @@ try {
   // Re-Analyse on a quote that has a basis: a result with nothing to quote is refused and the basis stays.
   for (const refresh of [false, true]) {
     const name = `emptyResultLeavesTheQuote:${refresh ? "afterRefresh" : "noRefresh"}`;
-    if (only && !only.test(name)) continue;
+    if (!name.includes(only)) continue;
     const page = await run.signedInPage({ address: `198.51.100.${refresh ? 251 : 252}` });
     try {
       await run.buildToBasis(page);

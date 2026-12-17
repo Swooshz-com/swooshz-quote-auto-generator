@@ -19,7 +19,7 @@ const scenario = { raw: {
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
 } };
 
-const only = process.argv[2] ? new RegExp(process.argv[2]) : null;
+const only = process.argv[2] || "";
 const result = { checks: {} };
 const failed = [];
 const check = (name, ok, detail) => {
@@ -28,7 +28,7 @@ const check = (name, ok, detail) => {
 };
 // One case's failure (a wait that times out on the old build) is recorded and the next case still runs.
 const scenarioStep = async (name, body) => {
-  if (only && !only.test(name)) return;
+  if (!name.includes(only)) return;
   try { await body(); } catch (error) { check(name, false, String(error?.message || error).slice(0, 600)); }
 };
 // Each page is its own client for the per-minute request limits.
@@ -193,7 +193,7 @@ async function backFromAnUnfinishedQuote() {
 }
 
 async function quoteTemplates() {
-  if (only && !only.test("template")) return;
+  if (only && !only.startsWith("template")) return;
   await templatesRun.start(scenario, { storage: "sqlite" });
   const page = await templatesRun.signedInPage();
   // What body does while one kind of request gets this answer; returns how many requests got it.
