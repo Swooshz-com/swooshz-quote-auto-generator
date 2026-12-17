@@ -13,6 +13,7 @@ import datetime as dt
 import http.client
 import io
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -35,6 +36,7 @@ from tests.neon_guard_fakes import (  # noqa: E402
     REHEARSAL_BRANCH,
     FakeNeon,
     api_error,
+    hidden_host_urls,
     list_refused,
 )
 
@@ -268,6 +270,57 @@ class GuardTests(GuardTestCase):
         self.assertEqual(str(caught), guard.NEON_UNREACHABLE)
         self.assertNotIn(PROVIDER_TEXT, json.dumps(caught.result) + err)
         self.assert_no_planted(json.dumps(caught.result), err)
+
+
+class HiddenHostTests(GuardTestCase):
+    """The host the guard checks must be the host the database library connects to."""
+
+    def library_host(self, database_url: str) -> str:
+        try:
+            from psycopg.conninfo import conninfo_to_dict
+        except ImportError:
+            if os.getenv("CI", "").strip().lower() == "true":
+                raise AssertionError("CI must provide psycopg for the hidden host test") from None
+            self.skipTest("psycopg is not installed here; CI runs this test")
+        return str(conninfo_to_dict(database_url).get("host"))
+
+    def test_a_url_that_hides_another_host_is_refused(self) -> None:
+        for label, value in hidden_host_urls(url(REHEARSAL_HOST), PRODUCTION_HOST).items():
+            with self.subTest(label):
+                neon = FakeNeon()
+                caught, err = self.refused(value, neon=neon)
+                self.assertIn(UNKNOWN, str(caught))
+                self.assertEqual(neon.calls, [])
+                self.assert_no_planted(json.dumps(caught.result), err)
+
+    def test_the_library_would_have_connected_to_the_hidden_host(self) -> None:
+        for label, value in hidden_host_urls(url(REHEARSAL_HOST), PRODUCTION_HOST).items():
+            with self.subTest(label):
+                self.assertIn(PRODUCTION_HOST, self.library_host(value))
+
+    def test_the_library_connects_to_the_host_the_guard_checked(self) -> None:
+        for value in (url(REHEARSAL_HOST), url(REHEARSAL_POOLER_HOST), url(f"{REHEARSAL_HOST}:5432"), f"postgres://{REHEARSAL_HOST}/neondb",
+                      f"postgresql://{USER}:p%40ss%23word%3F@{REHEARSAL_HOST}/neondb"):
+            with self.subTest(value.partition("@")[2] or "no user"):
+                self.assertEqual(guard.parse_target(value)[0], self.library_host(value).partition(":")[0])
+
+    def test_text_the_library_would_not_read_as_this_url_is_refused(self) -> None:
+        for label, value in (
+            ("a line break", url(REHEARSAL_HOST) + "\nx"),
+            ("a space", url(REHEARSAL_HOST) + " host=x"),
+            ("another scheme", url(REHEARSAL_HOST).replace("postgresql://", "https://")),
+            ("a letter outside ASCII", url(REHEARSAL_HOST) + "\uff03"),
+        ):
+            with self.subTest(label):
+                self.assertIn(UNKNOWN, str(self.refused(value)[0]))
+
+    def test_a_setting_that_moves_the_connection_is_refused(self) -> None:
+        # libpq reads these from the process, beside the URL: PGHOSTADDR replaces the address it connects to.
+        for name in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS", "PGSSLSNI"):
+            with self.subTest(name), mock.patch.dict(os.environ, {name: QUERY_VALUE}):
+                caught, err = self.refused(url(REHEARSAL_HOST))
+                self.assertIn(f"{name} is set", str(caught))
+                self.assert_no_planted(json.dumps(caught.result), err)
 
 
 class ProjectScopedKeyTests(GuardTestCase):

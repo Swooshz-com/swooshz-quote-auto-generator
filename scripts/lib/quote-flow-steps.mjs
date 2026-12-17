@@ -254,6 +254,21 @@ export class QuoteFlow {
     await admin.context().close();
   }
 
+  // Does this, and returns what each save it made sent and got: "200 with 2 files".
+  async savesOf(action) {
+    const saves = [];
+    const note = (response) => {
+      if (response.request().method() !== "POST" || new URL(response.url()).pathname !== "/api/quote-sessions") return;
+      saves.push(`${response.status()} with ${response.request().postDataJSON().draft_files?.length ?? "no"} files`);
+    };
+    this.page.on("response", note);
+    await action();
+    await this.page.waitForTimeout(1500); // a changed file or price is saved a moment later
+    await this.idle();
+    this.page.off("response", note);
+    return saves;
+  }
+
   // Duplicate Quote from the Dashboard; returns the copy's id.
   async duplicate(quoteId) {
     await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();

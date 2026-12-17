@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import measure_pricing_matches as measure  # noqa: E402
 from scripts import neon_branch_guard as guard  # noqa: E402
-from tests.neon_guard_fakes import COPY_BRANCH, KEY, REHEARSAL_BRANCH, FakeNeon, fake_client_from_env  # noqa: E402
+from tests.neon_guard_fakes import COPY_BRANCH, KEY, REHEARSAL_BRANCH, FakeNeon, fake_client_from_env, hidden_host_urls  # noqa: E402
 from webapp import server  # noqa: E402
 from webapp.forensics import ForensicStore  # noqa: E402
 
@@ -705,6 +705,8 @@ class CommandTests(unittest.TestCase):
             ("live's own URL", url(PRODUCTION_ENDPOINT), {}, "recorded production endpoint"),
             ("a URL off the guarded branch", url("ep-fake-other-000001"), {}, "not on the guarded branch"),
             ("not a Neon host", "postgresql://u:p@db.example.test/neondb", {}, "unknown host"),
+            *((label, value, {}, "unknown host")
+              for label, value in hidden_host_urls(url(COPY_ENDPOINT), f"{PRODUCTION_ENDPOINT}.{REGION}").items()),
             ("a guard that refused", url(COPY_ENDPOINT), {"guard_data": guard_result(status="refused")}, "did not pass"),
             ("a stale guard", url(COPY_ENDPOINT), {"guard_data": guard_result(age=timedelta(hours=13))}, "older than 12 hours"),
             ("no Neon key", url(COPY_ENDPOINT), {"neon_key": False}, "did not check the branch"),

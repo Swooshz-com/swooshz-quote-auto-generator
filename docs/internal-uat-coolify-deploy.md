@@ -37,8 +37,8 @@ create, test, delete, with no new decisions per run.
   non-secret settings both apps share (modes and AI model, effort, provider
   and draft input size settings) and every secret by name only. The app never reads this file.
 - **Scripts:** `scripts/build_internal_image.sh` (archive and image build),
-  `scripts/check_rehearsal_map.py` and `scripts/check_release_settings.py`
-  (offline checks), `scripts/clear_rehearsal_bucket.py` (empties the
+  `scripts/check_rehearsal_map.py`, `scripts/check_release_settings.py` and
+  `scripts/check_whats_new.py` (preflight checks), `scripts/clear_rehearsal_bucket.py` (empties the
   rehearsal bucket), `scripts/rehearsal-check.mjs` (checks against the
   rehearsal or live URL) and `scripts/verify_release_identity.py` (identity).
 - **Live-data check:** step 8 tests the candidate on a copy of live data
@@ -59,13 +59,17 @@ create, test, delete, with no new decisions per run.
   default-branch endpoint listed in the map's `production_guard` and its
   per-compute hosts (`ep-<id>-<suffix>`, with or without `-pooler`), a branch
   Neon marks as default or one whose name does not start with `rehearsal-`,
-  and any host it cannot place. It prints the host and branch name only.
+  and any host it cannot place. It also refuses a URL the database library
+  could read as another host (a `#`, or an `@` after the host) and a run with
+  `PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS` or `PGSSLSNI` set. It prints the host
+  and branch name only.
   It asks Neon's API with the key `NEONDB_SWOOSHZ_SQAG_API_KEY` from the
   credential store; that key is scoped to the one project, so the guard reads
   the project by the map's `neon_project_id`. After it passes,
   `scripts/rehearsal_database_url.py` is the only way a rehearsal step uses a
-  database URL, except that `scripts/copy_live_objects_to_rehearsal.py` runs the
-  same guard, then uses the copy branch's URL itself. `set-service` writes a
+  database URL, except that `scripts/copy_live_objects_to_rehearsal.py` and
+  `scripts/count_undecided_confirmed_quotes.py` run the
+  same guard, then use the copy branch's URL themselves. `set-service` writes a
   rehearsal service's `SQAG_DATABASE_URL` through Coolify's API and `run-migrator` runs each migration step. Both run
   the guard again on the exact URL they use and refuse one that is not on the
   guarded branch's endpoint. They, and the live object copy, refuse a guard
@@ -127,12 +131,34 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Record the image id live runs now (the pin on the `deployment/internal`
      branch) and the previous image id. Keep both images on the server.
    - Record that Coolify auto-deploy and preview deployments are off for live.
-   - The offline checks pass on the candidate:
+   - The candidate's `webapp/whats_new.json` has an entry for this release at
+     the top, merged before the image is built: dated the day of the release,
+     in words staff understand, saying what changed for them, with no run ids,
+     infrastructure, security details or private data. Staff read it from the
+     bell in the top bar (What's new). The agent drafts it; the owner approves
+     its wording during the UAT on the copy (8.2), before the deploy.
+   - The checks pass on the candidate:
 
      ```powershell
+     git fetch origin main deployment/internal
      python scripts\check_rehearsal_map.py
      python scripts\check_release_settings.py --require-complete
+     python scripts\check_whats_new.py --release <candidate commit>
      ```
+
+     The last one refuses a candidate whose newest entry is not dated after
+     the release live runs (the commit its pin names, by Singapore date). It
+     fetches the pin itself and names the fetch to run for a commit this
+     computer does not have. The file holds one entry per date, so a second
+     release whose live commit is from the same day is refused too: release
+     the next day with its entry written, or dated, that day, or ask the owner
+     whether this release goes without a note.
+   - A fix cut from a release that has no What's New panel needs no entry:
+     staff could not see one. Run the last check from `main` with the fix's
+     commit, as the fix may not have the script. It answers "none needed" only
+     when neither the fix nor the commit live runs has `webapp/whats_new.json`
+     anywhere in its Git history; keep that line as the record. Any other
+     candidate without the file, or with a broken one, is refused.
 
 2. **Build.** Make the archive from a clean worktree, never the primary
    checkout, then build on the server. The archive keeps LF line endings and
@@ -356,6 +382,35 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      check` on the migrator URL you hold, reset the roles' passwords on the
      result's `branch_id` only, then apply the candidate's pending migrations
      with `run-migrator` as in step 5.
+   - **Count the past quotes the Confirm bug may have under-quoted**,
+     only for the live fix that makes Confirm wait for every line. Run it now: after the
+     copy passed its guard and before any check writes to the copy, so it
+     counts only what live held. Run this one command from a checkout of
+     `main`, even when the rest of the release runs from the candidate's own
+     checkout: a candidate cut before this script has neither the script nor
+     this step. `--app-js` is the candidate's app.js that step 6 captured, so
+     the candidate's rule is still the one used:
+
+     ```powershell
+     $env:SQAG_COUNT_DATABASE_URL = <the copy branch's runtime URL>
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
+     Remove-Item Env:SQAG_COUNT_DATABASE_URL
+     ```
+
+     It runs the guard again on that URL, reads in a read-only session and
+     writes quote ids and counts only: quotes that may be under-quoted
+     (confirmed, or not confirmed now), quotes with an Excel or PDF whose
+     Output is gone so it cannot tell, quotes whose basis is only text with an
+     undecided line, quotes it is unsure about, and records with no saved
+     quote. Exit 0 means every saved quote was read, not that every
+     under-quoted quote was found. It cannot find a quote whose undecided
+     lines were all decided or taken off later, a quote deleted since, or a
+     quote whose Output was cleared and that has no Excel or PDF on record.
+     Exit 3 means some quotes could not be read: they are listed and in no
+     group, so look at each before relying on the numbers. Any other exit
+     holds the release. Save the file as evidence, and before the deploy
+     question show the owner the numbers together with the limits the command
+     prints.
    - On the branch, read the one `workspace_id` in
      `public.sqag_quote_sessions` (an opaque id; read nothing else).
    - Generate this run's copy password straight into the laptop credential
@@ -504,7 +559,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      the owner may defer it. Any other failure a plan covers is known and
      planned and stays off the owner's list; any other failure goes to its
      area's open task. The owner's UAT list is the checklist's human-eye
-     lines, the lines and release steps the agent could not run, and each
+     lines (the wording of this release's What's New entry is one, SI-09),
+     the lines and release steps the agent could not run, and each
      failure that does not block, with a fix-before-live-or-later decision
      for each. Expect every quote of your own saved on live to reopen with Quote Basis
      locked until Next in Customer is pressed: the copy's `SESSION_SECRET`
@@ -527,6 +583,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > you press Next in Customer; live does not do this. A quote another
      > staff member made opens view only, on the copy and on live. The agent's
      > UAT passed: <evidence link>. Please check only these: <the gaps list>.
+     > Please approve the wording of this release's What's New note, or say
+     > what to change: <the entry's title and points>.
      > Please decide fix before live or later for each of these failures:
      > <each non-blocking failure, with its task and slice where planned>. It
      > stays up until <hand-off time + 24 hours> unless you extend it. Reply

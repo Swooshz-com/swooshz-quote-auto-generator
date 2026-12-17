@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
 from scripts import live_rollback  # noqa: E402
 from scripts import neon_branch_guard as guard  # noqa: E402
 from scripts import rehearsal_database_url as dburl  # noqa: E402
-from tests.neon_guard_fakes import COPY_BRANCH, KEY, REHEARSAL_BRANCH, FakeNeon, fake_client_from_env  # noqa: E402
+from tests.neon_guard_fakes import COPY_BRANCH, KEY, REHEARSAL_BRANCH, FakeNeon, fake_client_from_env, hidden_host_urls  # noqa: E402
 
 REGION = "c-0.fake-region-1.aws.neon.tech"
 PRODUCTION_ENDPOINT = "ep-fake-production-000001"
@@ -190,6 +190,8 @@ class SetServiceTests(Base):
             ("a guard older than 12 hours", guard_result(age=timedelta(hours=13)), url(COPY_ENDPOINT), "older than 12 hours", []),
             ("a guard for live's endpoint", guard_result(PRODUCTION_ENDPOINT), url(PRODUCTION_ENDPOINT), "recorded production endpoint", []),
             ("not a Neon host", guard_result(), "postgresql://u:p@db.example.test/neondb", "unknown host", []),
+            *((label, guard_result(), value, "unknown host", [])
+              for label, value in hidden_host_urls(url(COPY_ENDPOINT), f"{PRODUCTION_ENDPOINT}.{REGION}").items()),
         ]
         for label, result, value, reason, calls in cases:
             with self.subTest(label):
@@ -301,6 +303,10 @@ class MigratorTests(Base):
                 {"SQAG_MIGRATOR_DATABASE_URL": url(COPY_ENDPOINT), "SQAG_DATABASE_URL": url(PRODUCTION_ENDPOINT)},
                 "recorded production endpoint",
             ),
+            *((label, {"SQAG_MIGRATOR_DATABASE_URL": value}, "unknown host")
+              for label, value in hidden_host_urls(url(COPY_ENDPOINT), f"{PRODUCTION_ENDPOINT}.{REGION}").items()),
+            *((f"{label}, in the runtime URL", {"SQAG_MIGRATOR_DATABASE_URL": url(COPY_ENDPOINT), "SQAG_DATABASE_URL": value}, "unknown host")
+              for label, value in hidden_host_urls(url(COPY_ENDPOINT), f"{PRODUCTION_ENDPOINT}.{REGION}").items()),
         ]
         self.write_guard(guard_result())
         for label, env, reason in cases:
