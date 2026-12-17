@@ -2250,7 +2250,9 @@ line fields.
   with like and unlike objects staff kept out. The sizes are not compared where
   the line that loses its price or row, or goes, is one the report counted as a
   duplicate, or shares an object with an `only_these` line: the other line's
-  size can then be the right one. Covered and left out always are.
+  size can then be the right one. Covered and left out always are, except where
+  an added line is the first one, or the first with the right row, for an object:
+  that line is not one too many.
 - A right quote scores the same with a line per object, with objects together in
   one line or with one object in two, or it is asked about: 8,000 mixes, most
   with objects staff kept out.

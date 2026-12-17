@@ -286,6 +286,10 @@ only one left, and it can be the right one:
   was the only one with a right row, `covered_matched` falls at the same time;
 - a person said one of the two is for several objects (`only_these`) and the other is for one of those.
 
+A line added for an object that had none is not one too many. The object is no longer left out, and a right unit counts
+in `unit_agrees`. A line with the right row, for an object no line had it for, raises `covered_matched`. Both hold even when
+the line's size is wrong; `quantity_agrees` does not get better by that.
+
 **Duplicates.** When the lines already cover every object, a further line is a duplicate: of 24, 12 and 40 for walls
 of 24 and 12, the 40. With a right row it also makes the size of an object wrong, because the customer would pay for
 both. With a wrong row it is a wrong match, and without a row it charges nothing: neither changes the size the right

@@ -942,9 +942,12 @@ class WorseQuoteTests(unittest.TestCase):
             if kind in ("wrong row", "size"):
                 never_down.append("wrong_matches")
             if kind == "one too many":
+                # For an object that had no line, or none with a right row, the added line is not one too many: the object is no longer
+                # left out, or now has its row. The guide says so. Its unit can be right, but its size fits nothing.
                 if before["left_out"].count:
-                    continue
-                if worse[at].row_id == "r1":
+                    never_down.remove("left_out")
+                    never_up.remove("unit_agrees")
+                if worse[at].row_id == "r1" and before["covered_matched"].count != before["covered_matched"].of:
                     never_up.remove("covered_matched")
             compared += 1
             for key, sign in (*((key, 1) for key in never_up), *((key, -1) for key in never_down)):
