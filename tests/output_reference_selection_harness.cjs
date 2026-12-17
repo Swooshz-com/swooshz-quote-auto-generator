@@ -73,6 +73,8 @@ async function run(test = {}) {
     quoteSessionSaveFailureFrom:()=>({}),
     PRICING_SELECTION_STALE_MESSAGE:'Synthetic stale selection',
     genericFailureMessage:()=> 'Synthetic safe failure',
+    // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
+    withErrorCode:text=>text,errorCodeFrom:()=> 'INTERNAL_ERROR',
     quoteSessionDraftSynchronizationFailureMessage:()=> 'Synthetic save failure',
     ensureQuoteSession:async()=>{
       calls.push('synchronise');

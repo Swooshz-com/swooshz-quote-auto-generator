@@ -116,6 +116,8 @@ function newClientErrorReference() {return "ERR-12345678";}
 function quoteSessionDraftSynchronizationFailureMessage() {return "Synthetic save failure";}
 function logClientEvent() {}
 const GENERIC_FAILURE_MESSAGE = "Synthetic referenced failure";
+// Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
+function withErrorCode(text) {return text;}
 function genericFailureMessage() {return "Synthetic failure. Reference: ERR-12345678.";}
 async function waitForUiPaint() {}
 function showExcelGeneratingModal() {

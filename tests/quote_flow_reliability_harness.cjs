@@ -19,6 +19,7 @@ async function generationOutputCases() {
     return rest.slice(0, /^\}/m.exec(rest).index + 1);
   });
   const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
+    + '\n' + source.match(/^const ERROR_CODES = new Set\(\[[^]*?\]\);/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
@@ -323,6 +324,8 @@ function fixture(names) {
     QUOTE_SAVE_CONFLICT_MESSAGE: source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = "(.*)";$/m)[1],
     appIsBusy: () => state.isPreparingOutput,
     GENERIC_FAILURE_MESSAGE: "Failed. Please try again.",
+    // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
+    withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
     newClientErrorReference: () => "ERR-1234ABCD",
     genericFailureMessage: () => "Failed. Reference: ERR-1234ABCD.",
     genericFailureMessages: () => ["Failed. Reference: ERR-1234ABCD."],

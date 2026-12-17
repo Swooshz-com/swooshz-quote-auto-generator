@@ -21132,15 +21132,15 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertIn("isPageUnloading", js)
         self.assertIn("page_unloading", js)
         self.assertIn('fetchFailureLogDetails(url, { error_reference: errorReference })', js)
-        self.assertIn("errors: genericFailureMessages({ error_reference: errorReference })", js)
+        self.assertIn("errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: true })", js)
         self.assertIn("maxFetchFailures = 4", js)
         self.assertIn('getJson(url, { logFetchFailure: false })', js)
         self.assertIn("return { ok, data, aborted: true }", js)
         self.assertIn("isInterruptedJobPoll", js)
         self.assertIn("handleInterruptedJobPoll", js)
         self.assertIn('handleInterruptedJobPoll("draft", polled)', js)
-        self.assertIn("showAiFailureBanner(genericFailureMessage(data))", js)
-        self.assertIn('renderMessages(genericFailureMessages(data), "error")', js)
+        self.assertIn('showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"))', js)
+        self.assertIn('renderMessages(genericFailureMessages(data, "CONNECTION_LOST"), "error")', js)
         self.assertIn("fetchFailureLogDetails", js)
         self.assertIn('reason: "fetch_failed"', js)
         self.assertNotIn("Local server connection failed", js)
@@ -21175,6 +21175,7 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
+const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
 let bannerMessage = "";
 let renderedMessages = [];
@@ -21189,6 +21190,7 @@ function syncControlStates() { synced = true; }
 
 eval([
   "errorReferenceFrom",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage",
   "genericFailureMessages",
   "aiAnalysisInvalidReferenceMessage",
@@ -21198,20 +21200,20 @@ eval([
 
 const failedPoll = { data: { fetch_failed: true, error_reference: "ERR-1234ABCD" } };
 handleInterruptedJobPoll("draft", failedPoll);
-assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD.");
+assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST.");
 assert.strictEqual(workflowStage, "analyzing");
 assert.strictEqual(state.isAnalysisRunning, false);
 handleInterruptedJobPoll("generate_pdf", failedPoll);
-assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD."]);
+assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
 assert.strictEqual(state.isGenerating, false);
 assert.strictEqual(synced, true);
 assert.strictEqual(
   aiAnalysisFailureMessage({ provider_errors: ["OpenAI returned no usable quote basis."], error_reference: "ERR-616E06A8" }),
-  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again. Reference: ERR-616E06A8."
+  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again. Reference: ERR-616E06A8. Code: ANALYSIS_FAILED."
 );
 assert.strictEqual(
   aiAnalysisFailureMessage({ failure_kind: "model_output_invalid", provider_errors: ["Openai returned output that could not be used"] }),
-  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again."
+  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again. Code: ANALYSIS_FAILED."
 );
 """
         completed = subprocess.run(
@@ -28924,7 +28926,7 @@ function extractFunction(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-const constantNames = ["CSRF_HEADER_NAME", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
+const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
@@ -29208,6 +29210,7 @@ const draftFileContents = { noteServerFiles() {}, holdsBackList() { return false
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode",
   "newClientErrorReference", "stringifyPricingReferenceJson", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",
@@ -32483,9 +32486,11 @@ const helperNames = [
   "basisChatLineContext",
   "basisChatPayload",
   "errorReferenceFrom",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage",
   "basisChatFriendlyError",
 ];
+const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
 const reTexts = source.match(/const BASIS_CHAT_REPLY_UNUSABLE_CODE[\s\S]*?\]\);/);
 assert.ok(reTexts, "fixed Re texts are declared");
@@ -32530,38 +32535,38 @@ const friendlyError = basisChatFriendlyError([
 ]);
 assert.strictEqual(
   friendlyError,
-  "Failed. Please try again. Contact support if this keeps happening."
+  "Failed. Please try again. Contact support if this keeps happening. Code: ANALYSIS_FAILED."
 );
 assert.strictEqual(
   basisChatFriendlyError({ error_reference: "ERR-1234ABCD" }),
-  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD."
+  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
 );
 assert.ok(!/AI basis chat|JSON|replacement line/i.test(friendlyError));
 // #430 R2: a reply the app could not use says so in plain words, with its reference.
 assert.strictEqual(
   basisChatFriendlyError({ status: "failed", failure_code: "basis_chat_reply_unusable", error_reference: "ERR-1234ABCD",
     errors: ["The AI reply could not be used, so the line was not changed. Please say the change another way. Reference: ERR-1234ABCD."] }),
-  "The AI reply could not be used, so the line was not changed. Please say the change another way. Reference: ERR-1234ABCD."
+  "The AI reply could not be used, so the line was not changed. Please say the change another way. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
 );
 // Only the server's fixed admission texts show; any other server text stays generic.
 assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["Please keep the message to 1,000 characters or fewer."] }),
-  "Please keep the message to 1,000 characters or fewer."
+  "Please keep the message to 1,000 characters or fewer. Code: NEEDS_INPUT."
 );
 assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["Traceback: secret detail"] }),
-  "Failed. Please try again. Contact support if this keeps happening."
+  "Failed. Please try again. Contact support if this keeps happening. Code: ANALYSIS_FAILED."
 );
 assert.strictEqual(
   basisChatFriendlyError({ status: "failed", failure_code: "something_else", error_reference: "ERR-1234ABCD" }),
-  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD."
+  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
 );
 assert.ok(source.includes("line_index: state.basisChat.lineIndex"));
 assert.ok(source.includes("const requestPayload = basisChatPayload(text, continuation);"));
 // #430 R3: the server's refusal of an old question shows as its own fixed text.
 assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["I could not use that question any more. Please send the full change in one message."] }),
-  "I could not use that question any more. Please send the full change in one message."
+  "I could not use that question any more. Please send the full change in one message. Code: NEEDS_INPUT."
 );
 assert.ok(source.includes('startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId })'));
 assert.ok(!source.includes('startJob("draft", buildPayload())'));

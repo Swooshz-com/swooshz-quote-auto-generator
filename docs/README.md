@@ -10,6 +10,7 @@ See [the repo map](repo-map.md) for parts, entry points, sources of truth and ow
 
 ## Current Docs
 
+- [Error codes](error-codes.md): the one list, and every place staff see a failure.
 - [Quotation API contract proposal](quotation-api-v1.md) and
   [machine-readable spec](quotation-api-v1.openapi.json): proposed server-to-server
   estimates, confirmation, safe projections and offline fake-backed contract tests;

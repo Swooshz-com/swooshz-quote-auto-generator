@@ -192,7 +192,7 @@ try {
     await open(failed);
     seen = await view(failed);
     assert(seen.title === "What's new" && !seen.summary && !seen.footer && seen.cards.length === 0
-      && seen.notice === "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Reference: ERR-0A1B2C3D.",
+      && seen.notice === "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR.",
     "B5: the error state is wrong", seen);
     const errorLook = await failed.evaluate(() => {
       const box = document.querySelector(".whats-new-empty");
@@ -731,10 +731,10 @@ try {
     release();
     await settled();
     seen = await view(page);
-    check("error replaces loading", seen.notice === ERROR_TEXT + " Reference: ERR-0A1B2C3D.", seen);
+    check("error replaces loading", seen.notice === ERROR_TEXT + " Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR.", seen);
     for (const [name, answer, notes, expected] of [
       ["retry, reply lost", "dropped", null, ERROR_TEXT],
-      ["retry, fails again", null, null, ERROR_TEXT + " Reference: ERR-0A1B2C3D."],
+      ["retry, fails again", null, null, ERROR_TEXT + " Reference: ERR-0A1B2C3D. Code: INTERNAL_ERROR."],
       ["retry, no notes", null, { entries: [] }, "No updates yetChanges show here after each update to the app."],
     ]) {
       await closeIt();

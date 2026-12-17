@@ -455,7 +455,8 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             " for (let i = source.indexOf(') {', start) + 2; i < source.length; i++) {"
             "  if (source[i] === '{') depth++; if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1); } };"
             "const GENERIC_FAILURE_MESSAGE = eval(source.match(/^const GENERIC_FAILURE_MESSAGE = (.+);$/m)[1]);"
-            "eval(['errorReferenceFrom', 'genericFailureMessage', 'analysisJobFailureMessage'].map(take).join('\\n'));"
+            "const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\\(\\[[^]*?\\]\\));/)[1]);"
+            "eval(['errorReferenceFrom', 'errorCodeFrom', 'withErrorCode', 'failureMessage', 'genericFailureMessage', 'analysisJobFailureMessage'].map(take).join('\\n'));"
             "const result = JSON.parse(process.argv[1]);"
             "console.log(JSON.stringify([analysisJobFailureMessage(result),"
             " analysisJobFailureMessage({ status: 'failed', error_reference: result.error_reference })]));"
@@ -464,8 +465,8 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         reference = result["error_reference"]
         self.assertEqual(json.loads(completed.stdout), [
-            f"PDF references can have up to 96 pages in total across PDFs. Reference: {reference}.",
-            f"Failed. Please try again. Contact support if this keeps happening. Reference: {reference}.",
+            f"PDF references can have up to 96 pages in total across PDFs. Reference: {reference}. Code: UPLOAD_LIMIT_EXCEEDED.",
+            f"Failed. Please try again. Contact support if this keeps happening. Reference: {reference}. Code: ANALYSIS_FAILED.",
         ])
         failure = next(call.args[1] for call in log.call_args_list if call.args[0] == "draft_failed")
         self.assertEqual(failure["pdf_total_pages"], 120)
