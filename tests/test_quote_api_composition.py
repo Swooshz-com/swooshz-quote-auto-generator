@@ -430,28 +430,33 @@ class ComposedCases:
             late = dataclasses.replace(record, created_at=1_800_028_800)
             self.assertEqual(source(late)["quote_date"], "2027-01-16")
 
-    def test_a_profile_the_request_cannot_use_is_refused_before_any_paid_call(self):
-        def hidden(profile):
-            profile["_access"]["visibility"] = "user"
+    def assert_profile_refused(self, change):
+        """One test per case: the composed fixture's tenant needs a PostgreSQL database of its own."""
+        with self.composed() as h:
+            accepted = h.assembly.service.create_from_uploads(h.context, idempotency_key="one",
+                                                              raw_body=create_body())
+            rid = accepted.request_id
+            self.edit_profile(h, change)
+            self.assertTrue(h.assembly.runner.run_once())
+            self.assertEqual((h.world.request(rid).state, h.world.job(accepted.job_id).error_code),
+                             ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
+            self.assertEqual((h.world.provider.call_count, h.world.attempts(rid), h.world.briefs), (0, [], []))
+            self.assertEqual(h.logs(), [], "a refusal is not an error")
 
-        def no_company(profile):
-            profile["defaults"]["company"] = {}
+    def test_a_profile_hidden_from_the_service_is_refused_before_any_paid_call(self):
+        self.assert_profile_refused(lambda profile: profile["_access"].update(visibility="user"))
 
-        def no_signature(profile):
-            profile["defaults"].pop("signature")
-        for name, change in (("hidden from the service", hidden), ("no company", no_company),
-                             ("no signature", no_signature), ("deleted", None), ("another workspace's", "move")):
-            with self.subTest(profile=name), self.composed() as h:
-                accepted = h.assembly.service.create_from_uploads(h.context, idempotency_key="one",
-                                                                  raw_body=create_body())
-                rid = accepted.request_id
-                self.edit_profile(h, change)
-                self.assertTrue(h.assembly.runner.run_once())
-                record = h.world.request(rid)
-                self.assertEqual((record.state, h.world.job(accepted.job_id).error_code),
-                                 ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
-                self.assertEqual((h.world.provider.call_count, h.world.attempts(rid), h.world.briefs), (0, [], []))
-                self.assertEqual(h.logs(), [], "a refusal is not an error")
+    def test_a_profile_with_no_company_is_refused_before_any_paid_call(self):
+        self.assert_profile_refused(lambda profile: profile["defaults"].update(company={}))
+
+    def test_a_profile_with_no_signature_is_refused_before_any_paid_call(self):
+        self.assert_profile_refused(lambda profile: profile["defaults"].pop("signature"))
+
+    def test_a_deleted_profile_is_refused_before_any_paid_call(self):
+        self.assert_profile_refused(None)
+
+    def test_another_workspaces_profile_is_refused_before_any_paid_call(self):
+        self.assert_profile_refused("move")
 
     def edit_profile(self, h, change):
         where = " where workspace_id=? and profile_id=?"
