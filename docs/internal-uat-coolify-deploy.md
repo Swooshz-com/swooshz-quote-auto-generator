@@ -59,13 +59,17 @@ create, test, delete, with no new decisions per run.
   default-branch endpoint listed in the map's `production_guard` and its
   per-compute hosts (`ep-<id>-<suffix>`, with or without `-pooler`), a branch
   Neon marks as default or one whose name does not start with `rehearsal-`,
-  and any host it cannot place. It prints the host and branch name only.
+  and any host it cannot place. It also refuses a URL the database library
+  could read as another host (a `#`, or an `@` after the host) and a run with
+  `PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS` or `PGSSLSNI` set. It prints the host
+  and branch name only.
   It asks Neon's API with the key `NEONDB_SWOOSHZ_SQAG_API_KEY` from the
   credential store; that key is scoped to the one project, so the guard reads
   the project by the map's `neon_project_id`. After it passes,
   `scripts/rehearsal_database_url.py` is the only way a rehearsal step uses a
-  database URL, except that `scripts/copy_live_objects_to_rehearsal.py` runs the
-  same guard, then uses the copy branch's URL itself. `set-service` writes a
+  database URL, except that `scripts/copy_live_objects_to_rehearsal.py` and
+  `scripts/count_undecided_confirmed_quotes.py` run the
+  same guard, then use the copy branch's URL themselves. `set-service` writes a
   rehearsal service's `SQAG_DATABASE_URL` through Coolify's API and `run-migrator` runs each migration step. Both run
   the guard again on the exact URL they use and refuse one that is not on the
   guarded branch's endpoint. They, and the live object copy, refuse a guard
@@ -378,6 +382,35 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      check` on the migrator URL you hold, reset the roles' passwords on the
      result's `branch_id` only, then apply the candidate's pending migrations
      with `run-migrator` as in step 5.
+   - **Count the past quotes the Confirm bug may have under-quoted**,
+     only for the live fix that makes Confirm wait for every line. Run it now: after the
+     copy passed its guard and before any check writes to the copy, so it
+     counts only what live held. Run this one command from a checkout of
+     `main`, even when the rest of the release runs from the candidate's own
+     checkout: a candidate cut before this script has neither the script nor
+     this step. `--app-js` is the candidate's app.js that step 6 captured, so
+     the candidate's rule is still the one used:
+
+     ```powershell
+     $env:SQAG_COUNT_DATABASE_URL = <the copy branch's runtime URL>
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
+     Remove-Item Env:SQAG_COUNT_DATABASE_URL
+     ```
+
+     It runs the guard again on that URL, reads in a read-only session and
+     writes quote ids and counts only: quotes that may be under-quoted
+     (confirmed, or not confirmed now), quotes with an Excel or PDF whose
+     Output is gone so it cannot tell, quotes whose basis is only text with an
+     undecided line, quotes it is unsure about, and records with no saved
+     quote. Exit 0 means every saved quote was read, not that every
+     under-quoted quote was found. It cannot find a quote whose undecided
+     lines were all decided or taken off later, a quote deleted since, or a
+     quote whose Output was cleared and that has no Excel or PDF on record.
+     Exit 3 means some quotes could not be read: they are listed and in no
+     group, so look at each before relying on the numbers. Any other exit
+     holds the release. Save the file as evidence, and before the deploy
+     question show the owner the numbers together with the limits the command
+     prints.
    - On the branch, read the one `workspace_id` in
      `public.sqag_quote_sessions` (an opaque id; read nothing else).
    - Generate this run's copy password straight into the laptop credential
