@@ -685,6 +685,8 @@ try {
       const row = detail.quote_session?.draft_state?.outputRows?.find((item) => item.source_basis_line_id === "u1-graphic");
       return row?.pricing_authority?.variant === "manual" && Number(row.quantity) === 3;
     }, sessionId, { timeout: 30000, polling: 500 });
+    // The server can have the edit while the page still waits for that save's answer: refresh only once no save is on its way.
+    await page.waitForFunction(() => !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
     const beforeReload = await Promise.all(expectations.map((expected) => rowFor(expected.id)));
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.outputRows.length > 0, null, { timeout: 60000 });
