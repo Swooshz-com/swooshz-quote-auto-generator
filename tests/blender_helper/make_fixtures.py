@@ -25,7 +25,6 @@ import sys
 import bpy
 
 OUT, HOSTDATA, CANARY = sys.argv[sys.argv.index("--") + 1:]
-BOOTH_SIZE = (6.0, 3.0, 2.55)
 PARTS = (
     # name, size (x, y, z) in metres, centre
     ("comp__1__floor", (6.0, 3.0, 0.05), (0.0, 0.0, 0.025)),

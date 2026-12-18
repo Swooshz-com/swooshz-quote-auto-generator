@@ -10,7 +10,6 @@ synthetic; canary text stands in for customer text and must never reach the repo
 from __future__ import annotations
 
 import contextlib
-import copy
 import io
 import json
 import os
@@ -32,7 +31,6 @@ BUCKET = "bucket-canary-name"
 WORKSPACE = "ws-canary-delete-block"
 OTHER_WORKSPACE = "ws-canary-other-workspace"
 OWNER = "user-canary-owner"
-OTHER_OWNER = "user-canary-other"
 ADMIN = "user-canary-admin"
 CUSTOMER = "CANARY-CUSTOMER-NAME"
 TITLE = "CANARY-PROJECT-TITLE"

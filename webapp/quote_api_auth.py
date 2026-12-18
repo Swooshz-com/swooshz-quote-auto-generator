@@ -1,7 +1,7 @@
-"""Disabled quote admission boundary. No default registry or work engine.
+"""Quote admission boundary, refusing every caller until a registry is given to it.
 
-Only synthetic tests inject the separate registry adapters. No files, database,
-positive cache, token issuance or deployed fallback live here. Tokens are high-entropy machine secrets,
+Startup gives it the PostgreSQL registry when the API switch is on (webapp/quote_api_composition.py);
+with the switch off there is none. No files, database, positive cache, token issuance or fallback live here. Tokens are high-entropy machine secrets,
 not passwords. Admission is not permission to dispatch work.
 """
 

@@ -22,7 +22,7 @@ from tests.test_s3_client_retry_config import isolated_aws_environment, server_b
 from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
 from webapp.object_storage import S3CompatibleObjectStorageBackend
 from webapp.quote_steps import FeatureCores, FeatureSteps
-from webapp.quote_uploads import AbandonedUploadCleanup, PrivateUploads, STAGING_SECONDS
+from webapp.quote_uploads import PrivateUploadCleanup, PrivateUploads, STAGING_SECONDS
 
 
 def wire(data):
@@ -172,7 +172,7 @@ class UploadCases:
         config = {"connections": self.runtime, "dialect": self.dialect, "clock": lambda: self.now}
         storage = {"backend": self.backend, "backend_id": backend_id}
         self.uploads = PrivateUploads(**config, **storage)
-        self.cleanup = AbandonedUploadCleanup(**{**config, "connections": self.maintenance}, **storage)
+        self.cleanup = PrivateUploadCleanup(**{**config, "connections": self.maintenance}, **storage)
         self.service = qs.QuoteService(**{**config, "connections": service_connections or self.runtime},
                                        authority=self.authority, new_id=self.new_id, uploads=self.uploads,
                                        jobs=self.jobs)
@@ -1036,7 +1036,7 @@ class SQLiteQuoteUploadStorageTest(UploadCases, unittest.TestCase):
 
 @unittest.skipUnless(fixture.postgres_enabled(), "disposable PostgreSQL 17 service is not configured")
 class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
-    migration_head = "019_quote_generation_admission_postgres.sql"
+    migration_head = migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID
     setUp = fixture.PostgresQuoteServiceTest.setUp
     transaction = fixture.PostgresQuoteServiceTest.transaction
     admin = fixture.PostgresQuoteServiceTest.admin
@@ -1098,6 +1098,7 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
             self.assertEqual(pending["pendingMigrationIds"], [migrations.QUOTE_API_UPLOADS_MIGRATION_ID,
                                                               migrations.QUOTE_API_RESULTS_MIGRATION_ID,
                                                               migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
+                                                              migrations.QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
                                                               self.migration_head])
             through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
             self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],
