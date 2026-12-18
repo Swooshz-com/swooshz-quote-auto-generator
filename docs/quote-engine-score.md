@@ -20,7 +20,9 @@ private store, change them step by step, and write the full path of this reposit
 
 A command that says `These files can be used` found no mistake it can see. Otherwise it says which place in which
 file to correct: `scope labels.jobs[0].labels[2]` is the third object of the first job, since it counts from 0. When
-a comma, quote or bracket is wrong, it says the line and column instead, counted from 1 as editors do.
+a comma, quote or bracket is wrong, it says the line and column instead, counted from 1 as editors do. So it does for a
+field typed twice in the same `{ }`, such as a second `quantity` or `labels`: a file read that way would keep only the
+last of the two.
 
 A **digest** is a fingerprint of a file (`sha256:` and 64 characters). Any change to the file, even saving it
 again in another editor, gives it another digest. So once a step is done, leave its file alone.
@@ -274,18 +276,30 @@ several objects. For example:
 A line left over that has the size of an object it names, in that object's unit, is on top of that object: 12, 12, 10 and
 10 for walls of 12 and 10 charge both walls twice. Any other line left over could be on top of every object it names, so
 the scorer asks unless the same number of sizes, and of units, is right whichever it is: with 13 instead of the second 10,
-one wall is charged three times or both twice. A 12 lot has no wall's size, so beside 10 sqm and 13 lot for walls of 12 and
+one wall is charged three times or both twice. Where it is the same, the line goes on the first of those objects in an order
+of the scorer's own, never the order you listed them in. No gate figure depends on which, but `duplicated_lines` and
+`unpriced_with_match` can: for a wall of 10 and one nobody sized, quoted 10 with its right row and 13 and 12 with wrong
+ones, the line too many is a duplicate on the wall of 10 and only a `possible_duplicate` on the other. Name its object to
+settle it. A 12 lot has no wall's size, so beside 10 sqm and 13 lot for walls of 12 and
 10 sqm it is asked about too. It also asks where a line beside it that names other objects too could take its place. And it refuses a list
 that holds too many different sizes to try them all. About twelve that all differ and fit take a few seconds; round
 numbers that also add up to each other reach the limit sooner.
 
 Where each line names one object, the scorer takes your word for it, apart from a line that quotes enough for a like
 object too (step 6). Naming one object per line, with `only_these` where a line is for several, always works.
-The scorer picks without asking in four places only:
+The scorer picks without asking in seven places only:
 
 - a like object staff want goes before one they kept out;
 - of two lines of an object's size, the one with a right row goes first;
 - a line left over that has an object's size, in its unit, is on top of that object, even when it could be another one read wrong;
+- a line of an object's size goes on an object of that size before a line that fits nothing: 5, 5 and 6 for two walls of 5
+  are both walls with the 6 on top of one, not one wall charged twice and the other quoted as 6;
+- a line that fits nothing goes on a like object staff kept out that has no line, not on top of one they want: 30 and 15 for
+  a wall of 30 and one of 60 kept out are the 30 right and the 60 quoted as 15, not the 30 charged twice. Such a line
+  changes no figure of the wall staff want; with a right row it counts in `excluded_scope_matches`, so where that is above
+  0, look at those lines in the quote;
+- a line left over that could be on top of several objects, where no size or unit depends on which, goes on the first of
+  them in the scorer's own order: `duplicated_lines` and `unpriced_with_match` can depend on that, no gate figure does;
 - without links the rows are compared as a set, which never counts for a gate.
 
 **Sizes.** A size is right when the lines that are right for the object hold exactly it; when none is right, when all

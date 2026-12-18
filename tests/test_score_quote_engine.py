@@ -991,8 +991,8 @@ class EveryOrderTests(unittest.TestCase):
         gates = ("covered_matched", "left_out", "quantity_agrees", "unit_agrees", "wrong_matches")
         others = ("duplicated_lines", "unpriced_with_match")
         for name, labels, lines, taken in (
-            # The 12 is a duplicate on the wall of 10 and a possible one on the wall nobody sized; it goes on the first.
-            ("a wall of 10 and one nobody sized", (wall(10), wall(None)), (row(10), row(10, "r9"), row(12, "r9")), 0),
+            # The 13 or the 12 is a duplicate on the wall of 10 and a possible one on the wall nobody sized; it goes on the first.
+            ("a wall of 10 and one nobody sized", (wall(10), wall(None)), (row(10), row(13, "r9"), row(12, "r9")), 0),
             # The 7 on the wall with only an unpriced line would leave none of the two unpriced; it goes on the other.
             ("two walls nobody sized, one unpriced", (wall(None), wall(None)), (row(10, "r9"), row(10, None), row(7, "r9", "lot")), 0),
         ):
