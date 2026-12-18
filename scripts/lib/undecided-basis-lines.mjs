@@ -3,9 +3,11 @@
 //   node scripts/lib/undecided-basis-lines.mjs <app.js>    (the quotes come from stdin, the answer goes to stdout)
 //
 // stdin: a JSON list of {quoteBasis, quoteBasisSections} as saved. stdout: a list of the same length, each entry
-// {"readable": false} or {"readable": true, "text_only", "lines": [{"ids", "undecided", "parts"}]}. `ids` are the ids the
-// app links Output rows by, `parts` how many lines the app shows for that saved line and `undecided` how many of those
-// are undecided (0 for a decided line).
+// {"readable": false} or {"readable": true, "text_only", "other_heading_lines", "lines": [{"ids", "undecided", "parts"}]}.
+// `ids` are the ids the app links Output rows by, `parts` how many lines the app shows for that saved line and
+// `undecided` how many of those are undecided (0 for a decided line). `other_heading_lines` counts the lines of a basis
+// saved only as text under headings outside the app's six (BASIS_FIELDS): the app shows none of them, so none can be
+// decided or matched to Output (PR 580 G2 L5).
 //
 // The rule is never copied here: its functions are read from the given app.js with everything they use, and run in a
 // context with no file, network or process access. A missing function, or a wrong answer on the made-up quotes below,
@@ -15,7 +17,7 @@ import vm from "node:vm";
 
 const RULE_FUNCTIONS = [
   "canonicalQuoteBasis", "canonicalQuoteBasisSections", "canonicalQuoteBasisForPersistence",
-  "normalizeQuoteBasisSections", "unresolvedConfirmLines",
+  "normalizeQuoteBasisSections", "unresolvedConfirmLines", "BASIS_FIELDS",
 ];
 const DECLARATION = /^(?:async )?function ([\w$]+)|^(?:const|let|var) ([\w$]+)/;
 // Every word except a property name (after one dot; a word after a spread's three dots counts).
@@ -67,10 +69,16 @@ function readQuotes(input) {
     const basis = canonicalQuoteBasisForPersistence(canonicalQuoteBasis(saved.quoteBasis || {}), sections);
     state = { quoteBasis: basis, quoteBasisSections: sections };
     const textOnly = !sections.length;
+    // Text under any other heading, read line by line as the app reads its own six headings.
+    const shown = new Set(BASIS_FIELDS.map(([key]) => key));
+    const otherHeadings = textOnly ? Object.keys(basis).filter((key) => !shown.has(key)) : [];
+    const otherHeadingLines = normalizeQuoteBasisSections(otherHeadings.map((key, index) => ({ id: `other-${index + 1}`, title: "Other", text: basis[key] })))
+      .reduce((sum, section) => sum + section.lines.length, 0);
+    const answer = { readable: true, text_only: textOnly, other_heading_lines: otherHeadingLines };
     // With no line at all the rule answers with one made-up line; basisConfirmBlockReason checks this first too.
-    if (!normalizeQuoteBasisSections(textOnly ? basis : sections).length) return { readable: true, text_only: textOnly, lines: [] };
+    if (!normalizeQuoteBasisSections(textOnly ? basis : sections).length) return { ...answer, lines: [] };
     const total = unresolvedConfirmLines(sections).length;
-    if (textOnly) return { readable: true, text_only: true, lines: [{ ids: [], undecided: total, parts: total }] };
+    if (textOnly) return { ...answer, lines: [{ ids: [], undecided: total, parts: total }] };
     // The rule names no line, so it is asked about one saved line at a time.
     const lines = sections.flatMap((section) => section.lines.flatMap((line) => {
       const single = [{ ...section, lines: [line] }];
@@ -80,7 +88,7 @@ function readQuotes(input) {
       return [{ ids: [...new Set(ids)], undecided: unresolvedConfirmLines(single).length, parts: shown[0].lines.length }];
     }));
     if (lines.reduce((sum, line) => sum + line.undecided, 0) !== total) throw new RangeError("the rule does not add up");
-    return { readable: true, text_only: false, lines };
+    return { ...answer, lines };
   };
   return JSON.stringify(JSON.parse(input).map((saved) => {
     try {

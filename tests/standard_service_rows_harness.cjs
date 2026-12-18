@@ -90,7 +90,8 @@ const ANSWERS = {
   failed: () => finished("failed", { status: "failed", errors: ["Synthetic failure."] }),
   blocked: () => finished("blocked", { status: "blocked", reason_code: "no_quote_basis", errors: ["Synthetic refusal."] }),
   ai_failed: () => finished("degraded", { source: "local", ai_failed: true, warnings: ["Synthetic warning."] }),
-  clarification: () => finished("completed", { blocking_clarification_questions: [{ id: "q1", question: "Synthetic question?" }], quote_basis_sections: [], line_items: [] }),
+  // As the server sends it (webapp/server.py, the draft result): questions come with an empty basis.
+  clarification: () => finished("completed", { blocking_clarification_questions: [{ id: "q1", question: "Synthetic question?" }], quote_basis: {}, quote_basis_sections: [], line_items: [] }),
   connection_lost: () => ({ ok: false, data: { fetch_failed: true } }),
   page_left: () => ({ aborted: true }),
 };

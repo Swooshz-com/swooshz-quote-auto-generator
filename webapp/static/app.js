@@ -349,6 +349,8 @@ const state = {
   isPreparingOutput: false,
   outputReferenceSelection: null,
   aiFailed: false,
+  // The failed analysis's own message, with its support reference; a quote reopened after one has none (#250).
+  aiFailureMessage: "",
   draftSource: "",
   lastAnalysisMode: ANALYSIS_MODE_STANDARD,
   pendingAnalysisMode: ANALYSIS_MODE_STANDARD,
@@ -1807,12 +1809,17 @@ function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activ
   startAnalysisElapsedTimer(startedAt);
 }
 
+// What staff read for a failed analysis, with its code: the popup, and Next's tooltip while the failure stands (#250).
+function aiFailureText(message = "") {
+  const detail = String(message || "").replace(/^AI analysis failed\.?\s*/i, "").trim() || genericFailureMessage({}, "ANALYSIS_FAILED");
+  const text = detail.startsWith(NO_QUOTE_BASIS_MESSAGE) ? detail : `AI analysis failed. ${detail.replace(/^Failed\.\s*/, "")}`;
+  return withErrorCode(text, "ANALYSIS_FAILED");
+}
+
 // A failed analysis is an error in the step message popup, not a banner in the page (owner, #250).
 function showAiFailureBanner(message = "") {
-  const detail = String(message || "").replace(/^AI analysis failed\.?\s*/i, "").trim() || genericFailureMessage({}, "ANALYSIS_FAILED");
   clearAiFailureBanner();
-  const text = detail.startsWith(NO_QUOTE_BASIS_MESSAGE) ? detail : `AI analysis failed. ${detail.replace(/^Failed\.\s*/, "")}`;
-  renderMessages([withErrorCode(text, "ANALYSIS_FAILED")], "error", { source: "analysis" });
+  renderMessages([aiFailureText(message)], "error", { source: "analysis" });
 }
 
 const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
@@ -6504,6 +6511,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     completionNotice: null,
   };
   state.aiFailed = Boolean(restoredState.aiFailed || state.draftSource === "local");
+  state.aiFailureMessage = "";
   state.downloadFile = restoredState.downloadFile || null;
   state.pdfFile = restoredState.pdfFile || null;
   state.outputRevision = revisionNumber(restoredState.outputRevision, 0);
@@ -16900,6 +16908,7 @@ function showAiFailedDraftState(data = {}) {
   state.draftSource = data.source || "local";
   state.lastAnalysisMode = normalizeAnalysisMode(data.analysis_mode || state.lastAnalysisMode);
   const message = aiAnalysisFailureMessage(data);
+  state.aiFailureMessage = message;
   setWorkflowStage("basis_review");
   showAiFailureBanner(message);
   renderBasisFailureState(message);
@@ -19922,8 +19931,10 @@ function handleDashboardOutsideSelectionClick(event) {
     || node?.id === "dashboardSidePanel"
     || node?.classList?.contains?.("dashboard-list-toolbar")
     || node?.classList?.contains?.("modal-overlay")
+    // Closing a message is not a click on the Dashboard (#250).
+    || node?.id === "stepMessagePopup"
   ))) return;
-  if (target?.closest?.(".dashboard-list-toolbar, #dashboardSessionsList, #dashboardSidePanel, .modal-overlay")) return;
+  if (target?.closest?.(".dashboard-list-toolbar, #dashboardSessionsList, #dashboardSidePanel, .modal-overlay, #stepMessagePopup")) return;
   setDashboardSelection("", { mode: "clear" });
 }
 
@@ -20460,7 +20471,7 @@ async function confirmBasis(options = {}) {
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
     renderMessages([], "", { source: "analysis" });
-    showAiFailureBanner();
+    showAiFailureBanner(state.aiFailureMessage);
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -20679,7 +20690,7 @@ async function handleGenerate(options = {}) {
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
     renderMessages([], "", { source: "analysis" });
-    showAiFailureBanner();
+    showAiFailureBanner(state.aiFailureMessage);
     syncControlStates();
     return;
   }
@@ -21388,7 +21399,8 @@ function nextStepBlockReason(step = state.activeSidePanel) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return appBusyTitle();
   if (!state.quoteViewOnly) {
     if (step === "quote_company") return startAnalysisBlockReason();
-    if (step === "basis") return basisConfirmBlockReason();
+    // A failed analysis is what Confirm says (#250).
+    if (step === "basis") return state.aiFailed ? aiFailureText(state.aiFailureMessage) : basisConfirmBlockReason();
     if (step === "customer") return customerNextBlockReason();
   }
   return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(step)) + 1, SIDE_PANEL_SEQUENCE.length - 1)]);

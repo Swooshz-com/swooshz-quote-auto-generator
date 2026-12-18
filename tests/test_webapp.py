@@ -22742,6 +22742,22 @@ assert.strictEqual(state.dashboardSelectionMode, true);
 assert.deepStrictEqual(state.dashboardSelectedSessionIds, ["quote-first"]);
 assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
 
+// The X of a step message closes the message only (#250).
+const stepMessageCloseClick = {
+  target: {
+    closest() {
+      return null;
+    },
+  },
+  composedPath() {
+    return [{ id: "stepMessagePopupClose" }, { id: "stepMessagePopup" }];
+  },
+};
+handleDashboardOutsideSelectionClick(stepMessageCloseClick);
+assert.strictEqual(state.dashboardSelectionMode, true);
+assert.deepStrictEqual(state.dashboardSelectedSessionIds, ["quote-first"]);
+assert.strictEqual(state.dashboardActiveSessionId, "quote-first");
+
 const outsideTarget = {
   closest() {
     return null;
