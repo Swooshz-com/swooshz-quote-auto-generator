@@ -26881,7 +26881,7 @@ eval([
   "markOutputRowsDirty",
   "downloadFileIsFresh",
   "pdfFileIsFresh",
-  "downloadButtonBlockReason",
+  "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
