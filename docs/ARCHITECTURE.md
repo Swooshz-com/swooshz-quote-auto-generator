@@ -15,7 +15,7 @@ takes that catalogue and the draft route's input size as required arguments
 and runs its size stop itself: a reference whose rows are too large for the
 draft model's input (`OPENROUTER_DRAFT_INPUT_TOKENS` or
 `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`, less a reserve for the rest of
-the request) stops the draft before any AI call with a fixed staff message;
+the request, `webapp/draft_input_budget.py`) stops the draft before any AI call with a fixed staff message;
 rows are never left out to make it fit. The draft's forensic
 counts record `catalog_rows_sent` and `catalog_rows_omitted`.
 
@@ -33,7 +33,11 @@ price.
 lines that share a pricing reference row (or none), their words and
 their quantity and unit are flagged, never merged or dropped. Each keeps its
 row; its AI confidence drops to 50 and one note per group goes to the draft's
-`analysis_findings`, which the Quote Basis card lists under Analysis Findings.
+`analysis_findings`, the only place the notes travel. A note names its lines by
+id and holds no wording: `currentAnalysisFindings` in `webapp/static/app.js`
+words it from the lines as they stand, for the Analysis Findings list and for
+what Re-analyse sends, so it goes once staff make the lines differ or exclude
+one, and Reset brings it back with its lines.
 
 Only a row of the selected pricing reference can grant a price, so a draft row
 whose `pricing_keyword` names any other id is already unmatched. The completion
