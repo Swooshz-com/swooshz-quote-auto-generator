@@ -12,18 +12,23 @@ Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
 `toolkit-programme-sweep.yml`).
 
 Every workflow stays in the plain YAML that Toolkit's governance reader
-follows: no flow mappings such as `{}`, no anchors, aliases, tags or merge
-keys, and flow lists only of plain or quoted values on one line.
-`tests/test_workflow_yaml_subset.py` (run with the Python tests) fails on
-flow mappings, anchors, aliases, tags, merge keys, flow lists that span
-lines or whose items start with `[`, `{`, `&`, `*` or `!`, plain values
-holding `: ` or ending in `:`, characters other than printable ASCII,
-double-quoted values with a backslash, single-quoted values with a doubled
-quote, quoted values left open on their line, repeated keys, and block
-scalars where the reader reads the value (such as a job `name`). It covers only part of what
-the reader refuses: it passes, for example, `[a: b]` and `[?x]`, so a value
-it passes can still be one the reader cannot follow. One the reader cannot follow leaves Toolkit's branch protection,
-auto-merge and security rows unconfirmed.
+follows: no flow mappings, anchors, aliases, tags or merge keys, and flow
+lists only of plain or quoted values on one line. A value the reader cannot
+follow leaves Toolkit's branch protection, auto-merge and security rows
+unconfirmed. `tests/test_workflow_yaml_subset.py` (run with the Python
+tests) fails on flow mappings, anchors, aliases, tags, merge keys, flow
+lists that span lines or whose items start with `[`, `{`, `&`, `*` or `!`,
+plain values holding `: ` or ending in `:`, characters other than printable
+ASCII (a lone carriage return included; one leading byte order mark is
+allowed), double-quoted values with a backslash, single-quoted values with a
+doubled quote, quoted values left open on their line, repeated keys, and
+keys given a block scalar where the reader reads the value (such as a job
+`name`). It is stricter than the reader on `{}`: the reader follows
+`permissions: {}`, the test does not allow it. It is looser elsewhere, so a
+value it passes can still be one the reader refuses: it does not apply the
+quote rules to the items of a flow list (it passes `["a\\b"]`, `['it''s']`
+and `["open]`), and it passes `[a: b]`, `[?x]` and a block scalar as a list
+item (`- |` under `needs`).
 
 The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
 night on its own schedule (cron `23 19 * * *` UTC, 03:23 SGT) as the drift
