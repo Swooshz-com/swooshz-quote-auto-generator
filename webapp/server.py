@@ -27986,6 +27986,10 @@ def with_booth_size_pairs_replaced(
                 left = left.rstrip(DROPPED_SIZE_JOINERS)
                 position += height.end()
                 pieces = [f"{left}, " if left.strip() else ""]
+            elif same := re.match(rf"[{re.escape(DROPPED_SIZE_JOINERS)}]*(?={re.escape(size)}(?!\w))", value[position:], re.IGNORECASE):
+                # The size follows at once: it takes the pair's place ("for 8m x 9m, 96 sqm" reads "for 96 sqm").
+                position += same.end()
+                pieces = [left]
             else:
                 left, skip = text_around_dropped_size(left, value[position:])
                 position += skip
