@@ -19254,9 +19254,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
     ...copiedPricingOffersRequest(source.originalAnalysisSnapshot, sourceSessionId) };
   const normalized = await postJson("/api/line-items/normalize", normalizePayload);
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
-  if (!normalized.ok) return { error: genericFailureMessages(normalized.data || {})[0] };
+  if (!normalized.ok) return { error: genericFailureMessages(normalized.data || {})[0], neverSaved: true };
   if (!sameLineItemSourceIdentities(normalized.data?.line_items, normalizePayload.line_items)) {
-    return { error: copiedRowsMissingMessage(normalized.data?.line_items, normalizePayload.line_items) };
+    return { error: copiedRowsMissingMessage(normalized.data?.line_items, normalizePayload.line_items), neverSaved: true };
   }
   const offers = isPlainObject(normalized.data.copied_pricing_offers) ? normalized.data.copied_pricing_offers : {};
   const sourceRows = sourceHasOutput ? source.outputRows : source.lineItems;
@@ -19284,8 +19284,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   return { session };
 }
 
-// A refused copy leaves the page with no open quote, as a fresh Dashboard has: the copy was never acknowledged, so
-// neither a reload nor a later save may bring it back (#445).
+// A copy refused before it was sent to be saved (neverSaved) leaves the page with no open quote, as a fresh Dashboard
+// has: neither a reload nor a later save may bring it back (#445). A copy whose save was sent and not acknowledged stays
+// on the page for recovery, as any quote does (#212).
 function dropRefusedCopy() {
   state.activeAppView = "dashboard";
   resetCurrentQuoteDraftState();
@@ -19345,7 +19346,7 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     if (copied.error !== undefined) {
       if (!state.isPageUnloading) {
         // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
-        if (operationIsCurrent()) dropRefusedCopy();
+        if (copied.neverSaved && operationIsCurrent()) dropRefusedCopy();
         clearDashboardOperation();
         dashboardRestoreError(copied.error || "The duplicated quote could not be saved.", "INTERNAL_ERROR");
       }

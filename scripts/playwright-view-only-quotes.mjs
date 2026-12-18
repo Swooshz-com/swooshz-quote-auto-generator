@@ -84,6 +84,7 @@ try {
   let operator = await run.signedInPage({ operator: true });
   await run.buildToBasis(operator);
   await run.tickOpenLines(operator);
+  await run.tag(operator, "vo-edging", "Custom");
   await run.confirm(operator);
   await operator.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await idle(operator);
