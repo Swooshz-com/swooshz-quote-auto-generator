@@ -393,16 +393,18 @@ class IncludedRowInAnOlderDraftTest(unittest.TestCase):
                      pricingReferenceId=snapshot["pricing_basis"]["id"], pricingReferenceSource=snapshot["pricing_basis"]["source"], **draft)
         return payload
 
-    def open_saved_quote(self, payload, *, included=None, view_only=False):
+    def open_saved_quote(self, payload, *, included=None, view_only=False, reference_changed=False):
         """Reopen it through the page's own restore (then press Included on a row): what Output says, step by step."""
         basis = payload["quote_session"]["draft_state"]["quoteDetails"]["commercial_snapshot"]["pricing_basis"]
         steps = [{"reopen": payload["quote_session"]["draft_state"], "view_only": view_only, "output": True}]
         if included is not None:
             steps.append({"included": included, "output": True})
         reference = {"id": basis["id"], "source": basis["source"], "digest_sha256": basis["digest"], "currency": basis["currency"]}
+        if reference_changed:
+            reference["digest_sha256"] = "sha256:" + "0" * 64
         outputs = [step["output"] for step in self.run_steps(steps, reference=reference)["steps"]]
         for output in outputs:
-            self.assertFalse(output["review"], "the quote was held for its commercial details, not for its rows")
+            self.assertEqual(output["review"], reference_changed, "held for its commercial details only when the reference changed")
         return outputs
 
     def server_errors(self, payload, output):
@@ -460,6 +462,10 @@ class IncludedRowInAnOlderDraftTest(unittest.TestCase):
                 [output] = self.open_saved_quote(payload, view_only=view_only)
                 self.assertEqual((output["excel"]["off"], output["pdf"]["off"]), (excel_off, False))
                 self.assertEqual(output["status"], "Ready" if view_only else "Needs pricing")
+        # Off for another reason (its pricing reference has changed since): View PDF gives that reason, not a row to price.
+        [held] = self.open_saved_quote(payload, reference_changed=True)
+        self.assertEqual((held["pdf"]["off"], held["pdf"]["named"]), (True, []))
+        self.assertNotEqual(held["pdf"]["why"], "Price every row first.")
         # An edit since then: neither file is the quote's any more.
         [edited] = self.open_saved_quote(self.saved_quote([self.included_row("historical")], **{**files, "outputRevision": 4}))
         self.assertEqual((edited["excel"]["off"], edited["pdf"]["off"]), (True, True))
