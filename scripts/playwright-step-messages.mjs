@@ -3,7 +3,7 @@
 // refused because the quote's company profile was deleted, Next while offline or blocked, a save refused for its exchange
 // rate, Logout that did not go through, files that cannot be used (Upload, company profile, logo, pricing import), a
 // saved Excel that cannot be downloaded (Output and Dashboard) or a View PDF tab of one, Customer's Next with a field
-// missing, Confirm after a failed analysis, and a Dashboard quote that could not be opened or copied.
+// missing, Confirm after a failed analysis, another quote opened after that failure, and a Dashboard quote that could not be opened or copied.
 // Each says its error code (docs/error-codes.md) on screen, on every try.
 // Synthetic data, mock provider, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
@@ -500,6 +500,7 @@ try {
   };
   const restoreMessage = () => dash.locator("#dashboardSelectedSessionPanel .dashboard-restore-message").innerText({ timeout: 2000 }).catch(() => "");
   // Copied first: once Modify opened the quote, Duplicate copies the page's own draft of it instead.
+  let copiedQuoteId = "";
   check(await dash.evaluate((id) => state.quoteSessionId !== id, savedQuoteId), "the Dashboard browser still holds the saved quote, so Duplicate would copy its own draft");
   for (const [label, action, said] of [["copied", "duplicate-session", /^This quote session does not have saved draft data to duplicate\. Code: STATE_CONFLICT\.$/],
     ["opened", "modify-session", /^This quote session does not have saved draft data to modify\. Code: STATE_CONFLICT\.$/]]) {
@@ -520,6 +521,7 @@ try {
     await dash.waitForFunction(() => state.activeAppView === "dashboard" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
     const after = { message: await restoreMessage(), selected: await dash.evaluate(() => state.dashboardActiveSessionId) };
     check(!after.message, `the old "could not open" message stayed after the quote was ${label} again`, after);
+    if (action === "duplicate-session") copiedQuoteId = after.selected;
     (result.oldOpenMessageCleared ||= []).push(label);
   }
 
@@ -527,25 +529,39 @@ try {
   // failure's own reference, and Next's tooltip says the same (#250, PR 587 G2 L5, PR 607 G2 L1 to L3). It used to stop
   // first at the placeholder line the failure left ("Rows need a decision"). The analysis runs for real; its finished job
   // answers as the server's local starter draft does when the AI fails, which the mock AI never gives.
-  await selectOnly(savedQuoteId);
-  await dash.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]`).click();
-  await dash.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
-  await idle(dash);
+  // The copy made in 9c fails first, with its own reference: 9e opens it after the saved quote's failure.
+  assert(copiedQuoteId && copiedQuoteId !== savedQuoteId, "9c left no copy of the saved quote", { copiedQuoteId, savedQuoteId });
   await run.setScenario(booth);
-  const jobPoll = /\/api\/jobs\/[^/?]+(\?.*)?$/;
-  const aiFailedJob = async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    if (body.result && typeof body.result === "object") Object.assign(body.result, { source: "local", ai_failed: true, error_reference: "ERR-0000ABCD" });
-    await route.fulfill({ response, json: body });
+  const openQuote = async (id) => {
+    await selectOnly(id);
+    await dash.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]`).click();
+    await dash.waitForFunction((id) => state.activeAppView === "quote" && state.quoteSessionId === id && !state.quoteSessionRestoreBusy && !appIsBusy(), id, { timeout: 30000 });
+    await idle(dash);
   };
-  await dash.route(jobPoll, aiFailedJob);
-  await run.openPanel(dash, "basis");
-  await dash.locator("#analyseAgainButton").click();
-  await dash.locator("#analysisConfirmStartButton").click();
-  await dash.waitForFunction(() => state.aiFailed && !appIsBusy(), null, { timeout: 60000 }).catch(() => {});
-  await dash.unroute(jobPoll, aiFailedJob);
-  await idle(dash);
+  const toDashboard = async () => {
+    await dash.locator("#backToDashboardButton").click();
+    await dash.waitForFunction(() => state.activeAppView === "dashboard" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+  };
+  const jobPoll = /\/api\/jobs\/[^/?]+(\?.*)?$/;
+  const openAndFailAnalysis = async (id, reference) => {
+    const aiFailedJob = async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (body.result && typeof body.result === "object") Object.assign(body.result, { source: "local", ai_failed: true, error_reference: reference });
+      await route.fulfill({ response, json: body });
+    };
+    await openQuote(id);
+    await dash.route(jobPoll, aiFailedJob);
+    await run.openPanel(dash, "basis");
+    await dash.locator("#analyseAgainButton").click();
+    await dash.locator("#analysisConfirmStartButton").click();
+    await dash.waitForFunction(() => state.aiFailed && !appIsBusy(), null, { timeout: 60000 }).catch(() => {});
+    await dash.unroute(jobPoll, aiFailedJob);
+    await idle(dash);
+  };
+  await openAndFailAnalysis(copiedQuoteId, "ERR-0000C0B1");
+  await toDashboard();
+  await openAndFailAnalysis(savedQuoteId, "ERR-0000ABCD");
   const failedAnalysis = /^AI analysis failed\. .+ Reference: ERR-0000ABCD\. Code: ANALYSIS_FAILED\.$/;
   const failedAnswer = await popup(dash);
   check(failedAnswer.onScreen && failedAnalysis.test(failedAnswer.text), "an analysis the AI failed was not said", failedAnswer);
@@ -563,6 +579,26 @@ try {
     (result.confirmAfterFailedAnalysis ||= []).push({ said: again.text, tooltip });
     await dashClose();
   }
+
+  // 9e. Another quote opened in the same tab never shows that failure's reference, which would send support to the wrong
+  // record (#250, PR 616 G2 L1). The copy's own analysis failed too, so it still says so as it opens, in Next's tooltip
+  // and on Confirm: a quote that had not failed would say nothing and hide a leftover reference.
+  await toDashboard();
+  await openQuote(copiedQuoteId);
+  const opened = await popup(dash);
+  const openedTooltip = await dash.locator("#sideNextButton").getAttribute("title");
+  await dashClose();
+  await dash.locator("#sideNextButton").click({ force: true });
+  await waitForPopup(dash).catch(() => {});
+  await dash.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  const pressed = await popup(dash);
+  const reopened = { opened: opened.text, tooltip: openedTooltip, pressed: pressed.text };
+  for (const [where, text] of Object.entries(reopened)) {
+    check(!/ERR-/.test(text), "a quote opened after another quote's failed analysis shows an old reference (" + where + ")", text);
+    check(/^AI analysis failed\. .+ Code: ANALYSIS_FAILED\.$/.test(text), "a reopened quote whose own analysis failed does not say so (" + where + ")", text);
+  }
+  check(opened.onScreen && pressed.onScreen, "a reopened quote's failed analysis is not said on screen", { opened, pressed });
+  result.reopenedAfterAnotherFailure = reopened;
   await dash.context().close();
 
   // Logout that does not go through says so on every try, also after the X, offline or refused.
