@@ -546,8 +546,12 @@ class _Store:
             inputs = record.json("inputs_json")
             if isinstance(inputs, dict):
                 inputs.pop("quote_details", None)
-                for design in inputs.get("designs") or ():
-                    design.pop("name", None)
+                # A staff create checks only for a non-empty list, so an entry may be any JSON value;
+                # one odd entry must not stop the sweep.
+                designs = inputs.get("designs")
+                for design in designs if isinstance(designs, list) else ():
+                    if isinstance(design, dict):
+                        design.pop("name", None)
                 changes["inputs_json"] = _dump(inputs)
         self.update_request(connection, record, now, **changes)
 

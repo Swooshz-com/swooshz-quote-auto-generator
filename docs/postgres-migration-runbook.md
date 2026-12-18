@@ -149,11 +149,14 @@ the earlier prefixes. A failed apply rolls back its transaction and ledger row
 together. After commit, an application rollback keeps the additive tables and
 the ledger row. Live 018 waits for its own named owner approval and checksum.
 
-Live is at 013. The next release applies 014 through 019 on live together,
+Live is at 013. The next release applies 014 through 020 on live together,
 before its deploy, with `SQAG_QUOTE_API_SERVICE_ENABLED` still off (owner
-decision INT-SQAG-202612140023 on the shared quote state task): the app requires 019 in database mode,
+decision INT-SQAG-202612140023 on the shared quote state task, for 014 through 019): the app requires 019 in database mode,
 and the ledger applies only an exact ordered prefix, so 014 through 018 no
-longer wait for the Quotation API go-live slice. Follow the release runbook's
+longer wait for the Quotation API go-live slice. 020 joins the batch because
+the release's POST check (`migration_state_not_final`) and the live retention
+check (`pending_migrations`) both refuse while any migration is pending; it
+needs its own named approval and checksum like the others. Follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
 the named migration target and each checksum at release time. Run PRE, apply
 the approved ordered suffix, then verify POST and runtime readiness before
@@ -188,7 +191,9 @@ send records, read the ids, states and deadlines of requests and jobs (never
 their content), and blank the client's file name of a deleted upload. The app
 does not need it; the clean-up command refuses to start without it. Like every
 migration, its live apply waits for the owner's approval of the named target
-and checksum at release time; until then the ledger simply has it pending.
+and checksum at release time. It cannot stay pending past a release: the
+release's POST and live retention checks refuse while anything is pending, so
+the next release applies it with 014 through 019 (above).
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete

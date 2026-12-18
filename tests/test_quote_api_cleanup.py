@@ -308,6 +308,16 @@ class CleanupCases(result_test.ResultJourneyCases):
             self.assertFalse(left.exists())
             for path in (live, stray, other, note):
                 self.assertTrue(path.exists(), path.name)
+            # PR 606 G2 L2: the hour of grace. A folder whose lease ended under an hour ago stays.
+            lease_until = service._row(h.admin_execute(
+                "select lease_until from public.sqag_quote_result_attempts where attempt_id=?",
+                (attempts[new.request_id],))[0], ("lease_until",))["lease_until"]
+            h.world.now = lease_until + FILE_GRACE_SECONDS - 1
+            self.assertEqual(cleaner.run(("work-folders",), apply=True)["work_folders"], {"in_use": 1, "unknown": 3})
+            self.assertTrue(live.is_dir())
+            h.world.now = lease_until + FILE_GRACE_SECONDS
+            self.assertEqual(cleaner.run(("work-folders",), apply=True)["work_folders"], {"removed": 1, "unknown": 3})
+            self.assertFalse(live.exists())
 
 
 class SQLiteQuoteApiCleanupTest(CleanupCases, unittest.TestCase):
