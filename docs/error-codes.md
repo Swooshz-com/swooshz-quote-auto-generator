@@ -58,14 +58,14 @@ The HTTP status of a staff-page code is what its cause usually answers with; sta
 ## Inventory of visible failures
 
 "Before" is what main showed at 962fa15: **coded** (code plus message), **message only**, **unmapped** (nothing, or raw
-technical text) or **log only**. Every row now shows a code and a message, except where it says "Not yet".
+technical text) or **log only**. Every row now shows a code and a message.
 
 | Where | Failure | Before | Codes now |
 | --- | --- | --- | --- |
 | Sign-in page | Wrong details, too many tries, not set up, opened outside the workspace | Message only | AUTH_REQUIRED, RATE_LIMITED, CAPACITY_UNAVAILABLE, CSRF_INVALID |
 | Any page | Session ended while work is unsaved | Message only | AUTH_REQUIRED |
 | Logout | Logout refused or offline | Unmapped (nothing shown) | By answer, CONNECTION_LOST |
-| Any page | The server gave no answer | Message only | CONNECTION_LOST |
+| Any page | The server gave no answer, or its answer stopped part way | Message only (a cut answer showed INTERNAL_ERROR on most calls) | CONNECTION_LOST, on every call |
 | Any page | The server refused for permission, rate or an unexpected error | Message only | SCOPE_DENIED, CSRF_INVALID, RATE_LIMITED, INTERNAL_ERROR |
 | Upload | Wrong file type, too many, too large, too many pages | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
 | Upload | Some of the chosen files were left out | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
@@ -74,7 +74,9 @@ technical text) or **log only**. Every row now shows a code and a message, excep
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
 | Quote Basis | Confirm refused, by the page or the server: lines to decide, too many selections, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
-| Upload, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
+| Quote Basis | Confirm pressed after a failed analysis | Message only (that its placeholder line needed a decision) | ANALYSIS_FAILED, on every press |
+| Upload, Customer, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there; Customer's Next was switched off) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
+| View-only quote | Next pressed where the next step has nothing yet (no Quote Basis or no Output) | Unmapped (only the tooltip said why) | STATE_CONFLICT, on every press |
 | Quote Basis | Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis | Pricing review needed | Message only | PRICING_REFERENCE_UNAVAILABLE |
@@ -84,7 +86,7 @@ technical text) or **log only**. Every row now shows a code and a message, excep
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
 | Output | Excel or PDF failed; PDF could not be made | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
-| Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link says nothing; the PDF tab shows the raw answer) | Not yet: the answer carries NOT_FOUND, SCOPE_DENIED or CAPACITY_UNAVAILABLE, the page does not show it |
+| Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved") | Message only | BASIS_STALE, STATE_CONFLICT |

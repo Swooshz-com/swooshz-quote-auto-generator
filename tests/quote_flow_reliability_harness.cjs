@@ -451,7 +451,7 @@ async function lifecycleCases() {
     if (family === "customer" && outcome !== "success") assert.equal(state.activeSidePanel, "customer");
     cases++;
   }
-  const f = lifecycleFixture(["withQuoteStepLoading", "goToNextSidePanel", "postJsonFetchFailure", "jsonFromResponse", "getJson", "fetchCompanyProfileExport", "finishDashboardOperation"]);
+  const f = lifecycleFixture(["withQuoteStepLoading", "goToNextSidePanel", "postJsonFetchFailure", "replyWasCut", "jsonFromResponse", "getJson", "fetchCompanyProfileExport", "fetchFile", "finishDashboardOperation"]);
   const { context: c, state, calls } = f;
   let logged = 0, cleared = 0;
   c.logClientEvent = () => { logged++; };

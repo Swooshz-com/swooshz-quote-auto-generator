@@ -19,8 +19,8 @@
       "reason": "The Output table's Description editor, built the same way as the other cell editors; OUT-03 uses it."
     },
     "document.createElement(\"a\") in webapp/static/app.js": {
-      "count": 6,
-      "reason": "Hidden links the page makes, clicks and removes to save or open a file (Excel, PDF, the Dashboard's file links, profile export, quote template previews, pricing reference export and template); nobody sees or clicks them. The buttons that start them have their own lines (XP-01, XP-02, DB-09, QC-03, QT-06, PR-07)."
+      "count": 4,
+      "reason": "Hidden links the page makes, clicks and removes to save or open a file (a file it has read: Excel, the Dashboard's file links, profile export, quote template previews; and the PDF tab, pricing reference export and template); nobody sees or clicks them. The buttons that start them have their own lines (XP-01, XP-02, DB-09, QC-03, QT-06, PR-07)."
     },
     "document.createElement(\"button\") in webapp/static/app.js": {
       "count": 1,
