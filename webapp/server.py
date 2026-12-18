@@ -25845,7 +25845,7 @@ def pricing_analysis_source_units(raw_rows: Any) -> dict[str, str]:
 
 
 def predicted_size_line_ids(draft: Any) -> frozenset[str]:
-    """The lines `complete_predicted_quantities` sized itself, as a draft or its normalised result carries them."""
+    """The lines whose size `complete_predicted_quantities` found predicted, as a draft or its normalised result carries them."""
     ids = draft.get(PREDICTED_SIZE_LINE_IDS_KEY) if isinstance(draft, dict) else None
     return frozenset(safe_resource_id(value, "") for value in ids if isinstance(value, str)) - {""} \
         if isinstance(ids, list) else frozenset()
@@ -25863,9 +25863,9 @@ def issue_pricing_analysis_seal(
 
     A match is sealed only when the provider's own unit and the priced row's unit both count
     the same thing as the catalogue unit; a re-unit from pieces to sets or area is never sealed.
-    A row whose line the server sized itself (`predicted_sizes`: the size re-ask or the booth-size
-    rule) is marked `"size": "predicted"`; a staff quote keeps that size, a quote service never
-    prices it (`webapp/service_price_grants.py`).
+    A row whose line's size was predicted, not read from the design (`predicted_sizes`: the AI's own
+    estimate, the size re-ask or the booth-size rule), is marked `"size": "predicted"`; a staff quote
+    keeps that size, a quote service never prices it (`webapp/service_price_grants.py`).
     """
     key = pricing_analysis_seal_key()
     scope = pricing_ledger_scope_for_auth_session(auth_session)
@@ -29126,8 +29126,9 @@ PREDICTED_QUANTITY_AI_CONFIDENCE = 60
 # Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size defaults to 1 nos.
 PREDICTED_QUANTITY_FALLBACK_UNIT = "nos"
 PREDICTED_QUANTITY_MAX = 100000
-# The ids of the lines the re-ask or the rule sized: the server's guesses, not sizes read from the design.
-# The analysis seal marks their rows (owner INT-SQAG-202612180002); only `complete_predicted_quantities` sets it.
+# The ids of the lines whose size was predicted, not read from the design: the AI's own estimate, the re-ask
+# or the rule. The analysis seal marks their rows (owner INT-SQAG-202612180002 and -0003); only
+# `complete_predicted_quantities` and the steps it runs set it.
 PREDICTED_SIZE_LINE_IDS_KEY = "_predicted_size_line_ids"
 PREDICTED_QUANTITY_UNITS = {"sqm", "m", "m run", "m length", "nos", "lot", "sets"}
 LENGTH_OR_AREA_CATALOG_UNITS = {"m", "m length", "m run", "sqm"}
@@ -29208,14 +29209,21 @@ def set_raw_draft_line_quantity(parsed, section, line, quantity, unit, catalog, 
     # Owner (18 Nov 2026): the Quote Basis shows "Est." beside a size the server predicted, while the line
     # still holds that size; a typed or Re change to the quantity drops the tag on its own.
     line["quantity_estimate"] = {"quantity": quantity, "unit": unit}
-    line_id = next((safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id", "source_basis_line_id")
-                    if safe_resource_id(line.get(key), "")), "")
-    if line_id:
-        parsed[PREDICTED_SIZE_LINE_IDS_KEY].append(line_id)
+    record_predicted_size(parsed, line)
     keys = [key for key in ("confidence_pct", "confidence") if key in line] or ["confidence_pct"]
     for key in keys:
         current = normalize_confidence_percent(line.get(key))
         line[key] = min(current, confidence_cap) if current is not None else confidence_cap
+
+
+def record_predicted_size(parsed: dict[str, Any], line: dict[str, Any]) -> None:
+    """Note that this line's size was predicted, for the analysis seal (`predicted_size_line_ids`)."""
+    line_id = next((safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id", "source_basis_line_id")
+                    if safe_resource_id(line.get(key), "")), "")
+    if not isinstance(parsed.get(PREDICTED_SIZE_LINE_IDS_KEY), list):
+        parsed[PREDICTED_SIZE_LINE_IDS_KEY] = []
+    if line_id:
+        parsed[PREDICTED_SIZE_LINE_IDS_KEY].append(line_id)
 
 
 def predicted_sizes_finding(finding_id: str, intro: str, labels: list[str]) -> dict[str, str]:
@@ -29350,6 +29358,7 @@ def mark_ai_estimated_quantities(parsed: dict[str, Any]) -> None:
             number = parse_float_or_none(quantity) if not isinstance(quantity, bool) else None
             if number is not None and number > 0 and clean_text(unit):
                 line["quantity_estimate"] = {"quantity": quantity, "unit": unit}
+                record_predicted_size(parsed, line)
                 break
 
 
@@ -29357,8 +29366,8 @@ def complete_predicted_quantities(parsed, payload, auth_session, quantity_repair
     """Sizing guarantee: one AI re-ask for the missing sizes only, then the booth-size rule."""
     separate_booth_profile_lines(parsed)
     separate_note_lines(parsed)
-    mark_ai_estimated_quantities(parsed)
     parsed[PREDICTED_SIZE_LINE_IDS_KEY] = []  # the AI cannot set it itself
+    mark_ai_estimated_quantities(parsed)
     catalog = raw_draft_catalog_entries(payload, auth_session)
     missing = raw_draft_lines_missing_quantity(parsed, catalog)
     outcome = {"missing_lines": len(missing), "ai_repair": "not_needed" if not missing else "not_attempted"}

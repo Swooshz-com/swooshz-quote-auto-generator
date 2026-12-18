@@ -13,10 +13,10 @@ alone proves nothing: two price lists can use one id for different items. A line
 no longer has goes back to the wording and unit it was measured in, so the price step can offer to
 price it later.
 
-A size the server guessed (the size re-ask or the booth-size rule; the seal marks its row) is not a
-known size, so its line gets no price here and stays unresolved for a person (owner
-INT-SQAG-202612180002; `docs/quotation-api-v1.md` "Money and unresolved lines"). A staff quote keeps
-such a size and its price, with the "check them" finding.
+A predicted size (the AI's own estimate, the size re-ask or the booth-size rule; the seal marks its
+row) is not a known size, so its line gets no price here and stays unresolved for a person (owner
+INT-SQAG-202612180002 and -0003; `docs/quotation-api-v1.md` "Money and unresolved lines"). A staff
+quote keeps such a size and its price, marked "Est.".
 """
 from __future__ import annotations
 

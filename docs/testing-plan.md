@@ -1874,14 +1874,14 @@ staff ledger unchanged.
 ## Quote service catalogue price grants
 
 After a change to `webapp/service_price_grants.py`, the analysis seal, the size
-re-ask or booth-size rule, the pricing ledger or the service price and export
+estimates (AI, re-ask or booth-size rule), the pricing ledger or the service price and export
 steps, run `python -m unittest tests.test_service_price_grants tests.test_quote_steps
 tests.test_quote_api_composition`. One canned AI reply runs through the real
 analysis, pricing cores and generator to the stored workbook, with fixed expected
 amounts: a straight-through quote prices its matched line and leaves the other to
-be discussed; a size the booth-size rule or the size re-ask guessed gets no price
-and the quote stops for a person, while staff keep that match and a size the AI
-estimated in its first reply stays priced; the rows equal the staff normalize
+be discussed; a size the AI estimated in its first reply, the size re-ask predicted
+or the booth-size rule set gets no price and the quote stops for a person, while
+staff keep that match; the rows equal the staff normalize
 route's; pricing again after a price edit or a reference switch uses only the list
 it runs on; an item that list no longer has (the line back in its measured unit),
 a list holding the line's name twice, an item the line's words contradict, a line

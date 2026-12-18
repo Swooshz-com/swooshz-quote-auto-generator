@@ -167,12 +167,11 @@ class ServicePriceGrantsTest(unittest.TestCase):
                               totals["unresolved_line_count"]), (240.0, 1, 1, 0))
             self.assertEqual((world.sends(), world.staff_rows()), (1, staff_rows))
 
-    def test_a_size_the_server_guessed_is_never_priced(self):
-        # G2 PR 602 M1, owner INT-SQAG-202612180002: a size neither the drawings nor the AI's own reply
-        # gave (the booth-size rule's 1 nos, 1 sqm or booth area, or the size re-ask's prediction) is
-        # unknown: no price, the line unresolved, and the quote stops for a person. b2's stated 12 sqm
-        # is still priced; so is a size the AI estimated in its first reply (outside the decision), and
-        # a staff quote keeps the guessed size's price.
+    def test_a_predicted_size_is_never_priced(self):
+        # G2 PR 602 M1, owner INT-SQAG-202612180002 and -0003: a size the drawings did not state (the
+        # AI's own estimate in its first reply, the size re-ask's prediction, or the booth-size rule's
+        # 1 nos, 1 sqm or booth area) is unknown: no price, the line unresolved, and the quote stops for
+        # a person. b2's stated 12 sqm is still priced, and a staff quote keeps the predicted size's price.
         floor = item(45.0, id="floor-row", section="Floor Design", description="Raised timber flooring")
         b2 = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm")
         counter = ("b4", "Curved reception counter", "counter-row", None, None)
@@ -189,14 +188,13 @@ class ServicePriceGrantsTest(unittest.TestCase):
             draft = canned(b2, counter[:3] + (3, "nos"))
             draft["quote_basis_sections"][1]["lines"][1]["quantity_estimated"] = True
             return draft
-        for name, draft, sizes, items, line_id, guessed in (
-                ("rule: a counter with no count, 1 nos", canned(b2, counter), None, (item(), COUNTER), "b4", True),
-                ("rule: graphics with no area, 1 sqm", canned(b2[:3] + (None, None)), None, (item(), COUNTER), "b2",
-                 True),
-                ("rule: a floor with no area, the booth's 36 sqm", floor_draft(), None, (item(), floor), "b1", True),
+        for name, draft, sizes, items, line_id, sends in (
+                ("rule: a counter with no count, 1 nos", canned(b2, counter), None, (item(), COUNTER), "b4", 2),
+                ("rule: graphics with no area, 1 sqm", canned(b2[:3] + (None, None)), None, (item(), COUNTER), "b2", 2),
+                ("rule: a floor with no area, the booth's 36 sqm", floor_draft(), None, (item(), floor), "b1", 2),
                 ("re-ask: the AI predicts 3 counters", canned(b2, counter), {"b4": (3, "nos")}, (item(), COUNTER),
-                 "b4", True),
-                ("first reply: the AI estimates 3 counters", estimated_draft(), None, (item(), COUNTER), "b4", False)):
+                 "b4", 2),
+                ("first reply: the AI estimates 3 counters", estimated_draft(), None, (item(), COUNTER), "b4", 1)):
             with self.subTest(case=name), self.analysed(draft, sizes) as world:
                 flow = object.__new__(Flow)
                 flow.test, flow.world, flow.charged = self, world, []
@@ -214,18 +212,12 @@ class ServicePriceGrantsTest(unittest.TestCase):
                 staff = s.pricing_ledger_seal_grants(record.json("basis_json")["pricing_analysis_seal"],
                                                      s.empty_pricing_ledger("new"))
                 self.assertIsNotNone(staff[line_id]["grant"])
-                self.assertEqual(world.sends(), 1 + (sizes is not None or guessed))
-                if guessed:
-                    self.assertEqual((record.state, flow.error(), world.artifacts.files),
-                                     ("needs_input", "NEEDS_INPUT", {}))
-                    self.assertEqual(status[line_id], "unresolved")
-                    self.assertNotIn("unit_price_override", rows[line_id])
-                    self.assertNotIn(line_id, priced["price_grants"])
-                    self.assertEqual(seal[line_id].get("size"), "predicted")
-                else:
-                    self.assertNotIn("size", seal[line_id])
-                    self.assertEqual((record.state, status[line_id]), ("completed", "priced"))
-                    self.assertEqual(flow.printed()[0]["Curved reception counter"], "300.0")
+                self.assertEqual(world.sends(), sends)
+                self.assertEqual((record.state, flow.error(), world.artifacts.files), ("needs_input", "NEEDS_INPUT", {}))
+                self.assertEqual(status[line_id], "unresolved")
+                self.assertNotIn("unit_price_override", rows[line_id])
+                self.assertNotIn(line_id, priced["price_grants"])
+                self.assertEqual(seal[line_id].get("size"), "predicted")
                 if line_id != "b2":
                     # A size the AI gave stays priced beside the guess.
                     self.assertNotIn("size", seal["b2"])

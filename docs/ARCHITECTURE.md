@@ -242,9 +242,9 @@ price grants, so each price job issues its own (`webapp/service_price_grants.py`
 it reads what the analysis matched from the draft's seal, looks the item up by
 name in the price list the job runs on, and keeps the grants with the rows it
 priced. The export holds exactly those grants. A line whose item that list no
-longer has is priced later. A size the server guessed (the size re-ask or the
-booth-size rule; the seal marks its row) is unknown, so its line gets no grant
-(owner INT-SQAG-202612180002). The export stops for a person (`NEEDS_INPUT`) for a
+longer has is priced later. A predicted size (the AI's own estimate, the size
+re-ask or the booth-size rule; the seal marks its row) is unknown, so its line gets
+no grant (owner INT-SQAG-202612180002 and -0003). The export stops for a person (`NEEDS_INPUT`) for a
 line with such a size, whose unit does not fit, whose stored price or grant was
 changed, or that the price job returned no row for. Staff
 jobs stay on the in-memory `JOBS` dict until the staff screens move onto the
