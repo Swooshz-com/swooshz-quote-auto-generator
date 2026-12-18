@@ -2331,10 +2331,10 @@ line fields.
 - Two or three walls quoted right and two or three of them charged again, at
   their size or another: no worse quote puts a size right (750 mixes, and 400 with
   some lines in another unit), and where the scorer answers, its figures are those
-  with every line named for its own wall (3,000 mixes, half with some lines in
-  another unit, less those a stated pick decides). Where a line too many could
-  be on top of two walls and that decides a size or a unit, it asks. A line in
-  another unit never has a wall's size.
+  with every line named for its own wall (3,000 mixes, half of them with lines
+  that may be in another unit, less those a stated pick decides). Where a line
+  too many could be on top of two walls and that decides a size or a unit, it
+  asks. A line in another unit never has a wall's size.
 - A right quote scores as right with a line per object, with objects together in
   one line or with one object in two, also where a person named the object of
   some lines only: 8,000 mixes, most with objects staff kept out. Where the
