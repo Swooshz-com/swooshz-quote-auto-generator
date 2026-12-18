@@ -9,11 +9,12 @@
 //   Output are priced. Its Reset rows and the rows Output was first built from keep their rows and wording without
 //   the source's prices. The source keeps a line item for each line X'd in Quote Basis; the copy keeps none, so
 //   un-X'ing that line on the copy asks for a price (INT-SQAG-202612020003). A copy of a quote that never reached
-//   Output has no prices until its own Confirm. A row's status is the server's label for how its price was set,
-//   given again for the copy (a price typed on an unmatched row reads "manual-price" there); the price is compared.
+//   Output has no prices until its own Confirm. A row's status is the server's label for how its price was set and is
+//   compared, with one change the copy is meant to have: a price typed on an unmatched row reads "manual-price" in the
+//   copy, since the server labels it again (the price itself is compared).
 // - The server's receipts for a row with no catalogue match (deferred_pricing, unmatched_pricing_offer) are signed for
 //   the quote they were issued to, so a copy never holds its source's. A row whose price its source left for later
-//   asks for a price in the copy, which the on-screen checks see.
+//   then asks for a price in the copy; no check here covers that yet (#445).
 // A number saved as text on one side and as a number on the other (a quantity of "36" and 36) is the same value.
 
 const SKIPPED = new Set([
@@ -30,12 +31,16 @@ const UNPRICED_ROWS = new Set(["draft_state.originalOutputRows", "draft_state.pr
 const PRICE_FIELDS = ["pricing_authority", "status", "catalog_description", "catalog_unit_price", "pricing_keyword",
   "pricing_reference_description", "unit_price_override", "amount", "approved_quote_amount", "effective_unit_price",
   "pricing_basis_amount", "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"];
-// Fields a copy has of its own on every row: the server's receipts and its status label (see above).
-const ROW_OWN_FIELDS = new Set(["deferred_pricing", "unmatched_pricing_offer", "status"]);
+// Fields a copy has of its own on every row: the server's receipts (see above).
+const ROW_OWN_FIELDS = new Set(["deferred_pricing", "unmatched_pricing_offer"]);
 const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricingMatches|originalAnalysisSnapshot\.line_items)\[\d+\]$/;
 
 const outputIds = (record) => new Set((record?.draft_state?.outputRows || []).map((row) => String(row?.source_basis_line_id || "")));
 const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
+// The one status change a copy makes: a row priced by hand that the source's server labelled "unmatched" (no catalogue
+// match) is labelled "manual-price" for the copy. Its hand-set price authority is compared as any other field.
+const relabelledHandPrice = (a, b) => a.status === "unmatched" && b.status === "manual-price"
+  && b.pricing_authority?.variant === "manual";
 const sameNumber = (a, b) => (typeof a === "number" && typeof b === "string" && b.trim() !== "" && Number(b) === a)
   || (typeof b === "number" && typeof a === "string" && a.trim() !== "" && Number(a) === b);
 
@@ -77,7 +82,7 @@ export function copiedQuoteStateDifferences(source, copy) {
     }
     if (plain(a) && plain(b)) {
       for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-        if (ROW_LISTS.test(path) && ROW_OWN_FIELDS.has(key)) continue;
+        if (ROW_LISTS.test(path) && (ROW_OWN_FIELDS.has(key) || (key === "status" && relabelledHandPrice(a, b)))) continue;
         const next = path ? `${path}.${key}` : key;
         if (!(key in a) || !(key in b)) {
           if (!SKIPPED.has(next)) differences.push({ path: next, source: key in a ? "present" : "absent", copy: key in b ? "present" : "absent" });

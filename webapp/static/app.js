@@ -19128,6 +19128,9 @@ function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
 }
 
 const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
+// A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
+// off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
+const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
 // The server's answer did not hold every row of the copy: nothing is saved, and staff read what is wrong (#445).
 function copiedRowsMissingMessage(rows, inputRows) {
@@ -19257,6 +19260,8 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     }
     const duplicatedSession = copied.session;
     const copyHasOutput = state.outputRows.length > 0;
+    // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
+    const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
     state.dashboardSelectionMode = false;
     state.dashboardSelectedSessionIds = [];
     state.dashboardActiveSessionId = safeQuoteSessionId(duplicatedSession.session_id || operation.targetSessionId);
@@ -19265,7 +19270,9 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     renderQuoteDashboard();
     scrollDashboardSessionIntoView(state.dashboardActiveSessionId);
     // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
-    if (copyHasOutput) renderMessages([DUPLICATE_HAS_NO_FILES_MESSAGE], "warn", { source: "duplicate", anyView: true });
+    if (copyHasOutput) {
+      renderMessages([copyReadyForFiles ? DUPLICATE_HAS_NO_FILES_MESSAGE : DUPLICATE_NOT_READY_MESSAGE], "warn", { source: "duplicate", anyView: true });
+    }
     return true;
   } finally {
     if (recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
