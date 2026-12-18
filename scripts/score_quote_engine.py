@@ -386,19 +386,65 @@ class Quote:
     staff_same_draft: bool = False
 
 
+def repeated_field(text: str) -> int | None:
+    """Where valid JSON text holds a field a second time in one group of fields, which JSON reads as the last one only."""
+    decoder, groups, at, mode = json.JSONDecoder(), [], 0, "value"
+
+    def skip(at: int) -> int:
+        while at < len(text) and text[at] in " \t\r\n":
+            at += 1
+        return at
+
+    while True:
+        at = skip(at)
+        if mode == "key":
+            key, end = json.decoder.scanstring(text, at + 1)
+            if key in groups[-1]:
+                return at
+            groups[-1].add(key)
+            at, mode = skip(end) + 1, "value"
+        elif mode == "value" and text[at] in "{[":
+            groups.append(set() if text[at] == "{" else None)
+            at = skip(at + 1)
+            mode = "end" if text[at] in "}]" else "key" if groups[-1] is not None else "value"
+        elif mode == "value":
+            at, mode = decoder.raw_decode(text, at)[1], "end"
+        elif not groups:
+            return None
+        elif text[at] == ",":
+            at, mode = at + 1, "key" if groups[-1] is not None else "value"
+        else:
+            groups.pop()
+            at += 1
+
+
 def read_json(path: Path, name: str) -> tuple[str, dict[str, Any]]:
     try:
         raw = path.read_bytes()
     except OSError as exc:
         raise InputRefused(f"{name} cannot be opened ({type(exc).__name__})") from None
+    repeated = False
+
+    def group(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal repeated
+        value = dict(pairs)
+        repeated |= len(value) < len(pairs)
+        return value
+
     try:
-        value = json.loads(raw)
+        value = json.loads(raw, object_pairs_hook=group)
     except json.JSONDecodeError as exc:
         raise InputRefused(f"{name} stops making sense as JSON at line {exc.lineno}, column {exc.colno}: look there and just before "
                            "it for a comma, quote or bracket that is missing or one too many") from None
     except UnicodeDecodeError as exc:
         raise InputRefused(f"{name} holds a character it cannot read at line {raw[:exc.start].count(10) + 1}: save the file as "
                            "UTF-8") from None
+    if repeated:
+        # JSON would keep the last of the two silently: a second `labels` list would drop the first (PR 579 G2 L7).
+        text = raw.decode(json.detect_encoding(raw), "surrogatepass")
+        at = repeated_field(text)
+        raise InputRefused(f"{name} holds one field twice in the same {{ }} group, the second time at line {text.count(chr(10), 0, at) + 1}, "
+                           f"column {at - text.rfind(chr(10), 0, at)}: keep one of them")
     if not isinstance(value, dict):
         raise InputRefused(f"{name} must be one group of fields in {{ }}")
     return "sha256:" + hashlib.sha256(raw).hexdigest(), value

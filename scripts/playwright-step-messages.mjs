@@ -27,6 +27,9 @@ const unusable = { raw: { ...booth.raw, quote_basis_sections: booth.raw.quote_ba
   lines: section.lines.map(({ confidence_pct, ...line }) => line) })) } };
 const NO_BOOTH = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
 const result = {};
+// The server takes 30 quote saves a minute from one client on each save route. Every browser here sends 24 or fewer in
+// the whole run, so no minute comes near the limit however fast the run goes, with room for a few more save steps.
+const MOST_SAVES_PER_BROWSER = 24;
 // Review-round checks are collected, so one run says every one that fails.
 const broken = [];
 const check = (ok, message, detail) => { if (!ok) broken.push(message + (detail === undefined ? "" : ": " + JSON.stringify(detail))); };
@@ -56,7 +59,7 @@ const expectErrorStaysUntilClosed = async (page, label) => {
 
 try {
   await run.start(noBooth);
-  const page = await run.signedInPage();
+  let page = await run.signedInPage();
 
   // 1. A file with no booth: the analysis says to upload booth renders, and that it was still charged.
   const realBasisReady = run.basisReady.bind(run);
@@ -94,7 +97,7 @@ try {
   // 1c. A blocked Next or Confirm says why on every press, where staff can see it, also after the X; its tooltip stays.
   // The message follows its reason and goes with it. The button is greyed but answers a press.
   const close = async () => { if ((await popup(page)).shown) await page.locator("#stepMessagePopupClose").click(); };
-  const next = page.locator("#sideNextButton");
+  let next = page.locator("#sideNextButton");
   const pressBlocked = async (label, expected) => {
     for (const press of ["first", "second", "third, after the X"]) {
       if (press.startsWith("third")) await close();
@@ -238,8 +241,8 @@ try {
   // saved; once it is given again, it downloads and the message is gone (#250). The real server answers: the quote's
   // own link asked with a publication that is not its current one, as an old link is; then no answer at all.
   const savedQuoteId = await page.evaluate(() => state.quoteSessionId);
-  // Each Download Excel press saves the quote first, and this page already sends about 30 saves a minute (the limit):
-  // the presses run in another browser of the same staff member, its own client for that limit. They save the quote,
+  // Each Download Excel press saves the quote first: the presses run in another browser of the same staff member, its
+  // own client for the per-minute save limit. They save the quote,
   // so this page leaves it first and opens it again after, as staff on two computers would.
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
@@ -300,7 +303,14 @@ try {
   await dash.unroute("**/api/quote-sessions/*/download/xlsx*", oldLink);
   check(dashboardFile.onScreen && /^This file is no longer available: .+ Code: NOT_FOUND\.$/.test(dashboardFile.text) && !dashDownloads.length,
     "a refused saved Excel is not said on the Dashboard", dashboardFile);
+  // Its X closes the message only: the quote staff selected stays selected (#250).
+  const dashboardSelection = () => dash.evaluate(() => ({ selected: dashboardSelectedSessionIds(), active: state.dashboardActiveSessionId }));
+  const selectedBefore = await dashboardSelection();
   await dashClose();
+  const selectedAfter = await dashboardSelection();
+  check(JSON.stringify(selectedAfter) === JSON.stringify(selectedBefore) && selectedAfter.active === savedQuoteId,
+    "closing an error with its X changed the Dashboard's selection", { selectedBefore, selectedAfter });
+  result.selectionKeptAfterX = selectedAfter;
 
   // 4. Next on Customer with fields missing is greyed, but a press says why on screen, every press, also after the X
   // (#250); it used to be switched off, so a press said nothing. A new quote in another browser of the same staff member,
@@ -344,6 +354,14 @@ try {
   if (await page.locator("#excelGeneratingModal.is-open").count()) await page.locator("#excelGeneratingCloseButton").click();
   await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 10000 });
   result.offlineNext = offline.dialog;
+
+  // From here the quote is worked on in another browser of the same staff member, its own client for the per-minute save
+  // limit, so neither browser sends more than MOST_SAVES_PER_BROWSER saves.
+  await page.context().close();
+  page = await run.signedInPage({ address: "192.0.2.28" });
+  next = page.locator("#sideNextButton");
+  await run.openDashboardQuote(page, savedQuoteId);
+  await run.openPanel(page, "customer");
 
   // 4-2. The same when the connection takes its time to fail and an autosave waits behind Next's save (a field changed
   // just before the press): the waiting save starts as Next's fails, and must not take its message away. Said on every press.
@@ -505,24 +523,44 @@ try {
     (result.oldOpenMessageCleared ||= []).push(label);
   }
 
-  // 9d. After an analysis the AI failed (the server's local starter draft, which the mock AI never gives, so the page's own
-  // handler is given that answer), Confirm says the failure again on every press, also after the X (#250, PR 587 G2 L5).
-  // It used to stop first at the placeholder line the failure left ("Rows need a decision").
+  // 9d. After an analysis the AI failed, Confirm says the failure again on every press, also after the X, with the
+  // failure's own reference, and Next's tooltip says the same (#250, PR 587 G2 L5, PR 607 G2 L1 to L3). It used to stop
+  // first at the placeholder line the failure left ("Rows need a decision"). The analysis runs for real; its finished job
+  // answers as the server's local starter draft does when the AI fails, which the mock AI never gives.
   await selectOnly(savedQuoteId);
   await dash.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]`).click();
   await dash.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
   await idle(dash);
-  await dash.evaluate(() => showAiFailedDraftState({ status: "drafted", source: "local", ai_failed: true, error_reference: "ERR-0000ABCD" }));
+  await run.setScenario(booth);
+  const jobPoll = /\/api\/jobs\/[^/?]+(\?.*)?$/;
+  const aiFailedJob = async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.result && typeof body.result === "object") Object.assign(body.result, { source: "local", ai_failed: true, error_reference: "ERR-0000ABCD" });
+    await route.fulfill({ response, json: body });
+  };
+  await dash.route(jobPoll, aiFailedJob);
+  await run.openPanel(dash, "basis");
+  await dash.locator("#analyseAgainButton").click();
+  await dash.locator("#analysisConfirmStartButton").click();
+  await dash.waitForFunction(() => state.aiFailed && !appIsBusy(), null, { timeout: 60000 }).catch(() => {});
+  await dash.unroute(jobPoll, aiFailedJob);
+  await idle(dash);
+  const failedAnalysis = /^AI analysis failed\. .+ Reference: ERR-0000ABCD\. Code: ANALYSIS_FAILED\.$/;
   const failedAnswer = await popup(dash);
-  check(failedAnswer.onScreen && /^AI analysis failed\. .+ Code: ANALYSIS_FAILED\.$/.test(failedAnswer.text), "an analysis the AI failed was not said", failedAnswer);
+  check(failedAnswer.onScreen && failedAnalysis.test(failedAnswer.text), "an analysis the AI failed was not said", failedAnswer);
+  result.failedAnalysis = failedAnswer.text;
   if (failedAnswer.shown) await dashClose();
   for (const press of [1, 2]) {
     await dash.locator("#sideNextButton").click({ force: true });
     await waitForPopup(dash).catch(() => {});
     await dash.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
     const again = await popup(dash);
-    check(again.onScreen && /^AI analysis failed\. .+ Code: ANALYSIS_FAILED\.$/.test(again.text), "Confirm after a failed analysis did not say it on press " + press, again);
-    (result.confirmAfterFailedAnalysis ||= []).push(again.text);
+    check(again.onScreen && again.text === failedAnswer.text && failedAnalysis.test(again.text),
+      "Confirm after a failed analysis did not say it, with its reference, on press " + press, again);
+    const tooltip = await dash.locator("#sideNextButton").getAttribute("title");
+    check(tooltip === again.text, "Next's tooltip after a failed analysis does not say what its press says on press " + press, { tooltip, said: again.text });
+    (result.confirmAfterFailedAnalysis ||= []).push({ said: again.text, tooltip });
     await dashClose();
   }
   await dash.context().close();
@@ -652,6 +690,10 @@ try {
   const unopened = await popup(page);
   check(unopened.onScreen && unopened.text.endsWith(" Code: INTERNAL_ERROR."), "an app that cannot open says nothing", unopened);
   result.unopened = unopened.text;
+
+  // 14. No browser here comes near the server's 30 quote saves a minute, so one more save step cannot trip it (#250).
+  result.saveTotals = run.saves.totals();
+  check(run.saves.most() <= MOST_SAVES_PER_BROWSER, "a browser here sends more than " + MOST_SAVES_PER_BROWSER + " quote saves", result.saveTotals);
 
   if (broken.length) throw new Error(broken.length + " step message checks failed: " + broken.join(" | "));
   run.finish(result);
