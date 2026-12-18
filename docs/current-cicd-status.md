@@ -355,7 +355,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     failed, every file ran at least one test, and each file and leg stayed within
     its time budget. The summary lists the leg times, the slowest files and every
     skipped test.
-  - Time budgets: `tests/test-times.json` holds the measured seconds per file,
+  - Time budgets: `tests/test-times.json` holds each file's slowest measured
+    seconds over recent runs (Refresh the times in `docs/testing-plan.md`),
     a 900-second test-time budget per leg and a 300-second budget per file,
     raised for a named file only with a recorded reason. `.github/ci-checkup.json`
     sets a 20-minute job budget for the CI check-up.
