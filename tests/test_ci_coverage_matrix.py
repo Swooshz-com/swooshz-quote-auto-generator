@@ -69,6 +69,12 @@ def wait_command_step(job_set):
 LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} --of {legs} '
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
 GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
+# The pinned copy runs the Python tests in this many legs; the mutations below start from it.
+LEGS = 6
+MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1)) + ']'
+SHORT_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS)) + ']'
+LONG_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 2)) + ']'
+GAPPED_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1) if number != LEGS - 1) + ']'
 COMMON_STEPS = (
     'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
     'Provision hosted LibreOffice and fonts',
@@ -239,6 +245,9 @@ def validate_commands(document, workflow, package, pinned=None):
     legs = [int(value) for value in matrix[0].split(',')]
     if len(legs) < 2 or legs != list(range(1, len(legs) + 1)):
         raise ValueError('Python test legs must be numbered 1 to N')
+    # Each leg's check name says how many legs there are, so a stale count cannot mislead.
+    if f'    name: "Validate app: Python tests (${{{{ matrix.shard }}}}/{len(legs)})"\n' not in jobs['validate-python']:
+        raise ValueError('The Python test job name must give the number of legs')
 
     declarations = table(document, 'ci', ('Job', 'Step', 'Command', 'Scope', 'Condition'), key=2)
     required = {('validate-python', 'Run Python tests', LEG_COMMAND.format(legs=len(legs))),
@@ -379,8 +388,8 @@ class CoverageMatrixTests(unittest.TestCase):
         self.assertEqual(scope_skips(sources), declared)
 
     def test_workflow_mutations_cannot_silently_narrow_or_suppress_coverage(self):
-        leg = LEG_COMMAND.format(legs=5)
-        gate = GATE_COMMAND.format(legs=5)
+        leg = LEG_COMMAND.format(legs=LEGS)
+        gate = GATE_COMMAND.format(legs=LEGS)
         mutations = (
             # Each case the guard blocked before the split, on its new step.
             (leg, 'python -m unittest tests.test_generate_quote'),
@@ -397,14 +406,14 @@ class CoverageMatrixTests(unittest.TestCase):
             ('      - name: Run Python tests', '      - name: Run Python tests\n        continue-on-error: true'),
             ('      - name: Run app smoke test', '      - name: Run app smoke test\n        shell: custom'),
             # The split: legs, the matrix and the gate.
-            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 4]'),
-            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 4, 5, 6]'),
-            ('--of 5 --report', '--of 6 --report'),
+            (MATRIX, SHORT_MATRIX),
+            (MATRIX, LONG_MATRIX),
+            (f'--of {LEGS} --report', f'--of {LEGS + 1} --report'),
             ('--shard ${{ matrix.shard }}', '--shard 1'),
             ('fail-fast: false', 'fail-fast: true'),
-            ('        shard: [1, 2, 3, 4, 5]\n', '        shard: [1, 2, 3, 4, 5]\n        include:\n          - shard: 1\n'),
-            (gate, gate.replace('--of 5', '--of 4')),
-            (gate, 'python scripts/check_ci_test_shards.py --of 5 --reports _logs/ci-shards || true'),
+            (f'        {MATRIX}\n', f'        {MATRIX}\n        include:\n          - shard: 1\n'),
+            (gate, gate.replace(f'--of {LEGS}', f'--of {LEGS - 1}')),
+            (gate, gate + ' || true'),
             ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
             ('    if: ${{ always() }}\n    timeout-minutes: 10\n', '    timeout-minutes: 10\n'),
@@ -426,17 +435,19 @@ class CoverageMatrixTests(unittest.TestCase):
 
     def test_invariants_hold_even_when_the_pinned_copy_is_updated_to_match(self):
         """A pinned-copy refresh is reviewable, but these rules cannot be waved through with it."""
-        leg = LEG_COMMAND.format(legs=5)
+        leg = LEG_COMMAND.format(legs=LEGS)
         mutations = (
             ('npm run playwright:ai-stress', 'npm run playwright:ai-stress || true'),
             ('      - name: Run Python tests\n', '      - name: Run Python tests\n        continue-on-error: true\n'),
             ('      - name: Run app smoke test\n', '      - name: Run app smoke test\n        shell: custom\n'),
             (f'if: {JOB_CONDITION}', 'if: false'),
-            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 5]'),
-            ('--of 5 --report', '--of 6 --report'),
+            (MATRIX, GAPPED_MATRIX),
+            # A leg's check name that gives a different number of legs from the matrix.
+            (f'Python tests (${{{{ matrix.shard }}}}/{LEGS})', f'Python tests (${{{{ matrix.shard }}}}/{LEGS - 1})'),
+            (f'--of {LEGS} --report', f'--of {LEGS + 1} --report'),
             ('fail-fast: false', 'fail-fast: true'),
-            ('        shard: [1, 2, 3, 4, 5]\n', '        shard: [1, 2, 3, 4, 5]\n        include:\n          - shard: 1\n'),
-            ('--of 5 --reports', '--of 4 --reports'),
+            (f'        {MATRIX}\n', f'        {MATRIX}\n        include:\n          - shard: 1\n'),
+            (f'--of {LEGS} --reports', f'--of {LEGS - 1} --reports'),
             ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
             # A cancelled run would skip Validate app, and GitHub counts a skipped job as passed.
