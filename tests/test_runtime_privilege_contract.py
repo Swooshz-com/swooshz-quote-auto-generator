@@ -30,9 +30,6 @@ from scripts import migrate_sqag_storage as migration_cli
 from scripts import preflight_sqag_migrations as preflight
 from webapp.forensics import ForensicStore
 from webapp.postgres_migrations import (
-    EXPECTED_INDEXES,
-    EXPECTED_TABLES,
-    MigrationSafetyError,
     apply_postgres_migrations,
     inspect_postgres_migrations,
     migration_manifest,

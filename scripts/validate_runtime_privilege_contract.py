@@ -391,9 +391,6 @@ class RuntimePrivilegeContractError(RuntimeError):
     """A static or runtime contract observation failed closed."""
 
 
-ContractError = RuntimePrivilegeContractError
-
-
 class DuplicateKeyError(RuntimePrivilegeContractError):
     pass
 
@@ -1117,14 +1114,6 @@ def validate_manifest(manifest: Mapping[str, Any] | None = None) -> dict[str, An
     value = dict(manifest) if manifest is not None else load_manifest()
     _validate_manifest_document(value)
     return value
-
-
-def validate_manifest_strictly(manifest_path: str | Path = CONTRACT_PATH) -> int:
-    try:
-        validate_manifest(load_manifest(Path(manifest_path)))
-    except RuntimePrivilegeContractError:
-        return 1
-    return 0
 
 
 def validate_runtime_membership_edges(

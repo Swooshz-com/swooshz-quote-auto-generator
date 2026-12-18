@@ -54,7 +54,6 @@ ENV_SOURCE_KINDS = (
     "not_used",
 )
 LITERAL_SOURCES = {"compose", "compose_synthetic"}
-SECRET_SOURCES = {"generated", "neon_branch", "credential_store"}
 KEPT_KINDS = {"credential_store_entry", "r2_bucket"}
 SYNTHETIC_EMAIL_RE = re.compile(r"^[a-z0-9._-]+@example\.com$")
 

@@ -8,7 +8,6 @@ through the job's bound spend operation exactly as the AI gateway calls it (rese
 The real gateway path is covered in test_quote_steps. Names state the failure each test prevents.
 All data is synthetic.
 """
-import contextlib
 import json
 import threading
 import unittest

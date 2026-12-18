@@ -5,7 +5,6 @@ import os
 import sqlite3
 import shutil
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from webapp import server as webapp

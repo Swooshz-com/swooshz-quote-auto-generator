@@ -9,12 +9,10 @@ from __future__ import annotations
 from contextlib import redirect_stderr
 import io
 import json
-import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -182,11 +180,6 @@ class NixpacksPythonContractREDTests(unittest.TestCase):
         self.assertEqual(validator.validate(), 0)
 
     # -- Workbook-PDF converter fail-closed coverage -----------------------------
-
-    def test_pass_when_workbook_pdf_converter_is_bound_in_setup(self):
-        self._write_valid_files()
-        self._redirect_root()
-        self.assertEqual(validator.validate(), 0)
 
     def test_fail_missing_workbook_pdf_converter(self):
         self._write_valid_files()

@@ -10,7 +10,7 @@ import unittest
 from tests import field_shape_support
 # A module, not its classes: importing a TestCase class would run its tests twice.
 from tests import test_quote_api_registry as registry_fixtures
-from webapp import api_catalogue, quote_api_auth, quote_api_registry, quote_context
+from webapp import quote_api_auth, quote_api_registry, quote_context
 from webapp.ai_response_contracts import Field, obj
 from webapp.api_catalogue import CATALOGUE, ApiCatalogue, Operation
 

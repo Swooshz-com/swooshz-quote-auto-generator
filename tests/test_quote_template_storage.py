@@ -7,7 +7,6 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
-import uuid
 
 from scripts import quote_template
 from tests import test_postgres_migration_ledger as ledger
