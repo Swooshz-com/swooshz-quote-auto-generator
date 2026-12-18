@@ -50,6 +50,10 @@ const fillTemplate = async () => {
 const visit = async (name, count) => {
   // Each case is its own client, so the per-minute sign-in and delete limits never decide a case.
   const page = await run.signedInPage({ operator: true, address: "192.0.2." + (20 + (visitors += 1)) });
+  // Signing in returns while the page is still starting, and the page reads the quote list as its start ends. Wait for
+  // that read, so a late one is never counted as a read the delete made.
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.quoteSessionDashboardLoadId >= 1 && !appIsBusy(),
+    null, { timeout: 30000 });
   const ids = [];
   for (let index = 1; index <= count; index += 1) {
     const saved = await run.api(page, "POST", "/api/quote-sessions", {

@@ -1,8 +1,8 @@
 """Read-only coverage declarations and command selection, using only stdlib.
 
-`Validate app` is split into three work jobs (checks and browser smokes, Python
-tests in legs, rehearsal check) and one gate job that keeps the `Validate app`
-name. This contract pins that layout: the workflow header and the four jobs must
+`Validate app` is split into four work jobs (checks and browser smokes, quote
+flow browser tests, Python tests in legs, rehearsal check) and one gate job that
+keeps the `Validate app` name. This contract pins that layout: the workflow header and the four jobs must
 equal `tests/fixtures/ci-validate-jobs.yml` (action pins may move to a new full
 commit SHA of the same action), every test step must match the coverage tables
 in `docs/testing-plan.md`, and the structural rules below hold, so a narrowed,
@@ -27,7 +27,7 @@ JOB_CONDITION = (
     "${{ !cancelled() && needs.secret-scan.result == 'success' "
     "&& needs.dependency-audit.result == 'success' }}"
 )
-WORK_JOBS = ('validate-checks', 'validate-python', 'validate-rehearsal')
+WORK_JOBS = ('validate-checks', 'validate-flows', 'validate-python', 'validate-rehearsal')
 GATE_JOB = 'validate'
 FAMILY = WORK_JOBS + (GATE_JOB,)
 # Required checks (or ones about to be) that wait for other jobs. GitHub counts a skipped
@@ -48,17 +48,22 @@ WAIT_STEP = 'Require every job this check waits for to pass'
 # repo/scripts/run-tests.cjs --verify-jobs <set>, fed the needs results; the set is the job id.
 WAIT_COMMAND = ROOT / 'repo/scripts/run-tests.cjs'
 # A failed browser smoke leaves its failure screenshot, the server's output and any other
-# browser evidence under _logs/browser/; the checks job uploads them last, only on failure.
-DIAGNOSTICS_STEP = (
-    '      - name: Upload browser smoke diagnostics\n'
-    '        if: ${{ !cancelled() && failure() }}\n'
-    '        uses: actions/upload-artifact@<pinned>\n'
-    '        with:\n'
-    '          name: browser-smoke-diagnostics\n'
-    '          path: _logs/browser/\n'
-    '          if-no-files-found: warn\n'
-    '          retention-days: 14\n'
-)
+# browser evidence under _logs/browser/; each browser job uploads them last, only on failure,
+# under its own artifact name (two jobs of one run cannot upload the same name).
+def diagnostics_step(step, artifact):
+    return (f'      - name: {step}\n'
+            '        if: ${{ !cancelled() && failure() }}\n'
+            '        uses: actions/upload-artifact@<pinned>\n'
+            '        with:\n'
+            f'          name: {artifact}\n'
+            '          path: _logs/browser/\n'
+            '          if-no-files-found: warn\n'
+            '          retention-days: 14\n')
+
+
+DIAGNOSTICS_STEP = diagnostics_step('Upload browser smoke diagnostics', 'browser-smoke-diagnostics')
+DIAGNOSTICS = {'validate-checks': DIAGNOSTICS_STEP,
+               'validate-flows': diagnostics_step('Upload browser test diagnostics', 'browser-flow-diagnostics')}
 
 
 def wait_command_step(job_set):
@@ -200,7 +205,7 @@ def validate_commands(document, workflow, package, pinned=None):
     # Each waiting check waits for exactly its jobs; the work jobs share one start condition,
     # environment, service and setup.
     if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
-        raise ValueError('Validate app must wait for exactly its three work jobs')
+        raise ValueError('Validate app must wait for exactly its four work jobs')
     if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
         raise ValueError('Quote Basis click budget must wait for its test job and the two gates')
     if list(job_parts(jobs[CLICK_BUDGET])[1]) != ['Check out repository', WAIT_STEP]:
@@ -284,8 +289,9 @@ def validate_commands(document, workflow, package, pinned=None):
             commands.append(command)
     if commands.count('npm run playwright:rehearsal-check') != 1:
         raise ValueError('The rehearsal check must run exactly once')
-    if unpinned(list(job_parts(jobs['validate-checks'])[1].values())[-1]) != DIAGNOSTICS_STEP:
-        raise ValueError('The checks job must end by uploading the browser smoke diagnostics on failure')
+    for name, step in DIAGNOSTICS.items():
+        if unpinned(list(job_parts(jobs[name])[1].values())[-1]) != step:
+            raise ValueError(f'{name} must end by uploading its browser diagnostics on failure')
 
     suites = table(document, 'browser', (
         'Suite', 'Package script', 'Script definition', 'CI command', 'Reason or limit'))
@@ -474,6 +480,9 @@ class CoverageMatrixTests(unittest.TestCase):
             ('          name: browser-smoke-diagnostics\n          path: _logs/browser/\n',
              '          name: browser-smoke-diagnostics\n          path: _logs/browser/playwright-smoke/\n'),
             ('        if: ${{ !cancelled() && failure() }}\n', '        if: ${{ failure() }}\n'),
+            # The quote flow job's own upload: missing, or under the checks job's name, which clashes.
+            ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
+            ('          name: browser-flow-diagnostics\n', '          name: browser-smoke-diagnostics\n'),
         )
         for old, new in mutations:
             with self.subTest(change=new[:120]):

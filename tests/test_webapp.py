@@ -19906,7 +19906,7 @@ function legacySampledFingerprint(dataUrl = "") {
   return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
 
-global.window = { crypto: webcrypto };
+global.window = { crypto: webcrypto, setTimeout, clearTimeout };
 const MAX_REFERENCE_IMAGES = 8;
 const SERVER_JOB_TYPES = new Set(["draft", "basis_chat", "generate", "generate_pdf"]);
 const state = {
@@ -19923,6 +19923,7 @@ function quoteDraftHasAiAnalysis() { return Boolean(state.originalAnalysisSnapsh
 function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function isAcceptedReferenceFile() { return true; }
 function fileToDataUrl(file) { return Promise.resolve(file.dataUrl); }
+const FILE_READ_MAX_MS = 60000;
 function syncRichTextSources() {}
 function collectQuoteCompanyProfileDetails() { return { company: { name: quoteCompanyName } }; }
 function markOutputRowsDirty() {
@@ -19938,6 +19939,7 @@ eval([
   "contentFingerprintFromDataUrl",
   "ensureContentFingerprint",
   "referenceFileType",
+  "readChosenFile",
   "filesToImageEntries",
   "referenceFileDependencyKey",
   "referenceFilesDependencySignature",
@@ -21181,11 +21183,12 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertIn("errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: true })", js)
         self.assertIn("maxFetchFailures = 4", js)
         self.assertIn('getJson(url, { logFetchFailure: false })', js)
+        self.assertIn("ANALYSIS_UNREAD_MESSAGE", js)
         self.assertIn("return { ok, data, aborted: true }", js)
         self.assertIn("isInterruptedJobPoll", js)
         self.assertIn("handleInterruptedJobPoll", js)
         self.assertIn('handleInterruptedJobPoll("draft", polled)', js)
-        self.assertIn('showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"))', js)
+        self.assertIn('renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error"', js)
         self.assertIn('showExportFailure(genericFailureMessages(data, "CONNECTION_LOST"))', js)
         self.assertIn("fetchFailureLogDetails", js)
         self.assertIn('reason: "fetch_failed"', js)
@@ -21228,8 +21231,11 @@ let renderedMessages = [];
 let workflowStage = "";
 let synced = false;
 const state = { isAnalysisRunning: true, isGenerating: true };
+const ANALYSIS_UNREAD_MESSAGE = source.match(/const ANALYSIS_UNREAD_MESSAGE = "([^"]+)";/)[1];
 function showAiFailureBanner(message) { bannerMessage = message; }
-function setWorkflowStage(stage) { workflowStage = stage; }
+function clearAiFailureBanner() { bannerMessage = ""; }
+// The quote's own step, as it was before this analysis.
+function showQuoteBeforeAnalysis() { workflowStage = "basis_review"; }
 function setResultStatus() {}
 function renderMessages(messages) { renderedMessages = messages; }
 function showExportFailure(messages) { renderedMessages = messages; }
@@ -21247,8 +21253,15 @@ eval([
 
 const failedPoll = { data: { fetch_failed: true, error_reference: "ERR-1234ABCD" } };
 handleInterruptedJobPoll("draft", failedPoll);
-assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST.");
-assert.strictEqual(workflowStage, "analyzing");
+// The analysis may still be running, so it is not called failed, and checking it again starts no new one (#209). No
+// answer at all is a lost connection.
+assert.match(ANALYSIS_UNREAD_MESSAGE, /may still be running\. Press Re-Analyse to check it again\. This does not start a new analysis while the files and details stay the same\.$/);
+assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-1234ABCD. Code: CONNECTION_LOST.`]);
+assert.strictEqual(bannerMessage, "");
+assert.strictEqual(workflowStage, "basis_review");
+// An answer the page cannot read says the result is not read yet.
+handleInterruptedJobPoll("draft", { data: { response_parse_failed: true, error_reference: "ERR-5678ABCD" } });
+assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-5678ABCD. Code: RESULT_NOT_READY.`]);
 assert.strictEqual(state.isAnalysisRunning, false);
 handleInterruptedJobPoll("generate_pdf", failedPoll);
 assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
@@ -21531,7 +21544,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         clear_index = draft_body.index("clearBasisReviewSurface()")
         panel_index = draft_body.index('setSidePanel("basis", { force: true })')
         sync_index = draft_body.index("syncControlStates();", panel_index)
-        job_index = draft_body.index('const started = await startJob("draft"')
+        job_index = draft_body.index("const started = await startDraftJob(")
 
         self.assertLess(banner_index, clear_index)
         self.assertLess(clear_index, panel_index)
@@ -21539,7 +21552,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         self.assertLess(sync_index, job_index)
         self.assertIn("const analysisRequestedAt = new Date().toISOString()", draft_body)
         self.assertIn("started.data.created_at || analysisRequestedAt", draft_body)
-        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt }', draft_body)
+        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId }', draft_body)
         self.assertIn("const hasFeedback = Boolean(state.pendingFeedback.trim())", draft_body)
         self.assertIn("includeDraftContext: hasFeedback", draft_body)
         self.assertIn("const includeDraftContext = options.includeDraftContext !== false", js)
@@ -28966,7 +28979,10 @@ assert.ok(!saveBody.includes("persistLastPricingReferenceSelection(savedReferenc
             handle_body.index("await saveQuoteSessionDraftState({ quoteGenerated: false })"),
         )
         self.assertIn("const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot()", resume_body)
-        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 4)
+        # A finished analysis restores it in the one completion both paths share (#209).
+        self.assertIn("await completeDraftJob(startedJob, polled, quoteCommercialSnapshot);", handle_body)
+        self.assertIn("await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);", resume_body)
+        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 2)
 
     def test_static_quote_commercial_payload_and_draft_paths_use_quote_controls(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
@@ -29008,10 +29024,9 @@ const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSA
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
-  "SERVER_JOB_TYPES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
+  "SERVER_JOB_TYPES", "FINAL_JOB_STATUSES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
   "ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS",
   "ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS"];
-if (scenario.kind === "excel") constantNames.push("FINAL_JOB_STATUSES");
 if (scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_FILE_STORE_NAME",
   "QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA", "QUOTE_COMMERCIAL_SNAPSHOT_VERSION", "QUOTE_COMMERCIAL_LIFECYCLES",
   "QUOTE_COMMERCIAL_SNAPSHOT_ORIGINS", "QUOTE_COMMERCIAL_PRESENCE_VALUES",
@@ -29020,6 +29035,7 @@ if (scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_FILE_STORE_
 if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
   "MAX_REFERENCE_IMAGES");
 constantNames.push("PRICING_AUTHORITY_VARIANTS");
+if (source.includes("const ANALYSIS_INPUTS_CHANGED_MESSAGE = ")) constantNames.push("ANALYSIS_INPUTS_CHANGED_MESSAGE");
 const constantSource = constantNames.map(name => {
   const match = source.match(new RegExp(`const ${name} = [\\s\\S]*?;`));
   assert(match, name);
@@ -29125,7 +29141,10 @@ const resultStatuses = [];
 const setResultStatus = (label, tone) => resultStatuses.push({ label, tone });
 const renderQuoteCommercialReviewState = () => {};
 const fetchFailureLogDetails = (url, details) => ({ url, ...details });
+// The server does not know this analysis: its start never reached it (#209).
+const unknownJob = { error: "Not found" };
 const syntheticGetJson = async url => {
+  if (url === "/api/jobs/job-synthetic-stable") return { ok: false, status: 404, data: unknownJob };
   assert.strictEqual(url, "/api/session");
   calls.push({ url, method: "GET" });
   return { ok: scenario.refresh !== "fail", data: { csrf_token: "refreshed" } };
@@ -29140,10 +29159,11 @@ async function fetch(url, options) {
   }
   assert(["/api/quote-sessions", "/api/jobs", "/api/log", "/api/session", "/api/jobs/job-synthetic-stable", "/api/line-items/normalize"].includes(url), "Non-synthetic transport denied");
   if (url === "/api/quote-sessions" && !options) { calls.push({ url, method: "GET" }); return responseFor(200, { quote_sessions: persisted ? [persisted] : [] }); }
+  if (url === "/api/jobs/job-synthetic-stable" && scenario.kind !== "excel") return responseFor(404, unknownJob);
   if (url === "/api/jobs/job-synthetic-stable") {
     calls.push({ url, method: "GET" });
-    return responseFor(200, scenario.excelFault === "poll" ? { status: "failed", result: { status: "failed", error_reference: "ERR-1234ABCD" } } :
-      { status: "completed", result: { status: "completed",
+    return responseFor(200, scenario.excelFault === "poll" ? { job_id: "job-synthetic-stable", status: "failed", result: { status: "failed", error_reference: "ERR-1234ABCD" } } :
+      { job_id: "job-synthetic-stable", status: "completed", result: { status: "completed",
         quote_session: { session_id: persisted.session_id, draft_version: "f".repeat(64), pricing_ledger: { revision: 0, rows: {} } },
         output_rows: {schema:"swooshz.quote-output-rows.v1",rows:state.outputRows.map((row,index)=>({...row,diagnostic_row_id:`row-${index}`,source_basis_line_id:String(row.source_basis_line_id||"")}))}, files: [{ name: "quotation.xlsx", url: "/api/synthetic-current.xlsx" }] } });
   }
@@ -29159,12 +29179,14 @@ async function fetch(url, options) {
     return responseFor(200, { csrf_token: "refreshed", browser_recovery_scope: "a".repeat(64) });
   }
   const payload = JSON.parse(options.body);
-  if (url === "/api/line-items/normalize") return {ok:true,status:200,json:async()=>({line_items:payload.line_items})};
+  if (url === "/api/line-items/normalize") return {ok:true,status:200,json:async()=>({status:"normalized",line_items:payload.line_items})};
   if (url === "/api/log") { logs.push(payload); return responseFor(204, {}); }
   if (scenario.path === "duplicate") assert.strictEqual(state.quoteSessionLoadError, "", "Duplicate save did not reset its attempt error");
   calls.push({ url, payload });
   if (url === "/api/jobs") return scenario.kind === "excel" && scenario.excelFault !== "start"
-    ? responseFor(202, { job_id: payload.job_id, status: "queued" }) : responseFor(500, { errors: ["Synthetic job stop"] });
+    ? responseFor(202, { job_id: payload.job_id, status: "queued" }) : scenario.kind === "excel" ? responseFor(500, { errors: ["Synthetic job stop"] })
+    // The server refuses the analysis outright: a 500 would leave the page asking whether it started (#209).
+    : responseFor(400, { status: "blocked", errors: ["Synthetic job stop"] });
   sequence += 1;
   if (scenario.kind === "dashboard-order") {
     persisted = structuredClone(payload);
@@ -29304,7 +29326,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "referenceFileHasPayload", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
-  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startDraftJob", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "copiedOutputRow", "dropRefusedCopy",
@@ -29313,13 +29335,16 @@ if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dash
 if (scenario.refreshBoundary) required.push("markPageUnloading");
 if (scenario.tentativeBoundary) required.push("handleBeforeUnload");
 const pricingReferenceShouldWarnBeforeUnload = () => false;
+// What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
+// here the files and details stay the same.
+const analysisInputSignature = () => "synthetic-analysis-inputs";
 if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
 if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
 if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot", "keptDraftJobForPage", "dropChangedDraftJob"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29705,7 +29730,11 @@ async function act() {
       assert.strictEqual(startingActivity.analysis, scenario.consumer === "analyse");
       assert.strictEqual(startingActivity.generation, scenario.consumer === "generate");
     }
-    if (scenario.kind === "failure" && scenario.path !== "duplicate") {
+    if (scenario.kind === "failure" && scenario.consumer === "resume") {
+      // A refreshed page first asks whether the server holds this analysis (#209), then saves.
+      await tick();
+      assert.notStrictEqual(state.quoteSessionLoadError, "OLD-REFERENCE-CANARY", "Attempt did not reset prior save failure");
+    } else if (scenario.kind === "failure" && scenario.path !== "duplicate") {
       assert.strictEqual(state.quoteSessionLoadError, "", "Attempt did not reset prior save failure");
     }
     if (scenario.gated) {
@@ -30387,9 +30416,9 @@ eval([
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        for function_name in ("handleDraftBasis", "handleGenerate"):
+        for function_name, start in (("handleDraftBasis", "await startDraftJob("), ("handleGenerate", "await startJob(")):
             body = js.split(f"async function {function_name}", 1)[1].split("\nasync function ", 1)[0]
-            self.assertLess(body.index("synchronizeDraft: true"), body.index("await startJob("))
+            self.assertLess(body.index("synchronizeDraft: true"), body.index(start))
             self.assertIn("if (!synchronizedSessionId)", body)
         resume_body = js.split("async function ensureSavedServerJobStarted", 1)[1].split("\nasync function ", 1)[0]
         self.assertLess(resume_body.index("synchronizeDraft: true"), resume_body.index("await startJob("))
@@ -45792,12 +45821,18 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
     def test_static_repeated_clarification_blockers_keep_clarification_ui(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("openBlockingClarifications(data.blocking_clarification_questions", js)
-        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569).
+        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569): the
+        # start and the resume both finish in the one completeDraftJob, which asks them (#209).
         for owner in ("async function handleDraftBasis(", "async function resumeSavedJob("):
             body = js[js.index(owner):]
-            self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", body[:body.index("\n}\n")])
-        self.assertIn("const hasFinalBasis", js)
-        self.assertIn("if (options.finalAfterClarifications && !hasFinalBasis)", js)
+            self.assertIn("await completeDraftJob(", body[:body.index("\n}\n")])
+        completion = js[js.index("async function completeDraftJob("):]
+        completion = completion[:completion.index("\n}\n")]
+        self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", completion)
+        self.assertIn("applyAnalysedDraft(data);", completion)
+        # A result with no usable basis leaves the questions on screen; tests.test_analysis_recovery_browser walks it.
+        self.assertIn("if (aiFailed || !usable) {\n    showQuoteBeforeAnalysis();", js)
+        self.assertIn("if ((state.blockingClarificationQuestions || []).length) renderClarificationQuestions();", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)
         self.assertIn("hasClarificationQuestions || state.lineItems.length > 0", js)
         self.assertIn("renderClarificationQuestionText", js)

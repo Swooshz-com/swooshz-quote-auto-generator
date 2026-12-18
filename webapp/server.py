@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+from collections import Counter
 import contextlib
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import contextvars
@@ -5374,7 +5375,11 @@ def format_dimension(value: float) -> str:
 
 
 BOOTH_SIZE_NUMBER = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-BOOTH_SIZE_LENGTH_UNIT = r"(mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?![a-z0-9²])|met(?:re|er)s?)"
+# "m" is a unit unless a letter, digit, "²" or "^" follows; "8mx9m" still reads 8m by 9m.
+BOOTH_SIZE_LENGTH_UNIT = r"(mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?!(?!x\s*\d)[a-z0-9²^])|met(?:re|er)s?)"
+# A square-metre unit in each form the readers know: "sqm", "sq m", "sq. metres", "sqmetres", "m2", "m²", "m^2",
+# "square metres". The one pattern for reading an area and for rewriting one.
+BOOTH_AREA_UNIT = r"(?:sq\.?\s*m(?:et(?:re|er)s?)?\b|sqm\b|m\s*(?:2|\^2|²)(?!\d)|square\s+met(?:re|er)s?\b)"
 BOOTH_SIZE_PAIR_RE = re.compile(
     # Each unit owns the spaces before it, so no two whitespace runs can trade
     # characters (keeps matching linear on long runs of spaces).
@@ -5384,11 +5389,7 @@ BOOTH_SIZE_PAIR_RE = re.compile(
     rf"(?:\s*(?:x|×|\*|by)\s*{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?)?(?!\d|\.\d)",
     flags=re.IGNORECASE,
 )
-BOOTH_SIZE_AREA_RE = re.compile(
-    rf"(?<![\d.]){BOOTH_SIZE_NUMBER}\s*"
-    r"(?:sq\.?\s*m(?:et(?:re|er)s?)?\b\.?|sqm\b|m\s*(?:2|²)(?![\d])|square\s+met(?:re|er)s?\b)",
-    flags=re.IGNORECASE,
-)
+BOOTH_SIZE_AREA_RE = re.compile(rf"(?<![\d.]){BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT}", flags=re.IGNORECASE)
 KNOWN_DETAILS_NUMBER_RE = re.compile(rf"(?<![\d.,]){BOOTH_SIZE_NUMBER}")
 
 
@@ -27140,9 +27141,8 @@ def apply_pricing_selections(
         line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
-            "status": "normalized",
+            **normalized_line_items_answer(payload, [canonicalize_primary_order_fields(row) for row in line_items]),
             "selections": outcomes,
-            "line_items": [canonicalize_primary_order_fields(row) for row in line_items],
             "quote_session": {**saved, "pricing_ledger": public_pricing_ledger(persisted)},
         }
 
@@ -27426,6 +27426,22 @@ class LineItemPricing:
     blocked: dict[str, Any] | None = None
     # A Duplicate's own price-later offers (copied_pricing_offers); None for every other request.
     copied_offers: dict[str, str] | None = None
+
+
+def normalized_line_items_answer(payload: dict[str, Any], line_items: list[dict[str, Any]]) -> dict[str, Any]:
+    """The answer to pricing the submitted rows. `unquoted_line_ids` names the submitted rows it leaves out on purpose
+    (on the page's Confirm, a row with no text, price or pricing keyword; an X'd line keeps its row), so the page can
+    tell a whole answer from a cut one."""
+    def line_id(row: Any) -> str:
+        return str((row.get("source_basis_line_id") if isinstance(row, dict) else "") or "")
+
+    submitted = payload.get("line_items") if isinstance(payload.get("line_items"), list) else []
+    left_out = Counter(map(line_id, submitted)) - Counter(map(line_id, line_items))
+    return {
+        "status": "normalized",
+        "line_items": line_items,
+        **({"unquoted_line_ids": sorted(left_out.elements())} if left_out else {}),
+    }
 
 
 def price_line_items(
@@ -27939,12 +27955,40 @@ def rescaled_footprint_text(
         return f"[ {name} ] - {rescaled_footprint_text(detail, old_area, new_area, new_size, height_separator, names)}"
     prefix = leading_quantity_prefix(value)
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
-    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?(\s*(?:sqm|sq\.?\s*m\b|m2|m\u00b2))"
-    text = re.sub(pattern, lambda match: f"{format_dimension(new_area)}{match.group(1)}", prefix["text"] if prefix else value, flags=re.IGNORECASE)
+    lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
+    # A stated area of the old size takes the new one, written in sqm (customer text never says m2).
+    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
+    text = re.sub(pattern, f"{format_dimension(new_area)} sqm", prefix["text"] if prefix else value, flags=re.IGNORECASE)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
-    text = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
-        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))
-    return f"{format_dimension(new_area)} {prefix['unit']} {text}" if prefix else text
+
+    def rewritten(said: Callable[[str], bool] | None) -> str:
+        words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
+            footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)),
+            said=said)
+        return f"{lead} {words}".strip() if prefix else words
+
+    def count(words: str) -> tuple[Any, str] | None:
+        read = leading_quantity_prefix(words)
+        return (read["quantity"], read["unit"]) if read else None
+
+    shorter = rewritten(lambda rest: text_states_booth_size(f"{lead} {rest}", new_size, new_area))
+    # The server reads a count at the start of the text as the line's: a size said twice is dropped only where that
+    # puts no other count there ("8m x 9m, 1 lot ..., 72 sqm" keeps its size first), else it is written in place.
+    uncovered = count(shorter)
+    if uncovered and not (uncovered[1] == "sqm" and footprint_quantity_matches(uncovered[0], new_area)):
+        whole = rewritten(None)
+        if count(whole) != uncovered:
+            return whole
+    return shorter
+
+
+def text_states_booth_size(text: str, size: str, area: float) -> bool:
+    """True when text already says size: its own words, or, for an area-only size such as "96 sqm", that area in sqm or m2."""
+    if re.search(rf"(?<![\w.]){re.escape(size)}(?![\w])", text, re.IGNORECASE):
+        return True
+    return size == booth_size_label(None, None, area) and any(
+        footprint_quantity_matches(parse_float_or_none(match.group(1).replace(",", "")), area)
+        for match in BOOTH_SIZE_AREA_RE.finditer(text))
 
 
 def row_text_measurement(value: Any) -> dict[str, Any] | None:
@@ -27979,18 +28023,68 @@ def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
     return pairs
 
 
+# An area unit right after a pair ("8m x 9m2", "8 x 9 m2", "8m x 9m sqm") belongs to that pair.
+BOOTH_PAIR_AREA_UNIT_RE = re.compile(rf"\s*{BOOTH_AREA_UNIT}", re.IGNORECASE)
+# What joins a dropped size to the words around it: spaces and joining marks, not brackets or a full stop.
+DROPPED_SIZE_JOINERS = " \t\r\n\u00a0,;:=+-\u2013\u2014/|@"
+BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
+
+
+def text_around_dropped_size(left: str, right: str) -> tuple[str, int]:
+    """The words before a dropped size, and how many characters after it go too: the marks that joined the size to
+    its words go with it ("Carpet 8m x 9m = 96 sqm" reads "Carpet 96 sqm"), and so do brackets it leaves empty
+    ("Carpet 96 sqm [8mx9m]" reads "Carpet 96 sqm"). A list comma after it stays between the words."""
+    end, skip = len(left), 0
+    while True:  # One pass over each side, however deep the emptied brackets.
+        while end and left[end - 1] in DROPPED_SIZE_JOINERS:
+            end -= 1
+        run = skip
+        while skip < len(right) and right[skip] in DROPPED_SIZE_JOINERS:
+            skip += 1
+        if not (end and skip < len(right) and BRACKET_PAIRS.get(left[end - 1]) == right[skip]):
+            break
+        end, skip = end - 1, skip + 1
+    head = left[:end]
+    if not head or head[-1] in BRACKET_PAIRS or skip == len(right) or right[skip] in ")]}.!?":
+        return head, skip
+    comma = next((mark for mark in right[run:skip] if mark in ",;"), "")
+    return f"{head}{comma} ", skip
+
+
 def with_booth_size_pairs_replaced(
     value: str, size: str, height_separator: str, replace: Callable[[float, int, int], bool],
+    said: Callable[[str], bool] | None = None,
 ) -> str:
-    """value with each stated pair that replace(area, start, end) picks written as size; "6m x 6m x 4m H" keeps its height."""
+    """value with each stated pair that replace(area, start, end) picks written as size, with any area unit after it;
+    "6m x 6m x 4m H" keeps its height. With said, a pair is dropped instead when said(the rest of the text) is True,
+    so a line does not state the size twice."""
     pieces: list[str] = []
     position = 0
     for start, end, area in stated_booth_size_pairs(value):
         if not replace(area, start, end):
             continue
-        pieces.extend((value[position:start], size))
-        position = end
+        before = value[position:start]
+        unit = BOOTH_PAIR_AREA_UNIT_RE.match(value, end)
+        position = unit.end() if unit else end
         height = re.match(r"\s*(?:x|\u00d7|\*|by)\s*(?=\d)", value[position:], re.IGNORECASE)
+        if said and said("".join(pieces) + before + value[position:]):
+            # Said already: the pair goes, with what joined it to the words around it.
+            left = "".join(pieces) + before
+            if height:
+                # "72 sqm, 8m x 9m x 100mm H" keeps its height: "96 sqm, 100mm H".
+                left = left.rstrip(DROPPED_SIZE_JOINERS)
+                position += height.end()
+                pieces = [f"{left}, " if left.strip() else ""]
+            elif same := re.match(rf"[{re.escape(DROPPED_SIZE_JOINERS)}]*(?={re.escape(size)}(?!\w))", value[position:], re.IGNORECASE):
+                # The size follows at once: it takes the pair's place ("for 8m x 9m, 96 sqm" reads "for 96 sqm").
+                position += same.end()
+                pieces = [left]
+            else:
+                left, skip = text_around_dropped_size(left, value[position:])
+                position += skip
+                pieces = [left]
+            continue
+        pieces.extend((before, size))
         if height:
             pieces.append(height_separator)
             position += height.end()
@@ -28063,7 +28157,8 @@ def staff_footprint_rescale(
     in its own words becomes the staff size (a catalogue name stays as it is). Other rows
     are left alone. A row follows its basis line, as the draft aligns it to that line; a
     basis line with no quantity, which the draft fills from its row, follows the row unless
-    its own text states another count, when both stay as drafted.
+    its own text states another count, when both stay as drafted. A resized row the reply gives no basis line is
+    counted as the line the draft builds from it.
     """
     if clean_text(payload_dimensions.get("dimension_source")) != "staff":
         return parsed, None
@@ -28131,9 +28226,14 @@ def staff_footprint_rescale(
         if any(read and not footprint_quantity_matches(read["quantity"], staff_area)
                for read in map(row_text_measurement, line_texts.values())):
             continue
-        if resize(row) and line:
+        if not resize(row):
+            continue
+        if line:
             del unsized_lines[line_id]
             line.update(line_texts)
+            resized_line_ids.append(line_id)
+        elif line_id and line_id not in line_resized:
+            # The reply has no basis line for this row, so the draft builds one from it: that line is resized too.
             resized_line_ids.append(line_id)
     return result, {
         "ai_area_sqm": round(ai_area, 2),
@@ -38227,7 +38327,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if pricing.blocked is not None:
                 self.send_json(pricing.blocked, status=400)
                 return
-            self.send_json({"status": "normalized", "line_items": pricing.line_items,
+            self.send_json({**normalized_line_items_answer(payload, pricing.line_items),
                             **({"copied_pricing_offers": pricing.copied_offers} if pricing.copied_offers is not None else {})})
             return
 
