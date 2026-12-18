@@ -56,6 +56,7 @@ class PublicationStorageAdapterTest(PublicationStorageCases, unittest.TestCase):
     def test_a_server_that_never_answers_fails_at_the_read_limit(self):
         self.assertLessEqual(existing.LOCAL_READ_LIMIT_SECONDS, 30)
         with self.stalled_download() as (_released, url, _saved, _log):
+            self.runner.server.handle_error = mock.Mock()  # The client has left by the time the server writes.
             with mock.patch.object(existing, "LOCAL_READ_LIMIT_SECONDS", 0.5):
                 with self.assertRaises(TimeoutError):
                     self.request(url)
