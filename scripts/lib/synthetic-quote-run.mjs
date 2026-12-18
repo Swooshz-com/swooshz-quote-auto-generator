@@ -198,7 +198,9 @@ export class SyntheticQuoteRun {
   }
 
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
-  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [] } = {}) {
+  // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
+  // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true } = {}) {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
@@ -216,12 +218,20 @@ export class SyntheticQuoteRun {
     const preset = this.companyPreset
       || await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
     await page.locator("#presetSelect").selectOption(preset);
-    await page.locator("#loadPresetButton").click();
-    await page.locator("#confirmProfileLoadButton").click();
+    if (loadCompany) {
+      await page.locator("#loadPresetButton").click();
+      await page.locator("#confirmProfileLoadButton").click();
+    }
     await page.locator("#headerLogoInput").setInputFiles({ name: this.name + "-logo.png", mimeType: "image/png", buffer: await this.png(page, 240, 96) });
     const company = [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"],
       ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]];
     for (const [selector, value] of company) await page.locator(selector).fill(value);
+    // Without Load the profile's own wording is not filled in: staff type what is still empty.
+    const unloaded = loadCompany ? [] : [["#acceptanceTextEditor", "Synthetic acceptance"], ["#companyDateLabelEditor", "Date:"],
+      ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"]];
+    for (const [selector, value] of unloaded) {
+      if (await page.locator(selector).evaluate((element) => !String(element.value ?? element.innerText ?? "").trim())) await page.locator(selector).fill(value);
+    }
     await page.locator("#sideNextButton").click();
     if (!startAnalysis) {
       await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });
