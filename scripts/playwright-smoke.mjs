@@ -1244,6 +1244,8 @@ async function verifyGenerationTerminalRecoveryAfterRefresh(page) {
       const saved = JSON.parse(window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "{}");
       return saved.activeJob?.id === jobId;
     }, interruptedJob.id, { timeout: 15000 });
+    // A restart sent a moment after the cut-off is a duplicate too: wait for it before counting.
+    await page.waitForTimeout(150);
     if (interruptedDuplicateStarts !== 0) {
       throw new Error(`Interrupted refresh created ${interruptedDuplicateStarts} duplicate generation job(s).`);
     }

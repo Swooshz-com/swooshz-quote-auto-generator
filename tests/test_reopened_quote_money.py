@@ -1,6 +1,7 @@
 """A changed quantity, followed to the Excel: save, change, save, reopen, then generate from the reopened quote only.
 
-Every figure is written here and worked by hand beside it, never taken from the app's own price reader or totals.
+It runs at exchange rate 1 and at 1.3499, so a reopened database quote that lost its rate turns it red. Every figure is
+written here and worked by hand beside it, never taken from the app's own price reader or totals.
 """
 import copy
 import json
@@ -16,8 +17,39 @@ from tests.test_quote_template_render import cached_formula_values, custom_templ
 webapp = existing.webapp
 
 
+# Carpet 14.40 a sqm, 3 then 5 sqm; rigging 30.80 a point, 2 points; GST 9%. Each line's amount is its own amount times
+# the rate, rounded to cents; the rate column is the unit price times the rate, rounded to cents.
+CASES = (
+    # 3 x 14.40 + 2 x 30.80 = 43.20 + 61.60 = 104.80; GST 9.432, so 9.43; together 114.23.
+    # At 5 sqm: 72.00 + 61.60 = 133.60; GST 12.024, so 12.02; together 145.62.
+    (1, {"first": (104.80, 9.43, 114.23), "changed": (133.60, 12.02, 145.62)},
+     [("sqm synthetic carpet tile", "5", "sqm", 14.40, 72.00), ("nos. synthetic rigging point", "2", "nos", 30.80, 61.60)]),
+    # 43.20 x 1.3499 = 58.31568, so 58.32; 61.60 x 1.3499 = 83.15384, so 83.15; 58.32 + 83.15 = 141.47;
+    # GST 12.7323, so 12.73; together 154.20.
+    # At 5 sqm: 72.00 x 1.3499 = 97.1928, so 97.19; 97.19 + 83.15 = 180.34; GST 16.2306, so 16.23; together 196.57.
+    # Rates: 14.40 x 1.3499 = 19.43856, so 19.44; 30.80 x 1.3499 = 41.57692, so 41.58.
+    (1.3499, {"first": (141.47, 12.73, 154.20), "changed": (180.34, 16.23, 196.57)},
+     [("sqm synthetic carpet tile", "5", "sqm", 19.44, 97.19), ("nos. synthetic rigging point", "2", "nos", 41.58, 83.15)]),
+)
+
+
 class ReopenedQuoteMoneyTest(unittest.TestCase):
     def test_a_changed_quantity_is_in_the_excel_made_from_the_reopened_quote(self):
+        for rate, saved_totals, excel_rows in CASES:
+            with self.subTest(exchange_rate=rate):
+                saved, rows, totals = self.reopen_to_excel(rate)
+                for name, expected in (("first save", saved_totals["first"]), ("second save", saved_totals["changed"]),
+                                       ("reopened", saved_totals["changed"])):
+                    self.assertEqual(saved[name], (rate, *expected), name)
+                # Every row with an amount, whole: description, quantity, unit, rate, amount.
+                self.assertEqual(rows, excel_rows)
+                # The Excel's own three totals.
+                self.assertEqual(totals, list(saved_totals["changed"]))
+
+    def reopen_to_excel(self, rate):
+        """Save at 3 sqm, change to 5, save, reopen, and generate from the reopened quote only.
+
+        Returns each save's (rate, subtotal, tax, grand total), the Excel rows that have an amount, and its totals."""
         # Database storage as on live, the HTTP save and reopen, the real generator, and a quote template with a rate
         # column, so each row can be read whole.
         fixture = existing.WebappServerTest()
@@ -53,7 +85,7 @@ class ReopenedQuoteMoneyTest(unittest.TestCase):
                      "synthetic-structures-synthetic-rigging-point"),
                 ], session_id="quote-reopened-quantity", auth_session=owner, payload=base)
                 # The Customer step's details, as the browser saves them with the quote.
-                details = existing.recovered_convergence_payload(exchange_rate=1)["quote_session"]["draft_state"]["quoteDetails"]
+                details = existing.recovered_convergence_payload(exchange_rate=rate)["quote_session"]["draft_state"]["quoteDetails"]
                 details["currency"] = "SGD"
                 # A browser saves the logo as a file and keeps its key here; the data comes back for the Excel below.
                 details["company"].pop("logo_data_url", None)
@@ -81,14 +113,10 @@ class ReopenedQuoteMoneyTest(unittest.TestCase):
                     self.assertEqual(second["status"], 200, second["text"][-800:])
                     reopened = fixture.http_json(runner, "GET", path, headers=headers)
                     self.assertEqual(reopened["status"], 200, reopened["text"][-800:])
-                # The saved subtotal, tax and grand total. 3 x 14.40 + 2 x 30.80 = 43.20 + 61.60 = 104.80; GST 9% of it
-                # = 9.432, so 9.43; together 114.23. At 5 sqm: 72.00 + 61.60 = 133.60; 12.024, so 12.02; 145.62.
-                for name, answer, expected in (("first save", first, (104.80, 9.43, 114.23)),
-                                               ("second save", second, (133.60, 12.02, 145.62)),
-                                               ("reopened", reopened, (133.60, 12.02, 145.62))):
-                    with self.subTest(saved_totals=name):
-                        saved = answer["body"]["quote_session"]["commercials"]
-                        self.assertEqual((saved["subtotal"], saved["tax_amount"], saved["grand_total"]), expected)
+                saved = {}
+                for name, answer in (("first save", first), ("second save", second), ("reopened", reopened)):
+                    commercials = answer["body"]["quote_session"]["commercials"]
+                    saved[name] = tuple(commercials[key] for key in ("exchange_rate", "subtotal", "tax_amount", "grand_total"))
                 # `request` still says 3: only the reopened quote can bring the 5.
                 restored = fixture._ledger_reopened(request, reopened)
                 restored["quote_session"]["draft_state"]["quoteDetails"]["company"]["logo_data_url"] = existing.SANITIZED_LOGO_DATA_URL
@@ -97,13 +125,9 @@ class ReopenedQuoteMoneyTest(unittest.TestCase):
                 xlsx = Path(result["output_dir"]) / "quotation.xlsx"
                 cells = {ref: value for ref, (value, _) in workbook_summary(xlsx)["cells"].items()}
                 totals = cached_formula_values(xlsx)
-        # Every row with an amount, whole: description, quantity, unit, rate, amount (5 x 14.40 and 2 x 30.80).
         rows = [tuple(cells[f"{column}{row}"][1] for column in "ABCDE")
                 for row in sorted(int(ref[1:]) for ref, (kind, _) in cells.items() if ref[0] == "E" and kind == "number")]
-        self.assertEqual(rows, [("sqm synthetic carpet tile", "5", "sqm", 14.40, 72.00),
-                                ("nos. synthetic rigging point", "2", "nos", 30.80, 61.60)])
-        # The Excel's own three totals, worked as above.
-        self.assertEqual([totals[ref] for ref in sorted(totals)], [133.60, 12.02, 145.62])
+        return saved, rows, [totals[ref] for ref in sorted(totals)]
 
 
 if __name__ == "__main__":

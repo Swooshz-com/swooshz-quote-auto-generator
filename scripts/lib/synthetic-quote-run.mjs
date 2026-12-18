@@ -19,6 +19,18 @@ export const assert = (ok, message, detail) => {
   if (!ok) throw new Error(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)));
 };
 
+// Stops a server spawnServer started, or one that already ended, and returns how it ended. It gets graceMs to stop on its
+// own (database mode drops its database first), then is killed.
+async function stopServer(server, graceMs = 30000) {
+  server.stopping = true;
+  const { child } = server;
+  if (child.exitCode === null && child.signalCode === null) child.kill();
+  const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+  const end = await server.ended;
+  clearTimeout(timer);
+  return end;
+}
+
 // A real, minimal PDF of blank pages.
 export function syntheticPdf(pages) {
   const kids = Array.from({ length: pages }, (_, index) => `${index + 3} 0 R`).join(" ");
@@ -111,22 +123,47 @@ export class SyntheticQuoteRun {
 
   async startServer() {
     const { data, output, temp, logs, pricing, profiles } = this.dirs;
-    const child = spawn(python, [path.join(sourceRoot, "tests/owner_uat_mock_harness.py"), sourceRoot, data, output, temp, logs, pricing, profiles, this.scenarioPath, "--storage", this.storage], {
+    await this.spawnServer(python, [path.join(sourceRoot, "tests/owner_uat_mock_harness.py"), sourceRoot, data, output, temp, logs, pricing, profiles, this.scenarioPath, "--storage", this.storage]);
+  }
+
+  // Starts a test server and waits for the address it prints. One that exits, cannot start or is not ready in readyMs is
+  // stopped and fails the run at once, never left running until the job's time limit. One that stops later, before the
+  // run ends, closes the browser, so whatever the run is waiting for fails at once too.
+  async spawnServer(command, args, readyMs = 30000) {
+    const child = spawn(command, args, {
       cwd: sourceRoot, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, SQAG_DISABLE_DOTENV: "1", PYTHONUNBUFFERED: "1" },
     });
     child.stderr.on("data", (chunk) => { this.serverErr = (this.serverErr + chunk).slice(-100000); });
-    const baseUrl = await new Promise((resolve, reject) => {
-      let buffer = "";
-      const timer = setTimeout(() => reject(new Error("server not ready: " + this.serverErr.slice(-800))), 30000);
-      child.stdout.on("data", (chunk) => {
-        buffer += chunk;
-        const match = buffer.match(/^(http:\/\/127\.0\.0\.1:\d+)$/m);
-        if (match) { clearTimeout(timer); resolve(match[1]); }
-      });
-      child.once("exit", (code) => { clearTimeout(timer); reject(new Error("server exited " + code + ": " + this.serverErr.slice(-800))); });
+    // How it ended: its exit code, the signal that stopped it, or why it could not start.
+    const ended = new Promise((resolve) => {
+      child.once("exit", (code, signal) => resolve(signal || code));
+      child.once("error", (error) => resolve("not started: " + (error.code || error.message)));
     });
-    this.server = { child, baseUrl, boundary: new SyntheticBrowserBoundary(baseUrl) };
+    const server = { child, ended, stopping: false };
+    let baseUrl;
+    try {
+      baseUrl = await new Promise((resolve, reject) => {
+        let buffer = "";
+        const timer = setTimeout(() => reject(new Error(`server not ready in ${readyMs / 1000} s: ` + this.serverErr.slice(-800))), readyMs);
+        child.stdout.on("data", (chunk) => {
+          buffer += chunk;
+          const match = buffer.match(/^(http:\/\/127\.0\.0\.1:\d+)$/m);
+          if (match) { clearTimeout(timer); resolve(match[1]); }
+        });
+        ended.then((end) => { clearTimeout(timer); reject(new Error("server exited " + end + ": " + this.serverErr.slice(-800))); });
+      });
+    } catch (error) {
+      await stopServer(server);
+      throw error;
+    }
+    ended.then((end) => {
+      if (server.stopping) return;
+      this.serverStopped = `the server stopped (${end}) before the run ended`;
+      this.browser?.close().catch(() => {});
+    });
+    // The same object the watcher reads, so a stop the run asks for (stopServer sets stopping) is never taken for a failure.
+    this.server = Object.assign(server, { baseUrl, boundary: new SyntheticBrowserBoundary(baseUrl) });
   }
 
   // A write as the signed-in user of this page, through the app's own API.
@@ -168,10 +205,9 @@ export class SyntheticQuoteRun {
 
   // The app restarts on the same data, which also starts its per-minute request limits afresh.
   async restartServer() {
-    const { child, boundary } = this.server;
-    boundary.assertClean();
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    if (child.exitCode === null) { child.kill(); await exited; }
+    this.server.boundary.assertClean();
+    assert(!this.serverStopped, this.serverStopped);
+    await stopServer(this.server);
     this.saves = new QuoteSaveCounter();
     await this.startServer();
   }
@@ -311,6 +347,7 @@ export class SyntheticQuoteRun {
   }
 
   finish(result) {
+    assert(!this.serverStopped, this.serverStopped);
     assert(!this.pageErrors.length, "page errors", this.pageErrors);
     this.server.boundary.assertClean();
     result.status = "PASS";
@@ -318,6 +355,7 @@ export class SyntheticQuoteRun {
   }
 
   fail(error) {
+    if (this.serverStopped) console.error(this.name + ": " + this.serverStopped);
     console.error(error?.stack || String(error));
     console.error(this.serverErr.slice(-2000));
     process.exitCode = 1;
@@ -325,14 +363,12 @@ export class SyntheticQuoteRun {
 
   async close() {
     if (this.browser) await this.browser.close().catch(() => {});
-    const child = this.server?.child;
-    if (!child || child.exitCode !== null) return;
-    child.kill();
-    if (this.storage !== "database") return;
+    if (!this.server) return;
+    const { child } = this.server;
+    const stoppedEarly = this.serverStopped || (child.exitCode !== null || child.signalCode !== null ? "the server stopped before the run ended" : "");
+    const end = await stopServer(this.server);
+    if (stoppedEarly) this.fail(new Error(this.name + ": " + stoppedEarly + " (" + end + ")"));
     // Database mode drops its database and roles as it stops; leaving them behind is a failure.
-    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
-    const code = await new Promise((resolve) => child.once("exit", resolve));
-    clearTimeout(timer);
-    if (code !== 0) this.fail(new Error(this.name + ": the server did not drop its database and stop cleanly (exit " + code + ")"));
+    else if (this.storage === "database" && end !== 0) this.fail(new Error(this.name + ": the server did not drop its database and stop cleanly (exit " + end + ")"));
   }
 }

@@ -253,10 +253,10 @@ class WorkflowAptStepTests(unittest.TestCase):
         for name, workflow in self.workflows.items():
             with self.subTest(workflow=name):
                 self.assertEqual(apt_steps_without_drop(workflow), [])
-        # The four jobs that install system packages today, each with the step once.
+        # The five jobs that install system packages today, each with the step once.
         _, jobs = split_workflow(self.ci)
         users = sorted(name for name, job in jobs.items() if any(map(runs_apt, job_parts(job)[1].values())))
-        self.assertEqual(users, ['quote-basis-click-budget-test', 'validate-checks',
+        self.assertEqual(users, ['quote-basis-click-budget-test', 'validate-checks', 'validate-flows',
                                  'validate-python', 'validate-rehearsal'])
         for name in users:
             with self.subTest(job=name):
@@ -264,7 +264,7 @@ class WorkflowAptStepTests(unittest.TestCase):
 
     def test_a_missing_moved_or_changed_drop_step_is_caught(self):
         _, jobs = split_workflow(self.ci)
-        for name in ('quote-basis-click-budget-test', 'validate-checks', 'validate-python', 'validate-rehearsal'):
+        for name in ('quote-basis-click-budget-test', 'validate-checks', 'validate-flows', 'validate-python', 'validate-rehearsal'):
             job = jobs[name]
             first_apt = next(block for block in job_parts(job)[1].values() if runs_apt(block))
             changes = {
