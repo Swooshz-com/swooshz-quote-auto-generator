@@ -745,7 +745,7 @@ async function main() {
     assert(strictXlsx.code === 0, "Row-bound workbook verification failed: " + safeErrorText(strictXlsx.stderr || strictXlsx.stdout, true));
     const workbookValidation = JSON.parse(strictXlsx.stdout.trim());
     assert(downloadedXlsxDigest === xlsxReadback.exports.xlsx.sha256, "UI-downloaded XLSX differs from the published artifact.");
-    const xlsxValidation = await validateXlsx(xlsxPath, [
+    await validateXlsx(xlsxPath, [
       expectedCustomer, expectedProject, expectedProjectNumber, ...fixtureItems.map((item) => item.description),
     ], [expectedLineAmount, Math.round(expectedLineAmount * 1.09 * 100) / 100], includedItem.description);
 

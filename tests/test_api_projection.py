@@ -17,7 +17,7 @@ from webapp import api_catalogue, api_projection, api_schema, model_intake, quot
 from webapp.ai_response_contracts import CUSTOMER, DRAFT_SYNTHESIS, Field, ResponseContract
 from webapp.api_catalogue import CATALOGUE, FORBIDDEN_FIELDS, ApiCatalogue
 from webapp.api_compat import compatibility_breaks
-from webapp.api_projection import VIEWS, View, views
+from webapp.api_projection import VIEWS, views
 from webapp.api_spec import SPEC_PATH, build_spec
 
 ROOT = Path(__file__).resolve().parents[1]

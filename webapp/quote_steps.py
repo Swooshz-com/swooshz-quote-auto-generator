@@ -549,6 +549,25 @@ class PrivateRenderScratch:
             raise StepFailed("Private scratch ownership changed")
         shutil.rmtree(path)
 
+    def leftovers(self):
+        """Every entry under the root as (attempt_id, identity); (None, None) for one that is not a render folder."""
+        if not self._root.exists():
+            return []
+        found = []
+        try:
+            root_identity = self._identity(self._root)
+        except StepFailed:
+            return [(None, None)]
+        for path in sorted(self._root.iterdir()):
+            attempt_id = path.name.rpartition("-")[2]
+            try:
+                if private_render_name(attempt_id) != path.name:
+                    raise StepFailed("Not a render folder")
+                found.append((attempt_id, (root_identity, self._identity(path))))
+            except (OSError, StepFailed):
+                found.append((None, None))
+        return found
+
     def reconcile(self, attempt_id, *, identity, disposition):
         """Recovery requires positive custodian evidence of ownership, no hold and writer exit."""
         try:

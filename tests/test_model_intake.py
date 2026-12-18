@@ -3,7 +3,6 @@
 Every file here is synthetic and built by the test. No customer files, network or paid AI.
 """
 import ast
-import base64
 import copy
 import hashlib
 import io

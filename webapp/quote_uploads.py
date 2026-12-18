@@ -24,6 +24,7 @@ STAGING_SECONDS = 900
 OWNER_TYPE = "quote_api_upload"
 FILE_KIND = "original"
 STORAGE_FILENAME = "input.bin"
+REMOVED_FILE_NAME = "removed"
 _ATTEMPT_COLUMNS = (
     "workspace_id", "attempt_id", "candidate_request_id", "tenant_id", "auth_mode",
     "owner_subject", "caller_id", "scope_digest", "body_digest", "backend_id",
@@ -439,16 +440,23 @@ class CleanupBackend(Protocol):
     def delete_artifact(self, metadata: ObjectArtifactMetadata, *, workspace_id: str) -> bool: ...
 
 
-class AbandonedUploadCleanup:
-    """Maintenance-only exact-version cleanup. No scheduler or live transport composes it."""
+class PrivateUploadCleanup:
+    """Maintenance-only deletion of the uploads nobody can read again, one exact file at a time: those
+    of a create that was never finished, and those of a request past its upload deadline with no job
+    left to run. `webapp/quote_api_cleanup.py` runs it for an operator.
 
-    def __init__(self, *, connections, dialect, backend: CleanupBackend, backend_id: str, clock=time.time):
+    writer_quiescent(item): True once a PUT whose answer was lost can no longer land; without it such
+    a file stays pending."""
+
+    def __init__(self, *, connections, dialect, backend: CleanupBackend, backend_id: str, writer_quiescent=None,
+                 clock=time.time):
         if not backend_id:
             raise ValueError("Missing private upload backend identity")
         self._tx = _Transactions(connections, dialect, role="sqag_maintenance")
         self._store = _Store(dialect)
         self._backend = backend
         self._backend_id = backend_id
+        self._writer_quiescent = writer_quiescent
         self._clock = clock
 
     def _target(self, connection, workspace, attempt_id, version):
@@ -470,6 +478,15 @@ class AbandonedUploadCleanup:
                                   "from public.sqag_quote_upload_cleanup where version_id=?", (version,)),
                     ("hold_state", "phase", "delete_token"))
 
+    def _in_use(self, connection, attempt) -> str | None:
+        """Why the attempt's files must stay: a request may read them, or a create is storing them."""
+        now = int(self._clock())
+        if attempt["attached_request_id"] is not None:
+            released = self._store.files_released(connection, attempt["workspace_id"],
+                                                  attempt["attached_request_id"], "uploads_expire_at", now)
+            return None if released else "committed"
+        return "staging" if attempt["abandoned_at"] is None and now < attempt["lease_until"] else None
+
     def set_hold(self, workspace, attempt_id, version, *, held: bool):
         if type(held) is not bool:
             raise ValueError("A hold decision is required")
@@ -488,29 +505,55 @@ class AbandonedUploadCleanup:
 
         return self._tx.run(apply)
 
-    def reconcile(self, workspace, attempt_id, version):
+    def state(self, workspace, attempt_id, version) -> str:
+        """What reconcile would find, changing nothing: committed or staging (in use), held, pending
+        (an unconfirmed write or delete), reconciled, or removable."""
+        def read(connection):
+            attempt, file = self._target(connection, workspace, attempt_id, version)
+            decision = self._decision(connection, version)
+            if decision is not None and decision["phase"] == "reconciled":
+                return "reconciled"
+            in_use = self._in_use(connection, attempt)
+            if in_use is not None:
+                return in_use
+            if decision is not None and decision["hold_state"] == "held":
+                return "held"
+            if decision is not None and decision["phase"] == "deleting" or not self._writer_done(attempt, file):
+                return "pending"
+            return "removable"
+
+        return self._tx.run(read)
+
+    def reconcile(self, workspace, attempt_id, version, *, undecided_is_clear=False, retry_unconfirmed=False):
+        """Delete one file when nothing needs it, and report where it stands.
+
+        undecided_is_clear: a file nobody decided to hold may go; without it, it answers unknown_hold.
+        retry_unconfirmed: send a delete again whose answer was lost. Keys are never reused, so the
+        second delete can reach nothing but the same file."""
         token = secrets.token_hex(16)
 
         def claim(connection):
             attempt, file = self._target(connection, workspace, attempt_id, version)
-            if attempt["attached_request_id"] is not None:
-                return "committed"
-            now = int(self._clock())
-            if attempt["abandoned_at"] is None:
-                if now < attempt["lease_until"]:
-                    return "staging"
-                self._store.x(connection, "update public.sqag_quote_upload_attempts set abandoned_at=? where workspace_id=? and attempt_id=?",
-                              (now, workspace, attempt_id))
-                attempt["abandoned_at"] = now
             decision = self._decision(connection, version)
-            if decision is None:
-                return "unknown_hold"
-            if decision["phase"] == "reconciled":
+            if decision is not None and decision["phase"] == "reconciled":
                 return "reconciled"
-            if not self._writer_fenced(attempt, file):
+            in_use = self._in_use(connection, attempt)
+            if in_use is not None:
+                return in_use
+            if attempt["attached_request_id"] is None and attempt["abandoned_at"] is None:
+                attempt["abandoned_at"] = int(self._clock())
+                self._store.x(connection, "update public.sqag_quote_upload_attempts set abandoned_at=? where workspace_id=? and attempt_id=?",
+                              (attempt["abandoned_at"], workspace, attempt_id))
+            if decision is None:
+                if not undecided_is_clear:
+                    return "unknown_hold"
+                self._store.x(connection, "insert into public.sqag_quote_upload_cleanup (version_id, hold_state) "
+                              "values (?,'clear')", (version,))
+                decision = {"hold_state": "clear", "phase": "idle", "delete_token": None}
+            if not self._writer_done(attempt, file):
                 return "pending"
             item = _file_metadata(file, attempt["staged_at"])
-            if decision["phase"] == "deleting":
+            if decision["phase"] == "deleting" and not (retry_unconfirmed and decision["hold_state"] == "clear"):
                 # The previous operation may have reached the backend. Recover by observation only.
                 return item, "deleting", decision["delete_token"]
             if decision["hold_state"] == "held":
@@ -529,7 +572,8 @@ class AbandonedUploadCleanup:
             state = self._decision(connection, version)
             if state is not None and state["phase"] == "reconciled":
                 return "reconciled"
-            if (not self._writer_fenced(attempt, file) or _file_metadata(file, attempt["staged_at"]) != item
+            if (self._in_use(connection, attempt) is not None or not self._writer_done(attempt, file)
+                    or _file_metadata(file, attempt["staged_at"]) != item
                     or state is None or state["phase"] != phase or state["delete_token"] != claim_token):
                 return "pending"
             return state
@@ -553,7 +597,13 @@ class AbandonedUploadCleanup:
                                    "set phase='reconciled', delete_token=null "
                                    "where version_id=? and phase=? and delete_token=?",
                                    (version, phase, claim_token))
-            return "reconciled" if result.rowcount == 1 else "pending"
+            if result.rowcount != 1:
+                return "pending"
+            # The client named the file, so the name goes with it.
+            self._store.x(connection, "update public.sqag_quote_upload_files set display_name=? "
+                          "where workspace_id=? and attempt_id=? and version_id=?",
+                          (REMOVED_FILE_NAME, workspace, attempt_id, version))
+            return "reconciled"
 
         try:
             exists = self._backend.private_upload_exists(item, workspace_id=workspace)
@@ -575,8 +625,10 @@ class AbandonedUploadCleanup:
             return "pending"
         return self._tx.run(settle_absence)
 
-    @staticmethod
-    def _writer_fenced(attempt, file):
-        # Abandonment blocks new PUTs. A 'writing' file may still receive an old PUT.
-        return (attempt["abandoned_at"] is not None and attempt["attached_request_id"] is None
-                and file["write_state"] in ("reserved", "written"))
+    def _writer_done(self, attempt, file):
+        """No PUT can still land. An attached or abandoned attempt starts none, but one already sent
+        when a 'writing' file was abandoned may arrive late."""
+        if file["write_state"] != "writing":
+            return True
+        return (self._writer_quiescent is not None
+                and self._writer_quiescent(_file_metadata(file, attempt["staged_at"])) is True)

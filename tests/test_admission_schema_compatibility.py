@@ -23,6 +23,7 @@ MIGRATION_016 = migrations.QUOTE_API_UPLOADS_MIGRATION_ID
 MIGRATION_017 = migrations.QUOTE_API_RESULTS_MIGRATION_ID
 MIGRATION_018 = migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID
 MIGRATION_019 = migrations.QUOTE_GENERATION_ADMISSION_MIGRATION_ID
+MIGRATION_020 = migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID
 LEGACY_ROUTINES = {"sqag_reject_immutable_change", "sqag_require_retention_delete_authorization"}
 # Frozen pre-012 dependencies, independent of the current manifest.
 LEGACY_LINKS = {
@@ -188,7 +189,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         self.assertEqual(report["blockers"], [])
         self.assertEqual(report["appliedMigrationIds"], [m.migration_id for m in catalog.manifest[:10]])
         self.assertEqual(report["pendingMigrationIds"], [MIGRATION_012, MIGRATION_013, MIGRATION_014,
-                                                        MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019])
+                                                        MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020])
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog.with_generation_admissions_table())):
             assert_runtime_surfaces(self, "postgresql://sqag_runtime@localhost/synthetic")
         self.assertFalse(any("sqag_schema_migrations" in sql for sql in catalog.calls[1:]))
@@ -276,7 +277,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         report = catalog.inspect()
         self.assertTrue(report["safeToApply"], report)
         self.assertEqual(report["pendingMigrationIds"], [MIGRATION_013, MIGRATION_014, MIGRATION_015,
-                                                        MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019])
+                                                        MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020])
         self.assertNotIn("sqag_quote_templates", catalog.tables)
         # Quote templates are optional until 013 is applied: admission must not require the table.
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog.with_generation_admissions_table())):
@@ -286,7 +287,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(12)
         report = catalog.inspect()
         self.assertEqual(report["blockers"], [])
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014, MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014, MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020])
         self.assertEqual(report["appliedMigrationIds"][-1], MIGRATION_013)
         spec = next(item for item in migrations.MIGRATION_OBJECTS if item.migration_id == MIGRATION_013)
         for kind in ("table", "index"):
@@ -302,7 +303,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(12)
         report = catalog.inspect()
         self.assertTrue(report["safeToApply"], report)
-        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014, MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019])
+        self.assertEqual(report["pendingMigrationIds"], [MIGRATION_014, MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020])
         self.assertNotIn("sqag_quote_requests", catalog.tables)
         # The ordinary runtime surfaces remain compatible before the service transport is enabled.
         with mock.patch.object(server.DatabaseSqagStorage, "connection", side_effect=lambda: contextlib.nullcontext(catalog.with_generation_admissions_table())):
@@ -312,7 +313,7 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
         catalog = Catalog(13)
         report = catalog.inspect()
         self.assertEqual((report["blockers"], report["pendingMigrationIds"]),
-                         ([], [MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019]))
+                         ([], [MIGRATION_015, MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020]))
         self.assertEqual(report["appliedMigrationIds"][-1], MIGRATION_014)
         spec = next(item for item in migrations.MIGRATION_OBJECTS if item.migration_id == MIGRATION_014)
         self.assertEqual(len(spec.tables), 5)
@@ -343,18 +344,18 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
                 elif mutation == "acl":
                     catalog.acls[key].append(dict(grantee="PUBLIC", privilege="EXECUTE", grantable=False))
                 else:
-                    catalog.ledger.pop()
+                    del catalog.ledger[13:]  # 015 and later are there with no ledger row
                 self.assertFalse(catalog.inspect()["safeToApply"])
                 if mutation != "premature":
                     self.assertTrue(catalog.check_routines())
 
     def test_016_upload_inventory_is_required_only_after_its_ledger_entry(self):
         prefix = Catalog(14)
-        self.assertEqual(prefix.inspect()["pendingMigrationIds"], [MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019])
+        self.assertEqual(prefix.inspect()["pendingMigrationIds"], [MIGRATION_016, MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020])
         self.assertTrue(prefix.inspect()["safeToApply"])
         head = Catalog(15)
         self.assertTrue(head.inspect()["safeToApply"])
-        self.assertEqual(head.inspect()["pendingMigrationIds"], [MIGRATION_017, MIGRATION_018, MIGRATION_019])
+        self.assertEqual(head.inspect()["pendingMigrationIds"], [MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020])
         for table in migrations.QUOTE_API_UPLOAD_TABLES:
             with self.subTest(table=table):
                 head = Catalog(15)
@@ -375,10 +376,10 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
     def test_017_result_inventory_and_proof_follow_the_exact_ledger_prefix(self):
         prefix = Catalog(15)
         self.assertTrue(prefix.inspect()["safeToApply"])
-        self.assertEqual(prefix.inspect()["pendingMigrationIds"], [MIGRATION_017, MIGRATION_018, MIGRATION_019])
+        self.assertEqual(prefix.inspect()["pendingMigrationIds"], [MIGRATION_017, MIGRATION_018, MIGRATION_019, MIGRATION_020])
         head = Catalog(16)
         self.assertTrue(head.inspect()["safeToApply"])
-        self.assertEqual(head.inspect()["pendingMigrationIds"], [MIGRATION_018, MIGRATION_019])
+        self.assertEqual(head.inspect()["pendingMigrationIds"], [MIGRATION_018, MIGRATION_019, MIGRATION_020])
         for mutation in (*migrations.QUOTE_API_RESULT_TABLES, "routine", "premature"):
             with self.subTest(mutation=mutation):
                 head = Catalog(16)
@@ -392,9 +393,9 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
 
     def test_018_service_custody_inventory_and_proof_follow_the_exact_ledger_prefix(self):
         head = Catalog(17)
-        self.assertEqual(len(migrations.MIGRATION_FILE_NAMES), 18)
+        self.assertEqual(len(migrations.MIGRATION_FILE_NAMES), 19)
         self.assertTrue(head.inspect()["safeToApply"])
-        self.assertEqual(head.inspect()["pendingMigrationIds"], [MIGRATION_019])
+        self.assertEqual(head.inspect()["pendingMigrationIds"], [MIGRATION_019, MIGRATION_020])
         self.assertEqual(head.inspect()["appliedMigrationIds"][-1], MIGRATION_018)
         for mutation in (*migrations.QUOTE_API_SERVICE_CUSTODY_TABLES, "routine", "premature"):
             with self.subTest(mutation=mutation):
@@ -406,6 +407,21 @@ class AdmissionSchemaCompatibilityTest(unittest.TestCase):
                 else:
                     head.relations = [row for row in head.relations if row["name"] != mutation]
                 self.assertFalse(head.inspect()["safeToApply"])
+
+    def test_020_adds_grants_only_and_the_ledger_takes_it_in_order(self):
+        head = Catalog(18)
+        self.assertTrue(head.inspect()["safeToApply"])
+        self.assertEqual(head.inspect()["pendingMigrationIds"], [MIGRATION_020])
+        spec = next(item for item in migrations.MIGRATION_OBJECTS if item.migration_id == MIGRATION_020)
+        self.assertEqual(spec, migrations.MigrationObjectSpec(MIGRATION_020))
+        source = (ROOT / "migrations" / MIGRATION_020).read_text(encoding="utf-8")
+        statements = [line for line in source.splitlines() if line and not line.startswith("--")]
+        self.assertEqual(len(statements), 4)
+        for line in statements:
+            self.assertRegex(line, r"^grant .* to sqag_maintenance;$")
+        applied = Catalog(19)
+        self.assertTrue(applied.inspect()["safeToApply"])
+        self.assertEqual(applied.inspect()["pendingMigrationIds"], [])
 
     def test_startup_checks_the_catalog_before_trying_the_readiness_function(self):
         key = ("public", migrations.QUOTE_API_READINESS_ROUTINE, "text")

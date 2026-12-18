@@ -7873,6 +7873,21 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertNotIn("2 to 4 short lines", prompt)
         self.assertNotIn("Assumption:", prompt)
 
+    def test_ai_prompt_carries_no_word_of_the_profile(self):
+        # Staff may name a profile after a client, so its words could come back in a line (#306, PR 584 G2 L10).
+        # The staff app and the Quotation API both draft through this one prompt.
+        profile = {"id": "marked-profile", "label": "Marked Label Of Another Client",
+                   "description": "Marked description of another client"}
+        payload = valid_payload()
+        payload["generator_label"] = "Marked Generator Label"
+        with mock.patch.object(webapp, "profile_defaults_source_for_payload", return_value=profile) as source:
+            prompt = draft_prompt(payload)
+
+        source.assert_called_once()  # A missing or foreign profile is still refused before any prompt.
+        for marked in ("Marked Label", "Marked description", "Marked Generator", "marked-profile"):
+            self.assertNotIn(marked, prompt)
+        self.assertTrue(prompt.startswith("Analyze the uploaded reference images and quote context for a quotation."))
+
     def test_ai_prompt_omits_stale_draft_context_without_user_feedback(self):
         payload = valid_payload()
         payload["quote_basis_sections"] = [
@@ -13868,10 +13883,10 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("Internal catalog reference images follow", content[-2]["text"])
         self.assertEqual(content[-1]["image_url"], image_url)
 
-    def test_openai_prompt_uses_compact_profile_context_without_logo_or_presets(self):
+    def test_openai_prompt_carries_no_profile_logo_or_presets(self):
         prompt = draft_prompt(valid_payload())
 
-        self.assertIn('"profile"', prompt)
+        self.assertNotIn('"profile"', prompt)  # No word of the company profile goes out (#306 L10).
         self.assertIn('"pricing_catalog"', prompt)
         self.assertNotIn("quote_detail_presets", prompt)
         self.assertNotIn("logo_data_url", prompt)

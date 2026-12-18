@@ -1,7 +1,6 @@
 """Offline real-SQLite profile isolation, with BLOB and synthetic object adapters."""
 import contextlib
 import copy
-import json
 import os
 from pathlib import Path
 import tempfile
