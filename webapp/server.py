@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+from collections import Counter
 import contextlib
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import contextvars
@@ -27126,9 +27127,8 @@ def apply_pricing_selections(
         line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
-            "status": "normalized",
+            **normalized_line_items_answer(payload, [canonicalize_primary_order_fields(row) for row in line_items]),
             "selections": outcomes,
-            "line_items": [canonicalize_primary_order_fields(row) for row in line_items],
             "quote_session": {**saved, "pricing_ledger": public_pricing_ledger(persisted)},
         }
 
@@ -27359,6 +27359,22 @@ class LineItemPricing:
 
     line_items: list[dict[str, Any]]
     blocked: dict[str, Any] | None = None
+
+
+def normalized_line_items_answer(payload: dict[str, Any], line_items: list[dict[str, Any]]) -> dict[str, Any]:
+    """The answer to pricing the submitted rows. `unquoted_line_ids` names the submitted rows it leaves out on purpose
+    (on the page's Confirm, a row with no text, price or pricing keyword; an X'd line keeps its row), so the page can
+    tell a whole answer from a cut one."""
+    def line_id(row: Any) -> str:
+        return str((row.get("source_basis_line_id") if isinstance(row, dict) else "") or "")
+
+    submitted = payload.get("line_items") if isinstance(payload.get("line_items"), list) else []
+    left_out = Counter(map(line_id, submitted)) - Counter(map(line_id, line_items))
+    return {
+        "status": "normalized",
+        "line_items": line_items,
+        **({"unquoted_line_ids": sorted(left_out.elements())} if left_out else {}),
+    }
 
 
 def price_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> LineItemPricing:
@@ -38152,7 +38168,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if pricing.blocked is not None:
                 self.send_json(pricing.blocked, status=400)
                 return
-            self.send_json({"status": "normalized", "line_items": pricing.line_items})
+            self.send_json(normalized_line_items_answer(payload, pricing.line_items))
             return
 
         if parsed.path == "/api/quote-sessions/pricing-selections":
