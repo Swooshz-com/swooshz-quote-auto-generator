@@ -9,7 +9,6 @@ from webapp import postgres_migrations as migrations, quote_api_readiness as rea
 
 MIGRATIONS_DIR = server.PROJECT_ROOT / "migrations"
 TABLES = migrations.QUOTE_API_SERVICE_CUSTODY_TABLES
-GRANTED_SPEND_COLUMNS = ("state", "outcome", "cost_usd", "input_tokens", "output_tokens", "settled_at")
 OTHER_SPEND_COLUMNS = ("workspace_id", "job_id", "ordinal", "request_id", "tenant_id", "generation",
                        "operation", "model", "reserved_at")
 EVENT_ID = "0123456789abcdef0123456789abcdef"

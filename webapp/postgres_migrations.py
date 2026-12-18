@@ -1430,21 +1430,6 @@ if tuple(MIGRATION_TABLES) != MIGRATION_FILE_NAMES:
 if set().union(*MIGRATION_TABLES.values()) != EXPECTED_TABLES:
     raise RuntimeError("SQAG expected table inventory is incomplete.")
 
-MIGRATION_OBJECT_PROVENANCE = MappingProxyType(
-    {
-        item.migration_id: MappingProxyType(
-            {
-                "tables": tuple(table.name for table in item.tables),
-                "indexes": tuple(index.name for index in item.indexes),
-                "triggers": tuple(("public", trigger.table_name, trigger.name) for trigger in item.triggers),
-                "routines": tuple(routine.key for routine in item.routines),
-                "table_mutations": tuple((mutation.table_name, mutation.added_columns) for mutation in item.table_mutations),
-            }
-        )
-        for item in MIGRATION_OBJECTS
-    }
-)
-
 _OBJECT_PROVENANCE_RANK: dict[tuple[str, str], int] = {}
 for _migration_index, _migration_object in enumerate(MIGRATION_OBJECTS):
     for _table in _migration_object.tables:
@@ -1956,9 +1941,6 @@ def canonicalize_check_expression(expression: str | None, table: Any = None) -> 
         result.append(_lower_identifier(token))
         index += 1
     return _boolean_check_tree([_lower_identifier(item) for item in result])
-
-
-_canonicalize_check_expression = canonicalize_check_expression
 
 
 def _semantic_sql_tokens(value: str | None, *, expression: bool = False) -> tuple[str, ...]:

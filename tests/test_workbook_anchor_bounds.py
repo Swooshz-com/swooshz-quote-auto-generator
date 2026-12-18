@@ -103,7 +103,6 @@ class TemplateWorkbookAnchorTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        import tempfile
         from pathlib import Path
         from scripts import generate_quote as generator
         from scripts.quote_template import load_standard_quote_template

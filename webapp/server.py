@@ -122,14 +122,14 @@ from webapp.quote_ai_spend import (
 from webapp.ai_gateway import (AiGateway, GatewayConfiguration, GatewayError,
     safe_draft_error_param, draft_provider_error_diagnostics, SUPPORTED_REASONING_EFFORTS)
 from webapp.ai_response_contracts import (
-    BASIS_TAGS, DRAFT_SYNTHESIS, REVISE_LINE, ContractViolation, ResponseContract, admit_revise_line_reply,
+    DRAFT_SYNTHESIS, REVISE_LINE, ContractViolation, ResponseContract, admit_revise_line_reply,
     integer_digit_limit,
 )
 from webapp.pricing_response_contracts import PRICING_IMPORT, PRICING_METADATA
 from webapp.internal_password_auth import (
     INTERNAL_AUTH_MODE, INTERNAL_SESSION_COOKIE_MAX_AGE_SECONDS, LOGIN_NONCE_TTL_SECONDS,
     InternalAuthConfigError, InternalAuthPolicy, InternalAuthState,
-    InternalAuthStateError, canonical_email,
+    InternalAuthStateError,
 )
 from webapp.quote_api_auth import (
     AdmissionError, QuoteApiAdmission, RETRY_AFTER_STATUSES, SERVICE_HEADER, SERVICE_FLAG, STAFF_FLAG,
@@ -214,7 +214,6 @@ DEFAULT_COMPANY_ID = "default"
 DEFAULT_COMPANY_DISPLAY_NAME = "Quote Generator Workspace"
 DEFAULT_QUOTE_COMPANY_PROFILE_ID = "default"
 DELETED_PROFILE_MARKER_KEY = "_sqag_deleted"
-DELETED_PROFILE_UPDATE_MESSAGE = "Deleted profiles cannot be updated. Create a new profile with a new id."
 
 
 def discovered_default_resource_id(root: Path, marker_filename: str, fallback: str = "default") -> str:
@@ -827,7 +826,6 @@ QUOTE_BASIS_LEGACY_LABELS = {
     "furniture": "Furniture / Plants / AV",
     "electrical": "Electrical",
 }
-ALLOWED_BASIS_TAGS = BASIS_TAGS
 SECRET_REDACTION = "sk-..."
 LOCAL_SECRET_REDACTION = "[local-runner-key]"
 QUERY_REDACTION = "redacted"
@@ -2225,10 +2223,6 @@ def configured_maintenance_database_url() -> str:
     return clean_text(read_dotenv_value(SQAG_MAINTENANCE_DATABASE_URL_ENV_NAME))
 
 
-def database_url_from_env(env: Mapping[str, str]) -> str:
-    return clean_text(env.get(SQAG_DATABASE_URL_ENV_NAME) or "")
-
-
 def database_family_from_url(database_url: str) -> str:
     raw = clean_text(database_url)
     if not raw:
@@ -3132,7 +3126,6 @@ def validated_platform_auth_session(session: dict[str, Any]) -> dict[str, Any]:
     platform = platform_context_from_auth_session(session) or {}
     user = platform.get("user") if isinstance(platform.get("user"), dict) else {}
     workspace = platform.get("workspace") if isinstance(platform.get("workspace"), dict) else {}
-    app = platform.get("app") if isinstance(platform.get("app"), dict) else {}
     grant_id = clean_text(platform.get("validationGrantId"))
     payload = platform_service_request(
         PLATFORM_ACCESS_VALIDATE_PATH,
@@ -3240,7 +3233,6 @@ def permissions_for_auth_session(session: dict[str, Any] | None) -> dict[str, bo
             permissions.update(canManageProfiles=True, canCreateProfiles=True)
         return permissions
     if configured_app_mode() == "deploy":
-        mode = configured_auth_mode()
         if not platform_auth_session_complete(session):
             return blocked_platform_permissions()
     user = session.get("user") if isinstance(session, dict) else None
@@ -4289,11 +4281,6 @@ def quote_session_draft_state_from_payload(payload: dict[str, Any]) -> dict[str,
     return draft_state
 
 
-def quote_commercial_saved_details(payload: dict[str, Any]) -> tuple[dict[str, Any], Any, dict[str, Any], bool]:
-    saved = _quote_commercial_saved_state_from_payload(payload)
-    return saved.details, saved.raw_snapshot, saved.draft_state, saved.snapshot_supplied
-
-
 def quote_commercial_value_is_present(value: Any) -> bool:
     if value is None:
         return False
@@ -4636,11 +4623,6 @@ def normalized_quote_commercial_review(value: Any) -> dict[str, Any] | None:
         "reason_code": reason_code,
         "blocked_identity": blocked_identity,
     }
-
-
-def quote_commercial_review_from_payload(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
-    saved = _quote_commercial_saved_state_from_payload(payload)
-    return saved.review, saved.review_supplied
 
 
 def normalized_quote_commercial_snapshot(
@@ -5052,7 +5034,6 @@ def quote_commercial_state_errors(
     normalized_basis = normalized_quote_commercial_pricing_basis(basis)
     if normalized_basis is None:
         errors.append(QUOTE_COMMERCIAL_REVIEW_MESSAGE)
-    basis_currency = normalized_basis["currency"] if normalized_basis else ""
     basis_source = normalized_basis["source"] if normalized_basis else ""
     basis_id = normalized_basis["id"] if normalized_basis else ""
     current_reference = payload.get("pricing_reference") if isinstance(payload.get("pricing_reference"), dict) else {}
@@ -5072,7 +5053,6 @@ def quote_commercial_state_errors(
         or saved_draft_state.get("profile_id"),
         "",
     )
-    current_profile = payload.get("quote_company_profile") if isinstance(payload.get("quote_company_profile"), dict) else {}
     current_profile_id = profile_identity_from_payload(payload)
     if saved_profile_id and saved_profile_id != current_profile_id:
         errors.append(QUOTE_COMMERCIAL_REVIEW_MESSAGE)
@@ -5794,10 +5774,6 @@ def ordered_reference_section_title_aliases(value: Any) -> list[str]:
     return aliases
 
 
-def reference_section_title_aliases(value: Any) -> set[str]:
-    return set(ordered_reference_section_title_aliases(value))
-
-
 def exact_pricing_reference_section_title(value: Any, pricing_reference_sections: list[str] | None = None) -> str:
     text = clean_basis_section_title(value)
     if not text or not pricing_reference_sections:
@@ -5838,7 +5814,6 @@ def exact_pricing_reference_section_title(value: Any, pricing_reference_sections
     if len(scored) > 1 and abs(scored[0][0] - scored[1][0]) < 0.001:
         return ""
     return scored[0][1]
-    return ""
 
 
 def normalize_quote_basis_section_title(value: Any, pricing_reference_sections: list[str] | None = None) -> str:
@@ -7059,7 +7034,6 @@ def rebind_pricing_authority_context(
         return row
     candidate = copy.deepcopy(raw)
     candidate["context"] = pricing_authority_context(row)
-    variant = clean_text(candidate.get("variant") or candidate.get("kind")).lower()
     lookup = catalog_lookup if isinstance(catalog_lookup, dict) else {}
     item_id = clean_text(candidate.get("catalog_item_id") or candidate.get("item_id"))
     catalog_item = lookup.get(item_id) if item_id else None
@@ -7995,14 +7969,6 @@ def add_unique_text(values: list[str], value: Any) -> None:
     keys = {item.casefold() for item in values}
     if text.casefold() not in keys:
         values.append(text)
-
-
-def normalize_import_typography_text(value: Any) -> str:
-    return clean_text(pricing_reference_cleanup.normalized_import_text(value))
-
-
-def normalize_word_slash_spacing(value: Any) -> str:
-    return clean_text(pricing_reference_cleanup.normalize_word_slash_spacing(value))
 
 
 def apply_pricing_workbook_text_fixes(value: Any) -> str:
@@ -9967,11 +9933,6 @@ def write_local_pricing_reference_pack(
     return summary
 
 
-def pricing_reference_ai_metadata_enrichment_provider_order() -> list[str]:
-    return [AI_PROVIDER_OPENROUTER]
-
-
-
 def pricing_reference_ai_metadata_enrichment_configured() -> bool:
     try:
         configured_ai_gateway()
@@ -10152,7 +10113,6 @@ def require_permission(permission: str) -> tuple[bool, dict[str, Any]]:
 
 
 AI_PRICING_IMPORT_NOT_CONFIGURED = "AI pricing import is not configured. Ask your administrator to check the service configuration."
-AI_PRICING_METADATA_NOT_CONFIGURED = "AI pricing reference metadata enrichment is not configured. Configure the selected AI provider API key to enable optional matching metadata enrichment."
 
 
 def pricing_reference_rows_for_ai(headers: list[str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -11351,14 +11311,6 @@ def workspace_pricing_reference_id(workspace: dict[str, Any] | None = None) -> s
     return safe_resource_id(defaults.get("pricing_reference_id"), DEFAULT_PRICING_REFERENCE_ID)
 
 
-def workspace_quotation_layout_path(workspace: dict[str, Any] | None = None) -> Path:
-    return load_profile_pack(workspace_profile_pack_id(workspace)).quotation_layout_path
-
-
-def workspace_layout_rules_path(workspace: dict[str, Any] | None = None) -> Path:
-    return load_profile_pack(workspace_profile_pack_id(workspace)).layout_rules_path
-
-
 def workspace_quote_company_profile(workspace: dict[str, Any] | None = None) -> dict[str, Any] | None:
     runtime = workspace if isinstance(workspace, dict) else default_runtime_workspace()
     company = runtime.get("company") if isinstance(runtime.get("company"), dict) else {}
@@ -12447,33 +12399,6 @@ def sqag_storage_migration_sql(*, include_telemetry: bool = True) -> str:
     return SQAG_STORAGE_SQL + "\n" + SQAG_ARTIFACT_STORAGE_SQL + "\n" + SQAG_OBJECT_ARTIFACT_METADATA_SQL
 
 
-def sqag_postgres_metadata_migration_sql() -> str:
-    sql_parts: list[str] = []
-    for path in SQAG_POSTGRES_METADATA_MIGRATION_PATHS:
-        try:
-            sql_parts.append(path.read_text(encoding="utf-8"))
-        except OSError:
-            continue
-    if sql_parts:
-        return "\n".join(sql_parts)
-    return SQAG_STORAGE_SQL + "\n" + SQAG_OBJECT_ARTIFACT_METADATA_SQL
-
-
-def execute_sql_script(connection: Any, sql: str) -> None:
-    if "-- SQAG_STATEMENT_BOUNDARY" in sql:
-        parts = sql.split("-- SQAG_STATEMENT_BOUNDARY")
-        for statement in (part.strip() for part in parts[0].split(";")):
-            if statement:
-                connection.execute(statement)
-        for statement in (part.strip() for part in parts[1:]):
-            if statement:
-                connection.execute(statement)
-        return
-    for statement in (part.strip() for part in sql.split(";")):
-        if statement:
-            connection.execute(statement)
-
-
 def apply_sqag_storage_migrations(database_url: str | None = None) -> dict[str, Any] | None:
     url = clean_text(database_url) or configured_database_url()
     if not url:
@@ -13161,7 +13086,6 @@ class RequestWork:
 
 class DatabaseSqagStorage:
     storage_backend = "database"
-    supports_atomic_forensic_publication = True
 
     def __init__(
         self,
@@ -13842,12 +13766,6 @@ class DatabaseSqagStorage:
                         'Artifact lifecycle recovery failed.'
                     ) from recovery_error
                 raise exc
-
-    def _delete_payload(self, table: str, id_column: str, item_id: str) -> bool:
-        with self.connection() as connection:
-            cursor = connection.execute(f"delete from {table} where workspace_id = ? and {id_column} = ?", (self.workspace_id, item_id))
-            connection.commit()
-            return cursor.rowcount > 0
 
     @property
     def profile_policy(self) -> ProfilePolicy:
@@ -14573,19 +14491,6 @@ class DatabaseSqagStorage:
             "on conflict(workspace_id, owner_type, owner_id, artifact_kind) do update set filename = excluded.filename, content_type = excluded.content_type, size_bytes = excluded.size_bytes, content_blob = excluded.content_blob, updated_at = excluded.updated_at",
             (self.workspace_id, safe_owner_type, safe_owner_id, safe_kind, safe_filename, safe_content_type, len(content_bytes), sqlite3.Binary(content_bytes), now, now),
         )
-
-    def _upsert_file_artifact(self, owner_type: str, owner_id: str, artifact_kind: str, filename: str, content_type: str, content: bytes) -> None:
-        with self.connection() as connection:
-            self._execute_upsert_file_artifact(
-                connection,
-                owner_type,
-                owner_id,
-                artifact_kind,
-                filename,
-                content_type,
-                content,
-            )
-            connection.commit()
 
     def _read_file_artifact(self, owner_type: str, owner_id: str, artifact_kind: str) -> dict[str, Any] | None:
         safe_owner_type = safe_resource_id(owner_type, "")
@@ -17570,7 +17475,6 @@ class DatabaseSqagStorage:
             metadata = state["metadata"]
             now = state["now"]
             stored_generated_quote = state["stored_generated_quote"]
-            pending_artifacts = state["pending_artifacts"]
             object_plan = state["object_plan"]
             if stored_generated_quote:
                 metadata["status"]["quote_generated"] = bool(publish)
@@ -19043,11 +18947,6 @@ def pricing_reference_source_from_payload(payload: dict[str, Any]) -> str:
     return raw_source.strip().lower() if isinstance(raw_source, str) else ""
 
 
-def explicit_pricing_reference_id_from_payload(payload: dict[str, Any]) -> str:
-    selection = explicit_pricing_reference_selection(payload)
-    return selection["id"] if selection["ok"] else ""
-
-
 def explicit_pricing_reference_selection(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"ok": False, "reason": "pricing_reference_identity_mismatch", "id": "", "source": ""}
@@ -20398,18 +20297,6 @@ def load_pricing_reference_pack(reference_id: str | None = None, source: str = "
 def pricing_reference_tax(reference_id: str | None = None) -> dict[str, Any]:
     resolved_id = safe_resource_id(reference_id, DEFAULT_PRICING_REFERENCE_ID)
     return normalized_tax_config(load_pricing_reference_pack(resolved_id).config.get("tax"))
-
-
-def profile_quotation_layout_path(profile_id: str | None = None) -> Path:
-    if profile_id is None:
-        return workspace_quotation_layout_path()
-    return load_profile_pack(profile_id).quotation_layout_path
-
-
-def profile_layout_rules_path(profile_id: str | None = None) -> Path:
-    if profile_id is None:
-        return workspace_layout_rules_path()
-    return load_profile_pack(profile_id).layout_rules_path
 
 
 def profile_public_summary(profile: ProfilePack | dict[str, Any]) -> dict[str, Any]:
@@ -22574,7 +22461,6 @@ def validate_generation_payload(payload: dict[str, Any], auth_session: dict[str,
     if selected_profile_error:
         errors.append(selected_profile_error)
 
-    project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
     if not clean_text(payload.get("quote_date")):
         errors.append("Quote date is required.")
     if not clean_text(nested_value(payload, "client", "name", "client_name")):
@@ -22890,36 +22776,6 @@ def provider_error_diagnostics(value: Any) -> dict[str, str]:
     if error_code:
         diagnostics["provider_error_code"] = error_code
     return diagnostics
-
-
-def provider_http_error_message(provider: str, exc: urllib.error.HTTPError) -> str:
-    message = ""
-    data: Any = None
-    try:
-        raw = exc.read().decode("utf-8", errors="replace")
-    except OSError:
-        raw = ""
-    if raw:
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            message = clean_text(raw)
-        else:
-            error = data.get("error") if isinstance(data, dict) else None
-            if isinstance(error, dict):
-                message = clean_text(error.get("message"))
-            elif isinstance(data, dict):
-                message = clean_text(data.get("message"))
-    provider_diagnostics = provider_error_diagnostics(data)
-    if provider_diagnostics:
-        setattr(exc, "_sqag_provider_error_diagnostics", provider_diagnostics)
-    if message:
-        result = f"{provider} analysis failed with HTTP {exc.code}: {scrub_sensitive_text(message)[:500]}"
-    else:
-        result = f"{provider} analysis failed with HTTP {exc.code}."
-    if exc.code in TRANSIENT_OPENAI_HTTP_CODES:
-        result += " This looks like a temporary upstream timeout; wait a moment and retry the analysis."
-    return result
 
 
 def is_timeout_exception(exc: BaseException) -> bool:
@@ -25516,8 +25372,6 @@ def line_items_aligned_to_quote_basis(
                 else {}
             )
             existing_variant = clean_text(existing_authority.get("variant")).lower()
-            selected_catalog = catalog_lookup.get(existing_selector) if existing_selector else None
-            selected_catalog_id = clean_text(selected_catalog.get("id")) if isinstance(selected_catalog, dict) else ""
             basis_catalog = catalog_lookup.get(pricing_keyword) if pricing_keyword else None
             basis_catalog_id = clean_text(basis_catalog.get("id")) if isinstance(basis_catalog, dict) else ""
             if provider_result and existing_variant in {"manual", "included"}:
@@ -32922,21 +32776,6 @@ def quote_session_export_is_stale(metadata: dict[str, Any], export: dict[str, An
     return bool(updated_at and exported_at and updated_at > exported_at)
 
 
-def quote_session_revision_number(value: Any, fallback: int = -1) -> int:
-    if isinstance(value, bool):
-        return fallback
-    if isinstance(value, int):
-        return value if value >= 0 else fallback
-    if isinstance(value, float):
-        return int(value) if math.isfinite(value) and value.is_integer() and value >= 0 else fallback
-    if not isinstance(value, str):
-        return fallback
-    text = value.strip(" \t\r\n")
-    if not re.fullmatch(r"[0-9]+", text):
-        return fallback
-    return int(text, 10)
-
-
 def quote_session_strict_revision_number(value: Any, fallback: int = -1) -> int:
     return value if type(value) is int and value >= 0 else fallback
 
@@ -35073,10 +34912,6 @@ def forensic_request_evidence_assessment(payload: dict[str, Any]) -> dict[str, A
         "output_row_count": len(sections[1][1]),
         "limit_bytes": MAX_FORENSIC_REQUEST_EVIDENCE_BYTES,
     }
-
-
-def forensic_request_evidence_error(payload: dict[str, Any]) -> str:
-    return clean_text(forensic_request_evidence_assessment(payload).get("error"))
 
 
 def minimal_forensic_request_summary(
