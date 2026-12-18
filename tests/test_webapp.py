@@ -32034,6 +32034,7 @@ eval([
   "pricingReferenceAuthorityBasis",
   "normalizedDraftPricingReferenceBasis",
   "samePricingReferenceBasis",
+  "analysisPricingReference",
   "basisAnalysisReferenceIsCurrent",
   "canonicalPricingAuthorityText",
   "originalBasisLineForPricing",
