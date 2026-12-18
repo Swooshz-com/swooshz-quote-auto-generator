@@ -22,6 +22,7 @@ async function generationOutputCases() {
   const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
     + '\n' + source.match(/^const ERROR_CODES = new Set\(\[[^]*?\]\);/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
+    + '\n' + source.match(/^const DUPLICATE_HAS_NO_FILES_MESSAGE = .*;$/m)[0]
     // Where a blocked step speaks is covered by the rendered step-messages test.
     + '\nvar blockedStepMessage = { say() {}, refresh() {}, forget() {} };'
     // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
@@ -136,7 +137,7 @@ async function generationOutputCases() {
     if(outcome==='malformed-snapshot')vm.runInContext('sourceDraft.version=QUOTE_SESSION_STATE_VERSION;sourceDraft.originalAnalysisSnapshot.line_items={invalid:true};',c);
     const sourceReference=c.currentPricingReference;
     if(outcome==='different-reference'){c.currentPricingReference=()=>({...sourceReference(),currency:'EUR'});c.collectQuoteCurrency=()=> 'EUR';}
-    const sourceBefore=JSON.stringify(c.sourceDraft); let saved, sent, release, requests=0;
+    const sourceBefore=JSON.stringify(c.sourceDraft); let saved, sent, release, requests=0; const notices=[];
     const gate=new Promise(resolve=>{release=resolve;}); const noop=()=>{};
     Object.assign(c, {
       currentBrowserRecoveryScope:()=>scope,commitActiveOutputEditor:()=> 'none',appIsBusy:()=>false,
@@ -151,7 +152,7 @@ async function generationOutputCases() {
         return outcome==='failure'?{ok:false,data:{status:'failed'}}:{ok:true,data:{line_items:outcome==='malformed'?[]:payload.line_items}};},
       saveCurrentQuoteSession:async()=>{saved=JSON.stringify({lineItems:st.lineItems,outputRows:st.outputRows,originalOutputRows:st.originalOutputRows});return{session_id:'quote-target'};},
       clearDashboardOperation:()=>{st.dashboardOperation=null;},finishDashboardOperation:()=>{st.dashboardOperation=null;},dashboardRestoreError:noop,
-      renderQuoteDashboard:noop,scrollDashboardSessionIntoView:noop,
+      renderQuoteDashboard:noop,scrollDashboardSessionIntoView:noop,renderMessages:messages=>notices.push(...messages),
     });
     if(outcome==='malformed-snapshot')c.applyQuoteSessionSnapshot=actualApplySnapshot;
     const pending=c.duplicateDashboardQuote('quote-original');
@@ -179,6 +180,7 @@ async function generationOutputCases() {
     assert.equal(JSON.stringify(c.sourceDraft),sourceBefore,'Source object must be unchanged');
     if(['success','different-reference'].includes(outcome)) {
       assert.equal(st.outputRows.length,1);assert.equal(st.outputRows[0].quantity,7);
+      assert.deepEqual(notices,[vm.runInContext('DUPLICATE_HAS_NO_FILES_MESSAGE',c)],'Staff are told the copy has no Excel or PDF yet');
       assert.deepEqual([...c.draftFileContents.copy],['quote-target','quote-original'],'The copy knows the quote its files come from');
       assert.equal(st.originalOutputRows.length,2);assert.equal(st.originalOutputRows[0].quantity,4);
       assert.equal(st.originalOutputRows[1].quantity,9);assert.notEqual(st.originalOutputRows[1].pricing_authority.variant,'catalog');
@@ -189,6 +191,7 @@ async function generationOutputCases() {
       assert.equal(st.outputRows.length,2);assert.equal(st.outputRows[0].quantity,4);assert.equal(st.outputRows[1].quantity,9);
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.outputRows[1])),null);
     } else if(['operation','scope','epoch','target','auth','departure'].includes(outcome))assert.equal(st.outputRows[0].source_basis_line_id,'unrelated-sentinel');
+    if(!['success','different-reference'].includes(outcome))assert.deepEqual(notices,[],outcome);
     duplicateCases++;
   }
   console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,ai:'switched off'}));
