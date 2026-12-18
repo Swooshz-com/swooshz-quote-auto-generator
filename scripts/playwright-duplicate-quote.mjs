@@ -1,13 +1,18 @@
 // Duplicate Quote lands the copy where its source ended (#445). A finished quote's copy opens at Output with the
-// same customer, company, Quote Basis decisions and prices, priced afresh by the server for the copy, with no Excel
-// or PDF of its own until staff press Generate; the source keeps its own files. A quote that stopped at Quote Basis
-// gives a copy at Quote Basis, and Modify still opens a finished quote at Output. Each copy's saved state is compared
-// field by field with its source's (copiedQuoteStateDifferences says what a copy may differ in). Synthetic data, no paid AI.
+// same customer, company, Quote Basis decisions, rows, wording and prices, priced afresh by the server for the copy,
+// with no Excel or PDF of its own until staff press Generate (staff are told so); the source keeps its own files. A
+// quote that stopped at Quote Basis gives a copy at Quote Basis, a re-analysed quote (before and after its new Confirm)
+// is copied whole, a copy the server answers short is refused in plain words with a code and nothing saved, and Modify
+// still opens a finished quote at Output. Each copy's saved state is compared field by field with its source's
+// (copiedQuoteStateDifferences says what a copy may differ in). Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
+import fs from "node:fs/promises";
 import path from "node:path";
 
-const run = new SyntheticQuoteRun("duplicate-quote");
+// Two parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
+const part = process.argv[2] === "reanalysed" ? "reanalysed" : "finished";
+const run = new SyntheticQuoteRun("duplicate-quote-" + part);
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const lines = [
   { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm" },
@@ -22,7 +27,29 @@ const scenario = { raw: {
   line_items: lines.map(({ id, section, text, quantity, unit, keyword }) => (
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
 } };
+// The second analysis of a re-analysed quote: its lines come back with new ids, one is gone (the decal), and two are
+// new, one of them with no catalogue match (a Custom line Output asks a price for).
+const reanalysis = { raw: {
+  ...scenario.raw,
+  quote_basis_sections: [
+    { id: "synthetic-floors", title: "Synthetic Floors", lines: [
+      { id: "carpet-2", tag: "Include", text: "sqm synthetic carpet tile", quantity: 30, unit: "sqm", confidence_pct: 95, pricing_keyword: lines[0].keyword },
+      { id: "edging-2", tag: "Include", text: "Curved lounge edging with inlay", quantity: 4, unit: "nos", confidence_pct: 90, pricing_keyword: "" }] },
+    { id: "synthetic-lighting-and-av", title: "Synthetic Lighting And AV", lines: [
+      { id: "spotlight-2", tag: "Include", text: "nos. synthetic spotlight 6 inch", quantity: 10, unit: "nos", confidence_pct: 95, pricing_keyword: lines[1].keyword }] },
+    { id: "synthetic-rentals", title: "Synthetic Rentals", lines: [
+      { id: "chair-2", tag: "Include", text: "nos. synthetic cafe chair", quantity: 6, unit: "nos", confidence_pct: 95, pricing_keyword: lines[2].keyword }] },
+  ],
+  line_items: [
+    { source_basis_line_id: "carpet-2", section: "Synthetic Floors", description: "sqm synthetic carpet tile", quantity: 30, unit: "sqm", pricing_keyword: lines[0].keyword },
+    { source_basis_line_id: "edging-2", section: "Synthetic Floors", description: "Curved lounge edging with inlay", quantity: 4, unit: "nos", pricing_keyword: "" },
+    { source_basis_line_id: "spotlight-2", section: "Synthetic Lighting And AV", description: "nos. synthetic spotlight 6 inch", quantity: 10, unit: "nos", pricing_keyword: lines[1].keyword },
+    { source_basis_line_id: "chair-2", section: "Synthetic Rentals", description: "nos. synthetic cafe chair", quantity: 6, unit: "nos", pricing_keyword: lines[2].keyword },
+  ],
+} };
 const result = {};
+const COPIED_WITHOUT_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
+const COPIED_NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
 const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
 const toDashboard = async (page) => {
@@ -41,7 +68,7 @@ const quoteOnScreen = (page) => page.evaluate(() => {
     tags: Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || [])
       .map((line) => [line.id, [normalizeBasisTag(line.tag), Number(line.quantity)]])),
     output: Object.fromEntries(state.outputRows.map((row) => [row.source_basis_line_id || row.description,
-      [row.price_mode, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row), Number(row.quantity)]])),
+      [row.price_mode, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row), Number(row.quantity), row.description]])),
     files: [state.downloadFile?.url || "", state.pdfFile?.url || ""],
     outputErrors: state.outputErrors.length,
   };
@@ -52,114 +79,262 @@ const duplicate = async (page, sourceId) => {
   await card.waitFor({ state: "visible", timeout: 20000 });
   await card.click();
   await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]`).click();
-  await page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
-    && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sourceId, { timeout: 90000 });
-  return page.evaluate(() => state.dashboardActiveSessionId);
+  await page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && (state.quoteSessionRestoreError
+    || (state.activeAppView === "dashboard" && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id)), sourceId, { timeout: 90000 });
+  const done = await page.evaluate(() => ({ id: state.dashboardActiveSessionId, error: state.quoteSessionRestoreError,
+    notice: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }));
+  assert(!done.error, "Duplicate failed", done.error);
+  copyNotices.push(done.notice);
+  return done.id;
+};
+const copyNotices = [];
+// Every line still waiting for a decision gets its tick (Include, or Custom for a line with no catalogue match).
+const decideAll = async (page) => {
+  const ticks = "#basisReviewSurface .basis-line-tag-button:is([data-basis-tag='Include'], [data-basis-tag='Custom'])";
+  for (let round = 0; round < 40 && (await page.evaluate(() => unresolvedConfirmLines().length)) > 0; round += 1) {
+    const index = await page.evaluate((selector) => [...document.querySelectorAll(selector)].findIndex((button) => {
+      const line = state.quoteBasisSections.find((section) => section.id === button.dataset.basisSection)?.lines?.[Number(button.dataset.basisLineIndex)];
+      return line && (normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line));
+    }), ticks);
+    assert(index >= 0, "a line waiting for a decision has no tick");
+    await page.locator(ticks).nth(index).click();
+    await idle(page);
+  }
+};
+const toOutput = async (page) => {
+  await decideAll(page);
+  await run.confirm(page);
+  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await idle(page);
+};
+const outputIndex = (page, lineId) => page.evaluate((id) => state.outputRows.findIndex((row) => row.source_basis_line_id === id), lineId);
+// Staff type in an Output cell; leaving the cell keeps what they typed.
+const typeInOutput = async (page, lineId, field, value) => {
+  const index = await outputIndex(page, lineId);
+  assert(index >= 0, "Output has no row for " + lineId);
+  await page.locator(`#pricingMatchesBody tr[data-output-row="${index}"] [data-output-edit-field="${field}"]`).first().click();
+  const editor = page.locator("#pricingMatchesBody [data-output-editor-field]").first();
+  await editor.waitFor({ state: "visible", timeout: 15000 });
+  await editor.fill(value);
+  await editor.press(field === "description" ? "Tab" : "Enter");
+  await page.waitForFunction(() => !document.querySelector("#pricingMatchesBody [data-output-editor-field]"), null, { timeout: 15000 });
+  await idle(page);
+};
+// Each row still without a price gets one typed in, as Output asks.
+const priceOpenRows = async (page) => {
+  for (let round = 0; round < 20; round += 1) {
+    const open = await page.evaluate(() => state.outputRows.find((row) => row.price_mode !== "Included" && !outputPricingIsDeferred(row)
+      && effectiveOutputUnitPrice(row) === null)?.source_basis_line_id || "");
+    if (!open) return;
+    await typeInOutput(page, open, "unit_price_override", "10");
+  }
+  assert(false, "Output still asks for prices");
+};
+const downloadExcel = async (page, name) => {
+  const download = page.waitForEvent("download", { timeout: 90000 });
+  await page.locator("#sideDownloadButton").click();
+  try { await (await download).saveAs(path.join(run.runRoot, name)); }
+  catch (error) {
+    await page.screenshot({ path: path.join(run.runRoot, name + ".png") });
+    console.error("Excel was not downloaded:", JSON.stringify(await page.evaluate(() => ({ editor: Boolean(document.querySelector("[data-output-editor-field]")), popup: stepMessagePopup.text, errors: state.outputErrors, busy: appIsBusy() }))));
+    throw error;
+  }
+  await idle(page);
 };
 const savedFiles = async (sessionId) => {
   const record = await run.record(sessionId);
   return Object.fromEntries(Object.entries(record.exports || {}).map(([kind, file]) => [kind, Boolean(file?.filename)]));
 };
 
+const cases = {
+  async finished(page) {
+    // A finished quote: Quote Basis decided (one line X'd), Output confirmed, one row deleted in Output, an Excel generated.
+    await run.buildToBasis(page);
+    await run.tickOpenLines(page);
+    await run.tag(page, "chair", "Exclude");
+    await run.confirm(page);
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+    await idle(page);
+    const deletedIndex = await page.evaluate(() => state.outputRows.findIndex((row) => row.source_basis_line_id === "spotlight"));
+    assert(deletedIndex >= 0, "the source has no spotlight row to delete");
+    await page.locator(`[data-output-delete-row="${deletedIndex}"]`).click();
+    await page.locator("#confirmOutputDeleteButton").click();
+    await idle(page);
+    const sourceId = await page.evaluate(() => state.quoteSessionId);
+    await downloadExcel(page, "source.xlsx");
+    const source = await quoteOnScreen(page);
+    assert(source.step === "output" && source.files[0] && !source.outputErrors, "the source quote did not finish", source);
+    assert(Object.values(source.output).some(([mode, variant, price]) => mode === "Priced" && variant === "catalog" && price > 0)
+      && !("spotlight" in source.output), "the source has no catalogue price or kept the deleted row", source.output);
+    const sourceDraft = (await run.record(sourceId)).draft_state;
+    const sourceRecord = JSON.stringify(sourceDraft.outputRows);
+    const rowIds = (rows) => (rows || []).map((row) => row.source_basis_line_id);
+    const sourceFiles = await savedFiles(sourceId);
+    assert(sourceFiles.xlsx, "the source has no saved Excel", sourceFiles);
+
+    // Duplicate: the copy's saved state is its source's, and staff are told it has no Excel or PDF yet. Then open the
+    // copy: Output, same quote, priced, no files of its own.
+    const copyId = await duplicate(page, sourceId);
+    assert(copyNotices.at(-1) === COPIED_WITHOUT_FILES, "staff were not told the copy has no Excel or PDF yet", copyNotices.at(-1));
+    // The source is read once the Dashboard has saved it; the copy never changes it.
+    const copyDiffers = copiedQuoteStateDifferences(await run.record(sourceId), await run.record(copyId));
+    assert(!copyDiffers.length, "the copy's saved state differs from its source's", copyDiffers);
+    await run.openDashboardQuote(page, copyId);
+    const copy = await quoteOnScreen(page);
+    const same = (key) => JSON.stringify(copy[key]) === JSON.stringify(source[key]);
+    assert(copy.step === "output", "the copy of a finished quote did not open at Output", { step: copy.step });
+    for (const key of ["customer", "project", "company", "tags", "output"]) assert(same(key), "the copy differs from its source: " + key, { copy: copy[key], source: source[key] });
+    assert(!copy.files[0] && !copy.files[1] && !copy.outputErrors, "the copy carries the source's files or asks for prices", copy);
+    const copyRecord = await run.record(copyId);
+    assert(copyRecord.draft_state.activeSidePanel === "output" && !Object.values(await savedFiles(copyId)).some(Boolean),
+      "the saved copy is not at Output or holds files", { step: copyRecord.draft_state.activeSidePanel, files: await savedFiles(copyId) });
+    result.finished = { source: sourceId, copy: copyId, step: copy.step, output: copy.output };
+
+    // Generate works on the copy, and the source keeps its own rows and files.
+    await downloadExcel(page, "copy.xlsx");
+    assert((await savedFiles(copyId)).xlsx, "Generate on the copy saved no Excel", await savedFiles(copyId));
+    assert(JSON.stringify((await run.record(sourceId)).draft_state.outputRows) === sourceRecord
+      && JSON.stringify(await savedFiles(sourceId)) === JSON.stringify(sourceFiles), "duplicating or generating the copy changed the source");
+
+    // Modify of the finished source still opens at Output.
+    await toDashboard(page);
+    await run.openDashboardQuote(page, sourceId);
+    const reopened = await quoteOnScreen(page);
+    assert(reopened.step === "output" && JSON.stringify(reopened.output) === JSON.stringify(source.output), "Modify did not open the source at Output", reopened);
+
+    // If the copy cannot be priced (the pricing request fails), it keeps its source's Output and Reset rows, the row deleted in
+    // Output stays deleted, and it opens at Output with its catalogue rows asking for a price; nothing is rebuilt from the basis.
+    // Staff are told to do what Output asks first, not sent to Download Excel, which stays off until then.
+    const refusePricing = (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Synthetic failure."] }) });
+    await page.route("**/api/quote-sessions/pricing-selections", refusePricing);
+    const unpricedId = await duplicate(page, sourceId);
+    await page.unroute("**/api/quote-sessions/pricing-selections", refusePricing);
+    assert(copyNotices.at(-1) === COPIED_NOT_READY, "staff were sent to Download Excel on a copy that could not be priced", copyNotices.at(-1));
+    await run.openDashboardQuote(page, unpricedId);
+    const unpriced = await quoteOnScreen(page);
+    const unpricedDownload = await page.locator("#sideDownloadButton").evaluate((button) => ({ off: button.getAttribute("aria-disabled") === "true", title: button.title }));
+    assert(unpricedDownload.off && unpricedDownload.title === "Price every row first.",
+      "the copy that could not be priced was said not to be ready for Excel, but Download Excel is on", unpricedDownload);
+    const unpricedDraft = (await run.record(unpricedId)).draft_state;
+    const kept = {
+      step: unpriced.step, confirmed: unpricedDraft.basisConfirmed,
+      saved: rowIds(unpricedDraft.outputRows), reset: rowIds(unpricedDraft.originalOutputRows), shown: Object.keys(unpriced.output),
+      catalogue: Object.values(unpriced.output).filter(([, variant]) => variant === "catalog").length,
+    };
+    assert(kept.step === "output" && kept.confirmed === true && JSON.stringify(unpriced.tags) === JSON.stringify(source.tags)
+      && JSON.stringify(kept.saved) === JSON.stringify(rowIds(sourceDraft.outputRows))
+      && JSON.stringify(kept.reset) === JSON.stringify(rowIds(sourceDraft.originalOutputRows))
+      && JSON.stringify(kept.shown) === JSON.stringify(Object.keys(source.output)) && !kept.catalogue,
+      "a copy whose pricing failed lost its source's Output, brought back the deleted row or kept a source price", kept);
+    result.pricingFailed = { copy: unpricedId, step: unpriced.step, notice: "not ready", download: unpricedDownload.title };
+
+    // A quote that stopped at Quote Basis gives a copy at Quote Basis with the same decisions.
+    await toDashboard(page);
+    await run.buildToBasis(page);
+    await run.tag(page, "spotlight", "Exclude");
+    await idle(page);
+    const basisSource = await quoteOnScreen(page);
+    const basisSourceId = await page.evaluate(() => state.quoteSessionId);
+    const basisCopyId = await duplicate(page, basisSourceId);
+    // The source is read once the Dashboard has saved it; the copy never changes it.
+    const basisDiffers = copiedQuoteStateDifferences(await run.record(basisSourceId), await run.record(basisCopyId));
+    assert(!basisDiffers.length, "the saved state of the copy of a quote at Quote Basis differs from its source's", basisDiffers);
+    await run.openDashboardQuote(page, basisCopyId);
+    const basisCopy = await quoteOnScreen(page);
+    assert(basisCopy.step === "basis" && JSON.stringify(basisCopy.tags) === JSON.stringify(basisSource.tags),
+      "the copy of a quote at Quote Basis did not open there with the same decisions", { copy: basisCopy, source: basisSource });
+    assert(copyNotices.at(-1) === "", "a copy without Output was said to be ready for Excel", copyNotices.at(-1));
+    result.basis = { source: basisSourceId, copy: basisCopyId, step: basisCopy.step };
+  },
+
+  async reanalysed(page) {
+    // A re-analysed quote, built as the quote that failed to copy on 17 Dec was: its company picked without Load (a new
+    // quote, whose rows the server prices from Quote Basis), finished with its Output wording edited, then analysed again.
+    await run.buildToBasis(page, { loadCompany: false });
+    await toOutput(page);
+    await typeInOutput(page, "carpet", "description", "Carpet tiles, charcoal, laid on the platform");
+    const reId = await page.evaluate(() => state.quoteSessionId);
+    await run.setScenario(reanalysis);
+    await run.openPanel(page, "basis");
+    const firstAnalysis = await page.evaluate(() => state.originalAnalysisSnapshot);
+    await page.locator("#analyseAgainButton").click();
+    await page.locator("#analysisConfirmStartButton").click();
+    await page.waitForFunction((before) => JSON.stringify(state.originalAnalysisSnapshot) !== JSON.stringify(before) && !appIsBusy(),
+      firstAnalysis, { timeout: 90000 });
+    await run.basisReady(page);
+    await idle(page);
+    // Before its new Confirm: the copy is its source as saved, at Quote Basis with the new lines.
+    const reBasis = await quoteOnScreen(page);
+    const reBasisCopyId = await duplicate(page, reId);
+    const reBasisDiffers = copiedQuoteStateDifferences(await run.record(reId), await run.record(reBasisCopyId));
+    assert(!reBasisDiffers.length, "the copy of a re-analysed quote differs from its source", reBasisDiffers);
+    await run.openDashboardQuote(page, reBasisCopyId);
+    const reBasisCopy = await quoteOnScreen(page);
+    assert(reBasisCopy.step === reBasis.step && JSON.stringify(reBasisCopy.tags) === JSON.stringify(reBasis.tags),
+      "the copy of a re-analysed quote did not open where its source was, with the same lines", { copy: reBasisCopy, source: reBasis });
+    // After its new Confirm, a typed price on the new Custom line, new wording and an Excel: the copy is the finished quote.
+    await toDashboard(page);
+    await run.openDashboardQuote(page, reId);
+    await run.openPanel(page, "basis");
+    await toOutput(page);
+    // The new line with no catalogue match gets its wording and price typed in Output.
+    await typeInOutput(page, "edging-2", "description", "Curved lounge edging, oak inlay, 4 pieces");
+    await typeInOutput(page, "edging-2", "unit_price_override", "125");
+    await priceOpenRows(page);
+    await downloadExcel(page, "reanalysed.xlsx");
+    const reSource = await quoteOnScreen(page);
+    assert(reSource.step === "output" && reSource.files[0] && "edging-2" in reSource.output && !("carpet" in reSource.output),
+      "the re-analysed quote did not finish with its new lines", reSource);
+    const reCopyId = await duplicate(page, reId);
+    assert(copyNotices.at(-1) === COPIED_WITHOUT_FILES, "staff were not told the re-analysed copy has no Excel or PDF yet", copyNotices.at(-1));
+    const reDiffers = copiedQuoteStateDifferences(await run.record(reId), await run.record(reCopyId));
+    assert(!reDiffers.length, "the copy of a finished re-analysed quote differs from its source", reDiffers);
+    // The comparison still reads each row's status: a row the copy labels "quantity-review" ("Quantity needs review")
+    // is a difference; only the typed price's "manual-price" label is the copy's own.
+    const relabelled = await run.record(reCopyId);
+    const relabelledRow = relabelled.draft_state.outputRows.find((row) => row.status && row.status !== "manual-price");
+    assert(relabelledRow, "the re-analysed copy has no row to relabel");
+    relabelledRow.status = "quantity-review";
+    assert(copiedQuoteStateDifferences(await run.record(reId), relabelled).some((difference) => difference.path.endsWith("].status")),
+      "the copy comparison does not read a row's status", relabelledRow.source_basis_line_id);
+    await run.openDashboardQuote(page, reCopyId);
+    const reCopy = await quoteOnScreen(page);
+    for (const key of ["step", "customer", "project", "company", "tags", "output"]) {
+      assert(JSON.stringify(reCopy[key]) === JSON.stringify(reSource[key]), "the copy of a re-analysed quote differs from its source: " + key, { copy: reCopy[key], source: reSource[key] });
+    }
+    assert(!reCopy.files[0] && !reCopy.files[1] && !reCopy.outputErrors, "the re-analysed copy carries files or asks for prices", reCopy);
+    result.reanalysed = { source: reId, basisCopy: reBasisCopyId, copy: reCopyId, rows: Object.keys(reCopy.output).length };
+
+    // A server answer short of a row is refused: staff read what went wrong with its code, and nothing is saved.
+    await toDashboard(page);
+    const sessionsBefore = (await fs.readdir(path.join(run.dirs.data, "quote-sessions"))).length;
+    const reRecord = JSON.stringify((await run.record(reId)).draft_state.outputRows);
+    const dropRow = async (route) => {
+      const answer = await route.fetch();
+      const body = await answer.json();
+      body.line_items = (body.line_items || []).slice(1);
+      await route.fulfill({ response: answer, body: JSON.stringify(body) });
+    };
+    await page.route("**/api/line-items/normalize", dropRow);
+    await page.locator(`#dashboardSessionsList [data-quote-session-id="${reId}"]`).click();
+    await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]`).click();
+    await page.waitForFunction(() => !appIsBusy() && !state.quoteSessionRestoreBusy && state.quoteSessionRestoreError, null, { timeout: 90000 });
+    await page.unroute("**/api/line-items/normalize", dropRow);
+    const refused = await page.locator("#dashboardSelectedSessionPanel").innerText();
+    assert(/The copy was not saved: the server gave back only \d+ of the quote's \d+ rows/.test(refused) && refused.includes("Code: STATE_CONFLICT."),
+      "a short answer was not refused in plain words with its code", refused.slice(0, 600));
+    await page.waitForTimeout(2000);
+    await idle(page);
+    assert((await fs.readdir(path.join(run.dirs.data, "quote-sessions"))).length === sessionsBefore
+      && JSON.stringify((await run.record(reId)).draft_state.outputRows) === reRecord, "a refused copy was saved or changed its source");
+    result.refused = refused.match(/Code: [A-Z_]+\./)?.[0];
+  },
+};
+
 try {
   await run.start(scenario);
   const page = await run.signedInPage();
-
-  // A finished quote: Quote Basis decided (one line X'd), Output confirmed, one row deleted in Output, an Excel generated.
-  await run.buildToBasis(page);
-  await run.tickOpenLines(page);
-  await run.tag(page, "chair", "Exclude");
-  await run.confirm(page);
-  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
-  await idle(page);
-  const deletedIndex = await page.evaluate(() => state.outputRows.findIndex((row) => row.source_basis_line_id === "spotlight"));
-  assert(deletedIndex >= 0, "the source has no spotlight row to delete");
-  await page.locator(`[data-output-delete-row="${deletedIndex}"]`).click();
-  await page.locator("#confirmOutputDeleteButton").click();
-  await idle(page);
-  const sourceId = await page.evaluate(() => state.quoteSessionId);
-  const download = page.waitForEvent("download", { timeout: 90000 });
-  await page.locator("#sideDownloadButton").click();
-  await (await download).saveAs(path.join(run.runRoot, "source.xlsx"));
-  await idle(page);
-  const source = await quoteOnScreen(page);
-  assert(source.step === "output" && source.files[0] && !source.outputErrors, "the source quote did not finish", source);
-  assert(Object.values(source.output).some(([mode, variant, price]) => mode === "Priced" && variant === "catalog" && price > 0)
-    && !("spotlight" in source.output), "the source has no catalogue price or kept the deleted row", source.output);
-  const sourceDraft = (await run.record(sourceId)).draft_state;
-  const sourceRecord = JSON.stringify(sourceDraft.outputRows);
-  const rowIds = (rows) => (rows || []).map((row) => row.source_basis_line_id);
-  const sourceFiles = await savedFiles(sourceId);
-  assert(sourceFiles.xlsx, "the source has no saved Excel", sourceFiles);
-
-  // Duplicate: the copy's saved state is its source's. Then open the copy: Output, same quote, priced, no files of its own.
-  const copyId = await duplicate(page, sourceId);
-  // The source is read once the Dashboard has saved it; the copy never changes it.
-  const copyDiffers = copiedQuoteStateDifferences(await run.record(sourceId), await run.record(copyId));
-  assert(!copyDiffers.length, "the copy's saved state differs from its source's", copyDiffers);
-  await run.openDashboardQuote(page, copyId);
-  const copy = await quoteOnScreen(page);
-  const same = (key) => JSON.stringify(copy[key]) === JSON.stringify(source[key]);
-  assert(copy.step === "output", "the copy of a finished quote did not open at Output", { step: copy.step });
-  for (const key of ["customer", "project", "company", "tags", "output"]) assert(same(key), "the copy differs from its source: " + key, { copy: copy[key], source: source[key] });
-  assert(!copy.files[0] && !copy.files[1] && !copy.outputErrors, "the copy carries the source's files or asks for prices", copy);
-  const copyRecord = await run.record(copyId);
-  assert(copyRecord.draft_state.activeSidePanel === "output" && !Object.values(await savedFiles(copyId)).some(Boolean),
-    "the saved copy is not at Output or holds files", { step: copyRecord.draft_state.activeSidePanel, files: await savedFiles(copyId) });
-  result.finished = { source: sourceId, copy: copyId, step: copy.step, output: copy.output };
-
-  // Generate works on the copy, and the source keeps its own rows and files.
-  const copyDownload = page.waitForEvent("download", { timeout: 90000 });
-  await page.locator("#sideDownloadButton").click();
-  await (await copyDownload).saveAs(path.join(run.runRoot, "copy.xlsx"));
-  await idle(page);
-  assert((await savedFiles(copyId)).xlsx, "Generate on the copy saved no Excel", await savedFiles(copyId));
-  assert(JSON.stringify((await run.record(sourceId)).draft_state.outputRows) === sourceRecord
-    && JSON.stringify(await savedFiles(sourceId)) === JSON.stringify(sourceFiles), "duplicating or generating the copy changed the source");
-
-  // Modify of the finished source still opens at Output.
-  await toDashboard(page);
-  await run.openDashboardQuote(page, sourceId);
-  const reopened = await quoteOnScreen(page);
-  assert(reopened.step === "output" && JSON.stringify(reopened.output) === JSON.stringify(source.output), "Modify did not open the source at Output", reopened);
-
-  // If the copy cannot be priced (the pricing request fails), it keeps its source's Output and Reset rows, the row deleted in
-  // Output stays deleted, and it opens at Output with its catalogue rows asking for a price; nothing is rebuilt from the basis.
-  const refusePricing = (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ status: "failed", errors: ["Synthetic failure."] }) });
-  await page.route("**/api/quote-sessions/pricing-selections", refusePricing);
-  const unpricedId = await duplicate(page, sourceId);
-  await page.unroute("**/api/quote-sessions/pricing-selections", refusePricing);
-  await run.openDashboardQuote(page, unpricedId);
-  const unpriced = await quoteOnScreen(page);
-  const unpricedDraft = (await run.record(unpricedId)).draft_state;
-  const kept = {
-    step: unpriced.step, confirmed: unpricedDraft.basisConfirmed,
-    saved: rowIds(unpricedDraft.outputRows), reset: rowIds(unpricedDraft.originalOutputRows), shown: Object.keys(unpriced.output),
-    catalogue: Object.values(unpriced.output).filter(([, variant]) => variant === "catalog").length,
-  };
-  assert(kept.step === "output" && kept.confirmed === true && JSON.stringify(unpriced.tags) === JSON.stringify(source.tags)
-    && JSON.stringify(kept.saved) === JSON.stringify(rowIds(sourceDraft.outputRows))
-    && JSON.stringify(kept.reset) === JSON.stringify(rowIds(sourceDraft.originalOutputRows))
-    && JSON.stringify(kept.shown) === JSON.stringify(Object.keys(source.output)) && !kept.catalogue,
-    "a copy whose pricing failed lost its source's Output, brought back the deleted row or kept a source price", kept);
-  result.pricingFailed = { copy: unpricedId, step: unpriced.step };
-
-  // A quote that stopped at Quote Basis gives a copy at Quote Basis with the same decisions.
-  await toDashboard(page);
-  await run.buildToBasis(page);
-  await run.tag(page, "spotlight", "Exclude");
-  await idle(page);
-  const basisSource = await quoteOnScreen(page);
-  const basisSourceId = await page.evaluate(() => state.quoteSessionId);
-  const basisCopyId = await duplicate(page, basisSourceId);
-  // The source is read once the Dashboard has saved it; the copy never changes it.
-  const basisDiffers = copiedQuoteStateDifferences(await run.record(basisSourceId), await run.record(basisCopyId));
-  assert(!basisDiffers.length, "the saved state of the copy of a quote at Quote Basis differs from its source's", basisDiffers);
-  await run.openDashboardQuote(page, basisCopyId);
-  const basisCopy = await quoteOnScreen(page);
-  assert(basisCopy.step === "basis" && JSON.stringify(basisCopy.tags) === JSON.stringify(basisSource.tags),
-    "the copy of a quote at Quote Basis did not open there with the same decisions", { copy: basisCopy, source: basisSource });
-  result.basis = { source: basisSourceId, copy: basisCopyId, step: basisCopy.step };
+  await cases[part](page);
   run.finish(result);
 } catch (error) {
   run.fail(error);
