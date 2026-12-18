@@ -9,11 +9,9 @@
 //   Output are priced. Its Reset rows and the rows Output was first built from keep their rows and wording without
 //   the source's prices. The source keeps a line item for each line X'd in Quote Basis; the copy keeps none, so
 //   un-X'ing that line on the copy asks for a price (INT-SQAG-202612020003). A copy of a quote that never reached
-//   Output has no prices until its own Confirm. A row's status is the server's label for how its price was set and is
-//   compared everywhere, with the changes the copy is meant to have: a row without its source's catalogue price reads
-//   "unmatched" (as Duplicate marks it), and the server labels the copy's rows again, so a price typed on an unmatched
-//   row reads "manual-price" (the price itself is compared) and the page's "included" on an Included row (a standard
-//   service row) reads empty.
+//   Output has no prices until its own Confirm. A row's status says how its price was set
+//   and is compared everywhere, with one change the copy is meant to have: a row without its source's catalogue price
+//   reads "unmatched" (as Duplicate marks it).
 // - The server's receipts for a row with no catalogue match (deferred_pricing, unmatched_pricing_offer) are signed for
 //   the quote they were issued to: the copy holds one of its own wherever its source does, and never its source's.
 // - The analysis' seal stays with the source; the copy notes the pricing reference that seal names.
@@ -51,10 +49,6 @@ const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricin
 
 const outputIds = (record) => new Set((record?.draft_state?.outputRows || []).map((row) => String(row?.source_basis_line_id || "")));
 const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
-// The labels the server gives the copy's rows again (see above). The hand-set price authority and the price mode are
-// compared as any other field.
-const relabelledForCopy = (a, b) => (a.status === "unmatched" && b.status === "manual-price" && b.pricing_authority?.variant === "manual")
-  || (a.status === "included" && !b.status && bothIncluded(a, b));
 const sameNumber = (a, b) => (typeof a === "number" && typeof b === "string" && b.trim() !== "" && Number(b) === a)
   || (typeof b === "number" && typeof a === "string" && a.trim() !== "" && Number(a) === b);
 const bothEmpty = (a, b) => (a === null || a === "") && (b === null || b === "");
@@ -102,7 +96,6 @@ export function copiedQuoteStateDifferences(source, copy) {
     }
     if (plain(a) && plain(b)) {
       for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-        if (ROW_LISTS.test(path) && key === "status" && relabelledForCopy(a, b)) continue;
         if (ROW_LISTS.test(path) && ROW_OWN_FIELDS.has(key) && a[key] && b[key] && a[key] !== b[key]) continue;
         if (ROW_LISTS.test(path) && ROW_OWN_FIELDS.has(key) && a[key] && a[key] === b[key]) {
           differences.push({ path: `${path}.${key}`, source: "its own receipt", copy: "its source's receipt" });

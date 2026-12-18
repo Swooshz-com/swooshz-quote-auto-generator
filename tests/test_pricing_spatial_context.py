@@ -864,6 +864,36 @@ function setup(count, ordinary = 0, version = baseline) {
                 self.assertEqual(result['selections'][0]['reason'], reason)
                 self.assertIsNone(self.fixture._ledger_price(result['line_items'], 'selected-row'))
 
+    def test_a_duplicates_rows_come_back_as_sent_when_one_is_priced(self):
+        # Duplicate Quote (#445): the request that prices a copy returns every row it sent, in its order, though a new
+        # quote's rows are otherwise rebuilt from Quote Basis. Only the line the server granted gets a price, and the
+        # name and reference of the catalogue item it is for; the others come back in the words sent.
+        payload, item = self.selection_payload('Synthetic cafe chairs at the synthetic round tables')
+        ticked = payload['line_items'][0]
+        reworded = {'section': item['section'], 'description': 'White chairs by the counter', 'quantity': 5, 'unit': 'sets',
+                    'pricing_keyword': item['id'], 'source_basis_line_id': 'reworded-row'}
+        custom = {'section': item['section'], 'description': 'Lounge surround, oak', 'quantity': 2, 'unit': 'nos',
+                  'pricing_keyword': '', 'source_basis_line_id': 'custom-row'}
+        for row in (reworded, custom):
+            row['pricing_authority'] = webapp.build_pricing_authority('historical', row)
+        payload['line_items'] = [reworded, ticked, custom]
+        lines = payload['quote_basis_sections'][0]['lines']
+        lines.append({**lines[0], 'id': 'reworded-row'})
+        lines.append({'id': 'custom-row', 'tag': 'Custom', 'custom_pricing': True, 'custom_confirmed': True, 'text': 'Lounge surround panel', 'quantity': 2, 'unit': 'nos'})
+        payload['quote_basis'] = webapp.quote_basis_from_sections(payload['quote_basis_sections'])
+        fields = ('source_basis_line_id', 'section', 'description', 'quantity', 'unit', 'pricing_keyword')
+        sent = [tuple(row[field] for field in fields) for row in payload['line_items']]
+        answers = {}
+        for keep in (False, True):
+            request = {**copy.deepcopy(payload), **({'keep_rows_as_sent': True} if keep else {})}
+            _, answers[keep] = self.fixture._owner_server_selection(request, item, f'quote-copied-rows-{int(keep)}')
+            self.assertEqual([entry['status'] for entry in answers[keep]['selections']], ['selected'])
+        rows = answers[True]['line_items']
+        sent[1] = (*sent[1][:2], item['description'], *sent[1][3:5], item['id'])
+        self.assertEqual([tuple(row[field] for field in fields) for row in rows], sent)
+        self.assertEqual([self.fixture._ledger_price(rows, row['source_basis_line_id']) for row in rows], [None, 6.00, None])
+        self.assertNotEqual([tuple(row[field] for field in fields) for row in answers[False]['line_items']], sent)
+
     def copied_offer_request(self):
         """A saved quote with a line to price later, and the request its Duplicate sends."""
         payload, _ = self.fixture._owner_possible_match_payload(False, 'Synthetic kinetic sculpture')

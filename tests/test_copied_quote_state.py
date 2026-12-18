@@ -87,6 +87,34 @@ class CopiedQuoteStateTest(unittest.TestCase):
         self.assertEqual(found, {"included": [], "priced": ["draft_state.outputRows[0].catalog_unit_price"], "empty": [],
                                  "zero": ["draft_state.outputRows[0].unit_price_override"]})
 
+    def test_only_the_source_may_hold_the_numbers_of_an_ended_price(self):
+        # The source's record keeps a re-worded row's old numbers, which Output does not show; a copy never holds them.
+        def pair(source_variant, copy_variant, **numbers):
+            row = {"source_basis_line_id": "line-1", "status": "unmatched"}
+            return [quote("q-source", outputRows=[{**row, "pricing_authority": {"variant": source_variant}, "effective_unit_price": 5}]),
+                    quote("q-copy", outputRows=[{**row, "pricing_authority": {"variant": copy_variant}, **numbers}])]
+
+        price = "draft_state.outputRows[0].effective_unit_price"
+        self.assertEqual(self.differences({
+            "left out": pair("historical", "historical"),
+            "copied": pair("historical", "historical", effective_unit_price=6),
+            "still priced": pair("manual", "manual"),
+            "held by the copy alone": pair("historical", "historical", effective_unit_price=5, approved_quote_amount=5),
+        }), {"left out": [], "copied": [price], "still priced": [price],
+             "held by the copy alone": ["draft_state.outputRows[0].approved_quote_amount"]})
+
+    def test_status_of_an_output_row_is_the_sources_own(self):
+        def output(session_id, status, **row):
+            return quote(session_id, outputRows=[{"source_basis_line_id": "line-1", "status": status, **row}])
+
+        manual = {"pricing_authority": {"variant": "manual"}}
+        included = {"price_mode": "Included"}
+        status = ["draft_state.outputRows[0].status"]
+        self.assertEqual(self.differences({
+            "typed price": [output("q-source", "unmatched", **manual), output("q-copy", "manual-price", **manual)],
+            "included": [output("q-source", "included", **included), output("q-copy", "", **included)],
+        }), {"typed price": status, "included": status})
+
     def test_copy_names_the_pricing_reference_its_source_was_analysed_against(self):
         source = quote("q-source", originalAnalysisSnapshot={"pricing_analysis_seal": {"reference": {"id": "ref-1"}}})
         found = self.differences({

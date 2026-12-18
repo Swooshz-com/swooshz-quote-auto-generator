@@ -19284,11 +19284,6 @@ function copiedRowHasCataloguePrice(source) {
   return !source?.pricing_authority || source.pricing_authority.variant === "catalog";
 }
 
-// The fields of an Output row that hold its price: in a copy the server's answer alone fills them.
-const COPIED_ROW_PRICE_FIELDS = ["pricing_authority", "price_mode", "display_price", "unit_price_override", "effective_unit_price", "amount",
-  "approved_quote_amount", "pricing_basis_amount", "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id",
-  "pricing_reference_source", "deferred_pricing", "unmatched_pricing_offer"];
-
 // A copy holds every row as its source's Output has it (#445). Whatever the row (catalogue, Custom, standard service, left
 // to price later), its words, unit, quantity, section, order and status are its source's own and never the server's, with
 // and without Load. Only its price is the server's (answer, its row for the same line): a row the answer gives none asks
@@ -19296,7 +19291,10 @@ const COPIED_ROW_PRICE_FIELDS = ["pricing_authority", "price_mode", "display_pri
 // only while it is still that price; it is never the row's own price.
 function copiedOutputRow(source, answer) {
   const row = { ...source };
-  COPIED_ROW_PRICE_FIELDS.forEach((field) => delete row[field]);
+  // The fields that hold the row's price: the server's answer alone fills them.
+  ["pricing_authority", "price_mode", "display_price", "unit_price_override", "effective_unit_price", "amount",
+    "approved_quote_amount", "pricing_basis_amount", "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id",
+    "pricing_reference_source", "deferred_pricing", "unmatched_pricing_offer"].forEach((field) => delete row[field]);
   const item = source.pricing_keyword ? pricingReferenceCatalogItem(currentPricingReference(), source.pricing_keyword) : null;
   if (!item) ["pricing_keyword", "catalog_description", "pricing_reference_description", "catalog_unit_price"].forEach((field) => delete row[field]);
   else if (numberOrNull(source.catalog_unit_price) !== pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price)) delete row.catalog_unit_price;

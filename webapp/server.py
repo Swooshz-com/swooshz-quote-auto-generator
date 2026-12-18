@@ -27142,7 +27142,7 @@ def apply_pricing_selections(
             if same_saved_draft:
                 saved["draft_version"] = quote_session_draft_version(persisted, scope)
         view = PricingLedgerView(effective_pricing_ledger(persisted))
-        # A Duplicate's rows come back as sent, each with the price just granted (#445).
+        # A Duplicate's rows come back one for one, the lines just granted with their price (#445).
         line_items = normalize_line_items_for_quote_basis_review(
             payload, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
         line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
@@ -27359,7 +27359,8 @@ def normalize_line_items_for_quote_basis_review(
     """Rows priced for review. A new quote's rows are rebuilt from its approved Quote Basis lines, as Confirm does;
     keep_rows (a Duplicate's copy of a saved Output, #445) returns each row as it was sent instead, in the order sent:
     none is rebuilt from, rewritten by or dropped against the basis, for a new quote or one with its own commercial
-    terms. Either way no new price is granted here: a row is priced only from a grant the quote already holds."""
+    terms. Either way no new price is granted here: a row is priced only from a grant the quote already holds, and that
+    row takes the name and reference of the catalogue item the grant is for."""
     commercial_state = quote_commercial_state(payload)
     if commercial_state.get("review_required"):
         return []
