@@ -21217,7 +21217,7 @@ const failedPoll = { data: { fetch_failed: true, error_reference: "ERR-1234ABCD"
 handleInterruptedJobPoll("draft", failedPoll);
 // The analysis may still be running, so it is not called failed, and checking it again starts no new one (#209). No
 // answer at all is a lost connection.
-assert.match(ANALYSIS_UNREAD_MESSAGE, /may still be running\. Press Re-Analyse to check it again\. This does not start a new analysis\.$/);
+assert.match(ANALYSIS_UNREAD_MESSAGE, /may still be running\. Press Re-Analyse to check it again\. This does not start a new analysis while the files and details stay the same\.$/);
 assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-1234ABCD. Code: CONNECTION_LOST.`]);
 assert.strictEqual(bannerMessage, "");
 assert.strictEqual(workflowStage, "basis_review");

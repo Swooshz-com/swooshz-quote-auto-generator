@@ -1664,7 +1664,9 @@ function startAnalysisElapsedTimer(startedAt = activeJobStartedAt()) {
 }
 
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
-const ANALYSIS_UNREAD_MESSAGE = "The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis.";
+const ANALYSIS_UNREAD_MESSAGE = "The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.";
+// A kept analysis whose files or details staff changed since it started is not used (#209).
+const ANALYSIS_INPUTS_CHANGED_MESSAGE = "The files or details changed after the last analysis started, so its result was not used.";
 // An analysis that found nothing quotable in the uploads (owner, #250): AGENTS.md's request for booth renders.
 const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
@@ -18293,18 +18295,23 @@ function hasCurrentQuoteDraft() {
   return quoteDraftShouldPersistToDashboard();
 }
 
-// True once the server says the quote is gone: deleted now, or already not there.
+// The server's answer to deleting the quote, `gone` once it says the quote is: deleted now, or already not there.
 async function deleteQuoteSessionRecord(sessionId = "") {
-  if (!safeQuoteSessionId(sessionId)) return true;
-  const { ok, status, data } = await deleteQuoteSessionById(sessionId);
-  return ok || (status === 404 && data.status === "not_found");
+  if (!safeQuoteSessionId(sessionId)) return { gone: true };
+  const answer = await deleteQuoteSessionById(sessionId);
+  return { ...answer, gone: answer.ok || (answer.status === 404 && answer.data?.status === "not_found") };
 }
 
 // False when the quote stays: one opened only to read, an open Output edit, or a delete the server did not confirm.
-async function discardCurrentQuoteDraftSession() {
+// The delete's answer then goes to `deleteFailure.answer`.
+async function discardCurrentQuoteDraftSession(deleteFailure = {}) {
   // Discarding deletes the quote on the server: never one opened only to read.
   if (state.quoteViewOnly || commitActiveOutputEditor() === "blocked") return false;
-  if (!await deleteQuoteSessionRecord(state.quoteSessionId)) return false;
+  const deleted = await deleteQuoteSessionRecord(state.quoteSessionId);
+  if (!deleted.gone) {
+    deleteFailure.answer = deleted;
+    return false;
+  }
   clearSessionState();
   resetCurrentQuoteDraftState();
   return true;
@@ -18380,10 +18387,11 @@ async function returnToDashboard() {
         showDashboard();
         return;
       }
-      if (!await discardCurrentQuoteDraftSession()) {
+      const deleteFailure = {};
+      if (!await discardCurrentQuoteDraftSession(deleteFailure)) {
         syncControlStates();
         if (!state.isPageUnloading && !authenticationRecoveryNavigating()) {
-          showQuoteSessionDeleteNotConfirmedModal(quoteSessionDeleteOutcomeMessage({ total: 1, deleted: 0, listed: 1, missing: 0, listRead: true }));
+          showQuoteSessionDeleteNotConfirmedModal(backDeleteNotConfirmedMessage(deleteFailure.answer));
         }
         return;
       }
@@ -19746,6 +19754,16 @@ function quoteSessionDeleteOutcomeMessage({ total, deleted, listed, missing, lis
   return withErrorCode(parts.join(" "), errorCodeFrom(failure, "NOT_FOUND"));
 }
 
+// Back to Dashboard's delete of an unfinished quote that did not go through: refused, or not answered in a way the page
+// can read, so whether it was deleted cannot be told (#209). Either way staff get the reference the log has.
+function backDeleteNotConfirmedMessage(answer) {
+  const data = answer?.data || {};
+  if (answer?.unread || data.fetch_failed === true) {
+    return failureMessage("This quote could not be confirmed as deleted. Please try again. Contact support if this keeps happening.", data, "RESULT_NOT_READY");
+  }
+  return quoteSessionDeleteOutcomeMessage({ total: 1, deleted: 0, listed: 1, missing: 0, listRead: true, failure: data });
+}
+
 function showQuoteSessionDeleteNotConfirmedModal(message) {
   showExcelGeneratingModal({ eyebrow: "Quote Session", title: "Delete not confirmed", message });
   elements.excelGeneratingSpinner.hidden = true;
@@ -20250,6 +20268,53 @@ function unreadDraftJob() {
   return normalizeActiveJob(state.activeJob, { restoring: true });
 }
 
+// A short digest of text, only to tell whether it changed; it is no security check.
+function changeDigest(text = "") {
+  let first = 0xdeadbeef;
+  let second = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 2654435761);
+    second = Math.imul(second ^ code, 1597334677);
+  }
+  first = Math.imul(first ^ (first >>> 16), 2246822507) ^ Math.imul(second ^ (second >>> 13), 3266489909);
+  second = Math.imul(second ^ (second >>> 16), 2246822507) ^ Math.imul(first ^ (first >>> 13), 3266489909);
+  return [second, first].map((part) => (part >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+// What an analysis reads from the page (#209): the files, Known details, booth size, feedback, clarification answers,
+// the mode, and the quote basis and items (handleDraftBasis sends them with every start). Empty when a file cannot be
+// told apart, so nothing kept is used for it.
+function analysisInputSignature(analysisMode) {
+  const files = referenceFilesDependencySignature(state.images);
+  if (!files) return "";
+  const booth = state.boothDimensions.dimension_source !== "default" ? state.boothDimensions : null;
+  return changeDigest(JSON.stringify({
+    files,
+    mode: normalizeAnalysisMode(analysisMode),
+    knownDetails: String(elements.knownDetails?.value || "").slice(0, 2000),
+    booth: booth && [booth.booth_width, booth.booth_depth, booth.booth_size, booth.dimension_source, booth.booth_area_sqm || ""],
+    sizeDecision: state.knownDetailsSize?.decision || null,
+    feedback: state.pendingFeedback,
+    answers: (state.blockingClarificationQuestions || []).map((question) => [question.question, question.answer || ""]),
+    draft: [quoteBasisPersistenceProjection().quote_basis_sections, state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems],
+  }));
+}
+
+// The kept analysis, while the page still asks what it was started with. Otherwise it is dropped and staff are told
+// why, so the caller goes the normal way: the analysis question, or a new analysis.
+function keptDraftJobForPage(analysisMode = null) {
+  const job = unreadDraftJob();
+  if (!job) return null;
+  const asked = analysisInputSignature(analysisMode ?? job.analysisMode);
+  if (asked && job.inputSignature === asked) return job;
+  clearActiveJob();
+  // The kept job's message goes with it. This one is its own, so the analysis that starts next does not clear it.
+  renderMessages([], "", { source: "analysis" });
+  renderMessages([ANALYSIS_INPUTS_CHANGED_MESSAGE], "warn", { source: "analysis_inputs" });
+  return null;
+}
+
 // The Quote Basis step as it was before an analysis that left nothing to use.
 function showQuoteBeforeAnalysis() {
   setWorkflowStage(restoredWorkflowStage());
@@ -20320,10 +20385,10 @@ function syncControlStates() {
 
 async function handleDraftBasis(options = {}) {
   if (state.isAnalysisRunning) return;
-  if (unreadDraftJob()) { await resumeSavedJob(); return; }
+  const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
+  if (keptDraftJobForPage(analysisMode)) { await resumeSavedJob(); return; }
   // Keep the operator's standard row decisions before a clarification or failed analysis clears the basis.
   state.standardServiceRows = currentStandardServiceDecisions();
-  const analysisMode = normalizeAnalysisMode(options.analysisMode || state.pendingAnalysisMode);
   state.pendingAnalysisMode = analysisMode;
   const runningMessage = analysisRunningMessage(analysisMode);
   const hasFeedback = Boolean(state.pendingFeedback.trim()) || options.finalAfterClarifications;
@@ -20354,6 +20419,7 @@ async function handleDraftBasis(options = {}) {
     includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
     includeDraftContext: hasFeedback,
     finalAfterClarifications: options.finalAfterClarifications === true,
+    inputSignature: analysisInputSignature(analysisMode),
   });
   const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot();
   state.activeJob = operation;
@@ -21216,7 +21282,8 @@ async function checkHealth() {
 }
 
 function requestStartAnalysis(mode = "standard") {
-  if (unreadDraftJob()) {
+  // Checking a kept analysis again asks nothing: it starts nothing new, so its own mode stands.
+  if (keptDraftJobForPage()) {
     void resumeSavedJob();
     return;
   }

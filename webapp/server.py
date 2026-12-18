@@ -27479,7 +27479,8 @@ class LineItemPricing:
 
 def normalized_line_items_answer(payload: dict[str, Any], line_items: list[dict[str, Any]]) -> dict[str, Any]:
     """The answer to pricing the submitted rows. `unquoted_line_ids` names the submitted rows it leaves out on purpose
-    (an excluded line, a dimension, a note with nothing to price), so the page can tell a whole answer from a cut one."""
+    (on the page's Confirm, a row with no text, price or pricing keyword; an X'd line keeps its row), so the page can
+    tell a whole answer from a cut one."""
     def line_id(row: Any) -> str:
         return str((row.get("source_basis_line_id") if isinstance(row, dict) else "") or "")
 

@@ -73,6 +73,7 @@ technical text) or **log only**. Every row now shows a code and a message, excep
 | Start Analysis | No booth renders, or files with no booth in them | Message only | DESIGN_REQUIRED |
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
+| Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Quote Basis | Confirm refused, by the page or the server: lines to decide, too many selections, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
 | Upload, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
 | Quote Basis | Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
@@ -90,6 +91,7 @@ technical text) or **log only**. Every row now shows a code and a message, excep
 | Any step | Quote changed elsewhere ("Quote not saved") | Message only | BASIS_STALE, STATE_CONFLICT |
 | Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR |
 | Dashboard | Delete not done or not confirmed | Message only | By answer, NOT_FOUND, CONNECTION_LOST |
+| Any step | Back to Dashboard deletes an unfinished quote: refused, or its answer could not be read | Message only (an unread answer was called "not deleted") | By answer, NOT_FOUND; unread: CONNECTION_LOST or RESULT_NOT_READY |
 | Company profile | Save, delete or export failed | Message only | By answer, PROFILE_UNAVAILABLE, NOT_FOUND |
 | Company profile | A chosen file is not a profile | Unmapped (the browser's own parse error) | FILE_UNREADABLE |
 | Company profile | Logo of the wrong type or size, or not checked | Message only, small text in the menu | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED, FILE_UNREADABLE |
@@ -179,10 +181,12 @@ state beside a message that has its code, or a text whose code is added where it
 | `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | 1 | Its code is added where it is shown |
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
+| `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | 1 | Its code is added where it is shown |
 | `The quote template was not saved.` | 1 | A title, step state or short label; the message beside it has the code |
+| `The selected file could not be securely verified. Please try adding it again.` | 1 | Its code is added where it is shown |
 | `The selected logo could not be securely verified. Please try adding it again.` | 1 | Its code is added where it is shown |
 | `The selected reference does not match this item's details. Review the item and choose another reference or enter a price manually.` | 1 | A line that needs a decision, marked on its row |
 | `The selected reference is unavailable. Choose another reference or enter a price manually.` | 1 | A line that needs a decision, marked on its row |

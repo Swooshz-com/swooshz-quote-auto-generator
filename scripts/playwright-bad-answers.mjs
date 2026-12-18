@@ -117,7 +117,7 @@ async function confirmPricing() {
     await run.openPanel(page, "basis");
     await run.tag(page, "spotlight", "Include");
   });
-  // An X'd line has no row in the answer, and that answer is whole: Confirm goes on.
+  // An X'd line's row comes back with the others: the answer is whole and Confirm goes on.
   await scenarioStep("confirmWithAnExcludedLine", () => withPage(async (page) => {
     await run.buildToBasis(page);
     await run.tag(page, "spotlight", "Exclude");
@@ -126,6 +126,29 @@ async function confirmPricing() {
     await free(page);
     const after = await basis(page);
     check("confirmWithAnExcludedLine", after.confirmed && after.panel === "output" && after.output.includes("carpet") && !after.output.includes("spotlight"), after);
+  }));
+  // A row the server leaves out on purpose is named in `unquoted_line_ids`, and that answer is whole: Confirm goes on. The
+  // server leaves out a row with no text, price or pricing keyword, so the spotlight row is sent without them and the
+  // server's own answer names it.
+  await scenarioStep("confirmWithARowTheServerLeavesOut", () => withPage(async (page) => {
+    await run.buildToBasis(page);
+    await run.tickOpenLines(page);
+    await idle(page);
+    const named = [];
+    await page.route(`**${NORMALIZE}`, async (route) => {
+      const body = route.request().postDataJSON();
+      body.line_items = body.line_items.map((row) => (row.source_basis_line_id === "spotlight"
+        ? { ...row, description: "", pricing_keyword: "", display_price: "" } : row));
+      const answer = await route.fetch({ postData: JSON.stringify(body) });
+      const data = await answer.json();
+      named.push(...(data.unquoted_line_ids || []));
+      return route.fulfill({ response: answer, json: data });
+    });
+    await run.confirm(page);
+    await free(page);
+    const after = await basis(page);
+    check("confirmWithARowTheServerLeavesOut", named.includes("spotlight") && after.confirmed && after.panel === "output"
+      && after.output.includes("carpet"), { named, after });
   }));
 }
 
@@ -154,10 +177,21 @@ async function backFromAnUnfinishedQuote() {
     title: String(elements.projectTitle?.value || "").trim(), stored: Object.keys(localStorage).some((key) => key.startsWith("swooshz_quote_session_v2:")) }));
   const onServer = async (page, id) => (await page.request.get(`${run.server.baseUrl}/api/quote-sessions/${id}`)).status() === 200;
   const PATTERN = "**/api/quote-sessions/*";
-  for (const [name, answer] of Object.entries(BAD_ANSWERS)) {
+  // What the dialog says and the reference the page logged for the answer it could not read.
+  const dialogText = (page) => page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingModal.innerText.trim()));
+  // The server deletes the quote, and its answer is cut on the way back: the page cannot tell it was deleted.
+  const deletedReplyCut = async (route) => {
+    const real = await route.fetch();
+    return route.fulfill({ status: 200, contentType: "application/json", body: (await real.text()).slice(0, 8) });
+  };
+  for (const [name, answer] of Object.entries({ ...BAD_ANSWERS, deletedReplyCut })) {
     await scenarioStep(`backKeepsTheUnfinishedQuote:${name}`, () => withPage(async (page) => {
       await unfinishedQuote(page);
       const before = await leaving(page);
+      const logged = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/log") logged.push(request.postDataJSON()?.details?.error_reference);
+      });
       let answered = 0;
       await page.route(PATTERN, (route) => {
         if (route.request().method() !== "DELETE") return route.continue();
@@ -168,6 +202,11 @@ async function backFromAnUnfinishedQuote() {
       await free(page);
       const after = await leaving(page);
       const title = await dialog(page);
+      const text = await dialogText(page);
+      // Whether it was deleted cannot be told, and the reference is the one in the log.
+      const reference = text.match(/Reference: (ERR-[0-9A-F]+)\./)?.[1] || "";
+      const told = /This quote could not be confirmed as deleted\./.test(text) && !/was not deleted/.test(text)
+        && Boolean(reference) && logged.includes(reference) && /Code: RESULT_NOT_READY\.$/.test(text.split("\n").find((row) => row.includes("Reference")) || "");
       await page.unroute(PATTERN);
       let gone = false;
       if (after.view === "quote") {
@@ -177,7 +216,7 @@ async function backFromAnUnfinishedQuote() {
         gone = !await onServer(page, before.quote);
       }
       check(`backKeepsTheUnfinishedQuote:${name}`, answered === 1 && after.view === "quote" && after.quote === before.quote && after.stored
-        && after.title === before.title && title === "Delete not confirmed" && gone, { answered, before, after, title, gone });
+        && after.title === before.title && title === "Delete not confirmed" && told && gone, { answered, before, after, title, text, logged, gone });
     }));
   }
   // The app's own "not found" for a quote that is already gone is an answer: Back goes on.

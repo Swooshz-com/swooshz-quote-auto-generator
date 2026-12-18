@@ -2,7 +2,9 @@
 // a cut-short answer or a server error on a status check keeps the job and asks again, with a limit; at the limit the
 // page says so and Re-Analyse checks the same job again. A lost answer to the start request is asked for under the ID
 // the page sent. After a refresh mid-analysis the result meets the same checks as without one, and a result with no
-// usable quote basis leaves the quote as it was. Every case counts the job starts and the AI calls: one of each.
+// usable quote basis leaves the quote as it was. A kept analysis is used only while the files and details are the ones it
+// was started with; changed, the page says so and a new analysis starts. Every case counts the job starts and the AI
+// calls: one of each unless it says otherwise.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -31,18 +33,21 @@ const check = (name, ok, detail) => {
 };
 // One case's failure (a wait that times out on the old build) is recorded and the next case still runs.
 const only = process.argv[2] || "";
-const testCase = async (name, body) => {
+const testCase = async (name, body, { expectedStarts = 1 } = {}) => {
   if (!name.includes(only)) return;
   const page = await run.signedInPage({ address: `198.51.100.${1 + Object.keys(result.checks).length % 250}` });
   const starts = [];
+  const sent = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs") starts.push(request.postDataJSON()?.job_id);
+    if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/jobs") return;
+    starts.push(request.postDataJSON()?.job_id);
+    sent.push(request.postData() || "");
   });
   const callsBefore = await aiCalls();
   try {
-    const { ok, detail } = await body(page, starts);
+    const { ok, detail } = await body(page, starts, sent);
     const calls = await aiCalls() - callsBefore;
-    check(name, ok && starts.length === 1 && calls === 1, { ...detail, starts, calls });
+    check(name, ok && starts.length === expectedStarts && calls === expectedStarts, { ...detail, starts, calls });
   } catch (error) {
     check(name, false, { error: String(error?.message || error).slice(0, 500), starts, page: await outcome(page).catch(() => null) });
   } finally {
@@ -77,6 +82,7 @@ const outcome = (page) => page.evaluate(() => ({
   popup: document.querySelector("#stepMessagePopup")?.hidden === false ? document.querySelector("#stepMessagePopup").innerText.trim() : "",
   banner: elements.aiFailureBanner.hidden ? "" : elements.aiFailureBanner.innerText.trim(),
   surface: elements.basisReviewSurface.innerText.trim().slice(0, 200), confirmOpen: !elements.analysisConfirmModal.hidden,
+  filesChanged: referenceFilesChangedSinceAnalysis(),
 }));
 const settled = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
   && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
@@ -159,6 +165,22 @@ try {
     });
   }
 
+  // The lost start reached the server, but its first lookup finds no job yet (the app's own 404): the page asks again.
+  await testCase("lostStartAnswerJobNotKnownYet", async (page) => {
+    await page.route("**/api/jobs", async (route) => { await route.fetch(); await route.abort("connectionreset"); });
+    let unknown = 0;
+    await page.route(status, async (route) => {
+      if (unknown) return route.continue();
+      unknown += 1;
+      const notYet = await route.fetch({ url: route.request().url().replace(/job-[A-Za-z0-9_-]+$/, "job-notstartedyet0000") });
+      return route.fulfill({ response: notYet });
+    });
+    await start(page);
+    await settled(page);
+    const seen = await outcome(page);
+    return { ok: unknown === 1 && basisArrived(seen), detail: { unknown, seen } };
+  });
+
   await testCase("lostStartAnswerAndNoStatusKeepsTheJob", async (page, starts) => {
     await page.route("**/api/jobs", async (route) => { await route.fetch(); await route.abort("connectionreset"); });
     await page.route(status, page200(503));
@@ -174,6 +196,144 @@ try {
     return { ok: limit.job === starts[0] && /still be running/.test(limit.popup) && basisArrived(after), detail: { limit, after } };
   });
 
+  // A kept analysis is used only for the files and details it was started with (#209). After the status limit staff
+  // change something and go on: the page says why it does not use it, asks the analysis question where it would, and a
+  // new analysis gets the changed input. Nothing changed: the kept job is used, with no second start.
+  const toLimit = async (page) => {
+    await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+    await settled(page);
+    const limit = await outcome(page);
+    await page.unroute(status);
+    return limit;
+  };
+  const reAnalyseToLimit = async (page) => {
+    await run.buildToBasis(page);
+    await settled(page);
+    await page.route(status, page200(502));
+    await page.locator("#analyseAgainButton").click();
+    await page.locator("#analysisConfirmStartButton").click();
+    await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 15000 });
+    return toLimit(page);
+  };
+  const startToLimit = async (page) => {
+    await page.route(status, page200(502));
+    await start(page);
+    return toLimit(page);
+  };
+  const otherBooth = async (page) => ({ name: "other-booth.png", mimeType: "image/png", buffer: await run.png(page, 500, 320) });
+  const CHANGED = /files or details changed after the last analysis started/;
+  // The new analysis's basis arrived; the note on why it started may still be fading.
+  const arrivedAfterNote = (seen) => basisArrived({ ...seen, popup: CHANGED.test(seen.popup) ? "" : seen.popup });
+  // What the press led to: the analysis question (then started), or the kept job checked again.
+  const afterPress = async (page) => {
+    await page.waitForFunction(() => !elements.analysisConfirmModal.hidden || state.isAnalysisRunning || state.lineItems.length, null, { timeout: 20000 });
+    const asked = await outcome(page);
+    if (asked.confirmOpen) await page.locator("#analysisConfirmStartButton").click();
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 }).catch(() => {});
+    await settled(page);
+    return { asked, after: await outcome(page) };
+  };
+  const answerQuestions = async (page, answer) => {
+    await page.locator("#basisReviewSurface [data-clarification-index]").first().fill(answer);
+    await page.locator("#basisReviewSurface button[type=submit]").click();
+  };
+  // Questions first: the first analysis only asks how wide the counter is.
+  const askQuestions = async (page) => {
+    await page.route(status, async (route) => {
+      const job = await (await route.fetch()).json();
+      if (job.result) job.result = { ...job.result, blocking_clarification_questions: questions, quote_basis_sections: [], line_items: [] };
+      return route.fulfill({ json: job });
+    });
+    await start(page);
+    await page.waitForFunction(() => state.blockingClarificationQuestions.length && !state.isAnalysisRunning, null, { timeout: 60000 });
+    await settled(page);
+    await page.unroute(status);
+  };
+  const answeredToLimit = async (page, answer) => {
+    await askQuestions(page);
+    await page.route(status, page200(502));
+    await answerQuestions(page, answer);
+    await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 15000 });
+    return toLimit(page);
+  };
+
+  await testCase("keptJobInputsChanged:imageReplacedThenNext", async (page, starts, sent) => {
+    const limit = await startToLimit(page);
+    await run.openPanel(page, "images");
+    await page.locator("#fileList .file-item button").first().click();
+    await page.waitForFunction(() => !state.images.length);
+    await page.locator("#imageInput").setInputFiles([await otherBooth(page)]);
+    await page.waitForFunction(() => state.images.length === 1);
+    await settled(page);
+    await run.openPanel(page, "quote_company");
+    await page.locator("#sideNextButton").click();
+    const { asked, after } = await afterPress(page);
+    return { ok: limit.job === starts[0] && asked.confirmOpen && CHANGED.test(asked.popup) && Boolean(sent[1]?.includes("other-booth.png"))
+      && !sent[1]?.includes("analysis-recovery-render.png") && arrivedAfterNote(after) && !after.filesChanged, detail: { limit, asked, after } };
+  }, { expectedStarts: 2 });
+
+  await testCase("keptJobInputsChanged:imageAddedThenReAnalyse", async (page, starts, sent) => {
+    const limit = await reAnalyseToLimit(page);
+    await run.openPanel(page, "images");
+    await page.locator("#imageInput").setInputFiles([await otherBooth(page)]);
+    await page.waitForFunction(() => state.images.length === 2);
+    await settled(page);
+    await run.openPanel(page, "basis");
+    await page.locator("#analyseAgainButton").click();
+    const { asked, after } = await afterPress(page);
+    return { ok: limit.job === starts[1] && asked.confirmOpen && CHANGED.test(asked.popup) && Boolean(sent[2]?.includes("other-booth.png"))
+      && arrivedAfterNote(after) && !after.filesChanged, detail: { limit, asked, after } };
+  }, { expectedStarts: 3 });
+
+  await testCase("keptJobInputsChanged:knownDetailsThenReAnalyse", async (page, starts, sent) => {
+    const limit = await reAnalyseToLimit(page);
+    await run.openPanel(page, "images");
+    await page.locator("#knownDetails").fill("Synthetic booth 9m x 4m with a counter.");
+    // Known details are part of the Customer step's save, so staff go on with Next to Quote Basis.
+    for (const panel of ["customer", "quote_company", "basis"]) {
+      await page.locator("#sideNextButton").click();
+      await page.waitForFunction((name) => state.activeSidePanel === name && !appIsBusy(), panel, { timeout: 30000 });
+    }
+    await settled(page);
+    await page.locator("#analyseAgainButton").click();
+    const { asked, after } = await afterPress(page);
+    return { ok: limit.job === starts[1] && asked.confirmOpen && CHANGED.test(asked.popup) && Boolean(sent[2]?.includes("Synthetic booth 9m x 4m"))
+      && arrivedAfterNote(after), detail: { limit, asked, after } };
+  }, { expectedStarts: 3 });
+
+  await testCase("keptJobInputsChanged:clarificationAnswer", async (page, starts, sent) => {
+    const limit = await answeredToLimit(page, "1 metre");
+    const told = page.waitForFunction((pattern) => new RegExp(pattern).test(document.querySelector("#stepMessagePopup")?.innerText || ""),
+      CHANGED.source, { timeout: 15000 }).then(() => true, () => false);
+    await answerQuestions(page, "3 metres");
+    const { after } = await afterPress(page);
+    return { ok: limit.job === starts[1] && await told && Boolean(sent[2]?.includes("3 metres")) && !sent[2]?.includes("1 metre") && arrivedAfterNote(after),
+      detail: { limit, after } };
+  }, { expectedStarts: 3 });
+
+  // Nothing changed: the kept job is checked again and its result used, with no question and no second start.
+  await testCase("keptJobUnchanged:clarificationAnswer", async (page, starts) => {
+    const limit = await answeredToLimit(page, "1 metre");
+    await answerQuestions(page, "1 metre");
+    const { asked, after } = await afterPress(page);
+    return { ok: limit.job === starts[1] && !asked.confirmOpen && !CHANGED.test(asked.popup) && basisArrived(after), detail: { limit, asked, after } };
+  }, { expectedStarts: 2 });
+
+  await testCase("keptJobUnchanged:reAnalyseOnAQuote", async (page, starts) => {
+    const limit = await reAnalyseToLimit(page);
+    await page.locator("#analyseAgainButton").click();
+    const { asked, after } = await afterPress(page);
+    return { ok: limit.job === starts[1] && !asked.confirmOpen && !CHANGED.test(asked.popup) && basisArrived(after), detail: { limit, asked, after } };
+  }, { expectedStarts: 2 });
+
+  await testCase("keptJobUnchanged:next", async (page, starts) => {
+    const limit = await startToLimit(page);
+    await run.openPanel(page, "quote_company");
+    await page.locator("#sideNextButton").click();
+    const { asked, after } = await afterPress(page);
+    return { ok: limit.job === starts[0] && !asked.confirmOpen && !CHANGED.test(asked.popup) && basisArrived(after), detail: { limit, asked, after } };
+  });
+
   // The same result with and without a refresh in between: what staff are left with is the same.
   const DIFFERENT_RUN = (job) => ({ ...job, result: { ...job.result, generation_run_id: "run-" + "0".repeat(32) } });
   const CHANGED_REFERENCE = (job) => ({ ...job, result: { ...job.result, pricing_reference_basis: { ...job.result.pricing_reference_basis, digest_sha256: "0".repeat(64) } } });
@@ -181,7 +341,8 @@ try {
     kept: { highQuality: true, finish: (job) => ({ ...job, result: { ...job.result, analysis_findings: findings } }),
       expect: (seen) => basisArrived(seen) && seen.findings.length === 1 && seen.mode === "high_quality" && Boolean(seen.run) },
     otherRun: { finish: DIFFERENT_RUN, expect: (seen) => !seen.lines.length && !seen.items && seen.popup.startsWith("AI analysis failed.") && !seen.run },
-    changedReference: { finish: CHANGED_REFERENCE, expect: (seen) => !seen.lines.length && !seen.items && seen.stage === "details_review" && Boolean(seen.banner) },
+    changedReference: { finish: CHANGED_REFERENCE, expect: (seen) => !seen.lines.length && !seen.items && seen.stage === "details_review"
+      && /Code: PRICING_REFERENCE_UNAVAILABLE\.$/.test(seen.popup) },
     noItems: { finish: (job) => ({ ...job, result: { ...job.result, line_items: [] } }),
       expect: (seen) => !seen.lines.length && !seen.items && seen.popup.startsWith("AI analysis failed.") },
     noBasis: { finish: (job) => ({ ...job, result: { ...job.result, quote_basis_sections: [], quote_basis: {} } }),
