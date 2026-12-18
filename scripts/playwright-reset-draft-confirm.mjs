@@ -185,7 +185,7 @@ try {
   await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
   const next = async () => {
     await page.waitForFunction(() => !appIsBusy() && !state.customerStepCheckpointSaveBusy, null, { timeout: 30000 });
-    return page.evaluate(() => ({ disabled: elements.sideNextButton.disabled, reason: elements.sideNextButton.title,
+    return page.evaluate(() => ({ disabled: elements.sideNextButton.getAttribute("aria-disabled") === "true", reason: elements.sideNextButton.title,
       field: elements.quoteExchangeRate.validationMessage, rate: collectQuoteExchangeRate() }));
   };
   const sameCurrency = await next();
