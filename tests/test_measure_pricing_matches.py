@@ -544,6 +544,43 @@ class UnpricedLineTests(unittest.TestCase):
                 self.assertEqual(session["known_row_search"], {"analysis": {"known": 3, "found": 1, "no_own_words": 1},
                                                                "staff": {"known": 1, "found": 0, "no_own_words": 0}})
 
+    def known_row(self, row: Row, *, item: int, change=None) -> dict:
+        """What the search made of one line priced from row `item`: by the analysis, or by staff where `change` says so."""
+        chosen = check_reference()["items"][item]["id"]
+        row.grant = {**grant("operator" if change else "analysis", 1, digest=self.digest), "catalog_item_id": chosen}
+
+        def matched(metadata: dict) -> None:
+            metadata["draft_state"]["originalAnalysisSnapshot"]["pricing_analysis_seal"]["rows"][0]["catalog_item_id"] = chosen
+
+        return self.measure([row], change=change or matched)["known_row_search"]["staff" if change else "analysis"]
+
+    def test_words_that_are_only_part_of_the_row_s_name_are_the_line_s_own(self) -> None:
+        # Four such lines read as holding no words of their own (PR 565 G2 L10). Only the whole name is a copied one.
+        found, no_words = {"known": 1, "found": 1, "no_own_words": 0}, {"known": 1, "found": 0, "no_own_words": 1}
+        name = check_reference()["items"][1]["description"]
+        for text, expected in ((f"[ {name} ] - display pedestal", found), (f"[ {name} ] - square pedestal", found), ("display pedestal", found),
+                               (f"[ {name} ] - {name}", no_words), (f"[ {name} ]", no_words), (name.upper(), no_words)):
+            with self.subTest(text):
+                self.assertEqual(self.known_row(Row("k1", text), item=1), expected)
+
+    def test_the_basis_line_s_own_words_are_searched_beside_the_row_s(self) -> None:
+        def reworded_line(metadata: dict) -> None:
+            snapshot = metadata["draft_state"]["originalAnalysisSnapshot"]
+            snapshot["pricing_analysis_seal"]["rows"][0]["catalog_item_id"] = check_reference()["items"][1]["id"]
+            snapshot["quote_basis_sections"][0]["lines"][0]["text"] = "square pedestal by the door"
+
+        row = Row("k1", "round thing", row_grant={**grant("analysis", 1, digest=self.digest),
+                                                 "catalog_item_id": check_reference()["items"][1]["id"]})
+        self.assertEqual(self.measure([row], change=reworded_line)["known_row_search"]["analysis"], {"known": 1, "found": 1, "no_own_words": 0})
+
+    def test_the_name_a_staff_pick_copied_is_not_searched_on_a_line_the_analysis_never_had(self) -> None:
+        def added_by_staff(metadata: dict) -> None:
+            snapshot = metadata["draft_state"]["originalAnalysisSnapshot"]
+            snapshot["line_items"], snapshot["quote_basis_sections"], snapshot["pricing_analysis_seal"]["rows"] = [], [], []
+
+        self.assertEqual(self.known_row(Row("k1", "Square display pedestal - round thing"), item=1, change=added_by_staff),
+                         {"known": 1, "found": 0, "no_own_words": 0})
+
     def test_a_name_in_brackets_is_no_word_of_the_line_even_when_it_is_not_the_whole_row_name(self) -> None:
         # The AI may shorten the row's name in the brackets: still a copied name, not what the line says.
         item = check_reference()["items"][0]
