@@ -59,12 +59,27 @@ const pressConfirm = async (page) => {
   await page.waitForFunction((refusal) => !appIsBusy() && (state.activeSidePanel === "output" || document.body.innerText.includes(refusal)), REFUSAL, { timeout: 60000 });
   await idle(page);
 };
+// The step message as staff see it: its words, and whether it is on screen and not covered.
+const saidOnScreen = (page) => page.evaluate(() => {
+  const box = document.querySelector("#stepMessagePopup");
+  const rect = box.getBoundingClientRect();
+  return { step: state.activeSidePanel, text: box.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim(),
+    onScreen: box.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && rect.top >= 0 && rect.left >= 0
+      && rect.bottom <= innerHeight && rect.right <= innerWidth
+      && box.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)) };
+});
+const SAID = { step: "basis", text: "Rows need a decision. " + REFUSAL + " Code: NEEDS_INPUT.", onScreen: true };
+// Refused by the page's own check, with the reason on screen on the first press and on the second one straight after
+// it (PR 571 G2 L1), and the quote unchanged.
 const checkRefused = async (page, message) => {
   assert(await undecided(page) > 0, message + ": no line is undecided");
   const before = await page.evaluate(() => JSON.stringify([state.outputRows, state.downloadFile]));
-  await pressConfirm(page);
-  const seen = { step: await page.evaluate(() => state.activeSidePanel), output: await output(page) };
-  assert(seen.step === "basis", message + ": Confirm went through with undecided lines", seen);
+  for (const press of ["first", "second"]) {
+    await pressConfirm(page);
+    const seen = { step: await page.evaluate(() => state.activeSidePanel), output: await output(page) };
+    assert(seen.step === "basis", message + ": Confirm went through with undecided lines on the " + press + " press", seen);
+    same(await saidOnScreen(page), SAID, message + ": the " + press + " press does not say why on screen");
+  }
   same(await page.evaluate(() => JSON.stringify([state.outputRows, state.downloadFile])), before, message + ": a refused Confirm changed the quote");
 };
 // A page whose own check lets every Confirm through, so the server decides. One opened "before the update" it does not know
@@ -113,15 +128,7 @@ const saysWhyOnEveryPress = async (page, quoteId, message, refusedCall = SAVE) =
   for (const press of ["first", "second", "third, after the X"]) {
     if (press.startsWith("third")) await page.locator("#stepMessagePopupClose").click();
     await confirmRefusedByServer(page, quoteId, message, refusedCall);
-    const said = await page.evaluate(() => {
-      const box = document.querySelector("#stepMessagePopup");
-      const rect = box.getBoundingClientRect();
-      return { step: state.activeSidePanel, text: box.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim(),
-        onScreen: box.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && rect.top >= 0 && rect.left >= 0
-          && rect.bottom <= innerHeight && rect.right <= innerWidth
-          && box.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)) };
-    });
-    same(said, { step: "basis", text: "Rows need a decision. " + REFUSAL + " Code: NEEDS_INPUT.", onScreen: true }, message + ": the " + press + " press does not say why on screen");
+    same(await saidOnScreen(page), SAID, message + ": the " + press + " press does not say why on screen");
   }
 };
 const toDashboard = async (page) => {
