@@ -1593,7 +1593,9 @@ The release preflight runs `python scripts/check_whats_new.py --release
 <candidate commit>`, which also refuses a candidate with no entry dated after
 the release live runs, or anything it cannot fetch or read. It fetches live's
 pin itself, gives each Git call 30 seconds and then stops it with every
-program it started, refuses an id that is not a commit, and answers "none
+program it started, one started through a shell included, names a `--repository`
+that is not a repository as the problem, ignores Git's path settings in the environment,
+refuses an id that is not a commit, and answers "none
 needed" only for a fix whose history, like the live commit's, never held the
 notes file, read from the top of the repository whatever folder it is given
 (`tests.test_whats_new.ReleaseEntryTest`, on made-up Git repositories). CI does
@@ -1627,7 +1629,7 @@ after an error, the panel says "Loading updates" over the typing dots in exactly
 goes, and it gives way to the notes, the empty state or the error, also when closed and opened again meanwhile (one
 read); it never shows over notes already there, sits in the panel's one polite live region with the dots hidden from
 screen readers, and the dots stay still with reduced motion (B10); a read with no answer, or only half of one, after
-30 seconds shows the error, and opening again asks again (B11). This browser
+30 seconds shows the error, not yet at 29, and opening again asks again (B11). This browser
 remembers the newest date it has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the
 dot again.
 

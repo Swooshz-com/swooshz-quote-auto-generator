@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import datetime as dt
 import os
 import re
 import signal
 import subprocess
 import sys
+from ctypes import wintypes
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,27 +43,74 @@ GIT_LIMIT_SECONDS = 30
 PIN_SOURCE = re.compile("^" + re.escape(SOURCE_LINE.strip()).replace(re.escape("{}"), "(.*)") + "$", re.MULTILINE)
 
 
-def run_within(command: list[str], seconds: float) -> tuple[int, bytes]:
+# Settings that point Git at another repository, hide part of its history or change how it reads a path. A Git hook or a
+# shell may leave one set; each can change the answer, so Git never sees them.
+GIT_PATH_SETTINGS = frozenset((
+    "GIT_DIR", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+))
+
+
+class ProcessGroup:
+    """Linux and macOS: the command leads its own session, so its group holds every program it starts."""
+
+    popen_options = {"start_new_session": True}
+
+    def hold(self, process: subprocess.Popen) -> None:
+        pass  # the session began with the process
+
+    def stop(self, process: subprocess.Popen) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+    def close(self) -> None:
+        pass
+
+
+class WindowsJob:
+    """Windows: a job holds every program the command starts. Following parents instead misses one started through a
+    shell, because the shell in between has already ended."""
+
+    popen_options = {"creationflags": 0x4}  # CREATE_SUSPENDED: it starts nothing before the job holds it
+
+    def __init__(self) -> None:
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        self._job = wintypes.HANDLE(self._kernel32.CreateJobObjectW(None, None))
+        if not self._job:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def hold(self, process: subprocess.Popen) -> None:
+        handle = wintypes.HANDLE(int(process._handle))
+        if not self._kernel32.AssignProcessToJobObject(self._job, handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if ctypes.WinDLL("ntdll").NtResumeProcess(handle):
+            raise OSError("the suspended command could not be resumed")
+
+    def stop(self, process: subprocess.Popen) -> None:
+        self._kernel32.TerminateJobObject(self._job, 1)
+
+    def close(self) -> None:
+        self._kernel32.CloseHandle(self._job)
+
+
+def run_within(command: list[str], seconds: float, environment: dict[str, str]) -> tuple[int, bytes]:
     """The command's exit code and output. Past the limit it is stopped with every program it started: git leaves the
     network to a helper that outlives it, and on Windows keeps anyone reading git's output waiting."""
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        output, _ = process.communicate(timeout=seconds)
-    except BaseException:  # the limit, or Ctrl+C
-        stop_with_children(process)
-        raise
+    with contextlib.closing(WindowsJob() if os.name == "nt" else ProcessGroup()) as started:
+        process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   **started.popen_options)
+        try:
+            started.hold(process)
+            output, _ = process.communicate(timeout=seconds)
+        except BaseException:  # the limit, or Ctrl+C
+            started.stop(process)
+            process.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.communicate(timeout=10)
+            raise
     return process.returncode, output
-
-
-def stop_with_children(process: subprocess.Popen) -> None:
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10, check=False)
-        else:
-            os.killpg(process.pid, signal.SIGKILL)  # its own session, so its own group
-    process.kill()
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        process.communicate(timeout=10)
 
 
 class ReleaseNotes:
@@ -70,14 +119,16 @@ class ReleaseNotes:
     def __init__(self, repository: Path) -> None:
         self._repository = repository
 
+    def require_whole_history(self) -> None:
+        if self._git("this repository", "Check --repository.", "rev-parse", "--is-shallow-repository").strip() != b"false":
+            raise WhatsNewError("this clone holds only part of the history. Run: git fetch --unshallow origin")
+
     def require_commit(self, what: str, commit: str) -> None:
         # Git answers a tree's or a file's id with an empty history, which would read as "never had the notes file".
         if self._git(what, f"Run: git fetch origin {commit}", "cat-file", "-t", commit).strip() != b"commit":
             raise WhatsNewError(f"the id given as {what} is not a commit.")
 
     def ever_had_notes(self, what: str, commit: str) -> bool:
-        if self._git("this repository", "Check --repository.", "rev-parse", "--is-shallow-repository").strip() != b"false":
-            raise WhatsNewError("this clone holds only part of the history. Run: git fetch --unshallow origin")
         # --full-history also follows the side of a merge whose notes file the merge dropped. ":/" reads the path from
         # the top of the repository, whichever of its folders --repository names.
         return bool(self._git(what, f"Run: git fetch origin {commit}",
@@ -102,8 +153,9 @@ class ReleaseNotes:
         return dt.datetime.fromtimestamp(int(seconds), SINGAPORE).date()
 
     def _git(self, what: str, advice: str, *args: str) -> bytes:
+        environment = {name: value for name, value in os.environ.items() if name not in GIT_PATH_SETTINGS}
         try:
-            code, output = run_within(["git", "-C", str(self._repository), *args], GIT_LIMIT_SECONDS)
+            code, output = run_within(["git", "-C", str(self._repository), *args], GIT_LIMIT_SECONDS, environment)
         except (OSError, subprocess.TimeoutExpired):
             code, output = 1, b""
         if code:
@@ -114,6 +166,8 @@ class ReleaseNotes:
 def release_line(notes: ReleaseNotes, commit: str) -> str:
     if not COMMIT_RE.fullmatch(commit):
         raise WhatsNewError("--release needs the candidate's full 40-character commit.")
+    # First, so a wrong --repository is not taken for a commit that was never fetched.
+    notes.require_whole_history()
     notes.require_commit("the candidate commit", commit)
     candidate_had_notes = notes.ever_had_notes("the candidate commit", commit)
     # A candidate with a broken file is told so before anything about live.
