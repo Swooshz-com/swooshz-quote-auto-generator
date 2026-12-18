@@ -154,10 +154,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Check how much of the Neon project's data transfer limit is left before
      making any copy. The copies share live's project, so a rehearsal uses up
      the same limit; on 17 Dec 2026 it ran out and stopped the databases,
-     live's too. If less is left than the last rehearsal used (Neon's usage
-     page shows both), make no copy: tell the owner, and wait until the limit
-     resets or the owner raises it. Live stays on its current version
-     meanwhile.
+     live's too. Record what is left before and after each rehearsal's
+     copies. If less is left than the last rehearsal used (or, with no
+     record yet, if little is left), make no copy: tell the owner, and wait
+     until the limit resets or the owner raises it. Live stays on its current
+     version meanwhile.
    - Each release adds a plain-words entry to `webapp/whats_new.json` before
      it deploys: at the top, merged before the image is built, dated the day
      of the release, saying what changed for staff, with no run ids,
