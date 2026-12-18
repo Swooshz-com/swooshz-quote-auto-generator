@@ -244,7 +244,7 @@ class PricingSpatialContextTest(unittest.TestCase):
                 payload, item = self.selection_payload(detail)
                 request, selected = self.fixture._owner_server_selection(payload, item, f'quote-spatial-context-{index}')
                 self.assertEqual(selected['selections'][0]['status'], 'selected')
-                price = webapp.pricing_reference_sale_unit_price(item)
+                price = 6.00  # a cafe chair: 4.00 x 1.50
                 self.assertEqual(self.fixture._ledger_price(selected['line_items'], 'selected-row'), price)
                 request['line_items'] = selected['line_items']
                 for _ in range(3):
@@ -260,7 +260,7 @@ class PricingSpatialContextTest(unittest.TestCase):
                 self.fixture._ledger_sync(request)
                 rows = webapp.normalize_line_items_for_final_brief(request)
                 self.assertEqual(self.fixture._ledger_price(rows, 'selected-row'), price)
-                self.assertEqual(rows[0]['pricing_basis_amount'], 3 * price)
+                self.assertEqual(rows[0]['pricing_basis_amount'], 18.00)  # 3 chairs x 6.00
                 # An admitted row cannot use its old grant to hide later contradictory wording.
                 bad = copy.deepcopy(request)
                 bad['line_items'][0]['description'] = 'Synthetic round tables with synthetic cafe chairs'
@@ -565,7 +565,7 @@ class PricingSpatialContextTest(unittest.TestCase):
                         expected.insert(0, {'source_basis_line_id': independent, 'status': 'refused', 'reason': 'unit_review_required'})
                         self.assertIsNone(self.fixture._ledger_price(result['line_items'], independent))
                     self.assertEqual(result['selections'], expected)
-                    self.assertEqual(self.fixture._ledger_price(result['line_items'], row_id), webapp.pricing_reference_sale_unit_price(item))
+                    self.assertEqual(self.fixture._ledger_price(result['line_items'], row_id), 6.00)  # 4.00 x 1.50
                     committed = webapp.read_quote_session_metadata(session_id)
                     self.assertNotIn('reincluded_catalog_selection', committed['draft_state']['lineItems'][0])
                 else:
@@ -839,8 +839,7 @@ function setup(count, ordinary = 0, version = baseline) {
                     reopened = storage.get_quote_session(session_id, include_draft_state=True)
                     self.assertEqual(reopened['draft_version'], body['quote_session']['draft_version'])
                     self.assertEqual(len(reopened['draft_state']['lineItems']), count)
-                    price = webapp.pricing_reference_sale_unit_price(item)
-                    expected_amounts = dict.fromkeys(row_ids, 3 * price)
+                    expected_amounts = dict.fromkeys(row_ids, 18.00)  # 3 chairs x 6.00
                     self.assertEqual({row['source_basis_line_id']: row['pricing_basis_amount'] for row in body['line_items']},
                                      expected_amounts)
                     if count == 200 and not ordinary:

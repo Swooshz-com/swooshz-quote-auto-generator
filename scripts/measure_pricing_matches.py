@@ -423,14 +423,20 @@ class SessionMeasure:
         """The line's words without the names of its priced rows, which the draft and a staff pick copy into it.
 
         The analysis's words come first; a line it never had is read as staff wrote it. The words of a line
-        the analysis left unmatched are its own, even where they equal a row's name.
+        the analysis left unmatched are its own, even where they equal a row's name. Only the whole name is a copy:
+        words that are merely part of it ("low chair" beside "low lounge chair") are the line's own.
         """
+        def without(name: str, text: str) -> str:
+            rest = server.catalog_usage_detail(name, text)
+            said, named = (quote_engine.comparable_catalog_description_key_without_leading_unit(value) for value in (text, name))
+            return rest or (text if said and said != named else "")
+
         def own(text: Any, names: list[str]) -> str:
             text = server.clean_text(text)
             while (parts := quote_engine.bracketed_catalog_reference_parts(text)) is not None:
                 names, text = [*names, parts[0]], parts[1]
             for name in names:
-                text = server.catalog_usage_detail(name, text)
+                text = without(name, text)
             return text
 
         def name_of(item_id: str) -> list[str]:
