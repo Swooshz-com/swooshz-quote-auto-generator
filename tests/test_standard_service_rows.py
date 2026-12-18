@@ -140,7 +140,7 @@ class StandardServiceRowsTest(unittest.TestCase):
             # The standard rows add zero, so the total is the analysis's own.
             self.assertEqual(step["priced_total"], TITLED_SECTIONS_TOTAL)
 
-    def test_tick_and_x_survive_reanalyse_and_reopen_and_reset_returns_them_to_confirm(self):
+    def test_reanalyse_and_reset_return_both_rows_to_confirm(self):
         result = self.run_steps([
             {"adopt": FIRST_ANALYSIS},
             {"tag": {"id": PM, "tag": "Include"}},
@@ -152,21 +152,21 @@ class StandardServiceRowsTest(unittest.TestCase):
         self.assertEqual(self.tags(ticked)[PM], "Include")
         self.assert_standard_rows(crossed, "Include", "Exclude")
         self.assertEqual(crossed["saved"], {"standardServiceRows": {PM: "Include", WASTE: "Exclude"}})
-        # Re-Analyse keeps the decisions and drops the new result's own disposal suggestion.
-        self.assert_standard_rows(reanalysed, "Include", "Exclude")
+        # Re-Analyse returns both rows to Confirm, as it does every other line (owner, INT-SQAG-202612170011), and
+        # drops the new result's own disposal suggestion.
+        self.assert_standard_rows(reanalysed, "Confirm", "Confirm")
         self.assertEqual(self.line_ids(reanalysed), ["wall-2", PM, WASTE])
+        self.assertEqual(reanalysed["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
         # Reset Draft returns both rows to Confirm, as it does every other line (owner, INT-SQAG-202611200003).
         self.assert_standard_rows(reset, "Confirm", "Confirm")
         self.assertEqual(self.line_ids(reset), ["wall-2", PM, WASTE])
         self.assertEqual(reset["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
 
-        # Reopening a saved quote restores the record and Re-Analyse keeps it; a later Reset returns it to Confirm.
+        # The same when only the saved record holds the decisions.
         saved = crossed["saved"]["standardServiceRows"]
-        reanalysed, reset = self.run_steps([{"adopt": SECOND_ANALYSIS}, {"reset": True}], decisions=saved)["steps"]
-        self.assert_standard_rows(reanalysed, "Include", "Exclude")
-        self.assertEqual(reanalysed["saved"], {"standardServiceRows": saved})
-        self.assert_standard_rows(reset, "Confirm", "Confirm")
-        self.assertEqual(reset["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
+        for step in self.run_steps([{"adopt": SECOND_ANALYSIS}, {"reset": True}], decisions=saved)["steps"]:
+            self.assert_standard_rows(step, "Confirm", "Confirm")
+            self.assertEqual(step["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
 
     def test_reset_after_the_quote_is_reopened_returns_the_standard_rows_to_confirm(self):
         # The owner's path (INT-SQAG-202611200003): tick one row, X the other, leave for the Dashboard and come
@@ -192,18 +192,36 @@ class StandardServiceRowsTest(unittest.TestCase):
         self.assertEqual(self.line_ids(reset), ["wall", "bin-graphic", "signage-pm", PM, WASTE])
         self.assertEqual(reset["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
 
-    def test_decisions_survive_an_analysis_that_clears_the_basis_first(self):
-        result = self.run_steps([
+    def test_only_a_successful_analysis_returns_the_rows_to_confirm_also_after_a_refresh(self):
+        decided = [
             {"adopt": FIRST_ANALYSIS},
             {"tag": {"id": PM, "tag": "Include"}},
             {"tag": {"id": WASTE, "tag": "Exclude"}},
-            {"analyseThenClear": True},
-            {"adopt": SECOND_ANALYSIS},
-        ])
-        cleared, reanalysed = result["steps"][3:]
-        self.assertEqual(cleared["sections"], [])
-        self.assertEqual(cleared["decisions"], {PM: "Include", WASTE: "Exclude"})
-        self.assert_standard_rows(reanalysed, "Include", "Exclude")
+        ]
+        kept = {PM: "Include", WASTE: "Exclude"}
+        # Whether the page still shows the earlier basis: an analysis that only asks questions, or fell back to no
+        # AI draft, clears it.
+        basis_stays = {"failed": True, "blocked": True, "connection_lost": True, "page_left": True,
+                       "ai_failed": False, "clarification": False}
+        for after_refresh in (False, True):
+            for outcome, stays in basis_stays.items():
+                with self.subTest(outcome=outcome, after_refresh=after_refresh):
+                    before, after, retried = self.run_steps([
+                        *decided,
+                        {"analyse": {"outcome": outcome, "after_refresh": after_refresh}},
+                        {"analyse": {"draft": SECOND_ANALYSIS, "after_refresh": after_refresh}},
+                    ])["steps"][2:]
+                    self.assertEqual(after["sections"], before["sections"] if stays else [])
+                    self.assertEqual(after["decisions"], kept)
+                    self.assertEqual(after["saved"], {"standardServiceRows": kept})
+                    self.assert_standard_rows(retried, "Confirm", "Confirm")
+            with self.subTest(outcome="success", after_refresh=after_refresh):
+                reanalysed = self.run_steps([
+                    *decided, {"analyse": {"draft": SECOND_ANALYSIS, "after_refresh": after_refresh}},
+                ])["steps"][-1]
+                self.assert_standard_rows(reanalysed, "Confirm", "Confirm")
+                self.assertEqual(self.line_ids(reanalysed), ["wall-2", PM, WASTE])
+                self.assertEqual(reanalysed["saved"], {"standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}})
 
     def test_draft_started_before_the_change_is_left_as_saved(self):
         result = self.run_steps([{"adopt": FIRST_ANALYSIS}, {"reset": True}], old_draft=True)
@@ -234,10 +252,11 @@ class StandardServiceRowsTest(unittest.TestCase):
             self.assertIsNone(step["decisions"])
             self.assertEqual(step["saved"], {})
 
-        # The same restore reads a saved record, so a quote started after this change keeps its decisions.
+        # The same restore reads a saved record, so a quote started after this change has both rows to decide.
         newer_draft = {**older_draft, "standardServiceRows": {PM: "Include", WASTE: "Exclude"}}
-        reanalysed = self.run_steps([{"reopen": newer_draft}, {"adopt": SECOND_ANALYSIS}])["steps"][1]
-        self.assert_standard_rows(reanalysed, "Include", "Exclude")
+        reopened, reanalysed = self.run_steps([{"reopen": newer_draft}, {"adopt": SECOND_ANALYSIS}])["steps"]
+        self.assertEqual(reopened["decisions"], {PM: "Include", WASTE: "Exclude"})
+        self.assert_standard_rows(reanalysed, "Confirm", "Confirm")
 
     def test_saved_record_is_read_strictly(self):
         result = self.run_steps([

@@ -42,6 +42,11 @@ function quoteCommercialReviewRequired() { return reviewRequired; }
 function downloadFileIsFresh() { return freshXlsx; }
 function pdfFileIsFresh() { return freshPdf; }
 function matchSummaryStats() { return { totalPending: pendingRows }; }
+function textConstant(name) {
+  return source.match(new RegExp(`^const ${name} = "(.*)";$`, "m"))[1];
+}
+const COMMERCIAL_DETAILS_REASON = textConstant("COMMERCIAL_DETAILS_REASON");
+const VIEW_ONLY_FILE_REASON = textConstant("VIEW_ONLY_FILE_REASON");
 eval(["downloadButtonBlockReason", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
 
 function check(name, setup, expected) {

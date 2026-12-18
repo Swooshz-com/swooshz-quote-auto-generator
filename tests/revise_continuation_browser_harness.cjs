@@ -102,7 +102,7 @@ async function getJson(url) {
 
 eval([
   "ACTIVE_JOB_CLOCK_SKEW_MS", "BASIS_CHAT_PROPOSAL_ORIGIN_VERSION", "BASIS_CHAT_LINEAGE_VERSION", "BASIS_CHAT_OPERATION_VERSION",
-  "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE",
+  "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE", "ERROR_CODES",
   "BASIS_CHAT_REPLY_UNUSABLE_CODE", "BASIS_CHAT_REPLY_UNUSABLE_MESSAGE", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE",
 ].map(extractConst).join("\n").replace(/^const /gm, "var "));
 eval(source.slice(source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES"), source.indexOf("]);", source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES")) + 3).replace(/^const /, "var "));
@@ -120,7 +120,7 @@ eval([
   "invalidateBasisChatAuthority", "installBasisChatOwner", "completeBasisChatOwner", "finishBasisChatNotice",
   "basisChatProposalAlias", "setBasisChatBusy", "canonicalTargetOnlyBasisChatProposal", "setBasisChatProposal",
   "normalizeServerBasisChatProposal", "pollBasisChatOperation", "buildAiBasisChatResponse", "handleBasisChatSubmit",
-  "basisChatPayload", "basisChatFriendlyError", "genericFailureMessage", "errorReferenceFrom",
+  "basisChatPayload", "basisChatFriendlyError", "genericFailureMessage", "errorReferenceFrom", "errorCodeFrom", "withErrorCode", "failureMessage",
   "canonicalBasisChatContinuation", "canonicalBasisChatCompletionNotice", "currentBasisChatContinuation",
   "basisChatBrowserSnapshot", "restoreBasisChatTransientAuthority", "normalizeActiveJob", "activeJobBrowserSnapshot",
 ].map(extract).join("\n"));
@@ -238,7 +238,7 @@ function resetBasis() {
   assert.strictEqual(state.basisChat.completionNotice.kind, "error");
   request = await send("5 m wide please", { blocked: BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE });
   assert.strictEqual(request.continues_job_id, open);
-  assert.strictEqual(state.basisChat.completionNotice.message, BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE);
+  assert.strictEqual(state.basisChat.completionNotice.message, BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE + " Code: NEEDS_INPUT.");
   assert.strictEqual(state.basisChat.completionNotice.continuation, undefined);
   request = await send("Feature wall 5m W x 3m H", { result: ANSWER });
   assert.ok(!("continues_job_id" in request), "a refused question is not sent again");
