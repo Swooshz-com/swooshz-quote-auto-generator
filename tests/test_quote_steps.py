@@ -1043,7 +1043,28 @@ class StepTableTest(unittest.TestCase):
             "project", "quote_basis_sections", "line_items")})))
         self.assertEqual(done.status, "ok")
         self.assertEqual(done.data["line_items"], draft["line_items"])
-        self.assertEqual(done.data["outcome"], s.draft_quote_outcome(draft))
+
+        def line(line_id, bucket, status, quantity, unit, price=None, amount=None, ref=None, confidence=None):
+            return {"line_id": line_id, "section_id": "s1", "bucket": bucket, "billable": True, "price_ref_id": ref,
+                    "quantity": quantity, "unit": unit, "quantity_rule": "stated", "evidence_refs": [],
+                    "confidence": confidence, "price_status": status, "unit_price": price, "amount": amount}
+
+        # Written out, not worked out again by the app: 12 x 10.50 = 126.00, and 126.00 + 450.00 = 576.00; the Included
+        # line and the two without a price add nothing.
+        self.assertEqual(done.data["outcome"], {
+            "detected": {"line_ids": [], "booth_width": 6.0, "booth_depth": 3.0, "booth_area_sqm": None},
+            "matched": [
+                line("p1", "matched", "priced", 12.0, "sqm", 10.50, 126.00, "CANARY-PRICE-REF-7f3a", 88),
+                line("p2", "matched", "priced", 1.0, "nos", 450.00, 450.00),
+                line("p3", "matched", "included", 2.0, "nos"),
+            ],
+            "review": [line("p5", "review", "unresolved", 3.0, "nos")],
+            "unmatched": [line("p4", "unmatched", "deferred", 1.0, "sets")],
+            "totals": {
+                "currency": "SGD", "known_subtotal": 576.00, "priced_line_count": 2, "included_line_count": 1,
+                "deferred_line_count": 1, "unresolved_line_count": 1, "billable_line_count": 5, "complete": False,
+            },
+        })
         self.assertEqual(done.data["price_list"], self.PRICE_LIST)
         money = api_projection.estimate_money(done.data["outcome"], done.data["line_items"], currency="SGD",
                                               tax={"label": "GST", "rate": "0.09"})

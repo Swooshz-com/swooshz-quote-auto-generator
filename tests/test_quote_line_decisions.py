@@ -323,6 +323,42 @@ class QuoteLineDecisionsTest(unittest.TestCase):
                 self.assertEqual((tags["ld-sculpture"], tags["ld-banner"]), ("Custom", "Exclude"))
                 self.assertEqual(backend.raw("quote-ld-review"), saved, "a blocked line save changed the quote")
 
+    def test_both_save_routes_refuse_a_quote_whose_price_list_really_changed(self):
+        # No stand-in for the check: an admin saves a new price, and both routes read the live price list. Only
+        # database storage can show it: local files have no signed-in user, and a save there is not checked.
+        with DatabaseBackend(self).running() as backend:
+            session_id = "quote-ld-price-list"
+            payload, version = self.create(backend, session_id)
+            whole = {**copy.deepcopy(payload), "expected_draft_version": version}
+            self.assertEqual(backend.call("POST", "/api/quote-sessions", whole)[0], 200, "unchanged price list")
+            saved = backend.raw(session_id)
+            version = backend.call("GET", "/api/quote-sessions/" + session_id)[1]["quote_session"]["draft_version"]
+            whole["expected_draft_version"] = version
+            storage, reference_id = backend.fixture.storage, payload["pricing_reference"]["id"]
+            price_list = existing.workspace_pricing_reference(reference_id)
+
+            def save_price(markup):
+                changed = copy.deepcopy(price_list)
+                changed["items"][0]["markup_multiplier"] = markup
+                changed["items"][0].pop("sale_unit_price")
+                storage.save_pricing_reference(s.normalize_pricing_reference_payload(changed))
+                return storage.pricing_reference_detail(reference_id, source="company")["items"][0]["sale_unit_price"]
+
+            self.assertEqual(save_price(3), 30.00)  # cost 10.00 x 3
+            for name, path, body in (("whole quote", "/api/quote-sessions", whole),
+                                     ("line decisions", ROUTE, decisions(version, session_id))):
+                with self.subTest(route=name):
+                    status, answer = backend.call("POST", path, body)
+                    self.assertEqual((status, answer.get("status"), answer.get("errors")), (400, "blocked", [s.QUOTE_COMMERCIAL_REVIEW_MESSAGE]))
+                    self.assertEqual(answer["quoteCommercialReview"]["reason_code"], "pricing_reference_digest_mismatch")
+                    self.assertEqual(backend.raw(session_id), saved, "a refused save changed the quote")
+            # The same two requests go through once the old price is back, so nothing else refused them.
+            self.assertEqual(save_price(2), 20.00)  # cost 10.00 x 2, as the quote was saved
+            status, answer = backend.call("POST", ROUTE, decisions(version, session_id))
+            self.assertEqual(status, 200, answer)
+            whole["expected_draft_version"] = answer["quote_session"]["draft_version"]
+            self.assertEqual(backend.call("POST", "/api/quote-sessions", whole)[0], 200)
+
     def test_only_the_exact_decision_shape_is_accepted(self):
         version = "a" * 64
         line = decisions(version, "quote-ld-shape")["lines"][0]
