@@ -157,6 +157,7 @@ try {
       })(),
       standard: STANDARD_SERVICE_ROWS.map((row) => ({
         line: state.quoteBasisSections.some((section) => (section.lines || []).some((line) => line.id === row.id)),
+        tag: normalizeBasisTag(state.quoteBasisSections.flatMap((section) => section.lines || []).find((line) => line.id === row.id)?.tag),
         row: state.lineItems.some((item) => item.source_basis_line_id === row.id),
       })),
     }), carpet);
@@ -249,6 +250,10 @@ try {
       "analysis did not show the standard service rows and the default-size note", draft);
     await (await graphicControl('[data-basis-tag="Include"]')).click();
     await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    for (const [id, tag] of [["standard-project-management-fee", "Include"], ["standard-waste-disposal", "Exclude"]]) {
+      await page.locator(`#basisReviewSurface [data-basis-key="${id}"] [data-basis-tag="${tag}"]`).click();
+      await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    }
     assert((await readDraft()).graphic.tag === "Include", "tick did not apply");
     await page.locator('#basisReviewSurface [data-known-details-size="apply"]').click();
     await card.waitFor({ state: "detached" });
@@ -260,6 +265,8 @@ try {
     assert(!(await page.locator("#basisReviewSurface").innerText()).includes("6m W x 6m D"), "Quote Basis still shows the size that was replaced");
     draft = await readDraft();
     assertApplied(draft, 93, { tag: "Include", line: 12, row: 12 });
+    // Apply is not a new analysis: the decisions on the standard service rows stay.
+    assert(draft.standard.map((entry) => entry.tag).join() === "Include,Exclude", "Apply changed the decisions on the standard service rows", draft.standard);
     result.resizeNote = draft.lines.find((text) => text.includes("but the AI analysis used 36 sqm"));
     result.carpetQuantity = Number(draft.carpet);
     await page.locator("#basisReviewSurface").screenshot({ path: path.join(runRoot, "basis-detected-booth-1280.png") });

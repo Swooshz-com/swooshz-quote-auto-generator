@@ -804,6 +804,10 @@ SUPPORTED_TEXT_AI_PROVIDERS = {AI_PROVIDER_OPENROUTER, "openai", AI_PROVIDER_DEE
 QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE = "Quote artifact storage is not available in this environment."
 QUOTE_SESSION_STORAGE_UNAVAILABLE_MESSAGE = "Quote session storage is not available in this environment."
 QUOTE_SESSION_RETIRED_MESSAGE = "This quote session is no longer available. Please start a new quote. Contact support if this keeps happening."
+# A saved Excel or PDF that cannot be given, said in plain words where the browser shows the answer itself (a View PDF
+# tab). The staff page says the same in its popup (app.js downloadSavedFile).
+SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file."
+SAVED_FILE_FAILED_MESSAGE = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
 DEEPSEEK_API_KEY_ENV_NAME = "DEEPSEEK_API_KEY"
 DEFAULT_BOOTH_WIDTH_METRES = 6.0
 DEFAULT_BOOTH_DEPTH_METRES = 6.0
@@ -37735,7 +37739,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             valid_comparison, comparison = quote_publication_query(parsed.query)
             if not valid_comparison:
-                self.send_json({"error": "Not found"}, status=404)
+                self.send_saved_file_refusal({"error": "Not found"}, 404)
                 return
             self.send_quote_session_download(quote_session_download_match.group(1), quote_session_download_match.group(2), storage, expected_publication=comparison)
             return
@@ -37746,7 +37750,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             valid_comparison, comparison = quote_publication_query(parsed.query)
             if not valid_comparison:
-                self.send_json({"error": "Not found"}, status=404)
+                self.send_saved_file_refusal({"error": "Not found"}, 404)
                 return
             self.send_quote_session_download(quote_session_pdf_view_match.group(1), "pdf", storage, inline=True, expected_publication=comparison)
             return
@@ -40054,7 +40058,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         normalized_kind = clean_text(kind).lower()
         expected_filename = QUOTE_SESSION_EXPORT_KINDS.get(normalized_kind)
         if not safe_id or not expected_filename:
-            self.send_json({"error": "Not found"}, status=404)
+            self.send_saved_file_refusal({"error": "Not found"}, 404)
             return
         try:
             artifact = storage.quote_session_export_artifact(
@@ -40062,21 +40066,21 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 expected_publication=expected_publication,
             )
         except SqagStorageAccessError as exc:
-            self.send_json(storage_access_error_payload(exc), status=exc.status)
+            self.send_saved_file_refusal(storage_access_error_payload(exc), exc.status)
             return
         except Exception as exc:
             error_reference = new_error_reference()
             write_local_log("quote_publication_read_failed", unexpected_error_log_details(error_reference, exc))
-            self.send_json(failed_result_payload(error_reference), status=500)
+            self.send_saved_file_refusal(failed_result_payload(error_reference), 500)
             return
         if artifact is None:
-            self.send_json({"error": "Not found"}, status=404)
+            self.send_saved_file_refusal({"error": "Not found"}, 404)
             return
         content_type = clean_text(artifact.get("content_type")) or QUOTE_SESSION_EXPORT_CONTENT_TYPES.get(normalized_kind, "application/octet-stream")
         body = bytes(artifact.get("content") or b"")
         safe_filename = safe_segment(artifact.get("filename"), expected_filename)
         if not body:
-            self.send_json({"error": "Not found"}, status=404)
+            self.send_saved_file_refusal({"error": "Not found"}, 404)
             return
         try:
             append_runtime_telemetry(
@@ -40089,12 +40093,31 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 purpose=normalized_kind,
             )
         except SqagStorageAccessError as exc:
-            self.send_json(storage_access_error_payload(exc), status=exc.status)
+            self.send_saved_file_refusal(storage_access_error_payload(exc), exc.status)
             return
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         disposition = "inline" if inline else "attachment"
         self.send_header("Content-Disposition", f'{disposition}; filename="{safe_filename}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_saved_file_refusal(self, payload: dict[str, Any], status: int) -> None:
+        """A saved Excel or PDF that cannot be given. The page reads the JSON answer and says it in its popup; a browser tab
+        that followed the link itself (View PDF) would show that JSON as it is, so a tab gets the message in plain words,
+        with its reference and code (#250)."""
+        destination = clean_text(self.headers.get("Sec-Fetch-Dest")).lower()
+        if destination != "document" and (destination or "text/html" not in clean_text(self.headers.get("Accept")).lower()):
+            self.send_json(payload, status=status)
+            return
+        code = error_codes.coded_answer(payload, status).get("error_code") or "INTERNAL_ERROR"
+        reference = clean_text(payload.get("error_reference"))
+        text = SAVED_FILE_GONE_MESSAGE if code == "NOT_FOUND" else SAVED_FILE_FAILED_MESSAGE
+        body = f"{text}{f' Reference: {reference}.' if reference else ''} Code: {code}.\n".encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_security_headers()
         self.end_headers()

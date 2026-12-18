@@ -470,16 +470,18 @@ try {
     const downloadTemplate = page => page.evaluate(() => downloadPricingReferenceTemplate({ preventDefault() {} }));
     const exportReference = page => page.evaluate(() => exportSelectedPricingReference({ preventDefault() {} }));
     // Signed in, the same click does reach the server at this address, so the count below can see one. Its own
-    // download is waited for: the browser tells the page about it late, and it must not be counted after the end.
-    const reachesServer = async (page, act, address) => {
+    // download is waited for: the browser tells the page about it late, and it must not be counted after the end. The
+    // Excel download reads the file itself (#250), so its request is done when the call returns; this quote has no
+    // file, so it says why and nothing is downloaded.
+    const reachesServer = async (page, act, address, { browserDownload = true } = {}) => {
       const before = await fileRequests();
-      const download = page.waitForEvent("download");
+      const download = browserDownload ? page.waitForEvent("download") : null;
       await act(page);
       await download;
       return (await fileRequests()).slice(before.length).includes(address);
     };
     const actions = [
-      ["Excel download", page => reachesServer(page, downloadExcel, idleXlsxUrl), downloadExcel],
+      ["Excel download", page => reachesServer(page, downloadExcel, idleXlsxUrl, { browserDownload: false }), downloadExcel],
       ["PDF tab", null, page => page.evaluate(() => viewCurrentPdfFile({ url: "/api/quote-sessions/quote-idle-fixture/view/pdf" }))],
       ["pricing reference template", page => reachesServer(page, downloadTemplate, "/api/pricing-reference/template.xlsx"), downloadTemplate],
       ["pricing reference export", async page => {
