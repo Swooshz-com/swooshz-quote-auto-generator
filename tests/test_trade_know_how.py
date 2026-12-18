@@ -39,7 +39,7 @@ class TradeKnowHowPackTest(unittest.TestCase):
         text = pack.prompt_text()
         self.assertLessEqual(len(text), trade_know_how.MAX_PACK_PROMPT_CHARS)
         # The pack sits inside the draft request's text reserve with room to spare.
-        self.assertLess(len(text), webapp.DRAFT_PROMPT_TEXT_RESERVE_CHARS // 4)
+        self.assertLess(len(text), draft_input_budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS // 4)
         for tip in (*pack.general_tips, *pack.duplicate_tips):
             self.assertIn(tip, text)
         self.assertEqual(pack.evidence(), {"trade_know_how_pack": "exhibition", "trade_know_how_sha256": pack.sha256})

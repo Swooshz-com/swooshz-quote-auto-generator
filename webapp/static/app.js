@@ -11306,7 +11306,7 @@ function buildPayload(options = {}) {
     quote_basis_sections: persistedBasis.quote_basis_sections,
     line_items: includeDraftContext ? (state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems) : [],
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
-    analysis_findings: state.analysisFindings,
+    analysis_findings: currentAnalysisFindings(),
     blocking_clarification_questions: state.blockingClarificationQuestions,
     view_pdf: options.viewPdf === true,
     quote_text: {
@@ -14592,6 +14592,7 @@ function applyKnownDetailsSize(proposal) {
   state.lineItems = knownDetailsMergedRows(state.lineItems, baseRows, appliedRows);
   applyStandardServiceRows(standardDecisions);
   state.boothDimensions = normalizeBoothDimensions(applied.project);
+  state.analysisFindings = applied.analysis_findings || [];
   captureOriginalAnalysisSnapshot({
     ...applied, source: snapshot?.source, analysis_mode: snapshot?.analysis_mode, warnings: snapshot?.warnings,
   }, appliedRows);
@@ -14766,7 +14767,12 @@ function patchBasisLines(lineIds, source) {
   const outputLineCount = reviewLines.filter((line) => basisLineAllowsOutput(line)).length;
   const nextHeader = patchedNodeFromHtml(quoteBasisHeaderHtml(source, reviewLines.length, outputLineCount));
   if (!nextHeader) return false;
+  // A duplicate note follows its lines; the whole card is redrawn when the findings list comes or goes.
+  const findings = card.querySelector(":scope > .analysis-findings-card");
+  const nextFindings = patchedNodeFromHtml(renderAnalysisFindings());
+  if (Boolean(findings) !== Boolean(nextFindings)) return false;
   patches.forEach(([row, next]) => patchNodeInPlace(row, next));
+  if (findings) patchNodeInPlace(findings, nextFindings);
   patchNodeInPlace(header, nextHeader);
   return true;
 }
@@ -16688,6 +16694,7 @@ function captureOriginalAnalysisSnapshot(data = {}, lineItems = state.lineItems)
     quote_basis: { ...state.quoteBasis, ...quoteBasisFromSections(sections) },
     line_items: lineItems.map(normalizeLineItem),
     boothDimensions: { ...state.boothDimensions },
+    analysis_findings: state.analysisFindings,
     source: data.source || state.draftSource || "",
     analysis_mode: normalizeAnalysisMode(data.analysis_mode || state.lastAnalysisMode),
     reference_file_signature: referenceFilesDependencySignature(),
@@ -16798,8 +16805,40 @@ async function askBlockingClarifications(data, quoteCommercialSnapshot, reason) 
   return true;
 }
 
-function renderAnalysisFindings(findings = state.analysisFindings || []) {
-  const visibleFindings = (Array.isArray(findings) ? findings : [])
+// The lines a duplicate note names that still look alike, grouped as DuplicateRowCheck (webapp/duplicate_rows.py)
+// groups them: the same pricing reference row (or none), words, quantity and unit, and not excluded.
+function duplicateLineGroups(lineIds) {
+  const groups = new Map();
+  state.quoteBasisSections.flatMap((section) => section.lines || []).forEach((line) => {
+    if (!lineIds.includes(line.id) || normalizeBasisTag(line.tag) === "Exclude") return;
+    const words = new Set(String(line.text || "").toLowerCase().match(/[a-z0-9]+(?:\.[0-9]+)?/g));
+    const key = JSON.stringify([line.pricing_keyword || "", [...words].sort(), numberOrNull(line.quantity), normalizeUnit(line.unit)]);
+    groups.set(key, [...(groups.get(key) || []), line]);
+  });
+  return [...groups.values()].filter((lines) => lines.length > 1);
+}
+
+function duplicateLinesNote(lines) {
+  const words = String(lines[0].text || "").replace(/\s+/g, " ").trim();
+  const text = words.length > 120 ? `${words.slice(0, 117).trimEnd()}...` : words;
+  const quantity = numberOrNull(lines[0].quantity);
+  const measure = quantity > 0 ? ` (${[quantity, String(lines[0].unit || "").trim()].filter(Boolean).join(" ")} each)` : "";
+  return `Possible duplicate: ${lines.length} lines read "${text}" with the same quantity${measure}. `
+    + "If they are one item shown in more than one view, exclude all but one. "
+    + "If they are separate items, keep them and say where each one stands.";
+}
+
+// The findings as they read now. A duplicate note is kept as the ids of its lines only and worded here, so it follows
+// every change to them (X and back, quantity, Re, a chosen match, Known details size, Reset) and goes when they differ.
+function currentAnalysisFindings() {
+  return (Array.isArray(state.analysisFindings) ? state.analysisFindings : []).flatMap((finding) => (
+    Array.isArray(finding?.line_ids)
+      ? duplicateLineGroups(finding.line_ids).map((lines) => ({ ...finding, text: duplicateLinesNote(lines) }))
+      : [finding]));
+}
+
+function renderAnalysisFindings() {
+  const visibleFindings = currentAnalysisFindings()
     .filter((finding) => String(finding?.text || "").trim());
   if (!visibleFindings.length) return "";
   return `
@@ -16931,7 +16970,7 @@ function resetQuoteBasisToOriginal() {
   state.outputRows = [];
   state.originalOutputRows = [];
   state.outputErrors = [];
-  state.analysisFindings = [];
+  state.analysisFindings = Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [];
   state.blockingClarificationQuestions = [];
   state.basisConfirmed = false;
   setDownloadFiles([]);
@@ -20990,6 +21029,7 @@ async function resumeSavedJob() {
 
     const data = polled.data.result || {};
     if (await askBlockingClarifications(data, quoteCommercialSnapshot, "resume_draft_blocking_clarification")) return;
+    state.analysisFindings = data.analysis_findings || [];
     const aiFailed = Boolean(data.ai_failed || polled.data.status === "degraded" || (data.source === "local" && Array.isArray(data.warnings) && data.warnings.length));
     if (aiFailed) {
       showAiFailedDraftState(data);

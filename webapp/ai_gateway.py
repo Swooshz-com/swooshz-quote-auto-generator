@@ -33,11 +33,16 @@ MAX_CHUNK_FRAMING_BYTES = 128 * 1024
 MAX_REQUEST_BYTES = 300 * 1024 * 1024
 # The draft routes also name their model's input size in tokens (OPENROUTER_<SUFFIX>_INPUT_TOKENS), which
 # sets the draft's pricing reference size stop (#446). A whole number from 1 to 999,999,999, no leading zero.
-DRAFT_INPUT_TOKEN_ROUTES = frozenset({"draft", "draft_high_quality"})
 INPUT_TOKENS_PATTERN = re.compile(r"[1-9][0-9]{0,8}")
+INPUT_TOKENS_KEYS = MappingProxyType({route: "OPENROUTER_"+ROUTE_KEYS[route]+"_INPUT_TOKENS" for route in ("draft", "draft_high_quality")})
 MODEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._/-]{0,134}")
 SUPPORTED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 PROVIDER_PATTERN = re.compile(r"[a-z0-9][a-z0-9_/-]{0,99}")
+
+def input_tokens_value(raw: Any) -> int | None:
+    """A route's input size in tokens, or None when the value is not exactly the shape above."""
+    return int(raw) if isinstance(raw, str) and INPUT_TOKENS_PATTERN.fullmatch(raw) else None
+
 
 # Closed Responses error semantics. Negative semantics override HTTP status;
 # messages and arbitrary upstream metadata never participate in retry decisions.
@@ -231,11 +236,10 @@ class GatewayConfiguration:
             if not isinstance(providers,list) or len(providers)!=1 or not isinstance(providers[0],str) or not PROVIDER_PATTERN.fullmatch(providers[0]):
                 raise GatewayError("provider_policy")
             input_tokens = None
-            if operation in DRAFT_INPUT_TOKEN_ROUTES:
-                raw_tokens = reader("OPENROUTER_"+suffix+"_INPUT_TOKENS")
-                if not isinstance(raw_tokens,str) or not INPUT_TOKENS_PATTERN.fullmatch(raw_tokens):
+            if operation in INPUT_TOKENS_KEYS:
+                input_tokens = input_tokens_value(reader(INPUT_TOKENS_KEYS[operation]))
+                if input_tokens is None:
                     raise GatewayError("routing_configuration")
-                input_tokens = int(raw_tokens)
             routes.append(GatewayRoute(operation,model,effort,providers[0],input_tokens))
         expected = {"OPENROUTER_REQUIRE_PARAMETERS":"true", "OPENROUTER_ALLOW_FALLBACKS":"false",
                     "OPENROUTER_DATA_COLLECTION":"deny"}

@@ -4,6 +4,9 @@
 The settings file (deploy/internal/release-settings.json) is a deployment record:
 non-secret shared values plus every secret by name only. The app never reads it.
 
+The draft routes' input sizes must be values the app accepts: the gateway's own
+shape, above what the rest of a draft request needs (webapp/draft_input_budget.py).
+
 This checker never reads env values. `--env-names` takes a file with one env
 name per line (for example from `docker inspect` piped through `cut -d= -f1` on
 the server). A line containing `=` is refused without echoing it.
@@ -20,6 +23,11 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from webapp.ai_gateway import INPUT_TOKENS_KEYS, input_tokens_value  # noqa: E402
+from webapp.draft_input_budget import DRAFT_INPUT_RESERVE_TOKENS  # noqa: E402
+
 DEFAULT_SETTINGS = ROOT / "deploy" / "internal" / "release-settings.json"
 SCHEMA = "sqag-release-settings/v1"
 NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
@@ -123,6 +131,14 @@ def validate_settings(data: dict[str, Any], template: dict[str, str]) -> list[st
             errors.append(f"shared value for {name} differs from the env template's fixed value")
         if value == "" and name not in data["optional"]:
             errors.append(f"shared value for {name} is empty but the name is not optional")
+        elif name in INPUT_TOKENS_KEYS.values():
+            input_tokens = input_tokens_value(value)
+            if input_tokens is None:
+                errors.append(f"shared value for {name} must be a whole number from 1 to 999,999,999 with no leading zero")
+            elif input_tokens <= DRAFT_INPUT_RESERVE_TOKENS:
+                errors.append(
+                    f"shared value for {name} must be above {DRAFT_INPUT_RESERVE_TOKENS:,}, the input tokens a draft needs besides the pricing reference"
+                )
     return errors
 
 

@@ -140,6 +140,15 @@ from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake, trade_know_how
+from webapp.draft_input_budget import (
+    DRAFT_CHARS_PER_TOKEN,
+    DRAFT_INPUT_RESERVE_TOKENS,
+    MAX_DRAFT_BATCH_CALLS,
+    MAX_DRAFT_BATCH_RESULT_CHARS,
+    MAX_PROMPT_CATALOG_VISUAL_IMAGES,
+    MAX_REFERENCE_IMAGES,
+    MAX_RENDERED_PDF_PAGES,
+)
 from webapp.duplicate_rows import DuplicateRowCheck
 from webapp.basis_confirmation import BasisConfirmation, BasisConfirmationRules
 from webapp.quote_outcome import QuoteOutcomeBuilder, QuoteOutcomeRules, outcome_counts
@@ -284,11 +293,7 @@ MAX_SINGLE_SEND_PDF_BYTES = 16 * 1024 * 1024
 MAX_DRAFT_PDF_PAGES = 96
 MAX_DRAFT_BATCH_MEDIA = 6
 MAX_DRAFT_BATCH_MEDIA_CHARS = 17 * 1024 * 1024
-MAX_DRAFT_BATCH_CALLS = 18
 MAX_DRAFT_BATCH_CONCURRENCY = 4
-MAX_DRAFT_BATCH_RESULT_CHARS = 16_000
-MAX_REFERENCE_IMAGES = 8
-MAX_RENDERED_PDF_PAGES = 12
 MAX_RENDERED_PDF_PAGE_BYTES = 1024 * 1024
 # OpenAI documents a 50 MB combined input-file limit. Use decimal MB and
 # decoded file bytes so the boundary is deterministic and independent of
@@ -343,7 +348,6 @@ MAX_XLSX_SHARED_STRING_CHARS = 2000
 MAX_PRICING_REFERENCE_VISUALS = 80
 MAX_PRICING_REFERENCE_VISUAL_BYTES = 512 * 1024
 MAX_PRICING_REFERENCE_VISUALS_PER_ITEM = 3
-MAX_PROMPT_CATALOG_VISUAL_IMAGES = 8
 MAX_DRAFT_RESPONSES_BYTES = MAX_JOB_REQUEST_BYTES + 4 * (
     (MAX_RENDERED_PDF_PAGES * MAX_RENDERED_PDF_PAGE_BYTES
      + MAX_PROMPT_CATALOG_VISUAL_IMAGES * MAX_PRICING_REFERENCE_VISUAL_BYTES + 2) // 3
@@ -855,28 +859,7 @@ TRANSIENT_OPENAI_HTTP_CODES = {408, 500, 502, 503, 504}
 # Owner (13 Dec 2026, INT-SQAG-202612130005 Q4): the draft prompt carries every pricing reference row,
 # with no row limit. A reference whose rows cannot fit one draft request stops the draft before any AI
 # call, with a staff message (PromptCatalog.require_fits), so no row is ever left out silently.
-# Owner (14 Dec 2026, INT-SQAG-202612140001): that stop follows the draft route's own input size in tokens
-# (OPENROUTER_DRAFT_INPUT_TOKENS, OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS): the catalogue may use
-# (input size - DRAFT_INPUT_RESERVE_TOKENS) * DRAFT_CHARS_PER_TOKEN characters. Each estimate errs towards
-# stopping early rather than overflowing the model:
-# - DRAFT_CHARS_PER_TOKEN: prompt text counts 2 characters a token; tokenisers average about 3 to 4 on this
-#   JSON and English text, so this over-counts.
-# - DRAFT_IMAGE_TOKENS: one high-detail image, rendered PDF page or attached PDF page.
-# - DRAFT_PROMPT_TEXT_RESERVE_CHARS: the instructions and quote context other than the catalogue (about
-#   14,000 characters for the synthetic test quote, plus the trade know-how pack: at most
-#   trade_know_how.MAX_PACK_PROMPT_CHARS, about 3,300 for the exhibition pack).
-# - DRAFT_INPUT_RESERVE_TOKENS: the rest of the largest request that carries the catalogue, whichever is
-#   larger: a single send (text, reference images, rendered PDF pages with their attached PDF pages,
-#   catalogue images) or a batched synthesis (text, every batch's observations, catalogue images).
-DRAFT_CHARS_PER_TOKEN = 2
-DRAFT_IMAGE_TOKENS = 2_000
-DRAFT_PROMPT_TEXT_RESERVE_CHARS = 64_000
-DRAFT_INPUT_RESERVE_TOKENS = max(
-    DRAFT_PROMPT_TEXT_RESERVE_CHARS // DRAFT_CHARS_PER_TOKEN
-    + (MAX_REFERENCE_IMAGES + 2 * MAX_RENDERED_PDF_PAGES + MAX_PROMPT_CATALOG_VISUAL_IMAGES) * DRAFT_IMAGE_TOKENS,
-    (DRAFT_PROMPT_TEXT_RESERVE_CHARS + MAX_DRAFT_BATCH_CALLS * MAX_DRAFT_BATCH_RESULT_CHARS) // DRAFT_CHARS_PER_TOKEN
-    + MAX_PROMPT_CATALOG_VISUAL_IMAGES * DRAFT_IMAGE_TOKENS,
-)
+# That stop follows the draft route's own input size in tokens (webapp/draft_input_budget.py).
 MAX_PROMPT_CATALOG_DESCRIPTION_CHARS = 180
 MAX_PROMPT_CATALOG_ALIASES = 2
 MAX_PROMPT_CATALOG_MATCH_TERMS = 6
@@ -23433,12 +23416,11 @@ STAFF_BOOTH_SIZE_RULE = (
 def build_quote_draft_prompt(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
-    *, prompt_catalog: PromptCatalog, input_tokens: int, trade_know_how_pack: trade_know_how.TradeKnowHowPack | None,
+    *, prompt_catalog: PromptCatalog, input_tokens: int, trade_know_how_pack: trade_know_how.TradeKnowHowPack,
     response_contract=None,
 ) -> str:
     # The caller passes the catalogue it built once and its draft route's input size; the size stop runs
-    # here, so no prompt skips it (#446). It also passes the industry pack every draft reads (#446 S5);
-    # None leaves the pack's tips out.
+    # here, so no prompt skips it (#446). It also passes the industry pack every draft reads (#446 S5).
     prompt_catalog.require_fits(input_tokens)
     project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
     client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
@@ -23558,7 +23540,7 @@ def build_quote_draft_prompt(
         "Do not include pricing amounts or internal costs. If no catalog item fits and the item should be customer-visible, keep pricing_keyword empty and let the Custom basis line flag it for manual pricing. "
         + PREDICTED_QUANTITY_RULE + QUANTITY_ESTIMATED_RULE + staff_confirmed_facts_prompt_rule()
         + STAFF_BOOTH_SIZE_RULE + model_intake.prompt_rule(payload)
-        + (trade_know_how_pack.prompt_text() if trade_know_how_pack is not None else "") +
+        + trade_know_how_pack.prompt_text() +
         f"Quote context JSON: {json.dumps(brief_context, ensure_ascii=True)}"
     )
 
@@ -28231,8 +28213,6 @@ def normalize_ai_draft(
         sections, duplicate_findings, duplicate_rows_flagged = DuplicateRowCheck(
             lambda quantity, unit: (pricing_ledger_quantity(quantity), canonical_pricing_authority_unit(unit)),
         ).flag(sections, line_items)
-        known = {finding["text"] for finding in findings}
-        findings += [finding for finding in duplicate_findings if finding["text"] not in known]
     legacy_basis = quote_basis_from_sections(sections)
     if blockers:
         sections = []
@@ -28253,7 +28233,7 @@ def normalize_ai_draft(
         "project": dimensions,
     }
     if duplicate_findings:
-        # The draft shows staff only the server's own notes (owner Q7: text in the existing findings).
+        # The notes' only carrier: finalized_remote_draft_result hands them to the page as the draft's findings.
         result["_duplicate_row_findings"] = duplicate_findings
     if staff_rescale:
         result["_staff_booth_rescale"] = staff_rescale_of_final_draft(staff_rescale, sections)
@@ -29869,7 +29849,9 @@ def finalized_remote_draft_result(
     }
 
 
-KNOWN_DETAILS_APPLIED_DRAFT_KEYS = ("quote_basis", "quote_basis_sections", "line_items", "project", "pricing_analysis_seal")
+KNOWN_DETAILS_APPLIED_DRAFT_KEYS = (
+    "quote_basis", "quote_basis_sections", "line_items", "project", "pricing_analysis_seal", "analysis_findings",
+)
 
 
 def with_known_details_size_proposal(
