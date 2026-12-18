@@ -202,7 +202,8 @@ const downloadExcel = async (page, name) => {
   try { await (await download).saveAs(path.join(run.runRoot, name)); }
   catch (error) {
     await page.screenshot({ path: path.join(run.runRoot, name + ".png") });
-    console.error("Excel was not downloaded:", JSON.stringify(await page.evaluate(() => ({ editor: Boolean(document.querySelector("[data-output-editor-field]")), popup: stepMessagePopup.text, errors: state.outputErrors, busy: appIsBusy() }))));
+    console.error("Excel was not downloaded:", JSON.stringify(await page.evaluate(() => ({ editor: Boolean(document.querySelector("[data-output-editor-field]")), popup: stepMessagePopup.text, errors: state.outputErrors, busy: appIsBusy(),
+      box: document.querySelector("#excelGeneratingModal")?.innerText.trim(), file: state.downloadFile?.name || "", stage: state.workflowStage, button: document.querySelector("#sideDownloadButton").title }))));
     throw error;
   }
   await idle(page);
@@ -341,6 +342,12 @@ const cases = {
       && JSON.stringify(kept.reset) === JSON.stringify(rowIds(sourceDraft.originalOutputRows))
       && JSON.stringify(kept.shown) === JSON.stringify(Object.keys(source.output)) && !kept.catalogue,
       "a copy whose pricing failed lost its source's Output, brought back the deleted row or kept a source price", kept);
+    // Row by row it still reads as its source's Output does; only a catalogue row says it has no match and holds no price.
+    const reads = (row, unpricedCatalogue) => [row.source_basis_line_id, row.section, row.description, Number(row.quantity), row.unit,
+      unpricedCatalogue ? "unmatched" : row.status, unpricedCatalogue ? "" : String(row.unit_price_override ?? "")];
+    const wantedRows = sourceDraft.outputRows.map((row) => reads(row, row.pricing_authority?.variant === "catalog"));
+    const keptRows = unpricedDraft.outputRows.map((row) => reads(row, false));
+    assert(JSON.stringify(keptRows) === JSON.stringify(wantedRows), "a copy whose pricing failed changed a row", { source: wantedRows, copy: keptRows });
     result.pricingFailed = { copy: unpricedId, step: unpriced.step, notice: "not ready", download: unpricedDownload.title };
 
     // A quote that stopped at Quote Basis gives a copy at Quote Basis with the same decisions.

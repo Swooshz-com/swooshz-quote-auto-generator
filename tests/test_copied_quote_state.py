@@ -99,8 +99,10 @@ class CopiedQuoteStateTest(unittest.TestCase):
             "left out": pair("historical", "historical"),
             "copied": pair("historical", "historical", effective_unit_price=6),
             "still priced": pair("manual", "manual"),
-            "held by the copy alone": pair("historical", "historical", effective_unit_price=5, approved_quote_amount=5),
+            "the source's own": pair("historical", "historical", effective_unit_price=5),
+            "held by the copy alone": pair("historical", "historical", approved_quote_amount=5),
         }), {"left out": [], "copied": [price], "still priced": [price],
+             "the source's own": [price],
              "held by the copy alone": ["draft_state.outputRows[0].approved_quote_amount"]})
 
     def test_status_of_an_output_row_is_the_sources_own(self):

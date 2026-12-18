@@ -18,7 +18,8 @@
 // - A row set to Included has no price: its price mode is compared, and the numbers and label the page leaves on it until
 //   the quote is reopened are not.
 // - A row staff re-worded and have not priced again keeps the numbers of its ended price in the source's record, where
-//   Output does not show them: the copy, which never holds a price the server has not accepted, has none.
+//   Output does not show them: the copy, which never holds a price the server has not accepted, must have none (the
+//   same numbers in both are a difference).
 // - Output's messages after an edit (outputErrors) go when a quote is opened, the source too, so a copy starts without.
 // A number saved as text on one side and as a number on the other (a quantity of "36" and 36) is the same value, and so
 // are the two ways a row without a price is saved (null and "").
@@ -42,9 +43,9 @@ const PRICE_FIELDS = ["pricing_authority", "catalog_description", "catalog_unit_
 const ROW_OWN_FIELDS = new Set(["deferred_pricing", "unmatched_pricing_offer"]);
 // What an Included row may still hold on one side only (see above).
 const INCLUDED_LEFTOVERS = new Set(["catalog_unit_price", "effective_unit_price", "pricing_basis_amount", "display_price"]);
-// What a row whose price has ended may still hold in the source only (see above).
-const ENDED_PRICE_FIELDS = new Set(["unit_price_override", "effective_unit_price", "pricing_basis_amount", "approved_quote_amount",
-  "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"]);
+// What a row whose price has ended may still hold in the source only (see above): its numbers, and what they were in.
+const ENDED_PRICE_NUMBERS = ["unit_price_override", "effective_unit_price", "pricing_basis_amount", "approved_quote_amount"];
+const ENDED_PRICE_FIELDS = new Set([...ENDED_PRICE_NUMBERS, "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"]);
 const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricingMatches|originalAnalysisSnapshot\.line_items)\[\d+\]$/;
 
 const outputIds = (record) => new Set((record?.draft_state?.outputRows || []).map((row) => String(row?.source_basis_line_id || "")));
@@ -95,6 +96,11 @@ export function copiedQuoteStateDifferences(source, copy) {
       return;
     }
     if (plain(a) && plain(b)) {
+      if (ROW_LISTS.test(path) && priceEnded(b)) {
+        for (const key of ENDED_PRICE_NUMBERS) {
+          if ((b[key] ?? "") !== "" && (b[key] === a[key] || sameNumber(a[key], b[key]))) differences.push({ path: `${path}.${key}`, source: "an ended price", copy: "its source's ended price" });
+        }
+      }
       for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
         if (ROW_LISTS.test(path) && ROW_OWN_FIELDS.has(key) && a[key] && b[key] && a[key] !== b[key]) continue;
         if (ROW_LISTS.test(path) && ROW_OWN_FIELDS.has(key) && a[key] && a[key] === b[key]) {
