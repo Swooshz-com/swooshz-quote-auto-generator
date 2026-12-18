@@ -9187,6 +9187,11 @@ function standardServiceDecision(tag) {
   return normalized === "Include" || normalized === "Exclude" ? normalized : "Confirm";
 }
 
+// Every standard row back at Confirm; null for an older draft without a decisions record, which stays without the rows.
+function undecidedStandardServiceRows() {
+  return state.standardServiceRows ? newStandardServiceDecisions() : null;
+}
+
 function normalizeStandardServiceDecisions(value) {
   if (!isPlainObject(value)) return null;
   return Object.fromEntries(STANDARD_SERVICE_ROWS.map((row) => [row.id, standardServiceDecision(value[row.id])]));
@@ -9269,7 +9274,7 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
   };
 }
 
-function applyStandardServiceRows(decisions = state.standardServiceRows) {
+function applyStandardServiceRows(decisions) {
   state.standardServiceRows = normalizeStandardServiceDecisions(decisions);
   if (!state.standardServiceRows) return;
   const merged = withStandardServiceRows(state.quoteBasisSections, state.lineItems, state.standardServiceRows);
@@ -13580,19 +13585,12 @@ function basisConfirmBlockReason(sections = state.quoteBasisSections) {
     : "";
 }
 
+// The first line still to decide as staff read the card, top to bottom.
 function firstUnresolvedBasisLineRef(sections = state.quoteBasisSections) {
-  const normalizedSections = basisSections(sections);
-  for (let sectionIndex = 0; sectionIndex < normalizedSections.length; sectionIndex += 1) {
-    const section = normalizedSections[sectionIndex];
-    const lines = Array.isArray(section.lines) ? section.lines : [];
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-      const line = lines[lineIndex];
-      if (basisLineIsInformationalDimension(line)) continue;
-      if (normalizeBasisTag(line.tag) !== "Confirm" && !isPendingAiProposalLine(line)) continue;
-      return {
-        sectionId: String(section.id || "").trim(),
-        lineIndex,
-      };
+  for (const { sections: shownSections } of basisGroupsAsShown(basisSections(sections))) {
+    for (const section of shownSections) {
+      const entry = section.reviewLineEntries.find(({ line }) => normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line));
+      if (entry) return { sectionId: String(section.id || "").trim(), lineIndex: entry.index };
     }
   }
   return null;
@@ -13807,6 +13805,8 @@ function basisUnmatchedOffer(line, row, section) {
     && normalizeUnit(original.unit) === unit ? receipt : "";
 }
 
+const BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"]);
+
 function basisPricingGroup(line, section) {
   const row = basisPricingRow(line, section);
   const quantity = numberOrNull(line.quantity ?? row?.quantity);
@@ -13814,6 +13814,25 @@ function basisPricingGroup(line, section) {
   const variant = row?.pricing_authority?.variant;
   if (variant === "included" || (quantity > 0 && unit && ["catalog", "manual"].includes(variant))) return "Matched";
   return basisUnmatchedOffer(line, row, section) ? "Unmatched" : "Review";
+}
+
+// Quote Basis in the order staff see it: the groups, then each group's sections, then their lines. The card is drawn
+// from this and Confirm's jump walks it, so they cannot differ (#569). A section can be in more than one group.
+function basisGroupsAsShown(sections = []) {
+  if (!basisPricingIndex) return withBasisPricingIndex(() => basisGroupsAsShown(sections));
+  const reviewSections = sections.map((section) => {
+    const reviewLineEntries = (section.lines || [])
+      .map((line, index) => ({ line, index }))
+      .filter((entry) => !basisLineIsInformationalDimension(entry.line))
+      .map((entry) => ({ ...entry, group: basisPricingGroup(entry.line, section) }));
+    return { ...section, reviewLineEntries, lines: reviewLineEntries.map((entry) => entry.line) };
+  });
+  return BASIS_PRICING_GROUPS.map((group) => ({
+    group,
+    sections: reviewSections
+      .map((section) => ({ ...section, reviewLineEntries: section.reviewLineEntries.filter((entry) => entry.group === group) }))
+      .filter((section) => section.reviewLineEntries.length),
+  }));
 }
 
 function basisLineAcceptsAsAiProposal(line = {}) {
@@ -14599,16 +14618,7 @@ function renderQuoteBasisMessage(basis = state.quoteBasis, source = "") {
     `;
   }
   const sections = basisSections(state.quoteBasisSections.length ? state.quoteBasisSections : normalizeQuoteBasisSections(basis));
-  const reviewSections = sections
-    .map((section) => ({
-      ...section,
-      reviewLineEntries: (section.lines || [])
-        .map((line, index) => ({ line, index }))
-        .filter((entry) => !basisLineIsInformationalDimension(entry.line))
-        .map((entry) => ({ ...entry, group: basisPricingGroup(entry.line, section) })),
-    }))
-    .map((section) => ({ ...section, lines: section.reviewLineEntries.map((entry) => entry.line) }))
-    .filter((section) => section.reviewLineEntries.length);
+  const groups = basisGroupsAsShown(sections);
   const aiDimensionLines = sections.flatMap((section) => (section.lines || [])
     .filter((line) => basisLineIsInformationalDimension(line))
     .map((line) => cleanCustomerQuoteLineText(line.text || line.description || "")))
@@ -14626,7 +14636,7 @@ function renderQuoteBasisMessage(basis = state.quoteBasis, source = "") {
       </div>
     `
     : "";
-  const reviewLineCount = basisTotalLineCount(reviewSections);
+  const reviewLineCount = basisTotalLineCount(groups.flatMap((group) => group.sections.map((section) => ({ lines: section.reviewLineEntries }))));
   const outputLineCount = basisOutputLineCount(sections);
   return `
     <div class="assistant-card quote-basis-card ${aiFailed ? "quote-basis-card-failed" : ""}">
@@ -14636,14 +14646,11 @@ function renderQuoteBasisMessage(basis = state.quoteBasis, source = "") {
       ${renderBasisTagLegend()}
       ${dimensionDisplay}
       ${knownDetailsSizeProposalHtml()}
-      ${reviewSections.length ? `
-        ${["Matched", "Review", "Unmatched"].map((group) => `
+      ${reviewLineCount ? `
+        ${groups.map(({ group, sections: shownSections }) => `
         <div class="basis-review-grid" aria-label="${group}">
           <h4>${group}</h4>
-          ${reviewSections.map((section) => ({
-            ...section,
-            reviewLineEntries: section.reviewLineEntries.filter((entry) => entry.group === group),
-          })).filter((section) => section.reviewLineEntries.length).map((section) => `
+          ${shownSections.map((section) => `
           <div class="basis-review-item" data-basis-key="${escapeHtml(group)}:${escapeHtml(section.id)}">
             <div class="basis-section-heading">
               <h4>${escapeHtml(section.title)}</h4>
@@ -14983,7 +14990,7 @@ function retagBasisLine(sectionId, lineIndex, nextTag) {
 function retagBasisSectionConfirmLines(sectionId, nextTag, group = "") {
   if (!sectionId || !["Include", "Exclude"].includes(nextTag)) return;
   // A section can appear once per pricing group; each block's controls act only on its own lines.
-  if (group && !["Matched", "Review", "Unmatched"].includes(group)) return;
+  if (group && !BASIS_PRICING_GROUPS.includes(group)) return;
   applyBasisTag(sectionId, nextTag, null, group || null);
 }
 
@@ -16393,7 +16400,6 @@ function hasCompletedQuoteBasis() {
 
 function applyDraftBasis(basis = {}) {
   state.basisConfirmed = false;
-  state.standardServiceRows = currentStandardServiceDecisions();
   const sections = confirmOnlyQuoteBasisSections(basis);
   state.quoteBasisSections = sections;
   const legacyBasis = basis.quote_basis && typeof basis.quote_basis === "object" ? basis.quote_basis : basis;
@@ -16408,6 +16414,14 @@ function applyDraftLineItems(lineItems = []) {
   state.outputRows = [];
   state.originalOutputRows = [];
   state.outputErrors = [];
+}
+
+// A successful analysis replaces every line, so the standard rows are back at Confirm like the others (owner,
+// INT-SQAG-202612170011).
+function applyAnalysedDraft(data = {}) {
+  applyDraftBasis(data);
+  applyDraftLineItems(data.line_items || []);
+  applyStandardServiceRows(undecidedStandardServiceRows());
 }
 
 function validQuoteDraftVersion(version) {
@@ -16738,6 +16752,16 @@ function openBlockingClarifications(questions = [], findings = [], project = {})
   syncControlStates();
 }
 
+// An analysis that only asks questions gives no basis: staff answer first, and their earlier decisions on the standard rows stay.
+async function askBlockingClarifications(data, quoteCommercialSnapshot, reason) {
+  if (!Array.isArray(data.blocking_clarification_questions) || !data.blocking_clarification_questions.length) return false;
+  clearAiFailureBanner();
+  openBlockingClarifications(data.blocking_clarification_questions, data.analysis_findings || state.analysisFindings || [], data.project || state.boothDimensions || {});
+  restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason });
+  await saveQuoteSessionDraftState({ quoteGenerated: false });
+  return true;
+}
+
 function renderAnalysisFindings(findings = state.analysisFindings || []) {
   const visibleFindings = (Array.isArray(findings) ? findings : [])
     .filter((finding) => String(finding?.text || "").trim());
@@ -16863,9 +16887,8 @@ function resetQuoteBasisToOriginal() {
   state.quoteBasisSections = cloneQuoteBasisSections(snapshot.quote_basis_sections || snapshot.quote_basis || []);
   state.quoteBasis = cloneQuoteBasis(snapshot.quote_basis || quoteBasisFromSections(state.quoteBasisSections));
   state.lineItems = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
-  // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003);
-  // an older draft without a decisions record stays without the rows.
-  applyStandardServiceRows(state.standardServiceRows ? newStandardServiceDecisions() : null);
+  // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
+  applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
   state.outputRows = [];
@@ -20333,13 +20356,7 @@ async function handleDraftBasis(options = {}) {
     syncControlStates();
     return;
   }
-  if (Array.isArray(data.blocking_clarification_questions) && data.blocking_clarification_questions.length) {
-    clearAiFailureBanner();
-    openBlockingClarifications(data.blocking_clarification_questions, data.analysis_findings || state.analysisFindings || [], data.project || state.boothDimensions || {});
-    restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_blocking_clarification" });
-    await saveQuoteSessionDraftState({ quoteGenerated: false });
-    return;
-  }
+  if (await askBlockingClarifications(data, quoteCommercialSnapshot, "draft_blocking_clarification")) return;
   const hasFinalBasis = Array.isArray(data.quote_basis_sections) && data.quote_basis_sections.length && Array.isArray(data.line_items) && data.line_items.length;
   if (options.finalAfterClarifications && !hasFinalBasis) {
     renderClarificationQuestions();
@@ -20355,9 +20372,7 @@ async function handleDraftBasis(options = {}) {
     await saveQuoteSessionDraftState({ quoteGenerated: false });
     return;
   }
-  applyDraftBasis(data);
-  applyDraftLineItems(data.line_items || []);
-  applyStandardServiceRows();
+  applyAnalysedDraft(data);
   state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
   state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
   state.draftSource = data.source || "";
@@ -20934,6 +20949,7 @@ async function resumeSavedJob() {
     }
 
     const data = polled.data.result || {};
+    if (await askBlockingClarifications(data, quoteCommercialSnapshot, "resume_draft_blocking_clarification")) return;
     const aiFailed = Boolean(data.ai_failed || polled.data.status === "degraded" || (data.source === "local" && Array.isArray(data.warnings) && data.warnings.length));
     if (aiFailed) {
       showAiFailedDraftState(data);
@@ -20941,9 +20957,7 @@ async function resumeSavedJob() {
       await saveQuoteSessionDraftState({ quoteGenerated: false });
       return;
     }
-    applyDraftBasis(data);
-    applyDraftLineItems(data.line_items || []);
-    applyStandardServiceRows();
+    applyAnalysedDraft(data);
     state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
     state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
     state.draftSource = data.source || "";
