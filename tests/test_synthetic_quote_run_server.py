@@ -1,7 +1,7 @@
 """The browser checks' test server (`scripts/lib/synthetic-quote-run.mjs`) never holds a run until the job's time limit.
 
 A server that is not ready in time is stopped and fails the start; one a signal killed does not keep close() waiting; one
-that stops while the browser waits fails that wait at once. Each case runs the real class against a stand-in server: a
+that stops while the browser waits fails that wait at once; one the run restarts itself is no failure. Each case runs the real class against a stand-in server: a
 tiny Node.js program that prints the address line the real one prints, or nothing. Loopback only, no app, no paid AI.
 """
 import json
@@ -64,6 +64,22 @@ const results = {};
   results.stoppedMidRun = { wait: wait.split(":")[0], finish: finished, close: await within(run.close(), 10000), reported: reported() };
 }
 
+// Restarted as a run does between steps: the old server's stop is not taken for a failure, and the run goes on.
+{
+  const run = new SyntheticQuoteRun("restarted");
+  run.storage = "file";
+  run.browser = await chromium.launch({ headless: true });
+  await run.spawnServer(...server("restarted-first", true));
+  run.startServer = () => run.spawnServer(...server("restarted-second", true));
+  const restart = await within(run.restartServer(), 15000);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const connected = run.browser.isConnected();
+  let finished = "passed";
+  try { run.finish({}); } catch (error) { finished = "failed: " + error.message; }
+  results.restarted = { restart, connected, finish: finished, firstStopped: !alive(pid("restarted-first")),
+    close: await within(run.close(), 10000), reported: reported(), secondStopped: !alive(pid("restarted-second")) };
+}
+
 // A server that runs until the end is stopped by close(), and nothing is reported.
 {
   const run = new SyntheticQuoteRun("normal");
@@ -96,6 +112,9 @@ class SyntheticQuoteRunServerTest(unittest.TestCase):
             # Stopped while the browser waits: the wait fails at once and the run cannot pass.
             'stoppedMidRun': {'wait': 'failed', 'finish': 'failed: the server stopped (SIGKILL) before the run ended',
                               'close': 'done', 'reported': True},
+            # Restarted between steps: the old server's stop is no failure, the browser stays open and the run passes.
+            'restarted': {'restart': 'done', 'connected': True, 'finish': 'passed', 'firstStopped': True,
+                          'close': 'done', 'reported': False, 'secondStopped': True},
             # A server that runs to the end is stopped by close(), with nothing reported.
             'normal': {'close': 'done', 'reported': False, 'stopped': True},
         })

@@ -130,7 +130,8 @@ export class SyntheticQuoteRun {
       this.serverStopped = `the server stopped (${end}) before the run ended`;
       this.browser?.close().catch(() => {});
     });
-    this.server = { ...server, baseUrl, boundary: new SyntheticBrowserBoundary(baseUrl) };
+    // The same object the watcher reads, so a stop the run asks for (stopServer sets stopping) is never taken for a failure.
+    this.server = Object.assign(server, { baseUrl, boundary: new SyntheticBrowserBoundary(baseUrl) });
   }
 
   // A write as the signed-in user of this page, through the app's own API.
