@@ -740,6 +740,9 @@ class EveryOrderTests(unittest.TestCase):
         def kept(quantity: float) -> score.Label:
             return wall(quantity, excluded=True)
 
+        def unitless(quantity: float) -> score.Label:
+            return score.replace(wall(quantity), unit="")
+
         # Covered, left out, sizes right, wrong matches and duplicates, worked out by hand (None: a person has to say).
         for name, labels, lines, expected in (
             ("only the large wall quoted", (wall(12), wall(24)), (row(24),), ((1, 2), (1, 2), (1, 2), (0, 1), (0, 1))),
@@ -851,6 +854,21 @@ class EveryOrderTests(unittest.TestCase):
             ("a wall without a price, and a wrong row too many", (wall(24), wall(24)), (row(12, "r9"), row(20, "r9"), row(24, None)), None),
             # A total is not right beside a line left over: the 16 could be part of it (PR 579 G2 round 3 L12).
             ("right in total beside a line on top", (wall(3), wall(2)), (row(1.1), row(3.9), row(16, "r9")), None),
+            # Only units tell these readings apart: the 11 sqm on the 12 sqm wall or on the one with no unit (PR 579 G2 L17).
+            ("a wrong size each, one in another unit, beside a wall with no unit", (wall(12), unitless(10)), (row(11), row(9, unit="lot")), None),
+            # A row of a wall's number is that wall's size when the wall has no unit (PR 579 G2 L21).
+            ("two walls with no unit, each charged twice", (unitless(12), unitless(10)), (row(12), row(12), row(10), row(10)),
+             ((2, 2), (0, 2), (0, 2), (0, 4), (2, 4))),
+            # A row without a price charges nothing, so its unit is no unit of the wall it is on top of (PR 579 G2 L21).
+            ("a row in another unit without a price on top", (wall(10), unitless(12)), (row(10), row(12), row(7, None, unit="lot")),
+             ((2, 2), (0, 2), (2, 2), (0, 2), (1, 3))),
+            # A row of a wall's size goes on a wall before one that fits nothing: both walls and the 6 on top of one, not one wall
+            # charged twice and the other read as 6 (PR 579 G2 L20, a pick the guide states).
+            ("two like walls, one charged twice and a row of neither's size", (wall(5), wall(5)), (row(5), row(5), row(6)),
+             ((2, 2), (0, 2), (1, 2), (0, 3), (1, 3))),
+            # A row that fits nothing is the like wall staff kept out read wrong, not a second charge for the one they want (PR 579
+            # G2 M2, a pick the guide states).
+            ("a wall, a like one kept out, and a row of neither's size", (wall(30), kept(60)), (row(30), row(15)), ((1, 1), (0, 1), (1, 1), (0, 2), (0, 2))),
         ):
             for labels_listed, lines_listed in itertools.product(itertools.permutations(labels), itertools.permutations(lines)):
                 with self.subTest(name, labels=[label.quantity for label in labels_listed], lines=[line.quantity for line in lines_listed]):
@@ -965,6 +983,27 @@ class EveryOrderTests(unittest.TestCase):
         # In another unit most lists with two or three rows too many are asked about.
         self.assertGreater(seen[False, 1, True], 50, seen)
         self.assertGreater(seen[False, 2, True] + seen[False, 3, True], 10, seen)
+
+    def test_a_row_too_many_that_could_be_on_either_wall_changes_no_gate_figure(self) -> None:
+        # Where no size or unit depends on which wall a row too many is on, the scorer puts it on one without asking. The figures a
+        # gate reads are the same whichever it is; duplicated_lines and unpriced_with_match may differ, as the guide says (PR 579 G2 L18).
+        wall, row = self.wall, self.row
+        gates = ("covered_matched", "left_out", "quantity_agrees", "unit_agrees", "wrong_matches")
+        others = ("duplicated_lines", "unpriced_with_match")
+        for name, labels, lines, taken in (
+            # The 12 is a duplicate on the wall of 10 and a possible one on the wall nobody sized; it goes on the first.
+            ("a wall of 10 and one nobody sized", (wall(10), wall(None)), (row(10), row(10, "r9"), row(12, "r9")), 0),
+            # The 7 on the wall with only an unpriced line would leave none of the two unpriced; it goes on the other.
+            ("two walls nobody sized, one unpriced", (wall(None), wall(None)), (row(10, "r9"), row(10, None), row(7, "r9", "lot")), 0),
+        ):
+            with self.subTest(name):
+                read = {place: self.figures(labels, lines, [{0}, {1}, {place}]) for place in (0, 1)}
+                self.assertNotEqual(*({key: read[place][key] for key in others} for place in (0, 1)))
+                for listed, quoted in itertools.product(itertools.permutations(range(2)), itertools.permutations(range(3))):
+                    found = self.figures(tuple(labels[place] for place in listed), tuple(lines[at] for at in quoted))
+                    for place in (0, 1):
+                        self.assertEqual({key: found[key] for key in gates}, {key: read[place][key] for key in gates}, (listed, quoted))
+                    self.assertEqual({key: found[key] for key in others}, {key: read[taken][key] for key in others}, (listed, quoted))
 
     def test_objects_nobody_sized_each_get_the_line_that_can_only_be_theirs(self) -> None:
         labels = tuple(score.replace(self.wall(None), label_id=f"label-{number}") for number in (1, 2))
@@ -1721,8 +1760,19 @@ class RefusalTests(ScoreCase):
             return json.dumps({"previous_digest": None, **good, "jobs": [{**good["jobs"][0], "labels": [{**entry, **fields}]}]}).encode()
 
         comma = [*lines[:second], lines[second].replace(",", ""), *lines[second + 1:]]
+        # A field typed twice: JSON keeps the last one silently, so a second size or labels list would replace the first (PR 579 G2 L7).
+        size = next(index for index, text in enumerate(lines) if '"quantity"' in text)
+        size_twice = [*lines[:size + 1], lines[size].replace("2", "3"), *lines[size + 1:]]
+        end = lines.index("   ]")
+        labels_twice = [*lines[:end], "   ],", '   "labels": []', *lines[end + 1:]]
+        named_twice = [*lines[:second + 1], *[f'     "{CANARY}": 1,'] * 2, *lines[second + 1:]]
+        twice = "--labels file 1 holds one field twice in the same { } group, the second time at line"
         for name, content, said in (
             ("a missing comma", "\n".join(comma).encode(), f"--labels file 1 stops making sense as JSON at line {second + 2}, column"),
+            ("a size typed twice", "\n".join(size_twice).encode(), f"{twice} {size + 2}, column 6: keep one of them"),
+            ("a second labels list", "\n".join(labels_twice).encode(), f"{twice} {end + 2}, column 4: keep one of them"),
+            ("a field nobody knows, typed twice", "\n".join(named_twice).encode(), f"{twice} {second + 3}, column 6: keep one of them"),
+            ("a size typed twice in UTF-16", "\n".join(size_twice).encode("utf-16"), f"{twice} {size + 2}, column 6: keep one of them"),
             ("another encoding", "\n".join([*lines[:3], f'"{CANARY} caf\u00e9"']).encode("latin-1"), "--labels file 1 holds a character it cannot read at line 4"),
             ("no such file", None, "--labels file 1 cannot be opened"),
             ("a quantity of nothing", changed(quantity=0), "scope labels.jobs[0].labels[0].quantity must be a number above 0"),
