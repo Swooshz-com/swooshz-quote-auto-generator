@@ -13251,7 +13251,11 @@ function commitOutputEditor(editor, { commit = true } = {}) {
       renderPricingMatches(state.outputRows);
       return "unchanged";
     }
-    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) nextRow.pricing_authority = buildPricingAuthority("historical", nextRow);
+    // A price belongs to the row's wording, so new wording needs a price again. An Included row stays Included: it adds
+    // nothing whatever it says, and Included is one click away anyway (#569: edited standard service wording).
+    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) {
+      nextRow.pricing_authority = buildPricingAuthority(outputPriceAuthority(currentRow)?.variant === "included" ? "included" : "historical", nextRow);
+    }
   }
   // Consume before rerender, so synchronous focusout/change cannot replay.
   delete nextRow.deferred_pricing;
