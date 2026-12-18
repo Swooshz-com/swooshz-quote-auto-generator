@@ -63,6 +63,11 @@ const view = () => ({
   basis_agrees: JSON.stringify(state.quoteBasis) === JSON.stringify({ ...state.quoteBasis, ...quoteBasisFromSections(state.quoteBasisSections) }),
   decisions: state.standardServiceRows,
   saved: standardServiceDecisionsForSave(),
+  // Output, once a step has edited it: each row with its full authority, which the server checks again.
+  output_rows: state.outputRows.map((row) => ({
+    source_basis_line_id: row.source_basis_line_id, section: row.section, description: row.description, unit: row.unit,
+    pricing_keyword: row.pricing_keyword, price_mode: row.price_mode, pricing_authority: outputPriceAuthority(row),
+  })),
 });
 // A row given a catalog_price carries a catalogue pricing authority, as a priced analysis row does.
 const priced = ({ catalog_price: price, ...item }) => (price === undefined ? item : {
@@ -90,7 +95,8 @@ const ANSWERS = {
   failed: () => finished("failed", { status: "failed", errors: ["Synthetic failure."] }),
   blocked: () => finished("blocked", { status: "blocked", reason_code: "no_quote_basis", errors: ["Synthetic refusal."] }),
   ai_failed: () => finished("degraded", { source: "local", ai_failed: true, warnings: ["Synthetic warning."] }),
-  clarification: () => finished("completed", { blocking_clarification_questions: [{ id: "q1", question: "Synthetic question?" }], quote_basis_sections: [], line_items: [] }),
+  // As the server sends it (webapp/server.py, the draft result): questions come with an empty basis.
+  clarification: () => finished("completed", { blocking_clarification_questions: [{ id: "q1", question: "Synthetic question?" }], quote_basis: {}, quote_basis_sections: [], line_items: [] }),
   connection_lost: () => ({ ok: false, data: { fetch_failed: true } }),
   page_left: () => ({ aborted: true }),
 };
@@ -120,6 +126,16 @@ const reopen = async (saved) => {
   }, { forceQuoteView: true });
   if (restored !== true) throw new Error("the saved draft was not restored");
 };
+// An edit typed into an Output cell, committed by the page's own editor code. Output starts from the priced rows.
+const editOutput = ({ id, field, value }) => {
+  if (!state.outputRows.length) state.outputRows = state.lineItems.map(normalizeOutputRow);
+  const index = state.outputRows.findIndex((row) => row.source_basis_line_id === id);
+  const editor = { dataset: { outputEditorField: field, outputRow: String(index) }, value, isConnected: true,
+    setAttribute: () => {}, setCustomValidity: () => {}, closest: () => null };
+  activeOutputEditor = { editor, row: state.outputRows[index], revision: state.outputRevision,
+    denomination: outputPriceDenomination(state.outputRows[index]), staged: false };
+  if (commitOutputEditor(editor) !== "committed") throw new Error("the Output edit was not committed");
+};
 (async () => {
 const steps = [];
 for (const step of input.steps) {
@@ -129,6 +145,7 @@ for (const step of input.steps) {
   if (step.tag) setTag(step.tag.id, step.tag.tag);
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
+  if (step.edit) editOutput(step.edit);
   steps.push(view());
 }
 return { steps, rows: STANDARD_SERVICE_ROWS };

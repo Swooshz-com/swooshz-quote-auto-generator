@@ -161,7 +161,8 @@ const scenarios = {
       await flow.analyseAgain(cannedDraft([carpet(42), vinyl(8), counter(2), door(1), banner(6), spotlight(5)]));
       const { "Unmatched:synthetic-structures": asked } = await flow.basis();
       assert(JSON.stringify(asked) === JSON.stringify({ counter: ["AI Confirm", "2 nos."] }), "the line worded otherwise is not asked about again", asked);
-      // Every line is decided again here. That Confirm refuses while one is undecided is not checked: today it does not.
+      // Confirm waits until every line is decided again (#569), then the lines are decided.
+      await flow.confirmRefused();
       await flow.decideLine("counter", "Include");
       await flow.decideLine("door", "Include");
       await flow.run.tickOpenLines(flow.page);

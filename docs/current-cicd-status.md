@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-16
+Last updated: 2026-12-18
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -10,6 +10,20 @@ the three personal-data workflows (`personal-data-guard.yml`,
 `dependency-auto-merge.yml`, `blender-helper-updates.yml`, and the two Toolkit
 Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
 `toolkit-programme-sweep.yml`).
+
+Every workflow stays in the plain YAML that Toolkit's governance reader
+follows: no flow mappings such as `{}`, no anchors, aliases, tags or merge
+keys, and flow lists only of plain or quoted values on one line.
+`tests/test_workflow_yaml_subset.py` (run with the Python tests) fails on
+flow mappings, anchors, aliases, tags, merge keys, flow lists that span
+lines or whose items start with `[`, `{`, `&`, `*` or `!`, plain values
+holding `: ` or ending in `:`, characters other than printable ASCII,
+double-quoted values with a backslash, single-quoted values with a doubled
+quote, quoted values left open on their line, repeated keys, and block
+scalars where the reader reads the value (such as a job `name`). It covers only part of what
+the reader refuses: it passes, for example, `[a: b]` and `[?x]`, so a value
+it passes can still be one the reader cannot follow. One the reader cannot follow leaves Toolkit's branch protection,
+auto-merge and security rows unconfirmed.
 
 The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
 night on its own schedule (cron `23 19 * * *` UTC, 03:23 SGT) as the drift
@@ -164,7 +178,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - What it does: reads `blender_helper/dist.lock`, then Blender's release tags for the pinned series on projects.blender.org (Blender's own source host) and extensions.blender.org's add-on list for the pinned Blender on linux-x64. When there is a newer Blender patch in that series, a newer `.3ds` add-on, the add-on on the extensions site's block list (the site then leaves it out of the add-on list), or a pinned version no longer listed (pulled), it opens one tracking issue ("Blender helper: pinned Blender or .3ds add-on needs attention"), or updates the open one and comments on it when its text changed, so watchers are notified. Up to date: it writes nothing. A newer Blender series is not reported; moving series is a planned change.
 - Why release tags: download.blender.org answers some of GitHub's runners with a browser check (HTTP 403 on every path; 4 of 20 and 5 of 20 runners in two samples on 15 Dec 2026), while projects.blender.org and extensions.blender.org answered every one. Two limits come with reading tags only. A release that Blender builds but never tags is not noticed: the check says "Up to date." It is rare: 1 of the 147 Linux builds from 2.90 to 5.3 has no tag, Blender 3.3.15 (16 Jan 2024), so a check pinned to 3.3.14 would have stayed quiet until 3.3.16 was tagged on 20 Feb 2024. And a build pulled from download.blender.org whose tag stays is not noticed.
 - Failure: a listing or the lock it cannot read, or a failed issue step, fails the run (exit 2) with a one-line reason that names the HTTP status when the host refused; only those two hosts are read, over https, with redirects refused and answers capped at 8 MiB; it is never reported as up to date. A failed scheduled run is shown in the Actions tab and GitHub's usual failed-workflow notice.
-- Permissions: nothing at workflow level; the one job gets read-only contents and issue write, nothing else. Pinned checkout and Python actions, no persisted checkout credentials, the built-in token only (`GH_TOKEN` for the GitHub CLI), ten-minute timeout, one run at a time.
+- Permissions: nothing at workflow level (written as `permissions:` with `contents: none`, which leaves every permission at none; `{}` is outside the YAML Toolkit reads); the one job gets read-only contents and issue write, nothing else. Pinned checkout and Python actions, no persisted checkout credentials, the built-in token only (`GH_TOKEN` for the GitHub CLI), ten-minute timeout, one run at a time.
 - Not a required check. The update itself follows `docs/blender-helper.md` (Pinned outside files).
 
 ## Active Jobs
@@ -301,9 +315,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     server's output in the error when its server does not start or its draft
     and analysis check fails. The terminal run prints its server's output only
     when its server does not start.
-  - `Validate app: Python tests (N/5)` (`validate-python`): a matrix of five
+  - `Validate app: Python tests (N/6)` (`validate-python`): a matrix of six
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
-    N --of 5`, which discovers exactly as `python -m unittest discover -s tests`
+    N --of 6`, which discovers exactly as `python -m unittest discover -s tests`
     does, refuses when the discovered files differ from
     `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
     to legs by the measured times in `tests/test-times.json` (longest first into
@@ -318,7 +332,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
     `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all three succeeded. It
-    then runs `python scripts/check_ci_test_shards.py --of 5`, which fails unless
+    then runs `python scripts/check_ci_test_shards.py --of 6`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
     started every discovered test exactly once (tests a class or module set-up
@@ -421,7 +435,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
 - Runs the whole `python -m unittest discover -s tests` set without
-  validation-scope overrides, split into the five Python test legs and proved
+  validation-scope overrides, split into the six Python test legs and proved
   complete by the `Validate app` job, including fresh and saved
   Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
@@ -660,7 +674,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 
 ## Required Checks
 
-Three active repository rulesets (read 2026-12-14):
+Three active repository rulesets (read 2026-12-18):
 
 - `protect-main` (default branch): changes arrive through a pull request (merge
   commits only), the branch cannot be deleted, and four status checks from

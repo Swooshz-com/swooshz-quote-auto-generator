@@ -258,6 +258,30 @@ class StandardServiceRowsTest(unittest.TestCase):
         self.assertEqual(reopened["decisions"], {PM: "Include", WASTE: "Exclude"})
         self.assert_standard_rows(reanalysed, "Confirm", "Confirm")
 
+    def test_new_wording_in_output_keeps_an_included_row_included_and_a_priced_row_needs_its_price_again(self):
+        # #569: new wording on a ticked standard row dropped its Included authority, so Download Excel was refused
+        # with "Pricing review required ... Code: NEEDS_INPUT". A priced row still needs its price again after new wording.
+        reworded = "Lump sum for project management and site coordination"
+        steps = self.run_steps([
+            {"adopt": TITLED_SECTIONS},
+            {"tag": {"id": PM, "tag": "Include"}},
+            {"edit": {"id": PM, "field": "description", "value": reworded}},
+            {"edit": {"id": PM, "field": "unit", "value": "lot"}},
+            {"edit": {"id": "supervisor", "field": "description", "value": "On-site supervisor for build-up and dismantling"}},
+        ])["steps"]
+        rows = {row["source_basis_line_id"]: row for row in steps[-1]["output_rows"]}
+        pm, supervisor = rows[PM], rows["supervisor"]
+        self.assertEqual((pm["description"], pm["unit"], pm["price_mode"]), (reworded, "lot", "Included"))
+        self.assertEqual((pm["pricing_authority"]["variant"], pm["pricing_authority"].get("price")), ("included", 0))
+        self.assertEqual(supervisor["pricing_authority"]["variant"], "historical")
+        self.assertNotIn("price", supervisor["pricing_authority"])
+        # The server, which refuses an export whose rows it cannot trust, takes the reworded row's authority as is.
+        reference = {"detail": {"currency": "SGD"}}
+        for row, variant in ((pm, "included"), (supervisor, "historical")):
+            with self.subTest(row=row["source_basis_line_id"]):
+                checked = webapp.normalize_pricing_authority(row["pricing_authority"], row, reference_authority=reference)
+                self.assertEqual(checked["variant"], variant)
+
     def test_saved_record_is_read_strictly(self):
         result = self.run_steps([
             {"restore": {PM: "Include", WASTE: "=cmd"}},

@@ -34,6 +34,37 @@ export function syntheticPdf(pages) {
     + `trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF\n`, "latin1");
 }
 
+// The quote saves each browser sends, by client and by save route; the server takes 30 a minute on each route from one
+// client (POST_RATE_LIMITS and rate_limit_path_key in webapp/server.py). A run's total bounds its busiest minute however
+// fast the run goes. A browser with no address is the loopback client, shared by every such browser.
+export class QuoteSaveCounter {
+  constructor() {
+    this.sent = new Map();
+  }
+
+  static route(method, url) {
+    if (["GET", "HEAD", "OPTIONS"].includes(method)) return "";
+    const { pathname } = new URL(url);
+    if (["/api/quote-sessions", "/api/quote-sessions/pricing-selections", "/api/quote-sessions/line-decisions"].includes(pathname)) return pathname;
+    return /^\/api\/quote-sessions\/[A-Za-z0-9_-]+$/.test(pathname) ? "/api/quote-sessions/:id" : "";
+  }
+
+  count(address, method, url) {
+    const route = QuoteSaveCounter.route(method, url);
+    if (!route) return;
+    const key = (address || "loopback") + " " + route;
+    this.sent.set(key, (this.sent.get(key) || 0) + 1);
+  }
+
+  totals() {
+    return Object.fromEntries(this.sent);
+  }
+
+  most() {
+    return Math.max(0, ...this.sent.values());
+  }
+}
+
 export class SyntheticQuoteRun {
   constructor(name) {
     this.name = name;
@@ -41,6 +72,7 @@ export class SyntheticQuoteRun {
     this.browser = null;
     this.serverErr = "";
     this.pageErrors = [];
+    this.saves = new QuoteSaveCounter();
   }
 
   // storage "sqlite" keeps quotes with their owners in a database, as live does; "database" is live's own modes on the
@@ -140,6 +172,7 @@ export class SyntheticQuoteRun {
     boundary.assertClean();
     const exited = new Promise((resolve) => child.once("exit", resolve));
     if (child.exitCode === null) { child.kill(); await exited; }
+    this.saves = new QuoteSaveCounter();
     await this.startServer();
   }
 
@@ -149,6 +182,7 @@ export class SyntheticQuoteRun {
       ...(address ? { extraHTTPHeaders: { "X-Forwarded-For": address } } : {}) });
     const page = await context.newPage();
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
+    context.on("request", (request) => this.saves.count(address, request.method(), request.url()));
     await signIn(page, this.server.baseUrl, ...(operator ? ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"] : []));
     return page;
   }
@@ -164,7 +198,9 @@ export class SyntheticQuoteRun {
   }
 
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
-  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [] } = {}) {
+  // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
+  // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true } = {}) {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
@@ -182,12 +218,20 @@ export class SyntheticQuoteRun {
     const preset = this.companyPreset
       || await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
     await page.locator("#presetSelect").selectOption(preset);
-    await page.locator("#loadPresetButton").click();
-    await page.locator("#confirmProfileLoadButton").click();
+    if (loadCompany) {
+      await page.locator("#loadPresetButton").click();
+      await page.locator("#confirmProfileLoadButton").click();
+    }
     await page.locator("#headerLogoInput").setInputFiles({ name: this.name + "-logo.png", mimeType: "image/png", buffer: await this.png(page, 240, 96) });
     const company = [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"],
       ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]];
     for (const [selector, value] of company) await page.locator(selector).fill(value);
+    // Without Load the profile's own wording is not filled in: staff type what is still empty.
+    const unloaded = loadCompany ? [] : [["#acceptanceTextEditor", "Synthetic acceptance"], ["#companyDateLabelEditor", "Date:"],
+      ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"]];
+    for (const [selector, value] of unloaded) {
+      if (await page.locator(selector).evaluate((element) => !String(element.value ?? element.innerText ?? "").trim())) await page.locator(selector).fill(value);
+    }
     await page.locator("#sideNextButton").click();
     if (!startAnalysis) {
       await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });

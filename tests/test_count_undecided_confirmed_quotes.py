@@ -106,6 +106,8 @@ UNCONFIRMED_PRICE = {"custom_pricing": True}
 CONFIRMED_PRICE = {"custom_pricing": True, "custom_confirmed": True}
 BOOTH_SIZE = {"tag": "Confirm", "text": "Booth size 6m x 6m"}
 TEXT_BASIS = {"platform": f"Include: Platform {CANARY}\nConfirm: Finish {CANARY}"}
+# Saved only as text under a heading outside the app's six: the app shows none of it (PR 580 G2 L5).
+OTHER_HEADING_BASIS = {"stand-notes": f"Include: Platform {CANARY}\nConfirm: Finish {CANARY}"}
 HIT_LINES = [line("a", "Include"), line("b", "Confirm"), line("c", "Custom", **UNCONFIRMED_PRICE)]
 # (case, the saved quote, the groups it belongs to with the number of lines)
 CASES: list[tuple[str, dict, dict[str, int]]] = [
@@ -117,6 +119,7 @@ CASES: list[tuple[str, dict, dict[str, int]]] = [
          line("spotlight", "Confirm"), line("standard-project-management-fee", "Include"), line("standard-waste-disposal", "Include")],
         [row("door"), row("standard-project-management-fee"), row("standard-waste-disposal")], downloadFile=EXCEL),
      {"maybe_under_quoted": 3}),
+    ("confirmed, an undecided line and no Output rows left", draft([line("a", "Confirm")], [], downloadFile=EXCEL), {"maybe_under_quoted": 1}),
     ("an undecided line with its row", draft([line("a", "Confirm")], [row("a")]), {}),
     ("a row linked by the line's source id", draft([line("a", "Confirm", source_line_item_id="src-a")], [row("src-a")]), {}),
     ("all decided", draft([line("a", "Include"), line("b", "Custom", **CONFIRMED_PRICE)], [row("a"), row("b")]), {}),
@@ -142,7 +145,11 @@ CASES: list[tuple[str, dict, dict[str, int]]] = [
     ("a text-only basis, not confirmed, with a PDF", draft(None, None, confirmed=False, quoteBasis=TEXT_BASIS, pdfFile=PDF), {"text_only_basis": 1}),
     ("a text-only basis, only the first Output left", draft(None, None, confirmed=False, quoteBasis=TEXT_BASIS, originalOutputRows=[row(None)]),
      {"text_only_basis": 1}),
+    ("a text-only basis under another heading", draft(None, [row(None)], quoteBasis=OTHER_HEADING_BASIS), {"text_only_basis": 2}),
+    ("a text-only basis under another heading beside an app heading", draft(None, [row(None)], quoteBasis={**TEXT_BASIS, **OTHER_HEADING_BASIS}),
+     {"text_only_basis": 3}),
     ("a text-only basis, all decided", draft(None, [row(None)], quoteBasis={"platform": "Include: Platform"}), {}),
+    ("a text-only draft under another heading, with no Output", draft(None, None, confirmed=False, quoteBasis=OTHER_HEADING_BASIS), {}),
     ("a text-only draft with no Output", draft(None, None, confirmed=False, quoteBasis=TEXT_BASIS), {}),
     ("an undecided line with no id", draft([line("a", "Include"), line(None, "Confirm")], [row("a")]), {"unsure": 1}),
     ("no id on one line and a missing row for another", draft([line("a", "Confirm"), line(None, "Confirm")], [row("c")]),
@@ -171,9 +178,21 @@ class CountTests(unittest.TestCase):
         confirmed = sum(state["basisConfirmed"] for _case, state, _groups in CASES)
         self.assertEqual((self.report["confirmed_quotes"], self.report["not_confirmed_quotes"]), (confirmed, len(CASES) - confirmed))
         under, text_only = self.report["maybe_under_quoted"], self.report["text_only_basis"]
-        self.assertEqual((under["quotes"], under["with_excel"], under["with_pdf"], under["with_excel_or_pdf"]), (4, 2, 0, 2))
-        self.assertEqual((text_only["quotes"], text_only["with_excel"], text_only["with_pdf"], text_only["with_excel_or_pdf"]), (3, 0, 1, 1))
-        self.assertEqual([entry["confirmed"] for entry in text_only["listed"]], [True, False, False])
+        self.assertEqual((under["quotes"], under["with_excel"], under["with_pdf"], under["with_excel_or_pdf"]), (5, 3, 0, 3))
+        self.assertEqual((text_only["quotes"], text_only["with_excel"], text_only["with_pdf"], text_only["with_excel_or_pdf"]), (5, 0, 1, 1))
+        self.assertEqual([entry["confirmed"] for entry in text_only["listed"]], [True, False, False, True, True])
+
+    def test_a_text_only_basis_counts_each_undecided_line(self) -> None:
+        # PR 609 G2 L3: a text-only basis comes back as one entry holding all its undecided lines, so counting entries
+        # instead of lines would print 1 for both quotes below.
+        two_undecided = {"platform": f"Confirm: Wall {CANARY}\nConfirm: Floor {CANARY}\nInclude: Lamp {CANARY}"}
+        for case, basis, lines in (
+            ("two undecided lines", two_undecided, 2),
+            ("two undecided lines and one under a heading the app does not show", {**two_undecided, "stand-notes": f"Include: Platform {CANARY}"}, 3),
+        ):
+            with self.subTest(case):
+                report = count_records({quote_id(1): saved(draft(None, [row(None)], quoteBasis=basis))})
+                self.assertEqual(groups_of(report, quote_id(1)), {"text_only_basis": lines})
 
     def test_a_published_file_counts_when_the_draft_no_longer_holds_it(self) -> None:
         # A quantity edit, a possible match or Reset Draft clears Output and the draft's files; the record keeps the published Excel.
@@ -347,6 +366,68 @@ class CommandTests(unittest.TestCase):
         self.assertIn("not that every under-quoted quote was found", how_to_read["complete"])
         self.assertEqual(set(how_to_read), {"complete", *count.GROUPS, "not_found_decided_later", "not_found_deleted", "not_found_cleared", "lines"})
 
+    def test_every_group_lists_every_quote_on_screen_and_in_the_report(self) -> None:
+        # PR 580 G2 L8: a group left off the screen, or a list cut short, must fail. 25 quotes per group, more than a screen.
+        shapes = {
+            "maybe_under_quoted": draft([line("a", "Confirm")], [row("b")]),
+            "maybe_not_confirmed_now": draft([line("a", "Confirm")], [row("b")], confirmed=False),
+            "cannot_tell": draft([line("a", "Confirm")], [], confirmed=False, downloadFile=EXCEL),
+            "text_only_basis": draft(None, [row(None)], quoteBasis=TEXT_BASIS),
+            "unsure": draft([line(None, "Confirm")], [row("b")]),
+        }
+        self.assertEqual(set(shapes), set(count.GROUPS))
+        ids = {group: [quote_id(100 * number + index) for index in range(25)] for number, group in enumerate(count.GROUPS, start=1)}
+        self.records = {quote_id: saved(shapes[group]) for group in count.GROUPS for quote_id in ids[group]}
+        code, out, _err = self.run_main()
+        self.assertEqual(code, 0)
+        report = json.loads(self.out.read_text(encoding="utf-8"))
+        lines = out.splitlines()
+        for group in count.GROUPS:
+            with self.subTest(group):
+                self.assertEqual([entry["quote_id"] for entry in report[group]["listed"]], ids[group])
+                self.assertEqual(report[group]["quotes"], 25)
+                heading = lines.index(f"{group}: 25 quotes, {25 if group == 'cannot_tell' else 0} with an Excel or PDF")
+                self.assertEqual(lines[heading + 1:heading + 26], [f"  {quote_id}: 1 lines" for quote_id in ids[group]])
+
+    def test_the_limits_are_worded_as_reviewed(self) -> None:
+        # PR 580 G2 L8: "maybe" must not become "were under-quoted", and no limit may say the opposite. Owner-facing wording;
+        # change it only with a review of what it now means.
+        self.assertEqual(count.HOW_TO_READ, {
+            "complete": "Exit 0 means every saved quote was read, not that every under-quoted quote was found.",
+            "maybe_under_quoted": "maybe_under_quoted: confirmed, and an undecided line has no Output row. "
+                                  "Maybe, because staff may have left it out on purpose.",
+            "maybe_not_confirmed_now": "maybe_not_confirmed_now: the same, but not confirmed now. "
+                                       "Maybe, because the line may also have been added later, or the quote may be a copy nobody confirmed.",
+            "cannot_tell": "cannot_tell: has an Excel or PDF, but its Output rows are gone, so the count cannot tell what they held. "
+                           "Open the file to see.",
+            "text_only_basis": "text_only_basis: the basis is saved only as text, with an undecided line or with lines under headings "
+                               "the app does not show, so no line can be matched to Output.",
+            "unsure": "unsure: an undecided line cannot be matched to an Output row for certain.",
+            "not_found_decided_later": "Not found: a quote whose undecided lines were all decided or taken off later, confirmed again "
+                                       "or not, even if a short Excel or PDF went out.",
+            "not_found_deleted": "Not found: a quote deleted since.",
+            "not_found_cleared": "Not found: a quote whose Output was cleared and that has no Excel or PDF on record.",
+            "lines": "Lines are those undecided now, and for text_only_basis also every line under a heading the app does not show, "
+                     "decided or not: more may have been missing. An Excel or PDF may be older or newer than the missing line.",
+        })
+
+    def test_the_text_only_number_is_what_the_output_says_it_counts(self) -> None:
+        # PR 609 G2 L1, the reviewer's probe: only Include lines under a heading the app does not show still print a number,
+        # so the output must say that for text_only_basis the number counts every such line, decided or not.
+        self.records = {
+            quote_id(1): saved(draft(None, [row(None)], quoteBasis={"stand-notes": "Include: Platform\nInclude: Wall"})),
+            quote_id(2): saved(draft(None, [row(None)], quoteBasis={"stand-notes": "Include: Platform", "platform": "Confirm: Finish"})),
+        }
+        code, out, _err = self.run_main()
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        heading = lines.index("text_only_basis: 2 quotes, 0 with an Excel or PDF")
+        # Quote 1: no undecided line, two hidden lines. Quote 2: one undecided line, one hidden line.
+        self.assertEqual(lines[heading + 1:heading + 3], [f"  {quote_id(1)}: 2 lines", f"  {quote_id(2)}: 2 lines"])
+        meaning = [line for line in lines if line.startswith("Lines are ")]
+        self.assertEqual(len(meaning), 1, lines)
+        self.assertIn("for text_only_basis also every line under a heading the app does not show, decided or not", meaning[0])
+
     def test_a_record_with_no_saved_quote_is_named_on_screen(self) -> None:
         self.records = {quote_id(7): saved(None, "xlsx")}
         code, out, _err = self.run_main()
@@ -407,6 +488,32 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ReportRefused", err)
         self.assertFalse(self.out.exists())
+
+
+class RunbookTests(unittest.TestCase):
+    """The release runbook runs the count, and the steps that need the newer guard, from a main checkout (PR 580 G2 L6, L7)."""
+
+    runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
+
+    def test_the_count_uses_the_full_output_path_from_a_main_checkout(self) -> None:
+        step = self.runbook.split("**Count the past quotes the Confirm bug may have under-quoted**", 1)[1].split("\n   - On the branch,", 1)[0]
+        block = step.split("```powershell\n", 1)[1].split("```", 1)[0].splitlines()
+        commands = [text.strip() for text in block if text.strip()]
+        self.assertTrue(commands[0].startswith('$out = (Resolve-Path "_tmp\\deploy-$short-out").Path'), commands[0])
+        self.assertEqual(commands[1], "Push-Location <a checkout of main>")
+        self.assertIn("python scripts\\count_undecided_confirmed_quotes.py", commands[3])
+        self.assertEqual(commands[-1], "Pop-Location")
+        # No step sets the output folder as a relative path, which a second checkout would not find.
+        self.assertNotIn('$out = "_tmp', self.runbook)
+
+    def test_the_steps_that_need_the_newer_guard_are_named(self) -> None:
+        note = self.runbook.split("- **A candidate with older guard scripts**", 1)[1].split("\n### ", 1)[0]
+        # PR 609 G2 L2: only the list itself, not the note's `git diff` command, which names two of the scripts too.
+        main_part, candidate_part = note.split("Then run these from a checkout of `main`", 1)[1].split("Run `run-migrator --step pre-apply`", 1)
+        for step in ("scripts/neon_branch_guard.py", "set-service", "run-migrator --step check", "scripts/copy_live_objects_to_rehearsal.py",
+                     "past-quotes count"):
+            self.assertIn(step, " ".join(main_part.split()))
+        self.assertIn("only\n  from the candidate's own checkout", candidate_part)
 
 
 class PostgresTests(unittest.TestCase):
