@@ -39,6 +39,7 @@ MODEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._/-
 SUPPORTED_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 PROVIDER_PATTERN = re.compile(r"[a-z0-9][a-z0-9_/-]{0,99}")
 
+
 def input_tokens_value(raw: Any) -> int | None:
     """A route's input size in tokens, or None when the value is not exactly the shape above."""
     return int(raw) if isinstance(raw, str) and INPUT_TOKENS_PATTERN.fullmatch(raw) else None

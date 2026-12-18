@@ -10,6 +10,7 @@ from tests import test_webapp as existing
 from tests.test_openai_draft_request_contract import synthetic_pdf
 
 webapp = existing.webapp
+from webapp import draft_input_budget  # noqa: E402
 trade_know_how = webapp.trade_know_how
 
 
@@ -93,15 +94,15 @@ class DraftPromptPackTest(unittest.TestCase):
     def pack_tip(self):
         return trade_know_how.active_pack().general_tips[0]
 
-    def test_draft_prompt_carries_the_pack_and_none_leaves_it_out(self):
+    def test_draft_prompt_carries_the_pack_and_is_never_built_without_one(self):
         payload = self.payload()
         tip = self.pack_tip()
         with_pack = existing.draft_prompt(payload)
-        without = existing.draft_prompt(payload, trade_know_how_pack=None)
         self.assertIn(tip, with_pack)
         self.assertIn("Trade know-how for exhibition booths", with_pack)
-        self.assertNotIn(tip, without)
-        self.assertNotIn("Trade know-how for", without)
+        # PR 534 G2 L4: no draft runs without a pack, so the builder has no path that leaves the tips out.
+        with self.assertRaises(AttributeError):
+            existing.draft_prompt(payload, trade_know_how_pack=None)
         # The pack text is instructions before the quote context, never inside its JSON.
         self.assertLess(with_pack.index(tip), with_pack.index("Quote context JSON: "))
 

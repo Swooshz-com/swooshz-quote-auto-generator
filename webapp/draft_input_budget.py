@@ -3,7 +3,7 @@
 Owner (14 Dec 2026, INT-SQAG-202612140001): the pricing reference size stop follows the draft route's own input
 size in tokens (OPENROUTER_DRAFT_INPUT_TOKENS, OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS): the catalogue may use
 (input size - DRAFT_INPUT_RESERVE_TOKENS) * DRAFT_CHARS_PER_TOKEN characters. Each estimate errs towards stopping
-early rather than overflowing the model. Kept apart from the server so `scripts/check_release_settings.py` checks a
+early rather than overflowing the model. Kept apart from the server so the release check under `scripts/` tests a
 recorded input size against the same reserve without loading the app.
 """
 

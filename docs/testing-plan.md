@@ -2109,7 +2109,9 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   less stops it, for each mode on its own key. A route at or below the reserve
   is a configuration error, never the too-large message.
   `tests.test_openrouter_gateway` checks both keys are required whole numbers
-  on the draft routes only.
+  on the draft routes only. `tests.test_release_settings` checks the release
+  record refuses a size the app would not accept, or one at or below the
+  reserve.
 - A reference whose prompt rows pass that limit stops the draft
   before any AI call: the failed job carries the fixed staff `limit_message`
   with its support reference, and the log holds the stage, reason and counts
@@ -2133,8 +2135,8 @@ change to a pack file, the loader, the draft prompt or the guard.
   multi-line or over-long tip, too many tips, a bad id or version, or an id
   that differs from the file name is refused.
 - The prompt the mocked provider receives carries every tip in a full draft,
-  single-pass and batched synthesis; `trade_know_how_pack=None` leaves the
-  tips out; the forensic summary keeps `trade_know_how` (pack id and sha256),
+  single-pass and batched synthesis; no draft prompt is built without a pack;
+  the forensic summary keeps `trade_know_how` (pack id and sha256),
   no tip text.
 - A second synthetic pack (interior) made active changes the prompt with no
   code change.
@@ -2156,12 +2158,15 @@ draft reply passes (single-pass, batched, Re-analyse, the Quotation API draft
 step and the applied Known details size). Run
 `python -m unittest tests.test_duplicate_rows tests.test_duplicate_rows_browser`
 after any change to draft normalisation, the observation, synthesis or draft
-prompts, the finding text or the Analysis Findings list.
+prompts, the note's wording, the Analysis Findings list, or what Reset, a
+refresh, reopening or Known details restores.
 
 - Two lines with the same pricing reference row (or none), the same words and
   the same quantity and unit are both kept with their rows and prices; each
-  line's AI confidence drops to 50 and one "Possible duplicate" note quoting
-  the line goes into the Quote Basis card's Analysis Findings list. The
+  line's AI confidence drops to 50 and one note naming the lines by id goes
+  into the draft's `analysis_findings` (its one carrier). The page words it as
+  "Possible duplicate" from the lines as they stand, in the Quote Basis card's
+  Analysis Findings list, so no saved draft holds wording that can go stale. The
   forensic `pricing_draft_counts.duplicate_rows_flagged` counts the extra rows
   (no text).
 - Not flagged: two counters whose text says where each stands, one row with
@@ -2181,7 +2186,11 @@ prompts, the finding text or the Analysis Findings list.
   is offered once and a matching AI suggestion is dropped, on analysis and
   Re-analyse.
 - The rendered check `node scripts/playwright-duplicate-rows.mjs` (owner-UAT mock
-  harness, no paid AI) shows the note under Analysis Findings and 50% on both
+  harness, no paid AI) follows the note through its lines' changes, reading the
+  page and the saved draft at each stage: one of the pair excluded, reopened in
+  another browser, ticked back in, one quantity changed and then both alike,
+  Reset, a refresh while the analysis runs, one of three excluded, and a Known
+  details size applied. It also shows the note under Analysis Findings and 50% on both
   duplicated lines, 90% on two lines that say where each stands, every row kept
   and the standard rows once each, after analysis, after reopening in another
   browser and after Re-analyse.
