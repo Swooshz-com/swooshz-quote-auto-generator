@@ -45,7 +45,7 @@ const subject = new LocalWorkbookReceipt(child, dataRoot, outputRoot);
 try {
   const receipt = await subject.committed(session, job, exported);
   assert.equal(receipt.url, url);
-  const download = {url: () => 'http://127.0.0.1:17' + url, suggestedFilename: () => 'quotation.xlsx'};
+  const download = {url: () => 'blob:http://127.0.0.1:17/0f8e2c1a-5b7d-4e3f-9a6b-1c2d3e4f5a6b', suggestedFilename: () => 'quotation.xlsx'};
   const line = code => `127.0.0.1 - - [synthetic] "GET ${url} HTTP/1.1" ${code} -\n`;
   // A prior response cannot supply the new browser download's HTTP observation.
   child.stderr.emit('data', line(404));
@@ -83,7 +83,9 @@ try {
   await fs.writeFile(generatedFile, bytes);
   for (const [record, content] of [
     [{...download, suggestedFilename: () => 'other.xlsx'}, bytes],
-    [{...download, url: () => 'http://127.0.0.1:18' + url}, bytes],
+    [{...download, url: () => 'blob:http://127.0.0.1:18/0f8e2c1a-5b7d-4e3f-9a6b-1c2d3e4f5a6b'}, bytes],
+    // A link the browser followed itself: the page never read it, so a refusal would have said nothing.
+    [{...download, url: () => 'http://127.0.0.1:17' + url}, bytes],
     [download, Buffer.from('wrong bytes')],
   ]) await assert.rejects(subject.browserDownload(receipt, record, content, 'http://127.0.0.1:17', sequence));
   await assert.rejects(subject.browserDownload(receipt, download, bytes, 'http://127.0.0.1:17', 0), /did not serve/);
