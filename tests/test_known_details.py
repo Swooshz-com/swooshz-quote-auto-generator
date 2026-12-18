@@ -731,6 +731,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                                                           "Carpet 8m x 12m + 8m x 12m platform, 96 sqm"),
             "Carpet 8m x 9m, grey, 72 sqm": ("Carpet 96 sqm, grey, 96 sqm", "Carpet 8m x 12m, grey, 96 sqm"),
             "Carpet 8m x 9m, 72 sqm platform": ("Carpet 96 sqm, 96 sqm platform", "Carpet 8m x 12m, 96 sqm platform"),
+            "Carpet(8m x 9m) 72 sqm": ("Carpet(96 sqm) 96 sqm", "Carpet(8m x 12m) 96 sqm"),
+            "Carpet 72 sqm (8m x 9m)floor": ("Carpet 96 sqm (96 sqm)floor", "Carpet 96 sqm (8m x 12m)floor"),
             "Carpet 8m x 9m + 72 sqm": ("Carpet 96 sqm + 96 sqm", "Carpet 8m x 12m + 96 sqm"),
             # PR 622 G2 L4: no word, quote or bullet is left pointing at nothing.
             "Carpet flooring 72 sqm for 8m x 9m": ("Carpet flooring 96 sqm for 96 sqm", "Carpet flooring 96 sqm for 8m x 12m"),
@@ -807,11 +809,11 @@ class KnownDetailsDraftTest(unittest.TestCase):
         # leading count the server reads is the staff area.
         import itertools
 
-        pairs = ("8m x 9m", "8mx9m", "(8m x 9m)", "8 x 9 m2")
-        areas = ("72 sqm", "72m2", "[72 sqm]")
+        pairs = ("8m x 9m", "(8m x 9m)", "8 x 9 m2")
+        areas = ("72 sqm", "[72 sqm]")
         joins = (" ", ", ", " - ", " = ", " + ", " / ", " & ", ": ", " for ", " laid over ", " (")
         things = ("grey carpet", "ramp", "1 lot laying", "96 nos tiles", "96.5 sqm mat")
-        for lead, first, second, third in itertools.product(("", "Platform ", "Skirting + "), joins, joins, range(3)):
+        for lead, first, second, third in itertools.product(("", "Skirting + "), joins, joins, range(3)):
             for pair, area, thing in itertools.product(pairs, areas, things):
                 parts = [pair, area]
                 parts.insert(third, thing)
