@@ -11,6 +11,7 @@ from tests import test_webapp as fixtures
 
 class StandardServiceRowsBrowserTest(unittest.TestCase):
     def test_rows_offered_once_confirm_after_reset_and_reanalyse_kept_on_reopen_and_ticked_row_reaches_the_workbook(self):
+        # The ticked row keeps Included after new wording in Output and reaches the workbook in it (#569).
         # Reset Draft, also after the Dashboard and Modify, returns both rows to Confirm (INT-SQAG-202611200003),
         # and so does Re-Analyse (INT-SQAG-202612170011).
         # unittest discovery is a required CI gate after Chromium installation; a missing
@@ -40,9 +41,12 @@ class StandardServiceRowsBrowserTest(unittest.TestCase):
             'decisions': [['standard-project-management-fee', 'Include'], ['standard-waste-disposal', 'Exclude']],
             'output': 'included',
         })
-        # The ticked row prints once as Included (adding nothing); the crossed row and missing exclusions fail
-        # the workbook check.
-        self.assertIn({'id': 'standard-project-management-fee', 'description': 'Lump sum for project management',
+        # New wording in Output keeps the ticked row Included, so Download Excel is not refused (#569).
+        self.assertEqual(evidence['standardServiceRowsReworded'], {'output': 'included', 'amount': 'Included'})
+        # The ticked row prints once, in its new wording, as Included (adding nothing); the crossed row and
+        # missing exclusions fail the workbook check.
+        self.assertIn({'id': 'standard-project-management-fee',
+                       'description': 'Lump sum for project management and site coordination',
                        'quantity': '1 nos', 'amount': 'Included'}, evidence['xlsx']['expectedRows'])
         self.assertEqual(json.loads(evidence['xlsx']['validator'])['bad'], [])
 

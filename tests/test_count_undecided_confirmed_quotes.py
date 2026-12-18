@@ -182,6 +182,18 @@ class CountTests(unittest.TestCase):
         self.assertEqual((text_only["quotes"], text_only["with_excel"], text_only["with_pdf"], text_only["with_excel_or_pdf"]), (5, 0, 1, 1))
         self.assertEqual([entry["confirmed"] for entry in text_only["listed"]], [True, False, False, True, True])
 
+    def test_a_text_only_basis_counts_each_undecided_line(self) -> None:
+        # PR 609 G2 L3: a text-only basis comes back as one entry holding all its undecided lines, so counting entries
+        # instead of lines would print 1 for both quotes below.
+        two_undecided = {"platform": f"Confirm: Wall {CANARY}\nConfirm: Floor {CANARY}\nInclude: Lamp {CANARY}"}
+        for case, basis, lines in (
+            ("two undecided lines", two_undecided, 2),
+            ("two undecided lines and one under a heading the app does not show", {**two_undecided, "stand-notes": f"Include: Platform {CANARY}"}, 3),
+        ):
+            with self.subTest(case):
+                report = count_records({quote_id(1): saved(draft(None, [row(None)], quoteBasis=basis))})
+                self.assertEqual(groups_of(report, quote_id(1)), {"text_only_basis": lines})
+
     def test_a_published_file_counts_when_the_draft_no_longer_holds_it(self) -> None:
         # A quantity edit, a possible match or Reset Draft clears Output and the draft's files; the record keeps the published Excel.
         cleared = draft([line("a", "Include"), line("b", "Confirm")], [], confirmed=False)
