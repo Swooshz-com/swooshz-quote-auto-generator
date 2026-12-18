@@ -5,9 +5,10 @@ under .github/workflows with a reader that follows only plain YAML. A value it c
 makes the whole file unreadable to it, and the governance setup then shows those settings as
 out of date or not read: `permissions: {}` in blender-helper-updates.yml did that (#605).
 
-This check rejects the values that reader refuses: a flow mapping (`{}` or `{a: b}`), an
-anchor, alias, tag or merge key, and a flow list that does not close on its line or holds
-anything but plain or quoted scalars. Plain flow lists such as `[main]` or
+This check rejects some of the values that reader refuses: a flow mapping (`{}` or `{a: b}`),
+an anchor, alias, tag or merge key, and a flow list that does not close on its line or nests
+a list, mapping, anchor, alias or tag. The reader refuses more than this (for example
+`[a: b]` or `[?x]`), so passing here does not prove a value is readable. Plain flow lists such as `[main]` or
 `[opened, synchronize]` and an empty `[]` are inside the subset and stay allowed, and text
 inside a block scalar (`run: |`) is never read as YAML. Write `permissions: {}` as
 `permissions:` with `contents: none` on the next line: once one permission is named, GitHub
