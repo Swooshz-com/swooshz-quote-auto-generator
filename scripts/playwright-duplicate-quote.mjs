@@ -10,8 +10,8 @@ import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-// Two parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const part = process.argv[2] === "reanalysed" ? "reanalysed" : "finished";
+// Three parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
+const part = ["reanalysed", "later"].includes(process.argv[2]) ? process.argv[2] : "finished";
 const run = new SyntheticQuoteRun("duplicate-quote-" + part);
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const lines = [
@@ -45,6 +45,21 @@ const reanalysis = { raw: {
     { source_basis_line_id: "edging-2", section: "Synthetic Floors", description: "Curved lounge edging with inlay", quantity: 4, unit: "nos", pricing_keyword: "" },
     { source_basis_line_id: "spotlight-2", section: "Synthetic Lighting And AV", description: "nos. synthetic spotlight 6 inch", quantity: 10, unit: "nos", pricing_keyword: lines[1].keyword },
     { source_basis_line_id: "chair-2", section: "Synthetic Rentals", description: "nos. synthetic cafe chair", quantity: 6, unit: "nos", pricing_keyword: lines[2].keyword },
+  ],
+} };
+// A quote with a line the catalogue does not have (its price is left for later) and catalogue lines staff re-word, then
+// price by hand or set Included.
+const withLaterLine = { raw: {
+  ...scenario.raw,
+  quote_basis_sections: [
+    { id: "synthetic-floors", title: "Synthetic Floors", lines: [
+      ...scenario.raw.quote_basis_sections[0].lines,
+      { id: "edging", tag: "Include", text: "Curved lounge edging with inlay", quantity: 4, unit: "nos", confidence_pct: 90, pricing_keyword: "" }] },
+    ...scenario.raw.quote_basis_sections.slice(1),
+  ],
+  line_items: [
+    ...scenario.raw.line_items,
+    { source_basis_line_id: "edging", section: "Synthetic Floors", description: "Curved lounge edging with inlay", quantity: 4, unit: "nos", pricing_keyword: "" },
   ],
 } };
 const result = {};
@@ -328,11 +343,95 @@ const cases = {
     assert((await fs.readdir(path.join(run.dirs.data, "quote-sessions"))).length === sessionsBefore
       && JSON.stringify((await run.record(reId)).draft_state.outputRows) === reRecord, "a refused copy was saved or changed its source");
     result.refused = refused.match(/Code: [A-Z_]+\./)?.[0];
+    // The page no longer holds the refused copy: a reload opens the Dashboard, not a quote nobody saved.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+    const reloaded = await page.evaluate(() => ({ view: state.activeAppView, quote: state.quoteSessionId, rows: state.lineItems.length }));
+    assert(reloaded.view === "dashboard" && !reloaded.quote && !reloaded.rows, "a refused copy is still on the page after a reload", reloaded);
+  },
+
+  async later(page) {
+    // A line the catalogue does not have is left to price later, and a catalogue line is re-worded and priced by hand.
+    // Each copy keeps both as its source has them, on receipts the server issues for the copy itself.
+    const rowOf = (draft, list, lineId) => (draft[list] || []).find((row) => row.source_basis_line_id === lineId) || {};
+    const receipt = /^[0-9a-f]{64}$/;
+    const laterOnScreen = () => page.evaluate(() => {
+      const index = state.outputRows.findIndex((row) => row.source_basis_line_id === "edging");
+      return { deferred: outputPricingIsDeferred(state.outputRows[index]), errors: outputRowsValid().errors,
+        download: document.querySelector("#sideDownloadButton").getAttribute("aria-disabled") === "true" ? document.querySelector("#sideDownloadButton").title : "on" };
+    });
+    const copyMatches = async (sourceId, copyId, what) => {
+      const differs = copiedQuoteStateDifferences(await run.record(sourceId), await run.record(copyId));
+      assert(!differs.length, what + " differs from its source", differs);
+    };
+    await run.buildToBasis(page);
+    const sourceId = await page.evaluate(() => state.quoteSessionId);
+    await idle(page);
+
+    // Copied before Confirm, with the line not ticked yet: the copy's own tick and Confirm leave it to price later.
+    const earlyCopyId = await duplicate(page, sourceId);
+    const sourceOffer = rowOf((await run.record(sourceId)).draft_state, "lineItems", "edging").unmatched_pricing_offer;
+    const copyOffer = rowOf((await run.record(earlyCopyId)).draft_state, "lineItems", "edging").unmatched_pricing_offer;
+    assert(receipt.test(sourceOffer || ""), "the source has no offer to price its line later", sourceOffer);
+    assert(receipt.test(copyOffer || "") && copyOffer !== sourceOffer, "the copy has no price-later offer of its own", { copyOffer, sourceOffer });
+    await copyMatches(sourceId, earlyCopyId, "the copy made before Confirm");
+    await run.openDashboardQuote(page, earlyCopyId);
+    await toOutput(page);
+    const early = await laterOnScreen();
+    assert(early.deferred && !early.errors.length && early.download === "on", "a copy made before Confirm asks for the price its source leaves for later", early);
+    await downloadExcel(page, "early-copy.xlsx");
+
+    // The finished source: the line left for later, the spotlight re-worded and priced by hand.
+    await toDashboard(page);
+    await run.openDashboardQuote(page, sourceId);
+    await toOutput(page);
+    await typeInOutput(page, "chair", "description", "Cafe chairs, white, by the counter");
+    await typeInOutput(page, "chair", "unit_price_override", "Included");
+    await typeInOutput(page, "spotlight", "description", "Warm white spotlights along the fascia");
+    await typeInOutput(page, "spotlight", "unit_price_override", "41.5");
+    const source = await quoteOnScreen(page);
+    const sourceLater = await laterOnScreen();
+    assert(sourceLater.deferred && !sourceLater.errors.length, "the source does not leave its line to price later", sourceLater);
+    const copyId = await duplicate(page, sourceId);
+    assert(copyNotices.at(-1) === COPIED_WITHOUT_FILES, "a copy with a line to price later was said not to be ready", copyNotices.at(-1));
+    const sourceDraft = (await run.record(sourceId)).draft_state;
+    const copyDraft = (await run.record(copyId)).draft_state;
+    const reference = (draft) => ["pricing_keyword", "catalog_description", "pricing_reference_description", "catalog_unit_price"]
+      .map((key) => rowOf(draft, "outputRows", "spotlight")[key]);
+    assert(reference(sourceDraft).every(Boolean), "the source's re-worded row has no catalogue reference", reference(sourceDraft));
+    assert(JSON.stringify(reference(copyDraft)) === JSON.stringify(reference(sourceDraft)), "the copy's re-worded row lost its catalogue reference",
+      { copy: reference(copyDraft), source: reference(sourceDraft) });
+    await copyMatches(sourceId, copyId, "the copy of a quote with a line to price later");
+    await run.openDashboardQuote(page, copyId);
+    const copy = await quoteOnScreen(page);
+    const later = await laterOnScreen();
+    assert(copy.step === "output" && JSON.stringify(copy.output) === JSON.stringify(source.output) && later.deferred && !later.errors.length && later.download === "on",
+      "the copy asks for a price its source leaves for later", { copy: copy.output, source: source.output, later });
+    await downloadExcel(page, "later-copy.xlsx");
+    // A copy of the copy keeps it too, and its line can be priced without a new analysis.
+    const secondId = await duplicate(page, copyId);
+    await copyMatches(copyId, secondId, "the copy of a copy");
+    await run.openDashboardQuote(page, secondId);
+    assert((await laterOnScreen()).deferred, "a copy of a copy asks for the price");
+    await typeInOutput(page, "edging", "unit_price_override", "125");
+    const priced = await page.evaluate(() => effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === "edging")));
+    assert(priced === 125 && !(await laterOnScreen()).errors.length, "the line left for later cannot be priced in the copy", priced);
+    // A row re-worded but not priced yet keeps its words in a copy too, and still asks for its price there.
+    await typeInOutput(page, "carpet", "description", "Carpet tiles, charcoal, laid on the platform");
+    const unpricedSource = await quoteOnScreen(page);
+    const thirdId = await duplicate(page, secondId);
+    assert(copyNotices.at(-1) === COPIED_NOT_READY, "a copy with a row to price was said to be ready", copyNotices.at(-1));
+    await run.openDashboardQuote(page, thirdId);
+    const unpricedCopy = await quoteOnScreen(page);
+    assert(JSON.stringify(unpricedCopy.output) === JSON.stringify(unpricedSource.output), "the copy lost the words of a row still to price",
+      { copy: unpricedCopy.output, source: unpricedSource.output });
+    assert(JSON.stringify((await run.record(sourceId)).draft_state.outputRows) === JSON.stringify(sourceDraft.outputRows), "a copy changed its source");
+    result.later = { source: sourceId, earlyCopy: earlyCopyId, copy: copyId, copyOfCopy: secondId };
   },
 };
 
 try {
-  await run.start(scenario);
+  await run.start(part === "later" ? withLaterLine : scenario);
   const page = await run.signedInPage();
   await cases[part](page);
   run.finish(result);

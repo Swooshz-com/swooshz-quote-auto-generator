@@ -9,7 +9,7 @@ from tests import test_webapp as fixtures
 
 
 class DuplicateQuoteBrowserTest(unittest.TestCase):
-    # Two parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
+    # Three parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
     def run_part(self, part):
         with owned_browser_evidence_directory() as evidence_root:
             result = subprocess.run(
@@ -25,6 +25,9 @@ class DuplicateQuoteBrowserTest(unittest.TestCase):
 
     def test_copy_of_a_reanalysed_quote_is_whole_and_a_short_answer_is_refused(self):
         self.run_part('reanalysed')
+
+    def test_copy_keeps_a_line_to_price_later_and_a_reworded_rows_catalogue_reference(self):
+        self.run_part('later')
 
 
 if __name__ == '__main__':

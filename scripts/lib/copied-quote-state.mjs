@@ -15,9 +15,12 @@
 //   row reads "manual-price" (the price itself is compared) and the page's "included" on an Included row (a standard
 //   service row) reads empty.
 // - The server's receipts for a row with no catalogue match (deferred_pricing, unmatched_pricing_offer) are signed for
-//   the quote they were issued to, so a copy never holds its source's. A row whose price its source left for later
-//   then asks for a price in the copy; no check here covers that yet (#445).
-// A number saved as text on one side and as a number on the other (a quantity of "36" and 36) is the same value.
+//   the quote they were issued to: the copy holds one of its own wherever its source does, and never its source's.
+// - The analysis' seal stays with the source; the copy notes the pricing reference that seal names.
+// - A row set to Included has no price: its price mode is compared, and the numbers and label the page leaves on it until
+//   the quote is reopened are not.
+// A number saved as text on one side and as a number on the other (a quantity of "36" and 36) is the same value, and so
+// are the two ways a row without a price is saved (null and "").
 
 const SKIPPED = new Set([
   "session_id", "owner", "created_at", "updated_at", "draft_version", "draft_state.savedAt",
@@ -26,6 +29,7 @@ const SKIPPED = new Set([
   "status.draft_modified", "draft_state.downloadFile", "draft_state.pdfFile", "draft_state.downloadFileRevision",
   "draft_state.pdfFileRevision",
   "pricing_ledger", "draft_state.originalAnalysisSnapshot.pricing_analysis_seal",
+  "draft_state.originalAnalysisSnapshot.pricing_reference",
 ]);
 // Rows that keep their rows and wording in the copy, without the source's prices.
 const UNPRICED_ROWS = new Set(["draft_state.originalOutputRows", "draft_state.pricingMatches",
@@ -33,8 +37,10 @@ const UNPRICED_ROWS = new Set(["draft_state.originalOutputRows", "draft_state.pr
 const PRICE_FIELDS = ["pricing_authority", "catalog_description", "catalog_unit_price", "pricing_keyword",
   "pricing_reference_description", "unit_price_override", "amount", "approved_quote_amount", "effective_unit_price",
   "pricing_basis_amount", "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"];
-// Fields a copy has of its own on every row: the server's receipts (see above).
+// The server's receipts, which a copy has of its own (see above).
 const ROW_OWN_FIELDS = new Set(["deferred_pricing", "unmatched_pricing_offer"]);
+// What an Included row may still hold on one side only (see above).
+const INCLUDED_LEFTOVERS = new Set(["catalog_unit_price", "effective_unit_price", "pricing_basis_amount", "display_price"]);
 const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricingMatches|originalAnalysisSnapshot\.line_items)\[\d+\]$/;
 
 const outputIds = (record) => new Set((record?.draft_state?.outputRows || []).map((row) => String(row?.source_basis_line_id || "")));
@@ -42,9 +48,11 @@ const plain = (value) => value && typeof value === "object" && !Array.isArray(va
 // The labels the server gives the copy's rows again (see above). The hand-set price authority and the price mode are
 // compared as any other field.
 const relabelledForCopy = (a, b) => (a.status === "unmatched" && b.status === "manual-price" && b.pricing_authority?.variant === "manual")
-  || (a.status === "included" && !b.status && a.price_mode === "Included" && b.price_mode === "Included");
+  || (a.status === "included" && !b.status && bothIncluded(a, b));
 const sameNumber = (a, b) => (typeof a === "number" && typeof b === "string" && b.trim() !== "" && Number(b) === a)
   || (typeof b === "number" && typeof a === "string" && a.trim() !== "" && Number(a) === b);
+const bothEmpty = (a, b) => (a === null || a === "") && (b === null || b === "");
+const bothIncluded = (a, b) => a.price_mode === "Included" && b.price_mode === "Included";
 
 function withoutPrices(rows) {
   return Array.isArray(rows) ? rows.map((row) => {
@@ -78,7 +86,7 @@ export function copiedQuoteStateDifferences(source, copy) {
       b = withoutPrices(b);
     }
     if (typeof a === "string" && sourceId && a === sourceId) a = copyId;
-    if (a === b || sameNumber(a, b)) return;
+    if (a === b || sameNumber(a, b) || bothEmpty(a, b)) return;
     if (Array.isArray(a) && Array.isArray(b)) {
       if (a.length !== b.length) differences.push({ path, source: `${a.length} entries`, copy: `${b.length} entries` });
       for (let index = 0; index < Math.min(a.length, b.length); index += 1) walk(a[index], b[index], `${path}[${index}]`);
@@ -86,9 +94,15 @@ export function copiedQuoteStateDifferences(source, copy) {
     }
     if (plain(a) && plain(b)) {
       for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-        if (ROW_LISTS.test(path) && (ROW_OWN_FIELDS.has(key) || (key === "status" && relabelledForCopy(a, b)))) continue;
+        if (ROW_LISTS.test(path) && key === "status" && relabelledForCopy(a, b)) continue;
+        if (ROW_LISTS.test(path) && ROW_OWN_FIELDS.has(key) && a[key] && b[key] && a[key] !== b[key]) continue;
+        if (ROW_LISTS.test(path) && ROW_OWN_FIELDS.has(key) && a[key] && a[key] === b[key]) {
+          differences.push({ path: `${path}.${key}`, source: "its own receipt", copy: "its source's receipt" });
+          continue;
+        }
         const next = path ? `${path}.${key}` : key;
         if (!(key in a) || !(key in b)) {
+          if (ROW_LISTS.test(path) && bothIncluded(a, b) && INCLUDED_LEFTOVERS.has(key)) continue;
           if (!SKIPPED.has(next)) differences.push({ path: next, source: key in a ? "present" : "absent", copy: key in b ? "present" : "absent" });
           continue;
         }
@@ -99,5 +113,8 @@ export function copiedQuoteStateDifferences(source, copy) {
     differences.push({ path, source: JSON.stringify(a)?.slice(0, 200), copy: JSON.stringify(b)?.slice(0, 200) });
   };
   walk(source, copy, "");
+  const analysed = (record) => record?.draft_state?.originalAnalysisSnapshot;
+  const reference = (snapshot) => snapshot?.pricing_analysis_seal?.reference || snapshot?.pricing_reference || null;
+  walk(reference(analysed(source)), reference(analysed(copy)), "the analysis' pricing reference");
   return differences;
 }
