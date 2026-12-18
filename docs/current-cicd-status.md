@@ -252,7 +252,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `packages.microsoft.com` apt source that no CI job installs from. On 14 Dec
   2026 it answered 403 on at least nine CI runs, and `apt-get update` then failed the job
   before any test ran. So each job that runs apt-get or
-  `playwright install --with-deps` (the three `Validate app` work jobs and the
+  `playwright install --with-deps` (the four `Validate app` work jobs and the
   click budget test) first runs `sudo "$(command -v python)"
   scripts/ci_drop_apt_source.py --host packages.microsoft.com`. It deletes each
   file in `/etc/apt/sources.list.d` whose every active entry fetches from that
@@ -296,8 +296,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   fontconfig resolution for the canonical Arial/Calibri presentation families
   (including the pinned Linux metric-compatible Liberation Sans/Carlito
   providers) before the real rendered-PDF regression runs.
-- `Validate app` is split into three work jobs that run side by side, plus a
-  final job that keeps the `Validate app` name. The three work jobs start after
+- `Validate app` is split into four work jobs that run side by side, plus a
+  final job that keeps the `Validate app` name. The four work jobs start after
   the `Secret scan` and `Dependency audit` gates pass (`!cancelled()` with those
   two results, so they also start when `nixpacks-contract` failed), each on
   `ubuntu-24.04` with a 25-minute timeout, the same environment, the same
@@ -307,7 +307,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   a time inside a job and never share a database server.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,
     JavaScript and Python syntax, the three guards, the runtime privilege
-    contract, then the eight browser smokes. When a step fails (not on cancel),
+    contract, then five browser smokes. When a step fails (not on cancel),
     its last step uploads `_logs/browser/` as the artifact
     `browser-smoke-diagnostics`, kept 14 days. A failed app smoke
     (`npm run playwright:smoke`, broad or `--recovery-only`) first writes a
@@ -320,6 +320,14 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     server's output in the error when its server does not start or its draft
     and analysis check fails. The terminal run prints its server's output only
     when its server does not start.
+  - `Validate app: quote flow browser tests` (`validate-flows`): the runtime
+    privilege contract, then the minimum internal alpha browser smoke, the Quote
+    Templates settings test and the end-to-end quote flow in database mode. They
+    left the checks job on 18 Dec 2026, which took 569 s of its 600-second budget
+    for an unsharded test job (`.github/ci-checkup.json`) with them. When a step
+    fails (not on cancel), its last step uploads `_logs/browser/` as the artifact
+    `browser-flow-diagnostics`, kept 14 days (its own name: two jobs of one run
+    cannot upload the same one).
   - `Validate app: Python tests (N/6)` (`validate-python`): a matrix of six
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
     N --of 6`, which discovers exactly as `python -m unittest discover -s tests`
@@ -332,11 +340,11 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
     contract, then `npm run playwright:rehearsal-check`.
   - `Validate app` (`validate`): a required check on `main` (see Required
-    Checks below). It waits for the three work jobs with
+    Checks below). It waits for the four work jobs with
     `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
-    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all three succeeded. It
+    `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all four succeeded. It
     then runs `python scripts/check_ci_test_shards.py --of 6`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
@@ -354,7 +362,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - `ci.yml` has a concurrency group per pull request (each push to `main` gets
   its own). A new push to a pull request (or reopening
   it) cancels the older run of that pull request: GitHub stops its queued and
-  running jobs, including the three `Validate app` work jobs and the click budget
+  running jobs, including the four `Validate app` work jobs and the click budget
   test, and skips their remaining browser steps. The new run starts once that
   cancel completes (about 30 seconds when measured on 13 Dec 2026, 20 before the
   waiting checks below ran on cancel) instead of waiting for the old work to end.
@@ -363,7 +371,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   coverage guard rejects it there): GitHub never cancels a running job or step whose
   condition is still true, and `always()` always is (a click budget test that
   ran in the same `always()` job as its wait step kept running 1m50s after a
-  cancel). The three Validate app work jobs use `!cancelled()` and the click
+  cancel). The four Validate app work jobs use `!cancelled()` and the click
   budget test the default condition instead; both turn false once the run is
   cancelled. A title or body edit starts no `ci.yml` run.
 - Waiting checks: `Validate app` and `Quote Basis click budget` are the only
@@ -709,7 +717,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), and 18 since 18 Dec 2026, when the quote flow browser tests got their own job and the Python tests a sixth leg, so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 

@@ -202,10 +202,10 @@ class StandardServiceRowsTest(unittest.TestCase):
             {"tag": {"id": WASTE, "tag": "Exclude"}},
         ]
         kept = {PM: "Include", WASTE: "Exclude"}
-        # Whether the page still shows the earlier basis: an analysis that only asks questions, or fell back to no
-        # AI draft, clears it.
+        # Whether the page still shows the earlier basis: an analysis that only asks questions clears it; one that fell
+        # back to no AI draft is refused and leaves the quote as it was (#209).
         basis_stays = {"failed": True, "blocked": True, "connection_lost": True, "page_left": True,
-                       "ai_failed": False, "clarification": False}
+                       "ai_failed": True, "clarification": False}
         for after_refresh in (False, True):
             for outcome, stays in basis_stays.items():
                 with self.subTest(outcome=outcome, after_refresh=after_refresh):

@@ -2,9 +2,10 @@
 
 usage: read_quote_files.py xlsx|pdf PATH
 
-xlsx: {"rows": [{"quantity", "description", "amount"}], "totals": [{"label", "amount", "currency", "formula"}]}
-from the Standard quote template's columns (Pos., Quantity, Service, Estimate), in sheet order. Section headings have no
-quantity and are left out. An amount is the cell's own number, or its words ("Included").
+xlsx: {"rows": [{"quantity", "description", "amount"}], "sections": [{"position", "title"}],
+"totals": [{"label", "amount", "currency", "formula"}]} from the Standard quote template's columns (Pos., Quantity,
+Service, Estimate), in sheet order. A section heading ("1.0" and its title, no quantity) is in sections, not rows. An
+amount is the cell's own number, or its words ("Included").
 pdf: {"pages", "lines"}, the words of each printed line from left to right.
 """
 from __future__ import annotations
@@ -50,8 +51,13 @@ def read_xlsx(path: str) -> dict:
     used = sorted({row for _column, row in cells})
     heading = next(row for row in used if [get(column, row) for column in "ABC"] == ["Pos.", "Quantity", "Service"])
     first_total = next(row for row in used if row > heading and get("D", row) == "Total")
-    rows = []
-    for row in (row for row in used if heading < row < first_total and get("B", row) is not None):
+    rows, sections = [], []
+    for row in (row for row in used if heading < row < first_total):
+        position = get("A", row)
+        if get("B", row) is None:
+            if isinstance(position, str) and re.fullmatch(r"\d+\.0", position):
+                sections.append({"position": position, "title": get("C", row)})
+            continue
         if get("C", row) is None and get("E", row) is None and rows:
             rows[-1]["quantity"] += " " + get("B", row)  # a wide quantity wraps into the row below
         else:
@@ -61,7 +67,7 @@ def read_xlsx(path: str) -> dict:
         if get("D", row) is None or get("E", row) is None:
             break
         totals.append({"label": get("D", row), "amount": get("E", row), "currency": get("F", row), "formula": get("E", row, "formula")})
-    return {"rows": rows, "totals": totals}
+    return {"rows": rows, "sections": sections, "totals": totals}
 
 
 def read_pdf(path: str) -> dict:
