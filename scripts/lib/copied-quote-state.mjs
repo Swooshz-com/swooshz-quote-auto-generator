@@ -10,8 +10,9 @@
 //   the source's prices. The source keeps a line item for each line X'd in Quote Basis; the copy keeps none, so
 //   un-X'ing that line on the copy asks for a price (INT-SQAG-202612020003). A copy of a quote that never reached
 //   Output has no prices until its own Confirm. A row's status is the server's label for how its price was set and is
-//   compared, with one change the copy is meant to have: a price typed on an unmatched row reads "manual-price" in the
-//   copy, since the server labels it again (the price itself is compared).
+//   compared everywhere, with two changes the copy is meant to have: a row without its source's catalogue price reads
+//   "unmatched" (as Duplicate marks it), and a price typed on an unmatched row reads "manual-price" in the copy, since
+//   the server labels it again (the price itself is compared).
 // - The server's receipts for a row with no catalogue match (deferred_pricing, unmatched_pricing_offer) are signed for
 //   the quote they were issued to, so a copy never holds its source's. A row whose price its source left for later
 //   then asks for a price in the copy; no check here covers that yet (#445).
@@ -28,7 +29,7 @@ const SKIPPED = new Set([
 // Rows that keep their rows and wording in the copy, without the source's prices.
 const UNPRICED_ROWS = new Set(["draft_state.originalOutputRows", "draft_state.pricingMatches",
   "draft_state.originalAnalysisSnapshot.line_items"]);
-const PRICE_FIELDS = ["pricing_authority", "status", "catalog_description", "catalog_unit_price", "pricing_keyword",
+const PRICE_FIELDS = ["pricing_authority", "catalog_description", "catalog_unit_price", "pricing_keyword",
   "pricing_reference_description", "unit_price_override", "amount", "approved_quote_amount", "effective_unit_price",
   "pricing_basis_amount", "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"];
 // Fields a copy has of its own on every row: the server's receipts (see above).
@@ -49,6 +50,8 @@ function withoutPrices(rows) {
     if (!plain(row)) return row;
     const kept = { ...row };
     for (const field of PRICE_FIELDS) delete kept[field];
+    // Without its catalogue price a row is unmatched, as Duplicate marks it (copiedQuotePricingRow); any other status stays.
+    if (row.pricing_authority?.variant === "catalog") kept.status = "unmatched";
     return kept;
   }) : rows;
 }
