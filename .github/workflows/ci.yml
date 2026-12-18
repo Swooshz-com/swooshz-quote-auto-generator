@@ -386,6 +386,119 @@ jobs:
         if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
         run: npm run playwright:smoke -- --terminal-only
 
+      - name: Upload browser smoke diagnostics
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-smoke-diagnostics
+          path: _logs/browser/
+          if-no-files-found: warn
+          retention-days: 14
+
+  validate-flows:
+    name: "Validate app: quote flow browser tests"
+    runs-on: ubuntu-24.04
+    needs:
+      - secret-scan
+      - dependency-audit
+      - nixpacks-contract
+    if: ${{ !cancelled() && needs.secret-scan.result == 'success' && needs.dependency-audit.result == 'success' }}
+    timeout-minutes: 25
+    env:
+      APP_MODE: local
+      LOCAL_USER_ROLE: admin
+      CI: "true"
+      SQAG_TEST_POSTGRES_HOST: 127.0.0.1
+      SQAG_TEST_POSTGRES_PORT: "5432"
+      SQAG_TEST_POSTGRES_USER: cloud_admin
+      SQAG_TEST_POSTGRES_DB: postgres
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cloud_admin
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cloud_admin -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Drop the runner's Microsoft apt source
+        run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
+
+      - name: Provision hosted LibreOffice and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libreoffice-calc \
+            fontconfig \
+            fonts-liberation \
+            fonts-crosextra-carlito
+
+      - name: Verify hosted LibreOffice and font readiness
+        run: |
+          set -eu
+          command -v soffice
+          soffice --version
+          command -v fc-match
+          python - <<'PY'
+          import subprocess
+
+          accepted = {
+              "Arial": {"Arial", "Liberation Sans"},
+              "Calibri": {"Calibri", "Carlito"},
+          }
+          for requested, allowed in accepted.items():
+              result = subprocess.run(
+                  ["fc-match", "-f", "%{family}\\n", requested],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+                  timeout=10,
+              )
+              resolved = result.stdout.strip().splitlines()[0].split(",", 1)[0].strip() if result.stdout.strip() else ""
+              if result.returncode != 0 or resolved not in allowed:
+                  raise SystemExit(f"Font readiness failed for {requested}: {resolved or '[none]'}")
+              print(f"{requested} -> {resolved}")
+          PY
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Assert disposable PostgreSQL service is major version 17
+        run: python scripts/assert_postgres17.py
+
+      - name: Validate runtime privilege contract
+        id: runtime_prerequisites
+        run: python scripts/validate_runtime_privilege_contract.py
+
       - name: Run minimum internal alpha browser smoke
         if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
         run: npm run playwright:alpha-smoke
@@ -398,11 +511,11 @@ jobs:
         if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
         run: npm run playwright:e2e-quote-flow
 
-      - name: Upload browser smoke diagnostics
+      - name: Upload browser test diagnostics
         if: ${{ !cancelled() && failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-smoke-diagnostics
+          name: browser-flow-diagnostics
           path: _logs/browser/
           if-no-files-found: warn
           retention-days: 14
@@ -637,6 +750,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs:
       - validate-checks
+      - validate-flows
       - validate-python
       - validate-rehearsal
     if: ${{ always() }}
