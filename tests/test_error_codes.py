@@ -22,6 +22,9 @@ PAGE = fixtures.ROOT / "webapp" / "static" / "app.js"
 DOC = fixtures.ROOT / "docs" / "error-codes.md"
 CONTRACT = fixtures.ROOT / "docs" / "quotation-api-v1.md"
 GENERIC = "Failed. Please try again. Contact support if this keeps happening."
+# A saved file that cannot be given, in the page's popup and in a View PDF tab alike.
+SAVED_FILE_GONE = "This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file."
+SAVED_FILE_FAILED = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
 
 # Planted in every place a careless message could pick them up from. All reserved fakes.
 PLANTED = {
@@ -394,6 +397,98 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
         for shown in (too_many, too_large):
             self.assertEqual([entry[0] for entry in shown], ["step", "error"])
             self.assertEqual(shown[1][1], f"{shown[0][1]} Code: UPLOAD_LIMIT_EXCEEDED.")
+
+
+class CutReplyTest(unittest.TestCase):
+    """A reply that stops part way is a lost connection on every call the page makes, as no reply is (#250, PR 587 G2 L6);
+    only a whole reply that is not JSON is the app's own failure."""
+
+    def test_a_cut_reply_says_connection_lost_on_every_reader(self):
+        said = run_page(self, r"""
+(async () => {
+  const optional = (name) => (source.search(new RegExp(`\\nfunction ${name}\\(`)) >= 0 ? [name] : []);
+  const failingBody = (name) => async () => { const error = new Error("synthetic body"); error.name = name; throw error; };
+  const answer = (status, name) => ({ ok: status < 400, status, json: failingBody(name), text: failingBody(name) });
+  let reply;
+  const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_REFERENCE_ORDER_FIELDS"],
+    [...HELPERS, ...optional("replyWasCut"), "jsonFromResponse", "parsePricingReferenceJson", "getJson", "postJson",
+      "newClientErrorReference", "postJsonFetchFailure"],
+    { state: { isPageUnloading: false }, window: {}, fetch: async () => reply, fetchPostJsonResponse: async () => reply,
+      logClientEvent: () => {}, fetchFailureLogDetails: (url) => ({ url }), recoverRequiredAuthentication: async () => false,
+      refreshSessionToken: async () => false, adoptServerQuoteCommercialReview: async () => {},
+      quoteSessionSaveFailureFrom: ({ data }) => data, quoteSessionDraftSynchronizationFailureMessage: () => "" },
+    "{ jsonFromResponse, getJson, postJson, genericFailureMessage }");
+  const out = [];
+  for (const name of ["TypeError", "AbortError", "TimeoutError", "SyntaxError"]) {
+    for (const [reader, read] of [
+      ["shared reader", () => page.jsonFromResponse(answer(200, name))],
+      ["quote save reader", () => page.jsonFromResponse(answer(200, name), { persistSession: false })],
+      ["pricing reference reader", () => page.jsonFromResponse(answer(200, name), { pricingReferenceOrders: true })],
+      ["GET", async () => { reply = answer(503, name); return (await page.getJson("/api/synthetic")).data; }],
+      ["POST", async () => { reply = answer(500, name); return (await page.postJson("/api/synthetic", {})).data; }],
+    ]) {
+      const data = await read();
+      out.push([name, reader, data.errors[0], page.genericFailureMessage(data)]);
+    }
+  }
+  console.log(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });
+""", None)
+        self.assertEqual(len(said), 20)
+        for name, reader, own, shown in said:
+            code = "INTERNAL_ERROR" if name == "SyntaxError" else "CONNECTION_LOST"
+            with self.subTest(error=name, reader=reader):
+                self.assertTrue(own.endswith(f" Code: {code}."), own)
+                self.assertTrue(shown.endswith(f" Code: {code}."), shown)
+
+    def test_every_reply_reader_uses_the_one_rule(self):
+        """A reader of its own would show a cut reply as the app's failure again. Readers of a file's bytes and the
+        health light (which shows no message) are the only others."""
+        source = PAGE.read_text(encoding="utf-8")
+        readers = {}
+        for match in re.finditer(r"\.(json|text)\(\)", source):
+            name = re.findall(r"\n\s*(?:async )?(?:function )?([A-Za-z_]\w*)\([^)\n]*\) \{\n", source[:match.start()])[-1]
+            readers.setdefault(name, []).append(match.group(1))
+        self.assertEqual(sorted(readers), ["checkHealth", "fetchEntries", "jsonFromResponse"], readers)
+        self.assertIn("replyWasCut(error)", source[source.index("  async fetchEntries() {"):][:1200])
+
+
+class SavedFileRefusalTest(unittest.TestCase):
+    """A saved Excel or PDF that cannot be given says so (#250): the page in its popup, and a View PDF tab, which shows the
+    answer itself, in plain words instead of JSON."""
+
+    def test_a_tab_reads_a_refused_file_in_plain_words_and_the_page_still_gets_json(self):
+        with tempfile.TemporaryDirectory(dir=str(fixtures.test_temp_root())) as root, \
+                mock.patch.object(server, "configured_data_root", return_value=Path(root) / "data"), \
+                fixtures.LocalRunnerServer() as runner:
+            tab = {"Sec-Fetch-Dest": "document", "Accept": "text/html,application/xhtml+xml"}
+            gone = f"{SAVED_FILE_GONE} Code: NOT_FOUND.\n"
+            for path in ("/api/quote-sessions/quote-synthetic-gone/view/pdf", "/api/quote-sessions/quote-synthetic-gone/view/pdf?publication=x",
+                         "/api/quote-sessions/quote-synthetic-gone/download/xlsx"):
+                with self.subTest(path=path):
+                    self.assertEqual(fixtures.local_http_get_bytes(runner, path, tab), (404, gone.encode("utf-8")))
+                    status, body = fixtures.local_http_get_bytes(runner, path, {"Sec-Fetch-Dest": "empty", "Accept": "*/*"})
+                    self.assertEqual((status, json.loads(body)), (404, {"error": "Not found", "error_code": "NOT_FOUND"}))
+            # An older browser that names no destination is a tab when it asks for a page.
+            self.assertEqual(fixtures.local_http_get_bytes(runner, "/api/quote-sessions/quote-synthetic-gone/view/pdf", {"Accept": "text/html"}),
+                             (404, gone.encode("utf-8")))
+            with mock.patch.object(server.LocalSqagStorage, "quote_session_export_artifact", side_effect=RuntimeError(PLANTED_TEXT)):
+                status, body = fixtures.local_http_get_bytes(runner, "/api/quote-sessions/quote-synthetic-gone/view/pdf", tab)
+            text = body.decode("utf-8")
+            self.assertEqual(status, 500)
+            self.assertRegex(text, rf"^{re.escape(SAVED_FILE_FAILED)} Reference: ERR-[0-9A-F]{{8}}\. Code: INTERNAL_ERROR\.\n$")
+            self.assert_clean(text)
+
+    def test_the_page_says_what_the_tab_says(self):
+        source = PAGE.read_text(encoding="utf-8")
+        for name, text in (("SAVED_FILE_GONE_MESSAGE", SAVED_FILE_GONE), ("SAVED_FILE_FAILED_MESSAGE", SAVED_FILE_FAILED)):
+            with self.subTest(name):
+                self.assertEqual(getattr(server, name, None), text)
+                self.assertIn(f"failureMessage({json.dumps(text)}, data)", source)
+
+    def assert_clean(self, text):
+        for kind, value in PLANTED.items():
+            self.assertNotIn(value, text, kind)
 
 
 if __name__ == "__main__":

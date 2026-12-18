@@ -1826,6 +1826,9 @@ const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
 const COMMERCIAL_DETAILS_REASON = "Check the quote's commercial details first.";
 const VIEW_ONLY_FILE_REASON = "Only an existing file can be opened in a view-only quote.";
+// A view-only quote whose next step has no content yet: staff cannot add it, the quote is not that far.
+const VIEW_ONLY_NO_BASIS_REASON = "This quote has no Quote Basis yet.";
+const VIEW_ONLY_NO_OUTPUT_REASON = "This quote has no Output yet.";
 // What a refused step waits for, where that is not something staff fill in (NEEDS_INPUT).
 const BLOCKED_STEP_CODES = new Map([
   [ADD_FILES_FOR_STEP_REASON, "DESIGN_REQUIRED"],
@@ -1833,6 +1836,8 @@ const BLOCKED_STEP_CODES = new Map([
   [QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
   [COMMERCIAL_DETAILS_REASON, "PRICING_REFERENCE_UNAVAILABLE"],
   [VIEW_ONLY_FILE_REASON, "SCOPE_DENIED"],
+  [VIEW_ONLY_NO_BASIS_REASON, "STATE_CONFLICT"],
+  [VIEW_ONLY_NO_OUTPUT_REASON, "STATE_CONFLICT"],
 ]);
 
 function blockedStepCode(reason = "") {
@@ -1905,7 +1910,7 @@ function clearAiFailureBanner() {
 
 // Another quote is on the page: an error staff closed on the last one does not stay closed on this one.
 function forgetQuoteErrors() {
-  ["analysis", "file", "export"].forEach((source) => renderMessages([], "", { source }));
+  ["analysis", "file", "export", "download"].forEach((source) => renderMessages([], "", { source }));
   blockedStepMessage.forget();
 }
 
@@ -7830,7 +7835,7 @@ async function deleteSelectedPreset() {
       headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
     }).catch(() => null);
     if (!response) throw postJsonFetchFailure(url).data;
-    const data = await response.json().catch(() => ({}));
+    const data = await jsonFromResponse(response);
     if (await recoverFromAuthenticationResponse(response, data)) {
       state.profileDeleteBusy = false;
       hideProfileDeleteModal({ force: true });
@@ -7919,16 +7924,25 @@ async function fetchCompanyProfileExport(profileId = "") {
   if (!safeId) {
     return { ok: false, data: { errors: ["Select a saved profile to export."] } };
   }
-  const url = `/api/settings/profiles/${encodeURIComponent(safeId)}/export.json`;
-  let response;
-  try {
-    response = await fetch(url);
-  } catch (error) {
+  return fetchFile(`/api/settings/profiles/${encodeURIComponent(safeId)}/export.json`, `${safeId}.quote-company-profile.json`);
+}
+
+// A file from the server, read here before it is saved: a refusal or a lost connection is known and can be said with its
+// code, and only a whole file is saved, under the server's name.
+async function fetchFile(url, fallbackName) {
+  // No answer, or one cut part way: a file is never unreadable as JSON is, so both are a lost connection.
+  const lost = () => {
     const errorReference = newClientErrorReference();
     if (!state.isPageUnloading) {
       logClientEvent("client_error", fetchFailureLogDetails(url, { error_reference: errorReference }));
     }
-    return { ok: false, data: { status: "failed", fetch_failed: true, error_reference: errorReference } };
+    return { ok: false, data: { status: "failed", fetch_failed: true, page_unloading: state.isPageUnloading, error_reference: errorReference } };
+  };
+  let response;
+  try {
+    response = await fetch(url);
+  } catch {
+    return lost();
   }
   if (!response.ok) {
     const data = await jsonFromResponse(response);
@@ -7943,11 +7957,16 @@ async function fetchCompanyProfileExport(profileId = "") {
     });
     return { ok: false, data, status: response.status };
   }
-  const blob = await response.blob();
+  let blob;
+  try {
+    blob = await response.blob();
+  } catch {
+    return lost();
+  }
   return {
     ok: true,
     blob,
-    filename: filenameFromContentDisposition(response.headers.get("Content-Disposition"), `${safeId}.quote-company-profile.json`),
+    filename: filenameFromContentDisposition(response.headers.get("Content-Disposition"), fallbackName),
   };
 }
 
@@ -10842,7 +10861,7 @@ async function deleteRepoPricingReference(referenceId, source = "") {
     const { ok, data, response } = await fetch(url, {
       method: "DELETE",
       headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    }).then(async (response) => ({ ok: response.ok, response, data: await response.json().catch(() => ({})) }),
+    }).then(async (response) => ({ ok: response.ok, response, data: await jsonFromResponse(response) }),
       () => { throw postJsonFetchFailure(url).data; });
     if (await recoverFromAuthenticationResponse(response, data)) {
       hidePricingReferenceDeleteConfirm();
@@ -11715,8 +11734,8 @@ function handleGeneratedExportReadyAction() {
   const action = elements.excelGeneratingActionButton?.dataset.exportAction || "";
   const handled = action === "pdf" ? viewCurrentPdfFile() : action === "excel" ? downloadCurrentExcelFile() : false;
   if (handled === true) hideExcelGeneratingModal();
-  // Excel checks the session before it downloads; close the dialog once it
-  // downloaded or sign-in took over.
+  // Excel checks the session and reads the file before it saves it; close the dialog once it
+  // downloaded, said why not, or sign-in took over.
   else if (handled) handled.then((done) => { if (done || authenticationRecoveryNavigating()) hideExcelGeneratingModal(); });
 }
 
@@ -11784,17 +11803,26 @@ function discardInvalidRestoredActiveJob() {
 async function downloadCurrentExcelFile(file = state.downloadFile) {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (!downloadFileIsFresh(file)) return false;
+  return downloadSavedFile(file.url, file.name || "quotation.xlsx");
+}
+
+// A saved Excel or PDF (Output, the Dashboard) is read before it is saved, so a refused or lost one is said in the popup
+// with its code (#250); a link the browser followed itself said nothing. Each press says its own outcome. True once
+// the press is answered: the file saved, or why not said.
+async function downloadSavedFile(url, fallbackName) {
+  renderMessages([], "", { source: "download" });
   if (!await sessionAllowsDownload()) return false;
-  try {
-    const link = document.createElement("a");
-    link.href = file.url;
-    link.download = file.name || "quotation.xlsx";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  } catch (error) {
-    window.location.href = file.url;
+  const { ok, data, blob, filename, authenticationRecovery } = await fetchFile(url, fallbackName);
+  if (authenticationRecovery || data?.page_unloading) return false;
+  if (!ok) {
+    // The same words as a View PDF tab reads (server.py SAVED_FILE_GONE_MESSAGE and SAVED_FILE_FAILED_MESSAGE).
+    const message = errorCodeFrom(data) === "NOT_FOUND"
+      ? failureMessage("This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file.", data)
+      : failureMessage("The file could not be downloaded. Please try again. Contact support if this keeps happening.", data);
+    renderMessages([message], "error", { source: "download", anyView: true });
+    return true;
   }
+  downloadBlobFile(filename, blob);
   return true;
 }
 
@@ -17136,23 +17164,30 @@ function hideFeedbackModal() {
 }
 
 
+// A reply that stops part way is a lost connection, like no reply at all; only a whole reply can be unreadable. One rule
+// for every reader of a reply (#250).
+function replyWasCut(error) {
+  return error?.name !== "SyntaxError";
+}
+
 async function jsonFromResponse(response, options = {}) {
   try {
     return options.pricingReferenceOrders ? parsePricingReferenceJson(await response.text()) : await response.json();
   } catch (error) {
+    const cut = replyWasCut(error);
     if (options.persistSession === false) {
       const errorReference = newClientErrorReference();
-      const bodyInterrupted = error?.name === "AbortError" || error?.name === "TypeError";
       return {
         status: "failed",
         response_parse_failed: true,
-        fetch_failed: bodyInterrupted,
-        page_unloading: bodyInterrupted && state.isPageUnloading,
+        fetch_failed: cut,
+        page_unloading: cut && state.isPageUnloading,
         error_reference: errorReference,
-        errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: bodyInterrupted }),
+        errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: cut }),
       };
     }
-    return { status: "failed", response_parse_failed: true, errors: genericFailureMessages() };
+    return { status: "failed", response_parse_failed: true, fetch_failed: cut, page_unloading: cut && state.isPageUnloading,
+      errors: genericFailureMessages({ fetch_failed: cut }) };
   }
 }
 
@@ -20065,14 +20100,8 @@ function handleDashboardDeleteKey(event) {
 }
 
 async function downloadDashboardExport(href = "") {
-  if (!href || !await sessionAllowsDownload()) return false;
-  const link = document.createElement("a");
-  link.href = href;
-  link.download = "";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  return true;
+  if (!href) return false;
+  return downloadSavedFile(href, /\/download\/pdf(\?|$)/.test(href) ? "quotation.pdf" : "quotation.xlsx");
 }
 
 function handleDashboardSidePanelAction(event) {
@@ -20619,18 +20648,19 @@ async function confirmBasis(options = {}) {
   });
   if (!restoredOperation) fillPredictedBasisQuantities();
   blockedStepMessage.forget();
-  const confirmBlockReason = basisConfirmBlockReason();
-  if (confirmBlockReason) {
-    setWorkflowStage("basis_review");
-    showBlockedBasisAction(() => basisConfirmBlockReason());
-    syncControlStates();
-    if (restoredOperation) clearActiveJob();
-    return;
-  }
+  // A failed analysis leaves nothing to confirm but its placeholder line: say the failure again, on every press (#250).
   if (state.aiFailed) {
     setWorkflowStage("basis_review");
     renderMessages([], "", { source: "analysis" });
     showAiFailureBanner();
+    syncControlStates();
+    if (restoredOperation) clearActiveJob();
+    return;
+  }
+  const confirmBlockReason = basisConfirmBlockReason();
+  if (confirmBlockReason) {
+    setWorkflowStage("basis_review");
+    showBlockedBasisAction(() => basisConfirmBlockReason());
     syncControlStates();
     if (restoredOperation) clearActiveJob();
     return;
@@ -21436,8 +21466,8 @@ function sidePanelBlockReason(panelName) {
   if (panelName === "images") return "";
   if (state.quoteViewOnly) {
     // Every step that has content opens for reading; the Customer step is only locked for who can edit it.
-    if (panelName === "basis" && !hasSubmittedQuoteBasis()) return "This quote has no Quote Basis yet.";
-    if (panelName === "output" && !quoteOutputProgressForNavigation()) return "This quote has no Output yet.";
+    if (panelName === "basis" && !hasSubmittedQuoteBasis()) return VIEW_ONLY_NO_BASIS_REASON;
+    if (panelName === "output" && !quoteOutputProgressForNavigation()) return VIEW_ONLY_NO_OUTPUT_REASON;
     return "";
   }
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
@@ -21598,9 +21628,8 @@ function updateSidePanelNav() {
   elements.sideNextButton.textContent = (!(state.quoteViewOnly && isBasisStep) && nextLabels[state.activeSidePanel]) || "Next";
   elements.sideNextButton.classList.add("primary-button");
   elements.sideNextButton.classList.remove("secondary-button");
+  // Greyed while blocked, but never disabled: a press says why (#250).
   const nextBlockReason = nextStepBlockReason();
-  const shouldDisableNextButton = state.activeSidePanel === "customer" && Boolean(nextBlockReason);
-  elements.sideNextButton.disabled = shouldDisableNextButton;
   elements.sideNextButton.setAttribute("aria-disabled", String(Boolean(nextBlockReason)));
   elements.sideNextButton.classList.toggle("is-disabled", Boolean(nextBlockReason));
   elements.sideNextButton.title = nextBlockReason || "";
@@ -21845,9 +21874,8 @@ class WhatsNewPanel {
     const timer = window.setTimeout(() => limit.abort(), WhatsNewPanel.READ_LIMIT_MS);
     try {
       const response = await this.request("/api/whats-new", limit.signal);
-      // A reply that stops part way is a lost connection, like no reply; only a whole one can be unreadable.
       const data = await response.json().catch((error) => {
-        if (error instanceof SyntaxError) return null;
+        if (!replyWasCut(error)) return null;
         throw error;
       });
       code = errorCodeFrom(data);
@@ -22290,13 +22318,15 @@ async function goToNextSidePanel(options = {}) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return false;
   if (commitActiveOutputEditor() === "blocked") return false;
   const index = activeSidePanelIndex();
-  if (state.quoteViewOnly) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   const step = state.activeSidePanel;
+  // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
+  if (step === "basis" && state.aiFailed && !state.quoteViewOnly) return confirmBasis();
+  if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
     const reasonNow = () => nextStepBlockReason(step);
-    if (step === "basis") showBlockedBasisAction(reasonNow);
-    else if (step === "quote_company") showBlockedAction(reasonNow, { title: quoteHasDerivedResults() ? STEP_BLOCKED_TITLE : AI_ANALYSIS_BLOCKED_TITLE });
+    if (step === "basis" && !state.quoteViewOnly) showBlockedBasisAction(reasonNow);
+    else if (step === "quote_company" && !state.quoteViewOnly) showBlockedAction(reasonNow, { title: quoteHasDerivedResults() ? STEP_BLOCKED_TITLE : AI_ANALYSIS_BLOCKED_TITLE });
     else showBlockedAction(reasonNow, { details: false, title: STEP_BLOCKED_TITLE });
     return;
   }
@@ -25208,7 +25238,7 @@ async function quoteTemplatePreviewRequest(url, payload) {
   try {
     const response = await fetchPostJsonResponse(url, payload);
     if (response.ok) return { ok: true, status: response.status, blob: await response.blob() };
-    const data = await response.json().catch(() => ({}));
+    const data = await jsonFromResponse(response);
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };
     return { ok: false, status: response.status, data };
   } catch (error) {
