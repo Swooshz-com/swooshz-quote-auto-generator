@@ -124,13 +124,23 @@ class ServiceCustodyPrivilegeTest(ServiceCustodyDatabaseCase):
         self.denied(runtime, "select event_id from public.sqag_quote_api_events")
         self.denied(runtime, "update public.sqag_quote_api_events set outcome = 'claimed'")
 
-    def test_nobody_can_delete_or_truncate_any_of_the_three_tables(self):
+    def test_only_the_clean_up_deletes_and_nobody_truncates(self):
+        # The fixture grants the contract's privileges, so migration 020 is in force here: maintenance
+        # deletes events and send records past their 90 days (scripts/clean_up_quote_api.py), never the
+        # job authority; the runtime deletes nothing.
         self.seed_job()
+        deletable = {"sqag_quote_api_events", "sqag_quote_api_spend_attempts"}
+        self.assertLess(deletable, set(TABLES))
         for role in ("sqag_runtime", "sqag_maintenance"):
             connection = self.connect(role)
             for table in TABLES:
-                self.denied(connection, f"delete from public.{table}")
-                self.denied(connection, f"truncate table public.{table}")
+                with self.subTest(role=role, table=table):
+                    if role == "sqag_maintenance" and table in deletable:
+                        connection.execute(f"delete from public.{table}")
+                        connection.rollback()
+                    else:
+                        self.denied(connection, f"delete from public.{table}")
+                    self.denied(connection, f"truncate table public.{table}")
 
     def test_maintenance_is_read_only_on_all_three_tables(self):
         self.seed_job()

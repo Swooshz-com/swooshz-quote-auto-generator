@@ -174,6 +174,8 @@ class QuoteApiStartupReadinessPostgresTest(unittest.TestCase):
         self.environment = {
             "APP_MODE": "local", "SQAG_DISABLE_DOTENV": "1", "SQAG_STORAGE_MODE": "database",
             "SQAG_DATABASE_URL": self.database.runtime_url, **synthetic_env(),
+            # Startup refuses the switch without an AI key; nothing here calls the provider.
+            server.OPENROUTER_API_KEY_ENV_NAME: "sk-synthetic-startup-readiness",
         }
         plan = self.enterContext(mock.patch.multiple(
             server, parse_args=mock.DEFAULT, configured_output_root=mock.DEFAULT,
