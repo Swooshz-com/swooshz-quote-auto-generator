@@ -1,0 +1,104 @@
+"""The browser checks' test server (`scripts/lib/synthetic-quote-run.mjs`) never holds a run until the job's time limit.
+
+A server that is not ready in time is stopped and fails the start; one a signal killed does not keep close() waiting; one
+that stops while the browser waits fails that wait at once. Each case runs the real class against a stand-in server: a
+tiny Node.js program that prints the address line the real one prints, or nothing. Loopback only, no app, no paid AI.
+"""
+import json
+import subprocess
+import unittest
+
+from tests import test_webapp as fixtures
+
+SCRIPT = r"""
+import { SyntheticQuoteRun } from "./scripts/lib/synthetic-quote-run.mjs";
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const { chromium } = createRequire(path.resolve("package.json"))("playwright");
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), "sqag-server-stop-"));
+// A stand-in server: it writes its process id to a file, prints the address line if told to, then idles.
+const server = (name, ready) => [process.execPath, ["-e",
+  "require('fs').writeFileSync(process.argv[1], String(process.pid));"
+  + (ready ? "console.log('http://127.0.0.1:9');" : "") + "setInterval(() => {}, 1000);", path.join(folder, name)]];
+const pid = (name) => Number(fs.readFileSync(path.join(folder, name), "utf8"));
+const alive = (id) => { try { process.kill(id, 0); return true; } catch { return false; } };
+const within = (promise, ms) => Promise.race([promise.then(() => "done", (error) => "failed: " + error.message),
+  new Promise((resolve) => setTimeout(() => resolve("still waiting after " + ms + " ms"), ms))]);
+// close() reports a failure through process.exitCode; read it, then clear it so only this script's own answer counts.
+const reported = () => { const code = process.exitCode; process.exitCode = 0; return code === 1; };
+const results = {};
+
+// Not ready in time: the start fails within its limit, and the server is stopped.
+{
+  const run = new SyntheticQuoteRun("never-ready");
+  const started = Date.now();
+  const outcome = await within(run.spawnServer(...server("never-ready", false), 1000), 15000);
+  results.neverReady = { outcome: outcome.split(":")[0] + ":" + (outcome.includes("not ready in 1 s") ? " not ready" : " other"),
+    seconds: Math.round((Date.now() - started) / 1000), stopped: !alive(pid("never-ready")) };
+}
+
+// Killed by a signal, in database mode: close() still returns at once, and reports that the server stopped early.
+{
+  const run = new SyntheticQuoteRun("killed");
+  run.storage = "database";
+  await run.spawnServer(...server("killed", true));
+  run.server.child.kill("SIGKILL");
+  await run.server.ended;
+  results.killed = { close: await within(run.close(), 10000), reported: reported() };
+}
+
+// Stopped while the browser waits on a page: that wait fails at once, and the run cannot pass.
+{
+  const run = new SyntheticQuoteRun("stopped-mid-run");
+  run.browser = await chromium.launch({ headless: true });
+  const page = await run.browser.newPage();
+  await run.spawnServer(...server("stopped-mid-run", true));
+  const waiting = within(page.waitForFunction(() => false, null, { timeout: 60000 }), 15000);
+  run.server.child.kill("SIGKILL");
+  const wait = await waiting;
+  let finished = "passed";
+  try { run.finish({}); } catch (error) { finished = "failed: " + error.message; }
+  results.stoppedMidRun = { wait: wait.split(":")[0], finish: finished, close: await within(run.close(), 10000), reported: reported() };
+}
+
+// A server that runs until the end is stopped by close(), and nothing is reported.
+{
+  const run = new SyntheticQuoteRun("normal");
+  run.storage = "file";
+  await run.spawnServer(...server("normal", true));
+  results.normal = { close: await within(run.close(), 10000), reported: reported(), stopped: !alive(pid("normal")) };
+}
+
+// Stop any stand-in still running, then end even if a server or a wait would keep this process alive.
+for (const name of fs.readdirSync(folder)) if (alive(pid(name))) process.kill(pid(name));
+fs.rmSync(folder, { recursive: true, force: true });
+process.stdout.write(JSON.stringify(results) + "\n", () => process.exit(0));
+"""
+
+
+class SyntheticQuoteRunServerTest(unittest.TestCase):
+    maxDiff = None
+
+    def test_a_failed_or_stopped_server_never_holds_the_run(self):
+        result = subprocess.run([fixtures.require_node(self), '--input-type=module', '-e', SCRIPT],
+                                text=True, capture_output=True, cwd=fixtures.ROOT, timeout=120)
+        self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-3000:])
+        results = json.loads(result.stdout.strip().splitlines()[-1])
+        results['neverReady']['fast'] = results['neverReady'].pop('seconds') < 10
+        self.assertEqual(results, {
+            # Not ready in 1 s: the start fails at once and the server is stopped.
+            'neverReady': {'outcome': 'failed: not ready', 'fast': True, 'stopped': True},
+            # Killed by a signal in database mode: close() returns and reports it.
+            'killed': {'close': 'done', 'reported': True},
+            # Stopped while the browser waits: the wait fails at once and the run cannot pass.
+            'stoppedMidRun': {'wait': 'failed', 'finish': 'failed: the server stopped (SIGKILL) before the run ended',
+                              'close': 'done', 'reported': True},
+            # A server that runs to the end is stopped by close(), with nothing reported.
+            'normal': {'close': 'done', 'reported': False, 'stopped': True},
+        })
+
+if __name__ == '__main__':
+    unittest.main()
