@@ -44,6 +44,7 @@ class AnalysisFailureRuleTest(unittest.TestCase):
         payload, result, records = self.run_draft(empty, "no-basis")
         self.assertEqual(result["status"], "blocked")
         self.assertEqual(result.get("reason_code"), "no_quote_basis")
+        self.assertEqual(result.get("error_code"), "DESIGN_REQUIRED")
         self.assertRegex(result["error_reference"], r"^ERR-[0-9A-F]{8}$")
         details = failure_details(records)
         self.assertEqual(set(details), set(FAILURE_EVENTS))
@@ -63,6 +64,7 @@ class AnalysisFailureRuleTest(unittest.TestCase):
             _, result, records = self.run_draft(answer, "keyerror")
         self.assertEqual(result["status"], "blocked")
         self.assertNotIn("reason_code", result)
+        self.assertEqual(result.get("error_code"), "ANALYSIS_FAILED")
         for event, detail in failure_details(records).items():
             with self.subTest(event=event):
                 self.assertEqual(detail.get("normalization_rule"), "keyerror")

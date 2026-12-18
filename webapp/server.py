@@ -136,6 +136,7 @@ from webapp.quote_api_auth import (
     AdmissionError, QuoteApiAdmission, RETRY_AFTER_STATUSES, SERVICE_HEADER, SERVICE_FLAG, STAFF_FLAG,
     flag_enabled, quote_operation,
 )
+from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake, trade_know_how
@@ -700,6 +701,7 @@ ALLOWED_LOG_EVENTS = {
     "quote_api_startup_refused",
     "generate_failed",
     "generate_needs_review",
+    "generate_pdf_failed",
     "legacy_job_route_blocked",
     "openai_basis_chat_failed",
     "openai_basis_chat_model_retry",
@@ -709,8 +711,11 @@ ALLOWED_LOG_EVENTS = {
     "ai_pricing_reference_metadata_enrichment_completed",
     "profile_export_failed",
     "profile_export_not_found",
+    "object_artifact_staging_cleanup_failed",
     "quote_artifact_storage_blocked",
     "quote_publication_compensation_failed",
+    "quote_publication_projection_failed",
+    "quote_publication_read_failed",
     "quote_service_render_failed",
     "quote_service_result_unavailable",
     "quote_session_delete_attempt",
@@ -7809,9 +7814,9 @@ def validate_xlsx_zip_limits(zf: zipfile.ZipFile) -> None:
     for info in zf.infolist():
         total_uncompressed += info.file_size
         if info.file_size > MAX_PRICING_REFERENCE_XLSX_ENTRY_BYTES:
-            raise ValueError("Pricing reference XLSX XML parts are too large.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
         if total_uncompressed > MAX_PRICING_REFERENCE_XLSX_TOTAL_UNCOMPRESSED_BYTES:
-            raise ValueError("Pricing reference XLSX expands to too much XML data.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
 
 
 def read_xlsx_xml_entry(zf: zipfile.ZipFile, name: str) -> bytes:
@@ -7820,7 +7825,7 @@ def read_xlsx_xml_entry(zf: zipfile.ZipFile, name: str) -> bytes:
     except KeyError as exc:
         raise KeyError(name) from exc
     if info.file_size > MAX_PRICING_REFERENCE_XLSX_ENTRY_BYTES:
-        raise ValueError("Pricing reference XLSX XML parts are too large.")
+        raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE)
     return zf.read(info)
 
 
@@ -7833,7 +7838,7 @@ def xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
     values: list[str] = []
     for si in root.findall(f"{NS_MAIN}si"):
         if len(values) >= MAX_XLSX_SHARED_STRINGS:
-            raise ValueError("Pricing reference XLSX contains too many shared strings.")
+            raise UploadTooLargeError(PRICING_REFERENCE_WORKBOOK_TOO_MANY_TEXTS_MESSAGE)
         values.append(clean_text("".join(t.text or "" for t in si.iter(f"{NS_MAIN}t")))[:MAX_XLSX_SHARED_STRING_CHARS])
     return values
 
@@ -7850,7 +7855,7 @@ def xlsx_col_index(cell_ref: str, max_columns: int = MAX_PRICING_REFERENCE_XLSX_
     if index < 0 or index >= MAX_XLSX_EXCEL_COLUMNS:
         raise ValueError("Pricing reference XLSX contains a cell outside Excel column bounds.")
     if index >= max_columns:
-        raise ValueError(f"Pricing reference XLSX may contain no more than {max_columns} columns.")
+        raise UploadTooLargeError(f"This workbook uses more than {max_columns} columns. Delete every column after {xlsx_col_name(max_columns - 1)}, then upload it again.")
     return index
 
 
@@ -8767,6 +8772,16 @@ def versioned_index_html() -> bytes:
     return body.encode("utf-8")
 
 
+PRICING_REFERENCE_WORKBOOK_TOO_LARGE_MESSAGE = "This workbook is too large to read. Remove sheets or rows that are not prices, then upload it again."
+PRICING_REFERENCE_WORKBOOK_TOO_MANY_TEXTS_MESSAGE = (
+    f"This workbook has more than {MAX_XLSX_SHARED_STRINGS:,} different texts. Remove sheets or rows that are not prices, then upload it again."
+)
+
+
+class UploadTooLargeError(ValueError):
+    """An uploaded file over its size limit; the message is fixed text written for the person who chose it."""
+
+
 def decode_data_url_bytes(data_url: Any, max_bytes: int, file_label: str = "Pricing reference file") -> bytes:
     text = str(data_url or "")
     prefix, separator, encoded = text.partition(",")
@@ -8777,7 +8792,7 @@ def decode_data_url_bytes(data_url: Any, max_bytes: int, file_label: str = "Pric
     except binascii.Error as exc:
         raise ValueError("Upload payload is not valid base64.") from exc
     if len(raw) > max_bytes:
-        raise ValueError(f"{file_label} is larger than {max_bytes // (1024 * 1024)} MB.")
+        raise UploadTooLargeError(f"{file_label} is larger than {max_bytes // (1024 * 1024)} MB.")
     return raw
 
 
@@ -10720,6 +10735,7 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
                 result["errors"] = ["AI did not detect editable pricing rows in this upload. Check that the workbook includes item descriptions, units, costs, and markups, or add rows manually in Review Rows."]
                 result["warnings"] = []
                 result["canSave"] = False
+                result["error_code"] = "NEEDS_INPUT"
         finally:
             timings_ms["validate_rows"] = elapsed_milliseconds(validation_started)
         completed_provider = AI_PROVIDER_OPENROUTER
@@ -10732,6 +10748,7 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
         result = pricing_reference_validation_result([], [], 0, filename) | {
             "layout":"ai-normalization-required" if configuration_required else "ai-normalization-failed",
             "errors":([AI_PRICING_IMPORT_NOT_CONFIGURED] if configuration_required else []) + generic_referenced_errors(ref),
+            "error_code":"CAPACITY_UNAVAILABLE" if configuration_required else "ANALYSIS_FAILED",
             "error_reference":ref}
         return result
     finally:
@@ -10749,6 +10766,25 @@ def ai_pricing_reference_import_preview(filename: str, content: Any, tax: dict[s
 
 
 PRICING_REFERENCE_NO_ROWS_MESSAGE = "This file has no rows to import."
+PRICING_REFERENCE_FILE_UNREADABLE_MESSAGE = "This file could not be read. Check that it opens on your computer, then upload it again."
+PRICING_REFERENCE_CSV_ENCODING_MESSAGE = "This CSV is not saved as UTF-8. Save it as CSV UTF-8 or .xlsx, then upload it again."
+
+
+def pricing_reference_file_refusal(exc: Exception, filename: str) -> dict[str, Any]:
+    """The staff answer for a pricing file that could not be read. The parser's own words go to the log only: they can
+    name archive members, paths or cell contents."""
+    if isinstance(exc, UploadTooLargeError):
+        message, code, reference = str(exc), "UPLOAD_LIMIT_EXCEEDED", ""
+    elif isinstance(exc, UnicodeDecodeError):
+        # Only a CSV is decoded as text; it opens in a spreadsheet, so "check that it opens" would not help.
+        message, code, reference = PRICING_REFERENCE_CSV_ENCODING_MESSAGE, "FILE_UNREADABLE", ""
+    else:
+        message, code, reference = PRICING_REFERENCE_FILE_UNREADABLE_MESSAGE, "FILE_UNREADABLE", new_error_reference()
+        write_local_log("server_error", unexpected_error_log_details(reference, exc, reason="pricing_reference_file_unreadable"))
+    return pricing_reference_validation_result([], [], 0, filename) | {
+        "errors": [f"{message} Reference: {reference}." if reference else message], "error_code": code,
+        **({"error_reference": reference} if reference else {}),
+    }
 
 
 def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
@@ -10804,7 +10840,7 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                     if not ai_rows:
                         # Nothing the AI would read: refuse here instead of a paid call that cannot import anything.
                         route = "no_rows"
-                        result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE]}
+                        result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE], "error_code": "NEEDS_INPUT"}
                     elif result.get("missing") or rows_have_content:
                         route = "ai_normalization"
                         used_ai = True
@@ -10813,7 +10849,7 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                         timings_ms["ai_normalization_total"] = elapsed_milliseconds(ai_started_at)
                 except (OSError, KeyError, UnicodeDecodeError, ValueError, ET.ParseError, csv.Error, zipfile.BadZipFile) as exc:
                     route = "parse_error"
-                    result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [safe_error_messages([str(exc)])[0]]}
+                    result = pricing_reference_file_refusal(exc, filename)
             result["currency"] = detected_currency or (currency if route == "ai_normalization" else clean_text(result.get("currency")) or currency)
         elif extension == "md":
             route = "markdown_ai_normalization"
@@ -10826,7 +10862,7 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                 timings_ms["markdown_extract"] = elapsed_milliseconds(markdown_started_at)
                 if not markdown.strip():
                     route = "no_rows"
-                    result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE]}
+                    result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [PRICING_REFERENCE_NO_ROWS_MESSAGE], "error_code": "NEEDS_INPUT"}
                 else:
                     used_ai = True
                     ai_started_at = time.perf_counter()
@@ -10835,10 +10871,10 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
                     result["currency"] = detected_currency_label(markdown) or currency
             except ValueError as exc:
                 route = "parse_error"
-                result = pricing_reference_validation_result([], [], 0, filename) | {"errors": [safe_error_messages([str(exc)])[0]]}
+                result = pricing_reference_file_refusal(exc, filename)
         else:
             result = pricing_reference_validation_result([], [], 0, filename) | {
-                "errors": ["Upload a .xlsx, .csv, or .md pricing reference file."],
+                "errors": ["Upload a .xlsx, .csv, or .md pricing reference file."], "error_code": "UNSUPPORTED_MEDIA",
             }
         if clean_text(detected_metadata.get("label")) and not clean_text(result.get("suggested_label")):
             result["suggested_label"] = detected_metadata["label"]
@@ -10871,7 +10907,7 @@ def validate_pricing_reference_upload(payload: dict[str, Any]) -> dict[str, Any]
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if extension not in {"xlsx", "csv"}:
         return pricing_reference_validation_result([], [], 0, filename) | {
-            "errors": ["Pricing catalog upload accepts .xlsx or .csv template files only."],
+            "errors": ["Pricing catalog upload accepts .xlsx or .csv template files only."], "error_code": "UNSUPPORTED_MEDIA",
         }
     try:
         raw = decode_data_url_bytes(payload.get("data_url"), MAX_PRICING_REFERENCE_BYTES)
@@ -10898,9 +10934,7 @@ def validate_pricing_reference_upload(payload: dict[str, Any]) -> dict[str, Any]
             )
         return normalized_result
     except (OSError, KeyError, UnicodeDecodeError, ValueError, ET.ParseError, csv.Error, zipfile.BadZipFile) as exc:
-        return pricing_reference_validation_result([], [], 0, filename) | {
-            "errors": [safe_error_messages([str(exc)])[0]],
-        }
+        return pricing_reference_file_refusal(exc, filename)
 
 
 def normalized_host_name(host_header: str) -> str:
@@ -12576,6 +12610,14 @@ QUOTE_TEMPLATE_REFUSAL_REASONS = frozenset({
 
 
 def storage_access_error_payload(exc: SqagStorageAccessError) -> dict[str, Any]:
+    """The staff answer for a refused storage call. It also ends up inside job results, which carry no HTTP status, so
+    its code is set here."""
+    payload = _storage_access_error_answer(exc)
+    payload["error_code"] = error_codes.reason_code(exc.reason) or error_codes.status_code(exc.status)
+    return payload
+
+
+def _storage_access_error_answer(exc: SqagStorageAccessError) -> dict[str, Any]:
     error_reference = new_error_reference()
     write_local_log("server_error", {"error_reference": error_reference, "reason": exc.reason, "status": exc.status, "errors": safe_error_messages([str(exc)])})
     if exc.reason in {"pricing_reference_revision_conflict", "pricing_reference_missing"}:
@@ -19204,7 +19246,7 @@ def pricing_reference_authority_blocked_result(
     *,
     job_id: str = "",
 ) -> dict[str, Any]:
-    result: dict[str, Any] = {"status": "blocked", "errors": list(errors)}
+    result: dict[str, Any] = {"status": "blocked", "errors": list(errors), "error_code": "PRICING_REFERENCE_UNAVAILABLE"}
     if job_id:
         result["job_id"] = job_id
     review = pricing_reference_authority_review(payload, auth_session=auth_session)
@@ -21074,87 +21116,203 @@ def prompt_image_dimensions_are_allowed(
     return width <= limit // height
 
 
-JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
-JPEG_HIDDEN_SEGMENT = re.compile(rb"\xff[\xe0-\xef\xfe]")
-# The only application segments a picture needs: size, colour profile and colour transform.
-JPEG_PICTURE_SEGMENTS = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
-MAX_JPEG_HEADER_SEGMENTS = 4096
-
-
-@dataclass(frozen=True)
-class JpegLayout:
-    """What a JPEG's header says about its decoding, read marker by marker as libjpeg reads it."""
-
-    # libjpeg keeps the whole picture's DCT coefficients in memory when the frame is progressive or the
-    # first scan carries fewer colour channels than the frame. An unusual header counts as held whole.
-    held_whole: bool = True
-    # No EXIF, XMP, comment or other extra before the picture data, which starts at scan_start.
-    plain_header: bool = False
-    scan_start: int = 0
-
-    @classmethod
-    def read(cls, raw: bytes) -> "JpegLayout":
-        channels = 0
-        progressive = False
-        plain_header = True
-        position = 2
-        for _ in range(MAX_JPEG_HEADER_SEGMENTS):
-            marker = JPEG_MARKER.search(raw, position)
-            if marker is None:
-                break
-            position = marker.end()
-            code = raw[position - 1]
-            if code == 0x01 or 0xD0 <= code <= 0xD7:  # TEM and RSTn stand alone
-                continue
-            length = int.from_bytes(raw[position:position + 2], "big")
-            if length < 2 or position + length > len(raw):
-                break
-            segment = raw[position + 2:position + length]
-            position += length
-            if code == 0xDA:
-                held_whole = progressive or not channels or segment[:1] != bytes((channels,))
-                return cls(held_whole=held_whole, plain_header=plain_header, scan_start=position)
-            if code in (0xC0, 0xC1, 0xC2, 0xC9, 0xCA) and not channels and len(segment) > 5:
-                channels = segment[5]
-                progressive = code in (0xC2, 0xCA)
-            elif 0xC0 <= code <= 0xCF and code not in (0xC4, 0xCC) or code in (0xD8, 0xD9):
-                break  # lossless or a second frame, or a picture that ends before it starts
-            elif code == 0xFE or 0xE0 <= code <= 0xEF:
-                plain_header = plain_header and segment.startswith(JPEG_PICTURE_SEGMENTS.get(code, ()))
-        return cls()
-
-
-PNG_PICTURE_CHUNKS = frozenset({b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP",
-                                b"sBIT", b"bKGD", b"pHYs"})
-WEBP_PICTURE_CHUNKS = frozenset({b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ICCP"})
-
-
-def image_is_picture_only(raw: bytes, image_format: str) -> bool:
-    """True when the file holds only what drawing it needs, so it may go to the AI as it is."""
-    if image_format == "JPEG":
-        layout = JpegLayout.read(raw)
-        # Nothing hidden between scans, and the picture's end is the file's end.
-        return (layout.plain_header and JPEG_HIDDEN_SEGMENT.search(raw, layout.scan_start) is None
-                and raw.find(b"\xff\xd9", layout.scan_start) == len(raw) - 2)
-    png = image_format == "PNG"
-    position, extra, kinds = (8, 12, PNG_PICTURE_CHUNKS) if png else (12, 8, WEBP_PICTURE_CHUNKS)
-    while position + 8 <= len(raw):
-        head = raw[position:position + 8]
-        kind, length = (head[4:], int.from_bytes(head[:4], "big")) if png else (head[:4], int.from_bytes(head[4:], "little"))
-        if kind not in kinds:
-            return False
-        position += extra + length + (0 if png else length % 2)
-        if kind == b"IEND":
-            break
-    return position == len(raw)
-
-
 class ReferenceImageError(ValueError):
     """Closed-vocabulary reason for an uploaded image the AI copy cannot be made from."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
+# After the first scan header the restart markers (D0 to D7) belong to the picture data.
+JPEG_BODY_MARKER = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
+JPEG_HIDDEN_SEGMENT = re.compile(rb"\xff[\xe0-\xef\xfe]")
+# The segments that may reach the AI in an unchanged file, once each and at their fixed length, so no text fits.
+JPEG_PLAIN_SEGMENTS = {0xE0: (b"JFIF\0", 14), 0xEE: (b"Adobe", 12)}
+# The application segments the decoder gets: size, orientation, colour profile and colour transform. The list of a
+# phone photo's further pictures (MPF) is left out, so such a file reads as its first, main picture.
+JPEG_DECODER_SEGMENTS = {0xE0: (b"JFIF\0",), 0xE1: (b"Exif\0\0", b"http://ns.adobe.com/xap/1.0/\0"),
+                         0xE2: (b"ICC_PROFILE\0",), 0xEE: (b"Adobe",)}
+# Limits no real photo comes near; past one the file is not read further and is refused.
+MAX_JPEG_SEGMENTS = 4096  # before the first scan, and again after it
+MAX_JPEG_HEADER_GAP = 1024 * 1024  # fill or stray bytes before one marker
+MAX_JPEG_FILL_BYTES = 128 * 1024  # in one run after the first scan header; longer than any segment
+MAX_JPEG_TABLE_BYTES = 1024 * 1024
+MAX_JPEG_EXIF_BYTES = 1024 * 1024  # what comes after is left out; the orientation stands at the start
+MAX_JPEG_SCANS = 40
+
+
+@dataclass(frozen=True)
+class JpegLayout:
+    """What a JPEG's header says about its decoding, read marker by marker as libjpeg reads it."""
+
+    # The header as the decoder needs it, up to the picture data at scan_start; empty when it cannot be read.
+    header: bytes = b""
+    scan_start: int = 0
+    # libjpeg keeps the whole picture's DCT coefficients in memory when the frame is progressive or the
+    # first scan carries fewer colour channels than the frame. An unusual header counts as held whole.
+    held_whole: bool = True
+    # Nothing before the picture data that drawing it does not need: no EXIF, colour profile, comment or stray byte.
+    plain_header: bool = False
+
+    @classmethod
+    def read(cls, raw: bytes) -> "JpegLayout":
+        channels = table_bytes = exif_bytes = 0
+        framed = progressive = False
+        plain_header = True
+        position = 2
+        parts = [raw[:2]]
+        seen: set[Any] = set()
+        for _ in range(MAX_JPEG_SEGMENTS):
+            marker = JPEG_MARKER.search(raw, position, position + MAX_JPEG_HEADER_GAP)
+            if marker is None:
+                break
+            plain_header = plain_header and not raw[position:marker.start()].strip(b"\xff")
+            position = marker.end()
+            code = raw[position - 1]
+            if code == 0x01 or 0xD0 <= code <= 0xD7:  # TEM and RSTn stand alone
+                plain_header = False
+                continue
+            length = int.from_bytes(raw[position:position + 2], "big")
+            if code < 0xC0 or code in (0xD8, 0xD9) or length < 2 or position + length > len(raw):
+                break  # not a header marker, or a picture that ends before it starts
+            segment = raw[position + 2:position + length]
+            position += length
+            if code == 0xFE or 0xE0 <= code <= 0xEF:
+                name, size = JPEG_PLAIN_SEGMENTS.get(code, (b"", -1))
+                plain_header = plain_header and code not in seen and segment.startswith(name) and len(segment) == size
+                seen.add(code)
+                if not segment.startswith(JPEG_DECODER_SEGMENTS.get(code, ())):
+                    continue
+                if code == 0xE1:  # Pillow joins EXIF that runs over several segments
+                    exif_bytes += length
+                    if exif_bytes > MAX_JPEG_EXIF_BYTES:
+                        continue
+            elif 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
+                if framed:
+                    break
+                framed = True
+                progressive = code in (0xC2, 0xCA)
+                if code in (0xC0, 0xC1, 0xC2, 0xC9, 0xCA) and len(segment) > 5:
+                    channels = segment[5]
+            elif code != 0xDA:
+                table_bytes += length
+                if table_bytes > MAX_JPEG_TABLE_BYTES:
+                    break
+            parts.append(raw[marker.end() - 2:position])
+            if code == 0xDA:
+                if not cls._body_is_bounded(raw, position):
+                    break
+                held_whole = progressive or not channels or segment[:1] != bytes((channels,))
+                return cls(header=b"".join(parts), scan_start=position, held_whole=held_whole, plain_header=plain_header)
+        return cls()
+
+    @staticmethod
+    def _body_is_bounded(raw: bytes, position: int) -> bool:
+        """True when the rest, from the first scan's data to the end marker, keeps the decoder busy for a moment only.
+
+        Each further scan makes it walk the whole picture again, and it starts over on a long run of fill bytes with
+        every part of the file it is handed. Segments are skipped by their length, as libjpeg does, so bytes inside
+        one that look like an end marker or a scan count for nothing.
+        """
+        fill = raw.find(b"\xff" * MAX_JPEG_FILL_BYTES, position)
+        end = len(raw) if fill < 0 else fill
+        scans = 1
+        for _ in range(MAX_JPEG_SEGMENTS):
+            marker = JPEG_BODY_MARKER.search(raw, position, end)
+            if marker is None:
+                return fill < 0  # a file without its end marker: the decoder says whether the picture is whole
+            position = marker.end()
+            code = raw[position - 1]
+            if code == 0xD9:
+                return True
+            scans += code == 0xDA
+            if scans > MAX_JPEG_SCANS:
+                return False
+            if code >= 0xC0 and code != 0xD8:
+                position += int.from_bytes(raw[position:position + 2], "big")
+        return False
+
+
+# The parts an unchanged file may hold, with their largest length (None: the picture data itself). Each stands
+# there once, apart from IDAT.
+PNG_PICTURE_CHUNKS = {b"IHDR": 13, b"PLTE": 768, b"IDAT": None, b"IEND": 0, b"tRNS": 256, b"gAMA": 4, b"cHRM": 32,
+                      b"sRGB": 1, b"sBIT": 4, b"bKGD": 6, b"pHYs": 9}
+WEBP_PICTURE_CHUNKS = {b"VP8 ": None, b"VP8L": None, b"VP8X": 10, b"ALPH": None}
+MAX_PNG_CHUNKS = 65536
+
+
+class SourcePicture:
+    """An uploaded picture file, read with bounded work before and while Pillow opens it.
+
+    Raises ReferenceImageError when the file is no picture the app takes or its structure cannot be read.
+    """
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+        self.mime_type = image_mime_type_from_bytes(raw)
+        self.format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME.get(self.mime_type, "")
+        if not self.format:
+            raise ReferenceImageError("invalid_media_format")
+        self._layout = JpegLayout.read(raw) if self.format == "JPEG" else None
+        readable = self._layout.header if self._layout else self.format != "PNG" or self._png_chunks_are_bounded()
+        if not readable:
+            raise ReferenceImageError("media_decode_failed")
+
+    def _chunks(self) -> Iterable[tuple[bytes, int, int]]:
+        """Each PNG or WebP chunk's kind, length and end, as far as the file has them whole."""
+        png = self.format == "PNG"
+        position, extra = (8, 12) if png else (12, 8)
+        while position + 8 <= len(self.raw):
+            head = self.raw[position:position + 8]
+            kind, length = ((head[4:], int.from_bytes(head[:4], "big")) if png
+                            else (head[:4], int.from_bytes(head[4:], "little")))
+            position += extra + length + (0 if png else length % 2)
+            yield kind, length, position
+
+    def _png_chunks_are_bounded(self) -> bool:
+        """No more chunks than Pillow reads in a moment, and no second colour profile for it to unpack."""
+        profiles = 0
+        for number, (kind, _length, _end) in enumerate(self._chunks(), 1):
+            profiles += kind == b"iCCP"
+            if number > MAX_PNG_CHUNKS or profiles > 1:
+                return False
+            if kind == b"IEND":
+                break
+        return True
+
+    def pillow_image(self, *, as_sent: bool = False) -> Any:
+        """The Pillow image. as_sent=True reads the file just as it is: for a check of what the AI itself receives."""
+        from PIL import Image
+
+        content = self.raw
+        if self._layout and not as_sent and not self.raw.startswith(self._layout.header):
+            content = b"".join((self._layout.header, memoryview(self.raw)[self._layout.scan_start:]))
+        return Image.open(io.BytesIO(content), formats=PROMPT_IMAGE_PIL_FORMATS)
+
+    def dimensions_are_allowed(self, size: Any, *, catalog: bool = False) -> bool:
+        return prompt_image_dimensions_are_allowed(
+            size, self.format, held_whole=bool(self._layout and self._layout.held_whole), catalog=catalog)
+
+    def holds_nothing_else(self) -> bool:
+        """True when the file holds only what drawing it needs, so it may go to the AI as it is."""
+        if self._layout:
+            # Nothing hidden between scans, and the picture's end is the file's end.
+            start = self._layout.scan_start
+            return (self._layout.plain_header and JPEG_HIDDEN_SEGMENT.search(self.raw, start) is None
+                    and self.raw.find(b"\xff\xd9", start) == len(self.raw) - 2)
+        allowed = PNG_PICTURE_CHUNKS if self.format == "PNG" else WEBP_PICTURE_CHUNKS
+        seen: set[bytes] = set()
+        end = 0
+        for kind, length, end in self._chunks():
+            most = allowed.get(kind, -1)
+            if most is not None and length > most or kind in seen and kind != b"IDAT":
+                return False
+            seen.add(kind)
+            if kind == b"IEND":
+                break
+        return end == len(self.raw)
 
 
 EXIF_ORIENTATION_TAG = 0x0112
@@ -21183,11 +21341,41 @@ def looks_like_complete_pdf(raw: bytes) -> bool:
     return stripped.startswith(b"%PDF-") and b"%%EOF" in raw[-4096:]
 
 
+# The picture modes a colour profile can describe, by the profile's own name for its colours.
+COLOUR_PROFILE_MODES = {b"RGB ": "RGB", b"GRAY": "L", b"CMYK": "CMYK"}
+COLOUR_PROFILE_CLASSES = frozenset({b"scnr", b"mntr", b"prtr", b"spac"})
+MAX_COLOUR_PROFILE_BYTES = 4 * 1024 * 1024
+MAX_COLOUR_PROFILE_TAGS = 100
+
+
+def picture_in_srgb(image: Any, profile: Any) -> Any:
+    """The picture as plain sRGB, its colours read by the file's colour profile.
+
+    The AI gets colours every reader shows alike and no profile, which can carry text. Without a profile, or with one
+    that does not fit the picture, is damaged or could take long to work out (D2B tags hold steps without a limit),
+    the stored numbers count as sRGB already.
+    """
+    if (
+        isinstance(profile, bytes) and len(profile) <= MAX_COLOUR_PROFILE_BYTES
+        and profile[12:16] in COLOUR_PROFILE_CLASSES and COLOUR_PROFILE_MODES.get(profile[16:20]) == image.mode
+    ):
+        tags = int.from_bytes(profile[128:132], "big")
+        if tags <= MAX_COLOUR_PROFILE_TAGS and not any(
+                profile.startswith(b"D2B", start) for start in range(132, 132 + 12 * tags, 12)):
+            from PIL import ImageCms
+
+            with contextlib.suppress(ImageCms.PyCMSError, OSError):
+                return ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                                                 ImageCms.createProfile("sRGB"), outputMode="RGB",
+                                                 renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC)
+    return image if image.mode == "RGB" else image.convert("RGB")
+
+
 def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
     """Encode a decoded image as the AI copy: long edge at most AI_IMAGE_LONG_EDGE_PX, at most MAX_AI_IMAGE_BYTES.
 
-    Shrink first, then flatten alpha onto white and apply the EXIF orientation,
-    so no full-size RGBA or rotated copy of a large upload is ever made.
+    Shrink first, then flatten alpha onto white, turn the colours into sRGB and apply the EXIF
+    orientation, so no full-size RGBA or rotated copy of a large upload is ever made.
     """
     try:
         from PIL import Image
@@ -21195,22 +21383,21 @@ def prompt_image_data_url_from_pil(image: Any, orientation: int = 1) -> str:
         return ""
 
     try:
+        profile = image.info.get("icc_profile")
         if image.mode == "I;16":
             # 16-bit grey: Pillow's own conversions clip it to white instead of scaling it.
             image = image.point(lambda level: level * (1 / 256)).convert("L")
-        if image.mode not in {"RGB", "RGBA", "L", "LA"}:
+        if image.mode not in {"RGB", "RGBA", "L", "LA", "CMYK"}:
             transparent = image.mode in {"PA", "RGBa", "La"} or (image.mode == "P" and "transparency" in image.info)
             image = image.convert("RGBA" if transparent else "RGB")
         target = ai_image_target_size(image.size, AI_IMAGE_LONG_EDGE_PX)
         if target != image.size:
             image = image.resize(target, Image.Resampling.BICUBIC, reducing_gap=2.0)
         if image.mode in {"RGBA", "LA"}:
-            background = Image.new("RGB", image.size, (255, 255, 255))
-            rgba = image.convert("RGBA")
-            background.paste(rgba, mask=rgba.getchannel("A"))
+            background = Image.new(image.mode[:-1], image.size, "white")
+            background.paste(image.convert(background.mode), mask=image.getchannel("A"))
             image = background
-        elif image.mode != "RGB":
-            image = image.convert("RGB")
+        image = picture_in_srgb(image, profile)
         transpose = {
             2: Image.Transpose.FLIP_LEFT_RIGHT,
             3: Image.Transpose.ROTATE_180,
@@ -21244,44 +21431,39 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
     The header is checked against the pixel guards before any decode. A file of
     at most MAX_AI_IMAGE_BYTES and AI_IMAGE_LONG_EDGE_PX that holds nothing but the
     picture passes through unchanged; anything else is decoded once (JPEG in draft
-    mode near the target size) and re-encoded as JPEG, which drops EXIF, comments
-    and every other extra the upload carries.
+    mode near the target size) and re-encoded as sRGB JPEG, which drops EXIF, colour
+    profiles, comments and every other extra the upload carries.
     verify=False skips Pillow's structural check (kept off for PDF-embedded
     images, as before). Raises ReferenceImageError with a closed reason; never
     returns an empty copy.
     """
-    mime_type = image_mime_type_from_bytes(raw)
-    expected_format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME.get(mime_type)
-    if not expected_format:
-        raise ReferenceImageError("invalid_media_format")
+    picture = SourcePicture(raw)
     from PIL import Image
 
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
-                if clean_text(getattr(image, "format", "")).upper() != expected_format:
+            with picture.pillow_image() as image:
+                if image.format != picture.format:
                     raise ReferenceImageError("invalid_media_format")
-                size = getattr(image, "size", None)
-                if not prompt_image_dimensions_are_allowed(
-                    size, expected_format, held_whole=expected_format == "JPEG" and JpegLayout.read(raw).held_whole,
-                ):
+                size = image.size
+                if not picture.dimensions_are_allowed(size):
                     raise ReferenceImageError("media_dimension_limit")
                 if verify:
                     image.verify()
-            with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
-                if image.format != expected_format or image.size != size:
+            with picture.pillow_image() as image:
+                if image.format != picture.format or image.size != size:
                     raise ReferenceImageError("invalid_media_format")
                 target = ai_image_target_size(size, AI_IMAGE_LONG_EDGE_PX)
-                if expected_format == "JPEG" and target != size:
+                if picture.format == "JPEG" and target != size:
                     image.draft(None, target)
                 # Decode before reading EXIF: PNG getexif() loads the pixels
                 # itself when no eXIf chunk precedes them, and a decode error
                 # swallowed there would leave a partly black image behind.
                 image.load()
                 if (len(raw) <= MAX_AI_IMAGE_BYTES and max(size) <= AI_IMAGE_LONG_EDGE_PX
-                        and image_is_picture_only(raw, expected_format)):
-                    return f"data:{mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
+                        and picture.holds_nothing_else()):
+                    return f"data:{picture.mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
                 data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image))
     except ReferenceImageError:
         raise
@@ -22582,7 +22764,7 @@ def profile_defaults_source_for_payload(payload: dict[str, Any], auth_session: d
 
 
 def profile_defaults_blocked_result() -> dict[str, Any]:
-    return {"status": "blocked", "errors": [PROFILE_SELECTION_ERROR_MESSAGE]}
+    return {"status": "blocked", "errors": [PROFILE_SELECTION_ERROR_MESSAGE], "error_code": "PROFILE_UNAVAILABLE"}
 
 
 def profile_default_quote_basis(profile: ProfilePack | dict[str, Any]) -> dict[str, Any]:
@@ -26239,7 +26421,7 @@ def basis_lines_undecided_answer() -> dict[str, Any]:
     quote, where any other answer lets it go on to Output. This page reads `basis_undecided` and says the message.
     """
     return {"status": "conflict", "reason_code": "quote_draft_stale", "basis_undecided": True,
-            "errors": [BASIS_LINES_UNDECIDED_MESSAGE]}
+            "error_code": "NEEDS_INPUT", "errors": [BASIS_LINES_UNDECIDED_MESSAGE]}
 
 
 BASIS_CONFIRMATION = BasisConfirmation(BasisConfirmationRules(
@@ -28350,25 +28532,26 @@ def validate_draft_media(
                 except ReferenceImageError as exc:
                     draft_request_invalid(stage, exc.reason)
                 return mime
-            image_format = PROMPT_IMAGE_PIL_FORMAT_BY_MIME[mime]
             try:
+                picture = SourcePicture(raw)
+                # Only an upload is sent as a copy of its main picture; any other file goes to the AI whole.
+                as_sent = stage != "reference_media"
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", Image.DecompressionBombWarning)
-                    with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
-                        if image.format != image_format:
+                    with picture.pillow_image(as_sent=as_sent) as image:
+                        if image.format != picture.format:
                             draft_request_invalid(stage, "invalid_media_format")
-                        if not prompt_image_dimensions_are_allowed(
-                            image.size, image_format, catalog=stage == "catalog_media",
-                            held_whole=image_format == "JPEG" and JpegLayout.read(raw).held_whole,
-                        ):
+                        if not picture.dimensions_are_allowed(image.size, catalog=stage == "catalog_media"):
                             draft_request_invalid(stage, "media_dimension_limit")
                         if max_long_edge is not None and max(image.size) > max_long_edge:
                             draft_request_invalid(stage, "media_dimension_limit")
                         if header_only:
                             return mime
                         image.verify()
-                    with Image.open(io.BytesIO(raw), formats=PROMPT_IMAGE_PIL_FORMATS) as image:
+                    with picture.pillow_image(as_sent=as_sent) as image:
                         image.load()
+            except ReferenceImageError as exc:
+                draft_request_invalid(stage, exc.reason)
             except (Image.DecompressionBombWarning, Image.DecompressionBombError):
                 draft_request_invalid(stage, "media_dimension_limit")
     except OpenAIAnalysisError:
@@ -28599,7 +28782,7 @@ def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], f
     its PDFs and still saves. A PDF that cannot be counted, or not in time, is left to the analysis, which checks
     every reference in full.
     """
-    files = payload.get("draft_files")
+    files = quote_session_patch_source(payload).get("draft_files")
     pdfs = quote_session_draft_files({"draft_files": [
         entry for entry in (files if isinstance(files, list) else [])[:MAX_REFERENCE_IMAGES + 2]
         if isinstance(entry, dict) and reference_file_mime_type(entry) == "application/pdf"]})
@@ -29883,10 +30066,12 @@ def protected_ai_draft_blocked_result(error_reference: str, exc: BaseException |
         "status": "blocked",
         "errors": generic_referenced_errors(error_reference),
         "error_reference": clean_text(error_reference),
+        "error_code": "ANALYSIS_FAILED",
     }
     # An answer with nothing quotable (no booth found) lets the page ask for booth renders instead of "Failed".
     if getattr(exc, "diagnostics", {}).get("normalization_rule") == NO_USABLE_QUOTE_BASIS_RULE:
         result["reason_code"] = "no_quote_basis"
+        result["error_code"] = error_codes.reason_code("no_quote_basis")
     return result
 
 
@@ -30974,11 +31159,15 @@ def dashboard_safe_exchange_rate(value: Any) -> float | None:
     return round(number, 4)
 
 
+def quote_session_patch_source(payload: dict[str, Any]) -> dict[str, Any]:
+    """The part of a request that a quote save stores: its quote_session when it has one, else the request itself."""
+    return payload["quote_session"] if isinstance(payload.get("quote_session"), dict) else payload
+
+
 def quote_session_patch_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {}
-    raw_patch = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else payload
-    patch = copy.deepcopy(raw_patch)
+    patch = copy.deepcopy(quote_session_patch_source(payload))
     saved = _quote_commercial_saved_state_from_payload(payload)
     draft_supplied = "draft_state" in payload or (
         isinstance(payload.get("quote_session"), dict)
@@ -33847,6 +34036,8 @@ def new_error_reference() -> str:
 
 
 GENERIC_REFERENCED_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening."
+# Routes that run one job's work in the request itself, by that job's type.
+STAFF_ROUTE_JOB_TYPES = {"/api/draft": "draft", "/api/generate": "generate"}
 POST_COMMIT_PROJECTION_FAILURE_CODE = "post_commit_projection_failed"
 POST_COMMIT_PROJECTION_FAILURE_MESSAGE = (
     "Generation completed, but the session view could not be refreshed. Refresh to retry."
@@ -34314,10 +34505,10 @@ def finish_generate_pdf_job(job_id: str, payload: dict[str, Any], auth_session: 
         status = status_map.get(clean_text(result.get("status")), clean_text(result.get("status")) or "failed")
         set_job_state(job_id, status=status, result=result, errors=result.get("errors") or [], _quote_publication_identity=publication_identity)
     except Exception as exc:  # pragma: no cover - defensive worker boundary
-        errors = safe_error_messages([str(exc)])
         error_reference = new_error_reference()
-        write_local_log("generate_pdf_failed", {"job_id": job_id, "error_reference": error_reference, "errors": errors})
-        set_job_state(job_id, status="failed", result={"status": "failed", "errors": errors, "error_reference": error_reference}, errors=errors, error_reference=error_reference)
+        result = failed_result_payload(error_reference)
+        write_local_log("generate_pdf_failed", unexpected_error_log_details(error_reference, exc, job_id=job_id))
+        set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
 
 
 def basis_chat_failed_result(error_reference: str, exc: BaseException) -> dict[str, Any]:
@@ -35852,6 +36043,13 @@ def quote_job_preflight(
     return review_block, "commercial_review_required"
 
 
+def with_refusal_code(result: dict[str, Any], category: str) -> dict[str, Any]:
+    """The finished refusal with the code of its category. Added after the run's evidence is stored, which keeps the
+    category itself."""
+    code = error_codes.reason_code(category)
+    return {**result, "error_code": code} if code and result.get("status") == "blocked" else result
+
+
 @dataclass(frozen=True)
 class QuoteJobRefusal:
     """Why a quote job may not start: the staff message, its forensic category and its result shape."""
@@ -35975,7 +36173,7 @@ def create_job(
             return {"status": "blocked", "errors": ["Generation draft version is invalid."]}
     preflight_block = quote_job_preflight(payload, normalized_type, auth_session)
     if preflight_block:
-        return preflight_block[0]
+        return with_refusal_code(*preflight_block)
     generation_run_id = ""
     validated_session_id = ""
     def blocked(
@@ -35992,7 +36190,7 @@ def create_job(
                 auth_session=auth_session,
                 job_id=job_id,
             )
-        return finish_generation_forensics(
+        return with_refusal_code(finish_generation_forensics(
             generation_run_id,
             result,
             auth_session,
@@ -36004,7 +36202,7 @@ def create_job(
                 )
                 if generation_run_id else None
             ),
-        )
+        ), category)
     visibility_context = job_visibility_context(auth_session)
     requested_job_id = clean_text(requested_job_id)
     if requested_job_id and not re.fullmatch(r"job-[A-Za-z0-9_-]{8,80}", requested_job_id):
@@ -36025,7 +36223,7 @@ def create_job(
             existing = JOBS.get(requested_job_id)
             if existing:
                 if resume_rejected(existing):
-                    return {"status": "blocked", "errors": ["Job request could not be resumed."]}
+                    return with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid")
                 existing = copy.deepcopy(existing)
         if existing:
             return projected_public_job(existing, auth_session)
@@ -36107,12 +36305,12 @@ def create_job(
         if revise_refusal:
             rule, message = revise_refusal
             write_local_log("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule})
-            return {"status": "blocked", "errors": [message]}
+            return {"status": "blocked", "errors": [message], "error_code": "NEEDS_INPUT"}
         conversation, rule = revise_continuation_admission(payload, visibility_context, spend_identity)
         sweep_expired_revise_records()
         if rule:
             write_local_log("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule})
-            return {"status": "blocked", "errors": [REVISE_CONTINUATION_REFUSED_MESSAGE]}
+            return {"status": "blocked", "errors": [REVISE_CONTINUATION_REFUSED_MESSAGE], "error_code": "NEEDS_INPUT"}
         if conversation is not None:
             payload = dict(payload)
             payload[REVISE_CONVERSATION_KEY] = conversation
@@ -36145,6 +36343,7 @@ def create_job(
                 "job_id": job_id,
                 "status": "blocked",
                 "errors": ["Analysis evidence storage is unavailable."],
+                "error_code": "CAPACITY_UNAVAILABLE",
             }
     if generation_run_id:
         payload = dict(payload)
@@ -36686,14 +36885,14 @@ def _run_quote_job(
                 auth_session=auth_session,
                 job_id=job_id,
             )
-        return finish_generation_forensics(
+        return with_refusal_code(finish_generation_forensics(
             generation_run_id,
             result,
             auth_session,
             canonical_manifest=terminal_manifest("blocked", category),
             error_category=category,
             validated_session_id=validated_session_id,
-        )
+        ), category)
 
     payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
     errors = validate_generation_payload(payload, auth_session=auth_session)
@@ -36719,12 +36918,15 @@ def _run_quote_job(
             log_database_pricing_reference_resolution_block(payload)
         if PROFILE_SELECTION_ERROR_MESSAGE in errors:
             log_database_profile_resolution_block(payload)
-        return blocked(
-            errors,
-            "generation_validation_failed",
-            pricing_reference_rejected=bool(
-                pricing_reference_authority_review(payload, auth_session=auth_session)
-            ),
+        review = pricing_reference_authority_review(payload, auth_session=auth_session)
+        # The run's evidence keeps one category; staff see the code of what stopped it.
+        cause = (
+            "profile_invalid" if PROFILE_SELECTION_ERROR_MESSAGE in errors
+            else "pricing_reference_invalid" if review or PRICING_REFERENCE_SELECTION_ERROR_MESSAGE in errors
+            else "generation_validation_failed"
+        )
+        return with_refusal_code(
+            blocked(errors, "generation_validation_failed", pricing_reference_rejected=bool(review)), cause,
         )
     resolved_payload = payload_with_database_pricing_reference_detail(payload, auth_session=auth_session)
     if resolved_payload is None:
@@ -37581,7 +37783,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(
                     {
                         "status": "failed",
-                        "error_code": POST_COMMIT_PROJECTION_FAILURE_CODE,
+                        "error_code": "RESULT_NOT_READY",
                         "errors": [POST_COMMIT_PROJECTION_FAILURE_MESSAGE],
                         "error_reference": error_reference,
                     },
@@ -37764,7 +37966,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     "profile_id": safe_resource_id(profile_id, ""),
                     "company_id": workspace["company"]["id"],
                 })
-                self.send_json({"status": "failed", "errors": ["Profile export failed."], "error_reference": error_reference}, status=404)
+                self.send_json({"status": "failed", "errors": ["Profile export failed."], "error_reference": error_reference,
+                                "error_code": "PROFILE_UNAVAILABLE"}, status=404)
                 return
             export_profile_id = safe_segment(clean_text(payload.get("profile", {}).get("id")), "company-profile")
             self.send_json_download(f"{export_profile_id}.quote-company-profile.json", payload)
@@ -38072,6 +38275,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
+            if self.refuse_save_over_page_limit(job_payload):
+                return
             try:
                 result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"))
             except SqagStorageAccessError as exc:
@@ -38139,9 +38344,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 storage = self.current_quote_session_storage()
                 if storage is None:
                     return
-                limit_message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
-                if limit_message:
-                    self.send_json({"status": "blocked", "errors": [limit_message], "limit_message": limit_message}, status=413)
+                if self.refuse_save_over_page_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
                 append_runtime_telemetry(
@@ -38193,13 +38396,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 if not image_entries(payload):
                     errors = safe_error_messages([MISSING_IMAGES_MESSAGE])
                     write_local_log("draft_blocked", {"errors": errors})
-                    self.send_json({"status": "blocked", "errors": errors}, status=400)
+                    self.send_json({"status": "blocked", "errors": errors, "error_code": "DESIGN_REQUIRED"}, status=400)
                     return
                 image_error = image_limit_error(payload) or known_details_error(payload)
                 if image_error:
                     errors = safe_error_messages([image_error])
                     write_local_log("draft_blocked", {"errors": errors})
-                    self.send_json({"status": "blocked", "errors": errors}, status=400)
+                    code = "UPLOAD_LIMIT_EXCEEDED" if image_limit_error(payload) else "NEEDS_INPUT"
+                    self.send_json({"status": "blocked", "errors": errors, "error_code": code}, status=400)
                     return
                 try:
                     pricing_reference_error = pricing_reference_authority_error(
@@ -38224,7 +38428,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     if missing_details:
                         errors = safe_error_messages([f"Fill quote details before AI analysis: {', '.join(missing_details)}."])
                         write_local_log("draft_blocked", {"errors": errors})
-                        self.send_json({"status": "blocked", "errors": errors}, status=400)
+                        self.send_json({"status": "blocked", "errors": errors, "error_code": "NEEDS_INPUT"}, status=400)
                         return
                     pricing_reference_error = pricing_reference_authority_error(payload, auth_session=self.current_auth_session())
                     if pricing_reference_error:
@@ -38263,13 +38467,13 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     binding = bind_quote_spend(payload, auth_session, "draft")
                     requested_job_id = clean_text(self.headers.get("Idempotency-Key"))
                     if requested_job_id and not re.fullmatch(r"job-[A-Za-z0-9_-]{8,80}", requested_job_id):
-                        self.send_json({"status": "blocked", "errors": ["Job request could not be resumed."]}, status=400)
+                        self.send_json(with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid"), status=400)
                         return
                     if binding is None:
                         ensure_unbound_spend_request_is_new(requested_job_id, auth_session)
                     spend = claim_quote_spend(binding, requested_job_id or f"job-{secrets.token_hex(12)}")
                     if binding is not None and spend is None:
-                        self.send_json({"status": "blocked", "errors": ["Job request could not be resumed."]}, status=409)
+                        self.send_json(with_refusal_code({"status": "blocked", "errors": ["Job request could not be resumed."]}, "job_resume_invalid"), status=409)
                         return
                     token = QUOTE_SPEND_CONTEXT.set(spend)
                     try:
@@ -38309,6 +38513,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     {"status": "blocked", "errors": ["Generation request identity is invalid."]},
                     status=400,
                 )
+                return
+            if self.refuse_save_over_page_limit(payload):
                 return
             payload = dict(payload)
             payload.pop("_generation_run_id", None)
@@ -38618,6 +38824,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "blocked", "reason_code": "pricing_selection_invalid",
                             "errors": ["Pricing selection request is invalid."]}, status=400)
             return
+        if self.refuse_save_over_page_limit(payload):
+            return
         # A damaged selected pack fails closed with a support reference (#375).
         try:
             commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
@@ -38741,9 +38949,20 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
 
         Only quotes this user can open count, so naming another quote as the source shows or allows nothing more."""
         storage = quote_session_storage_for_auth_session(self.current_auth_session())
-        patch = payload["quote_session"] if isinstance(payload.get("quote_session"), dict) else payload
+        patch = quote_session_patch_source(payload)
         quote_ids = {safe_quote_session_id(patch.get(name), "") for name in ("session_id", "copied_from_session_id")}
         return frozenset().union(*(storage.quote_session_file_checksums(quote_id) for quote_id in quote_ids if quote_id))
+
+    def refuse_save_over_page_limit(self, payload: dict[str, Any]) -> bool:
+        """Answer a request whose quote save would add PDFs over the page limit; True when it was answered."""
+        try:
+            message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
+        except SqagStorageAccessError as exc:
+            self.send_json(storage_access_error_payload(exc), status=exc.status)
+            return True
+        if message:
+            self.send_json({"status": "blocked", "errors": [message], "limit_message": message}, status=413)
+        return bool(message)
 
     def require_permission(self, permission: str) -> tuple[bool, dict[str, Any]]:
         permissions = self.current_permissions()
@@ -39377,7 +39596,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_redirect("/")
             return
         if platform_launch_mode_enabled():
-            self.send_auth_page("Platform launch required", "Open this quote runner from an approved workspace.",
+            self.send_auth_page("Platform launch required", "Open this quote runner from an approved workspace. Code: AUTH_REQUIRED.",
                                 action_href=configured_platform_home_url() or "/signed-out", action_label="Back", status=401)
             return
         if not internal_password_mode_enabled():
@@ -39387,12 +39606,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Invalid login request."}, status=400)
             return
         if is_rate_limited(effective_rate_limit_client_id(self.client_address[0], single_forwarded_for_header_value(self.headers)), "/login/nonce"):
-            self.send_password_failure(429, "login_rate_limit")
+            self.send_password_failure(429, "login_rate_limit", "RATE_LIMITED")
             return
         try:
             nonce, binding = self.server.internal_auth.begin_login()
         except InternalAuthStateError:
-            self.send_password_failure(503, "login_capacity")
+            self.send_password_failure(503, "login_capacity", "CAPACITY_UNAVAILABLE")
             return
         self.send_auth_page(
             "Staff sign in",
@@ -39424,20 +39643,20 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Not found"}, status=404)
             return
         if deploy_requires_trusted_proxy_guard() or deploy_requires_auth_guard() or not internal_password_config_complete():
-            self.send_password_failure(503, "login_configuration")
+            self.send_password_failure(503, "login_configuration", "CAPACITY_UNAVAILABLE")
             return
         # Unlike authenticated POSTs, this entry uses an atomically consumed browser nonce.
         origin, single_origin = singleton_http_header(self.headers, "Origin")
         expected_origin = request_sqag_origin(self.headers.get("Host", ""))
         if not single_origin or not expected_origin or origin != expected_origin or urlparse(self.path).query:
-            self.send_password_failure(403, "login_origin")
+            self.send_password_failure(403, "login_origin", "CSRF_INVALID")
             return
         referer = self.headers.get("Referer", "")
         if referer and not is_same_origin_request(referer, self.headers.get("Host", "")):
-            self.send_password_failure(403, "login_origin")
+            self.send_password_failure(403, "login_origin", "CSRF_INVALID")
             return
         if is_rate_limited(effective_rate_limit_client_id(self.client_address[0], single_forwarded_for_header_value(self.headers)), "/login"):
-            self.send_password_failure(429, "login_rate_limit")
+            self.send_password_failure(429, "login_rate_limit", "RATE_LIMITED")
             return
         try:
             mime, mime_single = singleton_http_header(self.headers, "Content-Type")
@@ -39473,7 +39692,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             ("Set-Cookie", clear_cookie_header_value("sqag_login_binding")),
         ])
 
-    def send_password_failure(self, status: int, reason: str) -> None:
+    def send_password_failure(self, status: int, reason: str, code: str = "AUTH_REQUIRED") -> None:
         # Drain only an already bounded form body so a Windows TCP close cannot
         # discard the denial response; slow/incomplete input has a short bound.
         length = self.headers.get("Content-Length", "")
@@ -39488,7 +39707,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         write_local_log("security_event", {"reason":reason, "path":"/login", "status":status, "error_reference":reference})
         self.send_auth_page(
             "Could not sign in",
-            f"Try again. If this keeps happening, contact support with reference {reference}.",
+            f"Try again. If this keeps happening, contact support with reference {reference}. Code: {code}.",
             action_label="Try again", status=status,
             extra_headers=[("Set-Cookie", clear_cookie_header_value("sqag_login_binding"))],
         )
@@ -39545,18 +39764,18 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         host_header = self.headers.get("Host", "")
         if not is_same_origin_request(self.headers.get("Origin", ""), host_header):
             write_local_log("security_event", {"reason": "cross_origin", "path": path, "status": 403})
-            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."]}, status=403)
+            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."], "error_code": "CSRF_INVALID"}, status=403)
             return True
         referer = self.headers.get("Referer", "")
         if referer and not is_same_origin_request(referer, host_header):
             write_local_log("security_event", {"reason": "cross_origin_referer", "path": path, "status": 403})
-            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."]}, status=403)
+            self.send_json({"status": "blocked", "errors": ["Cross-origin requests are not allowed."], "error_code": "CSRF_INVALID"}, status=403)
             return True
         supplied_token = self.headers.get(configured_csrf_header_name(), "")
         expected_token = csrf_token_for_cookie_header(self.headers.get("Cookie", ""), auth_state=self.server.internal_auth)
         if not secrets.compare_digest(supplied_token, expected_token):
             write_local_log("security_event", {"reason": "invalid_csrf", "path": path, "status": 403})
-            self.send_json({"status": "blocked", "errors": ["Missing or invalid local session token."]}, status=403)
+            self.send_json({"status": "blocked", "errors": ["Missing or invalid local session token."], "error_code": "CSRF_INVALID"}, status=403)
             return True
         client_id = self.client_address[0] if self.client_address else "unknown"
         if is_rate_limited(
@@ -39612,6 +39831,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         *,
         extra_headers: list[tuple[str, str]] | None = None,
     ) -> None:
+        # Every failing staff answer names its kind (docs/error-codes.md); an unexpected failure says which work stopped.
+        payload = error_codes.coded_answer(payload, status, STAFF_ROUTE_JOB_TYPES.get(urlparse(self.path).path, ""))
         body = json.dumps(payload, indent=2).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")

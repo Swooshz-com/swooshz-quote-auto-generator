@@ -34,6 +34,8 @@ const markOutputRowsDirty=noop,renderOutputValidationMessages=noop,renderPricing
 const resetOutputSortModeToPricingReference=noop,updateDashboardSummary=noop,ensureDashboardCustomDateDefaults=noop,syncDashboardCustomDateRangeControls=noop,renderDashboardPageControls=noop,pruneDashboardSelection=noop;
 const renderDashboardSelectedPanel=noop,renderDashboardSelectionControls=noop,renderDashboardLoadingModal=noop;
 const GENERIC_FAILURE_MESSAGE="Synthetic failure";
+// Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
+const withErrorCode=text=>text;
 function dashboardSessionCard(){return "";}
 function outputRowsValid(){return {valid:true,errors:[]};}
 function outputRowsToLineItems(){return state.outputRows.map(r=>({...r}));}

@@ -29,13 +29,14 @@ const input = JSON.parse(inputText);
 // The page's own starting state; a reopened older draft passes decisions: null.
 var state = ${pageState};
 if (input.decisions !== undefined) state.standardServiceRows = input.decisions;
+state.browserRecoveryScope = "standard-rows-browser"; // a signed-in page: without it no analysis may start
 // A selected pricing reference, as the page always has once an analysis has run.
 // Its catalogue holds every row the steps give a catalog_price, at that price.
 const catalogItem = (row) => ({
   id: row.pricing_keyword, pricing_keyword: row.pricing_keyword, section: row.section, description: row.description,
   unit: row.unit, sale_unit_price: row.catalog_price,
 });
-const catalogue = [...new Map(input.steps.flatMap((step) => [...(step.adopt?.line_items || []), ...(step.reopen?.lineItems || [])])
+const catalogue = [...new Map(input.steps.flatMap((step) => [...(step.adopt?.line_items || []), ...(step.analyse?.draft?.line_items || []), ...(step.reopen?.lineItems || [])])
   .filter((row) => row.catalog_price !== undefined).map((row) => [row.pricing_keyword, catalogItem(row)])).values()];
 const reference = { id: "standard-rows-reference", source: "local", currency: "SGD", digest_sha256: "sha256:" + "a".repeat(64), items: catalogue };
 currentPricingReference = () => reference;
@@ -68,13 +69,42 @@ const priced = ({ catalog_price: price, ...item }) => (price === undefined ? ite
   ...item,
   pricing_authority: buildPricingAuthority("catalog", normalizeLineItem(item), { price, catalogItem: catalogItem({ ...item, catalog_price: price }) }),
 });
-// An analysis result is adopted the way the app adopts one: basis, rows, standard rows, then the Reset snapshot.
-const adopt = (result) => {
-  const draft = { quote_basis: {}, ...result, line_items: (result.line_items || []).map(priced) };
-  applyDraftBasis(draft);
-  applyDraftLineItems(draft.line_items || []);
-  applyStandardServiceRows();
-  captureOriginalAnalysisSnapshot(draft);
+// An analysis through the page's own code: started by staff (handleDraftBasis) or picked up after a refresh
+// (resumeSavedJob). Only the requests are stood in for; "answer" is what the finished job returns.
+let answer = null;
+missingDetailFields = () => [];
+buildPayload = () => ({});
+ensureQuoteSession = async () => "quote-standard-rows";
+saveQuoteSessionDraftState = async () => true;
+draftPricingReferenceBasisIsCurrent = async () => true;
+startJob = async (_type, _payload, options) => ({ ok: true, data: { job_id: options.jobId, generation_run_id: "run-standard-rows" } });
+ensureSavedServerJobStarted = async (job) => ({ ok: true, data: { job_id: job.id } });
+pollJob = async () => answer;
+["saveSessionState", "transitionGenerationContext", "restoreQuoteCommercialOverrideSnapshot", "quoteCommercialOverrideSnapshot",
+  "setSidePanel", "clearBasisReviewSurface", "showAiRunningBanner", "clearAiFailureBanner", "showAiFailureBanner", "showAiBlockedBanner",
+  "renderClarificationQuestions", "renderBasisFailureState", "applyDraftPricingReferenceReview", "logClientEvent",
+].forEach((name) => { globalThis[name] = () => {}; });
+const finished = (status, result) => ({ ok: true, data: { status, generation_run_id: "run-standard-rows", result: { generation_run_id: "run-standard-rows", ...result } } });
+const ANSWERS = {
+  success: (draft) => finished("completed", { quote_basis: {}, ...draft, line_items: (draft.line_items || []).map(priced) }),
+  failed: () => finished("failed", { status: "failed", errors: ["Synthetic failure."] }),
+  blocked: () => finished("blocked", { status: "blocked", reason_code: "no_quote_basis", errors: ["Synthetic refusal."] }),
+  ai_failed: () => finished("degraded", { source: "local", ai_failed: true, warnings: ["Synthetic warning."] }),
+  clarification: () => finished("completed", { blocking_clarification_questions: [{ id: "q1", question: "Synthetic question?" }], quote_basis_sections: [], line_items: [] }),
+  connection_lost: () => ({ ok: false, data: { fetch_failed: true } }),
+  page_left: () => ({ aborted: true }),
+};
+const analyse = async ({ outcome = "success", draft = {}, after_refresh: afterRefresh = false }) => {
+  answer = ANSWERS[outcome](draft);
+  state.images = [{ name: "synthetic.png" }];
+  state.pendingFeedback = "";
+  state.isAnalysisRunning = false;
+  if (!afterRefresh) return handleDraftBasis({});
+  Object.assign(state, standardServiceDecisionsForSave()); // the refresh restores the record as it was saved
+  state.activeJob = { id: "job-standard-rows", type: "draft", phase: "running", startedAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"), analysisMode: "standard",
+    browserRecoveryScope: currentBrowserRecoveryScope() };
+  await resumeSavedJob();
+  if (!outcome.match(/^(?:connection_lost|page_left)$/) && state.activeJob) throw new Error("the refreshed analysis was not picked up");
 };
 // The tick and X controls call applyBasisTag with the row's section and index.
 const setTag = (id, tag) => {
@@ -94,17 +124,10 @@ const reopen = async (saved) => {
 const steps = [];
 for (const step of input.steps) {
   if (step.reopen) await reopen(step.reopen);
-  if (step.adopt) adopt(step.adopt);
+  if (step.adopt) await analyse({ draft: step.adopt });
+  if (step.analyse) await analyse(step.analyse);
   if (step.tag) setTag(step.tag.id, step.tag.tag);
   if (step.reset) resetQuoteBasisToOriginal();
-  // Starting an analysis (stopped here before any request: no images), then the basis cleared as a
-  // failed analysis or a clarification clears it.
-  if (step.analyseThenClear) {
-    state.images = [];
-    state.pendingFeedback = "";
-    handleDraftBasis({});
-    clearAiFailedDraftState();
-  }
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
   steps.push(view());
 }
