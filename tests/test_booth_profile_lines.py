@@ -198,6 +198,10 @@ class AppliedBoothSizeTextTest(unittest.TestCase):
         self.assertEqual(restated("Booth W6000 x D6000mm, 36 sqm"), "Booth 8m x 9m, 72 sqm")
         self.assertEqual(restated("Booth size 8m x 9m, 72 sqm"), "Booth size 8m x 9m, 72 sqm")
         self.assertEqual(restated("Corner booth with a 2m x 1m counter"), "Corner booth with a 2m x 1m counter")
+        # #385 L-b: an area unit after the pair goes with it, and the short form "6mx6m" is a pair too.
+        self.assertEqual(restated("Booth footprint 6m x 6m2"), "Booth footprint 8m x 9m")
+        self.assertEqual(restated("Booth 6 x 6 m2, 2 open sides"), "Booth 8m x 9m, 2 open sides")
+        self.assertEqual(restated("Booth 6mx6m, corner"), "Booth 8m x 9m, corner")
         self.assertIsNone(restated(None))
 
     def test_long_text_stays_fast(self):

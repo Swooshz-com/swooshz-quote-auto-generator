@@ -1,8 +1,8 @@
 """Read-only coverage declarations and command selection, using only stdlib.
 
-`Validate app` is split into three work jobs (checks and browser smokes, Python
-tests in legs, rehearsal check) and one gate job that keeps the `Validate app`
-name. This contract pins that layout: the workflow header and the four jobs must
+`Validate app` is split into four work jobs (checks and browser smokes, quote
+flow browser tests, Python tests in legs, rehearsal check) and one gate job that
+keeps the `Validate app` name. This contract pins that layout: the workflow header and the four jobs must
 equal `tests/fixtures/ci-validate-jobs.yml` (action pins may move to a new full
 commit SHA of the same action), every test step must match the coverage tables
 in `docs/testing-plan.md`, and the structural rules below hold, so a narrowed,
@@ -27,7 +27,7 @@ JOB_CONDITION = (
     "${{ !cancelled() && needs.secret-scan.result == 'success' "
     "&& needs.dependency-audit.result == 'success' }}"
 )
-WORK_JOBS = ('validate-checks', 'validate-python', 'validate-rehearsal')
+WORK_JOBS = ('validate-checks', 'validate-flows', 'validate-python', 'validate-rehearsal')
 GATE_JOB = 'validate'
 FAMILY = WORK_JOBS + (GATE_JOB,)
 # Required checks (or ones about to be) that wait for other jobs. GitHub counts a skipped
@@ -48,17 +48,22 @@ WAIT_STEP = 'Require every job this check waits for to pass'
 # repo/scripts/run-tests.cjs --verify-jobs <set>, fed the needs results; the set is the job id.
 WAIT_COMMAND = ROOT / 'repo/scripts/run-tests.cjs'
 # A failed browser smoke leaves its failure screenshot, the server's output and any other
-# browser evidence under _logs/browser/; the checks job uploads them last, only on failure.
-DIAGNOSTICS_STEP = (
-    '      - name: Upload browser smoke diagnostics\n'
-    '        if: ${{ !cancelled() && failure() }}\n'
-    '        uses: actions/upload-artifact@<pinned>\n'
-    '        with:\n'
-    '          name: browser-smoke-diagnostics\n'
-    '          path: _logs/browser/\n'
-    '          if-no-files-found: warn\n'
-    '          retention-days: 14\n'
-)
+# browser evidence under _logs/browser/; each browser job uploads them last, only on failure,
+# under its own artifact name (two jobs of one run cannot upload the same name).
+def diagnostics_step(step, artifact):
+    return (f'      - name: {step}\n'
+            '        if: ${{ !cancelled() && failure() }}\n'
+            '        uses: actions/upload-artifact@<pinned>\n'
+            '        with:\n'
+            f'          name: {artifact}\n'
+            '          path: _logs/browser/\n'
+            '          if-no-files-found: warn\n'
+            '          retention-days: 14\n')
+
+
+DIAGNOSTICS_STEP = diagnostics_step('Upload browser smoke diagnostics', 'browser-smoke-diagnostics')
+DIAGNOSTICS = {'validate-checks': DIAGNOSTICS_STEP,
+               'validate-flows': diagnostics_step('Upload browser test diagnostics', 'browser-flow-diagnostics')}
 
 
 def wait_command_step(job_set):
@@ -69,6 +74,12 @@ def wait_command_step(job_set):
 LEG_COMMAND = ('python scripts/ci_test_shard.py --shard ${{{{ matrix.shard }}}} --of {legs} '
                '--report _logs/ci-shards/shard-${{{{ matrix.shard }}}}.json')
 GATE_COMMAND = 'python scripts/check_ci_test_shards.py --of {legs} --reports _logs/ci-shards'
+# The pinned copy runs the Python tests in this many legs; the mutations below start from it.
+LEGS = 6
+MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1)) + ']'
+SHORT_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS)) + ']'
+LONG_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 2)) + ']'
+GAPPED_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1) if number != LEGS - 1) + ']'
 COMMON_STEPS = (
     'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
     'Provision hosted LibreOffice and fonts',
@@ -194,7 +205,7 @@ def validate_commands(document, workflow, package, pinned=None):
     # Each waiting check waits for exactly its jobs; the work jobs share one start condition,
     # environment, service and setup.
     if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
-        raise ValueError('Validate app must wait for exactly its three work jobs')
+        raise ValueError('Validate app must wait for exactly its four work jobs')
     if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
         raise ValueError('Quote Basis click budget must wait for its test job and the two gates')
     if list(job_parts(jobs[CLICK_BUDGET])[1]) != ['Check out repository', WAIT_STEP]:
@@ -239,6 +250,9 @@ def validate_commands(document, workflow, package, pinned=None):
     legs = [int(value) for value in matrix[0].split(',')]
     if len(legs) < 2 or legs != list(range(1, len(legs) + 1)):
         raise ValueError('Python test legs must be numbered 1 to N')
+    # Each leg's check name says how many legs there are, so a stale count cannot mislead.
+    if f'    name: "Validate app: Python tests (${{{{ matrix.shard }}}}/{len(legs)})"\n' not in jobs['validate-python']:
+        raise ValueError('The Python test job name must give the number of legs')
 
     declarations = table(document, 'ci', ('Job', 'Step', 'Command', 'Scope', 'Condition'), key=2)
     required = {('validate-python', 'Run Python tests', LEG_COMMAND.format(legs=len(legs))),
@@ -275,8 +289,9 @@ def validate_commands(document, workflow, package, pinned=None):
             commands.append(command)
     if commands.count('npm run playwright:rehearsal-check') != 1:
         raise ValueError('The rehearsal check must run exactly once')
-    if unpinned(list(job_parts(jobs['validate-checks'])[1].values())[-1]) != DIAGNOSTICS_STEP:
-        raise ValueError('The checks job must end by uploading the browser smoke diagnostics on failure')
+    for name, step in DIAGNOSTICS.items():
+        if unpinned(list(job_parts(jobs[name])[1].values())[-1]) != step:
+            raise ValueError(f'{name} must end by uploading its browser diagnostics on failure')
 
     suites = table(document, 'browser', (
         'Suite', 'Package script', 'Script definition', 'CI command', 'Reason or limit'))
@@ -379,8 +394,8 @@ class CoverageMatrixTests(unittest.TestCase):
         self.assertEqual(scope_skips(sources), declared)
 
     def test_workflow_mutations_cannot_silently_narrow_or_suppress_coverage(self):
-        leg = LEG_COMMAND.format(legs=5)
-        gate = GATE_COMMAND.format(legs=5)
+        leg = LEG_COMMAND.format(legs=LEGS)
+        gate = GATE_COMMAND.format(legs=LEGS)
         mutations = (
             # Each case the guard blocked before the split, on its new step.
             (leg, 'python -m unittest tests.test_generate_quote'),
@@ -397,14 +412,14 @@ class CoverageMatrixTests(unittest.TestCase):
             ('      - name: Run Python tests', '      - name: Run Python tests\n        continue-on-error: true'),
             ('      - name: Run app smoke test', '      - name: Run app smoke test\n        shell: custom'),
             # The split: legs, the matrix and the gate.
-            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 4]'),
-            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 4, 5, 6]'),
-            ('--of 5 --report', '--of 6 --report'),
+            (MATRIX, SHORT_MATRIX),
+            (MATRIX, LONG_MATRIX),
+            (f'--of {LEGS} --report', f'--of {LEGS + 1} --report'),
             ('--shard ${{ matrix.shard }}', '--shard 1'),
             ('fail-fast: false', 'fail-fast: true'),
-            ('        shard: [1, 2, 3, 4, 5]\n', '        shard: [1, 2, 3, 4, 5]\n        include:\n          - shard: 1\n'),
-            (gate, gate.replace('--of 5', '--of 4')),
-            (gate, 'python scripts/check_ci_test_shards.py --of 5 --reports _logs/ci-shards || true'),
+            (f'        {MATRIX}\n', f'        {MATRIX}\n        include:\n          - shard: 1\n'),
+            (gate, gate.replace(f'--of {LEGS}', f'--of {LEGS - 1}')),
+            (gate, gate + ' || true'),
             ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
             ('    if: ${{ always() }}\n    timeout-minutes: 10\n', '    timeout-minutes: 10\n'),
@@ -426,17 +441,19 @@ class CoverageMatrixTests(unittest.TestCase):
 
     def test_invariants_hold_even_when_the_pinned_copy_is_updated_to_match(self):
         """A pinned-copy refresh is reviewable, but these rules cannot be waved through with it."""
-        leg = LEG_COMMAND.format(legs=5)
+        leg = LEG_COMMAND.format(legs=LEGS)
         mutations = (
             ('npm run playwright:ai-stress', 'npm run playwright:ai-stress || true'),
             ('      - name: Run Python tests\n', '      - name: Run Python tests\n        continue-on-error: true\n'),
             ('      - name: Run app smoke test\n', '      - name: Run app smoke test\n        shell: custom\n'),
             (f'if: {JOB_CONDITION}', 'if: false'),
-            ('shard: [1, 2, 3, 4, 5]', 'shard: [1, 2, 3, 5]'),
-            ('--of 5 --report', '--of 6 --report'),
+            (MATRIX, GAPPED_MATRIX),
+            # A leg's check name that gives a different number of legs from the matrix.
+            (f'Python tests (${{{{ matrix.shard }}}}/{LEGS})', f'Python tests (${{{{ matrix.shard }}}}/{LEGS - 1})'),
+            (f'--of {LEGS} --report', f'--of {LEGS + 1} --report'),
             ('fail-fast: false', 'fail-fast: true'),
-            ('        shard: [1, 2, 3, 4, 5]\n', '        shard: [1, 2, 3, 4, 5]\n        include:\n          - shard: 1\n'),
-            ('--of 5 --reports', '--of 4 --reports'),
+            (f'        {MATRIX}\n', f'        {MATRIX}\n        include:\n          - shard: 1\n'),
+            (f'--of {LEGS} --reports', f'--of {LEGS - 1} --reports'),
             ('--verify-jobs validate\n', '--verify-jobs quote-basis-click-budget\n'),
             ('      - validate-rehearsal\n    if', '    if'),
             # A cancelled run would skip Validate app, and GitHub counts a skipped job as passed.
@@ -463,6 +480,9 @@ class CoverageMatrixTests(unittest.TestCase):
             ('          name: browser-smoke-diagnostics\n          path: _logs/browser/\n',
              '          name: browser-smoke-diagnostics\n          path: _logs/browser/playwright-smoke/\n'),
             ('        if: ${{ !cancelled() && failure() }}\n', '        if: ${{ failure() }}\n'),
+            # The quote flow job's own upload: missing, or under the checks job's name, which clashes.
+            ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
+            ('          name: browser-flow-diagnostics\n', '          name: browser-smoke-diagnostics\n'),
         )
         for old, new in mutations:
             with self.subTest(change=new[:120]):

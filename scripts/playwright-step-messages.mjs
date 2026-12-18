@@ -523,14 +523,11 @@ try {
     (result.oldOpenMessageCleared ||= []).push(label);
   }
 
-  // 9d. After an analysis the AI failed, Confirm says the failure again on every press, also after the X, with the
+  // 9d. After a first analysis the AI failed, Confirm says the failure again on every press, also after the X, with the
   // failure's own reference, and Next's tooltip says the same (#250, PR 587 G2 L5, PR 607 G2 L1 to L3). It used to stop
-  // first at the placeholder line the failure left ("Rows need a decision"). The analysis runs for real; its finished job
-  // answers as the server's local starter draft does when the AI fails, which the mock AI never gives.
-  await selectOnly(savedQuoteId);
-  await dash.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]`).click();
-  await dash.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
-  await idle(dash);
+  // first at the placeholder line the failure left ("Rows need a decision"). When Analyse Again fails on a quote that has
+  // lines, the page says it and keeps the quote as it was (#209). Both analyses run for real; the finished job answers as
+  // the server's local starter draft does when the AI fails, which the mock AI never gives.
   await run.setScenario(booth);
   const jobPoll = /\/api\/jobs\/[^/?]+(\?.*)?$/;
   const aiFailedJob = async (route) => {
@@ -539,31 +536,56 @@ try {
     if (body.result && typeof body.result === "object") Object.assign(body.result, { source: "local", ai_failed: true, error_reference: "ERR-0000ABCD" });
     await route.fulfill({ response, json: body });
   };
+  const failedAnalysis = /^AI analysis failed\. .+ Reference: ERR-0000ABCD\. Code: ANALYSIS_FAILED\.$/;
+
+  await selectOnly(savedQuoteId);
+  await dash.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]`).click();
+  await dash.waitForFunction(() => state.activeAppView === "quote" && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
+  await idle(dash);
+  const quoteHeld = () => dash.evaluate(() => ({ basis: state.quoteBasisSections.flatMap((section) => section.lines || []).map((line) => [line.id, line.text, line.quantity]),
+    lines: state.lineItems.length, output: state.outputRows.map((row) => [row.description, row.amount]), aiFailed: state.aiFailed }));
+  const held = await quoteHeld();
+  assert(held.lines && held.basis.length && !held.aiFailed, "the saved quote opened without its lines", held);
   await dash.route(jobPoll, aiFailedJob);
   await run.openPanel(dash, "basis");
   await dash.locator("#analyseAgainButton").click();
   await dash.locator("#analysisConfirmStartButton").click();
-  await dash.waitForFunction(() => state.aiFailed && !appIsBusy(), null, { timeout: 60000 }).catch(() => {});
-  await dash.unroute(jobPoll, aiFailedJob);
+  await waitForPopup(dash).catch(() => {});
   await idle(dash);
-  const failedAnalysis = /^AI analysis failed\. .+ Reference: ERR-0000ABCD\. Code: ANALYSIS_FAILED\.$/;
-  const failedAnswer = await popup(dash);
+  await dash.unroute(jobPoll, aiFailedJob);
+  const againAnswer = await popup(dash);
+  check(againAnswer.onScreen && failedAnalysis.test(againAnswer.text), "an Analyse Again the AI failed was not said", againAnswer);
+  const heldAfter = await quoteHeld();
+  check(JSON.stringify(heldAfter) === JSON.stringify(held), "an Analyse Again the AI failed did not keep the quote as it was", { before: held, after: heldAfter });
+  result.failedAnalyseAgain = { said: againAnswer.text, linesKept: heldAfter.lines };
+  await dash.context().close();
+
+  const fresh = await run.signedInPage({ address: "192.0.2.26" });
+  const freshClose = async () => { if ((await popup(fresh)).shown) await fresh.locator("#stepMessagePopupClose").click(); };
+  await fresh.route(jobPoll, aiFailedJob);
+  run.basisReady = async () => {};
+  await run.buildToBasis(fresh);
+  run.basisReady = realBasisReady;
+  await fresh.waitForFunction(() => state.aiFailed && !appIsBusy(), null, { timeout: 60000 }).catch(() => {});
+  await fresh.unroute(jobPoll, aiFailedJob);
+  await idle(fresh);
+  const failedAnswer = await popup(fresh);
   check(failedAnswer.onScreen && failedAnalysis.test(failedAnswer.text), "an analysis the AI failed was not said", failedAnswer);
   result.failedAnalysis = failedAnswer.text;
-  if (failedAnswer.shown) await dashClose();
+  await freshClose();
   for (const press of [1, 2]) {
-    await dash.locator("#sideNextButton").click({ force: true });
-    await waitForPopup(dash).catch(() => {});
-    await dash.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
-    const again = await popup(dash);
+    await fresh.locator("#sideNextButton").click({ force: true });
+    await waitForPopup(fresh).catch(() => {});
+    await fresh.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    const again = await popup(fresh);
     check(again.onScreen && again.text === failedAnswer.text && failedAnalysis.test(again.text),
       "Confirm after a failed analysis did not say it, with its reference, on press " + press, again);
-    const tooltip = await dash.locator("#sideNextButton").getAttribute("title");
+    const tooltip = await fresh.locator("#sideNextButton").getAttribute("title");
     check(tooltip === again.text, "Next's tooltip after a failed analysis does not say what its press says on press " + press, { tooltip, said: again.text });
     (result.confirmAfterFailedAnalysis ||= []).push({ said: again.text, tooltip });
-    await dashClose();
+    await freshClose();
   }
-  await dash.context().close();
+  await fresh.context().close();
 
   // Logout that does not go through says so on every try, also after the X, offline or refused.
   const refuseLogout = { offline: [(route) => route.abort("internetdisconnected"), "CONNECTION_LOST"],

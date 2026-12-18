@@ -179,7 +179,8 @@ try {
       assert(JSON.stringify(draft.graphic) === JSON.stringify(graphicLine), "Apply lost the staff edit on another line", draft.graphic);
       assert(draft.standard.every((entry) => entry.line && entry.row), "Apply dropped the standard service rows", draft.standard);
       assert(!draft.lines.some((text) => text.includes("defaults to 6m x 6m")), "default-size note left beside the staff size", draft.lines);
-      assert(draft.lines.some((text) => text.includes(`Known details is ${size} sqm, but the AI analysis used 36 sqm`)), "resize note missing from the quote basis", draft.lines);
+      const note = `Booth size from Known details is ${size} sqm, but the AI analysis used 36 sqm, so 1 full-floor line was resized to match. Check the other area-based quantities before generating.`;
+      assert(JSON.stringify(draft.lines.filter((text) => text.includes("Booth size from Known details"))) === JSON.stringify([note]), "resize note is not the one expected", draft.lines);
       assert(draft.sizeState.decision?.decision === "applied" && draft.sizeState.decision?.booth_size === `${size} sqm`, "Apply was not recorded", draft.sizeState);
     };
     // As staff would: edit the box in References, save the Customer step again, return to the basis.
@@ -282,9 +283,10 @@ try {
     result.reanalysedBooth = await assertProfile("Re-Analyse", "Provisional booth footprint 93 sqm, totalling 93 sqm");
 
     // 5. Staff type a new size: it is offered again. Apply after a quantity edit on another line.
-    await editKnownDetails("Booth is 120 sqm, 2 open sides\nMax height 4 m", 120);
+    const changedDetails = "Booth is 120 sqm, 2 open sides\nMax height 4 m";
+    await editKnownDetails(changedDetails, 120);
     body = await analyseAgain();
-    assert(body.known_details.startsWith("Booth is 120 sqm"), "re-analysis did not send the new text", body);
+    assert(body.known_details === changedDetails, "re-analysis did not send the new text", body);
     await card.waitFor({ state: "visible" });
     assert((await card.innerText()).includes("Booth size from Known details: 120 sqm"), "changed size was not offered again");
     // The card names where the current size came from (G2 round 3 L3).

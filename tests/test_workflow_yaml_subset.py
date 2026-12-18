@@ -3,19 +3,26 @@
 Toolkit confirms branch protection, auto-merge and security settings by reading every workflow
 under .github/workflows with a reader that follows only plain YAML. A value it cannot follow
 makes the whole file unreadable to it, and the governance setup then shows those settings as
-out of date or not read: `permissions: {}` in blender-helper-updates.yml did that (#605).
+out of date or not read (#605).
 
-This check rejects some of the values that reader refuses: a flow mapping (`{}` or `{a: b}`),
-an anchor, alias, tag or merge key, a flow list that does not close on its line or has an
-item starting with `[`, `{`, `&`, `*` or `!`, a plain value holding `: ` or ending in `:`,
-any character other than printable ASCII (on every line, comments and block text included),
-a double-quoted value with a backslash, a single-quoted one with a doubled quote, a quoted
-value left open on its line, a key repeated in one mapping, and a block scalar (`|` or `>`) where the
-reader reads the value, such as a job `name` or `needs` or a trigger filter, rather than
-`run`, `if`, `shell` or `continue-on-error`. The reader refuses more than this (for example
-`[a: b]` or `[?x]`), so passing here does not prove a value is readable. Plain flow lists such
-as `[main]` or `[opened, synchronize]` and an empty `[]` are inside the subset and stay
-allowed, and text inside a block scalar (`run: |`) is never read as YAML. Write `permissions: {}` as
+This check rejects: a flow mapping (`{}` or `{a: b}`), an anchor, alias, tag or merge key, a
+flow list that does not close on its line or has an item starting with `[`, `{`, `&`, `*` or
+`!`, a plain value holding `: ` or ending in `:`, any character other than printable ASCII (on
+every line, comments and block text included, so a lone carriage return too), a double-quoted
+value with a backslash, a single-quoted one with a doubled quote, a quoted value left open on
+its line, a key repeated in one mapping, and a key's block scalar (`|` or `>`) where the reader
+reads the value, such as a job `name` or `needs` or a trigger filter, rather than `run`, `if`,
+`shell` or `continue-on-error`. As in the reader, one leading byte order mark is dropped first.
+
+It is not the reader. It is stricter on an empty mapping: it rejects every `{}`, while the
+reader follows one where it reads a mapping or nothing, such as `permissions: {}`. It is looser
+elsewhere, so passing here does not prove a value is readable. The quote rules above cover a
+whole value, not the items of a flow list, so it passes `["a\\b"]`, `['it''s']` and `["open]`;
+it also passes `[a: b]`, `[?x]` and a block scalar as a list item (`- |` under `needs`), and the
+reader refuses all of these.
+
+Plain flow lists such as `[main]` or `[opened, synchronize]` and an empty `[]` stay allowed,
+and text inside a block scalar (`run: |`) is never read as YAML. Write `permissions: {}` as
 `permissions:` with `contents: none` on the next line: once one permission is named, GitHub
 sets every unnamed one to none, so the effect is the same.
 """
@@ -24,6 +31,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import tempfile
 import unittest
 
 
@@ -167,17 +175,38 @@ def flow_style_problems(text):
     return problems
 
 
-def workflow_files():
-    return sorted(path for path in WORKFLOWS.iterdir()
-                  if path.is_file() and path.suffix in ('.yml', '.yaml'))
+def workflow_problems(folder):
+    """{file name: its problems} for every workflow in `folder`, each read as the reader does.
+
+    The bytes are decoded as they are, less one leading byte order mark: reading in text mode
+    would turn a lone carriage return into a line break and hide it.
+    """
+    return {path.name: flow_style_problems(path.read_bytes().decode('utf-8-sig'))
+            for path in sorted(folder.iterdir())
+            if path.is_file() and path.suffix in ('.yml', '.yaml')}
 
 
 class WorkflowYamlSubsetTest(unittest.TestCase):
     def test_every_workflow_is_plain_yaml(self):
-        files = workflow_files()
-        self.assertTrue(files, 'no workflows found')
-        found = {path.name: flow_style_problems(path.read_text(encoding='utf-8')) for path in files}
+        found = workflow_problems(WORKFLOWS)
+        self.assertTrue(found, 'no workflows found')
         self.assertEqual({name: problems for name, problems in found.items() if problems}, {})
+
+    def test_reads_line_ends_and_byte_order_marks_as_the_reader_does(self):
+        not_ascii = 'a character other than printable ASCII'
+        cases = {
+            'lone-cr.yml': (b'name: x\non: push\rjobs:\n', [(2, not_ascii)]),
+            'lone-cr-in-comment.yml': (b'# note\rname: x\n', [(1, not_ascii)]),
+            'crlf.yml': (b'name: x\r\non: push\r\n', []),
+            'bom.yml': (b'\xef\xbb\xbfname: x\non: push\n', []),
+            'two-boms.yaml': (b'\xef\xbb\xbf\xef\xbb\xbfname: x\n', [(1, not_ascii)]),
+            'late-bom.yaml': (b'name: x\n\xef\xbb\xbfon: push\n', [(2, not_ascii)]),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for name, (content, _) in cases.items():
+                (Path(folder) / name).write_bytes(content)
+            found = workflow_problems(Path(folder))
+        self.assertEqual(found, {name: problems for name, (_, problems) in cases.items()})
 
     def test_rejects_values_outside_the_subset(self):
         cases = {
@@ -207,6 +236,8 @@ class WorkflowYamlSubsetTest(unittest.TestCase):
             'jobs:\n  a:\n    name: |\n      Build\n': 'a block scalar where the reader reads the value',
             'jobs:\n  a:\n    needs: >-\n      b\n': 'a block scalar where the reader reads the value',
             'on:\n  push:\n    branches: |\n      main\n': 'a block scalar where the reader reads the value',
+            # `env` comes after the job's first key, so its values' path must follow `env`, not `runs-on`.
+            'jobs:\n  a:\n    runs-on: x\n    env:\n      A: |\n        b\n': 'a block scalar where the reader reads the value',
         }
         for text, reason in cases.items():
             with self.subTest(text=text):
@@ -223,6 +254,8 @@ class WorkflowYamlSubsetTest(unittest.TestCase):
             '# permissions: {}\nname: x # {}\n',
             'name: "a: b"\nurl: https://example.test/x\nif: ${{ a == \'b\' }}\npath: \'C:\\x\'\n',
             'jobs:\n  a:\n    steps:\n      - name: |\n          Long step name\n        with:\n          body: >\n            a: b\n',
+            # `with` comes after `uses`, which the reader reads; it never reads what `with` holds.
+            'jobs:\n  a:\n    steps:\n      - uses: x\n        with:\n          script: |\n            a: b\n',
             'jobs:\n  a:\n    if: >-\n      always()\n    continue-on-error: |\n      true\n',
             'jobs:\n  a:\n    steps:\n      - name: x\n      - name: y\n  b:\n    steps:\n      - name: x\n',
             'steps:\n- name: a\n- name: b\n',
