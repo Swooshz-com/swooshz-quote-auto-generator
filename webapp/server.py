@@ -25662,17 +25662,28 @@ def pricing_analysis_source_units(raw_rows: Any) -> dict[str, str]:
     return {row_id: values[0] for row_id, values in units.items() if len(values) == 1}
 
 
+def predicted_size_line_ids(draft: Any) -> frozenset[str]:
+    """The lines `complete_predicted_quantities` sized itself, as a draft or its normalised result carries them."""
+    ids = draft.get(PREDICTED_SIZE_LINE_IDS_KEY) if isinstance(draft, dict) else None
+    return frozenset(safe_resource_id(value, "") for value in ids if isinstance(value, str)) - {""} \
+        if isinstance(ids, list) else frozenset()
+
+
 def issue_pricing_analysis_seal(
     payload: dict[str, Any],
     line_items: list[dict[str, Any]],
     auth_session: dict[str, Any] | None = None,
     *,
     source_units: dict[str, str],
+    predicted_sizes: frozenset[str] = frozenset(),
 ) -> dict[str, Any] | None:
     """Seal this analysis result: which rows it produced, in which unit, and which it matched.
 
     A match is sealed only when the provider's own unit and the priced row's unit both count
     the same thing as the catalogue unit; a re-unit from pieces to sets or area is never sealed.
+    A row whose line the server sized itself (`predicted_sizes`: the size re-ask or the booth-size
+    rule) is marked `"size": "predicted"`; a staff quote keeps that size, a quote service never
+    prices it (`webapp/service_price_grants.py`).
     """
     key = pricing_analysis_seal_key()
     scope = pricing_ledger_scope_for_auth_session(auth_session)
@@ -25698,6 +25709,8 @@ def issue_pricing_analysis_seal(
         unit = canonical_pricing_authority_unit(normalize_pricing_unit(item.get("unit")))
         source_unit = source_units.get(row_id, "")
         entry: dict[str, Any] = {"id": row_id, "unit": source_unit, "quantity": pricing_ledger_quantity(item.get("quantity"))}
+        if row_id in predicted_sizes:
+            entry["size"] = "predicted"
         claim = item.get("pricing_authority") if isinstance(item.get("pricing_authority"), dict) else {}
         catalog_unit = canonical_pricing_authority_unit(claim.get("catalog_unit"))
         if (
@@ -28212,7 +28225,10 @@ def normalize_ai_draft(
             for row in raw_line_items
             if isinstance(row, dict) and row.get("source_basis_line_id") and clean_text(row.get("pricing_keyword")) not in actual_ids
         }
-        seal = issue_pricing_analysis_seal(payload, line_items, auth_session=auth_session, source_units=source_units)
+        predicted_sizes = predicted_size_line_ids(parsed)
+        result[PREDICTED_SIZE_LINE_IDS_KEY] = sorted(predicted_sizes)
+        seal = issue_pricing_analysis_seal(payload, line_items, auth_session=auth_session, source_units=source_units,
+                                           predicted_sizes=predicted_sizes)
         if seal is not None:
             result["pricing_analysis_seal"] = seal
         snapshot = pricing_reference_snapshot_for_payload(payload)
@@ -28927,6 +28943,9 @@ PREDICTED_QUANTITY_AI_CONFIDENCE = 60
 # Owner answer Q4 (INT-SQAG-202612130012): a billable row with no size defaults to 1 nos.
 PREDICTED_QUANTITY_FALLBACK_UNIT = "nos"
 PREDICTED_QUANTITY_MAX = 100000
+# The ids of the lines the re-ask or the rule sized: the server's guesses, not sizes read from the design.
+# The analysis seal marks their rows (owner INT-SQAG-202612180002); only `complete_predicted_quantities` sets it.
+PREDICTED_SIZE_LINE_IDS_KEY = "_predicted_size_line_ids"
 PREDICTED_QUANTITY_UNITS = {"sqm", "m", "m run", "m length", "nos", "lot", "sets"}
 LENGTH_OR_AREA_CATALOG_UNITS = {"m", "m length", "m run", "sqm"}
 # A catalogue section named for floors (from saved pricing-reference data) covers the booth floor area.
@@ -29006,6 +29025,10 @@ def set_raw_draft_line_quantity(parsed, section, line, quantity, unit, catalog, 
     # Owner (18 Nov 2026): the Quote Basis shows "Est." beside a size the server predicted, while the line
     # still holds that size; a typed or Re change to the quantity drops the tag on its own.
     line["quantity_estimate"] = {"quantity": quantity, "unit": unit}
+    line_id = next((safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id", "source_basis_line_id")
+                    if safe_resource_id(line.get(key), "")), "")
+    if line_id:
+        parsed[PREDICTED_SIZE_LINE_IDS_KEY].append(line_id)
     keys = [key for key in ("confidence_pct", "confidence") if key in line] or ["confidence_pct"]
     for key in keys:
         current = normalize_confidence_percent(line.get(key))
@@ -29152,6 +29175,7 @@ def complete_predicted_quantities(parsed, payload, auth_session, quantity_repair
     separate_booth_profile_lines(parsed)
     separate_note_lines(parsed)
     mark_ai_estimated_quantities(parsed)
+    parsed[PREDICTED_SIZE_LINE_IDS_KEY] = []  # the AI cannot set it itself
     catalog = raw_draft_catalog_entries(payload, auth_session)
     missing = raw_draft_lines_missing_quantity(parsed, catalog)
     outcome = {"missing_lines": len(missing), "ai_repair": "not_needed" if not missing else "not_attempted"}
@@ -29771,6 +29795,7 @@ def finalized_remote_draft_result(
     seal = issue_pricing_analysis_seal(
         payload, line_items, auth_session=auth_session,
         source_units=provider_units if isinstance(provider_units, dict) else {},
+        predicted_sizes=predicted_size_line_ids(ai_basis),
     ) if has_payload_context and source.strip().lower() != "local" else None
     diagnostic_details = ai_draft_diagnostic_details(source, adjusted_basis, adjusted_sections, final_line_items)
     if isinstance(diagnostic_metadata, dict):

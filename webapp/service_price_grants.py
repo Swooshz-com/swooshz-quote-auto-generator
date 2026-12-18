@@ -5,11 +5,18 @@ A row keeps a catalogue price only while the server grants that row, catalogue i
 service request has no session, so its price job issues them and keeps them with the rows it priced.
 The export that follows holds the same grants, on the same price list.
 
-What the analysis matched is read from the seal the server put on the draft, never from the rows. A
-line then gets the price of the one item in the job's own price list that has the name the line was
-matched to, under the checks a staff selection passes. An item id alone proves nothing: two price
-lists can use one id for different items. A line whose item the list no longer has goes back to the
-wording and unit it was measured in, so the price step can offer to price it later.
+Which rows the analysis matched, to which item id and in which unit, is read from the seal the server
+put on the draft. The item's name is read from the stored line (its catalogue wording), which only
+the server writes: a service caller cannot edit rows. A line then gets the price of the one item in
+the job's own price list that has that name, under the checks a staff selection passes. An item id
+alone proves nothing: two price lists can use one id for different items. A line whose item the list
+no longer has goes back to the wording and unit it was measured in, so the price step can offer to
+price it later.
+
+A size the server guessed (the size re-ask or the booth-size rule; the seal marks its row) is not a
+known size, so its line gets no price here and stays unresolved for a person (owner
+INT-SQAG-202612180002; `docs/quotation-api-v1.md` "Money and unresolved lines"). A staff quote keeps
+such a size and its price, with the "check them" finding.
 """
 from __future__ import annotations
 
@@ -53,7 +60,8 @@ class ServicePriceGrants:
         for entry in sealed["rows"]:
             view = views.get(entry["id"]) or {}
             row, line = view.get("row"), view.get("line")
-            if not row or not line or line.get("tag") != "Include" or not line.get("pricing_keyword"):
+            if (not row or not line or line.get("tag") != "Include" or not line.get("pricing_keyword")
+                    or entry.get("size") == "predicted"):
                 continue
             name = name_key(line.get("pricing_reference_description") or line.get("catalog_description"))
             named = [item for item in items if name and name in map(name_key, catalog_reference_values(item))]

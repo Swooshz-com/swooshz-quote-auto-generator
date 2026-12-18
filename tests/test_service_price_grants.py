@@ -23,11 +23,13 @@ from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.publication_storage_support import s
 from tests.test_generate_quote import cell_value
 from tests.test_quote_steps import StepsCases, deferral_draft
+from webapp import api_projection
 from webapp import quote_service as qs
 from webapp import quote_steps
 
 REVISIONS = {"basis_revision": 1, "confirmed_basis_revision": 1}
 TO_BE_DISCUSSED = "Price to be discussed"
+REASK = "Quantity prediction for an exhibition booth quote."
 
 
 def item(price=20.0, **changes):
@@ -123,11 +125,18 @@ class ServicePriceGrantsTest(unittest.TestCase):
     normalize = StepsCases.normalize
 
     @contextlib.contextmanager
-    def analysed(self, draft=None):
-        """A world whose AI gives this canned reply and whose workbooks the real generator makes."""
+    def analysed(self, draft=None, sizes=None):
+        """A world whose AI gives this canned reply and whose workbooks the real generator makes.
+
+        `sizes` is the AI's answer to the size re-ask ({line id: (quantity, unit)}); without it the
+        re-ask gets the draft again, which holds no sizes, so the booth-size rule sizes the line."""
         def reply(request):
-            return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"],
-                                                          json.dumps(draft or canned())))
+            body = json.loads(request.data)
+            answer = draft or canned()
+            if sizes is not None and REASK in json.dumps(body["input"]):
+                answer = {"quantities": [{"id": line_id, "quantity": quantity, "unit": unit}
+                                         for line_id, (quantity, unit) in sizes.items()]}
+            return FixtureHttpResponse(responses_envelope(body["model"], json.dumps(answer)))
         with sup.composed_world() as world, sup.real_provider_path(world, reply) as provider:
             world.fixture.generator.side_effect = sup.real_generator
             world.sends = lambda: provider.sends
@@ -157,6 +166,70 @@ class ServicePriceGrantsTest(unittest.TestCase):
             self.assertEqual((totals["known_subtotal"], totals["priced_line_count"], totals["deferred_line_count"],
                               totals["unresolved_line_count"]), (240.0, 1, 1, 0))
             self.assertEqual((world.sends(), world.staff_rows()), (1, staff_rows))
+
+    def test_a_size_the_server_guessed_is_never_priced(self):
+        # G2 PR 602 M1, owner INT-SQAG-202612180002: a size neither the drawings nor the AI's own reply
+        # gave (the booth-size rule's 1 nos, 1 sqm or booth area, or the size re-ask's prediction) is
+        # unknown: no price, the line unresolved, and the quote stops for a person. b2's stated 12 sqm
+        # is still priced; so is a size the AI estimated in its first reply (outside the decision), and
+        # a staff quote keeps the guessed size's price.
+        floor = item(45.0, id="floor-row", section="Floor Design", description="Raised timber flooring")
+        b2 = ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm")
+        counter = ("b4", "Curved reception counter", "counter-row", None, None)
+
+        def floor_draft():
+            draft = canned(b2)
+            draft["quote_basis_sections"][0]["lines"][0].update(
+                text="Raised timber flooring", pricing_keyword="floor-row", quantity=None, unit=None)
+            draft["line_items"][0].update(description="Raised timber flooring", pricing_keyword="floor-row",
+                                          quantity=None, unit=None)
+            return draft
+
+        def estimated_draft():
+            draft = canned(b2, counter[:3] + (3, "nos"))
+            draft["quote_basis_sections"][1]["lines"][1]["quantity_estimated"] = True
+            return draft
+        for name, draft, sizes, items, line_id, guessed in (
+                ("rule: a counter with no count, 1 nos", canned(b2, counter), None, (item(), COUNTER), "b4", True),
+                ("rule: graphics with no area, 1 sqm", canned(b2[:3] + (None, None)), None, (item(), COUNTER), "b2",
+                 True),
+                ("rule: a floor with no area, the booth's 36 sqm", floor_draft(), None, (item(), floor), "b1", True),
+                ("re-ask: the AI predicts 3 counters", canned(b2, counter), {"b4": (3, "nos")}, (item(), COUNTER),
+                 "b4", True),
+                ("first reply: the AI estimates 3 counters", estimated_draft(), None, (item(), COUNTER), "b4", False)):
+            with self.subTest(case=name), self.analysed(draft, sizes) as world:
+                flow = object.__new__(Flow)
+                flow.test, flow.world, flow.charged = self, world, []
+                flow.save_reference(world.authority.pricing_reference_id, *items)
+                flow.rid = world.create(world.straight()).request_id
+                self.assertTrue(world.runner.run_once())
+                record = world.request(flow.rid)
+                seal = {row["id"]: row for row in record.json("basis_json")["pricing_analysis_seal"]["rows"]}
+                priced = record.json("priced_json")
+                rows = {row["source_basis_line_id"]: row for row in priced["line_items"]}
+                money = api_projection.estimate_money(priced["outcome"], priced["line_items"], currency="SGD", tax=None)
+                status = {row["source_basis_line_id"]: line["price_status"]
+                          for row, line in zip(priced["line_items"], money["lines"])}
+                # Staff keep the analysis's match for the same seal (the "check them" finding shows the guess).
+                staff = s.pricing_ledger_seal_grants(record.json("basis_json")["pricing_analysis_seal"],
+                                                     s.empty_pricing_ledger("new"))
+                self.assertIsNotNone(staff[line_id]["grant"])
+                self.assertEqual(world.sends(), 1 + (sizes is not None or guessed))
+                if guessed:
+                    self.assertEqual((record.state, flow.error(), world.artifacts.files),
+                                     ("needs_input", "NEEDS_INPUT", {}))
+                    self.assertEqual(status[line_id], "unresolved")
+                    self.assertNotIn("unit_price_override", rows[line_id])
+                    self.assertNotIn(line_id, priced["price_grants"])
+                    self.assertEqual(seal[line_id].get("size"), "predicted")
+                else:
+                    self.assertNotIn("size", seal[line_id])
+                    self.assertEqual((record.state, status[line_id]), ("completed", "priced"))
+                    self.assertEqual(flow.printed()[0]["Curved reception counter"], "300.0")
+                if line_id != "b2":
+                    # A size the AI gave stays priced beside the guess.
+                    self.assertNotIn("size", seal["b2"])
+                    self.assertEqual((rows["b2"]["unit_price_override"], status["b2"]), (20.0, "priced"))
 
     def test_the_rows_are_the_ones_staff_get_for_the_same_analysis(self):
         with self.flow() as flow:
@@ -226,6 +299,57 @@ class ServicePriceGrantsTest(unittest.TestCase):
             self.assertEqual(flow.printed()[0], {
                 "Synthetic raised platform": TO_BE_DISCUSSED, "Workspace printed graphics": TO_BE_DISCUSSED,
                 "With a fabric finish": TO_BE_DISCUSSED, "Curved reception counter": "200.0"})
+
+    def test_a_list_with_the_lines_name_twice_or_a_contradicting_item_grants_nothing(self):
+        # G2 PR 602 L1: the new list must hold exactly one item with the line's name, and the line's own
+        # words must not name another item in it, as a staff selection checks. b2 keeps its plain match.
+        draft = canned(("b2", "Workspace printed graphics", "workspace-row", 12, "sqm"),
+                       ("b3", "Workspace printed graphics with a fabric finish", "workspace-row", 5, "sqm"))
+        fabric = item(15.0, id="fabric-row", section="Finishes", description="Fabric finish")
+        with self.flow(draft, (item(),)) as flow:
+            self.assertEqual(set(flow.price()) - {"b1"}, {"b2", "b3"})
+            self.assertEqual(set(flow.grants()), {"b2", "b3"})
+            for name, rows, granted in (
+                    ("two items with its name", (item(), item(23.0, id="workspace-row-2")), set()),
+                    ("its words name another item", (item(), fabric), {"b2"})):
+                with self.subTest(case=name):
+                    flow.switch(*rows)
+                    priced = flow.price()
+                    self.assertEqual(set(flow.grants()), granted)
+                    self.assertEqual({row_id for row_id in ("b2", "b3") if "unit_price_override" in priced.get(row_id, {})},
+                                     granted)
+
+    def test_a_line_whose_item_is_gone_keeps_the_unit_it_was_measured_in(self):
+        # G2 PR 602 L1: the AI measured 12 m; the matched item counted "m run", the same thing. With the
+        # item gone the line is back in the AI's unit, not the gone item's.
+        trim = item(8.0, id="trim-row", section="Graphics", description="Aluminium edge trim", unit_hint="m run")
+        draft = canned(("b2", "Aluminium edge trim", "trim-row", 12, "m"))
+        with self.flow(draft, (trim,)) as flow:
+            self.assertEqual((flow.price()["b2"]["unit"], set(flow.grants())), ("m run", {"b2"}))
+            flow.switch(item())
+            row = flow.price()["b2"]
+            self.assertEqual((row["unit"], row["status"], flow.grants()), ("m", "unmatched", {}))
+            line = next(line for section in flow.world.request(flow.rid).json("priced_json")["quote_basis_sections"]
+                        for line in section["lines"] if line["id"] == "b2")
+            self.assertEqual((line["unit"], line["tag"]), ("m", "Custom"))
+
+    def test_only_an_included_line_is_granted(self):
+        # G2 PR 602 L1: an excluded line, or one still to confirm, is never priced by a price job.
+        with self.flow() as flow:
+            record = flow.world.request(flow.rid)
+            basis, auth = record.json("basis_json"), flow.world.fixture.auth
+            payload = {**flow.world.steps._payload(record), **quote_steps.confirmed_basis(basis)}
+            payload = s.payload_pinned_to_price_list(payload, s.service_price_list(payload, auth))
+            grants = flow.world.cores.grants
+            self.assertEqual(set(grants.issue(payload, basis["pricing_analysis_seal"], auth)[1]), {"b2"})
+            for tag in ("Exclude", "Confirm", "Custom"):
+                with self.subTest(tag=tag):
+                    tagged = copy.deepcopy(payload)
+                    for section in tagged["quote_basis_sections"]:
+                        for line in section["lines"]:
+                            if line["id"] == "b2":
+                                line["tag"] = tag
+                    self.assertEqual(grants.issue(tagged, basis["pricing_analysis_seal"], auth)[1], {})
 
     def test_the_ai_reply_never_decides_a_price(self):
         # Another client's item id and an invented one give no price; nor does a price the AI wrote.
