@@ -73,9 +73,11 @@ export class LocalWorkbookReceipt {
   }
 
   async browserDownload(receipt, download, bytes, origin, afterSequence) {
-    requireReceipt(download.suggestedFilename() === "quotation.xlsx" && download.url() === new URL(receipt.url, origin).href
+    // The page reads the file from the owning server first and saves what it read (so a refusal is said, #250): the
+    // browser's download is the page's own file, and the server's receipt below is the read.
+    requireReceipt(download.suggestedFilename() === "quotation.xlsx" && download.url().startsWith(`blob:${new URL(origin).origin}/`)
       && bytes.length === receipt.bytes && digest(bytes) === receipt.sha256,
-    "Native browser workbook URL, filename, size or digest differs from the committed receipt.");
+    "Native browser workbook source, filename, size or digest differs from the committed receipt.");
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
       requireReceipt(!this.overflow && this.child.exitCode === null, "Original workbook HTTP receipt source is unavailable.");

@@ -263,10 +263,10 @@ function control(name, action) {action(); controls.push(name);}
     });
   }
   fresh(); state.pricingReferences = [];
-  control("missing pricing reference keeps Next disabled", () => {
+  control("missing pricing reference keeps Next off, and a press can still say why", () => {
     updateSidePanelNav();
-    assert.strictEqual(elements.sideNextButton.disabled, true);
     assert.strictEqual(elements.sideNextButton.getAttribute("aria-disabled"), "true");
+    assert.strictEqual(elements.sideNextButton.disabled, false);
   });
   fresh(); selectB();
   control("fresh rail locked and selection remains pending", () => {
