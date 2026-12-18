@@ -5374,8 +5374,11 @@ def format_dimension(value: float) -> str:
 
 
 BOOTH_SIZE_NUMBER = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-# "m" is a unit unless a letter, digit or "²" follows; "8mx9m" still reads 8m by 9m.
-BOOTH_SIZE_LENGTH_UNIT = r"(mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?!(?!x\s*\d)[a-z0-9²])|met(?:re|er)s?)"
+# "m" is a unit unless a letter, digit, "²" or "^" follows; "8mx9m" still reads 8m by 9m.
+BOOTH_SIZE_LENGTH_UNIT = r"(mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?!(?!x\s*\d)[a-z0-9²^])|met(?:re|er)s?)"
+# A square-metre unit in each form the readers know: "sqm", "sq m", "sq. metres", "sqmetres", "m2", "m²", "m^2",
+# "square metres". The one pattern for reading an area and for rewriting one.
+BOOTH_AREA_UNIT = r"(?:sq\.?\s*m(?:et(?:re|er)s?)?\b|sqm\b|m\s*(?:2|\^2|²)(?!\d)|square\s+met(?:re|er)s?\b)"
 BOOTH_SIZE_PAIR_RE = re.compile(
     # Each unit owns the spaces before it, so no two whitespace runs can trade
     # characters (keeps matching linear on long runs of spaces).
@@ -5385,11 +5388,7 @@ BOOTH_SIZE_PAIR_RE = re.compile(
     rf"(?:\s*(?:x|×|\*|by)\s*{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?)?(?!\d|\.\d)",
     flags=re.IGNORECASE,
 )
-BOOTH_SIZE_AREA_RE = re.compile(
-    rf"(?<![\d.]){BOOTH_SIZE_NUMBER}\s*"
-    r"(?:sq\.?\s*m(?:et(?:re|er)s?)?\b\.?|sqm\b|m\s*(?:2|²)(?![\d])|square\s+met(?:re|er)s?\b)",
-    flags=re.IGNORECASE,
-)
+BOOTH_SIZE_AREA_RE = re.compile(rf"(?<![\d.]){BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT}", flags=re.IGNORECASE)
 KNOWN_DETAILS_NUMBER_RE = re.compile(rf"(?<![\d.,]){BOOTH_SIZE_NUMBER}")
 
 
@@ -27869,13 +27868,29 @@ def rescaled_footprint_text(
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
     lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
     # A stated area of the old size takes the new one, written in sqm (customer text never says m2).
-    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*(?:sqm\b|sq\.?\s*m\b|m\s*(?:2|\u00b2)(?!\d))"
+    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
     text = re.sub(pattern, f"{format_dimension(new_area)} sqm", prefix["text"] if prefix else value, flags=re.IGNORECASE)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
-    text = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
-        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)),
-        said=lambda rest: text_states_booth_size(f"{lead} {rest}", new_size, new_area))
-    return f"{lead} {text}".strip() if prefix else text
+
+    def rewritten(said: Callable[[str], bool] | None) -> str:
+        words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
+            footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)),
+            said=said)
+        return f"{lead} {words}".strip() if prefix else words
+
+    def count(words: str) -> tuple[Any, str] | None:
+        read = leading_quantity_prefix(words)
+        return (read["quantity"], read["unit"]) if read else None
+
+    shorter = rewritten(lambda rest: text_states_booth_size(f"{lead} {rest}", new_size, new_area))
+    # The server reads a count at the start of the text as the line's: a size said twice is dropped only where that
+    # puts no other count there ("8m x 9m, 1 lot ..., 72 sqm" keeps its size first), else it is written in place.
+    uncovered = count(shorter)
+    if uncovered and not (uncovered[1] == "sqm" and footprint_quantity_matches(uncovered[0], new_area)):
+        whole = rewritten(None)
+        if count(whole) != uncovered:
+            return whole
+    return shorter
 
 
 def text_states_booth_size(text: str, size: str, area: float) -> bool:
@@ -27920,7 +27935,31 @@ def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
 
 
 # An area unit right after a pair ("8m x 9m2", "8 x 9 m2", "8m x 9m sqm") belongs to that pair.
-BOOTH_PAIR_AREA_UNIT_RE = re.compile(r"\s*(?:sqm\b|sq\.?\s*m\b|m\s*(?:2|\u00b2)(?!\d))", re.IGNORECASE)
+BOOTH_PAIR_AREA_UNIT_RE = re.compile(rf"\s*{BOOTH_AREA_UNIT}", re.IGNORECASE)
+# What joins a dropped size to the words around it: spaces and joining marks, not brackets or a full stop.
+DROPPED_SIZE_JOINERS = " \t\r\n\u00a0,;:=+-\u2013\u2014/|@"
+BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
+
+
+def text_around_dropped_size(left: str, right: str) -> tuple[str, int]:
+    """The words before a dropped size, and how many characters after it go too: the marks that joined the size to
+    its words go with it ("Carpet 8m x 9m = 96 sqm" reads "Carpet 96 sqm"), and so do brackets it leaves empty
+    ("Carpet 96 sqm [8mx9m]" reads "Carpet 96 sqm"). A list comma after it stays between the words."""
+    end, skip = len(left), 0
+    while True:  # One pass over each side, however deep the emptied brackets.
+        while end and left[end - 1] in DROPPED_SIZE_JOINERS:
+            end -= 1
+        run = skip
+        while skip < len(right) and right[skip] in DROPPED_SIZE_JOINERS:
+            skip += 1
+        if not (end and skip < len(right) and BRACKET_PAIRS.get(left[end - 1]) == right[skip]):
+            break
+        end, skip = end - 1, skip + 1
+    head = left[:end]
+    if not head or head[-1] in BRACKET_PAIRS or skip == len(right) or right[skip] in ")]}.!?":
+        return head, skip
+    comma = next((mark for mark in right[run:skip] if mark in ",;"), "")
+    return f"{head}{comma} ", skip
 
 
 def with_booth_size_pairs_replaced(
@@ -27940,22 +27979,17 @@ def with_booth_size_pairs_replaced(
         position = unit.end() if unit else end
         height = re.match(r"\s*(?:x|\u00d7|\*|by)\s*(?=\d)", value[position:], re.IGNORECASE)
         if said and said("".join(pieces) + before + value[position:]):
-            # Said already: the pair goes with the separator before it, or with its own brackets.
-            bracket = re.search(r"\s*\(\s*$", before)
-            closing = re.match(r"\s*\)", value[position:])
-            if bracket and closing and not height:
-                before = before[:bracket.start()]
-                position += closing.end()
-            else:
-                before = re.sub(r"[\s,;]*$", "", before)
-            written = bool(("".join(pieces) + before).strip())
+            # Said already: the pair goes, with what joined it to the words around it.
+            left = "".join(pieces) + before
             if height:
+                # "72 sqm, 8m x 9m x 100mm H" keeps its height: "96 sqm, 100mm H".
+                left = left.rstrip(DROPPED_SIZE_JOINERS)
                 position += height.end()
-                before += ", " if written else ""
-            elif not written:
-                rest = value[position:]
-                position += len(rest) - len(rest.lstrip(" ,;"))
-            pieces.append(before)
+                pieces = [f"{left}, " if left.strip() else ""]
+            else:
+                left, skip = text_around_dropped_size(left, value[position:])
+                position += skip
+                pieces = [left]
             continue
         pieces.extend((before, size))
         if height:

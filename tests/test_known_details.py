@@ -104,6 +104,20 @@ class BoothSizeLabelReaderTest(unittest.TestCase):
             webapp.known_details_states_size(text, 1, 1, None)
             self.assertLess(time.monotonic() - started, 0.5, text[:12])
 
+    def test_applied_size_text_stays_fast_and_never_fails(self):
+        # PR 622 fix round: a size dropped inside deep brackets, or among long runs, ends cleanly and fast.
+        import time
+
+        cases = ("[(" * 1000 + "8m x 9m" + ")]" * 1000 + " 72 sqm", "Carpet" + " " * 5000 + "8m x 9m" + " " * 5000 + "72 sqm",
+                 "1m^" * 3000, "72 sq " * 1500)
+        for text in cases:
+            for staff_size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                with self.subTest(text=text[:12], size=staff_size):
+                    started = time.monotonic()
+                    webapp.rescaled_footprint_text(text, 72, 96, staff_size, separator)
+                    self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(webapp.rescaled_footprint_text(cases[0], 72, 96, "96 sqm", ", "), "96 sqm")
+
 
 class KnownDetailsStaffSizeTest(unittest.TestCase):
     def test_code_never_reads_the_booth_size_out_of_known_details(self):
@@ -703,6 +717,32 @@ class KnownDetailsDraftTest(unittest.TestCase):
             # Unchanged forms: one size in the words, or another object's size.
             "Carpet throughout the 8m x 9m floor": ("Carpet throughout the 96 sqm floor", "Carpet throughout the 8m x 12m floor"),
             "Carpet with a 2m x 3m store": ("Carpet with a 2m x 3m store", "Carpet with a 2m x 3m store"),
+            # PR 622 G2 M1: a dropped size must not leave another count first, which the server reads as the line's.
+            "8m x 9m, 1 lot carpet laying, 72 sqm": ("96 sqm, 1 lot carpet laying, 96 sqm",
+                                                     "8m x 12m, 1 lot carpet laying, 96 sqm"),
+            "8m x 9m 2 nos carpet 72 sqm": ("96 sqm 2 nos carpet 96 sqm", "8m x 12m 2 nos carpet 96 sqm"),
+            "8m x 9m, 3 nos carpet rolls (72 sqm)": ("96 sqm, 3 nos carpet rolls (96 sqm)",
+                                                     "8m x 12m, 3 nos carpet rolls (96 sqm)"),
+            # PR 622 G2 L1: what joined a dropped size goes with it; brackets it leaves empty go too.
+            "Carpet (8m x 9m, 72m2)": ("Carpet (96 sqm)", "Carpet (8m x 12m, 96 sqm)"),
+            "Carpet 72m2 [8mx9m]": ("Carpet 96 sqm", "Carpet 96 sqm [8m x 12m]"),
+            "Carpet 72m2 [8mx9m] grey": ("Carpet 96 sqm grey", "Carpet 96 sqm [8m x 12m] grey"),
+            "Carpet - 8m x 9m - 72 sqm": ("Carpet 96 sqm", "Carpet - 8m x 12m - 96 sqm"),
+            "Carpet 8m x 9m = 72 sqm": ("Carpet 96 sqm", "Carpet 8m x 12m = 96 sqm"),
+            "Carpet, 8m x 9m, 72 sqm, grey": ("Carpet, 96 sqm, grey", "Carpet, 8m x 12m, 96 sqm, grey"),
+            "Carpet 8m x 9m. Laid at 72 sqm": ("Carpet. Laid at 96 sqm", "Carpet 8m x 12m. Laid at 96 sqm"),
+            "8m x 9m = 72 sqm carpet": ("96 sqm carpet", "8m x 12m = 96 sqm carpet"),
+            "8m x 9m: 72 sqm carpet": ("96 sqm carpet", "8m x 12m: 96 sqm carpet"),
+            "8m x 9m + 72 sqm carpet": ("96 sqm carpet", "8m x 12m + 96 sqm carpet"),
+            # PR 622 G2 L2: every square-metre form the readers know.
+            "Carpet 8m x 9m m^2": ("Carpet 96 sqm", "Carpet 8m x 12m"),
+            "Carpet 8 x 9 m^2": ("Carpet 96 sqm", "Carpet 8m x 12m"),
+            "Carpet 8m x 9m square metres": ("Carpet 96 sqm", "Carpet 8m x 12m"),
+            "Carpet 72 square metres": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            "Carpet 72 sq metres": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            "Carpet 72 sq. m": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            "Carpet 72m^2": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            "Carpet 72 sqmetres": ("Carpet 96 sqm", "Carpet 96 sqm"),
         }
         for text, (area_only, sides) in cases.items():
             for size, separator, expected in (("96 sqm", ", ", area_only), ("8m x 12m", " x ", sides)):
@@ -724,6 +764,60 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual((row["quantity"], row["description"]), (96, expected))
                 for value in (applied["quote_basis_sections"], applied["line_items"]):
                     self.assertNotRegex(json.dumps(value), r"m2|8mx9m|8m x 9m")
+
+    def test_floor_line_text_after_apply_never_blocks_the_draft(self):
+        # PR 622 G2 M1, L1, L2 on the real draft path: the reviewer's shapes draft, offer Apply and draft again after it,
+        # with the line and row at 96 sqm and the plain line's match and price; the offered line text reads cleanly.
+        shapes = {
+            # text: (offered line text with "96 sqm", with "8m x 12m")
+            "8m x 9m, 1 lot carpet laying, 72 sqm": ("1 lot carpet laying, 96 sqm", "8m x 12m, 1 lot carpet laying, 96 sqm"),
+            "8m x 9m, 2 sets carpet tiles 72 sqm": ("2 sets carpet tiles 96 sqm", "8m x 12m, 2 sets carpet tiles 96 sqm"),
+            "8m x 9m 2 nos carpet 72 sqm": ("2 nos carpet 96 sqm", "8m x 12m 2 nos carpet 96 sqm"),
+            "8m x 9m, 3 nos carpet rolls (72 sqm)": ("3 nos carpet rolls (96 sqm)", "8m x 12m, 3 nos carpet rolls (96 sqm)"),
+            "8m x 9m, 2 lots carpet 72 sqm": ("2 lots carpet 96 sqm", "8m x 12m, 2 lots carpet 96 sqm"),
+            "Carpet (8m x 9m, 72m2)": ("Carpet (96 sqm)", "Carpet (8m x 12m, 96 sqm)"),
+            "Carpet 72m2 [8mx9m]": ("Carpet 96 sqm", "Carpet 96 sqm [8m x 12m]"),
+            "Carpet - 8m x 9m - 72 sqm": ("Carpet 96 sqm", "Carpet - 8m x 12m - 96 sqm"),
+            "Carpet 8m x 9m = 72 sqm": ("Carpet 96 sqm", "Carpet 8m x 12m = 96 sqm"),
+            "Carpet 8m x 9m m^2": ("Carpet 96 sqm", "Carpet 8m x 12m"),
+            "Carpet 8m x 9m square metres": ("Carpet 96 sqm", "Carpet 8m x 12m"),
+            "Carpet 72 sq metres": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            "Carpet 72m^2": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            "Carpet 72 sqmetres": ("Carpet 96 sqm", "Carpet 96 sqm"),
+        }
+        sizes = (
+            ("Booth is 96 sqm, 2 open sides", staff_reply(area=96), {"booth_size": "96 sqm", "booth_area_sqm": "96"}),
+            ("Booth is 8m x 12m, 2 open sides", staff_reply(width=8, depth=12),
+             {"booth_size": "8m x 12m", "booth_width": "8", "booth_depth": "12", "booth_area_sqm": "96"}),
+        )
+
+        def drafted(text, known, staff, project=None):
+            reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff}, carpet_quantity=72)
+            reply["quote_basis_sections"][0]["lines"][0]["text"] = text
+            reply["line_items"][0]["description"] = text
+            payload = self.payload(known)
+            if project:
+                payload["project"].update(project, dimension_source="staff", known_details_size_decision={
+                    "booth_size": project["booth_size"], "decision": "applied"})
+            result, _prompt = self.run_draft(payload, reply)
+            self.assertIn("quote_basis_sections", result, f"the draft is blocked: {result.get('error_code')}")
+            return result
+
+        def carpet(draft):
+            line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
+            row = self.row(draft, CARPET)
+            return (webapp.parse_float_or_none(line["quantity"]), line["unit"], row["quantity"], row["status"],
+                    row["catalog_unit_price"], row["pricing_basis_amount"]), line["text"].partition("] - ")[2]
+
+        for index, (known, staff, project) in enumerate(sizes):
+            plain, _text = carpet(drafted("sqm synthetic carpet tile", known, staff)["known_details_size_proposal"]["applied"])
+            self.assertEqual(plain[:4], (96, "sqm", 96, "matched"))
+            for text, expected in shapes.items():
+                with self.subTest(text=text, size=project["booth_size"]):
+                    offered = drafted(text, known, staff)["known_details_size_proposal"]["applied"]
+                    self.assertEqual(carpet(offered), (plain, expected[index]))
+                    again, _text = carpet(drafted(text, known, staff, project))
+                    self.assertEqual(again, plain)
 
     def test_apply_after_a_staff_edit_counts_only_lines_apply_changed(self):
         # #385 L1 (comment 7009812666): staff change the floor line before Apply; Apply keeps their number, and the
