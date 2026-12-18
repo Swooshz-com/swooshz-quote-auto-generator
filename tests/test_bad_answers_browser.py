@@ -1,0 +1,72 @@
+"""An answer that is not the app's own complete reply is a failure and keeps what staff had: Confirm pricing, Back to
+Dashboard deleting an unfinished quote, and quote templates (#209).
+Synthetic data and the mock AI only, no paid AI."""
+import os
+import subprocess
+import unittest
+
+from tests.rendered_browser_support import owned_browser_evidence_directory
+from tests import test_webapp as fixtures
+
+CHECKS = (
+    'confirmKeepsTheQuote:proxyPage200',
+    'confirmKeepsTheQuote:emptyObject',
+    'confirmKeepsTheQuote:cutShort',
+    'confirmKeepsTheQuote:proxyNotFound',
+    'confirmKeepsTheQuote:proxyJsonNotFound',
+    'confirmKeepsTheQuote:gateway502',
+    'confirmKeepsTheQuote:noRows',
+    'confirmKeepsTheQuote:emptyRows',
+    'confirmKeepsTheQuote:fewerRows',
+    'confirmKeepsTheQuote:sameCountWrongRow',
+    'confirmKeepsTheQuote:selectionFewerRows',
+    'confirmWithAnExcludedLine',
+    'confirmWithARowTheServerLeavesOut',
+    'backKeepsTheUnfinishedQuote:proxyPage200',
+    'backKeepsTheUnfinishedQuote:emptyObject',
+    'backKeepsTheUnfinishedQuote:cutShort',
+    'backKeepsTheUnfinishedQuote:proxyNotFound',
+    'backKeepsTheUnfinishedQuote:proxyJsonNotFound',
+    'backKeepsTheUnfinishedQuote:gateway502',
+    'backKeepsTheUnfinishedQuote:deletedReplyCut',
+    'backGoesOnWhenTheQuoteIsAlreadyGone',
+    'templateSaveKeepsTheEdits:proxyPage200',
+    'templateSaveKeepsTheEdits:emptyObject',
+    'templateSaveKeepsTheEdits:cutShort',
+    'templateSaveKeepsTheEdits:proxyNotFound',
+    'templateSaveKeepsTheEdits:proxyJsonNotFound',
+    'templateSaveKeepsTheEdits:gateway502',
+    'templateSaveKeepsTheEdits:noTemplate',
+    'templateSaveWorks',
+    'templateDefaultNotTaken:proxyPage200',
+    'templateDefaultNotTaken:emptyObject',
+    'templateDefaultNotTaken:cutShort',
+    'templateDefaultNotTaken:proxyNotFound',
+    'templateDefaultNotTaken:proxyJsonNotFound',
+    'templateDefaultNotTaken:gateway502',
+    'templateDeleteNotTaken:proxyPage200',
+    'templateDeleteNotTaken:emptyObject',
+    'templateDeleteNotTaken:cutShort',
+    'templateDeleteNotTaken:proxyNotFound',
+    'templateDeleteNotTaken:proxyJsonNotFound',
+    'templateDeleteNotTaken:gateway502',
+    'templateDeleteWorks',
+)
+
+
+class BadAnswersBrowserTest(unittest.TestCase):
+    def test_a_bad_answer_never_counts_as_done(self):
+        with owned_browser_evidence_directory() as evidence_root:
+            result = subprocess.run(
+                [fixtures.require_node(self), 'scripts/playwright-bad-answers.mjs'],
+                env={**os.environ, 'SQAG_OWNER_UAT_EVIDENCE_ROOT': evidence_root},
+                text=True, encoding='utf-8', capture_output=True, cwd=fixtures.ROOT, timeout=600,
+            )
+        self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[:4000])
+        self.assertIn('"status": "PASS"', result.stdout)
+        for name in CHECKS:
+            self.assertIn(f'"{name}": true', result.stdout, name)
+
+
+if __name__ == '__main__':
+    unittest.main()
