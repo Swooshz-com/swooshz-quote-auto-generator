@@ -289,6 +289,14 @@ const cases = {
     assert(copyNotices.at(-1) === COPIED_WITHOUT_FILES, "staff were not told the re-analysed copy has no Excel or PDF yet", copyNotices.at(-1));
     const reDiffers = copiedQuoteStateDifferences(await run.record(reId), await run.record(reCopyId));
     assert(!reDiffers.length, "the copy of a finished re-analysed quote differs from its source", reDiffers);
+    // The comparison still reads each row's status: a row the copy labels "quantity-review" ("Quantity needs review")
+    // is a difference; only the typed price's "manual-price" label is the copy's own.
+    const relabelled = await run.record(reCopyId);
+    const relabelledRow = relabelled.draft_state.outputRows.find((row) => row.status && row.status !== "manual-price");
+    assert(relabelledRow, "the re-analysed copy has no row to relabel");
+    relabelledRow.status = "quantity-review";
+    assert(copiedQuoteStateDifferences(await run.record(reId), relabelled).some((difference) => difference.path.endsWith("].status")),
+      "the copy comparison does not read a row's status", relabelledRow.source_basis_line_id);
     await run.openDashboardQuote(page, reCopyId);
     const reCopy = await quoteOnScreen(page);
     for (const key of ["step", "customer", "project", "company", "tags", "output"]) {
