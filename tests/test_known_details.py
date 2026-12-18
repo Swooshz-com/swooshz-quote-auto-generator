@@ -811,7 +811,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertEqual(webapp.known_details_error(self.payload("x" * webapp.KNOWN_DETAILS_MAX_CHARS)), "")
         self.assertEqual(webapp.known_details_error(self.payload(None)), "")
         result = webapp.create_job("draft", payload)
-        self.assertEqual(result, {"status": "blocked", "errors": ["Known details is too long (max 2,000 characters)."]})
+        self.assertEqual(result, {"status": "blocked", "errors": ["Known details is too long (max 2,000 characters)."], "error_code": "NEEDS_INPUT"})
         self.assertIn("Known details is too long (max 2,000 characters).",
                       webapp.validate_generation_payload({**existing.valid_payload(), "project": payload["project"]}))
 

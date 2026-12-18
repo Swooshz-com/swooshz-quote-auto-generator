@@ -496,7 +496,7 @@ class ReviseLineRouteTest(ReviseRouteFixture, unittest.TestCase):
         for name, (payload, rule, message) in cases.items():
             with self.subTest(case=name):
                 job, bodies, claims, logs = self.run_job(payload, [])
-                self.assertEqual(job, {"status": "blocked", "errors": [message]})
+                self.assertEqual(job, {"status": "blocked", "errors": [message], "error_code": "NEEDS_INPUT"})
                 self.assertEqual((len(bodies), claims), (0, 0))
                 self.assertIn(("basis_chat_blocked", {"failure_boundary": "request_admission", "rule": rule}), logs)
                 # The log's own meaning names every rule it can carry (G2 L1).

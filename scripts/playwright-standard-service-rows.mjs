@@ -71,8 +71,9 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await expectBadges({ [PM]: "Confirm", [WASTE]: "Confirm" }, "new quote");
     // Confirm pressed with undecided rows says what is needed, not that the AI analysis is blocked.
     await page.locator("#sideNextButton").click({ force: true }); // greyed, but it answers a press with the reason
-    const banner = (await page.locator("#aiFailureBanner").innerText()).replace(/\\s+/g, " ").trim();
-    assert(banner === "Rows need a decision. Resolve all review lines before confirming quotation basis.", "Confirm with undecided rows shows the wrong message", banner);
+    const refusal = (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\\s+/g, " ").trim();
+    assert(refusal === "Rows need a decision. Resolve all review lines before confirming quotation basis. Code: NEEDS_INPUT.", "Confirm with undecided rows shows the wrong message", refusal);
+    await page.locator("#stepMessagePopupClose").click();
     for (const id of [PM, WASTE]) {
       const row = await rowOf(id);
       assert(await row.locator("[data-basis-tag='Include']").count() === 1 && await row.locator("[data-basis-tag='Exclude']").count() === 1,
@@ -116,7 +117,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await reopen();
     await expectBadges({ [PM]: "Confirm", [WASTE]: "Confirm" }, "reopened undecided");
 
-    // 4. The same without leaving the quote; then Re-Analyse keeps both decisions.
+    // 4. The same without leaving the quote; then Re-Analyse returns both rows to Confirm too (INT-SQAG-202612170011).
     await tickAndX("tick or X did not apply after Reset");
     await resetDraft("Reset Draft did not return the standard rows to Confirm");
     await tickAndX("tick or X did not apply before Re-Analyse");
@@ -127,8 +128,9 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await confirmStart.waitFor({ state: "visible", timeout: 30000 });
     await confirmStart.click();
     await page.waitForFunction(() => state.originalAnalysisSnapshot && state.originalAnalysisSnapshot !== window.__standardRowsSnapshot && !appIsBusy(), null, { timeout: 90000 });
-    await expectRows("Include", "Exclude", "Re-Analyse lost the standard row decisions or duplicated a row");
-    await expectBadges({ [PM]: "Include", [WASTE]: "Exclude" }, "Re-Analyse");
+    await expectRows("Confirm", "Confirm", "Re-Analyse did not return the standard rows to Confirm or duplicated a row");
+    await expectBadges({ [PM]: "Confirm", [WASTE]: "Confirm" }, "Re-Analyse");
+    await tickAndX("tick or X did not apply after Re-Analyse");
     result.standardServiceBadges = badgeSeen;
     result.standardServiceRows = { newQuote: "PASS", tickAndX: "PASS", dashboardModifyReset: "PASS", reset: "PASS", reAnalyse: "PASS" };
   }`);

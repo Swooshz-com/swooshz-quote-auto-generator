@@ -123,6 +123,17 @@ way (`cell_text_width_points`) and refuses a longer one when the quote is made.
 A line item taller than a later page is refused at render time with a
 `QuoteTemplateError` at `page.page_rows`.
 
+The PDF has one page for each page of manual row breaks in the workbook, at one
+zoom for the whole quote: the largest whole percent at which the columns fit the
+page width and no page is taller than the paper. A layout the reader accepts
+keeps its fit-to-width zoom; a workbook with taller pages (the bundled layout
+file) prints slightly smaller instead of spilling rows onto an extra page. For
+LibreOffice, `write_pdf_conversion_workbook` in `scripts/generate_quote.py` sets
+the page count in the temporary copy it converts and turns on LibreOffice's
+setting that always applies manual breaks. Excel (the Windows fallback) ignores
+manual breaks when given a page count, so its export tries zooms and counts the
+pages. `quotation.xlsx` is never changed.
+
 Item rows may align differently from the heading and section rows: an item-table
 column's optional `item_align` (`left`, `center` or `right`, default `align`)
 sets its item cells. Standard uses it to centre item numbers while section numbers

@@ -14,25 +14,27 @@ GENERIC = "Failed. Please try again. Contact support if this keeps happening."
 CASES = ["retry", "held", "notMine", "otherTab", "lostReply", "listFails", "openQuote", "allSucceed", "sessionEnds"]
 # (total, deleted, still listed, in neither, list read, reference) -> what staff read
 MESSAGES = [
-    ((1, 0, 1, 0, True, ""), f"This quote was not deleted. {GENERIC}"),
-    ((1, 0, 0, 1, True, ""), "This quote could not be confirmed as deleted. It is no longer in the list. Contact support if this keeps happening."),
+    ((1, 0, 1, 0, True, ""), f"This quote was not deleted. {GENERIC} Code: INTERNAL_ERROR."),
+    ((1, 0, 0, 1, True, ""), "This quote could not be confirmed as deleted. It is no longer in the list. Contact support if this keeps happening. Code: NOT_FOUND."),
     ((1, 0, 1, 0, False, "ERR-0BAD5170"),
-     f"This quote could not be confirmed as deleted because the quote list could not be read. {GENERIC} Reference: ERR-0BAD5170."),
-    ((4, 3, 1, 0, True, "ERR-0BAD5170"), f"1 of the 4 selected quotes was not deleted. {GENERIC} Reference: ERR-0BAD5170."),
+     f"This quote could not be confirmed as deleted because the quote list could not be read. {GENERIC} Reference: ERR-0BAD5170. Code: INTERNAL_ERROR."),
+    ((4, 3, 1, 0, True, "ERR-0BAD5170"), f"1 of the 4 selected quotes was not deleted. {GENERIC} Reference: ERR-0BAD5170. Code: INTERNAL_ERROR."),
     ((5, 1, 2, 2, True, ""), "2 of the 5 selected quotes were not deleted. 2 of the 5 selected quotes could not be confirmed as deleted. "
-     f"They are no longer in the list. {GENERIC}"),
+     f"They are no longer in the list. {GENERIC} Code: INTERNAL_ERROR."),
     ((2, 1, 0, 1, True, "ERR-0BAD5170"), "1 of the 2 selected quotes could not be confirmed as deleted. It is no longer in the list. "
-     "Contact support if this keeps happening. Reference: ERR-0BAD5170."),
+     "Contact support if this keeps happening. Reference: ERR-0BAD5170. Code: NOT_FOUND."),
     ((3, 2, 1, 0, False, ""), "2 of the 3 selected quotes were deleted. The other one could not be confirmed as deleted because the quote list "
-     f"could not be read. {GENERIC}"),
-    ((3, 0, 3, 0, False, ""), f"None of the 3 selected quotes could be confirmed as deleted because the quote list could not be read. {GENERIC}"),
+     f"could not be read. {GENERIC} Code: INTERNAL_ERROR."),
+    ((3, 0, 3, 0, False, ""), f"None of the 3 selected quotes could be confirmed as deleted because the quote list could not be read. {GENERIC} Code: INTERNAL_ERROR."),
 ]
 MESSAGE_SCRIPT = r"""
 const fs = require("fs");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const take = (name) => { const start = source.indexOf(`\nfunction ${name}(`); return source.slice(start, source.indexOf("\n}\n", start) + 3); };
 const constant = source.match(/^const GENERIC_FAILURE_MESSAGE = .*$/m)[0];
-const say = new Function([constant, ...["errorReferenceFrom", "genericFailureMessage", "quoteSessionDeleteOutcomeMessage"].map(take),
+const codes = source.slice(source.indexOf("\nconst ERROR_CODES = "), source.indexOf("]);", source.indexOf("\nconst ERROR_CODES = ")) + 3);
+const say = new Function([constant, codes, ...["errorReferenceFrom", "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
+  "genericFailureMessage", "quoteSessionDeleteOutcomeMessage"].map(take),
   "return quoteSessionDeleteOutcomeMessage;"].join("\n"))();
 console.log(JSON.stringify(JSON.parse(process.argv[1]).map(([total, deleted, listed, missing, listRead, reference]) => say({
   total, deleted, listed, missing, listRead, failure: reference ? { error_reference: reference } : {} }))));
