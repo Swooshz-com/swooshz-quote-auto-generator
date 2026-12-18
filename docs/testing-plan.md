@@ -1589,8 +1589,8 @@ The release preflight runs `python scripts/check_whats_new.py --release
 <candidate commit>`, which also refuses a candidate with no entry dated after
 the release live runs, or anything it cannot fetch or read. It fetches live's
 pin itself, gives each Git call 30 seconds and then stops it with every
-program it started, one started through a shell included, names a wrong
-`--repository` as the problem, ignores Git's path settings in the environment,
+program it started, one started through a shell included, names a `--repository`
+that is not a repository as the problem, ignores Git's path settings in the environment,
 refuses an id that is not a commit, and answers "none
 needed" only for a fix whose history, like the live commit's, never held the
 notes file, read from the top of the repository whatever folder it is given
