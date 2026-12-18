@@ -2355,7 +2355,8 @@ line fields.
   too many could be on top of two walls and that decides a size or a unit, it
   asks. A line in another unit never has a wall's size. Where it decides
   neither, the figures a gate reads are those of either wall, and only
-  `duplicated_lines` and `unpriced_with_match` follow the scorer's pick.
+  figures no gate reads, and the object `to_check` names, follow the
+  scorer's pick.
 - In every order, a line of a wall's size goes on a wall before one that fits
   nothing, and a line that fits nothing goes on a like wall staff kept out
   before it is a second charge, as the guide's list of picks says. Readings

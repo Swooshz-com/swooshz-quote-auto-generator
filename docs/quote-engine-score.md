@@ -299,7 +299,8 @@ The scorer picks without asking in seven places only:
   changes no figure of the wall staff want; with a right row it counts in `excluded_scope_matches`, so where that is above
   0, look at those lines in the quote;
 - a line left over that could be on top of several objects, where no size or unit depends on which, goes on the first of
-  them in the scorer's own order: `duplicated_lines` and `unpriced_with_match` can depend on that, no gate figure does;
+  them in the scorer's own order: `duplicated_lines`, `unpriced_with_match`, `excluded_scope_matches`, `abstained` and
+  `derivation_unpriced` can depend on that, and so can the object `to_check` names for that line; no gate figure does;
 - without links the rows are compared as a set, which never counts for a gate.
 
 **Sizes.** A size is right when the lines that are right for the object hold exactly it; when none is right, when all
