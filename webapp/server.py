@@ -27406,7 +27406,11 @@ def normalize_line_items_for_quote_basis_review(
     auth_session: dict[str, Any] | None = None,
     *,
     ledger_view: PricingLedgerView | None = None,
+    keep_rows: bool = False,
 ) -> list[dict[str, Any]]:
+    """Rows priced for review. A new quote's rows are rebuilt from its approved Quote Basis lines, as Confirm does;
+    keep_rows (a Duplicate's copy of a saved Output, #445) returns each row sent as one row instead: none is rebuilt
+    from, rewritten by or dropped against the basis. Either way no new price is granted here."""
     commercial_state = quote_commercial_state(payload)
     if commercial_state.get("review_required"):
         return []
@@ -27428,7 +27432,7 @@ def normalize_line_items_for_quote_basis_review(
         provider_result=True,
         trusted_input_authorities=trusted_input_authorities,
     )
-    sections = normalize_quote_basis_sections(
+    sections = [] if keep_rows else normalize_quote_basis_sections(
         payload,
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session),
     )
@@ -27481,12 +27485,15 @@ class LineItemPricing:
     blocked: dict[str, Any] | None = None
 
 
-def price_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> LineItemPricing:
+def price_line_items(
+    payload: dict[str, Any], auth_session: dict[str, Any] | None = None, *, keep_rows: bool = False,
+) -> LineItemPricing:
     """Price edited rows against the selected pricing reference; writes nothing.
 
     The normalize route and the quote service's price step share it. The first refusal wins, in
     this order: commercial review or exchange rate, pricing-reference authority, then the reference
-    detail. Storage errors are the caller's to answer.
+    detail. Storage errors are the caller's to answer. keep_rows: see
+    normalize_line_items_for_quote_basis_review.
     """
     commercial_review_block = quote_commercial_review_preflight(payload, auth_session=auth_session)
     if commercial_review_block:
@@ -27504,7 +27511,7 @@ def price_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | Non
         return LineItemPricing([], pricing_reference_authority_blocked_result(
             payload, [PRICING_REFERENCE_SELECTION_ERROR_MESSAGE], auth_session=auth_session,
         ))
-    line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session)
+    line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session, keep_rows=keep_rows)
     line_items = line_items_for_saved_pricing_reference(resolved_payload, line_items, auth_session)
     return LineItemPricing([canonicalize_primary_order_fields(row) for row in line_items])
 
@@ -38282,9 +38289,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
-            # A damaged selected pack fails closed with a support reference (#375).
+            # A damaged selected pack fails closed with a support reference (#375). keep_rows_as_sent: a Duplicate's
+            # copy keeps its source's Output rows as they are (#445); only this route reads it.
             try:
-                pricing = price_line_items(payload, auth_session=auth_session)
+                pricing = price_line_items(payload, auth_session=auth_session, keep_rows=payload.get("keep_rows_as_sent") is True)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return

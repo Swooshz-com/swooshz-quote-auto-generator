@@ -28985,7 +28985,7 @@ if (scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_FILE_STORE_
   "QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA", "QUOTE_COMMERCIAL_SNAPSHOT_VERSION", "QUOTE_COMMERCIAL_LIFECYCLES",
   "QUOTE_COMMERCIAL_SNAPSHOT_ORIGINS", "QUOTE_COMMERCIAL_PRESENCE_VALUES",
   "QUOTE_COMMERCIAL_SNAPSHOT_PRESENCE_KEYS", "PRICING_REFERENCE_DIGEST_RE", "PRICING_REFERENCE_SETTINGS_MODE_MANAGE",
-  "DEFAULT_CURRENCY_LABEL", "CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS");
+  "DEFAULT_CURRENCY_LABEL", "CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS", "DUPLICATE_HAS_NO_FILES_MESSAGE");
 if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
   "MAX_REFERENCE_IMAGES");
 constantNames.push("PRICING_AUTHORITY_VARIANTS");
@@ -29275,7 +29275,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow",
-  "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput", "sameLineItemSourceIdentities", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
+  "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput", "sameLineItemSourceIdentities", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
 if (scenario.tentativeBoundary) required.push("handleBeforeUnload");
@@ -45211,6 +45211,65 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         payload["quote_basis_sections"][0]["lines"][0]["tag"] = "Exclude"
         self.assertEqual(webapp.normalize_line_items_for_quote_basis_review(payload), [])
+
+    def test_line_item_normalize_keeps_each_row_of_a_duplicated_quote(self):
+        # Duplicate Quote (#445) sends its source's Output rows with keep_rows_as_sent. A new quote's rows are otherwise
+        # rebuilt from its approved Quote Basis lines, which drops a row no longer tied to one (a re-analysed quote's
+        # earlier rows, a Custom line not yet confirmed) and rewrites the wording staff typed in Output. Kept rows take the
+        # route's existing path for a payload without Quote Basis, so they are granted no catalogue price, even when named.
+        table_keyword = "synthetic-rentals-synthetic-round-table"
+        payload = {
+            "profile_id": "synthetic-exhibition-fixture-template",
+            "pricing_reference_id": webapp.DEFAULT_PRICING_REFERENCE_ID,
+            "pricing_reference_source": "local",
+            "pricing_reference": {"id": webapp.DEFAULT_PRICING_REFERENCE_ID, "source": "local"},
+            "quote_basis_sections": [{
+                "id": "synthetic-rentals",
+                "title": "Synthetic Rentals",
+                "lines": [{
+                    "id": "basis-table", "tag": "Include", "text": "[ nos. synthetic round table ]", "quantity": 1, "unit": "nos",
+                    "pricing_keyword": table_keyword, "catalog_description": "nos. synthetic round table",
+                    "pricing_reference_description": "nos. synthetic round table",
+                }, {
+                    "id": "basis-lounge", "tag": "Custom", "custom_pricing": True, "text": "Lounge surround panel", "quantity": 2, "unit": "nos",
+                }],
+            }],
+            "line_items": [{
+                "section": "Synthetic Rentals", "quantity": 1, "unit": "nos", "description": "Round table, walnut top, by the counter",
+                "pricing_keyword": table_keyword, "source_basis_line_id": "basis-table",
+            }, {
+                "section": "Synthetic Rentals", "quantity": 2, "unit": "nos", "description": "Lounge surround panel",
+                "pricing_keyword": "", "source_basis_line_id": "basis-lounge", "price_mode": "Priced", "unit_price_override": 40,
+            }, {
+                "section": "Synthetic Rentals", "quantity": 4, "unit": "nos", "description": "Cafe chairs from the first analysis",
+                "pricing_keyword": "", "source_basis_line_id": "first-analysis-chair",
+            }],
+        }
+
+        def normalize(body):
+            with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
+                with LocalRunnerServer() as runner:
+                    session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                    request = urllib.request.Request(
+                        f"{runner.base_url}/api/line-items/normalize",
+                        data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json", session["csrf_header"]: session["csrf_token"]},
+                        method="POST",
+                    )
+                    return json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+
+        rebuilt = [item["source_basis_line_id"] for item in normalize(payload)["line_items"]]
+        self.assertNotIn("basis-lounge", rebuilt)
+        self.assertNotIn("first-analysis-chair", rebuilt)
+
+        kept = normalize({**payload, "keep_rows_as_sent": True})
+        self.assertEqual(kept["status"], "normalized")
+        self.assertEqual([item["source_basis_line_id"] for item in kept["line_items"]], ["basis-table", "basis-lounge", "first-analysis-chair"])
+        self.assertIn("Round table, walnut top, by the counter", kept["line_items"][0]["description"])
+        self.assertEqual(kept["line_items"][1]["unit_price_override"], 40)
+        for item in kept["line_items"]:
+            self.assertNotEqual((item.get("pricing_authority") or {}).get("variant"), "catalog", item)
+            self.assertNotIn("catalog_unit_price", item)
 
     def test_line_item_normalize_keeps_custom_confirmed_line_without_selector_unpriced(self):
         partition_keyword = "synthetic-structures-synthetic-double-side-partition"
