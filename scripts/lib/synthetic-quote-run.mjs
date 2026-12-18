@@ -46,6 +46,37 @@ export function syntheticPdf(pages) {
     + `trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF\n`, "latin1");
 }
 
+// The quote saves each browser sends, by client and by save route; the server takes 30 a minute on each route from one
+// client (POST_RATE_LIMITS and rate_limit_path_key in webapp/server.py). A run's total bounds its busiest minute however
+// fast the run goes. A browser with no address is the loopback client, shared by every such browser.
+export class QuoteSaveCounter {
+  constructor() {
+    this.sent = new Map();
+  }
+
+  static route(method, url) {
+    if (["GET", "HEAD", "OPTIONS"].includes(method)) return "";
+    const { pathname } = new URL(url);
+    if (["/api/quote-sessions", "/api/quote-sessions/pricing-selections", "/api/quote-sessions/line-decisions"].includes(pathname)) return pathname;
+    return /^\/api\/quote-sessions\/[A-Za-z0-9_-]+$/.test(pathname) ? "/api/quote-sessions/:id" : "";
+  }
+
+  count(address, method, url) {
+    const route = QuoteSaveCounter.route(method, url);
+    if (!route) return;
+    const key = (address || "loopback") + " " + route;
+    this.sent.set(key, (this.sent.get(key) || 0) + 1);
+  }
+
+  totals() {
+    return Object.fromEntries(this.sent);
+  }
+
+  most() {
+    return Math.max(0, ...this.sent.values());
+  }
+}
+
 export class SyntheticQuoteRun {
   constructor(name) {
     this.name = name;
@@ -53,6 +84,7 @@ export class SyntheticQuoteRun {
     this.browser = null;
     this.serverErr = "";
     this.pageErrors = [];
+    this.saves = new QuoteSaveCounter();
   }
 
   // storage "sqlite" keeps quotes with their owners in a database, as live does; "database" is live's own modes on the
@@ -176,6 +208,7 @@ export class SyntheticQuoteRun {
     this.server.boundary.assertClean();
     assert(!this.serverStopped, this.serverStopped);
     await stopServer(this.server);
+    this.saves = new QuoteSaveCounter();
     await this.startServer();
   }
 
@@ -185,6 +218,7 @@ export class SyntheticQuoteRun {
       ...(address ? { extraHTTPHeaders: { "X-Forwarded-For": address } } : {}) });
     const page = await context.newPage();
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
+    context.on("request", (request) => this.saves.count(address, request.method(), request.url()));
     await signIn(page, this.server.baseUrl, ...(operator ? ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"] : []));
     return page;
   }
