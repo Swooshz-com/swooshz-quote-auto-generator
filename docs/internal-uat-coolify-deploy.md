@@ -80,6 +80,21 @@ create, test, delete, with no new decisions per run.
   a rehearsal host, and every check on the copy of live, refuse to start
   without `set-service`'s record for that service (`--db-guard`).
 
+- **A candidate with older guard scripts**, such as a live fix cut from
+  live's commit: when
+  `git diff --stat <candidate commit> origin/main -- scripts/neon_branch_guard.py scripts/rehearsal_database_url.py scripts/copy_live_objects_to_rehearsal.py`
+  lists a change, the candidate's copies lack `main`'s later guard fixes.
+  Then run these from a checkout of `main`, with the same full-path `$out`
+  and the URLs held in the same session: the production-branch guard
+  (`scripts/neon_branch_guard.py`), `rehearsal_database_url.py set-service`,
+  `rehearsal_database_url.py run-migrator --step check`,
+  `scripts/copy_live_objects_to_rehearsal.py` and the past-quotes count in
+  8.1. Run `run-migrator --step pre-apply`, `apply` and `post-apply` only
+  from the candidate's own checkout, straight after the check from `main`,
+  in the same shell with the same URLs: they apply the checkout's own
+  migrations, and `main`'s may be newer than the candidate's, so the
+  rehearsal database would no longer match the candidate.
+
 ### One-time rehearsal setup
 
 Only these outlive a run. Everything else in the map is created and deleted
@@ -138,7 +153,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Record that Coolify auto-deploy and preview deployments are off for live.
    - Check how much of the Neon project's data transfer limit is left before
      making any copy. The copies share live's project, so a rehearsal uses up
-     the same limit; on 17 Dec 2026 it ran out and stopped the databases.
+     the same limit; on 17 Dec 2026 it ran out and stopped the databases,
+     live's too. If less is left than the last rehearsal used (Neon's usage
+     page shows both), make no copy: tell the owner, and wait until the limit
+     resets or the owner raises it. Live stays on its current version
+     meanwhile.
    - Each release adds a plain-words entry to `webapp/whats_new.json` before
      it deploys: at the top, merged before the image is built, dated the day
      of the release, saying what changed for staff, with no run ids,
@@ -243,8 +262,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      API does not know those, so the guard refuses them as unreachable.
      Require exit 0 and the printed branch name `rehearsal-<short>`:
 
+     `$out` is the full path of the run's output folder, so a step run from
+     another checkout (see "A candidate with older guard scripts") reads and
+     writes the same files:
+
      ```powershell
-     $out = "_tmp\deploy-$short-out"
+     $out = (Resolve-Path "_tmp\deploy-$short-out").Path
      $env:SQAG_GUARD_DATABASE_URL = <the rehearsal-<short> branch's URL>
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\neon_branch_guard.py --database-url-env SQAG_GUARD_DATABASE_URL --result "$out\db-guard.json"
      Remove-Item Env:SQAG_GUARD_DATABASE_URL
@@ -342,7 +365,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    $env:SQAG_REHEARSAL_LOGIN_PASSWORD = <the run's generated admin password>
    $env:SQAG_REHEARSAL_LIVE_HOSTS = "<live host>"
    $rehearsal = "https://quote-rehearsal.<server-ip>.sslip.io"
-   $out = "_tmp\deploy-$short-out"
+   $out = (Resolve-Path "_tmp\deploy-$short-out").Path
    $ledger = "$out\ai-ledger.json"
    $guard = "$out\db-url-set.json"
    node scripts\rehearsal-check.mjs --profile seed --base-url $rehearsal --result "$out\seed.json" --ai-ok --ai-ledger $ledger --db-guard $guard
@@ -416,19 +439,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `main`, even when the rest of the release runs from the candidate's own
      checkout: a candidate cut before this script has neither the script nor
      this step. `--app-js` is the candidate's app.js that step 6 captured, so
-     the candidate's rule is still the one used:
+     the candidate's rule is still the one used. `$out` must be the full path
+     set in step 3, or the `main` checkout looks for the files in its own
+     folder, finds none and stops with exit 2:
 
      ```powershell
+     $out = (Resolve-Path "_tmp\deploy-$short-out").Path   # from the release's own folder, before moving
+     Push-Location <a checkout of main>
      $env:SQAG_COUNT_DATABASE_URL = <the copy branch's runtime URL>
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_SQAG_API_KEY -- python scripts\count_undecided_confirmed_quotes.py --guard-result "$out\db-guard-copy.json" --database-url-env SQAG_COUNT_DATABASE_URL --app-js "$out\rehearsal-app.js" --out "$out\past-quotes-count.json"
      Remove-Item Env:SQAG_COUNT_DATABASE_URL
+     Pop-Location
      ```
 
      It runs the guard again on that URL, reads in a read-only session and
      writes quote ids and counts only: quotes that may be under-quoted
      (confirmed, or not confirmed now), quotes with an Excel or PDF whose
      Output is gone so it cannot tell, quotes whose basis is only text with an
-     undecided line, quotes it is unsure about, and records with no saved
+     undecided line or with lines under headings the app does not show,
+     quotes it is unsure about, and records with no saved
      quote. Exit 0 means every saved quote was read, not that every
      under-quoted quote was found. It cannot find a quote whose undecided
      lines were all decided or taken off later, a quote deleted since, or a
@@ -726,6 +755,15 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    part way: live may still run the candidate, so pin the previous image by
    hand and deploy at once. A failed identity check also means pinning the
    previous image and deploying again.
+   - **A rollback by hand** puts back both lines `scripts/live_rollback.py`
+     changes, in one commit on `deployment/internal`: the image pin and its
+     `# Application image source:` line, set to the previous version's commit.
+     Step 1 of the next release reads which version live runs from that
+     source line, so a pin put back alone makes the next release compare
+     itself with a version live no longer runs.
+   - Keep the previous version's branch or tag on GitHub until the owner's
+     own test on live has passed (8.6): until then live may go back to it,
+     and step 1 reads its commit.
    - When a live migration is applied, move `LIVE_MIGRATION_HEAD` in
      `tests/disposable_database_mode.py` and the expected head in
      `tests/test_disposable_database_mode.py` in the next change, so CI keeps
@@ -754,7 +792,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      end, delete what it made and check that nothing else is gone and that the
      default template is unchanged. An item staff deleted themselves meanwhile
      is not a failure. A finished quote may stay for the owner to look at;
-     name it in the result.
+     name it in the result. The agent deletes it, under the same OK of 8.2,
+     once the owner says their own test on live is done (passed or failed),
+     and at the latest before the next release's step 1, and records that.
    - **Paid AI** stays inside the cap agreed in 8.2, in the live run's own
      ledger.
    - **A known failure does not roll live back:** one the owner accepted
@@ -768,11 +808,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      the previous image, record the release as failed and send the fix to the
      builder. A fault in the run's own script is not an app failure: correct
      it and repeat the run, which has not passed until then.
+   - **After a failure on live**, step 9 deletes this run's rehearsal and
+     copies. The fixed candidate starts again at step 1 with new ones: a new
+     copy of live data, a new UAT on it (8.2) and the owner's new
+     `UAT pass <short>` for that candidate.
    - **Then the owner:** tell the owner live passed, what was not run on live
      and why, that staff should save and reload any page opened before the
-     switch, and the few lines that need a human eye. If the owner finds a
-     failure, roll back and fix it the same way. Step 9 does not wait for the
-     owner's test.
+     switch, and the few lines that need a human eye. If the owner says
+     their test on live failed, roll back and fix it the same way. A bug the
+     owner reports while passing the release (as on 17 Dec 2026,
+     INT-SQAG-202612170011) goes to its task and does not roll live back; ask
+     the owner when it is not clear which they mean. Step 9 does not wait for
+     the owner's test.
 
 9. **Delete and record.** Runs after the live deploy (the agent's run in 8.6
    passed or live was rolled back), or when the owner abandons the candidate

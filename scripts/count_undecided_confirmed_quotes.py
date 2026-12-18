@@ -11,8 +11,8 @@ lines out of Output without a message. For every quote in a copy of live this re
 - cannot_tell: quotes not confirmed now, with an Excel or PDF but no Output rows left to compare, and an
   undecided line or no basis lines at all (Output was cleared, or the images were analysed again);
 - text_only_basis: quotes with Output rows or a file, whose Quote Basis is saved only as text and
-  still holds an undecided line (the fixed Confirm refuses them, and no line can be ticked). Such a quote
-  is listed here only;
+  still holds an undecided line (the fixed Confirm refuses them, and no line can be ticked), or holds lines
+  under headings outside the app's six, which the app does not show at all. Such a quote is listed here only;
 - unsure: quotes, confirmed or with Output rows, with an undecided line that cannot be matched to an Output
   row: it has no id, or its id is also another line's. A quote can be here and in a maybe group, for
   different lines.
@@ -79,7 +79,8 @@ HOW_TO_READ = {
     "maybe_not_confirmed_now": "maybe_not_confirmed_now: the same, but not confirmed now. "
                                "Maybe, because the line may also have been added later, or the quote may be a copy nobody confirmed.",
     "cannot_tell": "cannot_tell: has an Excel or PDF, but its Output rows are gone, so the count cannot tell what they held. Open the file to see.",
-    "text_only_basis": "text_only_basis: the basis is saved only as text with an undecided line, so no line can be matched to Output.",
+    "text_only_basis": "text_only_basis: the basis is saved only as text, with an undecided line or with lines under headings the app "
+                       "does not show, so no line can be matched to Output.",
     "unsure": "unsure: an undecided line cannot be matched to an Output row for certain.",
     "not_found_decided_later": "Not found: a quote whose undecided lines were all decided or taken off later, confirmed again or not, "
                                "even if a short Excel or PDF went out.",
@@ -169,8 +170,9 @@ class SavedQuote:
     def groups(self, answer: Mapping[str, Any]) -> dict[str, int]:
         """The groups this quote belongs to, each with how many undecided lines put it there."""
         undecided = [line for line in answer["lines"] if line["undecided"]]
-        if answer["text_only"] and self.has_output and undecided:
-            return {"text_only_basis": sum(line["undecided"] for line in undecided)}
+        hidden = answer["other_heading_lines"]  # Lines the app never shows: none of them can be decided.
+        if answer["text_only"] and self.has_output and (undecided or hidden):
+            return {"text_only_basis": sum(line["undecided"] for line in undecided) + hidden}
         if not self.confirmed and not self.has_rows:
             # A failed analysis or a changed reference leaves no basis line either.
             unknown = self.has_output and (undecided or not answer["lines"])
