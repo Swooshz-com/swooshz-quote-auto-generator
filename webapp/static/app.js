@@ -19168,9 +19168,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   restampCopiedCustomerStepCheckpoint();
-  // A confirmed quote's rows are its Output's. A re-analysed quote awaiting its new Confirm keeps its new rows apart
-  // from its earlier Output, and so does its copy, at the step its source saved (a restore would move it on to Output).
-  if (sourceConfirmed) state.lineItems = outputRowsToLineItems();
+  // A source with Output rows: the copy's rows are its Output's. A source without (a re-analysed quote awaiting its new
+  // Confirm saves none) keeps its own rows, at the step it saved, though the restored page may show an earlier Output.
+  if (sourceHasOutput) state.lineItems = outputRowsToLineItems();
   else if (draftState.workflowStage === "basis_review") setWorkflowStage("basis_review");
   // The server keeps each row as sent (keep_rows_as_sent): a copy's Output is its source's, never rebuilt from or
   // dropped against Quote Basis, which once lost a row of a re-analysed quote and every copy's Output wording (#445).
@@ -19182,11 +19182,10 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
     return { error: copiedRowsMissingMessage(normalized.data?.line_items, normalizePayload.line_items) };
   }
   state.lineItems = normalized.data.line_items.map(normalizeLineItem);
-  // The copy is saved with its source's Output and Reset rows (none if the source never reached Output), catalogue rows
-  // without the source's prices (rows deleted in Output stay deleted); a copy of a confirmed quote is then priced in
-  // place for itself.
-  if (sourceConfirmed) state.outputRows = state.lineItems.map(outputRowFromLineItem);
-  else if (!sourceHasOutput) state.outputRows = [];
+  // A source without Output rows gives a copy without them, so the copy stops where its source did. Otherwise the copy
+  // is saved with its source's Output and Reset rows, catalogue rows without the source's prices (rows deleted in
+  // Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
+  state.outputRows = sourceHasOutput ? state.lineItems.map(outputRowFromLineItem) : [];
   state.quoteSessionDraftSaveStarted = true;
   state.quoteSessionRestoredSessionId = "";
   state.quoteSessionRestoredDraftKey = "";
