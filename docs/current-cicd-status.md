@@ -15,10 +15,14 @@ Every workflow stays in the plain YAML that Toolkit's governance reader
 follows: no flow mappings such as `{}`, no anchors, aliases, tags or merge
 keys, and flow lists only of plain or quoted values on one line.
 `tests/test_workflow_yaml_subset.py` (run with the Python tests) fails on
-flow mappings, anchors, aliases, tags, merge keys, and flow lists that span
-lines or nest a list, mapping, anchor, alias or tag; it covers only part of
-what the reader refuses, so a value it passes can still be one the reader
-cannot follow. One the reader cannot follow leaves Toolkit's branch protection,
+flow mappings, anchors, aliases, tags, merge keys, flow lists that span
+lines or whose items start with `[`, `{`, `&`, `*` or `!`, plain values
+holding `: ` or ending in `:`, characters other than printable ASCII,
+double-quoted values with a backslash, single-quoted values with a doubled
+quote, quoted values left open on their line, repeated keys, and block
+scalars where the reader reads the value (such as a job `name`). It covers only part of what
+the reader refuses: it passes, for example, `[a: b]` and `[?x]`, so a value
+it passes can still be one the reader cannot follow. One the reader cannot follow leaves Toolkit's branch protection,
 auto-merge and security rows unconfirmed.
 
 The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
@@ -319,9 +323,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     fails (not on cancel), its last step uploads `_logs/browser/` as the artifact
     `browser-flow-diagnostics`, kept 14 days (its own name: two jobs of one run
     cannot upload the same one).
-  - `Validate app: Python tests (N/5)` (`validate-python`): a matrix of five
+  - `Validate app: Python tests (N/6)` (`validate-python`): a matrix of six
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
-    N --of 5`, which discovers exactly as `python -m unittest discover -s tests`
+    N --of 6`, which discovers exactly as `python -m unittest discover -s tests`
     does, refuses when the discovered files differ from
     `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
     to legs by the measured times in `tests/test-times.json` (longest first into
@@ -336,7 +340,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
     `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all four succeeded. It
-    then runs `python scripts/check_ci_test_shards.py --of 5`, which fails unless
+    then runs `python scripts/check_ci_test_shards.py --of 6`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
     started every discovered test exactly once (tests a class or module set-up
@@ -439,7 +443,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
 - Runs the whole `python -m unittest discover -s tests` set without
-  validation-scope overrides, split into the five Python test legs and proved
+  validation-scope overrides, split into the six Python test legs and proved
   complete by the `Validate app` job, including fresh and saved
   Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
@@ -678,7 +682,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 
 ## Required Checks
 
-Three active repository rulesets (read 2026-12-14):
+Three active repository rulesets (read 2026-12-18):
 
 - `protect-main` (default branch): changes arrive through a pull request (merge
   commits only), the branch cannot be deleted, and four status checks from
@@ -708,7 +712,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), and 17 since the quote flow browser tests got their own job on 18 Dec 2026, so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), and 18 since 18 Dec 2026, when the quote flow browser tests got their own job and the Python tests a sixth leg, so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 

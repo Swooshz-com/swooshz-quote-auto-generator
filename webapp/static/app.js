@@ -13251,7 +13251,11 @@ function commitOutputEditor(editor, { commit = true } = {}) {
       renderPricingMatches(state.outputRows);
       return "unchanged";
     }
-    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) nextRow.pricing_authority = buildPricingAuthority("historical", nextRow);
+    // A price belongs to the row's wording, so new wording needs a price again. An Included row stays Included: it adds
+    // nothing whatever it says, and Included is one click away anyway (#569: edited standard service wording).
+    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) {
+      nextRow.pricing_authority = buildPricingAuthority(outputPriceAuthority(currentRow)?.variant === "included" ? "included" : "historical", nextRow);
+    }
   }
   // Consume before rerender, so synchronous focusout/change cannot replay.
   delete nextRow.deferred_pricing;
@@ -19136,6 +19140,19 @@ function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
   return normalizeRestoredPricingRow(unbound, normalizer);
 }
 
+const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
+// A copy that could not be priced for itself (or whose commercial details need a check) has Download Excel and View PDF
+// off until Output's asks are done: the notice says so instead of sending staff to a button they cannot press.
+const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
+
+// The server's answer did not hold every row of the copy: nothing is saved, and staff read what is wrong (#445).
+function copiedRowsMissingMessage(rows, inputRows) {
+  const got = Array.isArray(rows) ? rows.length : 0;
+  const sent = Array.isArray(inputRows) ? inputRows.length : 0;
+  const what = got < sent ? `only ${got} of the quote's ${sent} rows` : `rows that do not match the quote's ${sent} rows`;
+  return withErrorCode(`The copy was not saved: the server gave back ${what}, so the copy would have lost some. The original quote is unchanged. Try again, or contact support if this keeps happening.`, "STATE_CONFLICT");
+}
+
 // Saves a quote draft as a new quote under targetSessionId: Duplicate Quote's copy of a saved quote (#445), and the
 // copy of a page that can no longer save to its own quote (#209). draftFiles are the files of the source quote
 // (sourceSessionId), for those the browser's store could not take. The copy keeps the draft's customer, company, Quote
@@ -19167,17 +19184,23 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   restampCopiedCustomerStepCheckpoint();
-  if (state.outputRows.length) state.lineItems = outputRowsToLineItems();
-  const normalizePayload = buildLineItemNormalizePayload();
+  // A source with Output rows: the copy's rows are its Output's. A source without (a re-analysed quote awaiting its new
+  // Confirm saves none) keeps its own rows, at the step it saved, though the restored page may show an earlier Output.
+  if (sourceHasOutput) state.lineItems = outputRowsToLineItems();
+  else if (draftState.workflowStage === "basis_review") setWorkflowStage("basis_review");
+  // The server keeps each row as sent (keep_rows_as_sent): a copy's Output is its source's, never rebuilt from or
+  // dropped against Quote Basis, which once lost a row of a re-analysed quote and every copy's Output wording (#445).
+  const normalizePayload = { ...buildLineItemNormalizePayload(), keep_rows_as_sent: true };
   const normalized = await postJson("/api/line-items/normalize", normalizePayload);
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
-  if (!normalized.ok || !sameLineItemSourceIdentities(normalized.data?.line_items, normalizePayload.line_items)) {
-    return { error: genericFailureMessages(normalized.data || {})[0] };
+  if (!normalized.ok) return { error: genericFailureMessages(normalized.data || {})[0] };
+  if (!sameLineItemSourceIdentities(normalized.data?.line_items, normalizePayload.line_items)) {
+    return { error: copiedRowsMissingMessage(normalized.data?.line_items, normalizePayload.line_items) };
   }
   state.lineItems = normalized.data.line_items.map(normalizeLineItem);
-  // A source that never reached Output gives a copy without Output rows, so the copy stops where its source did.
-  // Otherwise the copy is saved with its source's Output and Reset rows, catalogue rows without the source's prices
-  // (rows deleted in Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
+  // A source without Output rows gives a copy without them, so the copy stops where its source did. Otherwise the copy
+  // is saved with its source's Output and Reset rows, catalogue rows without the source's prices (rows deleted in
+  // Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
   state.outputRows = sourceHasOutput ? state.lineItems.map(outputRowFromLineItem) : [];
   state.quoteSessionDraftSaveStarted = true;
   state.quoteSessionRestoredSessionId = "";
@@ -19249,6 +19272,9 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       return false;
     }
     const duplicatedSession = copied.session;
+    const copyHasOutput = state.outputRows.length > 0;
+    // The checks behind Download Excel's "Price every row first." and the commercial-details hold, read on the copy.
+    const copyReadyForFiles = copyHasOutput && outputRowsValid().valid && !quoteCommercialReviewRequired();
     state.dashboardSelectionMode = false;
     state.dashboardSelectedSessionIds = [];
     state.dashboardActiveSessionId = safeQuoteSessionId(duplicatedSession.session_id || operation.targetSessionId);
@@ -19256,6 +19282,10 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     clearDashboardOperation();
     renderQuoteDashboard();
     scrollDashboardSessionIntoView(state.dashboardActiveSessionId);
+    // The source's Excel and PDF stay with the source (owner answer B3); the copy stops right before Generate (#445).
+    if (copyHasOutput) {
+      renderMessages([copyReadyForFiles ? DUPLICATE_HAS_NO_FILES_MESSAGE : DUPLICATE_NOT_READY_MESSAGE], "warn", { source: "duplicate", anyView: true });
+    }
     return true;
   } finally {
     if (recoveryEpoch === browserRecoveryEpoch && recoveryScope === currentBrowserRecoveryScope()
