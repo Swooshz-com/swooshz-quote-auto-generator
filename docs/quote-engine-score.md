@@ -277,8 +277,10 @@ A line left over that has the size of an object it names, in that object's unit,
 10 for walls of 12 and 10 charge both walls twice. Any other line left over could be on top of every object it names, so
 the scorer asks unless the same number of sizes, and of units, is right whichever it is: with 13 instead of the second 10,
 one wall is charged three times or both twice. Where it is the same, the line goes on the first of those objects in an order
-of the scorer's own, never the order you listed them in. No gate figure depends on which, but `duplicated_lines` and
-`unpriced_with_match` can: for a wall of 10 and one nobody sized, quoted 10 with its right row and 13 and 12 with wrong
+of the scorer's own, never the order you listed them in. Which one can move `duplicated_lines`, `unpriced_with_match`,
+`excluded_scope_matches`, `abstained`, `derivation_unpriced` and `unjudged_matches`, and which object, and which of its
+lines, a `to_check` entry such as `wrong_size` names. No gate figure's count depends on it, but where one of those objects
+is `uncertain` it can decide whether `wrong_matches` is measured or only partly measured. For a wall of 10 and one nobody sized, quoted 10 with its right row and 13 and 12 with wrong
 ones, the line too many is a duplicate on the wall of 10 and only a `possible_duplicate` on the other. Name its object to
 settle it. A 12 lot has no wall's size, so beside 10 sqm and 13 lot for walls of 12 and
 10 sqm it is asked about too. It also asks where a line beside it that names other objects too could take its place. And it refuses a list
@@ -299,8 +301,10 @@ The scorer picks without asking in seven places only:
   changes no figure of the wall staff want; with a right row it counts in `excluded_scope_matches`, so where that is above
   0, look at those lines in the quote;
 - a line left over that could be on top of several objects, where no size or unit depends on which, goes on the first of
-  them in the scorer's own order: `duplicated_lines`, `unpriced_with_match`, `excluded_scope_matches`, `abstained` and
-  `derivation_unpriced` can depend on that, and so can the object `to_check` names for that line; no gate figure does;
+  them in the scorer's own order: `duplicated_lines`, `unpriced_with_match`, `excluded_scope_matches`, `abstained`,
+  `derivation_unpriced` and `unjudged_matches` can depend on that, and so can which object, and which of its lines, a
+  `to_check` entry names; no gate figure's count does, but with an `uncertain` object it can decide whether
+  `wrong_matches` is measured;
 - without links the rows are compared as a set, which never counts for a gate.
 
 **Sizes.** A size is right when the lines that are right for the object hold exactly it; when none is right, when all
