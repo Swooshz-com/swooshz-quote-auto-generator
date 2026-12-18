@@ -619,8 +619,10 @@ request and 128 MiB aggregate decoded source bytes. Images are rejected from the
 header, before decode, above 89,478,485 pixels for JPEG or 40,000,000 pixels for PNG,
 WebP and a JPEG that is progressive or stores its colours in separate scans; catalogue
 reference pictures keep 4096 px a side and under 9,000,000 pixels. Images sent to the AI
-are at most 1600 px on the long edge and 1 MiB (EXIF rotation applied) and carry no EXIF,
-XMP or comment; the uploaded original is stored unchanged. MiB means 1,048,576 bytes.
+are at most 1600 px on the long edge and 1 MiB (EXIF rotation applied, colours read by the
+file's colour profile) and carry no EXIF, XMP, comment or colour profile; the uploaded
+original is stored unchanged. A phone JPEG that holds several pictures is read as its main
+picture. MiB means 1,048,576 bytes.
 Check encoded-body caps before decode and MIME/signature, base64, dimensions,
 decompression and page limits before analysis. Remote URLs are rejected.
 A design model keeps the model intake's own size cap for its kind; `design_model_bytes`
@@ -656,7 +658,9 @@ safe bounded message and `ERR-` plus eight uppercase hexadecimal characters. Mat
 that reference to a content-free server event; never return raw exceptions or
 provider text. Retryable describes permitted recovery, not permission to replay
 uncertain work. Failed job polls return HTTP 200 with the same safe error detail.
-HTTP codes and meanings are fixed as follows.
+HTTP codes and meanings are fixed as follows. The staff page shows the same codes from the
+same list, `webapp/error_codes.py`; [Error codes](error-codes.md) gives each meaning, the five
+codes only the staff page uses, and every place staff see a failure.
 
 | HTTP | Machine-readable codes |
 | --- | --- |

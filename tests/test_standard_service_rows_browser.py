@@ -10,8 +10,9 @@ from tests import test_webapp as fixtures
 
 
 class StandardServiceRowsBrowserTest(unittest.TestCase):
-    def test_rows_offered_once_reset_to_confirm_kept_through_reanalyse_reopen_and_ticked_row_reaches_the_workbook(self):
-        # Reset Draft, also after the Dashboard and Modify, returns both rows to Confirm (INT-SQAG-202611200003).
+    def test_rows_offered_once_confirm_after_reset_and_reanalyse_kept_on_reopen_and_ticked_row_reaches_the_workbook(self):
+        # Reset Draft, also after the Dashboard and Modify, returns both rows to Confirm (INT-SQAG-202611200003),
+        # and so does Re-Analyse (INT-SQAG-202612170011).
         # unittest discovery is a required CI gate after Chromium installation; a missing
         # Node fails in CI (require_node), exactly like the other rendered basis suites.
         with owned_browser_evidence_directory() as evidence_root:
@@ -34,7 +35,7 @@ class StandardServiceRowsBrowserTest(unittest.TestCase):
         self.assertEqual(badges['new quote'], ['Confirm', 'Confirm'])
         self.assertEqual(badges['reopened undecided'], ['Confirm', 'Confirm'])
         self.assertEqual(badges['reopened decided'], ['Included', 'Exclude'])
-        self.assertEqual(badges['Re-Analyse'], ['Included', 'Exclude'])
+        self.assertEqual(badges['Re-Analyse'], ['Confirm', 'Confirm'])
         self.assertEqual(evidence['standardServiceRowsReopen'], {
             'decisions': [['standard-project-management-fee', 'Include'], ['standard-waste-disposal', 'Exclude']],
             'output': 'included',

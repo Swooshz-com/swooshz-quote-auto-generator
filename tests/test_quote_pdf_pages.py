@@ -1,0 +1,306 @@
+"""Every PDF page holds exactly the rows between two manual breaks of the workbook (#443).
+
+The tests print real PDFs with the installed converter and read them back with PDFium. All data is synthetic.
+"""
+import base64
+import copy
+import os
+import re
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import generate_quote as quote  # noqa: E402
+import quote_template as qt  # noqa: E402
+import quote_template_preview as preview  # noqa: E402
+
+M = quote.NS_MAIN
+BUNDLED_LAYOUT = ROOT / "templates" / "quote-layout" / "quotation-layout.xlsx"
+POSITION_TOLERANCE_POINTS = 1.5
+
+
+def made_up_lines(rows, sections, description="made-up panel", unit="sqm"):
+    return [
+        quote.QuoteLine(
+            section=f"Section S{1 + index * sections // rows:03d}", quantity=float(index % 7 + 1), unit=unit,
+            description=f"Item L{index + 1:03d} {description}", pricing_keyword="", display_price="",
+            matched_price=None, amount=100.0 + index, match_status="manual-price", match_candidates=[],
+            unit_price_override=10.0,
+        )
+        for index in range(rows)
+    ]
+
+
+def made_up_brief(terms=2, notes=1, words=3, **updates):
+    brief = preview.sample_brief()
+    brief.update(
+        project_number="SYN-001",
+        payment_terms=[f"T{index:03d} " + "made-up payment wording " * words for index in range(1, terms + 1)],
+        standard_notes=[f"N{index:03d} " + "made-up note wording " * words for index in range(1, notes + 1)],
+    )
+    brief.update(updates)
+    return brief
+
+
+def admin_template(page=None, theme=None, widths=None, logo=None, columns=None):
+    """The Standard template as an admin might change it, with as many rows a page as the reader accepts."""
+    definition = copy.deepcopy(qt.load_standard_quote_template())
+    page = dict(page or {})
+    definition["page"]["margins_mm"].update(page.pop("margins_mm", {}))
+    definition["page"].update(page)
+    definition["theme"].update(theme or {})
+    for column, width in zip(definition["grid"]["columns"], widths or []):
+        column["width"] = width
+    blocks = {block["type"]: block for block in definition["blocks"]}
+    blocks["logo"]["logo"].update(logo or {})
+    if columns:
+        blocks["item_table"]["columns"] = columns
+    rows = min(150, qt.printable_rows_per_page(definition["page"], definition["grid"], definition["theme"]))
+    definition["page"].update(first_page_rows=rows, page_rows=rows)
+    return qt.read_quote_template(definition)
+
+
+class PrintedWorkbook:
+    """What the workbook says each printed page holds."""
+
+    def __init__(self, path):
+        with zipfile.ZipFile(path) as archive:
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            workbook = ET.fromstring(archive.read("xl/workbook.xml"))
+            drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
+        area = next(name.text for name in workbook.iter(f"{M}definedName") if name.get("name") == "_xlnm.Print_Area")
+        self.last_row = int(area.rsplit("$", 1)[1])
+        breaks = [int(node.get("id")) for node in sheet.iter(f"{M}brk")]
+        self.pages = list(zip([1] + [row + 1 for row in breaks], breaks + [self.last_row]))
+        default = float(sheet.find(f"{M}sheetFormatPr").get("defaultRowHeight"))
+        self.heights = dict.fromkeys(range(1, self.last_row + 1), default)
+        self.texts = {}
+        for row in sheet.iter(f"{M}row"):
+            number = int(row.get("r"))
+            if number > self.last_row:
+                continue
+            self.heights[number] = 0.0 if row.get("hidden") == "1" else float(row.get("ht") or default)
+            texts = ["".join(node.text or "" for node in cell.iter(f"{M}t")) for cell in row.iter(f"{M}c")]
+            self.texts[number] = [text for text in (squeeze(text) for text in texts) if text]
+        self.logo_rows = [
+            int(anchor.find(f"{quote.NS_DRAWING}from/{quote.NS_DRAWING}row").text) + 1
+            for anchor in drawing if anchor.find(f"{quote.NS_DRAWING}pic") is not None
+        ]
+        self.top_margin = float(sheet.find(f"{M}pageMargins").get("top")) * 72
+
+    def page_texts(self, page):
+        first, last = page
+        return [text for row in range(first, last + 1) if self.heights[row] for text in self.texts.get(row, [])]
+
+    def offset(self, page, row):
+        """Height of the page's rows above `row`, in unscaled points."""
+        return sum(self.heights[number] for number in range(page[0], row))
+
+
+def squeeze(text):
+    return re.sub(r"\s+", "", text)
+
+
+def markers(text):
+    """The numbered words (sections, items, terms, notes) that tell every row apart."""
+    return sorted(re.findall(r"(?<![A-Z])[SLTN]\d{3}", text))
+
+
+@unittest.skipUnless(
+    quote.libreoffice_candidates() or os.environ.get("CI", "").lower() in {"1", "true", "yes"},
+    "LibreOffice is unavailable locally; hosted CI must print these quotes.",
+)
+class QuotePdfPagesTest(unittest.TestCase):
+    def print_quote(self, layout, brief, lines):
+        """Write and print one quote, check every page against the workbook and return its zoom and page count."""
+        import pypdfium2 as pdfium
+
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        xlsx, pdf = Path(work.name) / "quotation.xlsx", Path(work.name) / "quotation.pdf"
+        if layout is None:
+            quote.write_quote_layout_xlsx(BUNDLED_LAYOUT, xlsx, brief, lines)
+        else:
+            quote.write_template_quote_xlsx(layout, xlsx, brief, lines)
+        master = xlsx.read_bytes()
+        self.assertEqual(quote.export_layout_pdf(xlsx, pdf), "libreoffice_exported")
+        self.assertEqual(xlsx.read_bytes(), master, "the PDF export changed quotation.xlsx")
+        workbook = PrintedWorkbook(xlsx)
+        header = next(text for text in workbook.page_texts(workbook.pages[0]) if text in {"Service", "Work"})
+
+        positions = {}
+        document = pdfium.PdfDocument(str(pdf))
+        try:
+            self.assertEqual(len(document), len(workbook.pages), "PDF pages against the workbook's manual pages")
+            for number, page_rows in enumerate(workbook.pages):
+                page = document[number]
+                width, height = page.get_size()
+                textpage = page.get_textpage()
+                printed = squeeze(textpage.get_text_range())
+                expected = workbook.page_texts(page_rows)
+                self.assertEqual(markers(printed), markers(" ".join(expected)), f"rows on page {number + 1}")
+                for text in expected:
+                    self.assertIn(text, printed, f"page {number + 1}")
+                if number and re.search(r"L\d{3}", printed):
+                    self.assertIn(header, printed, f"table header on page {number + 1}")
+                images = [item for item in page.get_objects() if item.type == pdfium.raw.FPDF_PAGEOBJ_IMAGE]
+                self.assertEqual(
+                    len(images), sum(page_rows[0] <= row <= page_rows[1] for row in workbook.logo_rows),
+                    f"logos on page {number + 1}",
+                )
+                for index in range(textpage.count_chars()):
+                    left, bottom, right, top = textpage.get_charbox(index)
+                    if right > left:
+                        self.assertTrue(left >= 0 and right <= width and bottom >= 0 and top <= height, "text off the paper")
+                for index in range(textpage.count_rects()):
+                    left, bottom, right, top = textpage.get_rect(index)
+                    found = re.match(r"Item(L\d{3})", squeeze(textpage.get_text_bounded(left, bottom, right, top)))
+                    if found and (number, found[1]) not in positions:
+                        row = next(row for row, texts in workbook.texts.items() if any(found[0] in text for text in texts))
+                        positions[number, found[1]] = (
+                            workbook.offset(page_rows, row + 1), height - bottom - workbook.top_margin,
+                        )
+                textpage.close()
+                page.close()
+        finally:
+            document.close()
+
+        # Every item sits where the workbook's row heights put it, at one zoom for the whole quote.
+        first = [place for (number, _), place in positions.items() if number == 0]
+        zoom = (first[-1][1] - first[0][1]) / (first[-1][0] - first[0][0])
+        base = first[0][1] - zoom * first[0][0]
+        for (number, item), (offset, printed) in positions.items():
+            self.assertAlmostEqual(printed, base + zoom * offset, delta=POSITION_TOLERANCE_POINTS, msg=f"{item} on page {number + 1}")
+        return zoom, len(workbook.pages)
+
+    def test_the_owners_shape_keeps_each_section_on_its_own_page(self):
+        """10 sections and 33 rows on the bundled workbook printed 4 pages for 3: page 2's rows are taller than A4."""
+        zoom, pages = self.print_quote(None, made_up_brief(), made_up_lines(33, 10))
+        self.assertEqual(pages, 3)
+        # Fit to width alone printed this quote at 70 %; holding page 2 takes 67 %.
+        self.assertGreaterEqual(zoom, 0.66)
+
+    def test_every_page_of_a_long_quote_on_the_bundled_workbook_holds_its_rows(self):
+        """Wrapped items in one long section printed 17 pages for 11: most pages spilled, not only page 2."""
+        lines = made_up_lines(130, 1, "made-up panel " + "with long finish wording " * 4)
+        zoom, pages = self.print_quote(None, made_up_brief(), lines)
+        self.assertEqual(pages, 11)
+        self.assertGreaterEqual(zoom, 0.64)
+
+    def test_standard_template_quotes_keep_their_rows_and_size(self):
+        seen = set()
+        for rows, sections, terms in ((3, 1, 0), (12, 3, 2), (33, 10, 2), (60, 12, 2), (130, 10, 2)):
+            with self.subTest(rows=rows, sections=sections):
+                zoom, pages = self.print_quote(
+                    qt.load_standard_quote_template(), made_up_brief(terms=terms, notes=min(terms, 1)), made_up_lines(rows, sections),
+                )
+                seen.add(pages)
+                # Fit to width prints Standard at 59 %; its pages hold their rows, so nothing shrinks it.
+                self.assertAlmostEqual(zoom, 0.59, delta=0.005)
+        self.assertTrue({1, 2, 3, 4} <= seen and max(seen) > 4, seen)
+
+    def test_admin_templates_keep_their_rows_and_size(self):
+        table = [
+            {"key": "position", "label": "No.", "col": 1, "span": 1, "align": "left"},
+            {"key": "description", "label": "Work", "col": 2, "span": 2, "align": "left"},
+            {"key": "unit", "label": "Unit", "col": 4, "span": 1, "align": "center"},
+            {"key": "amount", "label": "Rate", "col": 5, "span": 1, "align": "right"},
+        ]
+        templates = {
+            "tall rows, Arial, wide margins, small logo": admin_template(
+                page={"row_height_pt": 22, "margins_mm": {"left": 30, "right": 30, "top": 12, "bottom": 30}},
+                theme={"font": "Arial", "size_pt": 14}, logo={"width_mm": 20, "height_mm": 8},
+            ),
+            "short rows, narrow margins, tall logo, other columns": admin_template(
+                page={"row_height_pt": 13.5, "margins_mm": {"left": 5, "right": 5, "top": 8, "bottom": 8}},
+                logo={"width_mm": 40, "height_mm": 40}, columns=table,
+            ),
+            "narrow grid at full size": admin_template(
+                page={"row_height_pt": 15, "margins_mm": {"left": 8, "right": 8}},
+                theme={"size_pt": 9}, widths=[4, 8, 45, 8, 12, 6, 15, 15, 12], logo={"width_mm": 12, "height_mm": 8},
+            ),
+            "landscape": admin_template(
+                page={"row_height_pt": 12, "orientation": "landscape"},
+                theme={"font": "Arial", "size_pt": 20}, logo={"width_mm": 40, "height_mm": 18},
+            ),
+        }
+        for name, template in templates.items():
+            with self.subTest(template=name):
+                zoom, pages = self.print_quote(template, made_up_brief(), made_up_lines(90, 10))
+                self.assertGreater(pages, 2)
+                # The reader's print scale is the fit-to-width limit; the converter prints in whole percents.
+                self.assertGreater(zoom, 0.91 * qt.print_scale(template["page"], template["grid"], template["theme"]))
+
+    def test_long_and_rich_text_terms_notes_and_signature_cross_pages(self):
+        rich_text = {
+            "termsHeading": "<div><strong>Payment Terms</strong></div>",
+            "paymentTerms": "".join(
+                f"<div>T{index:03d} <strong>bold made-up wording</strong> " + "plain <em>italic</em> words " * 12 + "</div>"
+                for index in range(1, 31)
+            ),
+        }
+        brief = made_up_brief(terms=30, notes=20, words=20, rich_text=rich_text)
+        lines = made_up_lines(40, 7, "made-up panel " + "with a long made-up finish description " * 6)
+        for name, layout in (("bundled", None), ("standard", qt.load_standard_quote_template())):
+            with self.subTest(layout=name):
+                self.assertGreater(self.print_quote(layout, brief, lines)[1], 4)
+
+
+class PdfConversionCopyTest(unittest.TestCase):
+    """The copy the converter prints asks for one page per manual page; quotation.xlsx never changes."""
+
+    def sheet_parts(self, change=lambda xml: xml):
+        with tempfile.TemporaryDirectory() as folder:
+            master, printed = Path(folder) / "quotation.xlsx", Path(folder) / "copy.xlsx"
+            quote.write_template_quote_xlsx(
+                qt.load_standard_quote_template(), master, made_up_brief(), made_up_lines(70, 10),
+            )
+            with zipfile.ZipFile(master) as archive:
+                parts = {name: archive.read(name) for name in archive.namelist()}
+            name = "xl/worksheets/sheet1.xml"
+            parts[name] = change(parts[name])
+            with zipfile.ZipFile(master, "w") as archive:
+                for part, data in parts.items():
+                    archive.writestr(part, data)
+            before = master.read_bytes()
+            quote.write_pdf_conversion_workbook(master, printed)
+            self.assertEqual(master.read_bytes(), before)
+            with zipfile.ZipFile(printed) as archive:
+                copied = {part: archive.read(part) for part in archive.namelist()}
+            self.assertEqual({part: data for part, data in copied.items() if part != name},
+                             {part: data for part, data in parts.items() if part != name})
+            return ET.fromstring(parts[name]), ET.fromstring(copied[name]), quote.excel_page_count(master)
+
+    def test_only_the_page_count_changes(self):
+        original, copied, excel_pages = self.sheet_parts()
+        pages = len(original.findall(f"{M}rowBreaks/{M}brk")) + 1
+        self.assertEqual(pages, 4)
+        self.assertEqual(copied.find(f"{M}pageSetup").get("fitToHeight"), "4")
+        self.assertEqual(excel_pages, 4)
+        copied.find(f"{M}pageSetup").set("fitToHeight", "0")
+        self.assertEqual(ET.tostring(copied), ET.tostring(original))
+
+    def test_a_manual_column_break_never_shrinks_the_sheet(self):
+        def add_break(xml):
+            return xml.replace(b"</ns0:rowBreaks>", b"</ns0:rowBreaks><ns0:colBreaks><ns0:brk id='4' man='1'/></ns0:colBreaks>").replace(
+                b"</rowBreaks>", b"</rowBreaks><colBreaks><brk id='4' man='1'/></colBreaks>")
+
+        original, copied, excel_pages = self.sheet_parts(add_break)
+        self.assertIsNotNone(original.find(f"{M}colBreaks"))
+        self.assertIsNone(copied.find(f"{M}colBreaks"))
+        self.assertEqual(excel_pages, 0)
+
+    def test_a_sheet_with_its_own_zoom_is_left_alone(self):
+        original, copied, excel_pages = self.sheet_parts(lambda xml: xml.replace(b'fitToPage="1"', b'fitToPage="0"'))
+        self.assertEqual(ET.tostring(copied), ET.tostring(original))
+        self.assertEqual(excel_pages, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
