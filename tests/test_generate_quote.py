@@ -5398,7 +5398,7 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         )
         self.assertEqual(lines[0].match_status, "matched")
         self.assertEqual(lines[0].matched_price.pricing_id, catalog.pricing_id)
-        self.assertEqual(lines[0].amount, quote.round_commercial_cents(2 * catalog.sale_unit_price))
+        self.assertEqual(lines[0].amount, 28.80)  # 2 sqm x 14.40
 
         stale = copy.deepcopy(item)
         stale["pricing_authority"]["catalog_item_id"] = "different-item"

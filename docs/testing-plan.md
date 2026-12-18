@@ -2198,6 +2198,25 @@ given in `webapp/server.py` (`QUOTE_OUTCOME`), or to the draft forensic summary.
 - A real draft through the mocked provider records `quote_outcome_counts` in
   its forensic summary; a generation result records none.
 
+## Money and saving checks
+
+Expected prices, amounts and totals are figures written in the test, never
+worked out with the app's own price reader, rounding or totals: a check that
+asks the app twice passes when the app is wrong. `FIXED_UNIT_PRICES` in
+`tests/test_webapp.py` holds the fixture price list's figures.
+
+- `tests.test_reopened_quote_money` saves a quote, changes a quantity, saves again
+  and reopens it on database storage, then builds the Excel from the reopened
+  quote only. It reads each row whole (description, quantity, unit, rate and
+  amount), the Excel's three totals and the three saved totals of each save.
+- The saved subtotal, tax and grand total are read both from the save's answer
+  and from the reopened quote (2 at 100.00, rate 1.3499, 9%: 269.98, 24.30 and
+  294.28).
+- The price step's stored outcome is compared with one written out in full.
+- `test_both_save_routes_refuse_a_quote_whose_price_list_really_changed` saves a
+  new price as an admin; neither save route has its check replaced.
+- Quote template lines have amounts that equal quantity times price.
+
 ## Quotation API money
 
 `webapp/api_projection.py::estimate_money` builds an API caller's estimate money
