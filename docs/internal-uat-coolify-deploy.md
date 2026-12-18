@@ -459,8 +459,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      writes quote ids and counts only: quotes that may be under-quoted
      (confirmed, or not confirmed now), quotes with an Excel or PDF whose
      Output is gone so it cannot tell, quotes whose basis is only text with an
-     undecided line or with lines under headings the app does not show,
-     quotes it is unsure about, and records with no saved
+     undecided line or with lines under headings the app does not show
+     (their number of lines also counts every line under such a heading,
+     decided or not), quotes it is unsure about, and records with no saved
      quote. Exit 0 means every saved quote was read, not that every
      under-quoted quote was found. It cannot find a quote whose undecided
      lines were all decided or taken off later, a quote deleted since, or a

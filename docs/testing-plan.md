@@ -2352,7 +2352,8 @@ undecided-line rule (`unresolvedConfirmLines` and what it uses in
   a typed price not yet confirmed, the booth size line, a line taken off, a draft
   never confirmed, a confirmed quote with no Output rows left, a text-only basis
   (also under a heading the app does not show, which is listed, not read as no
-  basis) and no basis at all. A hit quote that staff
+  basis, with every such line in its number, as the output says) and no basis
+  at all. A hit quote that staff
   touched again (a line ticked or taken off, analysed again, Output cleared, the
   basis wiped) is listed as not confirmed now or as one it cannot tell.
 - The output and the report carry the same fixed sentences on what the count
@@ -2360,7 +2361,8 @@ undecided-line rule (`unresolvedConfirmLines` and what it uses in
   meaning. Every group lists every one of its quotes, on screen and in the
   report. Every workspace and every quote is read, in one query.
 - The release runbook runs the count from a `main` checkout with the full path
-  of the run's output folder, and names the steps that need `main`'s guard.
+  of the run's output folder, and names the steps that need `main`'s guard in
+  the list itself, not only in the note's `git diff` command.
 - The rule runs from the app.js the command names: a changed rule changes the
   count, and an app.js without a working rule is refused.
 - A damaged record, or a basis the app cannot open, is counted as unreadable and

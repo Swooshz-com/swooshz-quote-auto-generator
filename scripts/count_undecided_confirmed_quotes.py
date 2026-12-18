@@ -17,9 +17,10 @@ lines out of Output without a message. For every quote in a copy of live this re
   row: it has no id, or its id is also another line's. A quote can be here and in a maybe group, for
   different lines.
 
-Each listed quote has its id, how many lines put it there, whether it is confirmed now, whether it has an Excel
-or a PDF (in the saved quote, or published before), and how many of its Output rows carry no line id
-(`unlinked_rows`: one of them may be the line that looks missing).
+Each listed quote has its id, how many lines put it there (for text_only_basis also every line under a heading the
+app does not show, decided or not), whether it is confirmed now, whether it has an Excel or a PDF (in the saved
+quote, or published before), and how many of its Output rows carry no line id (`unlinked_rows`: one of them may be
+the line that looks missing).
 
 "Undecided" is the app's own rule: scripts/lib/undecided-basis-lines.mjs runs `unresolvedConfirmLines` from the
 app.js named by --app-js (the release candidate's), and the report holds that file's sha256.
@@ -86,7 +87,8 @@ HOW_TO_READ = {
                                "even if a short Excel or PDF went out.",
     "not_found_deleted": "Not found: a quote deleted since.",
     "not_found_cleared": "Not found: a quote whose Output was cleared and that has no Excel or PDF on record.",
-    "lines": "Lines are those undecided now: more may have been missing. An Excel or PDF may be older or newer than the missing line.",
+    "lines": "Lines are those undecided now, and for text_only_basis also every line under a heading the app does not show, "
+             "decided or not: more may have been missing. An Excel or PDF may be older or newer than the missing line.",
 }
 EXPORT_KINDS = {"has_excel": ("downloadFile", "xlsx"), "has_pdf": ("pdfFile", "pdf")}
 QUOTES_SQL = "select session_id, metadata_json from {p}sqag_quote_sessions order by session_id, workspace_id"
@@ -168,9 +170,13 @@ class SavedQuote:
         return cls(draft, exports)
 
     def groups(self, answer: Mapping[str, Any]) -> dict[str, int]:
-        """The groups this quote belongs to, each with how many undecided lines put it there."""
+        """The groups this quote belongs to, each with how many undecided lines put it there.
+
+        For text_only_basis the number also counts every line under a heading the app does not show, decided by its tag or
+        not: nobody saw those lines, so each may be missing from Output (HOW_TO_READ["lines"] says so).
+        """
         undecided = [line for line in answer["lines"] if line["undecided"]]
-        hidden = answer["other_heading_lines"]  # Lines the app never shows: none of them can be decided.
+        hidden = answer["other_heading_lines"]  # Lines the app never shows, so nobody decided them, whatever their tag.
         if answer["text_only"] and self.has_output and (undecided or hidden):
             return {"text_only_basis": sum(line["undecided"] for line in undecided) + hidden}
         if not self.confirmed and not self.has_rows:

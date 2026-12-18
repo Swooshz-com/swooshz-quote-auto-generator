@@ -395,8 +395,26 @@ class CommandTests(unittest.TestCase):
                                        "or not, even if a short Excel or PDF went out.",
             "not_found_deleted": "Not found: a quote deleted since.",
             "not_found_cleared": "Not found: a quote whose Output was cleared and that has no Excel or PDF on record.",
-            "lines": "Lines are those undecided now: more may have been missing. An Excel or PDF may be older or newer than the missing line.",
+            "lines": "Lines are those undecided now, and for text_only_basis also every line under a heading the app does not show, "
+                     "decided or not: more may have been missing. An Excel or PDF may be older or newer than the missing line.",
         })
+
+    def test_the_text_only_number_is_what_the_output_says_it_counts(self) -> None:
+        # PR 609 G2 L1, the reviewer's probe: only Include lines under a heading the app does not show still print a number,
+        # so the output must say that for text_only_basis the number counts every such line, decided or not.
+        self.records = {
+            quote_id(1): saved(draft(None, [row(None)], quoteBasis={"stand-notes": "Include: Platform\nInclude: Wall"})),
+            quote_id(2): saved(draft(None, [row(None)], quoteBasis={"stand-notes": "Include: Platform", "platform": "Confirm: Finish"})),
+        }
+        code, out, _err = self.run_main()
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        heading = lines.index("text_only_basis: 2 quotes, 0 with an Excel or PDF")
+        # Quote 1: no undecided line, two hidden lines. Quote 2: one undecided line, one hidden line.
+        self.assertEqual(lines[heading + 1:heading + 3], [f"  {quote_id(1)}: 2 lines", f"  {quote_id(2)}: 2 lines"])
+        meaning = [line for line in lines if line.startswith("Lines are ")]
+        self.assertEqual(len(meaning), 1, lines)
+        self.assertIn("for text_only_basis also every line under a heading the app does not show, decided or not", meaning[0])
 
     def test_a_record_with_no_saved_quote_is_named_on_screen(self) -> None:
         self.records = {quote_id(7): saved(None, "xlsx")}
@@ -478,7 +496,8 @@ class RunbookTests(unittest.TestCase):
 
     def test_the_steps_that_need_the_newer_guard_are_named(self) -> None:
         note = self.runbook.split("- **A candidate with older guard scripts**", 1)[1].split("\n### ", 1)[0]
-        main_part, candidate_part = note.split("Run `run-migrator --step pre-apply`", 1)
+        # PR 609 G2 L2: only the list itself, not the note's `git diff` command, which names two of the scripts too.
+        main_part, candidate_part = note.split("Then run these from a checkout of `main`", 1)[1].split("Run `run-migrator --step pre-apply`", 1)
         for step in ("scripts/neon_branch_guard.py", "set-service", "run-migrator --step check", "scripts/copy_live_objects_to_rehearsal.py",
                      "past-quotes count"):
             self.assertIn(step, " ".join(main_part.split()))
