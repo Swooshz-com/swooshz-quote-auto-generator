@@ -954,7 +954,13 @@ function setup(count, ordinary = 0, version = baseline) {
             change(request)
             with self.subTest(name):
                 self.assertEqual(webapp.copied_pricing_offers(request), {})
-        # Only a Duplicate's request (keep_rows_as_sent) is answered with offers.
+        # A deleted source proves nothing, though its receipt was genuine until then.
+        self.assertTrue(webapp.copied_pricing_offers(copied))
+        self.assertTrue(webapp.LocalSqagStorage().delete_quote_session('quote-copied-source'))
+        self.assertEqual(webapp.copied_pricing_offers(copied), {})
+
+    def test_only_a_duplicates_request_is_answered_with_price_later_offers(self):
+        copied, token = self.copied_offer_request()
         self.assertIsNone(webapp.price_line_items(copied).copied_offers)
         self.assertEqual(list(webapp.price_line_items(copied, keep_rows=True).copied_offers), [token])
 

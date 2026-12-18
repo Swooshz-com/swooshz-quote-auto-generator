@@ -21741,7 +21741,9 @@ def normalize_owned_line_item(
     quote_currency: str | None = None,
     reference_authority: dict[str, Any] | None = None,
     catalog_lookup: dict[str, dict[str, Any]] | None = None,
+    keep_blank: bool = False,
 ) -> dict[str, Any] | None:
+    """One row as sent, its price checked; None for a row with no text, price or pricing keyword unless keep_blank."""
     raw = canonicalize_primary_order_fields(raw)
     original_description = raw.get("description")
     display_price = clean_text(raw.get("display_price"))
@@ -21754,7 +21756,7 @@ def normalize_owned_line_item(
     raw_unit = normalize_pricing_unit(raw.get("unit"))
     quantity_parts = row_quantity_parts(raw)
     description = clean_customer_quote_line_text(quantity_parts["text"])
-    if not description and not display_price and not clean_text(raw.get("pricing_keyword")):
+    if not keep_blank and not description and not display_price and not clean_text(raw.get("pricing_keyword")):
         return None
     item: dict[str, Any] = {
         "section": normalize_catalog_section(raw.get("section")),
@@ -21921,7 +21923,9 @@ def normalize_line_items(
     *,
     provider_result: bool = False,
     trusted_input_authorities: dict[str, dict[str, Any]] | None = None,
+    keep_rows: bool = False,
 ) -> list[dict[str, Any]]:
+    """keep_rows (a Duplicate's copy, #445): one row for each row sent, in its words, for a new quote too."""
     raw_items = payload.get("line_items")
     if not isinstance(raw_items, list):
         return []
@@ -21947,7 +21951,7 @@ def normalize_line_items(
     authority_currency = normalize_currency_label(reference_detail.get("currency"))
     authority_digest = reference_detail.get("digest_sha256") if isinstance(reference_detail.get("digest_sha256"), str) else ""
 
-    if commercial_state.get("owned") and not provider_result:
+    if keep_rows or (commercial_state.get("owned") and not provider_result):
         needs_catalog_validation = any(
             isinstance(raw, dict)
             and isinstance(raw.get("pricing_authority"), dict)
@@ -21975,6 +21979,7 @@ def normalize_line_items(
                     reference_authority=authority,
                     catalog_lookup=owned_catalog_lookup,
                     quote_currency=quote_currency_from_payload(payload),
+                    keep_blank=keep_rows,
                 )
             ]
             if item
@@ -27137,7 +27142,9 @@ def apply_pricing_selections(
             if same_saved_draft:
                 saved["draft_version"] = quote_session_draft_version(persisted, scope)
         view = PricingLedgerView(effective_pricing_ledger(persisted))
-        line_items = normalize_line_items_for_quote_basis_review(payload, auth_session=auth_session, ledger_view=view)
+        # A Duplicate's rows come back as sent, each with the price just granted (#445).
+        line_items = normalize_line_items_for_quote_basis_review(
+            payload, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
         line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
@@ -27350,19 +27357,22 @@ def normalize_line_items_for_quote_basis_review(
     keep_rows: bool = False,
 ) -> list[dict[str, Any]]:
     """Rows priced for review. A new quote's rows are rebuilt from its approved Quote Basis lines, as Confirm does;
-    keep_rows (a Duplicate's copy of a saved Output, #445) returns each row sent as one row instead: none is rebuilt
-    from, rewritten by or dropped against the basis. Either way no new price is granted here."""
+    keep_rows (a Duplicate's copy of a saved Output, #445) returns each row as it was sent instead, in the order sent:
+    none is rebuilt from, rewritten by or dropped against the basis, for a new quote or one with its own commercial
+    terms. Either way no new price is granted here: a row is priced only from a grant the quote already holds."""
     commercial_state = quote_commercial_state(payload)
     if commercial_state.get("review_required"):
         return []
     if pricing_reference_authority_error(payload, auth_session=auth_session):
         return []
     ledger_view = ledger_view or pricing_ledger_view_for_payload(payload, auth_session)
-    if commercial_state.get("owned"):
-        line_items = normalize_line_items(payload, auth_session=auth_session)
+    if keep_rows or commercial_state.get("owned"):
+        line_items = normalize_line_items(payload, auth_session=auth_session, keep_rows=keep_rows)
         line_items = line_items_with_confirmed_basis_selections(payload, line_items, auth_session=auth_session, ledger_view=ledger_view)
         line_items = line_items_with_pricing_ledger(line_items, ledger_view)
         line_items = project_deferred_pricing(payload, line_items, auth_session)
+        if keep_rows:
+            return line_items
         return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session=auth_session)
     trusted_input_authorities: dict[str, dict[str, Any]] = {}
     trusted_input_items = normalize_line_items(payload, auth_session=auth_session)
@@ -27373,7 +27383,7 @@ def normalize_line_items_for_quote_basis_review(
         provider_result=True,
         trusted_input_authorities=trusted_input_authorities,
     )
-    sections = [] if keep_rows else normalize_quote_basis_sections(
+    sections = normalize_quote_basis_sections(
         payload,
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session),
     )

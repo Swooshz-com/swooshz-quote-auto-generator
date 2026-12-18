@@ -10,8 +10,8 @@ import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-// Three parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const part = ["reanalysed", "later"].includes(process.argv[2]) ? process.argv[2] : "finished";
+// Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
+const part = ["reanalysed", "later", "rowsLoaded", "rowsUnloaded"].includes(process.argv[2]) ? process.argv[2] : "finished";
 const run = new SyntheticQuoteRun("duplicate-quote-" + part);
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const lines = [
@@ -62,6 +62,55 @@ const withLaterLine = { raw: {
     { source_basis_line_id: "edging", section: "Synthetic Floors", description: "Curved lounge edging with inlay", quantity: 4, unit: "nos", pricing_keyword: "" },
   ],
 } };
+// Every kind of Output row by every field staff can change there. Each line gets one of these edits, typed in order.
+const OUTPUT_EDITS = {
+  untouched: [],
+  words: [["description", "Warm white finish, by the front counter"]],
+  countedWords: [["description", "12 nos. warm white finish, 300mm high"]],
+  unit: [["unit", "days"]],
+  quantity: [["quantity", "7"]],
+  price: [["unit_price_override", "41.5"]],
+  section: [["section", "Front Counter"]],
+  included: [["unit_price_override", "Included"]],
+  wordsPriced: [["description", "Matt black finish, along the fascia"], ["unit_price_override", "41.5"]],
+  wordsIncluded: [["description", "Matt black finish, behind the stage"], ["unit_price_override", "Included"]],
+  quantityPriced: [["quantity", "9"], ["unit_price_override", "41.5"]],
+  everything: [["section", "Front Counter"], ["description", "Brushed steel finish"], ["unit", "days"], ["quantity", "11"], ["unit_price_override", "41.5"]],
+};
+// "hand" is a Custom line staff priced by hand before the edit, "later" one the catalogue does not have whose price is
+// left for later. The first catalogue line says more than its catalogue item, as an analysis may write it.
+const CATALOGUE_ITEMS = [["Synthetic Rentals", "nos. synthetic round table"], ["Synthetic Rentals", "nos. synthetic cafe chair"],
+  ["Synthetic Rentals", "nos. synthetic storage cabinet"], ["Synthetic Rentals", "lot synthetic plant set"],
+  ["Synthetic Structures", "nos. synthetic rigging point"], ["Synthetic Structures", "m length synthetic wall rail"],
+  ["Synthetic Graphics", "sqm synthetic hanging banner"], ["Synthetic Graphics", "nos. synthetic counter decal"],
+  ["Synthetic Lighting And AV", "nos. synthetic spotlight 6 inch"], ["Synthetic Lighting And AV", "nos. synthetic socket point"],
+  ["Synthetic Floors", "sqm synthetic carpet tile"], ["Synthetic Floors", "sqm synthetic raised deck panel"]];
+const OWN_WORDS = ["Curved lounge edging", "Hand painted mural", "Scented hedge arch", "Woven rope ceiling", "Cork message wall", "Mirrored plinth",
+  "Velvet backdrop drape", "Bamboo archway", "Neon slogan", "Pebble garden", "Origami mobile", "Copper rain curtain"];
+const editedLines = Object.keys(OUTPUT_EDITS).flatMap((edit, index) => {
+  const [section, text] = CATALOGUE_ITEMS[index];
+  const [, unit, item] = text.match(/^(sqm|nos\.|lot|m length) (.+)$/);
+  return [
+    { id: "catalogue-" + edit, edit, section, text: index ? text : text + ", white top", quantity: 4 + index, unit: unit.replace(".", ""), keyword: slug(section) + "-" + slug(item) },
+    ...["hand", "later"].map((kind, at) => ({ id: kind + "-" + edit, edit, hand: kind === "hand", section: "Bespoke Works",
+      text: OWN_WORDS[index] + (at ? " with inlay" : " with trim"), quantity: 3 + index, unit: "nos", keyword: "" })),
+  ];
+});
+const editedRows = { raw: {
+  ...scenario.raw,
+  quote_basis_sections: [...new Set(editedLines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
+    lines: editedLines.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
+      { id, tag: "Include", text, quantity, unit, confidence_pct: keyword ? 95 : 90, pricing_keyword: keyword })) })),
+  line_items: editedLines.map(({ id, section, text, quantity, unit, keyword }) => (
+    { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
+} };
+// The two standard service rows, in rounds: each round's edits come on top of the one before.
+const STANDARD_EDITS = [
+  [],
+  [["standard-project-management-fee", [["description", "Project management, two site visits"]]], ["standard-waste-disposal", [["quantity", "2"]]]],
+  [["standard-project-management-fee", [["section", "Site Services"], ["unit", "days"]]], ["standard-waste-disposal", [["unit_price_override", "250"]]]],
+  [["standard-project-management-fee", [["quantity", "3"], ["unit_price_override", "80"]]], ["standard-waste-disposal", [["description", "Waste disposal, two skips"]]]],
+];
 const result = {};
 const COPIED_WITHOUT_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
 const COPIED_NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
@@ -83,7 +132,8 @@ const quoteOnScreen = (page) => page.evaluate(() => {
     tags: Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || [])
       .map((line) => [line.id, [normalizeBasisTag(line.tag), Number(line.quantity)]])),
     output: Object.fromEntries(state.outputRows.map((row) => [row.source_basis_line_id || row.description,
-      [row.price_mode, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row), Number(row.quantity), row.description]])),
+      [row.price_mode, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row), Number(row.quantity), row.description,
+        row.unit, row.section, outputCatalogueBaseline(row), outputPricingIsDeferred(row)]])),
     files: [state.downloadFile?.url || "", state.pdfFile?.url || ""],
     outputErrors: state.outputErrors.length,
   };
@@ -123,8 +173,9 @@ const toOutput = async (page) => {
   await idle(page);
 };
 const outputIndex = (page, lineId) => page.evaluate((id) => state.outputRows.findIndex((row) => row.source_basis_line_id === id), lineId);
-// Staff type in an Output cell; leaving the cell keeps what they typed.
-const typeInOutput = async (page, lineId, field, value) => {
+// Staff type in an Output cell; leaving the cell keeps what they typed. saved false goes on before the quote is saved, as
+// staff do, so a run of edits is one save.
+const typeInOutput = async (page, lineId, field, value, { saved = true } = {}) => {
   const index = await outputIndex(page, lineId);
   assert(index >= 0, "Output has no row for " + lineId);
   await page.locator(`#pricingMatchesBody tr[data-output-row="${index}"] [data-output-edit-field="${field}"]`).first().click();
@@ -133,7 +184,7 @@ const typeInOutput = async (page, lineId, field, value) => {
   await editor.fill(value);
   await editor.press(field === "description" ? "Tab" : "Enter");
   await page.waitForFunction(() => !document.querySelector("#pricingMatchesBody [data-output-editor-field]"), null, { timeout: 15000 });
-  await idle(page);
+  if (saved) await idle(page);
 };
 // Each row still without a price gets one typed in, as Output asks.
 const priceOpenRows = async (page) => {
@@ -161,7 +212,56 @@ const savedFiles = async (sessionId) => {
   return Object.fromEntries(Object.entries(record.exports || {}).map(([kind, file]) => [kind, Boolean(file?.filename)]));
 };
 
+// A copy holds every row as its source's Output has it: a quote with every kind of row, each changed in another way, and
+// the copy read back from storage and on screen after each round of edits.
+const everyRow = async (page, loadCompany) => {
+  await run.buildToBasis(page, { loadCompany });
+  await toOutput(page);
+  const sourceId = await page.evaluate(() => state.quoteSessionId);
+  const type = async (lineId, edits) => { for (const [field, value] of edits) await typeInOutput(page, lineId, field, value, { saved: false }); };
+  for (const line of editedLines) await type(line.id, [...(line.hand ? [["unit_price_override", "30"]] : []), ...OUTPUT_EDITS[line.edit]]);
+  await idle(page);
+  // What differs, by round and row: the saved fields, and the row on screen.
+  const wrong = {};
+  const note = (round, row, what) => { (wrong[`round ${round}, ${row}`] ||= []).push(what); };
+  let copyId = "";
+  for (const [round, edits] of STANDARD_EDITS.entries()) {
+    for (const [lineId, fields] of edits) await type(lineId, fields);
+    await idle(page);
+    const source = await quoteOnScreen(page);
+    copyId = await duplicate(page, sourceId);
+    const saved = JSON.stringify((await run.record(sourceId)).draft_state);
+    copiedQuoteStateDifferences(await run.record(sourceId), await run.record(copyId)).forEach((difference) => {
+      const at = difference.path.match(/^draft_state\.(\w+)\[(\d+)\]/);
+      note(round, at ? JSON.parse(saved)[at[1]]?.[at[2]]?.source_basis_line_id : "the quote", `${difference.path}: ${difference.source} > ${difference.copy}`);
+    });
+    await run.openDashboardQuote(page, copyId);
+    const copy = await quoteOnScreen(page);
+    for (const id of Object.keys({ ...source.output, ...copy.output })) {
+      const [shown, expected] = [copy, source].map((quote) => JSON.stringify(quote.output[id]));
+      if (shown !== expected) note(round, id, `on screen: ${expected} > ${shown}`);
+    }
+    if (copy.step !== "output") note(round, "the quote", "the copy opens at " + copy.step);
+    if (JSON.stringify((await run.record(sourceId)).draft_state) !== saved) note(round, "the quote", "opening the copy changed the source");
+    if (round < STANDARD_EDITS.length - 1) {
+      await toDashboard(page);
+      await run.openDashboardQuote(page, sourceId);
+      const { outputErrors } = await quoteOnScreen(page);
+      if (outputErrors !== copy.outputErrors) note(round, "the quote", `messages in Output: ${outputErrors} > ${copy.outputErrors}`);
+    }
+  }
+  const rowsWrong = Object.keys(wrong);
+  assert(!rowsWrong.length, "a copied row differs from its source's Output: " + rowsWrong.join("; "), wrong);
+  // The server takes every price the copy shows: with the rows its source leaves open priced too, Excel downloads.
+  await priceOpenRows(page);
+  await downloadExcel(page, "every-row.xlsx");
+  return { source: sourceId, copy: copyId, rows: editedLines.length + 2, rounds: STANDARD_EDITS.length };
+};
+
 const cases = {
+  async rowsLoaded(page) { result.rows = await everyRow(page, true); },
+  async rowsUnloaded(page) { result.rows = await everyRow(page, false); },
+
   async finished(page) {
     // A finished quote: Quote Basis decided (one line X'd), Output confirmed, one row deleted in Output, an Excel generated.
     await run.buildToBasis(page);
@@ -431,7 +531,7 @@ const cases = {
 };
 
 try {
-  await run.start(part === "later" ? withLaterLine : scenario);
+  await run.start(part === "later" ? withLaterLine : part.startsWith("rows") ? editedRows : scenario);
   const page = await run.signedInPage();
   await cases[part](page);
   run.finish(result);

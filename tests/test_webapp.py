@@ -45278,8 +45278,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
     def test_line_item_normalize_keeps_each_row_of_a_duplicated_quote(self):
         # Duplicate Quote (#445) sends its source's Output rows with keep_rows_as_sent. A new quote's rows are otherwise
         # rebuilt from its approved Quote Basis lines, which drops a row no longer tied to one (a re-analysed quote's
-        # earlier rows, a Custom line not yet confirmed) and rewrites the wording staff typed in Output. Kept rows take the
-        # route's existing path for a payload without Quote Basis, so they are granted no catalogue price, even when named.
+        # earlier rows, a Custom line not yet confirmed) and rewrites the wording staff typed in Output. Kept rows come
+        # back as sent, in the order sent, and are granted no catalogue price, even when named.
         table_keyword = "synthetic-rentals-synthetic-round-table"
         payload = {
             "profile_id": "synthetic-exhibition-fixture-template",
@@ -45306,8 +45306,20 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             }, {
                 "section": "Synthetic Rentals", "quantity": 4, "unit": "nos", "description": "Cafe chairs from the first analysis",
                 "pricing_keyword": "", "source_basis_line_id": "first-analysis-chair",
+            }, {
+                # Words staff cleared in Output, and a unit and section of their own on a catalogue row.
+                "section": "Synthetic Rentals", "quantity": 1, "unit": "nos", "description": "",
+                "pricing_keyword": "", "source_basis_line_id": "blank-words",
+            }, {
+                "section": "Front Counter", "quantity": 5, "unit": "days", "description": "nos. synthetic cafe chair",
+                "pricing_keyword": "synthetic-rentals-synthetic-cafe-chair", "source_basis_line_id": "own-unit",
             }],
         }
+        for row in payload["line_items"]:
+            row["pricing_authority"] = webapp.build_pricing_authority("historical", row)
+        manual = payload["line_items"][1]
+        manual["pricing_authority"] = webapp.build_pricing_authority(
+            "manual", manual, price=40, reference_authority=webapp.exact_pricing_reference_authority(payload))
 
         def normalize(body):
             with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
@@ -45327,9 +45339,12 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         kept = normalize({**payload, "keep_rows_as_sent": True})
         self.assertEqual(kept["status"], "normalized")
-        self.assertEqual([item["source_basis_line_id"] for item in kept["line_items"]], ["basis-table", "basis-lounge", "first-analysis-chair"])
-        self.assertIn("Round table, walnut top, by the counter", kept["line_items"][0]["description"])
+        self.assertNotIn("unquoted_line_ids", kept)
+        fields = ("source_basis_line_id", "section", "description", "quantity", "unit", "pricing_keyword")
+        self.assertEqual([[item[field] for field in fields] for item in kept["line_items"]],
+                         [[row[field] for field in fields] for row in payload["line_items"]])
         self.assertEqual(kept["line_items"][1]["unit_price_override"], 40)
+        self.assertEqual([item.get("unit_price_override") for item in kept["line_items"] if item is not kept["line_items"][1]], [None] * 4)
         for item in kept["line_items"]:
             self.assertNotEqual((item.get("pricing_authority") or {}).get("variant"), "catalog", item)
             self.assertNotIn("catalog_unit_price", item)
