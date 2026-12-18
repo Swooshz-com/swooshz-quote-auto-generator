@@ -10,9 +10,10 @@
 //   the source's prices. The source keeps a line item for each line X'd in Quote Basis; the copy keeps none, so
 //   un-X'ing that line on the copy asks for a price (INT-SQAG-202612020003). A copy of a quote that never reached
 //   Output has no prices until its own Confirm. A row's status is the server's label for how its price was set and is
-//   compared everywhere, with two changes the copy is meant to have: a row without its source's catalogue price reads
-//   "unmatched" (as Duplicate marks it), and a price typed on an unmatched row reads "manual-price" in the copy, since
-//   the server labels it again (the price itself is compared).
+//   compared everywhere, with the changes the copy is meant to have: a row without its source's catalogue price reads
+//   "unmatched" (as Duplicate marks it), and the server labels the copy's rows again, so a price typed on an unmatched
+//   row reads "manual-price" (the price itself is compared) and the page's "included" on an Included row (a standard
+//   service row) reads empty.
 // - The server's receipts for a row with no catalogue match (deferred_pricing, unmatched_pricing_offer) are signed for
 //   the quote they were issued to, so a copy never holds its source's. A row whose price its source left for later
 //   then asks for a price in the copy; no check here covers that yet (#445).
@@ -38,10 +39,10 @@ const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricin
 
 const outputIds = (record) => new Set((record?.draft_state?.outputRows || []).map((row) => String(row?.source_basis_line_id || "")));
 const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
-// The one status change a copy makes: a row priced by hand that the source's server labelled "unmatched" (no catalogue
-// match) is labelled "manual-price" for the copy. Its hand-set price authority is compared as any other field.
-const relabelledHandPrice = (a, b) => a.status === "unmatched" && b.status === "manual-price"
-  && b.pricing_authority?.variant === "manual";
+// The labels the server gives the copy's rows again (see above). The hand-set price authority and the price mode are
+// compared as any other field.
+const relabelledForCopy = (a, b) => (a.status === "unmatched" && b.status === "manual-price" && b.pricing_authority?.variant === "manual")
+  || (a.status === "included" && !b.status && a.price_mode === "Included" && b.price_mode === "Included");
 const sameNumber = (a, b) => (typeof a === "number" && typeof b === "string" && b.trim() !== "" && Number(b) === a)
   || (typeof b === "number" && typeof a === "string" && a.trim() !== "" && Number(a) === b);
 
@@ -85,7 +86,7 @@ export function copiedQuoteStateDifferences(source, copy) {
     }
     if (plain(a) && plain(b)) {
       for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-        if (ROW_LISTS.test(path) && (ROW_OWN_FIELDS.has(key) || (key === "status" && relabelledHandPrice(a, b)))) continue;
+        if (ROW_LISTS.test(path) && (ROW_OWN_FIELDS.has(key) || (key === "status" && relabelledForCopy(a, b)))) continue;
         const next = path ? `${path}.${key}` : key;
         if (!(key in a) || !(key in b)) {
           if (!SKIPPED.has(next)) differences.push({ path: next, source: key in a ? "present" : "absent", copy: key in b ? "present" : "absent" });
