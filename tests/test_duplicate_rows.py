@@ -6,6 +6,7 @@ merge; Q7 the flag shows as text in the existing findings, no layout change.
 import copy
 import json
 import unittest
+from unittest import mock
 
 from tests import test_ai_basis_chat_stress as re_route
 from tests import test_pricing_catalog_prompt as catalog_prompt
@@ -72,8 +73,10 @@ class DuplicateRowsDraftTest(unittest.TestCase):
     @staticmethod
     def duplicate_findings(result):
         # The final draft carries only the server's duplicate notes as findings (AI findings stay out, as before).
+        # Each names its lines by id and holds no wording: the page words it from the lines as they stand.
         findings = result.get("analysis_findings", [])
-        assert all(finding["id"].startswith("duplicate-rows-") for finding in findings), findings
+        assert all(finding["id"].startswith("duplicate-rows-") and set(finding) == {"id", "line_ids", "confidence_pct"}
+                   for finding in findings), findings
         return findings
 
     def assert_rows_kept(self, result, lines):
@@ -94,10 +97,7 @@ class DuplicateRowsDraftTest(unittest.TestCase):
         self.assertEqual(basis["view-b"]["confidence"], duplicate_rows.DUPLICATE_CONFIDENCE_CAP)
         self.assertEqual(basis["other"]["confidence"], 90)
         [finding] = self.duplicate_findings(result)
-        # The server capitalises the observed detail; the note quotes the line as staff see it.
-        self.assertIn('2 lines read "[ nos synthetic module 007 ] - Reception counter"', finding["text"])
-        self.assertIn("(2 nos each)", finding["text"])
-        self.assertIn("exclude all but one", finding["text"])
+        self.assertEqual(finding["line_ids"], ["view-a", "view-b"])
         by_line = {row["source_basis_line_id"]: row for row in result["line_items"]}
         for line_id in ("view-a", "view-b"):
             self.assertEqual(by_line[line_id]["pricing_keyword"], row_id(7))
@@ -126,7 +126,7 @@ class DuplicateRowsDraftTest(unittest.TestCase):
         lines = [line("custom-a", 7, "curved bench", keyword=False), line("custom-b", 7, "curved bench", keyword=False)]
         result = self.draft(lines)
         self.assert_rows_kept(result, lines)
-        self.assertEqual(len(self.duplicate_findings(result)), 1)
+        self.assertEqual([finding["line_ids"] for finding in self.duplicate_findings(result)], [["custom-a", "custom-b"]])
         self.assertEqual({self.basis(result)[line_id]["confidence"] for line_id in ("custom-a", "custom-b")},
                          {duplicate_rows.DUPLICATE_CONFIDENCE_CAP})
 
@@ -139,17 +139,33 @@ class DuplicateRowsDraftTest(unittest.TestCase):
         self.assertIn("Synthesize a single quote basis", self.prompts[-1])
         self.assert_rows_kept(first, lines)
         [finding] = self.duplicate_findings(first)
-        # Re-analyse sends the current draft and findings back; the AI echoes the finding and keeps both lines.
+        # Re-analyse sends the current draft and the note as the page words it; the AI echoes it and keeps both lines.
+        note = 'Possible duplicate: 2 lines read "Reception counter" with the same quantity (2 nos each).'
         again = {**self.payload(), "user_feedback": "Keep the counters as they are.",
                  "quote_basis_sections": first["quote_basis_sections"], "line_items": first["line_items"],
-                 "analysis_findings": first["analysis_findings"]}
-        second = self.draft(lines, again, findings=[{"id": "echo", "text": finding["text"]},
+                 "analysis_findings": [{**finding, "text": note}]}
+        second = self.draft(lines, again, findings=[{"id": "echo", "text": note},
                                                     {"id": "ai-note", "text": "Synthetic AI observation."}])
         self.assertIn("Keep the counters as they are.", self.prompts[-1])
-        self.assertIn(json.dumps(finding["text"])[1:-1], self.prompts[-1])
+        self.assertIn(json.dumps(note)[1:-1], self.prompts[-1])
         self.assert_rows_kept(second, lines)
         self.assertEqual(self.duplicate_findings(second), [finding])
         self.assertEqual(self.basis(second)["view-a"]["confidence"], duplicate_rows.DUPLICATE_CONFIDENCE_CAP)
+
+    def test_one_carrier_takes_the_notes_to_the_page(self):
+        # PR 534 G2 L3: normalisation leaves the AI's own findings alone; only the finished draft lists the notes.
+        normalized = []
+        normalize = webapp.normalize_ai_draft
+
+        def record(*args, **kwargs):
+            normalized.append(normalize(*args, **kwargs))
+            return normalized[-1]
+
+        with mock.patch.object(webapp, "normalize_ai_draft", record):
+            result = self.draft([line("view-a", 7, "reception counter"), line("view-b", 7, "reception counter")],
+                                findings=[{"id": "ai-note", "text": "Synthetic AI observation."}])
+        self.assertEqual([finding["id"] for draft in normalized for finding in draft["analysis_findings"]], ["ai-note"])
+        self.assertEqual([finding["line_ids"] for finding in self.duplicate_findings(result)], [["view-a", "view-b"]])
 
     def test_prompts_ask_for_places_and_one_line_per_object(self):
         payload = self.payload()
@@ -218,7 +234,7 @@ class DuplicateRowCheckTest(unittest.TestCase):
         self.assertEqual((by_id["a"]["confidence_pct"], by_id["b"]["confidence_pct"]), (50, 40))
         self.assertEqual((by_id["c"]["confidence_pct"], by_id["e"]["confidence_pct"]), (80, 80))
         self.assertNotIn("confidence_pct", by_id["d"])
-        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings, [{"id": "duplicate-rows-1", "line_ids": ["a", "b"], "confidence_pct": 50}])
         self.assertEqual(sections[0]["lines"][0]["confidence_pct"], 80, "the input sections are not changed")
 
 
