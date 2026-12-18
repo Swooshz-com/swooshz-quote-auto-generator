@@ -75,6 +75,9 @@ class BoothSizeLabelReaderTest(unittest.TestCase):
             "6 x 6m": (6, 6, 36),
             "3m x 3m x 2.5m": (3, 3, 9),
             "3x3x2.5m": (3, 3, 9),
+            # #385 L-b: the short form with units and no spaces.
+            "8mx9m": (8, 9, 72),
+            "8MX9M": (8, 9, 72),
         }
         for text, (width, depth, area) in cases.items():
             with self.subTest(text=text):
@@ -95,7 +98,7 @@ class BoothSizeLabelReaderTest(unittest.TestCase):
     def test_long_whitespace_runs_stay_fast(self):
         import time
 
-        for text in ("1" + " " * 1999, ("1 x" + " " * 30) * 60, ("1m" + " " * 20) * 90, "1" * 2000):
+        for text in ("1" + " " * 1999, ("1 x" + " " * 30) * 60, ("1m" + " " * 20) * 90, "1" * 2000, ("1mx" + " " * 30) * 60):
             started = time.monotonic()
             size(text)
             webapp.known_details_states_size(text, 1, 1, None)
@@ -626,6 +629,10 @@ class KnownDetailsDraftTest(unittest.TestCase):
                                                  "synthetic carpet tile", 72),
             "bare reference with another size": ("[ 70 sqm synthetic carpet tile ]", "sqm synthetic carpet tile",
                                                  "synthetic carpet tile", 72),
+            # #385 L-e as first found (PR 475): a bare reference already stating the staff size. Apply resizes its row,
+            # so page Apply must not say the line kept a change staff made (wrong on eb63a29, right since a941a07).
+            "bare reference with the staff size": ("[ 96 sqm synthetic carpet tile ]", "sqm synthetic carpet tile",
+                                                   "synthetic carpet tile", 96),
         }
         for name, (text, row_text, applied_text, quantity) in cases.items():
             with self.subTest(name):
@@ -648,6 +655,75 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     with self.subTest(name, edited=edited):
                         outcome = run_page_apply(self, result, {"carpet": edited} if edited else {})
                         self.assertEqual((float(outcome["quantity"]), outcome["notes"]), (float(shown), [page_note]))
+
+    def test_a_row_the_reply_gives_no_basis_line_is_counted_when_apply_resizes_it(self):
+        # #385 L-e: the AI may send its rows with no basis lines, and the draft builds each line from its row. Apply
+        # resizes the full-floor one, so the note counts it instead of saying no full-floor line was resized.
+        resized = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, so 1 full-floor line was "
+                   "resized to match. Check the other area-based quantities before generating.")
+        kept = ("Booth size from Known details is 96 sqm, but the AI analysis used 72 sqm, and 1 full-floor line kept the "
+                "change staff made. Check the other area-based quantities before generating.")
+        reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+        reply["quote_basis_sections"] = []
+        result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
+        proposal = result["known_details_size_proposal"]
+        applied = proposal["applied"]
+        line = next(line for line in self.basis_lines(applied) if line.get("id") == "carpet")
+        self.assertEqual((webapp.parse_float_or_none(line["quantity"]), self.row(applied, CARPET)["quantity"]), (96, 96))
+        self.assertEqual(self.row(applied, GRAPHIC)["quantity"], 12)
+        self.assertEqual(self.known_details_notes(applied), [resized])
+        self.assertEqual(proposal["resized_lines"]["line_ids"], ["carpet"])
+        # The page's own Apply, without and after a staff edit of the line.
+        for edited, shown, note in ((None, 96, resized), ("80", 80, kept)):
+            with self.subTest(edited=edited):
+                outcome = run_page_apply(self, result, {"carpet": edited} if edited else {})
+                self.assertEqual((float(outcome["quantity"]), outcome["notes"]), (shown, [note]))
+
+    def test_applied_size_reads_cleanly_in_floor_line_text(self):
+        # #385 L-b: after Apply a full-floor line states the new size once and in sqm, whatever form the AI wrote it in.
+        cases = {
+            # text: (with an area-only staff size "96 sqm", with a staff width x depth "8m x 12m")
+            "8m x 9m2 synthetic carpet": ("96 sqm synthetic carpet", "8m x 12m synthetic carpet"),
+            "Carpet 8 x 9 m2": ("Carpet 96 sqm", "Carpet 8m x 12m"),
+            "8m x 9m sqm carpet": ("96 sqm carpet", "8m x 12m carpet"),
+            "Carpet 8m×9m²": ("Carpet 96 sqm", "Carpet 8m x 12m"),
+            "8mx9m carpet": ("96 sqm carpet", "8m x 12m carpet"),
+            "8MX9M carpet": ("96 sqm carpet", "8m x 12m carpet"),
+            "8mx9m carpet (72m2)": ("carpet (96 sqm)", "8m x 12m carpet (96 sqm)"),
+            "carpet 72 m2": ("carpet 96 sqm", "carpet 96 sqm"),
+            # The size is not said twice; a width x depth beside an area adds the sides, so it stays.
+            "72 sqm booth floor kit 8m x 9m": ("96 sqm booth floor kit", "96 sqm booth floor kit 8m x 12m"),
+            "Carpet 72 sqm, 8m x 9m floor": ("Carpet 96 sqm floor", "Carpet 96 sqm, 8m x 12m floor"),
+            "Carpet 8m x 9m (72 sqm)": ("Carpet (96 sqm)", "Carpet 8m x 12m (96 sqm)"),
+            "Carpet (8m x 9m) 72 sqm": ("Carpet 96 sqm", "Carpet (8m x 12m) 96 sqm"),
+            "8m x 9m carpet for the 8m x 9m floor": ("96 sqm carpet for the floor", "8m x 12m carpet for the floor"),
+            "Platform 72 sqm, 8m x 9m x 100mm H": ("Platform 96 sqm, 100mm H", "Platform 96 sqm, 8m x 12m x 100mm H"),
+            "[ Floor kit ] - 72 sqm floor kit 8m x 9m": ("[ Floor kit ] - 96 sqm floor kit",
+                                                        "[ Floor kit ] - 96 sqm floor kit 8m x 12m"),
+            # Unchanged forms: one size in the words, or another object's size.
+            "Carpet throughout the 8m x 9m floor": ("Carpet throughout the 96 sqm floor", "Carpet throughout the 8m x 12m floor"),
+            "Carpet with a 2m x 3m store": ("Carpet with a 2m x 3m store", "Carpet with a 2m x 3m store"),
+        }
+        for text, (area_only, sides) in cases.items():
+            for size, separator, expected in (("96 sqm", ", ", area_only), ("8m x 12m", " x ", sides)):
+                with self.subTest(text=text, size=size):
+                    self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), expected)
+        # End to end: the AI writes the short form or an m2 area; Apply gives the line and its row the same clean text.
+        for text, expected in (("Raised floor 8mx9m (72m2) throughout", "Raised floor (96 sqm) throughout"),
+                               ("Raised floor throughout the 8m x 9m2 booth", "Raised floor throughout the 96 sqm booth")):
+            with self.subTest(text=text, path="draft"):
+                reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)},
+                                     carpet_quantity=72)
+                reply["quote_basis_sections"][0]["lines"][0]["text"] = text
+                reply["line_items"][0]["description"] = text
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
+                applied = result["known_details_size_proposal"]["applied"]
+                line = next(line for line in self.basis_lines(applied) if line.get("id") == "carpet")
+                row = next(row for row in applied["line_items"] if row["source_basis_line_id"] == "carpet")
+                self.assertEqual((webapp.parse_float_or_none(line["quantity"]), line["text"]), (96, expected))
+                self.assertEqual((row["quantity"], row["description"]), (96, expected))
+                for value in (applied["quote_basis_sections"], applied["line_items"]):
+                    self.assertNotRegex(json.dumps(value), r"m2|8mx9m|8m x 9m")
 
     def test_apply_after_a_staff_edit_counts_only_lines_apply_changed(self):
         # #385 L1 (comment 7009812666): staff change the floor line before Apply; Apply keeps their number, and the

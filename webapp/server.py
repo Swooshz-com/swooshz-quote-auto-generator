@@ -5374,7 +5374,8 @@ def format_dimension(value: float) -> str:
 
 
 BOOTH_SIZE_NUMBER = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-BOOTH_SIZE_LENGTH_UNIT = r"(mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?![a-z0-9²])|met(?:re|er)s?)"
+# "m" is a unit unless a letter, digit or "²" follows; "8mx9m" still reads 8m by 9m.
+BOOTH_SIZE_LENGTH_UNIT = r"(mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?!(?!x\s*\d)[a-z0-9²])|met(?:re|er)s?)"
 BOOTH_SIZE_PAIR_RE = re.compile(
     # Each unit owns the spaces before it, so no two whitespace runs can trade
     # characters (keeps matching linear on long runs of spaces).
@@ -27866,12 +27867,24 @@ def rescaled_footprint_text(
         return f"[ {name} ] - {rescaled_footprint_text(detail, old_area, new_area, new_size, height_separator, names)}"
     prefix = leading_quantity_prefix(value)
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
-    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?(\s*(?:sqm|sq\.?\s*m\b|m2|m\u00b2))"
-    text = re.sub(pattern, lambda match: f"{format_dimension(new_area)}{match.group(1)}", prefix["text"] if prefix else value, flags=re.IGNORECASE)
+    lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
+    # A stated area of the old size takes the new one, written in sqm (customer text never says m2).
+    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*(?:sqm\b|sq\.?\s*m\b|m\s*(?:2|\u00b2)(?!\d))"
+    text = re.sub(pattern, f"{format_dimension(new_area)} sqm", prefix["text"] if prefix else value, flags=re.IGNORECASE)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
     text = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
-        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))
-    return f"{format_dimension(new_area)} {prefix['unit']} {text}" if prefix else text
+        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)),
+        said=lambda rest: text_states_booth_size(f"{lead} {rest}", new_size, new_area))
+    return f"{lead} {text}".strip() if prefix else text
+
+
+def text_states_booth_size(text: str, size: str, area: float) -> bool:
+    """True when text already says size: its own words, or, for an area-only size such as "96 sqm", that area in sqm or m2."""
+    if re.search(rf"(?<![\w.]){re.escape(size)}(?![\w])", text, re.IGNORECASE):
+        return True
+    return size == booth_size_label(None, None, area) and any(
+        footprint_quantity_matches(parse_float_or_none(match.group(1).replace(",", "")), area)
+        for match in BOOTH_SIZE_AREA_RE.finditer(text))
 
 
 def row_text_measurement(value: Any) -> dict[str, Any] | None:
@@ -27906,18 +27919,45 @@ def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
     return pairs
 
 
+# An area unit right after a pair ("8m x 9m2", "8 x 9 m2", "8m x 9m sqm") belongs to that pair.
+BOOTH_PAIR_AREA_UNIT_RE = re.compile(r"\s*(?:sqm\b|sq\.?\s*m\b|m\s*(?:2|\u00b2)(?!\d))", re.IGNORECASE)
+
+
 def with_booth_size_pairs_replaced(
     value: str, size: str, height_separator: str, replace: Callable[[float, int, int], bool],
+    said: Callable[[str], bool] | None = None,
 ) -> str:
-    """value with each stated pair that replace(area, start, end) picks written as size; "6m x 6m x 4m H" keeps its height."""
+    """value with each stated pair that replace(area, start, end) picks written as size, with any area unit after it;
+    "6m x 6m x 4m H" keeps its height. With said, a pair is dropped instead when said(the rest of the text) is True,
+    so a line does not state the size twice."""
     pieces: list[str] = []
     position = 0
     for start, end, area in stated_booth_size_pairs(value):
         if not replace(area, start, end):
             continue
-        pieces.extend((value[position:start], size))
-        position = end
+        before = value[position:start]
+        unit = BOOTH_PAIR_AREA_UNIT_RE.match(value, end)
+        position = unit.end() if unit else end
         height = re.match(r"\s*(?:x|\u00d7|\*|by)\s*(?=\d)", value[position:], re.IGNORECASE)
+        if said and said("".join(pieces) + before + value[position:]):
+            # Said already: the pair goes with the separator before it, or with its own brackets.
+            bracket = re.search(r"\s*\(\s*$", before)
+            closing = re.match(r"\s*\)", value[position:])
+            if bracket and closing and not height:
+                before = before[:bracket.start()]
+                position += closing.end()
+            else:
+                before = re.sub(r"[\s,;]*$", "", before)
+            written = bool(("".join(pieces) + before).strip())
+            if height:
+                position += height.end()
+                before += ", " if written else ""
+            elif not written:
+                rest = value[position:]
+                position += len(rest) - len(rest.lstrip(" ,;"))
+            pieces.append(before)
+            continue
+        pieces.extend((before, size))
         if height:
             pieces.append(height_separator)
             position += height.end()
@@ -27990,7 +28030,8 @@ def staff_footprint_rescale(
     in its own words becomes the staff size (a catalogue name stays as it is). Other rows
     are left alone. A row follows its basis line, as the draft aligns it to that line; a
     basis line with no quantity, which the draft fills from its row, follows the row unless
-    its own text states another count, when both stay as drafted.
+    its own text states another count, when both stay as drafted. A resized row the reply gives no basis line is
+    counted as the line the draft builds from it.
     """
     if clean_text(payload_dimensions.get("dimension_source")) != "staff":
         return parsed, None
@@ -28058,9 +28099,14 @@ def staff_footprint_rescale(
         if any(read and not footprint_quantity_matches(read["quantity"], staff_area)
                for read in map(row_text_measurement, line_texts.values())):
             continue
-        if resize(row) and line:
+        if not resize(row):
+            continue
+        if line:
             del unsized_lines[line_id]
             line.update(line_texts)
+            resized_line_ids.append(line_id)
+        elif line_id and line_id not in line_resized:
+            # The reply has no basis line for this row, so the draft builds one from it: that line is resized too.
             resized_line_ids.append(line_id)
     return result, {
         "ai_area_sqm": round(ai_area, 2),
