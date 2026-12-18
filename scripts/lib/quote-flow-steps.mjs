@@ -225,6 +225,10 @@ export class QuoteFlow {
     };
     same(excel.rows.map((row) => [row.description, row.quantity, amount(row.amount)]), rows.map(([, words, quantity, , value]) => [words, quantity, value]),
       "the Excel file does not hold the expected rows");
+    // Each section heading, numbered in order: "1.0 Synthetic Floors".
+    const sections = [...new Set(rows.map(([section]) => section))];
+    const headings = sections.map((section, index) => `${index + 1}.0 ${section}`);
+    same(excel.sections.map(({ position, title }) => `${position} ${title}`), headings, "the Excel file does not hold the expected section headings");
     const totals = [["Total", subtotal], ["GST 9%", tax], ["Total including GST", total]];
     same(excel.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, "SGD"]), "the Excel file does not hold the expected totals");
     assert(excel.totals.every((row) => row.formula), "an Excel total is not a formula", excel.totals);
@@ -241,7 +245,7 @@ export class QuoteFlow {
       if (/^\d+\.\d/.test(line)) table.push(line);
       else if (table.length) table[table.length - 1] += "|" + line;
     }
-    const sections = [...new Set(rows.map(([section]) => section))];
+    same(table.filter((line) => /^\d+\.0/.test(line)), headings.map(printed), "the PDF does not hold the expected section headings");
     const printedRows = table.filter((line) => /^\d+\.[1-9]/.test(line));
     const expectedRows = rows.map(([section, words, quantity, , value], index) => {
       const position = `${sections.indexOf(section) + 1}.${rows.slice(0, index + 1).filter((row) => row[0] === section).length}`;
