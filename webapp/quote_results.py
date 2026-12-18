@@ -309,8 +309,13 @@ class PrivateResults:
         return PublishedResult(attempt_id, files, request.expires_at)
 
 
-class AbandonedResultCleanup:
-    """Maintenance-only decisions for the exact abandoned result version."""
+class PrivateResultCleanup:
+    """Maintenance-only deletion of the result files nobody can read again, one exact file at a time:
+    those of a batch that was never published, and published ones of a request past its result deadline
+    with no job left to run. `webapp/quote_api_cleanup.py` runs it for an operator.
+
+    writer_quiescent(item): True once a PUT whose answer was lost can no longer land; without it such
+    a file stays pending."""
 
     def __init__(self, *, connections, dialect, backend: ResultMaintenanceBackend, backend_id: str,
                  writer_quiescent=None, clock=time.time):
@@ -342,14 +347,21 @@ class AbandonedResultCleanup:
                                        "where version_id=?", (version,)), _DECISION)
         return attempt, file, decision
 
+    def _in_use(self, connection, attempt) -> str | None:
+        """Why the batch's files must stay: a caller may fetch them, or a job is storing them."""
+        now = int(self._clock())
+        if attempt["committed_at"] is not None:
+            released = self._store.files_released(connection, attempt["workspace_id"], attempt["request_id"],
+                                                  "expires_at", now)
+            return None if released else "committed"
+        return "staging" if attempt["abandoned_at"] is None and now < attempt["lease_until"] else None
+
     def set_hold(self, workspace, attempt_id, version, *, held: bool):
         if type(held) is not bool:
             raise ValueError("A hold decision is required")
 
         def apply(connection):
-            attempt, _, decision = self._target(connection, workspace, attempt_id, version)
-            if attempt["committed_at"] is not None:
-                return "committed"
+            _, _, decision = self._target(connection, workspace, attempt_id, version)
             if decision is not None and decision["phase"] == "reconciled":
                 return "reconciled"
             state = "held" if held else "clear"
@@ -359,61 +371,82 @@ class AbandonedResultCleanup:
 
         return self._tx.run(apply)
 
-    def _abandon_elapsed(self, connection, attempt):
-        if attempt["committed_at"] is not None:
-            return "committed"
-        if attempt["abandoned_at"] is None:
-            now = int(self._clock())
-            if now < attempt["lease_until"]:
-                return "staging"
-            self._store.x(connection, f"update {_ATTEMPTS} set abandoned_at=? where workspace_id=? and attempt_id=?",
-                          (now, attempt["workspace_id"], attempt["attempt_id"]))
-            attempt["abandoned_at"] = now
-        return "abandoned"
+    def state(self, workspace, attempt_id, version) -> str:
+        """What reconcile would find, changing nothing: committed or staging (in use), held, pending
+        (an unconfirmed write or delete), reconciled, or removable."""
+        def read(connection):
+            attempt, file, decision = self._target(connection, workspace, attempt_id, version)
+            if decision is not None and decision["phase"] == "reconciled":
+                return "reconciled"
+            in_use = self._in_use(connection, attempt)
+            if in_use is not None:
+                return in_use
+            if decision is not None and decision["hold_state"] == "held":
+                return "held"
+            if decision is not None and decision["phase"] == "deleting":
+                return "pending"
+            if file["write_state"] == "writing" and not (decision is not None and decision["writer_quiesced"]):
+                return "removable" if self._quiescent(_file_metadata(file, attempt["staged_at"])) else "pending"
+            return "removable"
 
-    def _claim(self, connection, workspace, attempt_id, version):
+        return self._tx.run(read)
+
+    def _quiescent(self, item) -> bool:
+        if self._writer_quiescent is None:
+            return False
+        try:
+            return self._writer_quiescent(item) is True
+        except (TimeoutError, ObjectStorageContractError):
+            return False
+
+    def _claim(self, connection, workspace, attempt_id, version, undecided_is_clear, retry_unconfirmed):
         attempt, file, decision = self._target(connection, workspace, attempt_id, version)
-        state = self._abandon_elapsed(connection, attempt)
-        if state != "abandoned":
-            return state
+        if decision is not None and decision["phase"] == "reconciled":
+            return "reconciled"
+        in_use = self._in_use(connection, attempt)
+        if in_use is not None:
+            return in_use
+        if attempt["committed_at"] is None and attempt["abandoned_at"] is None:
+            self._store.x(connection, f"update {_ATTEMPTS} set abandoned_at=? where workspace_id=? and attempt_id=?",
+                          (int(self._clock()), workspace, attempt_id))
         if decision is None:
-            return "unknown_hold"
+            if not undecided_is_clear:
+                return "unknown_hold"
+            self._store.x(connection, f"insert into {_CLEANUP} (version_id, hold_state) values (?,'clear')", (version,))
+            decision = {"hold_state": "clear", "phase": "idle", "delete_token": None, "writer_quiesced": 0}
         phase = decision["phase"]
-        if phase == "reconciled":
-            return phase
         if phase != "deleting" and decision["hold_state"] != "clear":
             return "held"
         item = _file_metadata(file, attempt["staged_at"])
         if file["write_state"] == "writing" and not decision["writer_quiesced"]:
             return item, "writer_unknown", None
-        if phase == "deleting":
+        if phase == "deleting" and not (retry_unconfirmed and decision["hold_state"] == "clear"):
             return item, phase, decision["delete_token"]
         token = secrets.token_hex(16)
         self._store.x(connection, f"update {_CLEANUP} set phase='claimed', delete_token=? where version_id=?",
                       (token, version))
         return item, "claimed", token
 
-    def reconcile(self, workspace, attempt_id, version):
+    def reconcile(self, workspace, attempt_id, version, *, undecided_is_clear=False, retry_unconfirmed=False):
+        """Delete one file when nothing needs it, and report where it stands.
+
+        undecided_is_clear: a file nobody decided to hold may go; without it, it answers unknown_hold.
+        retry_unconfirmed: send a delete again whose answer was lost. Keys are never reused, so the
+        second delete can reach nothing but the same file."""
         def claim(connection):
-            return self._claim(connection, workspace, attempt_id, version)
+            return self._claim(connection, workspace, attempt_id, version, undecided_is_clear, retry_unconfirmed)
 
         claimed = self._tx.run(claim)
         if isinstance(claimed, str):
             return claimed
         item, phase, token = claimed
         if phase == "writer_unknown":
-            if self._writer_quiescent is None:
-                return "pending"
-            try:
-                quiescent = self._writer_quiescent(item)
-            except (TimeoutError, ObjectStorageContractError):
-                return "pending"
-            if quiescent is not True:
+            if not self._quiescent(item):
                 return "pending"
 
             def record_quiescence(connection):
                 attempt, file, decision = self._target(connection, workspace, attempt_id, version)
-                if (attempt["abandoned_at"] is None or attempt["committed_at"] is not None
+                if (self._in_use(connection, attempt) is not None
                         or _file_metadata(file, attempt["staged_at"]) != item or decision is None):
                     return "pending"
                 self._store.x(connection, f"update {_CLEANUP} set writer_quiesced=1 where version_id=?", (version,))
@@ -428,7 +461,7 @@ class AbandonedResultCleanup:
             attempt, file, decision = self._target(connection, workspace, attempt_id, version)
             if decision is not None and decision["phase"] == "reconciled":
                 return "reconciled"
-            if (attempt["abandoned_at"] is None or attempt["committed_at"] is not None
+            if (self._in_use(connection, attempt) is not None
                     or _file_metadata(file, attempt["staged_at"]) != item
                     or decision is None or decision["phase"] != phase or decision["delete_token"] != token
                     or (file["write_state"] == "writing" and not decision["writer_quiesced"])):

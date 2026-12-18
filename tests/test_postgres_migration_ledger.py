@@ -1132,7 +1132,8 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             connection.close()
 
     def test_quote_generation_admission_upgrade_and_transactional_cascade(self):
-        self.apply(self.manifest[:-1])
+        through_019 = tuple(item for item in self.manifest if item.sequence_no <= 18)
+        self.apply(through_019[:-1])
         connection = self.connect()
         try:
             connection.execute(
@@ -1141,7 +1142,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 "values ('workspace-test', 'quote-test', '{}', 'created', 'updated')"
             )
             connection.commit()
-            applied = self.apply()
+            applied = self.apply(through_019)
             self.assertEqual(applied["appliedNow"], ["019_quote_generation_admission_postgres.sql"])
             self.assertEqual(connection.execute(
                 "select count(*) as n from public.sqag_quote_sessions"

@@ -34,6 +34,7 @@ QUOTE_API_SERVICE_CUSTODY_TABLES = (
     "sqag_quote_job_authority", "sqag_quote_api_spend_attempts", "sqag_quote_api_events",
 )
 QUOTE_GENERATION_ADMISSION_MIGRATION_ID = "019_quote_generation_admission_postgres.sql"
+QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID = "020_quote_api_cleanup_grants_postgres.sql"
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
     "003_object_artifact_metadata.sql",
@@ -53,6 +54,7 @@ MIGRATION_FILE_NAMES = (
     QUOTE_API_RESULTS_MIGRATION_ID,
     QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
     QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
+    QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
 )
 
 EXPECTED_TABLES = frozenset(
@@ -1393,6 +1395,8 @@ MIGRATION_OBJECTS = (
         QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
         tables=(TABLE_SPECS_BY_NAME["sqag_quote_generation_admissions"],),
     ),
+    # Grants only, so it adds no object; the runtime privilege contract checks what it grants.
+    MigrationObjectSpec(QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID),
 )
 
 if tuple(item.migration_id for item in MIGRATION_OBJECTS) != MIGRATION_FILE_NAMES:
