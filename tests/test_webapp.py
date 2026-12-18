@@ -179,12 +179,19 @@ def require_node(test_case: unittest.TestCase) -> str:
     test_case.skipTest(message)
 
 
+# The fixture price list's own figures, worked by hand (cost x markup): a price test compares with these, never with a
+# price or sum the app worked out.
+FIXED_UNIT_PRICES = {
+    "synthetic-floors-synthetic-carpet-tile": 14.40,  # 12.00 x 1.20
+    "synthetic-floors-synthetic-floor-trim": 7.00,  # 5.00 x 1.40
+    "synthetic-structures-synthetic-rigging-point": 30.80,  # 22.00 x 1.40
+    "synthetic-graphics-synthetic-backlit-letters": 60.00,  # 50.00 x 1.20
+    "synthetic-rentals-synthetic-round-table": 15.00,  # 12.00 x 1.25
+}
+
+
 def koncept_catalog_sale_unit_price(item_id: str) -> float:
-    catalog = json.loads(KONCEPT_CATALOG.read_text(encoding="utf-8"))
-    for item in catalog.get("items", []):
-        if item.get("id") == item_id:
-            return item["sale_unit_price"]
-    raise AssertionError(f"Missing catalog item {item_id}")
+    return FIXED_UNIT_PRICES[item_id]
 
 
 def draft_prompt(payload, **options):
@@ -15928,10 +15935,11 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
             output_dir.mkdir(parents=True)
             (output_dir / "quotation.xlsx").write_bytes(b"xlsx")
             (output_dir / "quotation.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            # 2 x 100.00 = 200.00; x 1.3499 = 269.98; GST 9% of 269.98 = 24.2982, so 24.30; together 294.28.
             payload = recovered_convergence_payload(
                 effective_unit_price=100,
-                pricing_basis_amount=100,
-                approved_quote_amount=100,
+                pricing_basis_amount=200,
+                approved_quote_amount=269.98,
                 exchange_rate=1.3499,
                 include_included_row=False,
             )
@@ -15949,10 +15957,6 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
             })
             payload["quote_session"]["draft_state"]["outputRevision"] = 1
             payload["quote_exchange_rate"] = 1.3499
-            expected_commercials = webapp.quote_session_commercials(
-                payload,
-                webapp.quote_session_patch_payload(payload),
-            )
             result = {
                 "status": "completed",
                 "_publication_authority": webapp.local_publication_authority_for_payload(payload),
@@ -15970,8 +15974,13 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
 
             self.assertEqual(session["exports"]["xlsx"]["filename"], "quotation.xlsx")
             self.assertRegex(session["exports"]["xlsx"]["url"], r"^/api/quote-sessions/quote-export/download/xlsx\?publication=[0-9a-f]{64}$")
-            self.assertEqual(session["commercials"]["grand_total"], expected_commercials["grand_total"])
-            self.assertEqual(session["commercials"]["exchange_rate"], 1.3499)
+            # The browser sent 100, 9 and 109: the saved quote keeps the totals of its own rows, also once reopened.
+            for name, saved in (("saved", session), ("reopened", refreshed)):
+                with self.subTest(quote=name):
+                    self.assertEqual(
+                        {key: saved["commercials"][key] for key in ("exchange_rate", "subtotal", "tax_amount", "grand_total")},
+                        {"exchange_rate": 1.3499, "subtotal": 269.98, "tax_amount": 24.30, "grand_total": 294.28},
+                    )
             self.assertEqual(refreshed["exports"]["xlsx"]["exists"], True)
             self.assertIsNone(refreshed["exports"]["pdf"]["exists"])
             self.assertIsNone(refreshed["exports"]["pdf"]["missing"])
@@ -43542,13 +43551,12 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 self.assertEqual(payload, before)
                 self.assertEqual(len(rows), 1)
                 row = rows[0]
-                price = webapp.pricing_reference_sale_unit_price(catalog)
                 self.assertEqual(row["pricing_authority"]["variant"], "catalog")
                 self.assertEqual(row["pricing_authority"]["catalog_item_id"], catalog["id"])
-                self.assertEqual(row["pricing_authority"]["price"], price)
-                self.assertNotEqual(price, 999999)
-                self.assertEqual(row["pricing_basis_amount"], webapp.round_commercial_cents(2 * price))
-                self.assertEqual(row["approved_quote_amount"], row["pricing_basis_amount"])
+                # 2 sqm x 14.40 = 28.80, never the 999999 the request claims.
+                self.assertEqual(row["pricing_authority"]["price"], 14.40)
+                self.assertEqual(row["pricing_basis_amount"], 28.80)
+                self.assertEqual(row["approved_quote_amount"], 28.80)
                 repeated = {**payload, "line_items": rows}
                 self.assertEqual(webapp.normalize_line_items_for_quote_basis_review(repeated), rows)
 
@@ -43620,11 +43628,9 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
     def test_owner_uat_possible_match_selection_prices_unrelated_wording(self):
         detail = "Grey loop pile across reception zone"
-        price = None
         for owned in (False, True):
             with self.subTest(owned=owned):
                 payload, catalog = self._owner_possible_match_payload(owned, detail)
-                price = webapp.pricing_reference_sale_unit_price(catalog)
                 self.assertFalse(any(webapp.pricing_authority_price(row.get("pricing_authority")) is not None
                                      for row in webapp.normalize_line_items_for_quote_basis_review(payload)))
                 request, result = self._owner_server_selection(payload, catalog, f"quote-owner-wording-{int(owned)}")
@@ -43632,17 +43638,16 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 [selected] = [row for row in result["line_items"] if row.get("source_basis_line_id") == "selected-row"]
                 self.assertEqual(selected["pricing_authority"]["variant"], "catalog")
                 self.assertEqual(selected["pricing_authority"]["catalog_item_id"], catalog["id"])
-                self.assertEqual(selected["pricing_authority"]["price"], price)
+                self.assertEqual(selected["pricing_authority"]["price"], 14.40)
                 self.assertEqual(selected["unit"], "sqm")
-                self.assertEqual(selected["pricing_basis_amount"], webapp.round_commercial_cents(2 * price))
+                self.assertEqual(selected["pricing_basis_amount"], 28.80)  # 2 sqm x 14.40
                 # The pre-commercial review shape reads the same server grant for the same quote.
                 fresh = {key: value for key, value in copy.deepcopy(payload).items() if key != "quote_session"}
                 fresh["quote_session"] = {"session_id": request["quote_session"]["session_id"]}
                 fresh["quote_exchange_rate"] = 0.7391
                 [converted] = webapp.normalize_line_items_for_quote_basis_review(fresh)
-                basis_amount = webapp.round_commercial_cents(2 * price)
-                self.assertEqual(converted["pricing_basis_amount"], basis_amount)
-                self.assertEqual(converted["approved_quote_amount"], webapp.round_commercial_cents(basis_amount * 0.7391))
+                self.assertEqual(converted["pricing_basis_amount"], 28.80)
+                self.assertEqual(converted["approved_quote_amount"], 21.29)  # 28.80 x 0.7391 = 21.28608
                 repeated = {**fresh, "line_items": [converted]}
                 self.assertEqual(webapp.normalize_line_items_for_quote_basis_review(repeated), [converted])
 
@@ -43849,6 +43854,21 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
     def _ledger_brief_rows(self, request):
         # The exact normaliser that feeds /api/generate and the XLSX generator.
         return webapp.normalize_line_items_for_final_brief(copy.deepcopy(request))
+
+    @staticmethod
+    def _ledger_reopened(request, response):
+        """The request a browser builds from the quote the server gave back; its rows come from nowhere else."""
+        restored = {key: copy.deepcopy(value) for key, value in request.items()
+                    if key not in ("line_items", "quote_basis_sections", "quote_basis", "pricing_analysis_seal", "quote_session")}
+        restored["quote_session"] = copy.deepcopy(response["body"]["quote_session"])
+        draft = restored["quote_session"]["draft_state"]
+        restored["line_items"] = copy.deepcopy(draft["lineItems"])
+        restored["quote_basis_sections"] = copy.deepcopy(draft["quoteBasisSections"])
+        restored["quote_basis"] = copy.deepcopy(draft["quoteBasis"])
+        seal = (draft.get("originalAnalysisSnapshot") or {}).get("pricing_analysis_seal")
+        if seal is not None:
+            restored["pricing_analysis_seal"] = copy.deepcopy(seal)
+        return restored
 
     def _ledger_env(self):
         return {"APP_MODE": "local", "USER_TYPE": "operator", "SQAG_STORAGE_MODE": "local"}
@@ -44084,7 +44104,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         self.assertEqual(selected["body"]["selections"], [{"source_basis_line_id": "alias-row", "status": "selected"}])
                         [row] = selected["body"]["line_items"]
                         self.assertEqual(row["quantity"], 3)
-                        self.assertEqual(row["pricing_basis_amount"], webapp.round_commercial_cents(3 * expected))
+                        # 3 x 7.00 = 21.00 for the trim, 3 x 30.80 = 92.40 for the rigging points.
+                        self.assertEqual(row["pricing_basis_amount"], 21.00 if section == "Floors" else 92.40)
                         self.assertEqual(row["unit"], "m length" if section == "Floors" else "nos")
                         request["line_items"] = [row]
                         self._ledger_sync(request)
@@ -44200,19 +44221,22 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     self.assertEqual(self._ledger_price(rows, "carpet-row"), price)
                     [row] = [row for row in rows if row["source_basis_line_id"] == "carpet-row"]
                     self.assertEqual(row["unit"], "sqm")
-                    self.assertEqual(row["pricing_basis_amount"], webapp.round_commercial_cents(2 * price))
+                    self.assertEqual(row["pricing_basis_amount"], 28.80)  # 2 sqm x 14.40
                     # The confirmed rows, saved and reopened, still price at generation; same-unit quantity edits re-price.
                     request["line_items"] = rows
                     self._ledger_sync(request)
                     self.assertEqual(self._ledger_post(runner, headers, "/api/quote-sessions", request)["status"], 200)
                     self.assertEqual(self._ledger_price(self._ledger_brief_rows(request), "carpet-row"), price)
-                    request["line_items"][0]["quantity"] = 5
-                    self._ledger_line(request, "carpet-row")["quantity"] = 5
-                    self._ledger_sync(request)
-                    self.assertEqual(self._ledger_post(runner, headers, "/api/quote-sessions", request)["status"], 200)
-                    [brief_row] = self._ledger_brief_rows(request)
+                    edited = copy.deepcopy(request)
+                    edited["line_items"][0]["quantity"] = 5
+                    self._ledger_line(edited, "carpet-row")["quantity"] = 5
+                    self._ledger_sync(edited)
+                    self.assertEqual(self._ledger_post(runner, headers, "/api/quote-sessions", edited)["status"], 200)
+                    reopened = self.http_json(runner, "GET", f"/api/quote-sessions/{request['quote_session']['session_id']}")
+                    [brief_row] = self._ledger_brief_rows(self._ledger_reopened(request, reopened))
+                    self.assertEqual(brief_row["quantity"], 5)
                     self.assertEqual(brief_row["pricing_authority"]["price"], price)
-                    self.assertEqual(brief_row["pricing_basis_amount"], webapp.round_commercial_cents(5 * price))
+                    self.assertEqual(brief_row["pricing_basis_amount"], 72.00)  # 5 sqm x 14.40
 
     def test_ledger_m2_saved_exclusion_replacement_and_replay_never_revive_a_selection(self):
         price = koncept_catalog_sale_unit_price(self.LEDGER_CARPET)
@@ -44295,16 +44319,17 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
     def test_ledger_m3_incompatible_units_stay_unpriced_and_same_basis_controls_price(self):
         cases = [
-            # (label, section, text, quantity, row unit, catalogue id, priced?)
+            # (label, section, text, quantity, row unit, catalogue id, amount or False when not priced):
+            # 2 x 60.00 = 120.00, 2 x 14.40 = 28.80, 6 x 7.00 = 42.00, 3 x 30.80 = 92.40.
             ("pcs-to-sets", "Graphics", "Synthetic backlit letters for the fascia", 10, "pcs", "synthetic-graphics-synthetic-backlit-letters", False),
             ("nos-to-sqm", "Floors", "Synthetic carpet tile flooring across the full booth footprint", 2, "nos", self.LEDGER_CARPET, False),
             ("pcs-to-sqm", "Floors", "Synthetic carpet tile flooring across the full booth footprint", 2, "pcs", self.LEDGER_CARPET, False),
             ("lot-to-sqm", "Floors", "Synthetic carpet tile flooring across the full booth footprint", 1, "lot", self.LEDGER_CARPET, False),
             ("m-to-sqm", "Floors", "Synthetic carpet tile flooring across the full booth footprint", 6, "m", self.LEDGER_CARPET, False),
-            ("sets-to-sets", "Graphics", "Synthetic backlit letters for the fascia", 2, "sets", "synthetic-graphics-synthetic-backlit-letters", True),
-            ("sqm-to-sqm", "Floors", "Synthetic carpet tile flooring across the full booth footprint", 2, "sqm", self.LEDGER_CARPET, True),
-            ("m-to-m-length", "Floors", "Synthetic floor trim along the booth edge", 6, "m", "synthetic-floors-synthetic-floor-trim", True),
-            ("pcs-to-nos", "Structures", "Synthetic rigging point above the stand", 3, "pcs", "synthetic-structures-synthetic-rigging-point", True),
+            ("sets-to-sets", "Graphics", "Synthetic backlit letters for the fascia", 2, "sets", "synthetic-graphics-synthetic-backlit-letters", 120.00),
+            ("sqm-to-sqm", "Floors", "Synthetic carpet tile flooring across the full booth footprint", 2, "sqm", self.LEDGER_CARPET, 28.80),
+            ("m-to-m-length", "Floors", "Synthetic floor trim along the booth edge", 6, "m", "synthetic-floors-synthetic-floor-trim", 42.00),
+            ("pcs-to-nos", "Structures", "Synthetic rigging point above the stand", 3, "pcs", "synthetic-structures-synthetic-rigging-point", 92.40),
         ]
         with mock.patch.dict(os.environ, self._ledger_env(), clear=False), _PricingLedgerTimeoutProbe(self, LocalRunnerServer(), sink=_ledger_timeout_diagnostic_sink) as diagnostic:
             runner = diagnostic.runner
@@ -44328,7 +44353,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     self.assertEqual(self._ledger_price(self._ledger_brief_rows(confirmed), "unit-row"), expected)
                     if priced:
                         [row] = rows
-                        self.assertEqual(row["pricing_basis_amount"], webapp.round_commercial_cents(quantity * expected))
+                        self.assertEqual(row["pricing_basis_amount"], priced)
 
     def test_ledger_m3_analysis_claims_in_incompatible_units_never_price(self):
         with mock.patch.dict(os.environ, self._ledger_env(), clear=False), LocalRunnerServer() as runner:
@@ -44685,8 +44710,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         request["quote_session"]["draft_state"].pop("quoteDetails")
                         self._ledger_line(request, "matched-row")["tag"] = "Include"
                         self._ledger_sync(request, pricing_basis=basis)
-                        lookup = webapp.pricing_catalog_runtime_lookup_for_payload(request, request["profile_id"], auth_session=owner)
-                        price = webapp.pricing_reference_sale_unit_price(lookup[self.LEDGER_CARPET])
+                        price = koncept_catalog_sale_unit_price(self.LEDGER_CARPET)
 
                         def grant_state():
                             metadata = storage._read_quote_session_metadata_for_workspace(session_id)[0]
@@ -44887,7 +44911,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             return line
 
         self.assertEqual(generated("sets").match_status, "matched")
-        self.assertEqual(generated("sets").amount, webapp.round_commercial_cents(10 * koncept_catalog_sale_unit_price(letters)))
+        self.assertEqual(generated("sets").amount, 600.00)  # 10 sets x 60.00
         # Defence in depth: a brief that reached the generator with 10 pieces never prices them as 10 sets.
         for unit in ("pcs", "nos", "sqm", "lot", ""):
             with self.subTest(unit=unit):
@@ -44951,8 +44975,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     line.pop(key, None)
                 self._ledger_line(request, "matched-row")["tag"] = "Include"
                 self._ledger_sync(request, pricing_basis=basis)
-                lookup = webapp.pricing_catalog_runtime_lookup_for_payload(request, request["profile_id"], auth_session=owner)
-                price = webapp.pricing_reference_sale_unit_price(lookup[self.LEDGER_CARPET])
+                price = koncept_catalog_sale_unit_price(self.LEDGER_CARPET)
                 with LocalRunnerServer() as runner:
                     def post(session, path, body):
                         self.reset_rate_limit_state()
@@ -47085,7 +47108,7 @@ process.stdout.write("ok");
         [quantity_item] = webapp.normalize_line_items(changed_quantity)
         self.assertEqual(quantity_item["pricing_authority"]["variant"], "catalog")
         self.assertEqual(quantity_item["pricing_authority"]["context"], authority["context"])
-        self.assertEqual(quantity_item["pricing_basis_amount"], round(99 * authority["price"], 2))
+        self.assertEqual(quantity_item["pricing_basis_amount"], 1425.60)  # 99 sqm x 14.40
 
         changed_description = copy.deepcopy(changed_quantity)
         changed_description["line_items"][0]["description"] = "A different admitted row"
@@ -47410,7 +47433,7 @@ process.stdout.write("ok");
         quantity_only["line_items"][0]["quantity"] = 99
         [quantity_row] = webapp.normalize_line_items(quantity_only)
         self.assertEqual(quantity_row["pricing_authority"]["variant"], "catalog")
-        self.assertEqual(quantity_row["pricing_basis_amount"], round(99 * catalog_item["pricing_authority"]["price"], 2))
+        self.assertEqual(quantity_row["pricing_basis_amount"], 1425.60)  # 99 sqm x 14.40
 
     def test_run637_server_rejects_authority_aliases_and_non_decimal_values(self):
         payload = valid_payload()
@@ -49761,7 +49784,6 @@ class PricingDraftG3Regression(unittest.TestCase):
         current_digest = reference["detail"]["digest_sha256"]
         self.bind_test_snapshot(payload, reference)
         rows = []
-        expected_prices = []
         for index in range(8):
             catalog_item = list(catalog.values())[index] if index < 4 else None
             row = {
@@ -49799,14 +49821,14 @@ class PricingDraftG3Regression(unittest.TestCase):
             elif index == 2:
                 row["pricing_authority"] = {"variant": "none"}
             rows.append(row)
-            if catalog_item:
-                expected_prices.append(webapp.pricing_reference_sale_unit_price(catalog_item))
 
         parsed = {"line_items": rows, "quote_basis_sections": [], "analysis_findings": []}
         normalized = webapp.normalize_ai_draft(parsed, payload)
         self.assertEqual(len(normalized["line_items"]), 8)
         exact_rows = normalized["line_items"][:4]
-        for row, expected_price in zip(exact_rows, expected_prices):
+        # (rate, 2 x rate) of each catalogue row, in the order of the price list above.
+        for row, (expected_price, expected_amount) in zip(
+                exact_rows, ((40.00, 80.00), (120.00, 240.00), (210.00, 420.00), (320.00, 640.00)), strict=True):
             self.assertEqual(row["pricing_authority"]["variant"], "catalog")
             self.assertEqual(row["pricing_authority"]["currency"], reference["detail"]["currency"])
             self.assertEqual(row["pricing_authority"]["catalog_source"], reference["source"])
@@ -49814,8 +49836,7 @@ class PricingDraftG3Regression(unittest.TestCase):
             self.assertEqual(row["pricing_authority"]["catalog_item_id"], row["pricing_keyword"])
             self.assertEqual(row["pricing_authority"]["price"], expected_price)
             self.assertEqual(row["effective_unit_price"], expected_price)
-            self.assertEqual(row["pricing_basis_amount"], expected_price * 2)
-            self.assertNotEqual(row["effective_unit_price"], 987654.32)
+            self.assertEqual(row["pricing_basis_amount"], expected_amount)
         for row in normalized["line_items"][4:]:
             self.assertIn(row["pricing_authority"]["variant"], {"none", "historical"})
             self.assertEqual(row["status"], "unmatched")
