@@ -12,7 +12,7 @@ from unittest import mock
 
 from tests import test_webapp as existing
 from tests.gateway_test_support import (install_mock_responses_transport, json_response,
-    FixtureHttpResponse, responses_envelope, revise_line_reply, synthetic_configuration)
+    FixtureHttpResponse, responses_envelope, revise_line_reply)
 from tests.test_basis_source_provenance import CATALOG
 from tests.test_openai_draft_request_contract import synthetic_image
 

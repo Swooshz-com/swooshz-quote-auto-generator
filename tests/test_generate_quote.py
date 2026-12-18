@@ -1000,6 +1000,24 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         self.assertEqual(args.template, KONCEPT_CATALOG)
         self.assertEqual(args.layout_template, KONCEPT_LAYOUT)
 
+    def test_workbook_reader_stops_at_the_last_spreadsheet_column(self):
+        def read(reference):
+            with tempfile.TemporaryDirectory() as temporary:
+                workbook = Path(temporary) / "synthetic.xlsx"
+                with zipfile.ZipFile(workbook, "w") as archive:
+                    archive.writestr("xl/worksheets/sheet1.xml", (
+                        f'<worksheet xmlns="{NS_MAIN[1:-1]}"><sheetData><row r="1"><c r="{reference}"><v>7</v></c>'
+                        "</row></sheetData></worksheet>"
+                    ))
+                return quote.read_first_sheet_rows_with_numbers(workbook)
+
+        # XFD is the last column a spreadsheet has (16,384).
+        [(row_number, values)] = read("XFD1")
+        self.assertEqual((row_number, len(values), values[-1]), (1, 16_384, 7))
+        for reference in ("XFE1", "ZZZ1"):
+            with self.subTest(reference=reference), self.assertRaisesRegex(ValueError, "exceeds XLSX limits"):
+                read(reference)
+
     def test_xlsx_catalog_builder_collapses_continuation_rows(self):
         rows = [
             [1, None, "Booth Structure"],
@@ -5398,7 +5416,7 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         )
         self.assertEqual(lines[0].match_status, "matched")
         self.assertEqual(lines[0].matched_price.pricing_id, catalog.pricing_id)
-        self.assertEqual(lines[0].amount, quote.round_commercial_cents(2 * catalog.sale_unit_price))
+        self.assertEqual(lines[0].amount, 28.80)  # 2 sqm x 14.40
 
         stale = copy.deepcopy(item)
         stale["pricing_authority"]["catalog_item_id"] = "different-item"

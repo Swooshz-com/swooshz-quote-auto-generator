@@ -203,8 +203,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      owner's OK to drop it. An empty list needs no record. Cut the next live
      fix from live's commit, never from the release before it.
    - Keep the branch or tag on GitHub that holds live's commit for as long as
-     live runs it: the steps above read that commit, and GitHub may drop one
-     that no branch or tag holds.
+     live runs it or can be rolled back to it, which is while its image is kept
+     as the current or the previous one (step 9). The steps above read that
+     commit, after a rollback too, and GitHub may drop one that no branch or
+     tag holds.
 
 2. **Build.** Make the archive from a clean worktree, never the primary
    checkout, then build on the server. The archive keeps LF line endings and

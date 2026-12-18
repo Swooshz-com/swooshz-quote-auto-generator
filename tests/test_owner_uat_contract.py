@@ -91,8 +91,7 @@ class OwnerUatContractTest(unittest.TestCase):
                 self.assertEqual(outcome['selections'], [{'source_basis_line_id': 'selected-row', 'status': 'selected'}])
                 admitted = outcome['line_items']
                 self.assertEqual(admitted[0]['pricing_authority']['variant'], 'catalog')
-                self.assertEqual(admitted[0]['pricing_authority']['price'], webapp.pricing_reference_sale_unit_price(catalog))
-                self.assertNotEqual(admitted[0]['pricing_authority']['price'], 999999)
+                self.assertEqual(admitted[0]['pricing_authority']['price'], 14.40)  # 12.00 x 1.20, never the 999999 the click claims
 
     def test_rendered_selection_fx_reload_and_current_xlsx(self):
         with owned_browser_evidence_directory() as evidence_root:

@@ -2,10 +2,12 @@ import contextlib
 import datetime as dt
 import json
 import sqlite3
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.test_webapp import require_node
 from webapp.forensics import ForensicStore
 from webapp import server as webapp
 
@@ -110,6 +112,72 @@ class Pr140SevenBlockerRegressionTest(unittest.TestCase):
         self.assertIn("state.feedbackContext = null", transition)
         self.assertIn("loadFeedbackContext()", transition)
         self.assertIn("currentGenerationContext", feedback)
+
+    def test_feedback_sent_while_a_quote_is_loading_waits_and_links_that_quote(self):
+        script = r"""
+const assert = require("assert");
+const source = require("fs").readFileSync("webapp/static/app.js", "utf8");
+function pageFunction(name) {
+  const found = new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}$`, "m").exec(source);
+  assert(found, `app.js has no function ${name}`);
+  return found[0];
+}
+const field = (value = "") => ({ value, hidden: true, textContent: "", checked: false, disabled: false, focus() {} });
+const state = { csrfToken: "synthetic", csrfHeaderName: "X-CSRF", feedbackContextRequestId: 0, feedbackContext: null,
+  feedbackContextLoadPromise: null, activeSidePanel: "output" };
+const elements = Object.fromEntries(["feedbackModal", "feedbackStatus", "feedbackLinkContext", "feedbackIncludeLink",
+  "feedbackShortTitle", "feedbackMessage", "feedbackCategory", "feedbackExpectedResult", "feedbackActualResult",
+  "feedbackReproductionSteps", "feedbackImpact", "feedbackManualReference", "submitFeedbackButton", "feedbackButton",
+].map((name) => [name, field()]));
+elements.feedbackForm = { reportValidity: () => true };
+const window = { innerWidth: 1440, location: { pathname: "/" } };
+const jsonFromResponse = async (response) => response.data;
+const recoverFromAuthenticationResponse = async () => false;
+const genericFailureMessages = () => ["synthetic failure"];
+const stringifyPricingReferenceJson = (payload) => JSON.stringify(payload);
+const lookups = [];
+const sent = [];
+const fetch = (url, options) => {
+  if (url === "/api/feedback") {
+    sent.push(JSON.parse(options.body));
+    return Promise.resolve({ ok: true, data: { support_reference: "support-synthetic" } });
+  }
+  assert(url.startsWith("/api/feedback/context?"), url);
+  return new Promise((resolve) => lookups.push((context) => resolve({ ok: true, data: { context } })));
+};
+eval(["safeQuoteSessionId", "safeGenerationRunId", "currentGenerationContext", "transitionGenerationContext",
+  "feedbackBrowserFamilyMajor", "feedbackViewportBucket", "fetchPostJsonResponse", "loadFeedbackContext",
+  "submitFeedback", "showFeedbackModal", "hideFeedbackModal"].map(pageFunction).join("\n"));
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+(async () => {
+  transitionGenerationContext("quote-first", "run-first-123456");
+  const firstOpen = showFeedbackModal();
+  lookups[0]({ link_type: "generation_run", run_id: "run-first-123456", session_id: "quote-first", label: "First" });
+  await firstOpen;
+  assert.strictEqual(state.feedbackContext.session_id, "quote-first");
+  hideFeedbackModal();
+
+  transitionGenerationContext("quote-second", "");
+  showFeedbackModal();
+  assert.strictEqual(lookups.length, 2);
+  elements.feedbackShortTitle.value = "Synthetic title";
+  elements.feedbackMessage.value = "Sent while the second quote is still loading.";
+  const submitted = submitFeedback({ preventDefault() {} });
+  await settle();
+  assert.strictEqual(sent.length, 0, "feedback was sent before the open quote had loaded");
+
+  lookups[1]({ link_type: "quote_session", run_id: "", session_id: "quote-second", label: "Second" });
+  await submitted;
+  assert.strictEqual(sent.length, 1);
+  assert.deepStrictEqual([sent[0].session_id, sent[0].run_id, sent[0].link_choice], ["quote-second", "", "automatic"]);
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+        completed = subprocess.run(
+            [require_node(self), "-e", script], cwd=str(ROOT), text=True, encoding="utf-8",
+            capture_output=True, check=False, timeout=60,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
     def test_feedback_retention_deletes_mixed_feedback_run_audits(self):
         store = self.store()

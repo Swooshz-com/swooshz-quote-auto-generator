@@ -736,22 +736,61 @@ status 2 and a support reference before the port opens. With any other value not
 composed, no thread starts and no extra database read happens.
 
 The runner is one background thread that starts once the port is bound. It claims jobs
-one at a time, looks again 5 seconds after finding none, and expires requests past
-their deadline at the start and every 5 minutes. Every step error is logged with a
-support reference, its v1 code if it has one, and no content. A failed job that may run
+one at a time and expires requests past their deadline at the start and, while it is
+awake, every 5 minutes. For its first 10 minutes it looks again 5 seconds after finding
+nothing, since the process it replaces may still queue or give back a job. After that it
+sleeps until a command in this process queues a job, the next job or request deadline,
+or one hour, so an idle hosted database can sleep. The service's and the runner's
+database connections give up after 10 seconds when connecting, 30 seconds on one
+statement and about 30 seconds on a silent server; the staff app's connections are
+unchanged. Every step error is logged with a support reference, its v1 code if it has
+one, and no content. A failed job has one support reference, the same on every poll
+and in its `quote_service_job_failed` log entry. A failed job that may run
 again waits first, whichever process takes it: at least 5 seconds after its first try
 and 10 after its second, and it keeps its running slot meanwhile. An error outside a
 job, such as a lost database, is logged too, and the runner looks again after a wait
 that grows from 5 to 60 seconds. An error that cannot be logged leaves one line on
 stderr and stops nothing. `SQAG_QUOTE_API_MAX_RUNNING_JOBS` (1 to 8, default 1) bounds the jobs
 running at once across every process on the same database; another value refuses
-startup. When the server closes, the job in hand finishes first, for up to the
-15-minute lease; a process killed outright leaves its job to the lease, which another
-claim recovers without repeating a send whose outcome is unknown.
+startup. A container stop (SIGTERM) first stops the runner: it claims nothing more and
+starts no paid call. The job in hand may finish for up to 8 seconds; then it is given
+back at once, or, if its paid call is out, it fails with RECOVERY_REQUIRED, since the
+answer is lost and the call is never sent again. The process then ends as it did
+before. A process killed outright leaves its job to the 15-minute lease, which another
+claim recovers without repeating a send whose outcome is unknown. Startup refuses the
+switch when no AI provider key is set, since every job needs the paid draft.
 
 The service admits no staff caller and its runner ends staff jobs at claim with
-AUTH_REQUIRED. The cleanups of abandoned uploads and results are not composed: they need
-the maintenance role, which the web process must not hold. No command runs them yet.
+AUTH_REQUIRED. The clean-up is not composed: it needs the maintenance role, which the
+web process must not hold. An operator runs `scripts/clean_up_quote_api.py` (see
+[Clean-up](#clean-up)).
+
+## Clean-up
+
+`python scripts/clean_up_quote_api.py` lists what the Quotation API no longer needs and,
+with `--apply`, deletes it. It connects as `sqag_maintenance` through
+`SQAG_MAINTENANCE_DATABASE_URL`, uses the app's object storage settings, and refuses to
+start without migration 020. Its report holds counts and sizes only, never a file name
+or client text. Exit status 0 is done, 1 is an applied run that left something to retry,
+2 is refused (with a fixed reason). Nothing runs it on a schedule yet: how often it
+runs is set when the switch goes on.
+
+- **Records:** service events and provider send records older than 90 days (owner
+  decision INT-SQAG-202612130013). A send record stays while its job may still run.
+- **Files:** a request's uploads once `uploads_expire_at` is an hour past, and its result
+  files once `expires_at` is an hour past, never while a job of the request is queued or
+  running. Uploads that never became a request go once their write can no longer land.
+  When an upload goes, the client's own file name goes with it. Files on another bucket
+  are counted and left. A delete the storage never answered is reported and sent again
+  only with `--retry-unconfirmed`.
+- **Work folders:** the render folder a killed job left on this computer, once its
+  lease is an hour past. Anything else in the work folder is counted as unknown and left.
+- **Holds:** `--hold WORKSPACE REQUEST` keeps every file of one request until
+  `--release WORKSPACE REQUEST`.
+
+`--only records`, `--only files` or `--only work-folders` runs one part. When a request
+expires the service already drops its notes, quote details, basis, prices, result, client
+reference and the names of its designs; ids, states and times stay.
 
 ## Persisted admission primitives, disabled
 
@@ -776,8 +815,8 @@ if the outer owner catches the error and commits. The trusted audit sink must
 enlist in that same transaction; without one every charge is refused as 503. The
 production sink is the service event log (migration 018): each charge writes one
 `quota.charged` event with the tenant and caller ids, never policy or credential
-content. Events and AI-call records are to be kept 90 days (owner decision
-INT-SQAG-202612130013); no cleanup job exists yet. The quote service charges
+content. Events and AI-call records are kept 90 days (owner decision
+INT-SQAG-202612130013); the [clean-up](#clean-up) deletes them after that. The quote service charges
 after authority and replay checks and in the same transaction as its receipt, so
 a replay is never charged. Resource ownership resolution and dispatch/publication/
 delivery fences beyond the quote service remain enablement blockers.

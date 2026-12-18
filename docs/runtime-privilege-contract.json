@@ -555,6 +555,12 @@
       "sequence_no": 18,
       "sha256": "0e76c605779c33e55341becb8f530885509223c95f33d9705ecfc0c039731937",
       "tables": ["sqag_quote_generation_admissions"]
+    },
+    {
+      "path": "migrations/020_quote_api_cleanup_grants_postgres.sql",
+      "sequence_no": 19,
+      "sha256": "b2ef3770bb48214db9c0a739280af13436da3765f2c4c6d6304c9680ebc08eee",
+      "tables": []
     }
   ],
   "database_privileges": {
@@ -662,8 +668,8 @@
       ]
     },
     "sqag_quote_job_authority": {"privileges": ["SELECT"]},
-    "sqag_quote_api_spend_attempts": {"privileges": ["SELECT"]},
-    "sqag_quote_api_events": {"privileges": ["SELECT"]}
+    "sqag_quote_api_spend_attempts": {"privileges": ["SELECT", "DELETE"]},
+    "sqag_quote_api_events": {"privileges": ["SELECT", "DELETE"]}
   },
   "runtime_forbidden_tables": {
     "sqag_quote_upload_cleanup": {"reason": "maintenance-only private upload hold and deletion state"},
@@ -882,6 +888,9 @@
       "UPDATE": [
         "abandoned_at"
       ]
-    }
+    },
+    "sqag_quote_upload_files": {"UPDATE": ["display_name"]},
+    "sqag_quote_requests": {"SELECT": ["workspace_id", "request_id", "uploads_expire_at", "expires_at"]},
+    "sqag_quote_jobs": {"SELECT": ["workspace_id", "job_id", "request_id", "state"]}
   }
 }

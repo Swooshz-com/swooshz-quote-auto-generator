@@ -98,7 +98,6 @@ class BasisQuantityRetentionTest(unittest.TestCase):
         self.enterContext(mock.patch.object(server, "append_ai_attempt_telemetry"))
         self.enterContext(mock.patch.object(server, "profile_defaults_source_for_payload",
                                            return_value=SimpleNamespace(config={"label": "Synthetic exhibition"})))
-        self.enterContext(mock.patch.object(server, "profile_prompt_summary", return_value={}))
         self.enterContext(mock.patch.object(server, "pricing_reference_section_names_for_payload", return_value=[]))
         self.enterContext(mock.patch.object(server, "prompt_catalog_for_payload", return_value=server.PromptCatalog([], 0)))
         self.enterContext(mock.patch.object(server, "catalog_visual_image_entries_for_payload", return_value=[]))
