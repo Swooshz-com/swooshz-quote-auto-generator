@@ -12,12 +12,15 @@ const graphic = "synthetic-graphics-synthetic-printed-wall-graphic";
 const scenario = { raw: {
   analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
   quote_basis_sections: [
-    { id: "synthetic-floors", title: "Synthetic Floors", lines: [{ id: "vo-carpet", tag: "Include", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", confidence_pct: 95, pricing_keyword: carpet }] },
+    { id: "synthetic-floors", title: "Synthetic Floors", lines: [{ id: "vo-carpet", tag: "Include", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", confidence_pct: 95, pricing_keyword: carpet },
+      // Not in the catalogue: its price is left for later, on a receipt signed for its owner's quote.
+      { id: "vo-edging", tag: "Include", text: "Curved lounge edging with inlay", quantity: 4, unit: "nos", confidence_pct: 90, pricing_keyword: "" }] },
     { id: "synthetic-graphics", title: "Synthetic Graphics", lines: [{ id: "vo-graphic", tag: "Include", text: "sqm synthetic printed wall graphic", quantity: 12, unit: "sqm", confidence_pct: 95, pricing_keyword: graphic }] },
   ],
   line_items: [
     { source_basis_line_id: "vo-carpet", section: "Synthetic Floors", description: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", pricing_keyword: carpet },
     { source_basis_line_id: "vo-graphic", section: "Synthetic Graphics", description: "sqm synthetic printed wall graphic", quantity: 12, unit: "sqm", pricing_keyword: graphic },
+    { source_basis_line_id: "vo-edging", section: "Synthetic Floors", description: "Curved lounge edging with inlay", quantity: 4, unit: "nos", pricing_keyword: "" },
   ],
 } };
 const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
@@ -287,9 +290,11 @@ try {
   await run.openDashboardQuote(admin, copyId);
   seen = await view(admin);
   const copyOutput = await admin.evaluate(() => ({ errors: state.outputErrors.length,
-    prices: state.outputRows.map((row) => [row.source_basis_line_id, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row)]) }));
+    prices: state.outputRows.map((row) => [row.source_basis_line_id, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row)]),
+    later: state.outputRows.filter(outputPricingIsDeferred).map((row) => row.source_basis_line_id) }));
   assert(await admin.evaluate(() => state.quoteViewOnly === false) && seen.panel === "output" && seen.rail.output === "open"
-    && !copyOutput.errors && copyOutput.prices.some(([, variant, price]) => variant === "catalog" && price > 0),
+    && !copyOutput.errors && copyOutput.prices.some(([, variant, price]) => variant === "catalog" && price > 0)
+    && copyOutput.later.join() === "vo-edging",
     "the copy of another user's quote does not open as the admin's own quote at Output, priced", { seen, copyOutput });
   assert((await detail(operator, generatedId)).session.exports.xlsx.sha256 === before.generated.session.exports.xlsx.sha256,
     "duplicating changed the source quote's file");

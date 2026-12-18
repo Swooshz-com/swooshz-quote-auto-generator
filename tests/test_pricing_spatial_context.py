@@ -863,6 +863,100 @@ function setup(count, ordinary = 0, version = baseline) {
                 self.assertEqual(result['selections'][0]['reason'], reason)
                 self.assertIsNone(self.fixture._ledger_price(result['line_items'], 'selected-row'))
 
+    def copied_offer_request(self):
+        """A saved quote with a line to price later, and the request its Duplicate sends."""
+        payload, _ = self.fixture._owner_possible_match_payload(False, 'Synthetic kinetic sculpture')
+        payload['quote_session'] = {'session_id': 'quote-copied-source'}
+        row = payload['line_items'][0]
+        row.update(section='Special Effects', quantity=2, unit='nos')
+        row['pricing_authority'] = webapp.build_pricing_authority('none', row)
+        line = {'id': row['source_basis_line_id'], 'tag': 'Custom', 'text': row['description'],
+                'custom_pricing': True, 'quantity': 2, 'unit': 'nos'}
+        payload['quote_basis_sections'] = [{'id': 'special-effects', 'title': 'Special Effects', 'lines': [line]}]
+        payload['quote_basis'] = webapp.quote_basis_from_sections(payload['quote_basis_sections'])
+        [offered] = webapp.project_deferred_pricing(payload, [row], offer=True)
+        token = offered['unmatched_pricing_offer']
+        webapp.LocalSqagStorage().create_or_update_quote_session(payload)
+        copied = copy.deepcopy(payload)
+        copied['quote_session'] = {'session_id': 'quote-copied-copy'}
+        copied['copied_pricing_offers'] = {
+            'session_id': 'quote-copied-source', 'quote_basis_sections': copy.deepcopy(payload['quote_basis_sections']),
+            'line_items': [copy.deepcopy(offered)],
+        }
+        return copied, token
+
+    def test_copied_quote_gets_its_own_price_later_offer_only_for_a_proven_source_receipt(self):
+        # Duplicate Quote (#445): an offer is signed for its own quote, so the copy gets one signed for itself.
+        copied, token = self.copied_offer_request()
+        offers = webapp.copied_pricing_offers(copied)
+        self.assertEqual(list(offers), [token])
+        own = offers[token]
+        self.assertRegex(own, r'^[a-f0-9]{64}$')
+        self.assertNotEqual(own, token)
+        # The copy's offer holds in the copy and nowhere else; the source's still does not hold in the copy.
+        confirmed = copy.deepcopy(copied)
+        confirmed['quote_basis_sections'][0]['lines'][0]['custom_confirmed'] = True
+        confirmed['quote_basis'] = webapp.quote_basis_from_sections(confirmed['quote_basis_sections'])
+        for session_id, receipt, holds in (('quote-copied-copy', own, True), ('quote-copied-copy', token, False),
+                                           ('quote-copied-source', own, False), ('quote-copied-source', token, True)):
+            confirmed['quote_session']['session_id'] = session_id
+            confirmed['line_items'][0]['deferred_pricing'] = receipt
+            with self.subTest(session_id=session_id, holds=holds):
+                [row] = webapp.normalize_line_items_for_final_brief(confirmed)
+                self.assertEqual(row.get('deferred_pricing'), receipt if holds else None)
+                self.assertNotIn('approved_quote_amount', row)
+        # A line already left for later is proven by the receipt it took up.
+        taken_up = copy.deepcopy(copied)
+        evidence = taken_up['copied_pricing_offers']['line_items'][0]
+        evidence['deferred_pricing'] = evidence.pop('unmatched_pricing_offer')
+        self.assertEqual(webapp.copied_pricing_offers(taken_up), offers)
+
+    def test_copied_quote_gets_no_offer_for_a_receipt_its_source_does_not_hold(self):
+        copied, token = self.copied_offer_request()
+        self.assertTrue(webapp.copied_pricing_offers(copied))
+
+        def evidence(request):
+            return request['copied_pricing_offers']['line_items'][0]
+
+        def changed_words(request):
+            evidence(request)['description'] = 'Synthetic kinetic mobile'
+            evidence(request)['pricing_authority'] = webapp.build_pricing_authority('none', evidence(request))
+            request['copied_pricing_offers']['quote_basis_sections'][0]['lines'][0]['text'] = 'Synthetic kinetic mobile'
+
+        def changed_quantity(request):
+            evidence(request)['quantity'] = 3
+            evidence(request)['pricing_authority'] = webapp.build_pricing_authority('none', evidence(request))
+            request['copied_pricing_offers']['quote_basis_sections'][0]['lines'][0]['quantity'] = 3
+
+        def another_quote(request):
+            other = copy.deepcopy(copied)
+            other.pop('copied_pricing_offers')
+            other['quote_session'] = {'session_id': 'quote-copied-other'}
+            webapp.LocalSqagStorage().create_or_update_quote_session(other)
+            request['copied_pricing_offers']['session_id'] = 'quote-copied-other'
+
+        refused = {
+            'forged': lambda request: evidence(request).update(unmatched_pricing_offer='0' * 64),
+            'no receipt': lambda request: evidence(request).pop('unmatched_pricing_offer'),
+            'changed words': changed_words,
+            'changed quantity': changed_quantity,
+            'priced row': lambda request: evidence(request).update(unit_price_override=5),
+            'signed for another quote': another_quote,
+            'a quote that does not exist': lambda request: request['copied_pricing_offers'].update(session_id='quote-copied-missing'),
+            'the copy naming itself': lambda request: request['copied_pricing_offers'].update(session_id='quote-copied-copy'),
+            'no source': lambda request: request['copied_pricing_offers'].pop('session_id'),
+            'rows that are no rows': lambda request: request['copied_pricing_offers'].update(line_items=['x', None, 3]),
+            'no request': lambda request: request.pop('copied_pricing_offers'),
+        }
+        for name, change in refused.items():
+            request = copy.deepcopy(copied)
+            change(request)
+            with self.subTest(name):
+                self.assertEqual(webapp.copied_pricing_offers(request), {})
+        # Only a Duplicate's request (keep_rows_as_sent) is answered with offers.
+        self.assertIsNone(webapp.price_line_items(copied).copied_offers)
+        self.assertEqual(list(webapp.price_line_items(copied, keep_rows=True).copied_offers), [token])
+
     def test_deferred_pricing_binds_scope_measurements_session_and_current_catalogue(self):
         payload, _ = self.fixture._owner_possible_match_payload(False, 'Synthetic kinetic sculpture')
         payload['quote_session'] = {'session_id': 'quote-deferred-synthetic'}

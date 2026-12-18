@@ -19340,8 +19340,9 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     if (!copied) return false;
     if (copied.error !== undefined) {
       if (!state.isPageUnloading) {
+        // Not once the person has signed out or is asked to sign in again: the page is then no longer this copy's.
+        if (operationIsCurrent()) dropRefusedCopy();
         clearDashboardOperation();
-        dropRefusedCopy();
         dashboardRestoreError(copied.error || "The duplicated quote could not be saved.", "INTERNAL_ERROR");
       }
       return false;
