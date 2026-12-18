@@ -25510,10 +25510,15 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertNotIn('<strong class="basis-quantity-pill">36 sqm</strong>', js)
         basis_renderer = js[js.index("function renderQuoteBasisMessage("):]
         basis_renderer = basis_renderer[:basis_renderer.index("\nfunction ")]
-        self.assertIn('${["Matched", "Review", "Unmatched"].map((group) =>', basis_renderer)
+        self.assertIn('const BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"]);', js)
+        self.assertIn("${groups.map(({ group, sections: shownSections }) =>", basis_renderer)
         self.assertIn('class="basis-review-grid" aria-label="${group}"', basis_renderer)
         self.assertIn('<h4>${group}</h4>', basis_renderer)
-        self.assertIn('reviewLineEntries.filter((entry) => entry.group === group)', basis_renderer)
+        # The card and Confirm's jump take their order from one function (#569).
+        unresolved = js[js.index("function firstUnresolvedBasisLineRef("):]
+        unresolved = unresolved[:unresolved.index("\nfunction ")]
+        for reader in (basis_renderer, unresolved):
+            self.assertIn("basisGroupsAsShown(", reader)
         self.assertNotIn("Assumption", js)
         self.assertIn(">Re<", js)
         self.assertNotIn('appendChatMessage("assistant", renderQuoteBasisMessage(state.quoteBasis, data.source)', js)
@@ -25541,7 +25546,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertIn(".basis-confidence-pill", css)
         self.assertIn("AI confidence", js)
         self.assertIn("AI confidence level in quote basis line", js)
-        self.assertIn("basisTotalLineCount(reviewSections)", js)
+        self.assertIn("basisTotalLineCount(groups.flatMap(", js)
         self.assertIn("Total lines:", js)
         self.assertIn(".basis-line-custom .basis-line-icon::before {\n  content: \"\\2713\";\n}", css)
         self.assertNotIn('content: "$";', css)
@@ -25562,7 +25567,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertIn("quoteBasisSections", js)
         self.assertIn("normalizeQuoteBasisSections", js)
         self.assertIn("quote_basis_sections", js)
-        self.assertIn('${["Matched", "Review", "Unmatched"].map((group) =>', js)
+        self.assertIn('BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"])', js)
         self.assertNotIn("Assumption", js)
         self.assertIn("Resolve all review lines before confirming quotation basis.", js)
         self.assertNotIn("Ask For Changes", html)
@@ -31775,6 +31780,7 @@ function normalizeQuoteBasisSections() { return state.quoteBasisSections; }
 function basisLineIsInformationalDimension() { return false; }
 
 let basisPricingIndex = null;
+const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
 function basisAnalysisReferenceIsCurrent() { return false; }
 eval([
   "normalizeAnalysisMode",
@@ -31790,6 +31796,7 @@ eval([
   "basisPricingRow",
   "basisUnmatchedOffer",
   "basisPricingGroup",
+  "basisGroupsAsShown",
   "detectedBoothSizeText",
   "knownDetailsSizeProposalHtml",
   "quoteBasisHeaderHtml",
@@ -31916,6 +31923,7 @@ function renderAnalysisFindings() { return ""; }
 function setDownloadFiles() { state.downloadFile = null; }
 function markOutputRowsDirty() { state.downloadFile = null; }
 let basisPricingIndex = null;
+const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
 const catalogueReferenceKeyIndexes = new WeakMap();
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 // The shown rule size uses the same unit list and floor pattern as the app.
@@ -31989,6 +31997,7 @@ eval([
   "originalBasisLineForPricing",
   "basisUnmatchedOffer",
   "basisPricingGroup",
+  "basisGroupsAsShown",
   "basisRowsBySourceId",
   "basisLinesBySourceId",
   "withBasisPricingIndex",
@@ -45667,7 +45676,10 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
     def test_static_repeated_clarification_blockers_keep_clarification_ui(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("openBlockingClarifications(data.blocking_clarification_questions", js)
-        self.assertIn("if (Array.isArray(data.blocking_clarification_questions) && data.blocking_clarification_questions.length)", js)
+        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569).
+        for owner in ("async function handleDraftBasis(", "async function resumeSavedJob("):
+            body = js[js.index(owner):]
+            self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", body[:body.index("\n}\n")])
         self.assertIn("const hasFinalBasis", js)
         self.assertIn("if (options.finalAfterClarifications && !hasFinalBasis)", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)
