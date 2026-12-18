@@ -20297,7 +20297,9 @@ function analysisInputSignature(analysisMode) {
     sizeDecision: state.knownDetailsSize?.decision || null,
     feedback: state.pendingFeedback,
     answers: (state.blockingClarificationQuestions || []).map((question) => [question.question, question.answer || ""]),
-    draft: [quoteBasisPersistenceProjection().quote_basis_sections, state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems],
+    // Items by what staff set; the prices the page works out again on a refresh are left out.
+    draft: [quoteBasisPersistenceProjection().quote_basis_sections, (state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems)
+      .map((item) => [item.source_basis_line_id, item.section, item.description, item.quantity, item.unit, item.pricing_keyword])],
   }));
 }
 
@@ -20308,11 +20310,15 @@ function keptDraftJobForPage(analysisMode = null) {
   if (!job) return null;
   const asked = analysisInputSignature(analysisMode ?? job.analysisMode);
   if (asked && job.inputSignature === asked) return job;
+  dropChangedDraftJob();
+  return null;
+}
+
+function dropChangedDraftJob() {
   clearActiveJob();
   // The kept job's message goes with it. This one is its own, so the analysis that starts next does not clear it.
   renderMessages([], "", { source: "analysis" });
   renderMessages([ANALYSIS_INPUTS_CHANGED_MESSAGE], "warn", { source: "analysis_inputs" });
-  return null;
 }
 
 // The Quote Basis step as it was before an analysis that left nothing to use.
@@ -21117,6 +21123,15 @@ async function resumeSavedJob() {
     return;
   }
   if (activeJob.type === "draft") {
+    // Staff can change the files or details only once the page stopped asking for a kept job; a refresh after that
+    // does not use it either. A page that cannot tell its files apart yet (an earlier job, files still loading) goes on.
+    const asked = analysisInputSignature(activeJob.analysisMode);
+    if (activeJob.inputSignature && asked && asked !== activeJob.inputSignature) {
+      dropChangedDraftJob();
+      showQuoteBeforeAnalysis();
+      syncControlStates();
+      return;
+    }
     const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot();
     state.isAnalysisRunning = true;
     state.isGenerating = false;

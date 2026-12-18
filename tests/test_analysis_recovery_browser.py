@@ -26,6 +26,7 @@ CHECKS = (
     'lostStartAnswerAndNoStatusKeepsTheJob',
     'keptJobInputsChanged:imageReplacedThenNext',
     'keptJobInputsChanged:imageAddedThenReAnalyse',
+    'keptJobInputsChanged:imageAddedThenRefresh',
     'keptJobInputsChanged:knownDetailsThenReAnalyse',
     'keptJobInputsChanged:clarificationAnswer',
     'keptJobUnchanged:clarificationAnswer',
@@ -101,7 +102,7 @@ const outputRowsToLineItems = (rows) => rows;
 const unreadDraftJob = () => state.activeJob;
 const clearActiveJob = () => { state.activeJob = null; };
 const renderMessages = (texts, tone, options) => { if (texts.length) messages.push([texts[0], tone, options.source]); };
-eval(["normalizeAnalysisMode", "changeDigest", "analysisInputSignature", "keptDraftJobForPage"].map(extractFunction).join("\n"));
+eval(["normalizeAnalysisMode", "changeDigest", "analysisInputSignature", "keptDraftJobForPage", "dropChangedDraftJob"].map(extractFunction).join("\n"));
 
 const base = analysisInputSignature("standard");
 assert.match(base, /^[0-9a-f]{16}$/);
@@ -117,6 +118,10 @@ const changes = {
   basis: () => { state.quoteBasisSections = [{ id: "s", lines: [{ id: "counter" }] }]; },
   items: () => { state.lineItems = [{ source_basis_line_id: "carpet", quantity: 40 }]; },
 };
+// A price the page works out again is not an analysis input.
+state.lineItems = [{ ...state.lineItems[0], effective_unit_price: 14.4 }];
+assert.strictEqual(analysisInputSignature("standard"), base);
+state.lineItems = [{ source_basis_line_id: "carpet", quantity: 36 }];
 for (const [name, change] of Object.entries(changes)) {
   const saved = JSON.stringify({ state, knownDetails: elements.knownDetails.value });
   const mode = change() || "standard";

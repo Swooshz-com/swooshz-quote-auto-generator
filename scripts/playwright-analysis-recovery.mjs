@@ -285,6 +285,20 @@ try {
       && arrivedAfterNote(after) && !after.filesChanged, detail: { limit, asked, after } };
   }, { expectedStarts: 3 });
 
+  // A refresh after the change does not use the kept job either: the quote stays as it was, still marked as changed.
+  await testCase("keptJobInputsChanged:imageAddedThenRefresh", async (page, starts) => {
+    const limit = await reAnalyseToLimit(page);
+    await run.openPanel(page, "images");
+    await page.locator("#imageInput").setInputFiles([await otherBooth(page)]);
+    await page.waitForFunction(() => state.images.length === 2);
+    await settled(page);
+    await page.reload();
+    await settled(page);
+    const after = await outcome(page);
+    return { ok: limit.job === starts[1] && !after.job && !after.running && after.filesChanged && after.lines.includes(line.id)
+      && CHANGED.test(after.popup), detail: { limit, after } };
+  }, { expectedStarts: 2 });
+
   await testCase("keptJobInputsChanged:knownDetailsThenReAnalyse", async (page, starts, sent) => {
     const limit = await reAnalyseToLimit(page);
     await run.openPanel(page, "images");
