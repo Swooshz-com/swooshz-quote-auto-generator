@@ -2314,10 +2314,43 @@ line fields.
   be worked out from is not. Swapped rows look right without links and wrong
   with them. Labels, links or inputs nobody gave are `not_measured` with nulls,
   and 94.99 per cent is never shown as 95.
-- A figure that rests on an undecided, unlisted or unsized label is
-  `partly_measured`, never a clean score.
+- A figure that rests on an undecided or unlisted label is `partly_measured`,
+  never a clean score. An object nobody could size is in no quantity or unit
+  figure, for both engines alike, and does not make one partial. Neither does a
+  job where nothing has a size.
 - Like objects score the same as one row of 2 or as two rows, with one label or
-  two, with links or without; a further line is a duplicate and a wrong size.
+  two, with links or without; a further line for the right row is a duplicate and
+  a wrong size. Every order of the labels and lines gives the same figures, tried
+  on every small mix of sizes, kept-out and unsized objects.
+- No change that makes a quote worse (a price left out, a wrong row, a size that
+  fits nothing, a line dropped or one too many) covers more, leaves out less or
+  puts a size or unit right: tried on every pair of five objects with one or two
+  of seven lines, in every order, and on 5,000 larger mixes in shuffled orders,
+  with like and unlike objects staff kept out. The sizes are not compared where
+  the line that loses its price or row, or goes, is one the report counted as a
+  duplicate, shares an object with an `only_these` line, or makes up an object
+  staff kept out with another: the other line's size can then be the right one. Covered and left out always are, except where
+  an added line is the first one, or the first with the right row, for an object:
+  that line is not one too many.
+- Two or three walls quoted right and two or three of them charged again, at
+  their size or another: no worse quote puts a size right (750 mixes, and 400 with
+  some lines in another unit), and where the scorer answers, its figures are those
+  with every line named for its own wall (3,000 mixes, half of them with lines
+  that may be in another unit, less those a stated pick decides). Where a line
+  too many could be on top of two walls and that decides a size or a unit, it
+  asks. A line in another unit never has a wall's size.
+- A right quote scores as right with a line per object, with objects together in
+  one line or with one object in two, also where a person named the object of
+  some lines only: 8,000 mixes, most with objects staff kept out. Where the
+  scorer asks, the test answers as the refusal says until there is a score.
+- A list that can be read another way with no more lines out of place and other
+  figures is refused, whichever of its lines causes the doubt, and naming one
+  object or adding `only_these` is always accepted. A list with
+  too many different sizes is refused, not left running, and so is a size too
+  small to compare, with its place.
+- Lines for nothing in the renders are counted whether they have a row or not.
+- Objects without a size, and undecided ones, are named apart with their job,
+  when the labels are checked and in the report.
 - A failed or missing job counts against its engine's matches and sizes, never
   for its mean cost or time, and is named with every job's cost and time. An
   engine with no result at all is named. Line value differences that cancel in a
