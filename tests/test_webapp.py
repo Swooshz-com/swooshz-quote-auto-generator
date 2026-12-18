@@ -2815,6 +2815,7 @@ class WebappServerTest(unittest.TestCase):
             "status": "blocked",
             "errors": [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE],
             "quoteCommercialReview": expected_review,
+            "error_code": "PRICING_REFERENCE_UNAVAILABLE",
         }
         jobs_before = copy.deepcopy(webapp.JOBS)
         with LocalRunnerServer() as runner:
@@ -3266,6 +3267,7 @@ class WebappServerTest(unittest.TestCase):
             "status": "blocked",
             "errors": [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE],
             "quoteCommercialReview": expected_review,
+            "error_code": "PRICING_REFERENCE_UNAVAILABLE",
         }
         jobs_before = copy.deepcopy(webapp.JOBS)
         with LocalRunnerServer() as runner:
@@ -8362,7 +8364,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(response["status"], 502)
         self.assertEqual(
             response["body"],
-            {"status": "blocked", "errors": ["Platform launch could not be completed."]},
+            {"status": "blocked", "errors": ["Platform launch could not be completed."], "error_code": "CAPACITY_UNAVAILABLE"},
         )
         warm.assert_called_once_with()
         register.assert_called_once()
@@ -8459,7 +8461,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     headers = {"Origin": env["SQAG_PLATFORM_BASE_URL"]}
                     first, second = (self.http_json(runner, "POST", path, headers=headers) for _ in range(2))
                     self.assertNotEqual(first["status"], 429)
-                    self.assertEqual((second["status"], second["body"]), (429, {"status": "blocked", "errors": [message]}))
+                    self.assertEqual((second["status"], second["body"]), (429, {"status": "blocked", "errors": [message], "error_code": "RATE_LIMITED"}))
                     logs.assert_any_call("abuse_signal", {"reason": "rate_limit", "path": path, "status": 429})
 
     def test_platform_finalization_rate_limit_blocks_platform_request_amplification(self):
@@ -9868,7 +9870,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             self.assertEqual(response.status, 403)
                             self.assertEqual(
                                 body,
-                                {"status": "blocked", "errors": ["Platform launch could not be completed."]},
+                                {"status": "blocked", "errors": ["Platform launch could not be completed."], "error_code": "SCOPE_DENIED"},
                             )
                             self.assertIsNone(response.getheader(webapp.PLATFORM_FINALIZATION_HANDLE_HEADER))
                             self.assertIsNone(response.getheader("Set-Cookie"))
@@ -12322,7 +12324,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         })
 
         self.assertTrue(result["errors"])
-        self.assertIn("invalid cell reference", " ".join(result["errors"]))
+        self.assertEqual(result["error_code"], "FILE_UNREADABLE")
 
     def test_xlsx_rows_for_ai_uses_real_excel_column_labels(self):
         raw = xlsx_with_sheet_rows([
@@ -12368,6 +12370,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         self.assertTrue(result["errors"])
         self.assertIn("too large", " ".join(result["errors"]))
+        self.assertEqual(result["error_code"], "UPLOAD_LIMIT_EXCEEDED")
 
     def test_pricing_reference_validate_endpoint_rejects_malicious_xlsx_safely(self):
         raw = xlsx_with_single_cell("AAAAAA1", "section")
@@ -12391,7 +12394,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             response = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
 
         self.assertTrue(response["errors"])
-        self.assertIn("invalid cell reference", " ".join(response["errors"]))
+        self.assertEqual(response["error_code"], "FILE_UNREADABLE")
 
     def test_session_endpoint_includes_current_permissions(self):
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
@@ -16440,7 +16443,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                         runner,
                         "/api/quote-sessions/quote-run466-partial/download/pdf",
                     ),
-                    (404, b'{\n  "error": "Not found"\n}'),
+                    (404, b'{\n  "error": "Not found",\n  "error_code": "NOT_FOUND"\n}'),
                 )
                 partial_followup_response = self._post_local_quote_session(
                     runner,
@@ -17095,7 +17098,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     self.assertEqual(persistent_status, 503, persistent_body)
                     self.assertEqual(
                         persistent_body["error_code"],
-                        "post_commit_projection_failed",
+                        "RESULT_NOT_READY",
                     )
                     persistent_metadata = webapp.read_quote_session_metadata("quote-run472")
                     persistent_publication_id = persistent_metadata["publication"]["active_publication_id"]
@@ -19588,7 +19591,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("Complete Customer details before starting analysis", js)
         self.assertIn("Complete Quote Company details before starting analysis", js)
         self.assertIn("Complete Customer details before opening Quote Company", js)
-        self.assertIn("nextBlockReason = startAnalysisBlockReason();", js)
+        self.assertIn('if (step === "quote_company") return startAnalysisBlockReason();', js)
         self.assertNotIn("|| (isBasisStep ? basisBlockReason : sidePanelBlockReason(nextPanel))", js)
         self.assertIn('elements.sideNextButton.setAttribute("aria-disabled"', js)
         self.assertIn('elements.sideNextButton.classList.add("primary-button")', js)
@@ -20267,7 +20270,7 @@ let routedPanel = "";
 let nextCalls = 0;
 let saveCalls = 0;
 function appIsBusy() { return false; }
-async function withQuoteStepLoading(operation) { return await operation(); }
+async function withQuoteStepLoading(operation) { return await operation({}); }
 function hideQuoteDependencyConfirmModal() { state.pendingQuoteDependencyChanges = []; }
 function applyPendingPricingReferenceSelection() { return true; }
 function clearGeneratedQuoteState() {}
@@ -20275,7 +20278,7 @@ function setWorkflowStage() {}
 function hasReferenceFilesForNavigation() { return true; }
 function updateSidePanelNav() {}
 function setSidePanel(panelName) { routedPanel = panelName; state.activeSidePanel = panelName; return true; }
-async function saveQuoteSessionDraftState() { saveCalls += 1; }
+async function saveQuoteSessionDraftState() { saveCalls += 1; return { session_id: "synthetic" }; }
 async function goToNextSidePanel() { nextCalls += 1; }
 
 eval(extractAsyncFunction("confirmQuoteDependencyChange"));
@@ -20639,8 +20642,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         static_dir = ROOT / "webapp" / "static"
         js = (static_dir / "app.js").read_text(encoding="utf-8")
 
-        self.assertIn("} else if (isQuoteCompanyStep) {", js)
-        self.assertIn("nextBlockReason = startAnalysisBlockReason();", js)
+        self.assertIn('if (step === "quote_company") return startAnalysisBlockReason();', js)
         self.assertIn('if (panelName === "quote_company")', js)
         self.assertIn('customerDetailsBlockReason("Complete Customer details before opening Quote Company")', js)
         self.assertNotIn('isAnalysisStep ? startAnalysisBlockReason()', js)
@@ -20734,6 +20736,9 @@ let checkpointVerified = true;
 function customerStepCheckpointIsCurrent() { return checkpointVerified; }
 // A usable rate; the refusal of one that is not is covered by scripts/playwright-reset-draft-confirm.mjs.
 function collectQuoteExchangeRate() { return 1; }
+for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON"]) {
+  globalThis[name] = source.match(new RegExp(`const ${name} = "(.*)";`))[1];
+}
 
 const BASIS_FIELDS = eval(source.match(/const BASIS_FIELDS = (\[[\s\S]*?\n\]);/)[1]);
 const UNRESOLVED_BASIS_LINES_MESSAGE = source.match(/const UNRESOLVED_BASIS_LINES_MESSAGE = "(.*)";/)[1];
@@ -21135,15 +21140,15 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertIn("isPageUnloading", js)
         self.assertIn("page_unloading", js)
         self.assertIn('fetchFailureLogDetails(url, { error_reference: errorReference })', js)
-        self.assertIn("errors: genericFailureMessages({ error_reference: errorReference })", js)
+        self.assertIn("errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: true })", js)
         self.assertIn("maxFetchFailures = 4", js)
         self.assertIn('getJson(url, { logFetchFailure: false })', js)
         self.assertIn("return { ok, data, aborted: true }", js)
         self.assertIn("isInterruptedJobPoll", js)
         self.assertIn("handleInterruptedJobPoll", js)
         self.assertIn('handleInterruptedJobPoll("draft", polled)', js)
-        self.assertIn("showAiFailureBanner(genericFailureMessage(data))", js)
-        self.assertIn('renderMessages(genericFailureMessages(data), "error")', js)
+        self.assertIn('showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"))', js)
+        self.assertIn('showExportFailure(genericFailureMessages(data, "CONNECTION_LOST"))', js)
         self.assertIn("fetchFailureLogDetails", js)
         self.assertIn('reason: "fetch_failed"', js)
         self.assertNotIn("Local server connection failed", js)
@@ -21178,6 +21183,7 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
+const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
 let bannerMessage = "";
 let renderedMessages = [];
@@ -21188,10 +21194,12 @@ function showAiFailureBanner(message) { bannerMessage = message; }
 function setWorkflowStage(stage) { workflowStage = stage; }
 function setResultStatus() {}
 function renderMessages(messages) { renderedMessages = messages; }
+function showExportFailure(messages) { renderedMessages = messages; }
 function syncControlStates() { synced = true; }
 
 eval([
   "errorReferenceFrom",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage",
   "genericFailureMessages",
   "aiAnalysisInvalidReferenceMessage",
@@ -21201,20 +21209,20 @@ eval([
 
 const failedPoll = { data: { fetch_failed: true, error_reference: "ERR-1234ABCD" } };
 handleInterruptedJobPoll("draft", failedPoll);
-assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD.");
+assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST.");
 assert.strictEqual(workflowStage, "analyzing");
 assert.strictEqual(state.isAnalysisRunning, false);
 handleInterruptedJobPoll("generate_pdf", failedPoll);
-assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD."]);
+assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
 assert.strictEqual(state.isGenerating, false);
 assert.strictEqual(synced, true);
 assert.strictEqual(
   aiAnalysisFailureMessage({ provider_errors: ["OpenAI returned no usable quote basis."], error_reference: "ERR-616E06A8" }),
-  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again. Reference: ERR-616E06A8."
+  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again. Reference: ERR-616E06A8. Code: ANALYSIS_FAILED."
 );
 assert.strictEqual(
   aiAnalysisFailureMessage({ failure_kind: "model_output_invalid", provider_errors: ["Openai returned output that could not be used"] }),
-  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again."
+  "The uploaded reference is not a valid quote reference for AI analysis. Upload a valid booth render, plan, or scope reference, then run analysis again. Code: ANALYSIS_FAILED."
 );
 """
         completed = subprocess.run(
@@ -23327,6 +23335,7 @@ function fileToText(file) { return Promise.resolve(file.text); }
 function applyQuoteDetails(defaults) { appliedDefaults = defaults; }
 function renderPresetStatus(message = "") { statuses.push(message); }
 function clearGeneratedQuoteState() { clearedGeneratedState = true; }
+function renderMessages() {}
 function invalidateGeneratedExportsForPresentationChange() {}
 function setWorkflowStage(stage) { workflowStage = stage; }
 function updatePresetButtons() { buttonUpdates += 1; }
@@ -23780,6 +23789,7 @@ function hasReferenceFilesForNavigation() { return state.images.some((image) => 
 function hasReferenceFilesForAnalysis() { return state.images.some((image) => image?.data_url); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
+const blockedStepMessage = { refresh() {} };
 eval([
   "pricingReferenceSelectValue",
   "pricingReferenceSelectionFromValue",
@@ -23804,6 +23814,7 @@ eval([
   "renderSelectedPricingReferenceSummary",
   "quoteCommercialSnapshotPricingBasis",
   "renderProfileOptions",
+  "nextStepBlockReason",
   "updateSidePanelNav",
   "customerNextBlockReason",
   "pendingPricingReference",
@@ -23950,7 +23961,8 @@ function activeSidePanelIndex() { return Math.max(0, SIDE_PANEL_SEQUENCE.indexOf
 function hasReferenceFilesForNavigation() { return state.images.some((image) => image?.data_url || image?.session_file_key || image?.name); }
 function hasReferenceFilesForAnalysis() { return state.images.some((image) => image?.data_url); }
 
-eval(extractFunction("updateSidePanelNav"));
+const blockedStepMessage = { refresh() {} };
+eval(["nextStepBlockReason", "updateSidePanelNav"].map(extractFunction).join("\n"));
 
 updateSidePanelNav();
 assert.strictEqual(elements.analyseAgainButton.hidden, false);
@@ -25481,10 +25493,15 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertNotIn('<strong class="basis-quantity-pill">36 sqm</strong>', js)
         basis_renderer = js[js.index("function renderQuoteBasisMessage("):]
         basis_renderer = basis_renderer[:basis_renderer.index("\nfunction ")]
-        self.assertIn('${["Matched", "Review", "Unmatched"].map((group) =>', basis_renderer)
+        self.assertIn('const BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"]);', js)
+        self.assertIn("${groups.map(({ group, sections: shownSections }) =>", basis_renderer)
         self.assertIn('class="basis-review-grid" aria-label="${group}"', basis_renderer)
         self.assertIn('<h4>${group}</h4>', basis_renderer)
-        self.assertIn('reviewLineEntries.filter((entry) => entry.group === group)', basis_renderer)
+        # The card and Confirm's jump take their order from one function (#569).
+        unresolved = js[js.index("function firstUnresolvedBasisLineRef("):]
+        unresolved = unresolved[:unresolved.index("\nfunction ")]
+        for reader in (basis_renderer, unresolved):
+            self.assertIn("basisGroupsAsShown(", reader)
         self.assertNotIn("Assumption", js)
         self.assertIn(">Re<", js)
         self.assertNotIn('appendChatMessage("assistant", renderQuoteBasisMessage(state.quoteBasis, data.source)', js)
@@ -25512,7 +25529,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertIn(".basis-confidence-pill", css)
         self.assertIn("AI confidence", js)
         self.assertIn("AI confidence level in quote basis line", js)
-        self.assertIn("basisTotalLineCount(reviewSections)", js)
+        self.assertIn("basisTotalLineCount(groups.flatMap(", js)
         self.assertIn("Total lines:", js)
         self.assertIn(".basis-line-custom .basis-line-icon::before {\n  content: \"\\2713\";\n}", css)
         self.assertNotIn('content: "$";', css)
@@ -25533,7 +25550,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertIn("quoteBasisSections", js)
         self.assertIn("normalizeQuoteBasisSections", js)
         self.assertIn("quote_basis_sections", js)
-        self.assertIn('${["Matched", "Review", "Unmatched"].map((group) =>', js)
+        self.assertIn('BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"])', js)
         self.assertNotIn("Assumption", js)
         self.assertIn("Resolve all review lines before confirming quotation basis.", js)
         self.assertNotIn("Ask For Changes", html)
@@ -28021,6 +28038,7 @@ function setResultStatus() {}
 function setWorkflowStage(value) { state.workflowStage = value; }
 function showAiFailureBanner() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function restoredQuoteSessionSidePanel() { return "images"; }
 function setSidePanel() {}
 function renderQuoteCommercialReviewState() {}
@@ -28311,6 +28329,7 @@ function setResultStatus() {}
 function setWorkflowStage(value) { state.workflowStage = value; }
 function showAiFailureBanner() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function restoredQuoteSessionSidePanel() { return "images"; }
 function setSidePanel() {}
 function renderQuoteCommercialReviewState() {}
@@ -28582,6 +28601,7 @@ function setResultStatus() {}
 function setWorkflowStage(value) { state.workflowStage = value; }
 function showAiFailureBanner() {}
 function clearAiFailureBanner() {}
+function forgetQuoteErrors() {}
 function restoredQuoteSessionSidePanel() { return "images"; }
 function setSidePanel() {}
 function renderQuoteCommercialReviewState() {}
@@ -28927,7 +28947,7 @@ function extractFunction(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-const constantNames = ["CSRF_HEADER_NAME", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
+const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
@@ -29041,6 +29061,8 @@ const syntheticSaveSessionState = () => snapshots.push(JSON.parse(JSON.stringify
 })));
 const syncControlStates = () => {};
 const renderMessages = items => messages.push(...items);
+const showExportFailure = renderMessages;
+const blockedStepMessage = { forget() {}, refresh() {} };
 const resultStatuses = [];
 const setResultStatus = (label, tone) => resultStatuses.push({ label, tone });
 const renderQuoteCommercialReviewState = () => {};
@@ -29122,7 +29144,7 @@ const clearBasisReviewSurface = () => {};
 const setSidePanel = value => { state.activeSidePanel = value; };
 const showAiFailureBanner = value => messages.push(value);
 const showAiBlockedBanner = value => messages.push(value);
-const showBlockedAction = value => messages.push(value);
+const showBlockedAction = reasonNow => messages.push(reasonNow());
 const buildPayload = () => ({ synthetic: true, line_items: state.lineItems });
 const buildLineItemNormalizePayload = () => ({ line_items: state.lineItems });
 const applyDraftPricingReferenceReview = () => {};
@@ -29212,6 +29234,7 @@ const draftFileContentsSource = source.slice(source.indexOf("class DraftFileCont
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode",
   "newClientErrorReference", "stringifyPricingReferenceJson", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",
@@ -29290,7 +29313,7 @@ if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowser
 if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
-  "applyQuoteSessionSnapshot", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
+  "applyQuoteSessionSnapshot", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
   "dashboardDraftPayloadIsReferenceFile", "dashboardDraftLogoSessionFileKey",
   "dashboardDraftImagePayloadMatches", "dashboardDraftImageFileFieldsMatch", "quoteCommercialSnapshotRawValues", "normalizeQuoteCommercialSnapshot",
   "quoteCommercialSnapshotPricingBasis", "quoteCommercialStrictDataEqual", "quoteCommercialRestorationReviewReason",
@@ -29893,7 +29916,8 @@ async function act() {
                             self.assertEqual(result["status"], 200 if admitted else 413)
                             self.assertEqual(save.call_count, int(admitted))
                             if not admitted:
-                                self.assertEqual(result["body"], {"status": "blocked", "errors": [message], "limit_message": message})
+                                self.assertEqual(result["body"], {"status": "blocked", "errors": [message], "limit_message": message,
+                                                                  "error_code": "UPLOAD_LIMIT_EXCEEDED"})
                 # One file listed twice is stored once, and a PDF the server cannot count is kept as before
                 # (the analysis checks it).
                 for draft_files in (files(60) * 2, [damaged]):
@@ -30001,7 +30025,8 @@ async function act() {
                                 self.assertLess(result["status"], 300)
                             else:
                                 self.assertEqual((result["status"], result["body"]), (413, {
-                                    "status": "blocked", "errors": [message], "limit_message": message}))
+                                    "status": "blocked", "errors": [message], "limit_message": message,
+                                    "error_code": "UPLOAD_LIMIT_EXCEEDED"}))
 
     def test_quote_save_proves_a_held_pdf_by_its_bytes_and_says_when_storage_is_down(self):
         self.reset_rate_limit_state()
@@ -31733,6 +31758,7 @@ function normalizeQuoteBasisSections() { return state.quoteBasisSections; }
 function basisLineIsInformationalDimension() { return false; }
 
 let basisPricingIndex = null;
+const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
 function basisAnalysisReferenceIsCurrent() { return false; }
 eval([
   "normalizeAnalysisMode",
@@ -31748,6 +31774,7 @@ eval([
   "basisPricingRow",
   "basisUnmatchedOffer",
   "basisPricingGroup",
+  "basisGroupsAsShown",
   "detectedBoothSizeText",
   "knownDetailsSizeProposalHtml",
   "quoteBasisHeaderHtml",
@@ -31783,8 +31810,7 @@ assert.ok(!standardHtml.includes(">High Quality<"));
         self.assertIn('confirmBasis();', js)
         next_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
         blocked_basis_body = js.split("function showBlockedBasisAction", 1)[1].split("function basisTagLabel", 1)[0]
-        self.assertIn('state.activeSidePanel === "basis"', next_body)
-        self.assertIn("showBlockedBasisAction(reason);", next_body)
+        self.assertIn('if (step === "basis") showBlockedBasisAction(reasonNow);', next_body)
         self.assertIn("revealBlockedBasisAction();", blocked_basis_body)
         self.assertIn("function firstUnresolvedBasisLineRef", js)
         self.assertIn("function revealBlockedBasisAction", js)
@@ -31875,6 +31901,7 @@ function renderAnalysisFindings() { return ""; }
 function setDownloadFiles() { state.downloadFile = null; }
 function markOutputRowsDirty() { state.downloadFile = null; }
 let basisPricingIndex = null;
+const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
 const catalogueReferenceKeyIndexes = new WeakMap();
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 // The shown rule size uses the same unit list and floor pattern as the app.
@@ -31948,6 +31975,7 @@ eval([
   "originalBasisLineForPricing",
   "basisUnmatchedOffer",
   "basisPricingGroup",
+  "basisGroupsAsShown",
   "basisRowsBySourceId",
   "basisLinesBySourceId",
   "withBasisPricingIndex",
@@ -32568,9 +32596,11 @@ const helperNames = [
   "basisChatLineContext",
   "basisChatPayload",
   "errorReferenceFrom",
+  "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage",
   "basisChatFriendlyError",
 ];
+const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
 const reTexts = source.match(/const BASIS_CHAT_REPLY_UNUSABLE_CODE[\s\S]*?\]\);/);
 assert.ok(reTexts, "fixed Re texts are declared");
@@ -32615,38 +32645,38 @@ const friendlyError = basisChatFriendlyError([
 ]);
 assert.strictEqual(
   friendlyError,
-  "Failed. Please try again. Contact support if this keeps happening."
+  "Failed. Please try again. Contact support if this keeps happening. Code: ANALYSIS_FAILED."
 );
 assert.strictEqual(
   basisChatFriendlyError({ error_reference: "ERR-1234ABCD" }),
-  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD."
+  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
 );
 assert.ok(!/AI basis chat|JSON|replacement line/i.test(friendlyError));
 // #430 R2: a reply the app could not use says so in plain words, with its reference.
 assert.strictEqual(
   basisChatFriendlyError({ status: "failed", failure_code: "basis_chat_reply_unusable", error_reference: "ERR-1234ABCD",
     errors: ["The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-1234ABCD."] }),
-  "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-1234ABCD."
+  "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
 );
 // Only the server's fixed admission texts show; any other server text stays generic.
 assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["Please keep the message to 1,000 characters or fewer."] }),
-  "Please keep the message to 1,000 characters or fewer."
+  "Please keep the message to 1,000 characters or fewer. Code: NEEDS_INPUT."
 );
 assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["Traceback: secret detail"] }),
-  "Failed. Please try again. Contact support if this keeps happening."
+  "Failed. Please try again. Contact support if this keeps happening. Code: ANALYSIS_FAILED."
 );
 assert.strictEqual(
   basisChatFriendlyError({ status: "failed", failure_code: "something_else", error_reference: "ERR-1234ABCD" }),
-  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD."
+  "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
 );
 assert.ok(source.includes("line_index: state.basisChat.lineIndex"));
 assert.ok(source.includes("const requestPayload = basisChatPayload(text, continuation);"));
 // #430 R3: the server's refusal of an old question shows as its own fixed text.
 assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["I could not use that question any more. Please send the full change in one message."] }),
-  "I could not use that question any more. Please send the full change in one message."
+  "I could not use that question any more. Please send the full change in one message. Code: NEEDS_INPUT."
 );
 assert.ok(source.includes('startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId })'));
 assert.ok(!source.includes('startJob("draft", buildPayload())'));
@@ -33753,12 +33783,12 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("state.basisConfirmed = false;", confirm_body)
         self.assertIn('refreshed.data?.status === "conflict"', confirm_body)
         self.assertIn("PRICING_SELECTION_STALE_MESSAGE", confirm_body)
-        self.assertIn("showBlockedBasisAction(message, title);", confirm_body)
+        self.assertIn("showBlockedBasisAction(reasonNow, title, code);", confirm_body)
         self.assertNotIn("Pricing refresh unavailable", confirm_body)
         missing_branch = confirm_body.split("if (missing.length)", 1)[1].split("state.isPreparingOutput", 1)[0]
         confirm_block_branch = confirm_body.split("if (confirmBlockReason)", 1)[1].split("if (state.aiFailed)", 1)[0]
         empty_items_branch = confirm_body.split("if (!state.lineItems.length)", 1)[1].split("const missing", 1)[0]
-        self.assertIn("showBlockedBasisAction(confirmBlockReason);", confirm_block_branch)
+        self.assertIn("showBlockedBasisAction(() => basisConfirmBlockReason());", confirm_block_branch)
         self.assertIn("showBlockedBasisAction(", empty_items_branch)
         self.assertIn("await saveQuoteSessionDraftState({ quoteGenerated: false });", missing_branch)
         self.assertIn("showBlockedBasisAction(", missing_branch)
@@ -45624,7 +45654,10 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
     def test_static_repeated_clarification_blockers_keep_clarification_ui(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("openBlockingClarifications(data.blocking_clarification_questions", js)
-        self.assertIn("if (Array.isArray(data.blocking_clarification_questions) && data.blocking_clarification_questions.length)", js)
+        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569).
+        for owner in ("async function handleDraftBasis(", "async function resumeSavedJob("):
+            body = js[js.index(owner):]
+            self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", body[:body.index("\n}\n")])
         self.assertIn("const hasFinalBasis", js)
         self.assertIn("if (options.finalAfterClarifications && !hasFinalBasis)", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)

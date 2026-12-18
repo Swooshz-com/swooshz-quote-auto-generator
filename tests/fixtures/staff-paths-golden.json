@@ -1,23 +1,23 @@
 {
  "draft: missing images: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "draft: missing details: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Fill quote details before AI analysis: Client name, Quotation Title.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Fill quote details before AI analysis: Client name, Quotation Title.\"\n  ],\n  \"error_code\": \"NEEDS_INPUT\"\n}"
  ],
  "draft: pricing review required: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ],\n  \"quoteCommercialReview\": {\n    \"schema\": \"swooshz.quote-commercial-review.v1\",\n    \"version\": 1,\n    \"status\": \"REVIEW_REQUIRED\",\n    \"reason_code\": \"pricing_reference_unavailable\",\n    \"blocked_identity\": {\n      \"id\": \"publication-pricing-memory\",\n      \"source\": \"company\"\n    }\n  }\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ],\n  \"error_code\": \"PRICING_REFERENCE_UNAVAILABLE\",\n  \"quoteCommercialReview\": {\n    \"schema\": \"swooshz.quote-commercial-review.v1\",\n    \"version\": 1,\n    \"status\": \"REVIEW_REQUIRED\",\n    \"reason_code\": \"pricing_reference_unavailable\",\n    \"blocked_identity\": {\n      \"id\": \"publication-pricing-memory\",\n      \"source\": \"company\"\n    }\n  }\n}"
  ],
  "draft: pricing reference not found: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ],\n  \"error_code\": \"PRICING_REFERENCE_UNAVAILABLE\"\n}"
  ],
  "draft: exchange rate refused: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Enter an exchange rate above 0 on the Customer step.\"\n  ],\n  \"reason_code\": \"exchange_rate_invalid\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Enter an exchange rate above 0 on the Customer step.\"\n  ],\n  \"reason_code\": \"exchange_rate_invalid\",\n  \"error_code\": \"NEEDS_INPUT\"\n}"
  ],
  "draft: accepted with the fake provider: start": [
   202,
@@ -29,7 +29,7 @@
  ],
  "basis chat: missing images: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "normalize: drafted rows priced": [
   200,
@@ -37,19 +37,19 @@
  ],
  "normalize: exchange rate refused": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Enter an exchange rate above 0 on the Customer step.\"\n  ],\n  \"reason_code\": \"exchange_rate_invalid\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Enter an exchange rate above 0 on the Customer step.\"\n  ],\n  \"reason_code\": \"exchange_rate_invalid\",\n  \"error_code\": \"NEEDS_INPUT\"\n}"
  ],
  "normalize: pricing review required": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Pricing review required: saved quote commercial state requires review before generation.\"\n  ],\n  \"quoteCommercialReview\": {\n    \"schema\": \"swooshz.quote-commercial-review.v1\",\n    \"version\": 1,\n    \"status\": \"REVIEW_REQUIRED\",\n    \"reason_code\": \"pricing_reference_unavailable\",\n    \"blocked_identity\": {\n      \"id\": \"publication-pricing-memory\",\n      \"source\": \"company\"\n    }\n  }\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Pricing review required: saved quote commercial state requires review before generation.\"\n  ],\n  \"quoteCommercialReview\": {\n    \"schema\": \"swooshz.quote-commercial-review.v1\",\n    \"version\": 1,\n    \"status\": \"REVIEW_REQUIRED\",\n    \"reason_code\": \"pricing_reference_unavailable\",\n    \"blocked_identity\": {\n      \"id\": \"publication-pricing-memory\",\n      \"source\": \"company\"\n    }\n  },\n  \"error_code\": \"PRICING_REFERENCE_UNAVAILABLE\"\n}"
  ],
  "normalize: pricing reference not found": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ],\n  \"error_code\": \"PRICING_REFERENCE_UNAVAILABLE\"\n}"
  ],
  "normalize: unresolved reference": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid pricing reference before generating a quote.\"\n  ],\n  \"error_code\": \"PRICING_REFERENCE_UNAVAILABLE\"\n}"
  ],
  "generate: accepted: start": [
   202,
@@ -69,7 +69,7 @@
  ],
  "generate: blocked by profile: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid company profile before generating a quote.\"\n  ],\n  \"generation_run_id\": \"run-000000000000000000000025\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Select a valid company profile before generating a quote.\"\n  ],\n  \"generation_run_id\": \"run-000000000000000000000025\",\n  \"error_code\": \"PROFILE_UNAVAILABLE\"\n}"
  ],
  "generate: stale draft version: start": [
   202,
@@ -77,7 +77,7 @@
  ],
  "generate: stale draft version: poll": [
   200,
-  "{\n  \"job_id\": \"job-golden-generate-stale\",\n  \"type\": \"generate\",\n  \"status\": \"failed\",\n  \"created_at\": \"2026-11-30T00:53:20Z\",\n  \"updated_at\": \"2026-11-30T00:53:20Z\",\n  \"generation_run_id\": \"run-00000000000000000000002c\",\n  \"result\": {\n    \"job_id\": \"job-golden-generate-stale\",\n    \"status\": \"failed\",\n    \"reason_code\": \"quote_draft_stale\",\n    \"errors\": [\n      \"This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.\"\n    ],\n    \"generation_run_id\": \"run-00000000000000000000002c\"\n  },\n  \"errors\": [\n    \"This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.\"\n  ]\n}"
+  "{\n  \"job_id\": \"job-golden-generate-stale\",\n  \"type\": \"generate\",\n  \"status\": \"failed\",\n  \"created_at\": \"2026-11-30T00:53:20Z\",\n  \"updated_at\": \"2026-11-30T00:53:20Z\",\n  \"generation_run_id\": \"run-00000000000000000000002c\",\n  \"result\": {\n    \"job_id\": \"job-golden-generate-stale\",\n    \"status\": \"failed\",\n    \"reason_code\": \"quote_draft_stale\",\n    \"errors\": [\n      \"This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.\"\n    ],\n    \"generation_run_id\": \"run-00000000000000000000002c\",\n    \"error_code\": \"BASIS_STALE\"\n  },\n  \"errors\": [\n    \"This quote changed in another tab or session. Reopen it to see the latest version, then select the match again.\"\n  ],\n  \"error_code\": \"BASIS_STALE\"\n}"
  ],
  "generate: generator crash: start": [
   202,
@@ -85,27 +85,27 @@
  ],
  "generate: generator crash: poll": [
   200,
-  "{\n  \"job_id\": \"job-golden-generate-crash\",\n  \"type\": \"generate\",\n  \"status\": \"failed\",\n  \"created_at\": \"2026-11-30T00:53:20Z\",\n  \"updated_at\": \"2026-11-30T00:53:20Z\",\n  \"generation_run_id\": \"run-000000000000000000000035\",\n  \"result\": {\n    \"status\": \"failed\",\n    \"errors\": [\n      \"Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0000003B.\"\n    ],\n    \"error_reference\": \"ERR-0000003B\",\n    \"generation_run_id\": \"run-000000000000000000000035\"\n  },\n  \"errors\": [\n    \"Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0000003B.\"\n  ]\n}"
+  "{\n  \"job_id\": \"job-golden-generate-crash\",\n  \"type\": \"generate\",\n  \"status\": \"failed\",\n  \"created_at\": \"2026-11-30T00:53:20Z\",\n  \"updated_at\": \"2026-11-30T00:53:20Z\",\n  \"generation_run_id\": \"run-000000000000000000000035\",\n  \"result\": {\n    \"status\": \"failed\",\n    \"errors\": [\n      \"Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0000003B.\"\n    ],\n    \"error_reference\": \"ERR-0000003B\",\n    \"generation_run_id\": \"run-000000000000000000000035\",\n    \"error_code\": \"EXPORT_FAILED\"\n  },\n  \"errors\": [\n    \"Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0000003B.\"\n  ],\n  \"error_code\": \"EXPORT_FAILED\"\n}"
  ],
  "draft: missing images and details: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "basis chat: missing images and details: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ]\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "generate: missing images and profile: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"generation_run_id\": \"run-00000000000000000000003f\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"generation_run_id\": \"run-00000000000000000000003f\",\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "generate: missing details and profile: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Fill quote details before continuing: Client name, Quotation Title.\"\n  ],\n  \"generation_run_id\": \"run-000000000000000000000046\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Fill quote details before continuing: Client name, Quotation Title.\"\n  ],\n  \"generation_run_id\": \"run-000000000000000000000046\",\n  \"error_code\": \"NEEDS_INPUT\"\n}"
  ],
  "normalize: exchange rate refused and reference moved": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Pricing review required: saved quote commercial state requires review before generation.\"\n  ],\n  \"quoteCommercialReview\": {\n    \"schema\": \"swooshz.quote-commercial-review.v1\",\n    \"version\": 1,\n    \"status\": \"REVIEW_REQUIRED\",\n    \"reason_code\": \"pricing_reference_unavailable\",\n    \"blocked_identity\": {\n      \"id\": \"publication-pricing-memory\",\n      \"source\": \"company\"\n    }\n  }\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Pricing review required: saved quote commercial state requires review before generation.\"\n  ],\n  \"quoteCommercialReview\": {\n    \"schema\": \"swooshz.quote-commercial-review.v1\",\n    \"version\": 1,\n    \"status\": \"REVIEW_REQUIRED\",\n    \"reason_code\": \"pricing_reference_unavailable\",\n    \"blocked_identity\": {\n      \"id\": \"publication-pricing-memory\",\n      \"source\": \"company\"\n    }\n  },\n  \"error_code\": \"PRICING_REFERENCE_UNAVAILABLE\"\n}"
  ],
  "provider calls": [
   1,

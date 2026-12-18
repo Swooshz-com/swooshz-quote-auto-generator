@@ -658,7 +658,9 @@ safe bounded message and `ERR-` plus eight uppercase hexadecimal characters. Mat
 that reference to a content-free server event; never return raw exceptions or
 provider text. Retryable describes permitted recovery, not permission to replay
 uncertain work. Failed job polls return HTTP 200 with the same safe error detail.
-HTTP codes and meanings are fixed as follows.
+HTTP codes and meanings are fixed as follows. The staff page shows the same codes from the
+same list, `webapp/error_codes.py`; [Error codes](error-codes.md) gives each meaning, the five
+codes only the staff page uses, and every place staff see a failure.
 
 | HTTP | Machine-readable codes |
 | --- | --- |
