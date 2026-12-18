@@ -2414,7 +2414,15 @@ line fields.
   with every line named for its own wall (3,000 mixes, half of them with lines
   that may be in another unit, less those a stated pick decides). Where a line
   too many could be on top of two walls and that decides a size or a unit, it
-  asks. A line in another unit never has a wall's size.
+  asks. A line in another unit never has a wall's size. Where it decides
+  neither, the figures a gate reads are those of either wall, and only
+  figures no gate reads, and the object `to_check` names, follow the
+  scorer's pick.
+- In every order, a line of a wall's size goes on a wall before one that fits
+  nothing, and a line that fits nothing goes on a like wall staff kept out
+  before it is a second charge, as the guide's list of picks says. Readings
+  that only units, or a wall without a unit, tell apart each have a case too, so
+  a planted change to the conditions behind them fails one.
 - A right quote scores as right with a line per object, with objects together in
   one line or with one object in two, also where a person named the object of
   some lines only: 8,000 mixes, most with objects staff kept out. Where the
@@ -2443,7 +2451,8 @@ line fields.
   out of order or made for another file, an object dropped or added on the way,
   a row in the scope stage, a mapping that does not fit its rows, a label or
   quote row outside the reference, links made for other files, an unlinked line
-  and an existing report. A canary in labels, line ids and broken files never
+  and an existing report. A field typed twice in one group of fields is refused
+  with its line and column, also in UTF-16. A canary in labels, line ids and broken files never
   reaches the report or output.
 
 ## Quote delete-block classifier (read-only)
