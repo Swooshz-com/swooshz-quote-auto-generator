@@ -185,7 +185,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "quoteDependencyChangeCopy", "hideQuoteDependencyConfirmModal", "cancelQuoteDependencyChange", "requestQuoteDependencyChangeConfirmation",
   "confirmQuoteDependencyChange", "missingCustomerFields", "customerDetailsBlockReason",
   "missingQuoteCompanyFields", "missingDetailFields", "startAnalysisBlockReason", "quoteCompanyDetailsBlockReason",
-  "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "buildSessionSnapshot", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
+  "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "currentReinclusionRows", "withoutReincludedSelection", "buildSessionSnapshot", "currentAnalysisFindings", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "recordSavedExclusions", "currentQuoteSessionDraftState", "currentQuoteSessionPayload", "buildPayload",
   "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
   "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",

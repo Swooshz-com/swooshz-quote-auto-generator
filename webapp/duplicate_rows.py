@@ -6,8 +6,11 @@ Owner answer Q7: the flag shows as text in the existing findings, with no layout
 
 A group is two or more physical lines that nothing tells apart: the same pricing reference row (or none),
 the same words in their line text and the same quantity and unit. Every line keeps its row; each flagged
-line's AI confidence is lowered and one finding names the lines. Genuine repeats stay unflagged when their
+line's AI confidence is lowered and one finding names the lines by id. Genuine repeats stay unflagged when their
 text says where each one stands, or when they are one line with a larger quantity.
+
+A finding holds no wording: staff change the lines after the analysis, so the page words the note from the lines as
+they stand (`duplicateLinesNote` in webapp/static/app.js) and no saved note can go out of date.
 """
 
 from __future__ import annotations
@@ -20,7 +23,6 @@ from typing import Any, Callable, Hashable, Iterable
 # Below the AI's own predicted-size confidence (60), so a flagged line reads as one to check.
 DUPLICATE_CONFIDENCE_CAP = 50
 EXCLUDED_TAGS = frozenset({"exclude"})
-MAX_FINDING_TEXT_CHARS = 120
 WORD_RE = re.compile(r"[a-z0-9]+(?:\.[0-9]+)?")
 
 
@@ -31,8 +33,6 @@ class DraftLine:
     text: str
     catalog_id: str
     measure: Hashable
-    quantity: Any
-    unit: str
 
     def identity(self) -> tuple[str, frozenset[str], Hashable]:
         # Plain words, with no stop list or synonyms: lines are alike only when their own words are.
@@ -65,7 +65,7 @@ class DuplicateRowCheck:
                 unit = row.get("unit") if isinstance(row.get("unit"), str) else ""
                 lines.append(DraftLine(
                     line["id"], text, keyword.strip() if isinstance(keyword, str) else "",
-                    self.measure_key(row.get("quantity"), unit), row.get("quantity"), unit,
+                    self.measure_key(row.get("quantity"), unit),
                 ))
         return lines
 
@@ -94,30 +94,6 @@ class DuplicateRowCheck:
                                      if type(current) is int else DUPLICATE_CONFIDENCE_CAP)
                 lines.append(line)
             flagged_sections.append({**section, "lines": lines})
-        findings = [{"id": f"duplicate-rows-{number}", "text": finding_text(group),
+        findings = [{"id": f"duplicate-rows-{number}", "line_ids": [line.line_id for line in group],
                      "confidence_pct": DUPLICATE_CONFIDENCE_CAP} for number, group in enumerate(groups, start=1)]
         return flagged_sections, findings, sum(len(group) - 1 for group in groups)
-
-
-def finding_text(group: list[DraftLine]) -> str:
-    first = group[0]
-    text = " ".join(first.text.split())
-    if len(text) > MAX_FINDING_TEXT_CHARS:
-        text = text[:MAX_FINDING_TEXT_CHARS - 3].rstrip() + "..."
-    amount = " ".join(part for part in (quantity_text(first.quantity), first.unit.strip()) if part)
-    measure = f" ({amount} each)" if quantity_text(first.quantity) else ""
-    return (f'Possible duplicate: {len(group)} lines read "{text}" with the same quantity{measure}. '
-            "If they are one item shown in more than one view, exclude all but one. "
-            "If they are separate items, keep them and say where each one stands.")
-
-
-def quantity_text(value: Any) -> str:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return ""
-    try:
-        number = float(value)
-    except ValueError:
-        return ""
-    if number != number or number in (float("inf"), float("-inf")):
-        return ""
-    return str(int(number)) if number.is_integer() else f"{number:g}"
