@@ -15,10 +15,14 @@ Every workflow stays in the plain YAML that Toolkit's governance reader
 follows: no flow mappings such as `{}`, no anchors, aliases, tags or merge
 keys, and flow lists only of plain or quoted values on one line.
 `tests/test_workflow_yaml_subset.py` (run with the Python tests) fails on
-flow mappings, anchors, aliases, tags, merge keys, and flow lists that span
-lines or nest a list, mapping, anchor, alias or tag; it covers only part of
-what the reader refuses, so a value it passes can still be one the reader
-cannot follow. One the reader cannot follow leaves Toolkit's branch protection,
+flow mappings, anchors, aliases, tags, merge keys, flow lists that span
+lines or whose items start with `[`, `{`, `&`, `*` or `!`, plain values
+holding `: ` or ending in `:`, characters other than printable ASCII,
+double-quoted values with a backslash, single-quoted values with a doubled
+quote, quoted values left open on their line, repeated keys, and block
+scalars where the reader reads the value (such as a job `name`). It covers only part of what
+the reader refuses: it passes, for example, `[a: b]` and `[?x]`, so a value
+it passes can still be one the reader cannot follow. One the reader cannot follow leaves Toolkit's branch protection,
 auto-merge and security rows unconfirmed.
 
 The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
