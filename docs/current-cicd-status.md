@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-16
+Last updated: 2026-12-18
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -10,6 +10,16 @@ the three personal-data workflows (`personal-data-guard.yml`,
 `dependency-auto-merge.yml`, `blender-helper-updates.yml`, and the two Toolkit
 Programme Sweep workflows (`toolkit-programme-sweep-gate.yml` and
 `toolkit-programme-sweep.yml`).
+
+Every workflow stays in the plain YAML that Toolkit's governance reader
+follows: no flow mappings such as `{}`, no anchors, aliases, tags or merge
+keys, and flow lists only of plain or quoted values on one line.
+`tests/test_workflow_yaml_subset.py` (run with the Python tests) fails on
+flow mappings, anchors, aliases, tags, merge keys, and flow lists that span
+lines or nest a list, mapping, anchor, alias or tag; it covers only part of
+what the reader refuses, so a value it passes can still be one the reader
+cannot follow. One the reader cannot follow leaves Toolkit's branch protection,
+auto-merge and security rows unconfirmed.
 
 The cloud programme sweep runs on pushes to `main`, by dispatch, and once a
 night on its own schedule (cron `23 19 * * *` UTC, 03:23 SGT) as the drift
@@ -164,7 +174,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - What it does: reads `blender_helper/dist.lock`, then Blender's release tags for the pinned series on projects.blender.org (Blender's own source host) and extensions.blender.org's add-on list for the pinned Blender on linux-x64. When there is a newer Blender patch in that series, a newer `.3ds` add-on, the add-on on the extensions site's block list (the site then leaves it out of the add-on list), or a pinned version no longer listed (pulled), it opens one tracking issue ("Blender helper: pinned Blender or .3ds add-on needs attention"), or updates the open one and comments on it when its text changed, so watchers are notified. Up to date: it writes nothing. A newer Blender series is not reported; moving series is a planned change.
 - Why release tags: download.blender.org answers some of GitHub's runners with a browser check (HTTP 403 on every path; 4 of 20 and 5 of 20 runners in two samples on 15 Dec 2026), while projects.blender.org and extensions.blender.org answered every one. Two limits come with reading tags only. A release that Blender builds but never tags is not noticed: the check says "Up to date." It is rare: 1 of the 147 Linux builds from 2.90 to 5.3 has no tag, Blender 3.3.15 (16 Jan 2024), so a check pinned to 3.3.14 would have stayed quiet until 3.3.16 was tagged on 20 Feb 2024. And a build pulled from download.blender.org whose tag stays is not noticed.
 - Failure: a listing or the lock it cannot read, or a failed issue step, fails the run (exit 2) with a one-line reason that names the HTTP status when the host refused; only those two hosts are read, over https, with redirects refused and answers capped at 8 MiB; it is never reported as up to date. A failed scheduled run is shown in the Actions tab and GitHub's usual failed-workflow notice.
-- Permissions: nothing at workflow level; the one job gets read-only contents and issue write, nothing else. Pinned checkout and Python actions, no persisted checkout credentials, the built-in token only (`GH_TOKEN` for the GitHub CLI), ten-minute timeout, one run at a time.
+- Permissions: nothing at workflow level (written as `permissions:` with `contents: none`, which leaves every permission at none; `{}` is outside the YAML Toolkit reads); the one job gets read-only contents and issue write, nothing else. Pinned checkout and Python actions, no persisted checkout credentials, the built-in token only (`GH_TOKEN` for the GitHub CLI), ten-minute timeout, one run at a time.
 - Not a required check. The update itself follows `docs/blender-helper.md` (Pinned outside files).
 
 ## Active Jobs

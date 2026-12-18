@@ -465,7 +465,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("  schedule:", lines)
         self.assertIn("  workflow_dispatch:", lines)
         self.assertNotIn("pull_request", text)  # never runs code from a pull request with write access
-        self.assertIn("permissions: {}", lines)  # nothing by default
+        # Nothing by default: one permission named as none sets every unnamed one to none too.
+        self.assertRegex(text, r"(?m)^permissions:\n  contents: none\n(?!  )")
         self.assertEqual([line.strip() for line in lines if line.strip().endswith(": write")], ["issues: write"])
         self.assertEqual(len(re.findall(r"(?m)^  [a-z0-9_-]+:\n    name:", text)), 1)  # one job
         for use in re.findall(r"uses: (\S+)", text):
