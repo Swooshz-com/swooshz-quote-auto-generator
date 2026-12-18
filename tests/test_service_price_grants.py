@@ -318,6 +318,22 @@ class ServicePriceGrantsTest(unittest.TestCase):
                     self.assertEqual(set(flow.grants()), granted)
                     self.assertEqual({row_id for row_id in ("b2", "b3") if "unit_price_override" in priced.get(row_id, {})},
                                      granted)
+            # Two items with one name also fail the staff contradiction check today; the count is checked
+            # on its own too, so a later change to that check cannot let the first of the two through.
+            flow.switch(item(), item(23.0, id="workspace-row-2"))
+            payload, seal, auth = self.price_job_input(flow)
+            with mock.patch.object(s, "pricing_selection_compatibility_refusal", return_value=""):
+                self.assertEqual(flow.world.cores.grants.issue(payload, seal, auth)[1], {})
+                flow.switch(item())
+                self.assertEqual(set(flow.world.cores.grants.issue(*self.price_job_input(flow))[1]), {"b2", "b3"})
+
+    @staticmethod
+    def price_job_input(flow):
+        """What a price job hands `ServicePriceGrants.issue`: the confirmed basis on the live list, the seal, the caller."""
+        record = flow.world.request(flow.rid)
+        basis, auth = record.json("basis_json"), flow.world.fixture.auth
+        payload = {**flow.world.steps._payload(record), **quote_steps.confirmed_basis(basis)}
+        return s.payload_pinned_to_price_list(payload, s.service_price_list(payload, auth)), basis["pricing_analysis_seal"], auth
 
     def test_a_line_whose_item_is_gone_keeps_the_unit_it_was_measured_in(self):
         # G2 PR 602 L1: the AI measured 12 m; the matched item counted "m run", the same thing. With the
@@ -336,12 +352,9 @@ class ServicePriceGrantsTest(unittest.TestCase):
     def test_only_an_included_line_is_granted(self):
         # G2 PR 602 L1: an excluded line, or one still to confirm, is never priced by a price job.
         with self.flow() as flow:
-            record = flow.world.request(flow.rid)
-            basis, auth = record.json("basis_json"), flow.world.fixture.auth
-            payload = {**flow.world.steps._payload(record), **quote_steps.confirmed_basis(basis)}
-            payload = s.payload_pinned_to_price_list(payload, s.service_price_list(payload, auth))
+            payload, seal, auth = self.price_job_input(flow)
             grants = flow.world.cores.grants
-            self.assertEqual(set(grants.issue(payload, basis["pricing_analysis_seal"], auth)[1]), {"b2"})
+            self.assertEqual(set(grants.issue(payload, seal, auth)[1]), {"b2"})
             for tag in ("Exclude", "Confirm", "Custom"):
                 with self.subTest(tag=tag):
                     tagged = copy.deepcopy(payload)
@@ -349,7 +362,7 @@ class ServicePriceGrantsTest(unittest.TestCase):
                         for line in section["lines"]:
                             if line["id"] == "b2":
                                 line["tag"] = tag
-                    self.assertEqual(grants.issue(tagged, basis["pricing_analysis_seal"], auth)[1], {})
+                    self.assertEqual(grants.issue(tagged, seal, auth)[1], {})
 
     def test_the_ai_reply_never_decides_a_price(self):
         # Another client's item id and an invented one give no price; nor does a price the AI wrote.
