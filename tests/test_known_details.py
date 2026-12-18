@@ -10,6 +10,7 @@ mocked HTTPS opener; no network and no paid calls.
 """
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -105,18 +106,20 @@ class BoothSizeLabelReaderTest(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 0.5, text[:12])
 
     def test_applied_size_text_stays_fast_and_never_fails(self):
-        # PR 622 fix round: a size dropped inside deep brackets, or among long runs, ends cleanly and fast.
+        # PR 622 fix round: a size inside deep brackets, or among long runs, ends cleanly and fast.
         import time
 
         cases = ("[(" * 1000 + "8m x 9m" + ")]" * 1000 + " 72 sqm", "Carpet" + " " * 5000 + "8m x 9m" + " " * 5000 + "72 sqm",
-                 "1m^" * 3000, "72 sq " * 1500)
+                 "1m^" * 3000, "72 sq " * 1500, "8m x 9m, 72 sqm " * 500, "72 sqm, (8m x 9m) " * 500, "8m x 9m" + ", " * 4000 + "grey")
         for text in cases:
             for staff_size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
                 with self.subTest(text=text[:12], size=staff_size):
                     started = time.monotonic()
                     webapp.rescaled_footprint_text(text, 72, 96, staff_size, separator)
                     self.assertLess(time.monotonic() - started, 0.5)
-        self.assertEqual(webapp.rescaled_footprint_text(cases[0], 72, 96, "96 sqm", ", "), "96 sqm")
+        # Only a size alone in one pair of brackets goes; deeper ones stay as the AI wrote them, with the size in them.
+        self.assertEqual(webapp.rescaled_footprint_text(cases[0], 72, 96, "96 sqm", ", "),
+                         "[(" * 1000 + "96 sqm" + ")]" * 1000 + " 96 sqm")
 
 
 class KnownDetailsStaffSizeTest(unittest.TestCase):
@@ -703,37 +706,65 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "Carpet 8m×9m²": ("Carpet 96 sqm", "Carpet 8m x 12m"),
             "8mx9m carpet": ("96 sqm carpet", "8m x 12m carpet"),
             "8MX9M carpet": ("96 sqm carpet", "8m x 12m carpet"),
-            "8mx9m carpet (72m2)": ("carpet (96 sqm)", "8m x 12m carpet (96 sqm)"),
+            "8mx9m carpet (72m2)": ("96 sqm carpet (96 sqm)", "8m x 12m carpet (96 sqm)"),
             "carpet 72 m2": ("carpet 96 sqm", "carpet 96 sqm"),
-            # The size is not said twice; a width x depth beside an area adds the sides, so it stays.
-            "72 sqm booth floor kit 8m x 9m": ("96 sqm booth floor kit", "96 sqm booth floor kit 8m x 12m"),
-            "Carpet 72 sqm, 8m x 9m floor": ("Carpet 96 sqm floor", "Carpet 96 sqm, 8m x 12m floor"),
+            # The size is not said twice side by side; a width x depth beside an area adds the sides, so it stays.
+            "Carpet 8m x 9m 72 sqm grey": ("Carpet 96 sqm grey", "Carpet 8m x 12m 96 sqm grey"),
+            "Carpet 72 sqm, 8m x 9m": ("Carpet 96 sqm", "Carpet 96 sqm, 8m x 12m"),
             "Carpet 8m x 9m (72 sqm)": ("Carpet (96 sqm)", "Carpet 8m x 12m (96 sqm)"),
             "Carpet (8m x 9m) 72 sqm": ("Carpet 96 sqm", "Carpet (8m x 12m) 96 sqm"),
-            "8m x 9m carpet for the 8m x 9m floor": ("96 sqm carpet for the floor", "8m x 12m carpet for the floor"),
+            # Words between the two, or a mark and then a word after the second, keep both in place: either can be about
+            # something else, so leaving one out could change what the line says.
+            "72 sqm booth floor kit 8m x 9m": ("96 sqm booth floor kit 96 sqm", "96 sqm booth floor kit 8m x 12m"),
+            "Carpet 72 sqm, 8m x 9m floor": ("Carpet 96 sqm, 96 sqm floor", "Carpet 96 sqm, 8m x 12m floor"),
+            "8m x 9m carpet for the 8m x 9m floor": ("96 sqm carpet for the 96 sqm floor",
+                                                     "8m x 12m carpet for the 8m x 12m floor"),
+            # PR 622 G2 M2: a mark that joins two things stays, and so does a list comma.
+            "Raised platform 8m x 9m + ramp, 72 sqm": ("Raised platform 96 sqm + ramp, 96 sqm",
+                                                       "Raised platform 8m x 12m + ramp, 96 sqm"),
+            "Skirting + 8m x 9m platform, 72 sqm": ("Skirting + 96 sqm platform, 96 sqm",
+                                                    "Skirting + 8m x 12m platform, 96 sqm"),
+            "Carpet 8m x 9m / vinyl, 72 sqm": ("Carpet 96 sqm / vinyl, 96 sqm", "Carpet 8m x 12m / vinyl, 96 sqm"),
+            "Carpet 8m x 9m - underlay excluded, 72 sqm": ("Carpet 96 sqm - underlay excluded, 96 sqm",
+                                                           "Carpet 8m x 12m - underlay excluded, 96 sqm"),
+            "Carpet 8m x 9m + 8m x 9m platform, 72 sqm": ("Carpet 96 sqm + 96 sqm platform, 96 sqm",
+                                                          "Carpet 8m x 12m + 8m x 12m platform, 96 sqm"),
+            "Carpet 8m x 9m, grey, 72 sqm": ("Carpet 96 sqm, grey, 96 sqm", "Carpet 8m x 12m, grey, 96 sqm"),
+            "Carpet 8m x 9m, 72 sqm platform": ("Carpet 96 sqm, 96 sqm platform", "Carpet 8m x 12m, 96 sqm platform"),
+            "Carpet 8m x 9m + 72 sqm": ("Carpet 96 sqm + 96 sqm", "Carpet 8m x 12m + 96 sqm"),
+            # PR 622 G2 L4: no word, quote or bullet is left pointing at nothing.
+            "Carpet flooring 72 sqm for 8m x 9m": ("Carpet flooring 96 sqm for 96 sqm", "Carpet flooring 96 sqm for 8m x 12m"),
+            "Carpet (72 sqm) laid over 8m x 9m": ("Carpet (96 sqm) laid over 96 sqm", "Carpet (96 sqm) laid over 8m x 12m"),
+            "Carpet, size 8m x 9m, area 72 sqm": ("Carpet, size 96 sqm, area 96 sqm", "Carpet, size 8m x 12m, area 96 sqm"),
+            "Carpet 72 sqm (size 8m x 9m)": ("Carpet 96 sqm (size 96 sqm)", "Carpet 96 sqm (size 8m x 12m)"),
+            'Carpet "8m x 9m" 72 sqm': ('Carpet "96 sqm" 96 sqm', 'Carpet "8m x 12m" 96 sqm'),
+            "Carpet * 8m x 9m * 72 sqm": ("Carpet * 96 sqm * 96 sqm", "Carpet * 8m x 12m * 96 sqm"),
+            # PR 622 G2 L5: another count after the size stays behind it, however near the staff area it is.
+            "8m x 9m, 96 nos tiles, 72 sqm": ("96 sqm, 96 nos tiles, 96 sqm", "8m x 12m, 96 nos tiles, 96 sqm"),
+            "8m x 9m, 96.5 sqm carpet": ("96 sqm, 96.5 sqm carpet", "8m x 12m, 96.5 sqm carpet"),
             "Platform 72 sqm, 8m x 9m x 100mm H": ("Platform 96 sqm, 100mm H", "Platform 96 sqm, 8m x 12m x 100mm H"),
-            "[ Floor kit ] - 72 sqm floor kit 8m x 9m": ("[ Floor kit ] - 96 sqm floor kit",
+            "[ Floor kit ] - 72 sqm floor kit 8m x 9m": ("[ Floor kit ] - 96 sqm floor kit 96 sqm",
                                                         "[ Floor kit ] - 96 sqm floor kit 8m x 12m"),
             # Unchanged forms: one size in the words, or another object's size.
             "Carpet throughout the 8m x 9m floor": ("Carpet throughout the 96 sqm floor", "Carpet throughout the 8m x 12m floor"),
             "Carpet with a 2m x 3m store": ("Carpet with a 2m x 3m store", "Carpet with a 2m x 3m store"),
-            # PR 622 G2 M1: a dropped size must not leave another count first, which the server reads as the line's.
+            # PR 622 G2 M1: the size stays first, so no other count moves there, where the server reads the line's.
             "8m x 9m, 1 lot carpet laying, 72 sqm": ("96 sqm, 1 lot carpet laying, 96 sqm",
                                                      "8m x 12m, 1 lot carpet laying, 96 sqm"),
             "8m x 9m 2 nos carpet 72 sqm": ("96 sqm 2 nos carpet 96 sqm", "8m x 12m 2 nos carpet 96 sqm"),
             "8m x 9m, 3 nos carpet rolls (72 sqm)": ("96 sqm, 3 nos carpet rolls (96 sqm)",
                                                      "8m x 12m, 3 nos carpet rolls (96 sqm)"),
-            # PR 622 G2 L1: what joined a dropped size goes with it; brackets it leaves empty go too.
+            # PR 622 G2 L1: a size left out takes the marks between the two and its own brackets with it.
             "Carpet (8m x 9m, 72m2)": ("Carpet (96 sqm)", "Carpet (8m x 12m, 96 sqm)"),
             "Carpet 72m2 [8mx9m]": ("Carpet 96 sqm", "Carpet 96 sqm [8m x 12m]"),
             "Carpet 72m2 [8mx9m] grey": ("Carpet 96 sqm grey", "Carpet 96 sqm [8m x 12m] grey"),
             "Carpet - 8m x 9m - 72 sqm": ("Carpet - 96 sqm", "Carpet - 8m x 12m - 96 sqm"),
             "Carpet 8m x 9m = 72 sqm": ("Carpet 96 sqm", "Carpet 8m x 12m = 96 sqm"),
             "Carpet, 8m x 9m, 72 sqm, grey": ("Carpet, 96 sqm, grey", "Carpet, 8m x 12m, 96 sqm, grey"),
-            "Carpet 8m x 9m. Laid at 72 sqm": ("Carpet. Laid at 96 sqm", "Carpet 8m x 12m. Laid at 96 sqm"),
+            "Carpet 8m x 9m. Laid at 72 sqm": ("Carpet 96 sqm. Laid at 96 sqm", "Carpet 8m x 12m. Laid at 96 sqm"),
             "8m x 9m = 72 sqm carpet": ("96 sqm carpet", "8m x 12m = 96 sqm carpet"),
-            "8m x 9m: 72 sqm carpet": ("96 sqm carpet", "8m x 12m: 96 sqm carpet"),
-            "8m x 9m + 72 sqm carpet": ("96 sqm carpet", "8m x 12m + 96 sqm carpet"),
+            "8m x 9m: 72 sqm carpet": ("96 sqm: 96 sqm carpet", "8m x 12m: 96 sqm carpet"),
+            "8m x 9m + 72 sqm carpet": ("96 sqm + 96 sqm carpet", "8m x 12m + 96 sqm carpet"),
             # An area right after the size takes its place, so the words that led to the size still lead to one.
             "Carpet for 8m x 9m, 72 sqm": ("Carpet for 96 sqm", "Carpet for 8m x 12m, 96 sqm"),
             "Carpet w/ 8m x 9m, 72 sqm": ("Carpet w/ 96 sqm", "Carpet w/ 8m x 12m, 96 sqm"),
@@ -754,6 +785,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), expected)
         # End to end: the AI writes the short form or an m2 area; Apply gives the line and its row the same clean text.
         for text, expected in (("Raised floor 8mx9m (72m2) throughout", "Raised floor (96 sqm) throughout"),
+                               ("Raised floor 8m x 9m + ramp, 72 sqm", "Raised floor 96 sqm + ramp, 96 sqm"),
+                               ("Raised flooring 72 sqm for 8m x 9m", "Raised flooring 96 sqm for 96 sqm"),
                                ("Raised floor throughout the 8m x 9m2 booth", "Raised floor throughout the 96 sqm booth")):
             with self.subTest(text=text, path="draft"):
                 reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)},
@@ -768,6 +801,50 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual((row["quantity"], row["description"]), (96, expected))
                 for value in (applied["quote_basis_sections"], applied["line_items"]):
                     self.assertNotRegex(json.dumps(value), r"m2|8mx9m|8m x 9m")
+
+    def test_applied_size_never_takes_a_word_or_joining_mark_with_it(self):
+        # The rule over many wordings: every word, "+" and "&" of the AI's text is still there, the new size is too, and a
+        # leading count the server reads is the staff area.
+        import itertools
+
+        pairs = ("8m x 9m", "8mx9m", "(8m x 9m)", "8 x 9 m2")
+        areas = ("72 sqm", "72m2", "[72 sqm]")
+        joins = (" ", ", ", " - ", " = ", " + ", " / ", " & ", ": ", " for ", " laid over ", " (")
+        things = ("grey carpet", "ramp", "1 lot laying", "96 nos tiles", "96.5 sqm mat")
+        for lead, first, second, third in itertools.product(("", "Platform ", "Skirting + "), joins, joins, range(3)):
+            for pair, area, thing in itertools.product(pairs, areas, things):
+                parts = [pair, area]
+                parts.insert(third, thing)
+                text = f"{lead}{parts[0]}{first}{parts[1]}{second}{parts[2]}"
+                read = webapp.leading_quantity_prefix(text)
+                if read and (read["quantity"], read["unit"]) != (72, "sqm"):
+                    continue  # The AI's own count disagrees with its quantity: refused before any resize.
+                shown = webapp.rescaled_footprint_text(text, 72, 96, "96 sqm", ", ")
+                kept = re.findall(r"[^\W\d]\w*|[+&]|96\.5|\d+ (?:nos|lot)", shown.replace("96 sqm", ""))
+                wanted = re.findall(r"[^\W\d]\w*|[+&]|96\.5|\d+ (?:nos|lot)", text.replace(pair, "").replace(area, ""))
+                read = webapp.leading_quantity_prefix(shown)
+                if kept != wanted or "96 sqm" not in shown or (read and (read["quantity"], read["unit"]) != (96, "sqm")):
+                    self.fail(f"{text!r} reads {shown!r}")
+
+    def test_a_bracket_after_a_catalogue_name_keeps_its_other_half(self):
+        # Found by the PR 622 build: "synthetic carpet tile (72m2)" showed as "[ sqm synthetic carpet tile ] - 72m2)".
+        for text, before, after in (
+                ("synthetic carpet tile (72m2)", "(72m2)", "(96 sqm)"),
+                ("synthetic carpet tile [72 sqm] grey", "[72 sqm] grey", "[96 sqm] grey"),
+                ("synthetic carpet tile - (8m x 9m, 72 sqm) grey", "(8m x 9m, 72 sqm) grey", "(96 sqm) grey"),
+                ("synthetic carpet tile, grey", "Grey", "Grey")):
+            reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+            reply["quote_basis_sections"][0]["lines"][0]["text"] = text
+            reply["line_items"][0]["description"] = text
+            result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
+            applied = result["known_details_size_proposal"]["applied"]
+            for draft, quantity, detail in ((result, 72, before), (applied, 96, after)):
+                with self.subTest(text=text, quantity=quantity):
+                    line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
+                    row = self.row(draft, CARPET)
+                    self.assertEqual((webapp.parse_float_or_none(line["quantity"]), row["quantity"], row["status"]),
+                                     (quantity, quantity, "matched"))
+                    self.assertEqual(line["text"], f"[ sqm synthetic carpet tile ] - {detail}")
 
     def test_floor_line_text_after_apply_never_blocks_the_draft(self):
         # PR 622 G2 M1, L1, L2 on the real draft path: the reviewer's shapes draft, offer Apply and draft again after it,
@@ -788,6 +865,10 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "Carpet 72 sq metres": ("Carpet 96 sqm", "Carpet 96 sqm"),
             "Carpet 72m^2": ("Carpet 96 sqm", "Carpet 96 sqm"),
             "Carpet 72 sqmetres": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            "Carpet 8m x 9m + ramp, 72 sqm": ("Carpet 96 sqm + ramp, 96 sqm", "Carpet 8m x 12m + ramp, 96 sqm"),
+            "Carpet flooring 72 sqm for 8m x 9m": ("Carpet flooring 96 sqm for 96 sqm", "Carpet flooring 96 sqm for 8m x 12m"),
+            # PR 622 G2 L5: a count equal to the staff area in another unit is not the area.
+            "8m x 9m, 96 nos tiles, 72 sqm": ("96 nos tiles, 96 sqm", "8m x 12m, 96 nos tiles, 96 sqm"),
         }
         sizes = (
             ("Booth is 96 sqm, 2 open sides", staff_reply(area=96), {"booth_size": "96 sqm", "booth_area_sqm": "96"}),
@@ -822,6 +903,10 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     self.assertEqual(carpet(offered), (plain, expected[index]))
                     again, _text = carpet(drafted(text, known, staff, project))
                     self.assertEqual(again, plain)
+        # PR 622 G2 L5: a count near the staff area, but not it, must not come first and block the draft.
+        near = drafted("8m x 9m, 93 sqm carpet per Known details", "Booth is 92.8 sqm", staff_reply(area=92.8))
+        numbers, text = carpet(near["known_details_size_proposal"]["applied"])
+        self.assertEqual((numbers[:4], text), ((92.8, "sqm", 92.8, "matched"), "93 sqm carpet per Known details"))
 
     def test_apply_after_a_staff_edit_counts_only_lines_apply_changed(self):
         # #385 L1 (comment 7009812666): staff change the floor line before Apply; Apply keeps their number, and the

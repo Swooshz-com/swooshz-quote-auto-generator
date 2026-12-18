@@ -203,6 +203,25 @@ class AppliedBoothSizeTextTest(unittest.TestCase):
         self.assertEqual(restated("Booth 6 x 6 m2, 2 open sides"), "Booth 8m x 9m, 2 open sides")
         self.assertEqual(restated("Booth 6mx6m, corner"), "Booth 8m x 9m, corner")
         self.assertIsNone(restated(None))
+        # PR 622 G2 L3: an area reads in sqm, never m2; another object's sides stay as written.
+        self.assertEqual(restated("Booth 6m x 6m, 36 m2"), "Booth 8m x 9m, 72 sqm")
+        self.assertEqual(restated("Booth 72m2, 2 open sides"), "Booth 72 sqm, 2 open sides")
+        self.assertEqual(restated("Corner booth with a 2m x 1m2 counter"), "Corner booth with a 2m x 1m2 counter")
+
+    def test_an_area_only_staff_size_is_said_once_and_in_sqm(self):
+        # PR 622 G2 L3: "Booth 6m x 6m, 36 m2" read "Booth 93 sqm, 93 m2".
+        texts = {
+            "Booth size 6m x 6m, 36 m2": "Booth size 93 sqm",
+            "Booth footprint 6m x 6m, 36m2": "Booth footprint 93 sqm",
+            "Booth footprint 6m x 6m, 93m2, corner": "Booth footprint 93 sqm, corner",
+            "Booth size 6m x 6m = 36 square metres": "Booth size 93 sqm",
+            "Booth footprint 36 sq. metres (6m x 6m)": "Booth footprint 93 sqm",
+            # Words between the two keep both.
+            "Booth footprint 6m x 6m, totalling 36 m2": "Booth footprint 93 sqm, totalling 93 sqm",
+        }
+        shown, rows = self.applied(*texts)
+        self.assertEqual(shown, list(texts.values()))
+        self.assertFalse([row_id for row_id in rows if row_id.startswith("extra-")], "a booth profile line became a quote row")
 
     def test_long_text_stays_fast(self):
         import time
