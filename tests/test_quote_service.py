@@ -770,6 +770,26 @@ class ServiceCases:
                              ("expired", None, None, None, None, None, None, None))
         self.assertEqual(self.job(self.last_job(queued)).error_code, "RESULT_EXPIRED")
 
+    def test_expiry_sweep_passes_stored_designs_of_any_shape(self):
+        # PR 606 G2 L1: a staff create checks only for a non-empty list, so a design entry may be any JSON
+        # value; one that is not an object stopped the whole sweep and nothing expired.
+        named = dict(INPUTS["designs"][0])
+        odd = self.service.create(self.ctx("staff"), idempotency_key="odd-designs",
+                                  inputs={"designs": ["a-string", 7, None, ["a", "list"], named]}).request_id
+        reshaped = self.create("staff").request_id
+        with self.admin() as connection:  # a hand-edited row whose designs are no longer a list
+            connection.execute(self.dialect.sql("update public.sqag_quote_requests set inputs_json=? "
+                                                "where request_id=?"),
+                               (json.dumps({"designs": {"name": "hand-edited.png"}}), reshaped))
+        fine = self.create("staff").request_id
+        self.now += qs.RESULT_SECONDS
+        self.assertEqual(self.service.expire_due(), 3)
+        for request_id in (odd, reshaped, fine):
+            self.assertEqual(self.request(request_id).state, "expired")
+        self.assertEqual(self.request(odd).json("inputs_json")["designs"],
+                         ["a-string", 7, None, ["a", "list"], {k: v for k, v in named.items() if k != "name"}])
+        self.assertNotIn("name", self.request(fine).json("inputs_json")["designs"][0])
+
     # Sandbox quotas and the running-job bound (#306 slice E3) --------------------------------
 
     def fill(self, *, creates=None, daily=None, reads=None, tenant="tenant.a", caller="caller.confirm"):

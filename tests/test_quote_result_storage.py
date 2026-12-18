@@ -18,7 +18,7 @@ from tests import test_quote_upload_storage as upload_test
 from tests import test_runtime_privilege_contract as runtime
 from webapp import postgres_migrations as migrations, quote_api_readiness as readiness, quote_service as service
 from webapp.object_storage import S3CompatibleObjectStorageBackend
-from webapp.quote_results import AbandonedResultCleanup, PrivateResults
+from webapp.quote_results import PrivateResultCleanup, PrivateResults
 from webapp.quote_steps import PrivateRenderScratch, StepFailed
 from webapp.quote_uploads import PrivateUploads
 
@@ -71,7 +71,7 @@ class ResultHarness:
         self.runner = service.QuoteJobRunner(**{**config, "connections": connections or self.connection},
                                              uploads=self.uploads, results=self.results, steps=self.world.steps,
                                              jobs=self.jobs)
-        self.cleanup = AbandonedResultCleanup(**{**config, "connections": self.maintenance}, backend=self.backend,
+        self.cleanup = PrivateResultCleanup(**{**config, "connections": self.maintenance}, backend=self.backend,
                                                backend_id=backend_id, writer_quiescent=quiescent)
 
     def admin_execute(self, sql, params=()):
@@ -280,7 +280,7 @@ class ResultJourneyCases:
             self.assertEqual(h.cleanup.reconcile(h.world.workspace_id, attempt["attempt_id"], file["version_id"]),
                              "committed")
             self.assertEqual(h.cleanup.set_hold(h.world.workspace_id, attempt["attempt_id"], file["version_id"],
-                                                held=True), "committed")
+                                                held=True), "held")
 
     def test_redraft_queued_before_cutoff_cannot_read_expired_sources(self):
         with self.result_world() as h:

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from webapp.profile_access import ProfilePolicy, access_state
+from webapp.profile_access import ProfilePolicy
 from webapp import server as s
 from tests import test_internal_password_auth_webapp as auth_http
 

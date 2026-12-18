@@ -2,7 +2,6 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import contextlib
-import io
 import json
 import re
 import shutil

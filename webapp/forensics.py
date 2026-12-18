@@ -21,8 +21,6 @@ MAX_GENERATION_MANIFEST_BYTES = 1024 * 1024
 PUBLICATION_AUTHORITY_EVIDENCE_TYPE = "publication_authority"
 MAX_PUBLICATION_AUTHORITY_BYTES = 4 * 1024 * 1024
 PUBLICATION_AUTHORITY_PARTS = ("profile", "layout_rules", "layout_template")
-PRODUCTION_LOG_RETENTION_DAYS = 90
-LOCAL_UAT_LOG_RETENTION_DAYS = 30
 EVIDENCE_SCHEMA_VERSION = "swooshz.sqag.generation-evidence.v2"
 FEEDBACK_RETENTION_POLICY_VERSION = "sqag.feedback-retention.v3"
 FEEDBACK_STATUSES = {"open", "triaged", "in_progress", "resolved", "closed", "rejected", "duplicate"}
@@ -43,7 +41,6 @@ TERMINAL_RUN_STATES = {
     "abandoned",
     "superseded",
 }
-RUN_STATES = NON_TERMINAL_RUN_STATES | TERMINAL_RUN_STATES
 WORKSPACE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 OPAQUE_REFERENCE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 SHA256_RE = re.compile(r"[a-f0-9]{64}")
@@ -1119,54 +1116,6 @@ class ForensicStore:
             "next_cursor": next_cursor,
         }
 
-    def reconcile_telemetry_source_state(
-        self, *, now: dt.datetime | None = None, reference: str = ""
-    ) -> dict[str, Any]:
-        current = now or utc_now()
-        self._acquire_transaction_locks(("telemetry_source", self.workspace_id))
-        state = row_dict(
-            self.connection.execute(
-                "select * from sqag_telemetry_source_state where workspace_id = ? and source_product = ?",
-                (self.workspace_id, TELEMETRY_SOURCE_PRODUCT),
-            ).fetchone()
-        )
-        if not state:
-            raise TelemetryUnavailableError("telemetry_source_state_missing")
-        maximum = self.connection.execute(
-            "select max(source_sequence) as maximum_source_sequence "
-            "from sqag_telemetry_events where workspace_id = ? and source_product = ?",
-            (self.workspace_id, TELEMETRY_SOURCE_PRODUCT),
-        ).fetchone()
-        maximum_value = row_dict(maximum).get("maximum_source_sequence")
-        try:
-            next_sequence = int(state.get("next_source_sequence"))
-            high_watermark = int(state.get("high_watermark"))
-            maximum_sequence = int(maximum_value or 0)
-        except (TypeError, ValueError) as exc:
-            next_sequence = high_watermark = maximum_sequence = -1
-            _ = exc
-        valid = (
-            state.get("source_product") == TELEMETRY_SOURCE_PRODUCT
-            and next_sequence == high_watermark + 1
-            and high_watermark >= 0
-            and maximum_sequence <= high_watermark
-        )
-        reconciliation_state = "healthy" if valid else "inconsistent"
-        safe_reference_value = safe_telemetry_label(reference, lowercase=False) if reference else None
-        self.connection.execute(
-            "update sqag_telemetry_source_state set reconciliation_state = ?, "
-            "last_reconciled_at = ?, reconciliation_reference = ?, updated_at = ? "
-            "where workspace_id = ? and source_product = ?",
-            (reconciliation_state, iso_timestamp(current), safe_reference_value, iso_timestamp(current), self.workspace_id, TELEMETRY_SOURCE_PRODUCT),
-        )
-        self.connection.commit()
-        return {
-            "reconciliation_state": reconciliation_state,
-            "next_source_sequence": next_sequence,
-            "high_watermark": high_watermark,
-            "maximum_source_sequence": maximum_sequence,
-        }
-
     def _owned_run(self, run_id: Any) -> dict[str, Any]:
         run_id = safe_reference(run_id, "run-")
         if not run_id:
@@ -1363,9 +1312,6 @@ class ForensicStore:
         if commit:
             self.connection.commit()
         return True
-
-    def compensate_run_start(self, run_id: str, error_category: str = "job_creation_failed") -> None:
-        self.finish_run(run_id, "cancelled", error_category=error_category, result_summary={"schema": EVIDENCE_SCHEMA_VERSION, "status": "cancelled", "reason": error_category})
 
     def append_evidence(self, run_id: str, evidence_type: str, evidence: dict[str, Any], *, now: dt.datetime | None = None, commit: bool = True) -> str:
         now = now or utc_now()

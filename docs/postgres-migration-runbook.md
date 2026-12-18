@@ -30,6 +30,7 @@ chat, logs, screenshots, and command history.
 16. `017_quote_api_staged_results_postgres.sql`
 17. `018_quote_api_service_custody_postgres.sql`
 18. `019_quote_generation_admission_postgres.sql`
+19. `020_quote_api_cleanup_grants_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -148,11 +149,14 @@ the earlier prefixes. A failed apply rolls back its transaction and ledger row
 together. After commit, an application rollback keeps the additive tables and
 the ledger row. Live 018 waits for its own named owner approval and checksum.
 
-Live is at 013. The next release applies 014 through 019 on live together,
+Live is at 013. The next release applies 014 through 020 on live together,
 before its deploy, with `SQAG_QUOTE_API_SERVICE_ENABLED` still off (owner
-decision INT-SQAG-202612140023 on the shared quote state task): the app requires 019 in database mode,
+decision INT-SQAG-202612140023 on the shared quote state task, for 014 through 019): the app requires 019 in database mode,
 and the ledger applies only an exact ordered prefix, so 014 through 018 no
-longer wait for the Quotation API go-live slice. Follow the release runbook's
+longer wait for the Quotation API go-live slice. 020 joins the batch because
+the release's POST check (`migration_state_not_final`) and the live retention
+check (`pending_migrations`) both refuse while any migration is pending; it
+needs its own named approval and checksum like the others. Follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
 the named migration target and each checksum at release time. Run PRE, apply
 the approved ordered suffix, then verify POST and runtime readiness before
@@ -179,6 +183,17 @@ refuses every request in database mode and, in deploy mode, the app refuses to
 start, so apply 014 through 019 before
 deploying it (the next release does both, as the paragraph above says).
 Application rollback can retain the additive table and its ledger entry.
+
+Migration 020 is grants only: no table, column, function or row changes, and
+`sqag_runtime` gains nothing. It lets `sqag_maintenance` run the Quotation API
+clean-up (`scripts/clean_up_quote_api.py`): delete service events and provider
+send records, read the ids, states and deadlines of requests and jobs (never
+their content), and blank the client's file name of a deleted upload. The app
+does not need it; the clean-up command refuses to start without it. Like every
+migration, its live apply waits for the owner's approval of the named target
+and checksum at release time. It cannot stay pending past a release: the
+release's POST and live retention checks refuse while anything is pending, so
+the next release applies it with 014 through 019 (above).
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete

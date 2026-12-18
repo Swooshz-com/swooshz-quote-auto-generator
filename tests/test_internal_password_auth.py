@@ -1,6 +1,5 @@
 """A02-A05, A09-A11, A15-A16: group access and stable ownership contracts."""
 import concurrent.futures
-import dataclasses
 import json
 import itertools
 import threading
