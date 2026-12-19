@@ -15208,6 +15208,7 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 function commitBasisTagPlan(plan) {
   const { sections, deferralChanged, pricingChanges, changedLineIds } = plan;
   const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
+  const deletedRowsBack = HeldOutput.tagged(changedLineIds);
   if (pricingChanges.size) {
     state.lineItems = [...state.lineItems.filter((row) => !pricingChanges.has(row.source_basis_line_id)), ...pricingChanges.values()];
   }
@@ -15226,11 +15227,11 @@ function commitBasisTagPlan(plan) {
   syncControlStates();
   if (deferralChanged || reinclusionChanged) {
     // syncControlStates has just written the browser copy. Only the changed lines are sent (#429), or the whole quote
-    // when this click set Output aside: what staff typed there is saved with it.
+    // when this click set Output aside or brings back a row deleted there: what staff did there is saved with it.
     queueQuoteSessionDraftStateSave({
       quoteGenerated: false,
       sessionStateSaved: true,
-      ...(outputsCleared ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
+      ...(outputsCleared || deletedRowsBack ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
     });
   }
 }
@@ -16924,7 +16925,8 @@ function pendingPricingSelections(copiedPrices = null) {
     if (!itemId || line.custom_pricing || normalizeBasisTag(line.tag) !== "Include") return;
     const rowId = [line.id, line.source_line_item_id].map((value) => String(value || "")).find((value) => rows.get(value));
     const row = rowId ? rows.get(rowId) : null;
-    if (!row || (copiedPrices && !copiedPrices(row)) || ["manual", "included"].includes(row.pricing_authority?.variant) || selections.has(rowId)) return;
+    // A row marked Included asks for no catalogue price, also when the record of it is gone (an earlier release's quote).
+    if (!row || (copiedPrices && !copiedPrices(row)) || row.price_mode === "Included" || row.pricing_authority?.variant === "manual" || selections.has(rowId)) return;
     const revision = revisions[rowId];
     const reinclude = Boolean(row.reincluded_catalog_selection) || row.pricing_authority?.variant === "catalog";
     if (reinclude && (!row.reincluded_catalog_selection || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0))
@@ -21022,6 +21024,10 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
 // server the rows as Quote Basis has them, never with staff's own words or size, which it would price or refuse as the
 // line's. A typed field then stays unless its line changed there since the last Confirm; where it did, the new basis wins
 // and Output names the line. The price follows the rule of a copied row (copiedOutputRow) and of Re (typedPriceAuthority).
+// Two lists of line ids go on past a Confirm, each until its line is back in Output:
+//   out   lines X'd when Confirm was pressed, whose rows staff had typed in: ticked back in, the row reads as typed.
+//   again lines whose row was deleted in Output and that staff then X'd or ticked: that decision is the later one.
+// A row deleted in Output otherwise stays out while its line reads as it did; Output names one a changed line brings back.
 class HeldOutput {
   static FIELDS = { section: "Section", description: "Description", quantity: "Quantity", unit: "Unit" };
   static WORDS = ["section", "description", "unit"];
@@ -21040,10 +21046,43 @@ class HeldOutput {
     return { section, description, unit, quantity: numberOrNull(row.quantity) };
   }
 
+  // Output with every row deleted holds nothing: the next Confirm gives all of them again.
   static hold() {
     if (state.outputRows.length && state.originalOutputRows.length) {
-      state.heldOutput = { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() };
+      state.heldOutput = HeldOutput.withLinesOut(state.heldOutput,
+        { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() });
     } else if (state.outputRows.length && state.heldOutput) state.heldOutput = HeldOutput.withTypedSince(state.heldOutput);
+  }
+
+  static idOf(row) {
+    return String(row?.source_basis_line_id || "");
+  }
+
+  // What Output holds now, with the rows held before for lines that were out of it.
+  static withLinesOut(earlier, current) {
+    const shown = new Set([...current.rows, ...current.confirmedRows].map(HeldOutput.idOf));
+    const out = (earlier?.out || []).filter((id) => !shown.has(id));
+    const rowsOut = (list) => (earlier?.[list] || []).filter((row) => out.includes(HeldOutput.idOf(row)));
+    const linesOut = HeldOutput.byId((earlier?.lines || []).filter((line) => line.ids.some((id) => out.includes(id))));
+    return {
+      rows: [...current.rows, ...rowsOut("rows")],
+      confirmedRows: [...current.confirmedRows, ...rowsOut("confirmedRows")],
+      lines: current.lines.map((line) => line.ids.map((id) => linesOut.get(id)).find(Boolean) || line),
+      ...(out.length ? { out } : {}),
+      ...(earlier?.again?.length ? { again: earlier.again } : {}),
+    };
+  }
+
+  // Staff X'd or ticked these lines: a row deleted in Output comes back with its line. Returns whether there was one.
+  static tagged(ids) {
+    const earlier = state.heldOutput || { rows: [], confirmedRows: [], lines: [] };
+    const held = state.originalOutputRows.length ? { rows: state.outputRows, confirmedRows: state.originalOutputRows }
+      : state.outputRows.length ? HeldOutput.withTypedSince(earlier) : earlier;
+    const [own, confirmed] = [held.rows, held.confirmedRows].map((rows) => new Set(rows.map(HeldOutput.idOf)));
+    const again = ids.filter((id) => id && confirmed.has(id) && !own.has(id) && !earlier.again?.includes(id));
+    if (!again.length) return false;
+    state.heldOutput = { ...earlier, again: [...(earlier.again || []), ...again] };
+    return true;
   }
 
   // A quote reopened before its next Confirm shows the older Output again, the rows held here, and staff can type there
@@ -21054,8 +21093,8 @@ class HeldOutput {
     const [confirmedNow, linesNow] = [new Map(), new Map()];
     const rows = held.rows.flatMap((own) => {
       const row = rowOf(own);
-      if (!row) return [];
-      const id = String(own.source_basis_line_id);
+      const id = HeldOutput.idOf(own);
+      if (!row) return held.out?.includes(id) ? [own] : [];
       const [confirmed, was, line] = [confirmedOf(own), before.get(id), now.get(id)];
       const [mine, typed] = [own, row].map(HeldOutput.fields);
       const changed = !confirmed || !was || !line ? [] : Object.keys(HeldOutput.FIELDS).filter((field) => mine[field] !== typed[field] && was[field] !== line[field]);
@@ -21067,6 +21106,7 @@ class HeldOutput {
       return [row];
     });
     return {
+      ...held,
       rows,
       confirmedRows: held.confirmedRows.map((row) => confirmedNow.get(row) || row),
       lines: held.lines.map((line) => linesNow.get(line) || line),
@@ -21085,7 +21125,8 @@ class HeldOutput {
   static restored(held) {
     if (!isPlainObject(held) || !["rows", "confirmedRows", "lines"].every((list) => Array.isArray(held[list]) && held[list].every(isPlainObject))) return null;
     const rows = (list) => list.map((row) => normalizeRestoredPricingRow(row, normalizeOutputRow));
-    return { rows: rows(held.rows), confirmedRows: rows(held.confirmedRows), lines: held.lines.filter((line) => Array.isArray(line.ids)) };
+    const ids = Object.fromEntries(["out", "again"].map((list) => [list, Array.isArray(held[list]) ? held[list].map(String) : []]).filter(([, list]) => list.length));
+    return { rows: rows(held.rows), confirmedRows: rows(held.confirmedRows), lines: held.lines.filter((line) => Array.isArray(line.ids)), ...ids };
   }
 
   // A Duplicate's: like its other rows, without the source's prices.
@@ -21101,11 +21142,23 @@ class HeldOutput {
   }
 
   constructor(held) {
+    this.held = held;
     this.ownOf = copiedSourceRows(held?.rows);
+    this.ownIds = new Set((held?.rows || []).map(HeldOutput.idOf));
     this.confirmedOf = copiedSourceRows(held?.confirmedRows);
     this.before = HeldOutput.byId(held?.lines || []);
     this.now = HeldOutput.byId(HeldOutput.lines());
     this.sent = new Map();
+    this.linesOut = new Set((state.quoteBasisSections || []).flatMap((section) => section.lines || [])
+      .filter((line) => !basisLineAllowsOutput(line)).flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean).map(String)));
+  }
+
+  // What the line changed since the last Confirm, by field.
+  changedSince(id) {
+    const [before, now] = [this.before, this.now].map((lines) => lines.get(id));
+    const changed = new Set([...Object.keys(HeldOutput.FIELDS), "pricing_keyword"].filter((field) => !before || !now || before[field] !== now[field]));
+    if (changed.has("pricing_keyword")) changed.add("description");
+    return changed;
   }
 
   // What staff typed in this row and what its line changed since; null for a row that is not one staff could have typed in.
@@ -21114,15 +21167,27 @@ class HeldOutput {
     const confirmed = this.confirmedOf(row);
     if (!own || !confirmed) return null;
     const [mine, given] = [own, confirmed].map(HeldOutput.fields);
-    const [before, now] = [this.before, this.now].map((lines) => lines.get(String(row.source_basis_line_id)));
-    const changed = new Set([...Object.keys(HeldOutput.FIELDS), "pricing_keyword"].filter((field) => !before || !now || before[field] !== now[field]));
-    if (changed.has("pricing_keyword")) changed.add("description");
-    return { own, confirmed, changed, line: now, fields: Object.keys(HeldOutput.FIELDS).filter((field) => mine[field] !== given[field]) };
+    const id = HeldOutput.idOf(row);
+    return { own, confirmed, changed: this.changedSince(id), line: this.now.get(id), fields: Object.keys(HeldOutput.FIELDS).filter((field) => mine[field] !== given[field]) };
   }
 
+  static price(row) {
+    return JSON.stringify(["variant", "price", "price_currency"].map((key) => row.pricing_authority?.[key] ?? null));
+  }
+
+  // Included, with no record of who gave it for these words (a quote saved by an earlier release): staff give it again.
+  static includedWithoutRecord(row) {
+    return row.price_mode === "Included" && row.pricing_authority?.variant !== "included";
+  }
+
+  static isEdited({ own, confirmed, fields }) {
+    return Boolean(fields.length) || HeldOutput.price(own) !== HeldOutput.price(confirmed) || HeldOutput.includedWithoutRecord(own);
+  }
+
+  // A row out of Output is not sent as the line's: nothing would put back what staff typed in it, beside its price.
   basisRows(rows) {
     return rows.map((row) => {
-      const typed = row.reincluded_catalog_selection ? null : this.typedIn(row);
+      const typed = row.reincluded_catalog_selection || this.linesOut.has(HeldOutput.idOf(row)) ? null : this.typedIn(row);
       const next = typed && this.basisRow(row, typed);
       if (next) this.sent.set(next, row);
       return next || row;
@@ -21152,25 +21217,51 @@ class HeldOutput {
     return rows.map((row) => this.sent.get(row) || row);
   }
 
+  // What goes on past this Confirm: the rows staff typed in of the lines it leaves out.
+  stillOut() {
+    const rows = (this.held?.rows || []).filter((row) => {
+      const typed = this.linesOut.has(HeldOutput.idOf(row)) && this.typedIn(row);
+      return typed && HeldOutput.isEdited(typed);
+    });
+    if (!rows.length) return null;
+    const out = rows.map(HeldOutput.idOf);
+    return {
+      rows,
+      confirmedRows: rows.map((row) => this.confirmedOf(row)),
+      lines: this.held.lines.filter((line) => line.ids.some((id) => out.includes(id))),
+      out,
+    };
+  }
+
   // The rows Confirm built from Quote Basis, with what staff typed put back where its line is as it was.
   keptIn(builtRows) {
-    const merged = builtRows.map((built) => this.keptRow(built));
+    const merged = builtRows.map((built) => (this.isDeleted(built) ? this.deletedRow(built) : this.keptRow(built)));
     const replaced = merged.filter((entry) => entry.replaced.length)
       .map(({ row, replaced: labels }) => `"${row.description}" (${labels.join(", ")})`);
     return {
-      rows: merged.map((entry) => entry.row),
+      rows: merged.map((entry) => entry.row).filter(Boolean),
       confirmedRows: merged.map((entry) => entry.confirmed),
       messages: replaced.length ? [`Quote Basis changed, so what was typed in Output was replaced for ${replaced.join(", ")}. Check ${replaced.length === 1 ? "this row" : "these rows"}.`] : [],
     };
   }
 
+  isDeleted(built) {
+    const id = HeldOutput.idOf(built);
+    return Boolean(this.confirmedOf(built)) && !this.ownIds.has(id) && !this.held.again?.includes(id);
+  }
+
+  // Reset Draft on Output still has the row.
+  deletedRow(built) {
+    if (this.changedSince(HeldOutput.idOf(built)).size) return { row: built, confirmed: built, replaced: ["Deleted row"] };
+    return { row: null, confirmed: built, replaced: [] };
+  }
+
   keptRow(built) {
     const typed = this.typedIn(built);
-    if (!typed) return { row: built, confirmed: built, replaced: [] };
+    if (!typed || !HeldOutput.isEdited(typed)) return { row: built, confirmed: built, replaced: [] };
     const { own, confirmed, changed, fields } = typed;
-    const price = (row) => JSON.stringify(["variant", "price", "price_currency"].map((key) => row.pricing_authority?.[key] ?? null));
+    const { price } = HeldOutput;
     const priceTyped = ["manual", "included"].includes(own.pricing_authority?.variant);
-    if (!fields.length && price(own) === price(confirmed)) return { row: built, confirmed: built, replaced: [] };
     const kept = Object.fromEntries(Object.keys(HeldOutput.FIELDS).map((field) => [field, (fields.includes(field) && !changed.has(field) ? own : built)[field]]));
     const order = Object.fromEntries(["category_order", "item_order", "basis_order"].map((key) => [key, built[key]]));
     const unitChanged = changed.has("unit");
@@ -21182,7 +21273,9 @@ class HeldOutput {
     const asBuilt = JSON.stringify(pricingAuthorityContext(built)) === JSON.stringify(pricingAuthorityContext({ ...built, ...kept }));
     let row;
     if (authority) row = copiedOutputRow(next, { ...source, pricing_authority: authority });
-    else if (asBuilt) {
+    else if (HeldOutput.includedWithoutRecord(own)) {
+      row = copiedOutputRow({ ...built, ...kept }, { price_mode: "Included", pricing_authority: { variant: "historical" } });
+    } else if (asBuilt) {
       row = copiedOutputRow({ ...built, ...kept }, built);
       if (built.deferred_pricing && numberOrNull(row.quantity) === numberOrNull(built.quantity)) row = normalizeOutputRow({ ...row, deferred_pricing: built.deferred_pricing });
     } else {
@@ -21314,7 +21407,7 @@ async function confirmBasis(options = {}) {
     const kept = typed.keptIn(state.outputRows);
     state.outputRows = sortOutputRows(kept.rows);
     state.originalOutputRows = snapshotOutputRows(kept.confirmedRows);
-    state.heldOutput = null;
+    state.heldOutput = typed.stillOut();
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
     setWorkflowStage("completed");
     const saveFailure = {};

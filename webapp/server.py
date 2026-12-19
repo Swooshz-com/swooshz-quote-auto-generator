@@ -24641,6 +24641,10 @@ def quote_basis_sections_with_catalog_exact_lines(
                 line[order_key] = order_value
         display_detail_source = display_detail_source_for_catalog_line(line, catalog_description, item.get("description"))
         display_description = display_description_from_catalog_reference(catalog_description, display_detail_source)
+        # On Confirm the line already names its catalogue item. A row that names none (a Duplicate's, before its own
+        # Confirm) must not take that name out of the line's words: the line would then contradict its own row (#445).
+        if reviewed_selection and not has_catalog_reference and clean_text(line.get("pricing_keyword")):
+            replace_text = False
         if replace_text and (display_description or catalog_description):
             line["text"] = display_description or catalog_description
         if item.get("quantity") not in (None, "") and not (

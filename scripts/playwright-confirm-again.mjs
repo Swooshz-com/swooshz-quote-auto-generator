@@ -2,7 +2,9 @@
 // another way, reads the same after another Confirm, after a reload and on a duplicate. Where the Quote Basis line itself
 // changed since the last Confirm (its size, its unit, its words, its item, or the booth size from Known details), the
 // new basis wins for what changed and Output names the lines whose typing it replaced; a line X'd leaves Output and one
-// ticked in arrives priced. With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
+// ticked in arrives priced. A line X'd, confirmed out and ticked back in has what was typed in its row again, a row deleted
+// in Output stays out, and an Included row the live release saved without its price record is asked for again.
+// With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import { OUTPUT_EDITS, OutputStaff, editedLines, editedRows } from "./lib/output-row-edits.mjs";
@@ -10,7 +12,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const PARTS = ["rowsLoaded", "rowsUnloaded", "basisLoaded", "basisUnloaded", "reopenedLoaded", "reopenedUnloaded"];
+const PARTS = ["rowsLoaded", "rowsUnloaded", "basisLoaded", "basisUnloaded", "reopenedLoaded", "reopenedUnloaded", "returnedLoaded", "returnedUnloaded"];
 const part = process.argv[2];
 assert(PARTS.includes(part), "name a part: " + PARTS.join(", "), part);
 const loadCompany = part.endsWith("Loaded");
@@ -86,7 +88,8 @@ const LINES = [
     now: { description: "Warm white spotlights along the fascia", quantity: 9, price: 41.5 } },
   { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 4, unit: "nos",
     typed: [["unit_price_override", "41.5"]], basis: { quantity: "10" }, now: { quantity: 10, price: 41.5 } },
-  { id: "table", section: "Synthetic Rentals", text: "nos. synthetic round table", quantity: 2, unit: "nos",
+  // Says more than its catalogue item, as an analysis may write it: a duplicate made before Confirm takes its price too.
+  { id: "table", section: "Synthetic Rentals", text: "nos. synthetic round table, white top", item: "nos. synthetic round table", quantity: 2, unit: "nos",
     typed: [["quantity", "7"]], basis: { quantity: "5" }, now: { quantity: 5, variant: "catalog" }, named: "Quantity" },
   { id: "cabinet", section: "Synthetic Rentals", text: "nos. synthetic storage cabinet", quantity: 3, unit: "nos",
     typed: [["description", "Lockable cabinets, white"], ["quantity", "6"], ["section", "Front Counter"]], basis: { quantity: "8" },
@@ -122,16 +125,51 @@ const REOPENED_LINES = [
   { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 4, unit: "nos",
     reopened: [["quantity", "6"]], now: { quantity: 6, variant: "catalog" } },
   { id: "table", section: "Synthetic Rentals", text: "nos. synthetic round table", quantity: 2, unit: "nos",
-    typed: [["quantity", "7"]], deleted: true, now: { quantity: 2, description: "nos. synthetic round table" } },
+    typed: [["quantity", "7"]], deleted: true, now: null },
   { id: "sign", section: "Bespoke Works", text: "Carved timber sign", quantity: 2, unit: "nos",
     reopened: [["unit_price_override", "60"]], now: { quantity: 2, price: 60 } },
   { id: "rail", section: "Bespoke Works", text: "Brass handrail", quantity: 3, unit: "nos",
     typed: [["quantity", "6"]], basis: { quantity: "8" }, reopened: [["description", "Handrail, polished"]],
     now: { description: "Handrail, polished", quantity: 8 }, named: "Quantity" },
 ];
-for (const line of [...LINES, ...REOPENED_LINES]) {
+// Each line is X'd and confirmed out, then ticked back in and confirmed (`tag` is its tick): its row reads as staff typed it,
+// never with the price they typed beside another size, unit or words. `basis` changes the line after the tick. A line with
+// `remove` instead has its row deleted in Output: it stays out, unless its line changed or staff X'd and ticked it. The
+// `aged` one only stays in Output, for the last step.
+const RETURNED_LINES = [
+  { id: "mural", section: "Bespoke Works", text: "Hand painted mural", quantity: 2, unit: "nos", tag: "Custom",
+    typed: [["description", "Mural painter on site"], ["unit", "days"], ["quantity", "3"], ["unit_price_override", "500"]],
+    now: { description: "Mural painter on site", quantity: 3, unit: "days", price: 500 } },
+  { id: "sign", section: "Bespoke Works", text: "Carved timber sign", quantity: 2, unit: "nos", tag: "Custom",
+    typed: [["description", "Timber sign, oiled"], ["unit_price_override", "60"]],
+    now: { description: "Timber sign, oiled", quantity: 2, unit: "nos", price: 60 } },
+  { id: "rail", section: "Bespoke Works", text: "Brass handrail", quantity: 3, unit: "nos", tag: "Custom",
+    typed: [["quantity", "6"], ["unit_price_override", "70"]], basis: { quantity: "8" },
+    now: { description: "Brass handrail", quantity: 8, unit: "nos", price: 70 }, named: "Quantity" },
+  { id: "arch", section: "Bespoke Works", text: "Scented hedge arch", quantity: 3, unit: "nos", tag: "Custom",
+    typed: [["unit", "days"], ["unit_price_override", "300"]], basis: { text: "Scented hedge arch", unit: "sqm" },
+    now: { description: "Scented hedge arch", quantity: 3, unit: "sqm", price: null }, named: "Unit, Unit price" },
+  { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 4, unit: "nos", tag: "Include",
+    typed: [["unit", "days"], ["unit_price_override", "41.5"]],
+    now: { description: "nos. synthetic cafe chair", quantity: 4, unit: "days", price: 41.5 } },
+  { id: "table", section: "Synthetic Rentals", text: "nos. synthetic round table", quantity: 2, unit: "nos", tag: "Include",
+    typed: [["quantity", "7"]], now: { description: "nos. synthetic round table", quantity: 7, price: 15, variant: "catalog" } },
+  { id: "cabinet", section: "Synthetic Rentals", text: "nos. synthetic storage cabinet", quantity: 3, unit: "nos", tag: "Include",
+    typed: [["description", "Lockable cabinets, white"], ["unit_price_override", "Included"]],
+    now: { description: "Lockable cabinets, white", quantity: 3, variant: "included" } },
+  { id: "spotlight", section: "Synthetic Lighting And AV", text: "nos. synthetic spotlight 6 inch", quantity: 8, unit: "nos", aged: true,
+    typed: [["description", "Warm white spotlights"], ["unit_price_override", "Included"]],
+    now: { description: "Warm white spotlights", quantity: 8, variant: "included" } },
+  { id: "banner", section: "Synthetic Graphics", text: "sqm synthetic hanging banner", quantity: 6, unit: "sqm", remove: true, now: null },
+  { id: "bunting", section: "Bespoke Works", text: "Hand sewn bunting", quantity: 5, unit: "nos", remove: true, now: null },
+  { id: "decal", section: "Synthetic Graphics", text: "nos. synthetic counter decal", quantity: 6, unit: "nos", remove: true,
+    basis: { quantity: "9" }, now: { quantity: 9 }, named: "Deleted row" },
+  { id: "socket", section: "Synthetic Lighting And AV", text: "nos. synthetic socket point", quantity: 5, unit: "nos", remove: true,
+    basis: { tag: ["Exclude", "Include"] }, now: { quantity: 5 } },
+];
+for (const line of [...LINES, ...REOPENED_LINES, ...RETURNED_LINES]) {
   line.keyword = line.section === "Bespoke Works" ? "" : line.section.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-"
-    + line.text.replace(/^(?:sqm|nos\.) /, "").replace(/[^a-z0-9]+/g, "-");
+    + (line.item || line.text).replace(/^(?:sqm|nos\.) /, "").replace(/[^a-z0-9]+/g, "-");
 }
 const basisScenario = (list) => ({ basis_chat_reply: true, raw: {
   analysis_findings: [], blocking_clarification_questions: [],
@@ -167,8 +205,16 @@ const changeBasis = async (page, id, { text, unit = null, tag, quantity }) => {
   }
 };
 
-// What an Output row shows against what its line says it must, or null when it is right.
-const offFrom = (line, [, variant, price, quantity, description, unit, section]) => {
+const deleteRow = async (page, lineId) => {
+  await page.locator(`[data-output-delete-row="${await staff.outputIndex(page, lineId)}"]`).click();
+  await page.locator("#confirmOutputDeleteButton").click();
+  await idle(page);
+};
+
+// What an Output row shows against what its line says it must (null: no row), or null when it is right.
+const offFrom = (line, row) => {
+  if (!line.now || !row) return Boolean(line.now) === Boolean(row) ? null : row || "no row";
+  const [, variant, price, quantity, description, unit, section] = row;
   const now = { variant, price, quantity, description, unit, section };
   return Object.entries(line.now).some(([field, value]) => now[field] !== value) ? { expected: line.now, now } : null;
 };
@@ -207,10 +253,6 @@ async function basis() {
       // A line ticked back in and not confirmed yet stays X'd in a copy, which has no saved price to restore.
       if (copy && line.excludedFirst) {
         if (row) note(line.id, row);
-        continue;
-      }
-      if (!line.now || !row) {
-        if (Boolean(line.now) !== Boolean(row)) note(line.id, row || "no row");
         continue;
       }
       const off = offFrom(line, row);
@@ -258,17 +300,12 @@ async function reopened() {
   await run.openDashboardQuote(page, sourceId);
   await run.openPanel(page, "output");
   for (const line of REOPENED_LINES) await type(page, line.id, line.reopened || []);
-  for (const { id } of REOPENED_LINES.filter((line) => line.deleted)) {
-    const index = await page.evaluate((lineId) => state.outputRows.findIndex((row) => row.source_basis_line_id === lineId), id);
-    await page.locator(`[data-output-delete-row="${index}"]`).click();
-    await page.locator("#confirmOutputDeleteButton").click();
-    await idle(page);
-  }
+  for (const { id } of REOPENED_LINES.filter((line) => line.deleted)) await deleteRow(page, id);
   await idle(page);
   await reload(page);
   for (const [stage, named] of [["Confirm after typing in the reopened Output", true], ["Confirm again", false]]) {
     const { output, notice } = await confirmAgain(page);
-    const wrong = Object.fromEntries(REOPENED_LINES.map((line) => [line.id, output[line.id] ? offFrom(line, output[line.id]) : "no row"]).filter(([, off]) => off));
+    const wrong = Object.fromEntries(REOPENED_LINES.map((line) => [line.id, offFrom(line, output[line.id])]).filter(([, off]) => off));
     const message = named ? `"${output.rail?.[4]}" (Quantity)` : "";
     assert(!Object.keys(wrong).length && (named ? notice.includes(" for " + message + ".") : !notice),
       stage + ": Output is not what staff typed", { wrong, notice });
@@ -276,8 +313,94 @@ async function reopened() {
   result.reopened = { source: sourceId };
 }
 
+async function returned() {
+  const page = await run.signedInPage();
+  await run.buildToBasis(page, { loadCompany });
+  await toOutput(page);
+  const sourceId = await page.evaluate(() => state.quoteSessionId);
+  for (const line of RETURNED_LINES) await type(page, line.id, line.typed || []);
+  await idle(page);
+  for (const { id } of RETURNED_LINES.filter((line) => line.remove)) await deleteRow(page, id);
+  const back = RETURNED_LINES.filter((line) => line.tag);
+  await run.openPanel(page, "basis");
+  for (const { id } of back) await run.tag(page, id, "Exclude");
+  // Out of two Confirms, and kept in the saved quote: a reload and a duplicate have it too.
+  for (const stage of ["Confirm with the lines X'd", "Confirm again with the lines X'd"]) {
+    const { output, notice } = await confirmAgain(page);
+    const wrong = RETURNED_LINES.filter((line) => Boolean(output[line.id]) !== Boolean(line.aged)).map((line) => line.id);
+    assert(!wrong.length && !notice, stage + ": not only the rows X'd or deleted are out of Output", { wrong, notice });
+  }
+  const copyId = await duplicate(page, sourceId);
+  const tickBack = async (on) => {
+    await run.openPanel(on, "basis");
+    for (const { id, tag } of back) await run.tag(on, id, tag);
+    await idle(on);
+  };
+  const check = (stage, { output, notice }, lines, named = true) => {
+    const wrong = Object.fromEntries(lines.map((line) => [line.id, offFrom(line, output[line.id])]).filter(([, off]) => off));
+    const names = lines.filter((line) => named && line.named).map((line) => `"${output[line.id]?.[4]}" (${line.named})`);
+    const said = names.every((name) => notice.includes(name)) && (notice.match(/" \(/g) || []).length === names.length;
+    assert(!Object.keys(wrong).length && said, stage + ": Output is not what staff typed: " + Object.keys(wrong).join(", "), { wrong, notice, names });
+  };
+  await run.openDashboardQuote(page, sourceId);
+  // With Quote Basis changed and not confirmed, the reopened quote shows its last Output, without the lines out of it.
+  const change = async (lines) => {
+    for (const line of lines) await changeBasis(page, line.id, line.basis);
+  };
+  await run.openPanel(page, "basis");
+  await change(RETURNED_LINES.filter((line) => line.basis?.quantity && !line.tag));
+  await staff.toDashboard(page);
+  await run.openDashboardQuote(page, sourceId);
+  await tickBack(page);
+  await change(RETURNED_LINES.filter((line) => line.basis && (line.tag || !line.basis.quantity)));
+  await reload(page);
+  check("The lines ticked back in", await confirmAgain(page), RETURNED_LINES);
+  check("Confirm again", await confirmAgain(page), RETURNED_LINES, false);
+  // Output's own Reset Draft brings the deleted rows back.
+  await page.locator("#resetOutputButton").click();
+  await page.locator("#confirmResetDraftButton").click();
+  await idle(page);
+  const reset = (await quoteOnScreen(page)).output;
+  assert(reset.banner && reset.bunting, "Reset Draft on Output does not bring back a row deleted there", Object.keys(reset));
+  await run.restartServer();
+
+  // The live release gave a re-worded Included row its line's words back when Confirm was pressed again, still Included but
+  // without its price record. Saved like that, it can be confirmed: Output asks for Included or a price and never shows the
+  // catalogue price this quote holds for it.
+  const aged = await run.signedInPage();
+  await run.openDashboardQuote(aged, sourceId);
+  const { id: agedId } = RETURNED_LINES.find((line) => line.aged);
+  await aged.evaluate((lineId) => {
+    for (const list of ["outputRows", "originalOutputRows", "lineItems"]) {
+      state[list] = state[list].map((row) => {
+        if (row.source_basis_line_id !== lineId) return row;
+        const included = { ...row, description: row.catalog_description, price_mode: "Included", unit_price_override: "", pricing_basis_amount: null };
+        return { ...included, pricing_authority: buildPricingAuthority("historical", included) };
+      });
+    }
+    queueQuoteSessionDraftStateSave({ quoteGenerated: true });
+  }, agedId);
+  await idle(aged);
+  await reload(aged);
+  for (const stage of ["Confirm", "Confirm again"]) {
+    const row = (await confirmAgain(aged)).output[agedId];
+    assert(row?.[0] === "Included" && row[2] === null, stage + " on an Included row without its price record", row);
+  }
+
+  const other = await run.signedInPage();
+  await run.openDashboardQuote(other, copyId);
+  await tickBack(other);
+  // A copy holds no saved catalogue price to restore, so a catalogue row it ticks back in asks for one.
+  const copied = RETURNED_LINES.filter((line) => !line.basis).map((line) => (line.now?.variant === "catalog" ? { ...line, now: { quantity: line.now.quantity } } : line));
+  check("The lines ticked back in on a duplicate", await confirmAgain(other), copied);
+  await priceOpenRows(other);
+  await downloadExcel(other, "returned.xlsx");
+  result.returned = { source: sourceId, copy: copyId };
+}
+
 const [scenario, steps] = part.startsWith("rows") ? [editedRows, rows]
-  : part.startsWith("basis") ? [basisScenario(LINES), basis] : [basisScenario(REOPENED_LINES), reopened];
+  : part.startsWith("basis") ? [basisScenario(LINES), basis]
+    : part.startsWith("reopened") ? [basisScenario(REOPENED_LINES), reopened] : [basisScenario(RETURNED_LINES), returned];
 try {
   await run.start(scenario);
   await steps();
