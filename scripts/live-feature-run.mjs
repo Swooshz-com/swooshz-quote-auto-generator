@@ -38,7 +38,9 @@ const RATE_LIMIT_MS = 61000;
 const STAFF_LIVE = { email: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL", password: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD" };
 const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD" };
 // Read from git before a run: none of these may differ from the release, or from what was merged since.
-export const RUN_FILES = ["scripts/live-feature-run.mjs", "scripts/rehearsal-check.mjs", "scripts/internal-password-browser-test.mjs", "scripts/lib/ai-budget.mjs",
+// This is every script the run loads.
+export const RUN_FILES = ["scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
+  ...["ai-budget", "artifact-checks", "basis-click-probe", "live-cases", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
   ...["ai", "browser", "checklist", "clean-up", "guard", "items", "ok", "page", "steps"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
 const FLAGS = { run: ["--ok", "--steps", "--db-guard"], clean: ["--run"] };
 

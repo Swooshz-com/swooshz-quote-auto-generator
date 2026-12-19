@@ -764,10 +764,15 @@ test("the command line: credentials and unknown arguments are refused, and nothi
   assert.ok(!fs.existsSync(path.join(work, "not-started")), "nothing was written");
 });
 
-test("every file of the run is read against the release before it starts", () => {
-  const parts = fs.readdirSync(path.join(root, "scripts", "lib")).filter((name) => /^live-run-.*\.mjs$/.test(name)).map((name) => `scripts/lib/${name}`);
-  assert.deepEqual(parts.filter((name) => !RUN_FILES.includes(name)), []);
-  assert.deepEqual(RUN_FILES.filter((name) => !fs.existsSync(path.join(root, name))), []);
+test("every script the run loads is read against the release before it starts", () => {
+  const loaded = new Set();
+  const load = (name) => {
+    if (loaded.has(name)) return;
+    loaded.add(name);
+    for (const [, next] of fs.readFileSync(path.join(root, name), "utf8").matchAll(/\bfrom "(\.[^"]+)"/g)) load(path.posix.join(path.posix.dirname(name), next));
+  };
+  load("scripts/live-feature-run.mjs");
+  assert.deepEqual([...RUN_FILES].sort(), [...loaded].sort());
 });
 
 // A small web site on this machine that answers like the app where the guard looks, and keeps every request it gets.
