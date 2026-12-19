@@ -180,7 +180,7 @@ def printed_lines(page) -> list[PrintedLine]:
             left, bottom, right, top = text.get_charbox(index, loose=True)  # the font's own height, the same for every letter
             chars.append(((bottom + top) / 2, top - bottom, left, right, char))
     for middle, height, left, right, char in sorted(chars, key=lambda char: -char[0]):
-        if not lines or lines[-1].middle - middle > 3:
+        if not lines or lines[-1].middle - middle > 0.4 * lines[-1].height:
             lines.append(PrintedLine(middle, height))
         lines[-1].chars.append((left, right, char))
     return lines
