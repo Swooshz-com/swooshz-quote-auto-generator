@@ -14,10 +14,9 @@ const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^
 const money = (value) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
 // Everything in a quote's files but its customer, project number, payment terms and prices. A file that holds anything else,
-// an internal cost or a note say, fails. Each page of the price table repeats the project and the currency.
+// an internal cost or a note say, fails. Each page of the price table repeats the currency.
 const restOfFile = (kind, { printedDate, project, notes }, tablePages) => [
-  "Synthetic Quote Company | Singapore", "Attention:", "Synthetic Reviewer", "Synthetic Lead", printedDate,
-  ...Array(tablePages).fill(project + " SGD"),
+  "Synthetic Quote Company | Singapore", "Attention:", "Synthetic Reviewer", "Synthetic Lead", printedDate, project, ...Array(tablePages).fill("SGD"),
   "The above quote excludes:", "Organiser Admin Fees", "Connection fees for electrical fittings",
   "Power sockets which can be directly ordered with connection fees with the organiser",
   "Note:", ...notes.map((note, index) => `${index + 1}.00 ${note}`),
