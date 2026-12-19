@@ -310,7 +310,7 @@ export class QuoteFlow {
     const route = "/api/settings/pricing-references";
     const { body } = await this.run.api(this.page, "GET", `${route}/synthetic-reference?source=company`);
     const { id, label, tax, items } = body.pricing_reference;
-    const saved = await this.run.api(this.page, "POST", route, { id, label, tax, items, currency, update_existing: true });
+    const saved = await this.run.api(this.page, "POST", route, { id, source: "company", label, tax, items, currency, update_existing: true, editing_reference_id: id });
     assert(saved.status === 200, "the pricing reference was not saved", saved);
   }
 
@@ -343,9 +343,7 @@ export class QuoteFlow {
     const before = await this.page.locator("#dashboardTotalSessions").innerText();
     await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
     await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-    await this.page.waitForFunction(() => !document.querySelector("#stepMessagePopup").hidden && !appIsBusy() && !state.quoteSessionRestoreBusy, null, { timeout: 60000 });
-    const said = await this.page.locator("#stepMessagePopup").innerText();
-    assert(said.includes("Code: PRICING_REFERENCE_UNAVAILABLE."), "the refused duplicate does not say why", said);
+    await this.page.locator("#dashboardSelectedSessionPanel").getByText("Code: PRICING_REFERENCE_UNAVAILABLE.").waitFor({ timeout: 60000 });
     await this.page.reload();
     await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.activeAppView === "dashboard", null, { timeout: 60000 });
     same(await this.page.locator("#dashboardTotalSessions").innerText(), before, "a refused duplicate left a quote behind");
