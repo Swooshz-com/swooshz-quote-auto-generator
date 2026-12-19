@@ -1676,6 +1676,8 @@ const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
 const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.";
 // #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
 const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
+// The Re message is kept, not sent again: a refresh reads its reply (#209).
+const BASIS_CHAT_UNREAD_MESSAGE = "The AI reply could not be read. It may still be running. Refresh the page to check it again. This does not send your message again.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
@@ -6571,8 +6573,9 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   );
   state.pricingMatches = Array.isArray(restoredState.pricingMatches) ? restoredState.pricingMatches : [];
   state.pricingIssues = [];
-  state.activeJob = null;
-  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob);
+  state.activeJob = options.suppressAutomaticOperations === true && isOwnedBrowserSnapshot
+    ? normalizeActiveJob(analysisKeptForSignIn(restoredState.activeJob), { restoring: true }) : null;
+  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob) && !state.activeJob;
   if (canRestoreBrowserTransientAuthority && savedBasisChat && Reflect.ownKeys(savedBasisChat).length) {
     try {
       const detachedActiveJob = restoredState.activeJob === undefined || restoredState.activeJob === null
@@ -7387,7 +7390,9 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
   renderProfileNameModal();
   updatePresetButtons();
   try {
-    const { ok, data } = await postJson("/api/settings/profiles", payload);
+    const url = "/api/settings/profiles";
+    const { ok, data } = ownAnswer(url, await postJson(url, payload), (answer) => answer.status === "saved"
+      && typeof answer.profile?.id === "string" && Boolean(answer.profile.id) && isPlainObject(answer.profile.defaults));
     if (!ok) {
       const message = genericFailureMessages(data).join(" ");
       state.profileNameError = message;
@@ -7395,7 +7400,7 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       renderProfileNameModal();
       return;
     }
-    const saved = normalizeCompanyProfile(data.profile || payload);
+    const saved = normalizeCompanyProfile(data.profile);
     saved.defaults = await quoteDetailsWithStrongLogoFingerprint(saved.defaults || {});
     state.companyProfiles = [
       ...state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== saved.id),
@@ -7843,13 +7848,14 @@ async function deleteSelectedPreset() {
       headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
     }).catch(() => null);
     if (!response) throw postJsonFetchFailure(url).data;
-    const data = await jsonFromResponse(response);
-    if (await recoverFromAuthenticationResponse(response, data)) {
+    const reply = await jsonFromResponse(response);
+    if (await recoverFromAuthenticationResponse(response, reply)) {
       state.profileDeleteBusy = false;
       hideProfileDeleteModal({ force: true });
       return;
     }
-    if (!response.ok) {
+    const { ok, data } = ownAnswer(url, { ok: response.ok, data: reply, status: response.status }, (answer) => answer.status === "deleted");
+    if (!ok) {
       const message = genericFailureMessages(data).join(" ");
       state.profileDeleteError = message;
       renderPresetStatus(message);
@@ -10745,7 +10751,8 @@ async function savePricingReferenceFromModal(event) {
   startElapsedTimer("pricingReferenceSaveElapsed", saveStartedAt);
   let didSave = false;
   try {
-    const { ok, data } = await postJson("/api/settings/pricing-references", {
+    const url = "/api/settings/pricing-references";
+    const { ok, data } = ownAnswer(url, await postJson(url, {
       id: state.editingPricingReferenceId || safeId(name, `pricing-ref-${Date.now().toString(36)}`),
       source: state.editingPricingReferenceSource || "",
       label: name,
@@ -10755,7 +10762,8 @@ async function savePricingReferenceFromModal(event) {
       items: result.items,
       update_existing: Boolean(state.editingPricingReferenceId),
       editing_reference_id: state.editingPricingReferenceId || "",
-    }, { pricingReferenceOrders: true });
+    }, { pricingReferenceOrders: true }), (answer) => ["saved", "unchanged"].includes(answer.status)
+      && typeof answer.pricing_reference?.id === "string" && Boolean(answer.pricing_reference.id));
     if (!ok) {
       state.pricingReferenceSaveBusy = false;
       stopElapsedTimer("pricingReferenceSaveElapsed");
@@ -10770,7 +10778,7 @@ async function savePricingReferenceFromModal(event) {
       return;
     }
     didSave = true;
-    const savedReference = data.pricing_reference || {};
+    const savedReference = data.pricing_reference;
     // A new or replaced pack keeps the tag its row has; read the tags again rather than guess.
     pricingReferenceTemplateTag.load();
     if (!await loadProfiles()) throw new Error("settings_list_refresh_failed");
@@ -10866,21 +10874,21 @@ async function deleteRepoPricingReference(referenceId, source = "") {
   try {
     const query = `?source=${encodeURIComponent(normalizedSource)}`;
     const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}${query}`;
-    const { ok, data, response } = await fetch(url, {
+    const reply = await fetch(url, {
       method: "DELETE",
       headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    }).then(async (response) => ({ ok: response.ok, response, data: await jsonFromResponse(response) }),
+    }).then(async (response) => ({ ok: response.ok, status: response.status, data: await jsonFromResponse(response) }),
       () => { throw postJsonFetchFailure(url).data; });
-    if (await recoverFromAuthenticationResponse(response, data)) {
+    if (await recoverFromAuthenticationResponse(reply, reply.data)) {
       hidePricingReferenceDeleteConfirm();
       return;
     }
+    const { ok, data } = ownAnswer(url, reply, (answer) => answer.status === "deleted" && Array.isArray(answer.pricing_references));
     if (!ok) {
       state.pricingReferenceDeleteError = genericFailureMessages(data).join(" ");
       renderPricingReferenceDeleteConfirm();
       return;
     }
-    if (!Array.isArray(data.pricing_references)) throw new Error("settings_list_refresh_failed");
     state.pricingReferences = mergePricingReferences(data.pricing_references);
     if (
       state.pricingReferenceId === reference.id
@@ -16097,16 +16105,15 @@ function normalizeServerBasisChatProposal(proposal, operation, jobResponse, toke
 async function pollBasisChatOperation(operation, token) {
   let current = canonicalBasisChatOperation(operation);
   while (basisChatOperationIsCurrent(current, token)) {
-    const response = await getJson(`/api/jobs/${encodeURIComponent(current.lineage.serverJobId)}`, { logFetchFailure: false });
+    const answer = await readJob(current.lineage.serverJobId);
     if (!basisChatOperationIsCurrent(current, token)) return { superseded: true };
-    if (!response.ok) return response.data?.fetch_failed || response.data?.page_unloading
-      ? { preserved: true }
-      : { invalid: true, response };
+    if (isInterruptedJobPoll(answer)) return { preserved: true, answer };
+    if (!answer.ok) return { invalid: true };
     let job;
     try {
-      job = canonicalBasisChatJobResponse(response.data, current.lineage.serverJobId);
+      job = canonicalBasisChatJobResponse(answer.data, current.lineage.serverJobId);
     } catch (_error) {
-      return { invalid: true, response };
+      return { invalid: true };
     }
     if (FINAL_JOB_STATUSES.has(job.status)) return { job };
     await delay(900);
@@ -16164,15 +16171,22 @@ async function buildAiBasisChatResponse(text, options = {}) {
   const typingMessage = elements.basisChatOverlay.hidden ? null : appendBasisChatTyping();
   if (typingMessage) startElapsedTimer("basisChatElapsed", Date.now());
   let preserveOwnership = false;
+  // No answer about this message's job: it stays this page's, and at the limit the chat says a refresh reads it.
+  const keepOperation = (answer) => {
+    preserveOwnership = true;
+    if (answer.unanswered && !state.authenticationRecoveryRequested) {
+      stopElapsedTimer("basisChatElapsed");
+      removeBasisChatTyping(typingMessage);
+      if (!elements.basisChatOverlay.hidden) appendBasisChatMessage("assistant", failureMessage(BASIS_CHAT_UNREAD_MESSAGE, answer.data, "RESULT_NOT_READY"));
+    }
+    return { preserved: true };
+  };
   try {
     if (operation.phase === "starting" && options.resume === true) {
-      const lookup = await getJson(`/api/jobs/${encodeURIComponent(operation.lineage.requestedJobId)}`, { logFetchFailure: false });
+      const lookup = await readJob(operation.lineage.requestedJobId);
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
+      if (isInterruptedJobPoll(lookup)) return keepOperation(lookup);
       if (!lookup.ok) {
-        if (lookup.data?.fetch_failed || lookup.data?.page_unloading) {
-          preserveOwnership = true;
-          return { preserved: true };
-        }
         const [message, kept] = failedNotice(basisChatFriendlyError(lookup.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
@@ -16182,13 +16196,10 @@ async function buildAiBasisChatResponse(text, options = {}) {
       saveSessionState();
     } else if (operation.phase === "starting") {
       const requestPayload = basisChatPayload(text, continuation);
-      const started = await startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId });
+      const started = await startJobOnce("basis_chat", requestPayload, operation.lineage.requestedJobId);
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
+      if (isInterruptedJobPoll(started) || started.data?.page_unloading) return keepOperation(started);
       if (!started.ok) {
-        if (started.data?.fetch_failed || started.data?.page_unloading) {
-          preserveOwnership = true;
-          return { preserved: true };
-        }
         const [message, kept] = failedNotice(basisChatFriendlyError(started.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
@@ -16199,10 +16210,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
     }
     const polled = await pollBasisChatOperation(operation, token);
     if (polled.superseded) return { superseded: true };
-    if (polled.preserved) {
-      preserveOwnership = true;
-      return { preserved: true };
-    }
+    if (polled.preserved) return keepOperation(polled.answer);
     if (!basisChatOperationIsCurrent(operation, token) || polled.invalid) {
       if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
       return { errorDisplayed: true };
@@ -17344,9 +17352,15 @@ function authenticationRecoveryMarkerPresent() {
   try { return window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === "1"; } catch { return true; }
 }
 
+// An analysis goes on while staff sign in again (#209). It comes back as already started, so the page only asks for its
+// result and never starts it. Every other running step is left behind, as staff press it again.
+function analysisKeptForSignIn(activeJob) {
+  return activeJob?.type === "draft" ? { ...activeJob, phase: "running" } : null;
+}
+
 function authenticationRecoveryDraftSnapshot() {
   const snapshot = buildSessionSnapshot();
-  snapshot.activeJob = null;
+  snapshot.activeJob = analysisKeptForSignIn(snapshot.activeJob);
   snapshot.basisChat = null;
   snapshot.restorableOverlay = "";
   snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
@@ -17359,7 +17373,7 @@ function finishAuthenticationRecovery() {
     const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
-      || saved.activeJob || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
+      || (saved.activeJob && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running")) || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
     if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
@@ -20316,6 +20330,10 @@ async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
     const { ok, data, status, unread } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), jobAnswerIsComplete(jobId));
     if (ok) return { ok, data };
     if (data?.page_unloading) return { ok, data, aborted: true };
+    // The session ended, not the job: the page goes to sign-in, or stays open and says why it cannot.
+    if (status === 401 && data?.status === "auth_required") {
+      return authenticationRecoveryNavigating() ? { ok, data, aborted: true } : { ok, data, unanswered: true };
+    }
     const unanswered = unread || status >= 500 || status === 429;
     const unknown = status === 404;
     if (!unanswered && !(unknown && startUnconfirmed)) return { ok, data, unknown };
@@ -20345,10 +20363,10 @@ function isInterruptedJobPoll(polled) {
   return Boolean(polled?.aborted || polled?.unanswered);
 }
 
-// Starts an analysis once (#209). When the answer to the start is lost, the job is asked for under the ID this page sent
+// Starts an AI job once (#209): an analysis or a Re message. When the answer to the start is lost, the job is asked for under the ID this page sent
 // and never started again: found, it goes on; not there, the start failed; no answer, it may be running (unanswered).
-async function startDraftJob(payload, jobId) {
-  const started = ownAnswer("/api/jobs", await startJob("draft", payload, { jobId }), (data) => typeof data.job_id === "string" && Boolean(data.job_id));
+async function startJobOnce(type, payload, jobId) {
+  const started = ownAnswer("/api/jobs", await startJob(type, payload, { jobId }), (data) => typeof data.job_id === "string" && Boolean(data.job_id));
   if (started.ok || started.data?.page_unloading || !(started.unread || started.status >= 500)) return started;
   const found = await readJob(jobId, { startUnconfirmed: true });
   return found.unknown ? started : found;
@@ -20362,7 +20380,10 @@ function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
     showQuoteBeforeAnalysis();
     clearAiFailureBanner();
     // No answer at all is a lost connection; an answer the page cannot read says the result is not read yet.
-    renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error", { source: "analysis" });
+    // Asked to sign in, staff read that message first.
+    if (!state.authenticationRecoveryRequested) {
+      renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error", { source: "analysis" });
+    }
   } else {
     state.isGenerating = false;
     setResultStatus("Connection interrupted", "is-warn");
@@ -20391,9 +20412,10 @@ function changeDigest(text = "") {
   return [second, first].map((part) => (part >>> 0).toString(16).padStart(8, "0")).join("");
 }
 
-// What an analysis reads from the page (#209): the files, Known details, booth size, feedback, clarification answers,
-// the mode, and the quote basis and items (handleDraftBasis sends them with every start). Empty when a file cannot be
-// told apart, so nothing kept is used for it.
+// What an analysis reads from the page (#209): the files, Known details, booth size, clarification answers, the mode,
+// and the quote basis and items (handleDraftBasis sends them with every start). pendingFeedback is left out: it only
+// says the answers were submitted, and the answers are here, so Re-Analyse with the same answers finds the kept
+// analysis. Empty when a file cannot be told apart, so nothing kept is used for it.
 function analysisInputSignature(analysisMode) {
   const files = referenceFilesDependencySignature(state.images);
   if (!files) return "";
@@ -20404,7 +20426,6 @@ function analysisInputSignature(analysisMode) {
     knownDetails: String(elements.knownDetails?.value || "").slice(0, 2000),
     booth: booth && [booth.booth_width, booth.booth_depth, booth.booth_size, booth.dimension_source, booth.booth_area_sqm || ""],
     sizeDecision: state.knownDetailsSize?.decision || null,
-    feedback: state.pendingFeedback,
     answers: (state.blockingClarificationQuestions || []).map((question) => [question.question, question.answer || ""]),
     // Items by what staff set; the prices the page works out again on a refresh are left out.
     draft: [quoteBasisPersistenceProjection().quote_basis_sections, (state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems)
@@ -20430,12 +20451,19 @@ function dropChangedDraftJob() {
   renderMessages([ANALYSIS_INPUTS_CHANGED_MESSAGE], "warn", { source: "analysis_inputs" });
 }
 
-// The Quote Basis step as it was before an analysis that left nothing to use.
-function showQuoteBeforeAnalysis() {
-  setWorkflowStage(restoredWorkflowStage());
-  if ((state.blockingClarificationQuestions || []).length) renderClarificationQuestions();
-  else if (state.quoteBasisSections.some((section) => (section.lines || []).length)) updateQuoteBasisCard(state.draftSource || "restored");
-  else renderBasisEmptyState();
+// The Quote Basis step as it was before an analysis that left nothing to use. Every end of an analysis without a result
+// comes here, because starting it cleared the card (#209). emptyStage is the step for a quote that holds nothing yet.
+function showQuoteBeforeAnalysis(emptyStage = "") {
+  if ((state.blockingClarificationQuestions || []).length) {
+    setWorkflowStage("basis_review");
+    renderClarificationQuestions();
+  } else if (state.quoteBasisSections.some((section) => (section.lines || []).length)) {
+    setWorkflowStage(restoredWorkflowStage());
+    updateQuoteBasisCard(state.draftSource || "restored");
+  } else {
+    setWorkflowStage(emptyStage || restoredWorkflowStage());
+    renderBasisEmptyState();
+  }
 }
 
 function logClientEvent(event, details = {}) {
@@ -20558,7 +20586,7 @@ async function handleDraftBasis(options = {}) {
     if (saveFailure.failure?.page_unloading || authenticationRecoveryNavigating()) return;
     state.isAnalysisRunning = false;
     clearActiveJob();
-    setWorkflowStage("ready_to_analyze");
+    showQuoteBeforeAnalysis("ready_to_analyze");
     // Nothing was analysed or charged; a quote changed elsewhere is the "Quote not saved" dialog, not an analysis failure.
     if (quoteSaveConflict.report()) clearAiFailureBanner();
     else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
@@ -20567,7 +20595,7 @@ async function handleDraftBasis(options = {}) {
     return;
   }
 
-  const started = await startDraftJob(buildPayload({
+  const started = await startJobOnce("draft", buildPayload({
     analysisMode,
     includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
     includeDraftContext: hasFeedback,
@@ -20581,13 +20609,13 @@ async function handleDraftBasis(options = {}) {
   const startedRunId = safeGenerationRunId(started.data?.generation_run_id || "");
   if (startedRunId) transitionGenerationContext(synchronizedSessionId, startedRunId);
   if (!started.ok) {
-    if (started.data?.page_unloading) return;
+    if (started.data?.page_unloading || started.aborted) return;
     applyDraftPricingReferenceReview(started.data);
     state.isAnalysisRunning = false;
     clearActiveJob();
     const errors = started.data.errors || ["Draft failed."];
     const wasBlocked = started.data.status === "blocked";
-    setWorkflowStage(wasBlocked ? "details_review" : "ready_to_analyze");
+    showQuoteBeforeAnalysis(wasBlocked ? "details_review" : "ready_to_analyze");
     if (wasBlocked) {
       showAiBlockedBanner(errors.join(" "), errorCodeFrom(started.data, "INVALID_REQUEST"));
     } else {
@@ -20601,7 +20629,7 @@ async function handleDraftBasis(options = {}) {
     state.isAnalysisRunning = false;
     clearActiveJob();
     transitionGenerationContext(synchronizedSessionId, "");
-    setWorkflowStage("ready_to_analyze");
+    showQuoteBeforeAnalysis("ready_to_analyze");
     showAiFailureBanner();
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_run_link_missing" });
     syncControlStates();
@@ -20659,7 +20687,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
     const noQuoteBasis = (polled.data.result || polled.data).reason_code === "no_quote_basis";
     // A refusal with a support reference is an analysis error; one without says what the analysis still needs.
     const analysisError = noQuoteBasis || Boolean(errorReferenceFrom(polled.data.result || polled.data));
-    setWorkflowStage(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
+    showQuoteBeforeAnalysis(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
     if (wasBlocked && !analysisError) {
       showAiBlockedBanner(errors.join(" "), errorCodeFrom(polled.data, "INVALID_REQUEST"));
     } else {
@@ -20670,7 +20698,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   }
 
   if (!await draftPricingReferenceBasisIsCurrent(data.pricing_reference_basis)) {
-    setWorkflowStage("details_review");
+    showQuoteBeforeAnalysis("details_review");
     showAiBlockedBanner(QUOTE_COMMERCIAL_REVIEW_MESSAGE);
     finish("draft_pricing_reference_changed");
     return;
@@ -21186,7 +21214,7 @@ async function ensureSavedServerJobStarted(activeJob) {
     state.activeJob = activeJob;
     saveSessionState();
   }
-  const started = isDraft ? await startDraftJob(payload, activeJob.id) : await startJob(activeJob.type, payload, { jobId: activeJob.id });
+  const started = isDraft ? await startJobOnce("draft", payload, activeJob.id) : await startJob(activeJob.type, payload, { jobId: activeJob.id });
   return started.ok ? running(started) : started;
 }
 
@@ -21252,7 +21280,7 @@ async function resumeSavedJob() {
     syncControlStates();
     const restarted = await ensureSavedServerJobStarted(activeJob);
     if (!restarted.ok) {
-      if (restarted.data?.page_unloading) return;
+      if (restarted.data?.page_unloading || restarted.aborted) return;
       if (isInterruptedJobPoll(restarted)) {
         state.activeJob = { ...activeJob, phase: "running" };
         handleInterruptedJobPoll("draft", restarted);
@@ -21261,7 +21289,7 @@ async function resumeSavedJob() {
       }
       state.isAnalysisRunning = false;
       clearActiveJob();
-      setWorkflowStage("ready_to_analyze");
+      showQuoteBeforeAnalysis("ready_to_analyze");
       showAiFailureBanner(restarted.data.quote_session_save_failure
         ? quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)
         : genericFailureMessage(restarted.data, "ANALYSIS_FAILED"));
@@ -23230,6 +23258,8 @@ async function boot() {
   }
   finishAuthenticationRecovery();
   if (state.activeJob) setDashboardLoadingState(false);
+  // Staff who signed in again during an analysis stay on its quote, where its result or failure shows (#209).
+  const resumesAnalysis = state.activeJob?.type === "draft";
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
@@ -23246,7 +23276,7 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
-    if (newSignIn && !quoteSaveConflict.held()
+    if (newSignIn && !resumesAnalysis && !quoteSaveConflict.held()
       && (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard())) {
       await returnToDashboard();
     }
@@ -25545,13 +25575,13 @@ class PricingReferenceTemplateTag {
     this.busy = true;
     this.notice = null;
     this.render();
-    const { ok, data } = await this.api.post(`/api/settings/pricing-references/${encodeURIComponent(reference.id)}/quote-template`, {
-      source: "company", quote_template_id: pick.choice,
-    });
+    const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}/quote-template`;
+    const { ok, data } = ownAnswer(url, await this.api.post(url, { source: "company", quote_template_id: pick.choice }),
+      (answer) => answer.status === "saved" && answer.quote_template_id === pick.choice);
     this.busy = false;
     this.pick = null;
-    if (ok && data?.status === "saved") {
-      this.tags.set(pick.key, typeof data.quote_template_id === "string" ? data.quote_template_id : pick.choice);
+    if (ok) {
+      this.tags.set(pick.key, data.quote_template_id);
       this.notice = {
         key: pick.key,
         kind: "saved",

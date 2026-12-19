@@ -6,107 +6,35 @@
 // was started with; changed, the page says so and a new analysis starts. Every case counts the job starts and the AI
 // calls: one of each unless it says otherwise.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
-import fs from "node:fs/promises";
-import path from "node:path";
+import { AnalysisCases, JOB_STATUS as status, basisArrived, json, line, outcome, proxyPage, questions, reply, settled } from "./lib/analysis-cases.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("analysis-recovery");
-const line = { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm",
-  keyword: "synthetic-floors-synthetic-carpet-tile" };
-const reply = (changes = {}) => ({ raw: {
-  analysis_findings: [], blocking_clarification_questions: [],
-  project: { booth_width: 6, booth_depth: 6 },
-  quote_basis_sections: [{ id: "synthetic-floors", title: line.section, lines: [
-    { id: line.id, tag: "Include", text: line.text, quantity: line.quantity, unit: line.unit, confidence_pct: 95, pricing_keyword: line.keyword }] }],
-  line_items: [{ source_basis_line_id: line.id, section: line.section, description: line.text, quantity: line.quantity, unit: line.unit,
-    pricing_keyword: line.keyword }],
-  ...changes,
-} });
-const findings = [{ id: "finding-1", text: "Synthetic finding kept with the quote", confidence_pct: 90 }];
-const questions = [{ id: "counter", question: "Counter size: how wide is the synthetic counter?", reason: "Synthetic", answer_type: "text", choices: [] }];
-
-const result = { checks: {} };
-const failed = [];
-const check = (name, ok, detail) => {
-  result.checks[name] = Boolean(ok);
-  if (!ok) failed.push({ name, detail });
-};
-// One case's failure (a wait that times out on the old build) is recorded and the next case still runs.
 const only = process.argv[2] || "";
-const testCase = async (name, body, { expectedStarts = 1 } = {}) => {
-  if (!name.includes(only)) return;
-  const page = await run.signedInPage({ address: `198.51.100.${1 + Object.keys(result.checks).length % 250}` });
-  const starts = [];
-  const sent = [];
-  page.on("request", (request) => {
-    if (request.method() !== "POST" || new URL(request.url()).pathname !== "/api/jobs") return;
-    starts.push(request.postDataJSON()?.job_id);
-    sent.push(request.postData() || "");
-  });
-  const callsBefore = await aiCalls();
-  try {
-    const { ok, detail } = await body(page, starts, sent);
-    const calls = await aiCalls() - callsBefore;
-    check(name, ok && starts.length === expectedStarts && calls === expectedStarts, { ...detail, starts, calls });
-  } catch (error) {
-    check(name, false, { error: String(error?.message || error).slice(0, 500), starts, page: await outcome(page).catch(() => null) });
-  } finally {
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-    await page.context().close();
-  }
-};
-const aiCalls = async () => JSON.parse(await fs.readFile(path.join(run.runRoot, "mock-provider-count.json"), "utf8").catch(() => "{}")).mock_invocations || 0;
-
-const PROXY_PAGE = "<!doctype html><title>Synthetic proxy</title><h1>The service is not answering</h1>";
-const page200 = (status) => (route) => route.fulfill({ status, contentType: "text/html", body: PROXY_PAGE });
-const json = (status, body) => (route) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+const cases = new AnalysisCases(run, only);
+const { result, failed } = cases;
+const check = cases.check.bind(cases);
+const testCase = cases.testCase.bind(cases);
+const start = cases.start.bind(cases);
+const holdStatus = cases.holdStatus.bind(cases);
+const toLimit = cases.toLimit.bind(cases);
+const answerQuestions = cases.answerQuestions.bind(cases);
+const answeredToLimit = cases.answeredToLimit.bind(cases);
+const findings = [{ id: "finding-1", text: "Synthetic finding kept with the quote", confidence_pct: 90 }];
 const cutShort = async (route) => {
   const body = await (await route.fetch()).text();
   await route.fulfill({ status: 200, contentType: "application/json", body: body.slice(0, Math.floor(body.length / 2)) });
 };
 const BAD_STATUS_ANSWERS = {
   serverError500: json(500, { status: "failed", errors: ["Synthetic server error"] }),
-  gateway502: page200(502),
-  unavailable503: page200(503),
-  proxyPage200: page200(200),
+  gateway502: proxyPage(502),
+  unavailable503: proxyPage(503),
+  proxyPage200: proxyPage(200),
   cutShortJson: cutShort,
   emptyObject: json(200, {}),
-  proxyNotFound: page200(404),
+  proxyNotFound: proxyPage(404),
 };
 
-const outcome = (page) => page.evaluate(() => ({
-  stage: state.workflowStage, running: state.isAnalysisRunning, job: state.activeJob?.id || "", aiFailed: state.aiFailed,
-  lines: state.quoteBasisSections.flatMap((section) => section.lines || []).map((row) => row.id), items: state.lineItems.length,
-  findings: state.analysisFindings.map((finding) => finding.text), questions: state.blockingClarificationQuestions.map((entry) => entry.question),
-  mode: state.lastAnalysisMode, run: currentGenerationContext().run_id,
-  popup: document.querySelector("#stepMessagePopup")?.hidden === false ? document.querySelector("#stepMessagePopup").innerText.trim() : "",
-  banner: elements.aiFailureBanner.hidden ? "" : elements.aiFailureBanner.innerText.trim(),
-  surface: elements.basisReviewSurface.innerText.trim().slice(0, 200), confirmOpen: !elements.analysisConfirmModal.hidden,
-  filesChanged: referenceFilesChangedSinceAnalysis(),
-}));
-const settled = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
-  && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
-const basisArrived = (seen) => seen.lines.includes(line.id) && seen.items > 0 && !seen.job && !seen.popup;
-const start = async (page, { highQuality = false } = {}) => {
-  await run.buildToBasis(page, { startAnalysis: false });
-  await page.locator(highQuality ? "#analysisConfirmHighQualityButton" : "#analysisConfirmStartButton").click();
-  await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 15000 });
-};
-const status = "**/api/jobs/job-*";
-
-// What the page is told of a job while held: the real job, still running.
-const holdStatus = async (page, finish = (job) => job) => {
-  const held = { open: false };
-  const handler = async (route) => {
-    const job = await (await route.fetch()).json();
-    const done = !["queued", "running"].includes(job.status);
-    if (held.open && done) return route.fulfill({ json: finish(job) });
-    const { result: _result, ...running } = job;
-    return route.fulfill({ json: { ...running, status: "running" } });
-  };
-  await page.route(status, handler);
-  return () => { held.open = true; };
-};
 // Starts an analysis and lets its (changed) result arrive, with or without a refresh in between.
 const finishAnalysis = async (page, { refresh, finish, highQuality }) => {
   const release = await holdStatus(page, finish);
@@ -139,7 +67,7 @@ try {
   for (const [name, checkAgain] of [["reAnalyse", (page) => page.locator("#analyseAgainButton").click()], ["refresh", (page) => page.reload()]]) {
     await testCase(`limitReachedKeepsTheJob:${name}`, async (page, starts) => {
       let asked = 0;
-      await page.route(status, (route) => { asked += 1; return page200(502)(route); });
+      await page.route(status, (route) => { asked += 1; return proxyPage(502)(route); });
       await start(page);
       await settled(page);
       const limit = await outcome(page);
@@ -155,7 +83,7 @@ try {
     });
   }
 
-  for (const [name, lose] of [["connectionLost", (route) => route.abort("connectionreset")], ["gateway502", page200(502)], ["proxyPage200", page200(200)]]) {
+  for (const [name, lose] of [["connectionLost", (route) => route.abort("connectionreset")], ["gateway502", proxyPage(502)], ["proxyPage200", proxyPage(200)]]) {
     await testCase(`lostStartAnswerFindsTheJob:${name}`, async (page) => {
       await page.route("**/api/jobs", async (route) => { await route.fetch(); await lose(route); });
       await start(page);
@@ -183,7 +111,7 @@ try {
 
   await testCase("lostStartAnswerAndNoStatusKeepsTheJob", async (page, starts) => {
     await page.route("**/api/jobs", async (route) => { await route.fetch(); await route.abort("connectionreset"); });
-    await page.route(status, page200(503));
+    await page.route(status, proxyPage(503));
     await start(page);
     await settled(page);
     const limit = await outcome(page);
@@ -199,24 +127,15 @@ try {
   // A kept analysis is used only for the files and details it was started with (#209). After the status limit staff
   // change something and go on: the page says why it does not use it, asks the analysis question where it would, and a
   // new analysis gets the changed input. Nothing changed: the kept job is used, with no second start.
-  const toLimit = async (page) => {
-    await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
-    await settled(page);
-    const limit = await outcome(page);
-    await page.unroute(status);
-    return limit;
-  };
   const reAnalyseToLimit = async (page) => {
     await run.buildToBasis(page);
     await settled(page);
-    await page.route(status, page200(502));
-    await page.locator("#analyseAgainButton").click();
-    await page.locator("#analysisConfirmStartButton").click();
-    await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 15000 });
+    await page.route(status, proxyPage(502));
+    await cases.reAnalyse(page);
     return toLimit(page);
   };
   const startToLimit = async (page) => {
-    await page.route(status, page200(502));
+    await page.route(status, proxyPage(502));
     await start(page);
     return toLimit(page);
   };
@@ -233,30 +152,6 @@ try {
     await settled(page);
     return { asked, after: await outcome(page) };
   };
-  const answerQuestions = async (page, answer) => {
-    await page.locator("#basisReviewSurface [data-clarification-index]").first().fill(answer);
-    await page.locator("#basisReviewSurface button[type=submit]").click();
-  };
-  // Questions first: the first analysis only asks how wide the counter is.
-  const askQuestions = async (page) => {
-    await page.route(status, async (route) => {
-      const job = await (await route.fetch()).json();
-      if (job.result) job.result = { ...job.result, blocking_clarification_questions: questions, quote_basis_sections: [], line_items: [] };
-      return route.fulfill({ json: job });
-    });
-    await start(page);
-    await page.waitForFunction(() => state.blockingClarificationQuestions.length && !state.isAnalysisRunning, null, { timeout: 60000 });
-    await settled(page);
-    await page.unroute(status);
-  };
-  const answeredToLimit = async (page, answer) => {
-    await askQuestions(page);
-    await page.route(status, page200(502));
-    await answerQuestions(page, answer);
-    await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 15000 });
-    return toLimit(page);
-  };
-
   await testCase("keptJobInputsChanged:imageReplacedThenNext", async (page, starts, sent) => {
     const limit = await startToLimit(page);
     await run.openPanel(page, "images");
