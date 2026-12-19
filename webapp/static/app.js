@@ -420,6 +420,7 @@ const state = {
   profileOverwriteConfirmLabel: "",
   profileOverwriteConfirmOptions: null,
   profileSaveBusy: false,
+  profileSaveUnconfirmed: null,
   profileDeleteBusy: false,
   pendingProfilePack: null,
   profileNameMode: "",
@@ -1677,6 +1678,13 @@ const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
 const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.";
 // #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
 const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
+// The Re message is kept, not sent again: Re on its line, or a refresh, reads its reply (#209).
+const BASIS_CHAT_UNREAD_ADVICE = "It may still be running. Press Re on that line to check it again. This does not send your message again. If you change or leave this quote first, the reply is not used.";
+const BASIS_CHAT_DROPPED_MESSAGE = "The reply to your last Re message was not used, because the quote changed first or it was not read in time. Send it again if you still need it.";
+// A save or delete whose answer, and then the list that would show it, could not be read (#209).
+const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but the profile list could not be read to check. Press Save to check again.";
+const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
+const PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE = "The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
@@ -6574,8 +6582,9 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   );
   state.pricingMatches = Array.isArray(restoredState.pricingMatches) ? restoredState.pricingMatches : [];
   state.pricingIssues = [];
-  state.activeJob = null;
-  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob);
+  state.activeJob = options.suppressAutomaticOperations === true && isOwnedBrowserSnapshot
+    ? normalizeActiveJob(analysisKeptForSignIn(restoredState.activeJob), { restoring: true }) : null;
+  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob) && !state.activeJob;
   if (canRestoreBrowserTransientAuthority && savedBasisChat && Reflect.ownKeys(savedBasisChat).length) {
     try {
       const detachedActiveJob = restoredState.activeJob === undefined || restoredState.activeJob === null
@@ -7367,6 +7376,55 @@ function applySavedCompanyProfileProfile(profile = {}) {
   invalidateGeneratedExportsForPresentationChange();
 }
 
+// The values of a profile's details as the server stores them, in one order, to compare what was sent with what is listed.
+function profileDetailsKey(details = {}) {
+  const stored = (value) => {
+    if (Array.isArray(value)) return value.map(stored);
+    if (isPlainObject(value)) return Object.keys(value).sort().map((key) => [key, stored(value[key])]);
+    return typeof value === "string" ? neutralizeFormulaText(value) : value;
+  };
+  return JSON.stringify(stored(JSON.parse(JSON.stringify(details))));
+}
+
+// What one save sends, kept until the page knows whether it was done.
+async function profileSaveAttempt(payload) {
+  const details = async (value) => profileDetailsKey(await quoteDetailsWithStrongLogoFingerprint(value || {}));
+  return {
+    label: payload.label,
+    details: await details(payload.defaults),
+    pack: JSON.stringify(payload.pack || null),
+    updates: payload.operation === "update" ? { id: payload.id, revision: payload.revision } : null,
+    knownIds: new Set(state.companyProfiles.map((profile) => profile.id)),
+  };
+}
+
+// The listed profile this save made or changed, or null. A profile of that name with other details is not this save.
+function profileSavedBy(attempt) {
+  return state.companyProfiles.find((profile) => (attempt.updates
+    ? profile.id === attempt.updates.id && Number(profile.revision ?? profile._revision ?? 0) > attempt.updates.revision
+    : !attempt.knownIds.has(profile.id))
+    && profile.label === attempt.label && profileDetailsKey(profile.defaults) === attempt.details) || null;
+}
+
+function showProfileSaveFailure(message) {
+  state.profileNameError = message;
+  renderPresetStatus(message);
+}
+
+function finishProfileSave(saved, safeLabel, isImport, layoutCopy) {
+  state.companyProfiles = [
+    ...state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== saved.id),
+    saved,
+  ].sort((left, right) => String(left.label || left.id || "").localeCompare(String(right.label || right.id || ""), undefined, { sensitivity: "base" }));
+  state.selectedPresetValue = companyProfileOptionValue(saved.id);
+  persistLastProfilePresetSelection(state.selectedPresetValue);
+  if (isImport) applySavedCompanyProfileProfile(saved);
+  clearPendingProfilePack();
+  hideProfileNameModal({ force: true });
+  renderPresetOptions();
+  renderPresetStatus(`${isImport ? "Imported and saved" : "Saved"} "${saved.label || safeLabel}".${isImport ? layoutCopy : ""}`);
+}
+
 async function saveNamedCompanyProfile(label = "", options = {}) {
   const safeLabel = safeProfileLabel(label, "");
   if (!safeLabel) {
@@ -7376,7 +7434,8 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
     elements.profileNameInput?.focus();
     return;
   }
-  const existingProfile = existingCompanyProfileForLabel(safeLabel, options);
+  const unconfirmed = state.profileSaveUnconfirmed;
+  const existingProfile = unconfirmed ? null : existingCompanyProfileForLabel(safeLabel, options);
   if (existingProfile && !options.overwriteConfirmed) {
     requestProfileOverwriteConfirmation(safeLabel, { ...options, existingProfile });
     return;
@@ -7384,44 +7443,58 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
   const payload = profilePayloadForLabel(safeLabel, { ...options, existingProfile });
   const isImport = options.mode === "import";
   const layoutCopy = profilePackPayloadForSave()?.quotation_layout ? " Layout workbook included." : "";
+  let sendAgain = false;
   state.profileSaveBusy = true;
   state.profileNameError = "";
   renderPresetStatus(`${isImport ? "Importing and saving" : "Saving"} "${safeLabel}"...${isImport ? layoutCopy : ""}`);
   renderProfileNameModal();
   updatePresetButtons();
   try {
-    const { ok, data } = await postJson("/api/settings/profiles", payload);
-    if (!ok) {
-      const message = genericFailureMessages(data).join(" ");
-      state.profileNameError = message;
-      renderPresetStatus(message);
-      renderProfileNameModal();
+    const attempt = await profileSaveAttempt(payload);
+    // An earlier save may have been done: the profile list is read before anything is sent again (#209).
+    if (unconfirmed) {
+      if (!await loadCompanyProfiles()) {
+        showProfileSaveFailure(withErrorCode(PROFILE_SAVE_UNCONFIRMED_MESSAGE, "CONNECTION_LOST"));
+        return;
+      }
+      state.profileSaveUnconfirmed = null;
+      const saved = ["label", "details", "pack"].every((key) => unconfirmed[key] === attempt[key]) ? profileSavedBy(unconfirmed) : null;
+      if (saved) finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+      sendAgain = !saved;
       return;
     }
-    const saved = normalizeCompanyProfile(data.profile || payload);
-    saved.defaults = await quoteDetailsWithStrongLogoFingerprint(saved.defaults || {});
-    state.companyProfiles = [
-      ...state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== saved.id),
-      saved,
-    ].sort((left, right) => String(left.label || left.id || "").localeCompare(String(right.label || right.id || ""), undefined, { sensitivity: "base" }));
-    state.selectedPresetValue = companyProfileOptionValue(saved.id);
-    persistLastProfilePresetSelection(state.selectedPresetValue);
-    if (isImport) applySavedCompanyProfileProfile(saved);
-    clearPendingProfilePack();
-    hideProfileNameModal({ force: true });
-    renderPresetOptions();
-    renderPresetStatus(`${isImport ? "Imported and saved" : "Saved"} "${saved.label || safeLabel}".${isImport ? layoutCopy : ""}`);
+    const url = "/api/settings/profiles";
+    const { ok, data, status, unread } = ownAnswer(url, await postJson(url, payload), (answer) => answer.status === "saved"
+      && typeof answer.profile?.id === "string" && Boolean(answer.profile.id) && isPlainObject(answer.profile.defaults));
+    if (ok) {
+      const saved = normalizeCompanyProfile(data.profile);
+      saved.defaults = await quoteDetailsWithStrongLogoFingerprint(saved.defaults || {});
+      finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+      return;
+    }
+    // No answer from the app, or its own failure part way: the profile list says whether the save was done.
+    if ((unread || status >= 500) && !data.page_unloading) {
+      if (!await loadCompanyProfiles()) {
+        state.profileSaveUnconfirmed = attempt;
+        showProfileSaveFailure(failureMessage(PROFILE_SAVE_UNCONFIRMED_MESSAGE, data));
+        return;
+      }
+      const saved = profileSavedBy(attempt);
+      if (saved) {
+        finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+        return;
+      }
+    }
+    showProfileSaveFailure(genericFailureMessages(data).join(" "));
   } catch (error) {
-    const message = genericFailureMessages(error).join(" ");
-    state.profileNameError = message;
-    renderPresetStatus(message);
-    renderProfileNameModal();
+    showProfileSaveFailure(genericFailureMessages(error).join(" "));
   } finally {
     state.profileSaveBusy = false;
     renderProfileNameModal();
     updatePresetButtons();
     syncControlStates();
   }
+  if (sendAgain) await saveNamedCompanyProfile(label, options);
 }
 
 async function confirmProfileNameSave() {
@@ -7841,19 +7914,18 @@ async function deleteSelectedPreset() {
   renderProfileDeleteModal();
   try {
     const url = `/api/settings/profiles/${encodeURIComponent(preset.id)}?revision=${encodeURIComponent(preset.revision ?? 0)}`;
-    const response = await fetch(url, {
-      method: "DELETE",
-      headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    }).catch(() => null);
-    if (!response) throw postJsonFetchFailure(url).data;
-    const data = await jsonFromResponse(response);
-    if (await recoverFromAuthenticationResponse(response, data)) {
+    const reply = await deleteJson(url);
+    if (await recoverFromAuthenticationResponse(reply, reply.data)) {
       state.profileDeleteBusy = false;
       hideProfileDeleteModal({ force: true });
       return;
     }
-    if (!response.ok) {
-      const message = genericFailureMessages(data).join(" ");
+    const { ok, data, status, unread } = ownAnswer(url, reply, (answer) => answer.status === "deleted");
+    // No answer from the app, its own failure part way, or not found: the profile list says whether it is gone (#209).
+    const inDoubt = !ok && !data.page_unloading && (unread || status >= 500 || status === 404);
+    const listRead = inDoubt && await loadCompanyProfiles();
+    if (!ok && !(listRead && !state.companyProfiles.some((profile) => profile.id === preset.id))) {
+      const message = inDoubt && !listRead ? failureMessage(PROFILE_DELETE_UNCONFIRMED_MESSAGE, data) : genericFailureMessages(data).join(" ");
       state.profileDeleteError = message;
       renderPresetStatus(message);
       return;
@@ -7861,7 +7933,7 @@ async function deleteSelectedPreset() {
     state.companyProfiles = state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== preset.id);
     state.selectedPresetValue = lastSelectedPresetValue() || "";
     renderPresetOptions();
-    renderPresetStatus(response.status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
+    renderPresetStatus(status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
     hideProfileDeleteModal();
   } catch (error) {
     const message = genericFailureMessages(error).join(" ");
@@ -10748,7 +10820,8 @@ async function savePricingReferenceFromModal(event) {
   startElapsedTimer("pricingReferenceSaveElapsed", saveStartedAt);
   let didSave = false;
   try {
-    const { ok, data } = await postJson("/api/settings/pricing-references", {
+    const url = "/api/settings/pricing-references";
+    const { ok, data } = ownAnswer(url, await postJson(url, {
       id: state.editingPricingReferenceId || safeId(name, `pricing-ref-${Date.now().toString(36)}`),
       source: state.editingPricingReferenceSource || "",
       label: name,
@@ -10758,7 +10831,8 @@ async function savePricingReferenceFromModal(event) {
       items: result.items,
       update_existing: Boolean(state.editingPricingReferenceId),
       editing_reference_id: state.editingPricingReferenceId || "",
-    }, { pricingReferenceOrders: true });
+    }, { pricingReferenceOrders: true }), (answer) => ["saved", "unchanged"].includes(answer.status)
+      && typeof answer.pricing_reference?.id === "string" && Boolean(answer.pricing_reference.id));
     if (!ok) {
       state.pricingReferenceSaveBusy = false;
       stopElapsedTimer("pricingReferenceSaveElapsed");
@@ -10773,7 +10847,7 @@ async function savePricingReferenceFromModal(event) {
       return;
     }
     didSave = true;
-    const savedReference = data.pricing_reference || {};
+    const savedReference = data.pricing_reference;
     // A new or replaced pack keeps the tag its row has; read the tags again rather than guess.
     pricingReferenceTemplateTag.load();
     if (!await loadProfiles()) throw new Error("settings_list_refresh_failed");
@@ -10848,6 +10922,14 @@ async function savePricingReferenceFromModal(event) {
   }
 }
 
+// The pricing references as the server has them now, or null when they could not be read.
+async function readPricingReferenceList() {
+  const url = "/api/profiles";
+  const { ok, data } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), (answer) => Array.isArray(answer.pricing_references)
+    && answer.pricing_references.every((item) => isPlainObject(item) && typeof item.id === "string" && typeof item.source === "string"));
+  return ok ? data.pricing_references : null;
+}
+
 async function deleteRepoPricingReference(referenceId, source = "") {
   const normalizedSource = String(source || "").trim();
   if (!PRICING_REFERENCE_SOURCES.has(normalizedSource)) return;
@@ -10869,22 +10951,23 @@ async function deleteRepoPricingReference(referenceId, source = "") {
   try {
     const query = `?source=${encodeURIComponent(normalizedSource)}`;
     const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}${query}`;
-    const { ok, data, response } = await fetch(url, {
-      method: "DELETE",
-      headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {},
-    }).then(async (response) => ({ ok: response.ok, response, data: await jsonFromResponse(response) }),
-      () => { throw postJsonFetchFailure(url).data; });
-    if (await recoverFromAuthenticationResponse(response, data)) {
+    const reply = await deleteJson(url);
+    if (await recoverFromAuthenticationResponse(reply, reply.data)) {
       hidePricingReferenceDeleteConfirm();
       return;
     }
-    if (!ok) {
-      state.pricingReferenceDeleteError = genericFailureMessages(data).join(" ");
+    const { ok, data, status, unread } = ownAnswer(url, reply, (answer) => answer.status === "deleted" && Array.isArray(answer.pricing_references));
+    // No answer from the app, its own failure part way, or not found: the list says whether it is gone (#209).
+    const inDoubt = !ok && !data.page_unloading && (unread || status >= 500 || status === 404);
+    const listed = inDoubt ? await readPricingReferenceList() : null;
+    const isGone = listed && !listed.some((item) => item.id === reference.id && String(item.source || "").trim() === normalizedSource);
+    if (!ok && !isGone) {
+      state.pricingReferenceDeleteError = inDoubt && !listed
+        ? failureMessage(PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE, data) : genericFailureMessages(data).join(" ");
       renderPricingReferenceDeleteConfirm();
       return;
     }
-    if (!Array.isArray(data.pricing_references)) throw new Error("settings_list_refresh_failed");
-    state.pricingReferences = mergePricingReferences(data.pricing_references);
+    state.pricingReferences = mergePricingReferences(ok ? data.pricing_references : listed);
     if (
       state.pricingReferenceId === reference.id
       && String(state.pricingReferenceSource || "").trim() === normalizedSource
@@ -10992,9 +11075,11 @@ async function loadCompanyProfiles() {
     return false;
   }
   const context = beginAuthorityProfileRequest();
-  const { ok, data } = await getJson("/api/settings/profiles", { logFetchFailure: false });
+  const url = "/api/settings/profiles";
+  const { ok, data } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), (answer) => Array.isArray(answer.company_profiles)
+    && answer.company_profiles.every((profile) => isPlainObject(profile) && typeof profile.id === "string" && Boolean(profile.id)));
   if (!ok || !authorityProfileRequestIsFresh(context)) return false;
-  const companyProfiles = (Array.isArray(data.company_profiles) ? data.company_profiles : [])
+  const companyProfiles = data.company_profiles
     .map(normalizeCompanyProfile)
     .sort((left, right) => String(left.label || left.id || "").localeCompare(String(right.label || right.id || ""), undefined, { sensitivity: "base" }));
   const refreshedContext = refreshAuthorityProfileRequestContext(context);
@@ -15620,9 +15705,38 @@ function bindBasisChatServerOperation(operation, jobResponse, token) {
   return running;
 }
 
+// A Re message whose reply could not be read is kept: the page is free again, and the message still owns its job (#209).
+function basisChatIsKept() {
+  return Boolean(state.basisChat.busyOwnerId) && basisChatRuntimeAuthority?.controlOwner === false;
+}
+
+function keptBasisChatLine() {
+  const text = String((selectedBasisLine() || parseBasisLine(state.basisChat.line)).text || "").trim();
+  return `"${text.length > 80 ? `${text.slice(0, 77)}...` : text}"`;
+}
+
+// A kept message another job replaced, or whose quote changed or whose time ran out, can no longer be used: say so.
+function dropSupersededBasisChat() {
+  if (!basisChatIsKept()) return;
+  if (state.activeJob?.type === "basis_chat" && normalizeActiveJob(state.activeJob, { restoring: true })) return;
+  invalidateBasisChatAuthority();
+}
+
+// Re while a message is kept: on its own line it reads that reply again, on another it names the line to check first.
+function checkKeptBasisChat(sectionId, lineIndex) {
+  if (state.basisChat.sectionId === sectionId && state.basisChat.lineIndex === lineIndex) {
+    state.restorableOverlay = "basis_chat";
+    void resumeSavedJob();
+    return;
+  }
+  renderMessages([withErrorCode(`Your last Re message was about ${keptBasisChatLine()} and its reply is not read yet. Press Re on that line first.`, "RESULT_NOT_READY")],
+    "error", { source: "basis_chat" });
+}
+
 function invalidateBasisChatAuthority(expectedToken = null) {
   if (expectedToken !== null && !basisChatRuntimeTokenIsCurrent(expectedToken)) return false;
   const hadBusyOwner = Boolean(state.basisChat.busyOwnerId);
+  const wasKept = basisChatIsKept();
   if (hadBusyOwner) {
     stopElapsedTimer("basisChatElapsed");
     elements.basisChatMessages?.querySelectorAll("[data-basis-chat-typing]").forEach((item) => item.remove());
@@ -15632,9 +15746,13 @@ function invalidateBasisChatAuthority(expectedToken = null) {
   state.basisChat.authorityOwner = null;
   state.basisChat.busyOwnerId = null;
   state.basisChat.completionNotice = null;
-  if (hadBusyOwner) state.isAnalysisRunning = false;
+  if (hadBusyOwner && !wasKept) state.isAnalysisRunning = false;
   renderBasisChatBusyControls(false);
   revokeBasisChatRuntimeAuthority(expectedToken);
+  if (wasKept) {
+    renderMessages([], "", { source: "basis_chat" });
+    renderMessages([BASIS_CHAT_DROPPED_MESSAGE], "warn", { source: "basis_chat_dropped" });
+  }
   return true;
 }
 
@@ -16115,16 +16233,15 @@ function normalizeServerBasisChatProposal(proposal, operation, jobResponse, toke
 async function pollBasisChatOperation(operation, token) {
   let current = canonicalBasisChatOperation(operation);
   while (basisChatOperationIsCurrent(current, token)) {
-    const response = await getJson(`/api/jobs/${encodeURIComponent(current.lineage.serverJobId)}`, { logFetchFailure: false });
+    const answer = await readJob(current.lineage.serverJobId);
     if (!basisChatOperationIsCurrent(current, token)) return { superseded: true };
-    if (!response.ok) return response.data?.fetch_failed || response.data?.page_unloading
-      ? { preserved: true }
-      : { invalid: true, response };
+    if (isInterruptedJobPoll(answer)) return { preserved: true, answer };
+    if (!answer.ok) return { invalid: true };
     let job;
     try {
-      job = canonicalBasisChatJobResponse(response.data, current.lineage.serverJobId);
+      job = canonicalBasisChatJobResponse(answer.data, current.lineage.serverJobId);
     } catch (_error) {
-      return { invalid: true, response };
+      return { invalid: true };
     }
     if (FINAL_JOB_STATUSES.has(job.status)) return { job };
     await delay(900);
@@ -16178,19 +16295,33 @@ async function buildAiBasisChatResponse(text, options = {}) {
   }
   saveSessionState();
   if (!setBasisChatBusy(true, token)) return { superseded: true };
+  renderMessages([], "", { source: "basis_chat" });
   syncControlStates();
   const typingMessage = elements.basisChatOverlay.hidden ? null : appendBasisChatTyping();
   if (typingMessage) startElapsedTimer("basisChatElapsed", Date.now());
   let preserveOwnership = false;
+  // No answer about this message's job: it stays this page's. At the limit the page is free again and says how to read it.
+  const keepOperation = (answer) => {
+    preserveOwnership = true;
+    if (!answer.unanswered) return { preserved: true };
+    stopElapsedTimer("basisChatElapsed");
+    removeBasisChatTyping(typingMessage);
+    setBasisChatBusy(false, token);
+    syncControlStates();
+    // Asked to sign in, staff read that message first.
+    if (!state.authenticationRecoveryRequested) {
+      const message = failureMessage(`The AI reply about ${keptBasisChatLine()} could not be read. ${BASIS_CHAT_UNREAD_ADVICE}`, answer.data, "RESULT_NOT_READY");
+      if (elements.basisChatOverlay.hidden) renderMessages([message], "error", { source: "basis_chat" });
+      else appendBasisChatMessage("assistant", message);
+    }
+    return { preserved: true };
+  };
   try {
     if (operation.phase === "starting" && options.resume === true) {
-      const lookup = await getJson(`/api/jobs/${encodeURIComponent(operation.lineage.requestedJobId)}`, { logFetchFailure: false });
+      const lookup = await readJob(operation.lineage.requestedJobId);
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
+      if (isInterruptedJobPoll(lookup)) return keepOperation(lookup);
       if (!lookup.ok) {
-        if (lookup.data?.fetch_failed || lookup.data?.page_unloading) {
-          preserveOwnership = true;
-          return { preserved: true };
-        }
         const [message, kept] = failedNotice(basisChatFriendlyError(lookup.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
@@ -16200,13 +16331,10 @@ async function buildAiBasisChatResponse(text, options = {}) {
       saveSessionState();
     } else if (operation.phase === "starting") {
       const requestPayload = basisChatPayload(text, continuation);
-      const started = await startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId });
+      const started = await startJobOnce("basis_chat", requestPayload, operation.lineage.requestedJobId);
       if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
+      if (isInterruptedJobPoll(started) || started.data?.page_unloading) return keepOperation(started);
       if (!started.ok) {
-        if (started.data?.fetch_failed || started.data?.page_unloading) {
-          preserveOwnership = true;
-          return { preserved: true };
-        }
         const [message, kept] = failedNotice(basisChatFriendlyError(started.data));
         finishBasisChatNotice(operation, "error", message, typingMessage, token, kept);
         return { errorDisplayed: true };
@@ -16217,10 +16345,7 @@ async function buildAiBasisChatResponse(text, options = {}) {
     }
     const polled = await pollBasisChatOperation(operation, token);
     if (polled.superseded) return { superseded: true };
-    if (polled.preserved) {
-      preserveOwnership = true;
-      return { preserved: true };
-    }
+    if (polled.preserved) return keepOperation(polled.answer);
     if (!basisChatOperationIsCurrent(operation, token) || polled.invalid) {
       if (basisChatOperationIsCurrent(operation, token)) finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
       return { errorDisplayed: true };
@@ -16992,15 +17117,18 @@ function renderClarificationQuestions() {
   form?.addEventListener("submit", handleClarificationSubmit);
 }
 
-async function handleClarificationSubmit(event) {
-  event.preventDefault();
-  const inputs = Array.from(event.currentTarget.querySelectorAll("[data-clarification-index]"));
-  inputs.forEach((input) => {
+function readClarificationAnswers(form = qs("#clarificationForm")) {
+  form?.querySelectorAll("[data-clarification-index]").forEach((input) => {
     const index = Number(input.dataset.clarificationIndex);
     if (!Number.isInteger(index) || !state.blockingClarificationQuestions[index]) return;
     state.blockingClarificationQuestions[index].answer = input.value.trim();
     state.blockingClarificationQuestions[index].status = input.value.trim() ? "answered" : "open";
   });
+}
+
+async function handleClarificationSubmit(event) {
+  event.preventDefault();
+  readClarificationAnswers(event.currentTarget);
   if ((state.blockingClarificationQuestions || []).some((question) => !String(question.answer || "").trim())) {
     renderClarificationQuestions();
     return;
@@ -17080,6 +17208,17 @@ async function resetOutputDraft() {
   renderOutputValidationMessages(outputRowsValid().errors);
   setResultStatus("Output reset to confirmed basis", "is-warn");
   syncControlStates();
+}
+
+// A DELETE and its answer; a dropped connection comes back as a failed answer, like postJson.
+async function deleteJson(url) {
+  let response;
+  try {
+    response = await fetch(url, { method: "DELETE", headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {} });
+  } catch (_error) {
+    return postJsonFetchFailure(url);
+  }
+  return { ok: response.ok, data: await jsonFromResponse(response), status: response.status };
 }
 
 function postJsonFetchFailure(url) {
@@ -17376,9 +17515,15 @@ function authenticationRecoveryMarkerPresent() {
   try { return window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === "1"; } catch { return true; }
 }
 
+// An analysis goes on while staff sign in again (#209). It comes back as already started, so the page only asks for its
+// result and never starts it. Every other running step is left behind, as staff press it again.
+function analysisKeptForSignIn(activeJob) {
+  return activeJob?.type === "draft" ? { ...activeJob, phase: "running" } : null;
+}
+
 function authenticationRecoveryDraftSnapshot() {
   const snapshot = buildSessionSnapshot();
-  snapshot.activeJob = null;
+  snapshot.activeJob = analysisKeptForSignIn(snapshot.activeJob);
   snapshot.basisChat = null;
   snapshot.restorableOverlay = "";
   snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
@@ -17391,7 +17536,7 @@ function finishAuthenticationRecovery() {
     const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
-      || saved.activeJob || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
+      || (saved.activeJob && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running")) || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
     if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
@@ -20457,6 +20602,10 @@ async function readJob(jobId, { onStatus, startUnconfirmed = false } = {}) {
     const { ok, data, status, unread } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), jobAnswerIsComplete(jobId));
     if (ok) return { ok, data };
     if (data?.page_unloading) return { ok, data, aborted: true };
+    // The session ended, not the job: the page goes to sign-in, or stays open and says why it cannot.
+    if (status === 401 && data?.status === "auth_required") {
+      return authenticationRecoveryNavigating() ? { ok, data, aborted: true } : { ok, data, unanswered: true };
+    }
     const unanswered = unread || status >= 500 || status === 429;
     const unknown = status === 404;
     if (!unanswered && !(unknown && startUnconfirmed)) return { ok, data, unknown };
@@ -20486,10 +20635,11 @@ function isInterruptedJobPoll(polled) {
   return Boolean(polled?.aborted || polled?.unanswered);
 }
 
-// Starts an analysis once (#209). When the answer to the start is lost, the job is asked for under the ID this page sent
-// and never started again: found, it goes on; not there, the start failed; no answer, it may be running (unanswered).
-async function startDraftJob(payload, jobId) {
-  const started = ownAnswer("/api/jobs", await startJob("draft", payload, { jobId }), (data) => typeof data.job_id === "string" && Boolean(data.job_id));
+// Starts an AI job once (#209): an analysis or a Re message. When the answer to the start is lost, the job is asked for
+// under the ID this page sent and never started again: found, it goes on; not there, the start failed; no answer, it may
+// be running (unanswered).
+async function startJobOnce(type, payload, jobId) {
+  const started = ownAnswer("/api/jobs", await startJob(type, payload, { jobId }), (data) => typeof data.job_id === "string" && Boolean(data.job_id));
   if (started.ok || started.data?.page_unloading || !(started.unread || started.status >= 500)) return started;
   const found = await readJob(jobId, { startUnconfirmed: true });
   return found.unknown ? started : found;
@@ -20503,7 +20653,10 @@ function handleInterruptedJobPoll(jobType = "draft", polled = {}) {
     showQuoteBeforeAnalysis();
     clearAiFailureBanner();
     // No answer at all is a lost connection; an answer the page cannot read says the result is not read yet.
-    renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error", { source: "analysis" });
+    // Asked to sign in, staff read that message first.
+    if (!state.authenticationRecoveryRequested) {
+      renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error", { source: "analysis" });
+    }
   } else {
     state.isGenerating = false;
     setResultStatus("Connection interrupted", "is-warn");
@@ -20532,9 +20685,10 @@ function changeDigest(text = "") {
   return [second, first].map((part) => (part >>> 0).toString(16).padStart(8, "0")).join("");
 }
 
-// What an analysis reads from the page (#209): the files, Known details, booth size, feedback, clarification answers,
-// the mode, and the quote basis and items (handleDraftBasis sends them with every start). Empty when a file cannot be
-// told apart, so nothing kept is used for it.
+// What an analysis reads from the page (#209): the files, Known details, booth size, clarification answers, the mode,
+// and the quote basis and items (handleDraftBasis sends them with every start). pendingFeedback is left out: it only
+// says the answers were submitted, and the answers are here, so Re-Analyse with the same answers finds the kept
+// analysis. Empty when a file cannot be told apart, so nothing kept is used for it.
 function analysisInputSignature(analysisMode) {
   const files = referenceFilesDependencySignature(state.images);
   if (!files) return "";
@@ -20545,7 +20699,6 @@ function analysisInputSignature(analysisMode) {
     knownDetails: String(elements.knownDetails?.value || "").slice(0, 2000),
     booth: booth && [booth.booth_width, booth.booth_depth, booth.booth_size, booth.dimension_source, booth.booth_area_sqm || ""],
     sizeDecision: state.knownDetailsSize?.decision || null,
-    feedback: state.pendingFeedback,
     answers: (state.blockingClarificationQuestions || []).map((question) => [question.question, question.answer || ""]),
     // Items by what staff set; the prices the page works out again on a refresh are left out.
     draft: [quoteBasisPersistenceProjection().quote_basis_sections, (state.outputRows.length ? outputRowsToLineItems(state.outputRows) : state.lineItems)
@@ -20571,12 +20724,19 @@ function dropChangedDraftJob() {
   renderMessages([ANALYSIS_INPUTS_CHANGED_MESSAGE], "warn", { source: "analysis_inputs" });
 }
 
-// The Quote Basis step as it was before an analysis that left nothing to use.
-function showQuoteBeforeAnalysis() {
-  setWorkflowStage(restoredWorkflowStage());
-  if ((state.blockingClarificationQuestions || []).length) renderClarificationQuestions();
-  else if (state.quoteBasisSections.some((section) => (section.lines || []).length)) updateQuoteBasisCard(state.draftSource || "restored");
-  else renderBasisEmptyState();
+// The Quote Basis step as it was before an analysis that left nothing to use. Every end of an analysis without a result
+// comes here, because starting it cleared the card (#209). emptyStage is the step for a quote that holds nothing yet.
+function showQuoteBeforeAnalysis(emptyStage = "") {
+  if ((state.blockingClarificationQuestions || []).length) {
+    setWorkflowStage("basis_review");
+    renderClarificationQuestions();
+  } else if (state.quoteBasisSections.some((section) => (section.lines || []).length)) {
+    setWorkflowStage(restoredWorkflowStage());
+    updateQuoteBasisCard(state.draftSource || "restored");
+  } else {
+    setWorkflowStage(emptyStage || restoredWorkflowStage());
+    renderBasisEmptyState();
+  }
 }
 
 function logClientEvent(event, details = {}) {
@@ -20604,6 +20764,7 @@ async function initializeSession() {
 }
 
 function syncControlStates() {
+  dropSupersededBasisChat();
   const busy = appIsBusy();
   renderBasisChatBusyControls(Boolean(state.basisChat.busyOwnerId));
   elements.newQuoteButton.disabled = busy;
@@ -20699,7 +20860,7 @@ async function handleDraftBasis(options = {}) {
     if (saveFailure.failure?.page_unloading || authenticationRecoveryNavigating()) return;
     state.isAnalysisRunning = false;
     clearActiveJob();
-    setWorkflowStage("ready_to_analyze");
+    showQuoteBeforeAnalysis("ready_to_analyze");
     // Nothing was analysed or charged; a quote changed elsewhere is the "Quote not saved" dialog, not an analysis failure.
     if (quoteSaveConflict.report()) clearAiFailureBanner();
     else showAiFailureBanner(quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure));
@@ -20708,7 +20869,7 @@ async function handleDraftBasis(options = {}) {
     return;
   }
 
-  const started = await startDraftJob(buildPayload({
+  const started = await startJobOnce("draft", buildPayload({
     analysisMode,
     includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
     includeDraftContext: hasFeedback,
@@ -20722,13 +20883,13 @@ async function handleDraftBasis(options = {}) {
   const startedRunId = safeGenerationRunId(started.data?.generation_run_id || "");
   if (startedRunId) transitionGenerationContext(synchronizedSessionId, startedRunId);
   if (!started.ok) {
-    if (started.data?.page_unloading) return;
+    if (started.data?.page_unloading || started.aborted) return;
     applyDraftPricingReferenceReview(started.data);
     state.isAnalysisRunning = false;
     clearActiveJob();
     const errors = started.data.errors || ["Draft failed."];
     const wasBlocked = started.data.status === "blocked";
-    setWorkflowStage(wasBlocked ? "details_review" : "ready_to_analyze");
+    showQuoteBeforeAnalysis(wasBlocked ? "details_review" : "ready_to_analyze");
     if (wasBlocked) {
       showAiBlockedBanner(errors.join(" "), errorCodeFrom(started.data, "INVALID_REQUEST"));
     } else {
@@ -20742,7 +20903,7 @@ async function handleDraftBasis(options = {}) {
     state.isAnalysisRunning = false;
     clearActiveJob();
     transitionGenerationContext(synchronizedSessionId, "");
-    setWorkflowStage("ready_to_analyze");
+    showQuoteBeforeAnalysis("ready_to_analyze");
     showAiFailureBanner();
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_run_link_missing" });
     syncControlStates();
@@ -20800,7 +20961,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
     const noQuoteBasis = (polled.data.result || polled.data).reason_code === "no_quote_basis";
     // A refusal with a support reference is an analysis error; one without says what the analysis still needs.
     const analysisError = noQuoteBasis || Boolean(errorReferenceFrom(polled.data.result || polled.data));
-    setWorkflowStage(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
+    showQuoteBeforeAnalysis(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
     if (wasBlocked && !analysisError) {
       showAiBlockedBanner(errors.join(" "), errorCodeFrom(polled.data, "INVALID_REQUEST"));
     } else {
@@ -20811,7 +20972,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   }
 
   if (!await draftPricingReferenceBasisIsCurrent(data.pricing_reference_basis)) {
-    setWorkflowStage("details_review");
+    showQuoteBeforeAnalysis("details_review");
     showAiBlockedBanner(QUOTE_COMMERCIAL_REVIEW_MESSAGE);
     finish("draft_pricing_reference_changed");
     return;
@@ -21530,7 +21691,7 @@ async function ensureSavedServerJobStarted(activeJob) {
     state.activeJob = activeJob;
     saveSessionState();
   }
-  const started = isDraft ? await startDraftJob(payload, activeJob.id) : await startJob(activeJob.type, payload, { jobId: activeJob.id });
+  const started = isDraft ? await startJobOnce("draft", payload, activeJob.id) : await startJob(activeJob.type, payload, { jobId: activeJob.id });
   return started.ok ? running(started) : started;
 }
 
@@ -21596,7 +21757,7 @@ async function resumeSavedJob() {
     syncControlStates();
     const restarted = await ensureSavedServerJobStarted(activeJob);
     if (!restarted.ok) {
-      if (restarted.data?.page_unloading) return;
+      if (restarted.data?.page_unloading || restarted.aborted) return;
       if (isInterruptedJobPoll(restarted)) {
         state.activeJob = { ...activeJob, phase: "running" };
         handleInterruptedJobPoll("draft", restarted);
@@ -21605,7 +21766,7 @@ async function resumeSavedJob() {
       }
       state.isAnalysisRunning = false;
       clearActiveJob();
-      setWorkflowStage("ready_to_analyze");
+      showQuoteBeforeAnalysis("ready_to_analyze");
       showAiFailureBanner(restarted.data.quote_session_save_failure
         ? quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)
         : genericFailureMessage(restarted.data, "ANALYSIS_FAILED"));
@@ -21751,6 +21912,8 @@ async function checkHealth() {
 }
 
 function requestStartAnalysis(mode = "standard") {
+  // An answer typed over in the questions counts as a change (#209).
+  readClarificationAnswers();
   // Checking a kept analysis again asks nothing: it starts nothing new, so its own mode stands.
   if (keptDraftJobForPage()) {
     void resumeSavedJob();
@@ -22843,6 +23006,11 @@ function handleQuoteBasisClick(event) {
     const lineIndex = Number(reviseButton.dataset.reviseLineIndex);
     const section = state.quoteBasisSections.find((item) => item.id === sectionId);
     const line = section?.lines?.[lineIndex];
+    dropSupersededBasisChat();
+    if (basisChatIsKept()) {
+      checkKeptBasisChat(sectionId, lineIndex);
+      return;
+    }
     openBasisChatOverlay("line", {
       sectionId,
       lineIndex,
@@ -23574,6 +23742,8 @@ async function boot() {
   }
   finishAuthenticationRecovery();
   if (state.activeJob) setDashboardLoadingState(false);
+  // Staff who signed in again during an analysis stay on its quote, where its result or failure shows (#209).
+  const resumesAnalysis = state.activeJob?.type === "draft";
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
@@ -23590,7 +23760,7 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
-    if (newSignIn && !quoteSaveConflict.held()
+    if (newSignIn && !resumesAnalysis && !quoteSaveConflict.held()
       && (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard())) {
       await returnToDashboard();
     }
@@ -25648,14 +25818,8 @@ class QuoteTemplatesSettings {
 }
 
 async function quoteTemplateDeleteRequest(url) {
-  try {
-    const response = await fetch(url, { method: "DELETE", headers: state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {} });
-    const data = await jsonFromResponse(response);
-    if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, status: 401, data };
-    return { ok: response.ok, status: response.status, data };
-  } catch (error) {
-    return postJsonFetchFailure(url);
-  }
+  const reply = await deleteJson(url);
+  return await recoverFromAuthenticationResponse(reply, reply.data) ? { ok: false, status: 401, data: reply.data } : reply;
 }
 
 // Preview files come back as bytes, not JSON; errors come back as JSON.
@@ -25889,13 +26053,13 @@ class PricingReferenceTemplateTag {
     this.busy = true;
     this.notice = null;
     this.render();
-    const { ok, data } = await this.api.post(`/api/settings/pricing-references/${encodeURIComponent(reference.id)}/quote-template`, {
-      source: "company", quote_template_id: pick.choice,
-    });
+    const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}/quote-template`;
+    const { ok, data } = ownAnswer(url, await this.api.post(url, { source: "company", quote_template_id: pick.choice }),
+      (answer) => answer.status === "saved" && answer.quote_template_id === pick.choice);
     this.busy = false;
     this.pick = null;
-    if (ok && data?.status === "saved") {
-      this.tags.set(pick.key, typeof data.quote_template_id === "string" ? data.quote_template_id : pick.choice);
+    if (ok) {
+      this.tags.set(pick.key, data.quote_template_id);
       this.notice = {
         key: pick.key,
         kind: "saved",

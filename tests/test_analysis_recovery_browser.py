@@ -113,7 +113,6 @@ const changes = {
   knownDetails: () => { elements.knownDetails.value = "Booth 9m x 4m"; },
   boothSize: () => { state.boothDimensions = { dimension_source: "user", booth_width: 9, booth_depth: 4, booth_size: "9m x 4m" }; },
   sizeDecision: () => { state.knownDetailsSize = { decision: { booth_size: "9m x 4m", decision: "applied" } }; },
-  feedback: () => { state.pendingFeedback = "Use these clarification answers to generate the final Quote Basis."; },
   answers: () => { state.blockingClarificationQuestions = [{ question: "Counter width?", answer: "3 metres" }]; },
   basis: () => { state.quoteBasisSections = [{ id: "s", lines: [{ id: "counter" }] }]; },
   items: () => { state.lineItems = [{ source_basis_line_id: "carpet", quantity: 40 }]; },
@@ -122,6 +121,10 @@ const changes = {
 state.lineItems = [{ ...state.lineItems[0], effective_unit_price: 14.4 }];
 assert.strictEqual(analysisInputSignature("standard"), base);
 state.lineItems = [{ source_basis_line_id: "carpet", quantity: 36 }];
+// Nor is the note that sends the clarification answers: Re-Analyse reads the same answers without it.
+state.pendingFeedback = "Use these clarification answers to generate the final Quote Basis.";
+assert.strictEqual(analysisInputSignature("standard"), base);
+state.pendingFeedback = "";
 for (const [name, change] of Object.entries(changes)) {
   const saved = JSON.stringify({ state, knownDetails: elements.knownDetails.value });
   const mode = change() || "standard";

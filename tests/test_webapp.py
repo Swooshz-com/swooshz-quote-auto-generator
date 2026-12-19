@@ -21550,7 +21550,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         clear_index = draft_body.index("clearBasisReviewSurface()")
         panel_index = draft_body.index('setSidePanel("basis", { force: true })')
         sync_index = draft_body.index("syncControlStates();", panel_index)
-        job_index = draft_body.index("const started = await startDraftJob(")
+        job_index = draft_body.index('const started = await startJobOnce("draft"')
 
         self.assertLess(banner_index, clear_index)
         self.assertLess(clear_index, panel_index)
@@ -23422,7 +23422,7 @@ async function quoteDetailsWithStrongLogoFingerprint(details) { return details; 
 const window = { setTimeout(callback) { callback(); } };
 async function postJson(url, payload) {
   posted.push({ url, payload });
-  return { ok: true, data: { profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
+  return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
 eval([
@@ -23443,6 +23443,11 @@ eval([
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
+  "isPlainObject",
+  "ownAnswer",
+  "profileDetailsKey",
+  "profileSaveAttempt",
+  "finishProfileSave",
   "saveNamedCompanyProfile",
   "confirmProfileNameSave",
   "normalizeImportedCompanyProfile",
@@ -23631,7 +23636,7 @@ async function quoteDetailsWithStrongLogoFingerprint(details) { return details; 
 const window = { setTimeout(callback) { callback(); } };
 async function postJson(url, payload) {
   posted.push({ url, payload });
-  return { ok: true, data: { profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
+  return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
 eval([
@@ -23655,6 +23660,11 @@ eval([
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
+  "isPlainObject",
+  "ownAnswer",
+  "profileDetailsKey",
+  "profileSaveAttempt",
+  "finishProfileSave",
   "saveNamedCompanyProfile",
 ].map(extractFunction).join("\n"));
 
@@ -24842,6 +24852,7 @@ global.fetch = async (url) => {
   return {
     ok: true,
     json: async () => ({
+      status: "deleted",
       pricing_references: [{ id: "default-ref", label: "Default Ref", source: "local" }],
     }),
   };
@@ -24858,6 +24869,9 @@ eval([
   "recoverFromAuthenticationResponse",
   "replyWasCut",
   "jsonFromResponse",
+  "isPlainObject",
+  "ownAnswer",
+  "deleteJson",
   "deleteRepoPricingReference",
 ].map(extractFunction).join("\n"));
 
@@ -29104,7 +29118,7 @@ const state = {
   quoteSessionRestoredSessionId: scenario.path === "restored" ? "quote-synthetic-a" : "",
   quoteSessionDraftSaveStarted: true, quoteSessionLoadError: "OLD-REFERENCE-CANARY",
   quoteCommercialLifecycle: "EXISTING", quoteCommercialReview: null,
-  outputRows: [], originalOutputRows: [], basisConfirmed: true, lineItems: [{}],
+  outputRows: [], originalOutputRows: [], basisConfirmed: true, lineItems: [{}], quoteBasisSections: [],
   isAnalysisRunning: false, isGenerating: false, isPageUnloading: scenario.originalBoundary ? false : Boolean(scenario.unloading),
   isRecoveryScopeTransitioning: false,
   // The page names exactly the files it sends, each with its content, until a case puts others in.
@@ -29310,7 +29324,7 @@ const renderBasisFailureState = () => {};
 const updateQuoteBasisCard = () => {};
 const renderBasisEmptyState = () => {};
 const updateDownloadButton = () => {};
-const restoredWorkflowStage = saved => saved.workflowStage || "basis";
+const restoredWorkflowStage = (saved = {}) => saved.workflowStage || "basis";
 const restoredQuoteSessionSidePanel = () => "basis";
 const dashboardRestoreError = message => messages.push(message);
 const notSavedDialogs = [];
@@ -29336,7 +29350,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "referenceFileHasPayload", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
-  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startDraftJob", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy",
@@ -30426,7 +30440,7 @@ eval([
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        for function_name, start in (("handleDraftBasis", "await startDraftJob("), ("handleGenerate", "await startJob(")):
+        for function_name, start in (("handleDraftBasis", 'await startJobOnce("draft"'), ("handleGenerate", "await startJob(")):
             body = js.split(f"async function {function_name}", 1)[1].split("\nasync function ", 1)[0]
             self.assertLess(body.index("synchronizeDraft: true"), body.index(start))
             self.assertIn("if (!synchronizedSessionId)", body)
@@ -32783,7 +32797,7 @@ assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["I could not use that question any more. Please send the full change in one message."] }),
   "I could not use that question any more. Please send the full change in one message. Code: NEEDS_INPUT."
 );
-assert.ok(source.includes('startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId })'));
+assert.ok(source.includes('startJobOnce("basis_chat", requestPayload, operation.lineage.requestedJobId)'));
 assert.ok(!source.includes('startJob("draft", buildPayload())'));
 """
         completed = subprocess.run(
@@ -45859,7 +45873,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         self.assertIn("applyAnalysedDraft(data);", completion)
         # A result with no usable basis leaves the questions on screen; tests.test_analysis_recovery_browser walks it.
         self.assertIn("if (aiFailed || !usable) {\n    showQuoteBeforeAnalysis();", js)
-        self.assertIn("if ((state.blockingClarificationQuestions || []).length) renderClarificationQuestions();", js)
+        self.assertIn("if ((state.blockingClarificationQuestions || []).length) {\n    setWorkflowStage(\"basis_review\");\n    renderClarificationQuestions();", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)
         self.assertIn("hasClarificationQuestions || state.lineItems.length > 0", js)
         self.assertIn("renderClarificationQuestionText", js)

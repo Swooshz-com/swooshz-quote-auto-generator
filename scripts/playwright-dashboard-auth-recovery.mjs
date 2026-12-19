@@ -610,7 +610,8 @@ async function runAdditionalCases() {
       return route.fallback();
     });
     await signIn(page, base);
-    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy);
+    // A draft's job is looked up once after sign-in; this one never started, so it ends and nothing is sent again.
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !state.quoteSessionDashboardBusy && !appIsBusy());
     const recovered = await page.evaluate(() => ({ scope: currentBrowserRecoveryScope(), job: state.activeJob, stage: state.workflowStage, customer: elements.clientName.value, operation: state.dashboardOperation, marker: localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) }));
     assert.equal(recovered.scope, scope);
     assert.equal(recovered.customer, "Synthetic unsaved customer");
