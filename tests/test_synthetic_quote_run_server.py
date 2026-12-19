@@ -1,6 +1,7 @@
 """The browser checks' test server (`scripts/lib/synthetic-quote-run.mjs`) never holds a run until the job's time limit.
 
-A server that is not ready in time is stopped and fails the start; one a signal killed does not keep close() waiting; one
+A server that is not ready in time is stopped and fails the start; one that exits first, or cannot start, fails it at once with
+the reason; one a signal killed does not keep close() waiting; one
 that stops while the browser waits fails that wait at once; one the run restarts itself is no failure. Each case runs the real class against a stand-in server: a
 tiny Node.js program that prints the address line the real one prints, or nothing. Loopback only, no app, no paid AI.
 """
@@ -38,6 +39,15 @@ const results = {};
   const outcome = await within(run.spawnServer(...server("never-ready", false), 1000), 15000);
   results.neverReady = { outcome: outcome.split(":")[0] + ":" + (outcome.includes("not ready in 1 s") ? " not ready" : " other"),
     seconds: Math.round((Date.now() - started) / 1000), stopped: !alive(pid("never-ready")) };
+}
+
+// Exits before it is ready, or cannot start at all: the start fails at once and says how it ended.
+for (const [name, command, args] of [["exitedEarly", process.execPath, ["-e", "process.exit(3);"]],
+  ["missing", path.join(folder, "no-such-program"), []]]) {
+  const run = new SyntheticQuoteRun(name);
+  const started = Date.now();
+  const outcome = await within(run.spawnServer(command, args), 15000);
+  results[name] = { outcome: outcome.split(":").slice(0, 2).join(":"), fast: Date.now() - started < 10000, close: await within(run.close(), 10000), reported: reported() };
 }
 
 // Killed by a signal, in database mode: close() still returns at once, and reports that the server stopped early.
@@ -107,6 +117,9 @@ class SyntheticQuoteRunServerTest(unittest.TestCase):
         self.assertEqual(results, {
             # Not ready in 1 s: the start fails at once and the server is stopped.
             'neverReady': {'outcome': 'failed: not ready', 'fast': True, 'stopped': True},
+            # Exited, or never started, before it was ready: the start fails at once with the reason, not as "not ready".
+            'exitedEarly': {'outcome': 'failed: server exited 3', 'fast': True, 'close': 'done', 'reported': False},
+            'missing': {'outcome': 'failed: server exited not started', 'fast': True, 'close': 'done', 'reported': False},
             # Killed by a signal in database mode: close() returns and reports it.
             'killed': {'close': 'done', 'reported': True},
             # Stopped while the browser waits: the wait fails at once and the run cannot pass.
