@@ -207,6 +207,8 @@ class AppliedBoothSizeTextTest(unittest.TestCase):
         self.assertEqual(restated("Booth 6m x 6m, 36 m2"), "Booth 8m x 9m, 72 sqm")
         self.assertEqual(restated("Booth 72m2, 2 open sides"), "Booth 72 sqm, 2 open sides")
         self.assertEqual(restated("Corner booth with a 2m x 1m2 counter"), "Corner booth with a 2m x 1m2 counter")
+        # PR 641 G2 L3: a count after a length is not an area.
+        self.assertEqual(restated("Booth 6m x 6m, height 4 m 2 open sides"), "Booth 8m x 9m, height 4 m 2 open sides")
 
     def test_an_area_only_staff_size_is_said_once_and_in_sqm(self):
         # PR 622 G2 L3: "Booth 6m x 6m, 36 m2" read "Booth 93 sqm, 93 m2".

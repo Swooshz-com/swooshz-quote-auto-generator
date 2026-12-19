@@ -937,6 +937,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     self.assertEqual(webapp.rescaled_footprint_text(text, area, 96, size, separator), said)
         # A catalogue item that is named after its size keeps its name.
         self.assertEqual(webapp.rescaled_footprint_text("[8m x 9m] - deck", 72, 96, "96 sqm", ", ", ("8m x 9m",)), "[ 8m x 9m ] - deck")
+        self.assertEqual(webapp.rescaled_footprint_text("[72 sqm] - deck", 72, 96, "96 sqm", ", ", ("72 sqm",)), "[ 72 sqm ] - deck")
 
     def test_only_the_size_changes_in_random_floor_lines(self):
         # Lines put together at random from sizes of the booth, joiners and things that are not its size. Apply may change
