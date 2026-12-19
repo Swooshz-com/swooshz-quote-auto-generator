@@ -2,11 +2,19 @@
 
 usage: read_quote_files.py xlsx|pdf PATH
 
-xlsx: {"rows": [{"quantity", "description", "amount"}], "sections": [{"position", "title"}],
-"totals": [{"label", "amount", "currency", "formula"}]} from the Standard quote template's columns (Pos., Quantity,
-Service, Estimate), in sheet order. A section heading ("1.0" and its title, no quantity) is in sections, not rows. An
-amount is the cell's own number, or its words ("Included").
-pdf: {"pages", "lines"}, the words of each printed line from left to right.
+Both kinds give the same fields, read from the Standard quote template's columns (Pos., Quantity, Service, Estimate):
+customer        the lines above "Attention:"
+project_number  after "Project No:"
+terms           [[number, words]] under "Terms & Conditions:"
+pages           printed pages
+sections        [{"position", "title"}], the headings ("1.0" and its title)
+rows            [{"position", "quantity", "unit", "description", "amount"}], each cell on its own
+totals          [{"label", "amount", "currency"}]
+other           everything else in the file, so that nothing can be in it unseen
+
+In the Excel an amount is the cell's own number, or its words ("Included"), and each total also has "covers", the rows and
+totals its formula reads, and "recalculated", what the formula gives. Its "other" holds every other cell of every sheet,
+hidden ones included, and the words of every other part of the workbook (text boxes, notes, properties).
 """
 from __future__ import annotations
 
@@ -15,18 +23,22 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from decimal import ROUND_HALF_UP, Decimal
 
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+HEADINGS = ["Pos.", "Quantity", "Service", "Estimate"]
+TERMS, NOTES, PROJECT_NUMBER = "Terms & Conditions:", "Note:", "Project No:"
+# Not words: where a drawing sits, and Excel's own names for the ranges that print.
+DRAWING_PLACE = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+PRINT_NAMES = {"_xlnm.Print_Area", "_xlnm.Print_Titles"}
 
 
-def xlsx_cells(path: str) -> dict[tuple[str, int], dict]:
-    with zipfile.ZipFile(path) as archive:
-        if archive.testzip():
-            raise SystemExit("the workbook is damaged")
-        shared = []
-        if "xl/sharedStrings.xml" in archive.namelist():
-            shared = ["".join(node.itertext()) for node in ET.fromstring(archive.read("xl/sharedStrings.xml")).findall("m:si", NS)]
-        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+def quantity_and_unit(text: str) -> dict:
+    number, _space, unit = (text or "").partition(" ")
+    return {"quantity": number, "unit": unit}
+
+
+def xlsx_cells(sheet: ET.Element, shared: list[str]) -> dict[tuple[str, int], dict]:
     cells = {}
     for cell in sheet.findall(".//m:sheetData/m:row/m:c", NS):
         kind, value = cell.get("t", ""), cell.findtext("m:v", None, NS)
@@ -42,53 +54,189 @@ def xlsx_cells(path: str) -> dict[tuple[str, int], dict]:
     return cells
 
 
+def formula_reads(formula: str, names: dict[int, str], amounts: dict[int, object]) -> dict:
+    """What a total's formula reads and gives: SUM(E22:E46,E60) or ROUND(E47*0.090000,2), the only two kinds allowed."""
+    rate = Decimal(1)
+    if match := re.fullmatch(r"ROUND\(E(\d+)\*(\d+(?:\.\d+)?),2\)", formula):
+        ranges, rate = [(int(match[1]), int(match[1]))], Decimal(match[2])
+    elif re.fullmatch(r"SUM\(E\d+(:E\d+)?(,E\d+(:E\d+)?)*\)", formula):
+        ranges = [(int(first), int(last or first)) for first, last in re.findall(r"E(\d+)(?::E(\d+))?", formula)]
+    else:
+        return {"covers": "not read: " + (formula or "no formula"), "recalculated": None}
+    read = [row for first, last in ranges for row in range(first, last + 1) if row in names]
+    total = sum((Decimal(str(amounts[row])) for row in read if isinstance(amounts[row], float)), Decimal(0))
+    return {"covers": [names[row] for row in read],
+            "recalculated": float((total * rate).quantize(Decimal("0.01"), ROUND_HALF_UP))}
+
+
 def read_xlsx(path: str) -> dict:
-    cells = xlsx_cells(path)
+    with zipfile.ZipFile(path) as archive:
+        if archive.testzip():
+            raise SystemExit("the workbook is damaged")
+        parts = {name: ET.fromstring(archive.read(name)) for name in archive.namelist() if name.endswith((".xml", ".rels", ".vml"))}
+    first = "xl/worksheets/sheet1.xml"
+    strings = parts.pop("xl/sharedStrings.xml", None)
+    shared = [] if strings is None else ["".join(node.itertext()) for node in strings.findall("m:si", NS)]
+    sheets = {name: xlsx_cells(part, shared) for name, part in parts.items() if name.startswith("xl/worksheets/") and name.endswith(".xml")}
+    cells, used = sheets.pop(first), set()
 
     def get(column: str, row: int, key: str = "value"):
+        used.add((column, row))
         return cells.get((column, row), {}).get(key)
 
-    used = sorted({row for _column, row in cells})
-    heading = next(row for row in used if [get(column, row) for column in "ABC"] == ["Pos.", "Quantity", "Service"])
-    first_total = next(row for row in used if row > heading and get("D", row) == "Total")
-    rows, sections = [], []
-    for row in (row for row in used if heading < row < first_total):
-        position = get("A", row)
-        if get("B", row) is None:
-            if isinstance(position, str) and re.fullmatch(r"\d+\.0", position):
-                sections.append({"position": position, "title": get("C", row)})
-            continue
-        if get("C", row) is None and get("E", row) is None and rows:
-            rows[-1]["quantity"] += " " + get("B", row)  # a wide quantity wraps into the row below
-        else:
-            rows.append({"quantity": get("B", row), "description": get("C", row), "amount": get("E", row)})
-    totals = []
-    for row in (row for row in used if row >= first_total):
-        if get("D", row) is None or get("E", row) is None:
+    numbers = sorted({row for _column, row in cells})
+    headings = [row for row in numbers if [cells.get((column, row), {}).get("value") for column in "ABCE"] == HEADINGS]
+    first_total = next(row for row in numbers if row > headings[0] and cells.get(("D", row), {}).get("value") == "Total")
+    customer, rows, sections, totals = [], [], [], []
+    for row in range(1, next(row for row in numbers if cells.get(("A", row), {}).get("value") == "Attention:")):
+        customer += [value for value in [get("A", row)] if value is not None]
+    names, amounts = {}, {}  # by sheet row: what a formula that reads this row's amount covers
+    for row in (row for row in numbers if headings[0] <= row < first_total):
+        if row in headings:
+            used.update((column, row) for column in "ABCE")
+        elif isinstance(position := cells.get(("A", row), {}).get("value"), str) and re.fullmatch(r"\d+\.0", position) and ("B", row) not in cells:
+            sections.append({"position": get("A", row), "title": get("C", row)})
+        elif position is not None and ("B", row) in cells:
+            rows.append({"position": get("A", row), "quantity": get("B", row), "description": get("C", row), "amount": get("E", row)})
+            names[row], amounts[row] = str(position), rows[-1]["amount"]
+        elif rows and position is None and ("E", row) not in cells:  # wide words and quantities wrap into the rows below
+            for column, key in (("B", "quantity"), ("C", "description")):
+                if (column, row) in cells:
+                    rows[-1][key] += " " + get(column, row)
+    for row in (row for row in numbers if row >= first_total):
+        if any((column, row) not in cells for column in "DEF"):
             break
-        totals.append({"label": get("D", row), "amount": get("E", row), "currency": get("F", row), "formula": get("E", row, "formula")})
-    return {"rows": rows, "sections": sections, "totals": totals}
+        total = {"label": get("D", row), "amount": get("E", row), "currency": get("F", row)}
+        totals.append(total | formula_reads(get("E", row, "formula"), names, amounts))
+        names[row], amounts[row] = total["label"], total["amount"]
+    terms, in_terms = [], False
+    for row in (row for row in numbers if row > first_total):
+        value = cells.get(("A", row), {}).get("value")
+        if value in {TERMS, NOTES}:
+            in_terms = value == TERMS
+            in_terms and used.add(("A", row))
+        elif in_terms and value is not None:
+            terms.append([get("A", row), get("B", row) or ""])
+        elif in_terms and ("B", row) in cells and terms:
+            terms[-1][1] += " " + get("B", row)
+    other = [cells[key]["value"] for key in sorted(cells, key=lambda key: (key[1], key[0])) if key not in used]
+    other += [cell["value"] for sheet in sheets.values() for cell in sheet.values()]
+    for name, part in parts.items():
+        if name == first or name in sheets:
+            continue
+        for node in part.iter():
+            if node.text and node.text.strip() and not node.tag.startswith(DRAWING_PLACE) and node.get("name") not in PRINT_NAMES:
+                other.append(node.text.strip())
+    other += [text for index, text in enumerate(shared) if text and text not in {cell["value"] for cell in cells.values()}]
+    project_numbers = [text for text in other if isinstance(text, str) and text.startswith(PROJECT_NUMBER)]
+    breaks = parts[first].findall("m:rowBreaks/m:brk", NS)
+    return {
+        "customer": customer, "project_number": [text[len(PROJECT_NUMBER):].strip() for text in project_numbers], "terms": terms,
+        "pages": len(breaks) + 1, "sections": sections,
+        "rows": [row | quantity_and_unit(row["quantity"]) for row in rows], "totals": totals,
+        "other": [value for value in other if value not in project_numbers],
+    }
+
+
+class PrintedLine:
+    """One printed line of a PDF page: its characters with their left and right edges, in points."""
+
+    def __init__(self, middle: float, height: float):
+        self.middle, self.height, self.chars = middle, height, []
+
+    def words(self, left: float = float("-inf"), right: float = float("inf")) -> str:
+        """The characters that start from left up to right, with a space where the print leaves one."""
+        text, end = "", None
+        for start, stop, char in sorted(self.chars):
+            if left <= start < right:
+                text += (" " if end is not None and start - end > 0.1 * self.height else "") + char
+                end = stop
+        return text
+
+    def fields(self, left: float = float("-inf")) -> list[tuple[float, float, str]]:
+        """The line's separate pieces (left, right, words) from left: a gap wider than a few spaces ends one."""
+        pieces: list[list[float]] = []
+        for start, stop, _char in sorted(char for char in self.chars if char[0] >= left):
+            if pieces and start - pieces[-1][1] <= 0.7 * self.height:
+                pieces[-1][1] = max(stop, pieces[-1][1])
+            else:
+                pieces.append([start, stop])
+        return [(start, stop, self.words(start, stop)) for start, stop in pieces]
+
+
+def printed_lines(page) -> list[PrintedLine]:
+    text = page.get_textpage()
+    lines: list[PrintedLine] = []
+    chars = []
+    for index in range(text.count_chars()):
+        char = text.get_text_range(index, 1)
+        if char.strip():
+            left, bottom, right, top = text.get_charbox(index, loose=True)  # the font's own height, the same for every letter
+            chars.append(((bottom + top) / 2, top - bottom, left, right, char))
+    for middle, height, left, right, char in sorted(chars, key=lambda char: -char[0]):
+        if not lines or lines[-1].middle - middle > 3:
+            lines.append(PrintedLine(middle, height))
+        lines[-1].chars.append((left, right, char))
+    return lines
 
 
 def read_pdf(path: str) -> dict:
     import pypdfium2 as pdfium
 
     document = pdfium.PdfDocument(path)
-    lines = []
-    for page in document:
-        text = page.get_textpage()
-        words = []
-        for index in range(text.count_rects()):
-            left, bottom, right, top = text.get_rect(index)
-            words.append(((bottom + top) / 2, left, text.get_text_bounded(left, bottom, right, top).strip()))
-        printed: list[list] = []
-        for middle, left, word in sorted((word for word in words if word[2]), key=lambda word: (-word[0], word[1])):
-            if printed and abs(printed[-1][0] - middle) < 3:
-                printed[-1][1].append((left, word))
-            else:
-                printed.append([middle, [(left, word)]])
-        lines += [" ".join(word for _left, word in sorted(line)) for _middle, line in printed]
-    return {"pages": len(document), "lines": lines}
+    read: dict = {"customer": [], "project_number": [], "terms": [], "pages": len(document), "sections": [], "rows": [], "totals": [], "other": []}
+    edge = None  # the columns' edges, from the table's printed headings
+    place = "top"  # then "table", "totals", "terms" and "end"
+    for number, page in enumerate(document):
+        table = False  # on this page, below the table's headings
+        for line in printed_lines(page):
+            fields = line.fields()
+            words = [field[2] for field in fields]
+            if words == HEADINGS:
+                (left, pos_right, _), (quantity, _, _), (service, _, _), (_, right, _) = fields
+                edge = {"left": left, "quantity": (pos_right + quantity) / 2, "service": service - 1, "right": right}
+                place, table = "table", True
+                continue
+            if place == "table" and len(fields) == 3 and words[0] == "Total":
+                place = "totals"
+            if place == "totals" and len(fields) == 3:
+                read["totals"].append({"label": words[0], "amount": words[1], "currency": words[2]})
+                continue
+            if place == "table" and table:
+                position, quantity = line.words(right=edge["quantity"]), line.words(edge["quantity"], edge["service"])
+                cells = line.fields(edge["service"])
+                amount = cells.pop()[2] if cells and abs(cells[-1][1] - edge["right"]) < 3 and cells[-1][0] > edge["service"] + 2 else ""
+                description = " ".join(cell[2] for cell in cells)
+                if re.fullmatch(r"\d+\.0", position) and not quantity:
+                    read["sections"].append({"position": position, "title": " ".join(filter(None, [description, amount]))})
+                    continue
+                if position:
+                    read["rows"].append({"position": position, "quantity": quantity, "description": description, "amount": amount})
+                    continue
+                if read["rows"] and not amount and (quantity or description):  # wide words and quantities wrap onto the lines below
+                    for key, more in (("quantity", quantity), ("description", description)):
+                        read["rows"][-1][key] = " ".join(filter(None, [read["rows"][-1][key], more]))
+                    continue
+            if words == [TERMS] or words == [NOTES]:
+                place = "terms" if words == [TERMS] else "end"
+                if place == "terms":
+                    continue
+            elif place == "terms":
+                read["terms"].append([words[0], " ".join(words[1:])])
+                continue
+            for start, _right, text in fields:
+                if text.startswith(PROJECT_NUMBER):
+                    read["project_number"].append(text[len(PROJECT_NUMBER):].strip())
+                else:
+                    read["other"].append((number, start, text))
+    # The customer stands at the left margin above "Attention:", beside the company's own details.
+    attention = next(index for index, (_page, _left, text) in enumerate(read["other"]) if text == "Attention:")
+    margin = read["other"][attention][1]
+    customer = [index for index in range(attention) if abs(read["other"][index][1] - margin) < 3]
+    read["customer"] = [read["other"][index][2] for index in customer]
+    read["other"] = [text for index, (_page, _left, text) in enumerate(read["other"]) if index not in customer]
+    read["rows"] = [row | quantity_and_unit(row["quantity"]) for row in read["rows"]]
+    return read
 
 
 if __name__ == "__main__":

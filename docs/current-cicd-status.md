@@ -471,11 +471,12 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   database on the job's disposable PostgreSQL 17 service, migrations through 019 (live's 013 plus 014 to 019 of the 014 to 020 batch the next release applies first; the app needs 019), the runtime
   contract's grants, and an in-memory object store. The harness drops the database (and any roles it
   created) when it stops. Under `CI=true` a missing PostgreSQL service fails this run instead of skipping it. All nine browser steps remain gated by the successful
-  `runtime_prerequisites` privilege-contract validation in their own job (the
-  eight smokes in the checks job, the rehearsal check in its own job).
+  `runtime_prerequisites` privilege-contract validation in their own job (five
+  smokes in the checks job, three in the quote flow job, the rehearsal check in its own job).
   `npm run playwright:e2e-quote-flow` (`scripts/e2e-quote-flow.mjs`) makes whole quotes in the real app on the same
   database-mode storage, one fresh server and database per scenario, with a canned AI reply, and compares quantities,
-  prices and totals on screen with the saved quote, the Excel file and the PDF. Under `CI=true` it fails without the
+  prices and totals on screen with the saved quote, the Excel file and the PDF, and each file's customer, project
+  number, payment terms, pages and total formulas with what was typed; anything else in a file fails. Under `CI=true` it fails without the
   PostgreSQL service, and a scenario fails if its server does not drop its database and stop cleanly.
 - The default app smoke covers reload, saved reopen and generation recovery,
   then runs the isolated mocked-provider pricing/current-XLSX checks. The separate

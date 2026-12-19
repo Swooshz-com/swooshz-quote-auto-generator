@@ -236,7 +236,9 @@ export class SyntheticQuoteRun {
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
   // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
   // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
-  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true } = {}) {
+  // details: what a customer's files must repeat, for a check that reads them: { customer, project, projectNumber, date,
+  // terms, notes }; terms and notes are lists, left empty without it.
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true, details = {} } = {}) {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
@@ -244,11 +246,11 @@ export class SyntheticQuoteRun {
     if (knownDetails) await page.locator("#knownDetails").fill(knownDetails);
     await page.locator("#sideNextButton").click();
     await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    const customer = [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
-      ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Project"], ["#showName", "Synthetic Show"],
-      ["#projectNumberEditor", "SQ-" + Date.now().toString(36).toUpperCase()]];
+    const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
+      ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
+      ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
     for (const [selector, value] of customer) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+    await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
     await page.locator("#sideNextButton").click();
     await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
     const preset = this.companyPreset
@@ -262,6 +264,8 @@ export class SyntheticQuoteRun {
     const company = [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"],
       ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]];
     for (const [selector, value] of company) await page.locator(selector).fill(value);
+    if (details.terms) await page.locator("#paymentTermsEditor").fill(details.terms.join("\n"));
+    if (details.notes) await page.locator("#standardNotesEditor").fill(details.notes.join("\n"));
     // Without Load the profile's own wording is not filled in: staff type what is still empty.
     const unloaded = loadCompany ? [] : [["#acceptanceTextEditor", "Synthetic acceptance"], ["#companyDateLabelEditor", "Date:"],
       ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"]];

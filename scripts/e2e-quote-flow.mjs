@@ -1,6 +1,7 @@
 // Whole quotes in the real app, as staff make them (#390): upload, a canned AI reply, Quote Basis review, Confirm
 // pricing, Output, Excel, PDF and the Dashboard. Every scenario compares quantities, prices, amounts and totals written
-// here by hand with the screen and with the rows read back from the Excel and PDF files themselves.
+// here by hand with the screen, the saved quote and the rows read back from the Excel and PDF files themselves, and checks
+// that both files show the customer, project number and payment terms that were typed, on the expected pages, and nothing else.
 //
 // Storage is live's own (database quotes on the disposable PostgreSQL service, object files) when
 // SQAG_TEST_POSTGRES_HOST is set, and CI requires it; elsewhere a SQLite database stands in and the result says so.
@@ -30,6 +31,54 @@ const SERVICES = (pill) => ({
   "Matched:standard-project-management-fee": { "standard-project-management-fee": [pill, "1 nos."] },
   "Matched:standard-waste-disposal": { "standard-waste-disposal": [pill, "1 nos."] },
 });
+// What staff type for the customer, as both files must repeat it. Payment terms and notes are always typed: left empty, they
+// still print a number with no words beside it.
+const DETAILS = { customer: "Synthetic Customer", project: "Synthetic Project", projectNumber: "SQ-E2E-1", date: "2026-03-02", printedDate: "02 March 2026",
+  terms: ["50% synthetic deposit on confirmation", "Balance before handover"], notes: ["Prices hold for 30 days"] };
+const OTHER_DETAILS = { customer: "Another Synthetic Customer", project: "Second Synthetic Project", projectNumber: "SQ-E2E-2", date: "2026-04-15", printedDate: "15 April 2026",
+  terms: ["Full synthetic payment in advance"], notes: ["Prices hold for 14 days"] };
+
+// A quote whose price table runs over three pages: [words, quantity, unit, unit price, amount] under each section, priced
+// from the reference. 1.1 with 36 sqm and 1.13 with 6 sqm read alike unless each is read as its own cell.
+const LONG_QUOTE = {
+  [FLOORS]: [
+    ["sqm synthetic carpet tile", 36, "sqm", "14.40", "518.40"], ["sqm synthetic raised deck panel", 3, "sqm", "25.00", "75.00"],
+    ["sqm synthetic vinyl floor finish", 4, "sqm", "10.40", "41.60"], ["m length synthetic floor trim", 5, "m length", "7.00", "35.00"],
+    ["sqm synthetic reusable floor cover", 6, "sqm", "9.00", "54.00"], ["sqm synthetic cork flooring", 7, "sqm", "15.00", "105.00"],
+    ["sqm synthetic rubber flooring", 8, "sqm", "15.00", "120.00"], ["sqm synthetic bamboo flooring", 9, "sqm", "15.00", "135.00"],
+    ["sqm synthetic laminate flooring", 10, "sqm", "15.00", "150.00"], ["sqm synthetic felt flooring", 11, "sqm", "15.00", "165.00"],
+    ["sqm synthetic grass flooring", 12, "sqm", "15.00", "180.00"], ["sqm synthetic marble flooring", 13, "sqm", "15.00", "195.00"],
+    ["sqm synthetic slate flooring", 6, "sqm", "15.00", "90.00"],
+  ],
+  [STRUCTURES]: [
+    ["m length synthetic wall rail", 7, "m length", "33.00", "231.00"], ["m length synthetic double side partition", 8, "m length", "40.25", "322.00"],
+    ["m length synthetic meeting room panel", 9, "m length", "48.00", "432.00"], ["m synthetic box truss", 10, "m", "32.50", "325.00"],
+    ["nos. synthetic rigging point", 11, "nos", "30.80", "338.80"],
+  ],
+  [GRAPHICS]: [
+    ["sqm synthetic printed wall graphic", 12, "sqm", "21.00", "252.00"], ["nos. synthetic printed system panel", 13, "nos", "28.80", "374.40"],
+    ["sets synthetic backlit letters", 14, "sets", "60.00", "840.00"], ["sqm synthetic hanging banner", 15, "sqm", "21.60", "324.00"],
+    ["nos. synthetic counter decal", 16, "nos", "8.75", "140.00"],
+  ],
+  [LIGHTING]: [
+    ["nos. synthetic spotlight 6 inch", 17, "nos", "14.30", "243.10"], ["nos. synthetic spotlight 3 inch", 18, "nos", "11.70", "210.60"],
+    ["nos. synthetic 42 inch demo screen", 19, "nos", "72.00", "1,368.00"], ["nos. synthetic socket point", 20, "nos", "12.00", "240.00"],
+  ],
+  [RENTALS]: [
+    ["nos. synthetic cafe chair", 22, "nos", "6.00", "132.00"], ["nos. synthetic round table", 23, "nos", "15.00", "345.00"],
+    ["lot synthetic plant set", 24, "lot", "22.00", "528.00"], ["lot synthetic furniture package", 25, "lot", "36.00", "900.00"],
+    ["nos. synthetic storage cabinet", 26, "nos", "21.60", "561.60"],
+  ],
+};
+const longLines = Object.entries(LONG_QUOTE).flatMap(([section, lines]) => lines.map(([words, quantity, unit, price, amount]) => ({
+  section, words, quantity, unit, price, amount,
+  keyword: `${section} ${words.replace(/^(sqm|nos\.|m length|lot|sets) /, "")}`.toLowerCase().replace(/[^a-z0-9]+/g, "-") })));
+// The floorings the synthetic pricing reference does not have, added to it: cost 10, sold at 15.
+const extraFloorings = longLines.filter((line) => line.words.endsWith(" flooring")).map((line, index) => ({
+  id: line.keyword, section: line.section, description: line.words, unit_hint: "sqm", internal_cost: 10, gst_multiplier: 1, markup_multiplier: 1.5,
+  sale_unit_price: 15, default_quantity: 1, default_quote_amount: 15, category_order: 1, item_order: 50 + index,
+  remarks: [], aliases: [], extra_values: [], match_terms: [], object_families: [],
+}));
 
 const scenarios = {
   // One quote from upload to the Dashboard: each group's blocks, their tick and X, the booth box and the quantity boxes.
@@ -38,7 +87,7 @@ const scenarios = {
     async steps(flow) {
       const { page } = flow;
       await flow.checkCounts([0, 0, 0], "a new workspace's Dashboard is not empty");
-      await flow.run.buildToBasis(page);
+      await flow.run.buildToBasis(page, { details: DETAILS });
       const booth = await page.locator("#basisReviewSurface .basis-visual-display li").allInnerTexts();
       assert(booth.includes("6m x 6m booth footprint, corner"), "Detected booth does not show the booth", booth);
       await flow.checkBasis({
@@ -74,7 +123,7 @@ const scenarios = {
           [LIGHTING, "nos. synthetic spotlight 6 inch", "7 nos", "14.30", "100.10"],
           MANAGEMENT, WASTE,
         ],
-        subtotal: "896.10", tax: "80.65", total: "976.75", later: 1,
+        subtotal: "896.10", tax: "80.65", total: "976.75", later: 1, details: DETAILS, pages: 2,
       };
       await flow.checkQuote(quote);
       const quoteId = await flow.quoteId();
@@ -89,7 +138,7 @@ const scenarios = {
   "mixed-prices": {
     draft: cannedDraft([carpet(36), vinyl(8), counter(2), flagpole(1), sign(1), door(1), banner(3.33), spotlight(5), chair(4)]),
     async steps(flow) {
-      await flow.run.buildToBasis(flow.page);
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
       await flow.decideLine("counter", "Include");
       await flow.decideLine("flagpole", "Include");
       await flow.decideLine("sign", "Include");
@@ -120,9 +169,9 @@ const scenarios = {
         [LIGHTING, "nos. synthetic spotlight 6 inch", "5 nos", "12.35", "61.75"],
         MANAGEMENT, WASTE,
       ];
-      await flow.checkQuote({ rows: rows(["-", "Price to be discussed"]), subtotal: "740.96", tax: "66.69", total: "807.65", later: 2 });
+      await flow.checkQuote({ rows: rows(["-", "Price to be discussed"]), subtotal: "740.96", tax: "66.69", total: "807.65", later: 2, details: DETAILS, pages: 2 });
       await flow.typePrice("Outdoor flagpole with base", "1234.56");
-      const priced = { rows: rows(["1,234.56", "1,234.56"]), subtotal: "1,975.52", tax: "177.80", total: "2,153.32", later: 1 };
+      const priced = { rows: rows(["1,234.56", "1,234.56"]), subtotal: "1,975.52", tax: "177.80", total: "2,153.32", later: 1, details: DETAILS, pages: 2 };
       await flow.checkQuote(priced);
       const quoteId = await flow.quoteId();
       await flow.toDashboard();
@@ -136,7 +185,7 @@ const scenarios = {
   "manual-prices-re-analysis": {
     draft: cannedDraft([carpet(36), vinyl(8), counter(2), door(1), banner(6)]),
     async steps(flow) {
-      await flow.run.buildToBasis(flow.page);
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
       await flow.decideLine("counter", "Include");
       await flow.decideLine("door", "Include");
       await flow.run.tickOpenLines(flow.page);
@@ -156,7 +205,7 @@ const scenarios = {
           [GRAPHICS, "sqm synthetic hanging banner", "6 sqm", "21.60", "129.60"],
           MANAGEMENT, WASTE,
         ],
-        subtotal: "2,328.10", tax: "209.53", total: "2,537.63",
+        subtotal: "2,328.10", tax: "209.53", total: "2,537.63", details: DETAILS, pages: 2,
       });
       await flow.analyseAgain(cannedDraft([carpet(42), vinyl(8), counter(2), door(1), banner(6), spotlight(5)]));
       const { "Unmatched:synthetic-structures": asked } = await flow.basis();
@@ -178,18 +227,19 @@ const scenarios = {
       ];
       await flow.checkOutput({ rows: rows(["-", "Price to be discussed"]), subtotal: "1,127.60", total: "1,229.08", later: 1 });
       await flow.typePrice("Reception counter with timber top", "500");
-      await flow.checkQuote({ rows: rows(["500.00", "1,000.00"]), subtotal: "2,127.60", tax: "191.48", total: "2,319.08" });
+      await flow.checkQuote({ rows: rows(["500.00", "1,000.00"]), subtotal: "2,127.60", tax: "191.48", total: "2,319.08", details: DETAILS, pages: 2 });
     },
   },
 
-  // A copy has its own files with its source's prices. An admin then changes a price in the pricing reference: the
+  // A copy has its own files with its source's prices, and its source still has its own: reopened, it holds the same saved
+  // prices and gives both its files again. An admin then changes a price in the pricing reference: the
   // finished quote keeps the prices it was sent with, and a new quote in a newly opened browser takes the new price.
   // Not checked, because today neither works: a copy made after the change, and a new quote in a browser left open.
   "duplicate-and-changed-reference": {
     draft: cannedDraft([carpet(36), counter(2), banner(6), spotlight(5)]),
     async steps(flow) {
-      const build = async () => {
-        await flow.run.buildToBasis(flow.page);
+      const build = async (details) => {
+        await flow.run.buildToBasis(flow.page, { details });
         await flow.decideLine("counter", "Include");
         await flow.run.tickOpenLines(flow.page);
         await flow.confirmPricing();
@@ -202,9 +252,9 @@ const scenarios = {
         [LIGHTING, "nos. synthetic spotlight 6 inch", "5 nos", "14.30", "71.50"],
         MANAGEMENT, WASTE,
       ];
-      const before = { rows: rows("14.40", "518.40"), subtotal: "1,619.50", tax: "145.76", total: "1,765.26" };
-      const after = { rows: rows("18.00", "648.00"), subtotal: "1,749.10", tax: "157.42", total: "1,906.52" };
-      await build();
+      const before = { rows: rows("14.40", "518.40"), subtotal: "1,619.50", tax: "145.76", total: "1,765.26", details: DETAILS, pages: 2 };
+      const after = { rows: rows("18.00", "648.00"), subtotal: "1,749.10", tax: "157.42", total: "1,906.52", details: OTHER_DETAILS, pages: 2 };
+      await build(DETAILS);
       await flow.checkQuote(before);
       const sourceId = await flow.quoteId();
       await flow.toDashboard();
@@ -214,6 +264,10 @@ const scenarios = {
       await flow.checkQuote(before);
       await flow.toDashboard();
       await flow.checkCounts([2, 2, 2], "the Dashboard does not count the copy's own files");
+      await flow.run.openDashboardQuote(flow.page, sourceId);
+      await flow.checkQuote(before);
+      await flow.toDashboard();
+      await flow.checkCounts([2, 2, 2], "reopening the source changed the Dashboard's counts");
 
       await flow.changeReferenceCost("sqm synthetic carpet tile", "15");
       await flow.run.openDashboardQuote(flow.page, sourceId);
@@ -221,8 +275,24 @@ const scenarios = {
       await flow.toDashboard();
       await flow.checkCard(sourceId, before);
       await flow.openBrowser();
-      await build();
+      await build(OTHER_DETAILS);
       await flow.checkQuote(after);
+    },
+  },
+
+  // A long quote: its price table runs over three pages, and every page's lines, amounts and totals are in both files.
+  "several-pages": {
+    draft: cannedDraft(longLines.map(({ section, words, quantity, unit, keyword }, index) => ({ id: "line-" + index, section, text: words, quantity, unit, keyword }))),
+    catalogueItems: extraFloorings,
+    async steps(flow) {
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      for (const section of Object.keys(LONG_QUOTE)) await flow.decideBlock("Matched", section, "Include");
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      await flow.checkQuote({
+        rows: [...longLines.map(({ section, words, quantity, unit, price, amount }) => [section, words, `${quantity} ${unit}`, price, amount]), MANAGEMENT, WASTE],
+        subtotal: "9,971.50", tax: "897.44", total: "10,868.94", details: DETAILS, pages: 3, tablePages: 3,
+      });
     },
   },
 
@@ -299,12 +369,12 @@ const storage = database ? "database" : "sqlite";
 if (!database) console.log("NOTE: no SQAG_TEST_POSTGRES_HOST, so a SQLite database stands in for live's PostgreSQL and object storage.");
 
 // Each scenario has its own server, database and browser, and one that fails never hides the others.
-for (const [name, { draft, steps }] of Object.entries(scenarios).filter(([name]) => !only || name === only)) {
+for (const [name, { draft, catalogueItems, steps }] of Object.entries(scenarios).filter(([name]) => !only || name === only)) {
   const run = new SyntheticQuoteRun("e2e-" + name);
   const started = Date.now();
   let flow = null;
   try {
-    await run.start(draft, { storage });
+    await run.start(draft, { storage, catalogueItems });
     await run.seedDatabase();
     flow = new QuoteFlow(run, await run.signedInPage());
     await steps(flow);
