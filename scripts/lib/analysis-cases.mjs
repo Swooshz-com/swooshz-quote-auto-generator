@@ -36,6 +36,20 @@ export const settled = (page) => page.waitForFunction(() => typeof state !== "un
   && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
 export const basisArrived = (seen) => seen.lines.includes(line.id) && seen.items > 0 && !seen.job && !seen.popup;
 
+// The Quote Basis card as staff see it: its rows, the analysed line on screen, and whether its step tab opens.
+export const card = (page) => page.evaluate((id) => {
+  const row = document.querySelector(`#basisReviewSurface li[data-basis-key="${id}"]`);
+  const tab = document.querySelector('button[data-side-panel="basis"]');
+  return { rows: [...document.querySelectorAll("#basisReviewSurface li[data-basis-key]")].map((item) => item.innerText.replace(/\s+/g, " ").trim()).join(" | "), line: Boolean(row && row.getClientRects().length),
+    questions: document.querySelectorAll("#basisReviewSurface [data-clarification-index]").length,
+    tabOpen: !tab.disabled && tab.getAttribute("aria-disabled") !== "true" };
+}, line.id);
+export const sameCard = (before, after) => before.line && after.line && after.tabOpen && after.rows === before.rows;
+export const said = (page) => page.waitForFunction(() => document.querySelector("#stepMessagePopup")?.hidden === false
+  || !elements.aiFailureBanner.hidden, null, { timeout: 60000 });
+// The finished job as the server's own starter draft answers when the AI fails, which the mock AI never gives.
+export const aiFailedJob = (reference) => (job) => ({ ...job, result: { ...job.result, source: "local", ai_failed: true, error_reference: reference } });
+
 export class AnalysisCases {
   constructor(run, only = "") {
     this.run = run;
@@ -121,6 +135,14 @@ export class AnalysisCases {
   async answerQuestions(page, answer) {
     await page.locator("#basisReviewSurface [data-clarification-index]").first().fill(answer);
     await page.locator("#basisReviewSurface button[type=submit]").click();
+  }
+
+  // A quote with its lines ticked, and its card.
+  async quoteReady(page) {
+    await this.run.buildToBasis(page);
+    await this.run.tickOpenLines(page);
+    await settled(page);
+    return card(page);
   }
 
   // Questions first: the first analysis only asks how wide the counter is.

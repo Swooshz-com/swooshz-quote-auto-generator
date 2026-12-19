@@ -20363,8 +20363,9 @@ function isInterruptedJobPoll(polled) {
   return Boolean(polled?.aborted || polled?.unanswered);
 }
 
-// Starts an AI job once (#209): an analysis or a Re message. When the answer to the start is lost, the job is asked for under the ID this page sent
-// and never started again: found, it goes on; not there, the start failed; no answer, it may be running (unanswered).
+// Starts an AI job once (#209): an analysis or a Re message. When the answer to the start is lost, the job is asked for
+// under the ID this page sent and never started again: found, it goes on; not there, the start failed; no answer, it may
+// be running (unanswered).
 async function startJobOnce(type, payload, jobId) {
   const started = ownAnswer("/api/jobs", await startJob(type, payload, { jobId }), (data) => typeof data.job_id === "string" && Boolean(data.job_id));
   if (started.ok || started.data?.page_unloading || !(started.unread || started.status >= 500)) return started;
