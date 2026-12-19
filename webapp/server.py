@@ -5311,7 +5311,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         detail_words = detail_key.split()
         suffix_words = detail_words[len(reference_words):]
         if suffix_words:
-            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"\W*"
+            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"[^\w(\[{]*"
             suffix = re.sub(suffix_pattern, "", detail, flags=re.IGNORECASE).strip(" -:;,.")
             if suffix:
                 return clean_customer_quote_line_text(suffix)
@@ -5321,7 +5321,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         detail_words = detail_key.split()
         suffix_words = detail_words[len(reference_words):]
         if suffix_words:
-            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"\W*"
+            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"[^\w(\[{]*"
             suffix = re.sub(suffix_pattern, "", detail, flags=re.IGNORECASE).strip(" -:;,.")
             if suffix:
                 return clean_customer_quote_line_text(suffix)
@@ -27949,39 +27949,15 @@ def rescaled_footprint_text(
     prefix = leading_quantity_prefix(value)
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
     lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
-    # A stated area of the old size takes the new one, written in sqm (customer text never says m2).
-    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
-    text = re.sub(pattern, f"{format_dimension(new_area)} sqm", prefix["text"] if prefix else value, flags=re.IGNORECASE)
+    applied = f"{format_dimension(new_area)} sqm"
+    # A stated area of the old size takes the new one, written in sqm (customer text never says m2), apart from a "1,".
+    pattern = rf"(\d,)?(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
+    text = re.sub(pattern, lambda match: f"{match.group(1)} {applied}" if match.group(1) else applied,
+                  prefix["text"] if prefix else value, flags=re.IGNORECASE)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
-
-    def rewritten(said: Callable[[str], bool] | None) -> str:
-        words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
-            footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)),
-            said=said)
-        return f"{lead} {words}".strip() if prefix else words
-
-    def count(words: str) -> tuple[Any, str] | None:
-        read = leading_quantity_prefix(words)
-        return (read["quantity"], read["unit"]) if read else None
-
-    shorter = rewritten(lambda rest: text_states_booth_size(f"{lead} {rest}", new_size, new_area))
-    # The server reads a count at the start of the text as the line's: a size said twice is dropped only where that
-    # puts no other count there ("8m x 9m, 1 lot ..., 72 sqm" keeps its size first), else it is written in place.
-    uncovered = count(shorter)
-    if uncovered and not (uncovered[1] == "sqm" and footprint_quantity_matches(uncovered[0], new_area)):
-        whole = rewritten(None)
-        if count(whole) != uncovered:
-            return whole
-    return shorter
-
-
-def text_states_booth_size(text: str, size: str, area: float) -> bool:
-    """True when text already says size: its own words, or, for an area-only size such as "96 sqm", that area in sqm or m2."""
-    if re.search(rf"(?<![\w.]){re.escape(size)}(?![\w])", text, re.IGNORECASE):
-        return True
-    return size == booth_size_label(None, None, area) and any(
-        footprint_quantity_matches(parse_float_or_none(match.group(1).replace(",", "")), area)
-        for match in BOOTH_SIZE_AREA_RE.finditer(text))
+    words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
+        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))
+    return booth_size_said_once(f"{lead} {words}".strip() if prefix else words, new_size, new_area)
 
 
 def row_text_measurement(value: Any) -> dict[str, Any] | None:
@@ -28018,70 +27994,67 @@ def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
 
 # An area unit right after a pair ("8m x 9m2", "8 x 9 m2", "8m x 9m sqm") belongs to that pair.
 BOOTH_PAIR_AREA_UNIT_RE = re.compile(rf"\s*{BOOTH_AREA_UNIT}", re.IGNORECASE)
-# What joins a dropped size to the words around it: spaces and joining marks, not brackets or a full stop.
-DROPPED_SIZE_JOINERS = " \t\r\n\u00a0,;:=+-\u2013\u2014/|@"
-BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
+# What joins a pair to a third measure after it ("6m x 6m x 4m H"); an area there is not one ("6m x 6m * 36 sqm").
+BOOTH_PAIR_HEIGHT_RE = re.compile(
+    rf"\s*(?:x|\u00d7|\*|by)\s*(?=\d)(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})", re.IGNORECASE)
+# Put before a size written over a width x depth, until booth_size_said_once has looked at what stands beside it.
+WRITTEN_SIZE_MARK = "\x00"
+# Marks that can stand between a size and the same size said again. Not "+" or "&": they add a second thing.
+REPEATED_SIZE_MARKS = r"[\s,;:=\-\u2013\u2014/|@]*"
+# Signs and dashes that would make a size written right after them a number below or above it: "-8m x 9m" as "-96 sqm".
+SIZE_SIGNS = r"+\-\u2212\u2013\u2014"
 
 
-def text_around_dropped_size(left: str, right: str) -> tuple[str, int]:
-    """The words before a dropped size, and how many characters after it go too: the marks that joined the size to
-    its words go with it ("Carpet 8m x 9m = 96 sqm" reads "Carpet 96 sqm"), and so do brackets it leaves empty
-    ("Carpet 96 sqm [8mx9m]" reads "Carpet 96 sqm"). A list comma after it stays between the words."""
-    end, skip = len(left), 0
-    while True:  # One pass over each side, however deep the emptied brackets.
-        while end and left[end - 1] in DROPPED_SIZE_JOINERS:
-            end -= 1
-        run = skip
-        while skip < len(right) and right[skip] in DROPPED_SIZE_JOINERS:
-            skip += 1
-        if not (end and skip < len(right) and BRACKET_PAIRS.get(left[end - 1]) == right[skip]):
-            break
-        end, skip = end - 1, skip + 1
-    head = left[:end]
-    if not head or head[-1] in BRACKET_PAIRS or skip == len(right) or right[skip] in ")]}.!?":
-        return head, skip
-    comma = next((mark for mark in right[run:skip] if mark in ",;"), "")
-    return f"{head}{comma} ", skip
+def booth_size_said_once(text: str, size: str, area: float) -> str:
+    """text with its size marks gone, and a marked area ("96 sqm") left out where the text states that area right beside it.
+
+    Beside means nothing but spaces or "=" between them ("Carpet 96 sqm (96 sqm) grey"), or other marks when the
+    second one ends its phrase ("Carpet 96 sqm, 96 sqm"). Either may stand alone in its own brackets. Anywhere else
+    the size stays, even if the line then says it twice: leaving it out could take a joining mark or leave a word
+    pointing at nothing, and no count behind it ever moves to the front, where the server reads the line's quantity.
+
+    The server also reads the start of a text as a signed count or a "[name] -": a new area never joins a sign or
+    digits before it ("- 96 sqm", not "-96 sqm"), and stands in round brackets where "[96 sqm]" would be the name.
+    """
+    written = rf"{re.escape(format_dimension(area))} sqm"
+    text = re.sub(rf"((?<!\w)[{SIZE_SIGNS}]|\d,(?={WRITTEN_SIZE_MARK}))(?={WRITTEN_SIZE_MARK}?{written})", r"\1 ", text)
+    if size == booth_size_label(None, None, area):
+        def alone(what: str) -> str:
+            return rf"(?:{what}|\(\s*{what}\s*\)|\[\s*{what}\s*\]|\{{\s*{what}\s*\}})"
+
+        marked = alone(WRITTEN_SIZE_MARK + re.escape(size))
+        stated = alone(rf"(?<![\d.,{WRITTEN_SIZE_MARK}]){re.escape(format_dimension(area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}")
+        ends = r"(?=\s*(?:$|[,;.)\]}]))"
+        # Not after a word, sign or "1.": the stated area would take the place of the size left out and join it.
+        text = re.sub(rf"(?<![\w{SIZE_SIGNS}])(?<!\d[.,]){marked}(?:[\s=]*(?={stated})|{REPEATED_SIZE_MARKS}(?={stated}{ends}))",
+                      "", text, flags=re.IGNORECASE)
+        text = re.sub(rf"({stated})(?:[\s=]*{marked}(?!\w)|{REPEATED_SIZE_MARKS}{marked}{ends})", r"\1", text,
+                      flags=re.IGNORECASE)
+    text = text.replace(WRITTEN_SIZE_MARK, "")
+    counted = leading_quantity_prefix(text)
+    if bracketed_catalog_reference_parts(counted["text"] if counted else text):
+        text = re.sub(rf"\[\s*({written})\s*\]", r"(\1)", text)
+    return text
 
 
 def with_booth_size_pairs_replaced(
     value: str, size: str, height_separator: str, replace: Callable[[float, int, int], bool],
-    said: Callable[[str], bool] | None = None,
 ) -> str:
     """value with each stated pair that replace(area, start, end) picks written as size, with any area unit after it;
-    "6m x 6m x 4m H" keeps its height. With said, a pair is dropped instead when said(the rest of the text) is True,
-    so a line does not state the size twice."""
+    "6m x 6m x 4m H" keeps its height. Each written size is marked for booth_size_said_once, which takes the mark out."""
     pieces: list[str] = []
     position = 0
     for start, end, area in stated_booth_size_pairs(value):
         if not replace(area, start, end):
             continue
-        before = value[position:start]
+        pieces.extend((value[position:start].replace(WRITTEN_SIZE_MARK, ""), WRITTEN_SIZE_MARK, size))
         unit = BOOTH_PAIR_AREA_UNIT_RE.match(value, end)
         position = unit.end() if unit else end
-        height = re.match(r"\s*(?:x|\u00d7|\*|by)\s*(?=\d)", value[position:], re.IGNORECASE)
-        if said and said("".join(pieces) + before + value[position:]):
-            # Said already: the pair goes, with what joined it to the words around it.
-            left = "".join(pieces) + before
-            if height:
-                # "72 sqm, 8m x 9m x 100mm H" keeps its height: "96 sqm, 100mm H".
-                left = left.rstrip(DROPPED_SIZE_JOINERS)
-                position += height.end()
-                pieces = [f"{left}, " if left.strip() else ""]
-            elif same := re.match(rf"[{re.escape(DROPPED_SIZE_JOINERS)}]*(?={re.escape(size)}(?!\w))", value[position:], re.IGNORECASE):
-                # The size follows at once: it takes the pair's place ("for 8m x 9m, 96 sqm" reads "for 96 sqm").
-                position += same.end()
-                pieces = [left]
-            else:
-                left, skip = text_around_dropped_size(left, value[position:])
-                position += skip
-                pieces = [left]
-            continue
-        pieces.extend((before, size))
+        height = BOOTH_PAIR_HEIGHT_RE.match(value, position)
         if height:
             pieces.append(height_separator)
-            position += height.end()
-    return "".join((*pieces, value[position:]))
+            position = height.end()
+    return "".join((*pieces, value[position:].replace(WRITTEN_SIZE_MARK, "")))
 
 
 def booth_size_height_separator(dimensions: dict[str, Any]) -> str:
@@ -28090,7 +28063,7 @@ def booth_size_height_separator(dimensions: dict[str, Any]) -> str:
 
 
 def applied_booth_profile_text(value: Any, staff: dict[str, Any], ai_area: float | None) -> Any:
-    """Replace a booth size in a booth profile line that contradicts the size staff applied."""
+    """Replace a booth size in a booth profile line that contradicts the size staff applied; every area it states reads in sqm."""
     if not isinstance(value, str):
         return value
     staff_area = parse_float_or_none(staff.get("booth_area_sqm"))
@@ -28112,13 +28085,17 @@ def applied_booth_profile_text(value: Any, staff: dict[str, Any], ai_area: float
 
     text = with_booth_size_pairs_replaced(
         value, label, booth_size_height_separator(staff), lambda area, start, end: contradicts(area, value, start, end))
+    sides = stated_booth_size_pairs(text)
     pieces: list[str] = []
     position = 0
     for match in BOOTH_SIZE_AREA_RE.finditer(text):
-        if contradicts(parse_float_or_none(match.group(1).replace(",", "")), text, match.start(), match.end()):
-            pieces.extend((text[position:match.start(1)], format_dimension(round(staff_area, 2))))
-            position = match.end(1)
-    return "".join((*pieces, text[position:]))
+        stated = parse_float_or_none(match.group(1).replace(",", ""))
+        wrong = contradicts(stated, text, match.start(), match.end())
+        if not wrong and any(start <= match.start() < end for start, end, _area in sides):
+            continue  # "2m x 1m2" states another object's sides, not an area.
+        pieces.extend((text[position:match.start()], format_dimension(round(staff_area, 2)) if wrong else match.group(1), " sqm"))
+        position = match.end()
+    return booth_size_said_once("".join((*pieces, text[position:])), label, round(staff_area, 2))
 
 
 def with_applied_booth_profile(parsed: dict[str, Any], staff: dict[str, Any], ai: dict[str, Any]) -> dict[str, Any]:
