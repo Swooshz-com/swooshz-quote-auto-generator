@@ -2,16 +2,23 @@
 // is left behind after a run that stops half way. Made-up data on this machine only.
 // Run: node --test tests/test_live_feature_run.mjs (CI job "Validate app: rehearsal check").
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
 import { AiBudget, AiCapError } from "../scripts/lib/ai-budget.mjs";
 import { RunAi } from "../scripts/lib/live-run-ai.mjs";
+import { CutOffError, LiveRunBrowser } from "../scripts/lib/live-run-browser.mjs";
 import { LiveRunGuard, RefusedWrite, ROUTES, STATES } from "../scripts/lib/live-run-guard.mjs";
 import { ItemsError, RunItems } from "../scripts/lib/live-run-items.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
+import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "live-run-"));
@@ -585,4 +592,328 @@ test("the guard's own files must be as they are in the release, or as they are o
   const here = new ReleaseFiles(root);
   assert.match(await here.appHash("HEAD"), /^[0-9a-f]{64}$/);
   await assert.rejects(here.appHash("0".repeat(40)), OkError);
+});
+
+// A small web site on this machine that answers like the app where the guard looks, and keeps every request it gets.
+class MadeUpSite {
+  static async start({ tls = null } = {}) {
+    const site = new MadeUpSite();
+    const answer = (request, response) => {
+      const parts = [];
+      request.on("data", (part) => parts.push(part));
+      request.on("end", () => site.#answer(request, Buffer.concat(parts), response));
+    };
+    site.server = tls ? https.createServer(tls, answer) : http.createServer(answer);
+    await new Promise((resolve) => site.server.listen(0, "127.0.0.1", resolve));
+    site.base = `${tls ? "https" : "http"}://127.0.0.1:${site.server.address().port}`;
+    return site;
+  }
+
+  constructor() {
+    this.seen = [];
+    this.quotes = new Map([[REAL.quote, true]]);
+    this.hold = null;
+  }
+
+  get writes() { return this.seen.filter((line) => !line.startsWith("GET ")); }
+
+  async #answer({ method, url }, body, response) {
+    this.seen.push(`${method} ${url}`);
+    const say = (status, type, text, headers = {}) => { response.writeHead(status, { "content-type": type, ...headers }); response.end(text); };
+    const json = (value, status = 200) => say(status, "application/json", JSON.stringify(value));
+    const quote = /^\/api\/quote-sessions\/([\w-]+)$/.exec(url)?.[1];
+    if (url === "/api/session") return json({ authenticated: true, staff_identity: { email: mail("owner"), role: "admin" }, csrf_header: "X-CSRF-Token", csrf_token: "t" });
+    if (url === "/api/quote-sessions" && method === "POST") {
+      const id = JSON.parse(body).session_id;
+      this.quotes.set(id, false);
+      if (this.hold) await this.hold;
+      return json({ quote_session: { session_id: id } });
+    }
+    if (quote && method === "GET") return this.quotes.has(quote) ? json({ quote_session: { view_only: this.quotes.get(quote), ai_spend: { total: { status: "none" } } } }) : json({}, 404);
+    if (quote && method === "DELETE") return json({}, this.quotes.delete(quote) ? 200 : 404);
+    if (url === "/static/app.js") return say(200, "text/javascript", "app");
+    if (url === "/to-page") return say(302, "text/plain", "", { location: "/page?there" });
+    if (url === "/to-away") return say(302, "text/plain", "", { location: "https://other.example.test/x" });
+    if (url === "/api/log") return say(this.logStatus ?? 200, "text/plain", "", this.logStatus ? { location: `/api/quote-sessions/${REAL.quote}` } : {});
+    if (url === "/pdf") return say(200, "application/pdf", syntheticPdf(2), { "content-disposition": "inline; filename=x.pdf" });
+    if (url === "/api/line-items/normalize") return json({ bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") });
+    return say(200, "text/html", `<title>${url}</title>`);
+  }
+
+  async close() { this.server.closeAllConnections(); await new Promise((resolve) => this.server.close(resolve)); }
+}
+
+// A run of the guard against that site, in its own browser, signed in and started.
+async function browsing(site, { state = "RUN" } = {}) {
+  const items = RunItems.create(path.join(work, `browser-${files += 1}.jsonl`), { tag: TAG, host: HOST, release: RELEASE });
+  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: new URL(site.base).host, aiCapUsd: 0, highQuality: false, ends: Date.now() + 60000 });
+  const guard = new LiveRunGuard({ baseUrl: site.base, ok, items, ai: new RunAi({ ok }), seats: { admin: { email: mail("owner") } }, appHash: createHash("sha256").update("app").digest("hex") });
+  const browser = await LiveRunBrowser.launch(chromium, guard);
+  const window = await browser.open("admin");
+  const run = { items, guard, browser, window };
+  if (state === "CLOSED") return run;
+  await guard.checkSignIn(window.record);
+  items.saveBefore({ quote: [REAL.quote], price_list: [], profile: [], template: [] }, "standard");
+  guard.start();
+  return run;
+}
+const quiet = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Every way a page can send as it goes away, on every event it can send from. 175 cases.
+const SENDS = {
+  beacon: (url) => `navigator.sendBeacon("${url}", new Blob(["{}"], {type: "application/json"}))`,
+  beaconText: (url) => `navigator.sendBeacon("${url}", "x")`,
+  keepalive: (url) => `fetch("${url}", {method: "POST", keepalive: true, body: "x"})`,
+  keepaliveDelete: (url) => `fetch("${url}", {method: "DELETE", keepalive: true})`,
+  plain: (url) => `fetch("${url}", {method: "POST", body: "x"})`,
+  syncXhr: (url) => `(() => { const x = new XMLHttpRequest(); x.open("POST", "${url}", false); x.send("x"); })()`,
+  form: (url) => `(() => { const f = document.createElement("form"); f.method = "post"; f.action = "${url}"; document.body.append(f); f.submit(); })()`,
+};
+const LEAVING = ["pageClose", "pageCloseUnload", "contextClose", "navigate", "windowClose", "popupClose"];
+const CASES = [
+  ...LEAVING.flatMap((close) => Object.keys(SENDS).flatMap((way) => ["pagehide", "unload", "beforeunload", "visibilitychange"].map((event) => ({ close, way, event })))),
+  ...Object.keys(SENDS).map((way) => ({ close: "sendThenClose", way, event: "now" })),
+];
+
+async function leave(context, site, { close, way, event }) {
+  // A real quote's own address, with the case behind it so each request can be told apart.
+  const code = SENDS[way](`/api/quote-sessions/${REAL.quote}?${close}-${way}-${event}`);
+  let page = await context.newPage();
+  await page.goto(site.base + "/page");
+  if (close === "popupClose") {
+    const popup = page.waitForEvent("popup");
+    await page.evaluate(() => { window.open("/pop"); });
+    page = await popup;
+    await page.waitForLoadState();
+  }
+  if (close === "sendThenClose") page.evaluate(code).catch(() => {});
+  else await page.evaluate(`(${event === "visibilitychange" ? "document" : "window"}).addEventListener("${event}", () => { ${code}; })`);
+  if (close !== "sendThenClose") await page.mouse.click(5, 5).catch(() => {});
+  if (close === "contextClose") await context.close();
+  else if (close === "navigate") await page.goto(site.base + "/next").catch(() => {});
+  else if (close === "windowClose") await page.evaluate(() => window.close()).catch(() => {});
+  else await page.close({ runBeforeUnload: close === "pageCloseUnload" });
+  await quiet(100);
+  await context.close().catch(() => {});
+}
+
+async function inTurns(list, at_once, work_on) {
+  const left = [...list];
+  await Promise.all(Array.from({ length: at_once }, async () => { while (left.length) await work_on(left.shift()); }));
+}
+
+test("R9: nothing a page sends as it goes away reaches the app, in 175 cases", async () => {
+  assert.equal(CASES.length, 175);
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    await inTurns(CASES, 6, async (kind) => {
+      const window = await run.browser.open("admin");
+      await leave(window.context, site, kind);
+      run.guard.close(window.record);
+    });
+    await quiet(500);
+    assert.deepEqual(site.writes, []);
+    assert.ok(site.quotes.has(REAL.quote));
+    assert.ok(site.seen.length > CASES.length, "the pages themselves were loaded");
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("R9: the same requests do reach the app when only the page's route is guarded, so the test above can fail", async () => {
+  const site = await MadeUpSite.start();
+  const browser = await chromium.launch({ channel: "chromium" });
+  try {
+    await inTurns(CASES.filter(({ close }) => ["pageClose", "pageCloseUnload", "navigate", "popupClose"].includes(close)), 6, async (kind) => {
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      await context.route("**/*", (route) => (route.request().method() === "GET" ? route.continue() : route.abort()).catch(() => {}));
+      await leave(context, site, kind);
+    });
+    await quiet(500);
+    assert.ok(site.writes.length >= 1, "no request got past the route");
+  } finally {
+    await browser.close();
+    await site.close();
+  }
+});
+
+test("R9: the run stops before any sign-in when its browser can reach the app without the guard", async () => {
+  const site = await MadeUpSite.start();
+  const guard = { baseUrl: site.base };
+  try {
+    await assert.rejects(LiveRunBrowser.launch(chromium, guard, { args: [] }), CutOffError);
+    assert.deepEqual(site.seen.filter((line) => !line.endsWith("/favicon.ico")), ["GET /api/health"]);
+    site.seen.length = 0;
+    await (await LiveRunBrowser.launch(chromium, guard)).close();
+    assert.deepEqual(site.seen, [], "a browser that is cut off reaches nothing");
+  } finally {
+    await site.close();
+  }
+});
+
+test("R9: a step has no other way out: request object, its own routes, pop-ups, web sockets, service workers", async () => {
+  const site = await MadeUpSite.start();
+  const real = `/api/quote-sessions/${REAL.quote}`;
+  const tries = {
+    "request.delete": (page) => page.request.delete(site.base + real),
+    "request.post": (page) => page.request.post(site.base + "/api/quote-sessions", { data: { session_id: REAL.quote } }),
+    "request.fetch": (page) => page.request.fetch(site.base + real, { method: "delete" }),
+    "request.get with a method": (page) => page.request.get(site.base + real, { method: "DELETE" }),
+    "request.fetch of a request": (page, seen) => page.request.fetch(seen),
+    "request to another site": (page) => page.request.get("https://other.example.test/"),
+    "context.request": (page) => page.context().request.delete(site.base + real),
+    "page.route": (page) => page.route("**/*", (route) => route.continue()),
+    "context.unrouteAll": (page) => page.context().unrouteAll(),
+    "another context": (page) => page.context().browser().newContext(),
+    "the browser's own protocol": (page) => page.context().newCDPSession(page),
+    "a pop-up": async (page) => {
+      const popup = page.waitForEvent("popup");
+      await page.evaluate(() => { window.open("/pop"); });
+      await (await popup).evaluate((url) => fetch(url, { method: "DELETE" }), real);
+    },
+    "a pop-up's own route": async (page) => {
+      const popup = page.waitForEvent("popup");
+      await page.evaluate(() => { window.open("/pop"); });
+      await (await popup).route("**/*", (route) => route.continue());
+    },
+    "a frame": (page) => page.evaluate(async (url) => {
+      const frame = document.createElement("iframe");
+      document.body.append(frame);
+      await frame.contentWindow.fetch(url, { method: "DELETE" });
+    }, real),
+    "a worker": (page) => page.evaluate((url) => new Promise((resolve, reject) => {
+      const worker = new Worker(URL.createObjectURL(new Blob([`fetch("${url}", {method: "DELETE"}).then(() => postMessage("sent"), () => postMessage(""))`])));
+      worker.onmessage = ({ data }) => (data ? resolve() : reject(new Error("refused")));
+    }), site.base + real),
+    "a web socket": (page) => page.evaluate((url) => new Promise((resolve, reject) => {
+      const socket = new WebSocket(url);
+      socket.onmessage = resolve;
+      socket.onclose = socket.onerror = () => reject(new Error("closed"));
+    }), site.base.replace("http", "ws") + "/socket"),
+    "a service worker": (page) => page.evaluate(() => navigator.serviceWorker.register("/static/app.js").then((found) => new Promise((resolve, reject) => {
+      setTimeout(() => (found?.active ? resolve() : reject(new Error("none"))), 300);
+    }))),
+  };
+  const run = await browsing(site);
+  try {
+    for (const [name, attempt] of Object.entries(tries)) {
+      const window = await run.browser.open("admin");
+      const page = await window.context.newPage();
+      const [seen] = await Promise.all([page.waitForRequest(/page/), page.goto(site.base + "/page")]);
+      await assert.rejects(async () => attempt(page, seen), undefined, name);
+      await window.close();
+    }
+    assert.deepEqual(site.writes, []);
+    assert.ok(site.quotes.has(REAL.quote));
+    // Reading with it still works.
+    const page = await run.window.context.newPage();
+    assert.equal((await page.request.get(site.base + real)).status(), 200);
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("redirects: followed as a read within the app, judged again each time; anything else is refused", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    const page = await run.window.context.newPage();
+    await page.goto(site.base + "/to-page");
+    await page.waitForURL(site.base + "/page?there");
+    assert.match(await page.evaluate(async () => (await fetch("/to-page")).text()), /page\?there/);
+    await assert.rejects(page.evaluate(() => fetch("/to-away")));
+    assert.equal(run.guard.refused.at(-1).route, "another site");
+    assert.equal(run.guard.state, "RUN", "a read that leads away is only kept from leaving");
+    assert.deepEqual(site.writes, []);
+    // 307 asks the browser to send the same write again, to the new address.
+    site.logStatus = 307;
+    await assert.rejects(page.evaluate(() => fetch("/api/log", { method: "POST", body: "{}" })));
+    assert.deepEqual(site.writes, ["POST /api/log"]);
+    assert.equal(run.guard.state, "STOPPED");
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("a write is sent once; when its page goes away first, clean-up still finds and deletes the item", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  let release;
+  site.hold = new Promise((resolve) => { release = resolve; });
+  try {
+    const page = await run.window.context.newPage();
+    await page.goto(site.base + "/page");
+    const save = JSON.stringify({ session_id: FRESH, expected_draft_version: "" });
+    page.evaluate((body) => { fetch("/api/quote-sessions", { method: "POST", body }); }, save).catch(() => {});
+    while (!site.writes.length) await quiet(20);
+    await page.close();
+    release();
+    await quiet(500);
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);
+    run.guard.startCleanUp();
+    const [entry] = run.items.left();
+    assert.equal(entry.id, FRESH);
+    assert.equal(await run.window.send("DELETE", `/api/quote-sessions/${FRESH}`), 200);
+    assert.deepEqual([...site.quotes.keys()], [REAL.quote]);
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions", `DELETE /api/quote-sessions/${FRESH}`]);
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("a large upload arrives whole, and a PDF opens in its own tab", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    const page = await run.window.context.newPage();
+    await page.goto(site.base + "/page");
+    const size = 30 * 1024 * 1024;
+    const got = await page.evaluate(async (length) => (await fetch("/api/line-items/normalize", { method: "POST", body: JSON.stringify({ data_url: "x".repeat(length) }) })).json(), size);
+    const sent = Buffer.from(JSON.stringify({ data_url: "x".repeat(size) }));
+    assert.deepEqual(got, { bytes: sent.length, sha256: createHash("sha256").update(sent).digest("hex") });
+    const popup = page.waitForEvent("popup");
+    await page.evaluate(() => { window.open("/pdf"); });
+    await (await popup).waitForFunction(() => document.contentType === "application/pdf", null, { timeout: 15000 });
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+// A certificate made here and now, for this machine only; nothing of it is kept.
+function madeUpCertificate() {
+  const [key, cert] = ["key.pem", "cert.pem"].map((name) => path.join(work, name));
+  const env = { ...process.env, MSYS2_ARG_CONV_EXCL: "*" };
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { env, stdio: "pipe", windowsHide: true });
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+}
+
+test("https: the same holds, and an unknown certificate is accepted on this machine only", async () => {
+  const site = await MadeUpSite.start({ tls: madeUpCertificate() });
+  const run = await browsing(site);
+  try {
+    const page = await run.window.context.newPage();
+    await page.goto(site.base + "/to-page");
+    await page.waitForURL(site.base + "/page?there");
+    await page.evaluate((body) => fetch("/api/quote-sessions", { method: "POST", body }), JSON.stringify({ session_id: FRESH, expected_draft_version: "" }));
+    await inTurns(CASES.filter(({ way, event, close }) => way.startsWith("beacon") && event === "pagehide" && close !== "contextClose"), 4, async (kind) => {
+      const window = await run.browser.open("admin");
+      await leave(window.context, site, kind);
+    });
+    await quiet(300);
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);
+    // The same site under a name that is not this machine's own: its certificate is not accepted.
+    const named = await LiveRunBrowser.launch(chromium, { ...run.guard, baseUrl: site.base.replace("127.0.0.1", "app.example.test"), window: () => ({}), close() {} });
+    assert.equal(named.options.ignoreHTTPSErrors, false);
+    await named.close();
+    await assert.rejects(fetch(site.base + "/page"), "the certificate is not one this computer knows");
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
 });

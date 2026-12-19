@@ -92,14 +92,8 @@ class GuardedWindow {
     this.#readOnly(context.request);
     // Steps get a page, and from a page its context. Neither offers another way out from here on.
     for (const name of ["route", "unroute", "unrouteAll", "routeFromHAR", "routeWebSocket", "newCDPSession", "browser", "setExtraHTTPHeaders"]) this.#shut(context, name);
-    const shutPage = (page) => { for (const name of ["route", "unroute", "unrouteAll", "routeFromHAR", "routeWebSocket"]) this.#shut(page, name); };
-    context.on("page", shutPage);
-    const newPage = context.newPage.bind(context);
-    context.newPage = async () => {
-      const page = await newPage();
-      shutPage(page);
-      return page;
-    };
+    // Playwright tells of a new page, a pop-up too, before it hands it to anyone.
+    context.on("page", (page) => { for (const name of ["route", "unroute", "unrouteAll", "routeFromHAR", "routeWebSocket"]) this.#shut(page, name); });
   }
 
   #shut(target, name) {
@@ -124,8 +118,9 @@ class GuardedWindow {
   async #carry(route) {
     const request = route.request();
     const url = new URL(request.url());
-    // A page's own data, not a request to anywhere; the browser has no network to send one with.
-    if (["data:", "blob:", "about:"].includes(url.protocol)) return route.continue().catch(() => {});
+    // A page's own data, or a part of the browser itself (its PDF viewer): not a request to anywhere, and this
+    // browser has no network to send one with.
+    if (["data:", "blob:", "about:", "chrome:", "chrome-extension:"].includes(url.protocol)) return route.continue().catch(() => {});
     const gone = () => route.abort("blockedbyclient").catch(() => {});
     let ticket;
     try {
@@ -191,12 +186,13 @@ class GuardedWindow {
 }
 
 export class LiveRunBrowser {
+  // The whole Chromium, not Playwright's small headless one, because only that shows a PDF in a tab.
   // args is only for the tests of the start check below.
   static async launch(chromium, guard, { headless = true, args = NOWHERE } = {}) {
     const url = new URL(guard.baseUrl);
     // A certificate made on this machine is accepted for this machine only.
     const ignoreHTTPSErrors = url.protocol === "https:" && LOOPBACK.has(url.hostname);
-    const browser = await chromium.launch({ headless, args });
+    const browser = await chromium.launch({ channel: "chromium", headless, args });
     const run = new LiveRunBrowser(browser, guard, { ignoreHTTPSErrors });
     try {
       await run.#proveCutOff();
