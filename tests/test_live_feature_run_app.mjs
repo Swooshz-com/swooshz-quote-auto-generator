@@ -134,10 +134,12 @@ function assertNothingPrivate(folder, { work }, printed) {
 // own answer to the first request "lose" picks. The app has then done what it was asked, and the run never hears.
 async function gateway(baseUrl, lose) {
   let lost = null;
+  // Always to the app: a request only says which path.
+  const { hostname, port, host } = new URL(baseUrl);
   const server = http.createServer((request, response) => {
     const door = `http://${request.headers.host}`;
     const headers = Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name, String(value).replaceAll(door, baseUrl)]));
-    const onward = http.request(baseUrl + request.url, { method: request.method, headers: { ...headers, host: new URL(baseUrl).host } }, (answer) => {
+    const onward = http.request({ hostname, port, path: request.url, method: request.method, headers: { ...headers, host } }, (answer) => {
       if (!lost && lose(request)) {
         lost = `${request.method} ${request.url} ${answer.statusCode}`;
         answer.resume();
