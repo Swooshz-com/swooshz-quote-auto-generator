@@ -82,6 +82,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis | Pricing review needed | Message only | PRICING_REFERENCE_UNAVAILABLE |
 | Revise basis line | AI failed, unusable reply, refused message | Message only | ANALYSIS_FAILED, NEEDS_INPUT |
+| Revise basis line | The reply's status could not be read, so the message is kept and may still be running | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
@@ -183,6 +184,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | 1 | Its code is added where it is shown |
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
+| `The AI reply could not be read. It may still be running. Refresh the page to check it again. This does not send your message again.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |

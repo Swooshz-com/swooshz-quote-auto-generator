@@ -21544,7 +21544,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         clear_index = draft_body.index("clearBasisReviewSurface()")
         panel_index = draft_body.index('setSidePanel("basis", { force: true })')
         sync_index = draft_body.index("syncControlStates();", panel_index)
-        job_index = draft_body.index("const started = await startDraftJob(")
+        job_index = draft_body.index('const started = await startJobOnce("draft"')
 
         self.assertLess(banner_index, clear_index)
         self.assertLess(clear_index, panel_index)
@@ -23416,7 +23416,7 @@ async function quoteDetailsWithStrongLogoFingerprint(details) { return details; 
 const window = { setTimeout(callback) { callback(); } };
 async function postJson(url, payload) {
   posted.push({ url, payload });
-  return { ok: true, data: { profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
+  return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
 eval([
@@ -23437,6 +23437,8 @@ eval([
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
+  "isPlainObject",
+  "ownAnswer",
   "saveNamedCompanyProfile",
   "confirmProfileNameSave",
   "normalizeImportedCompanyProfile",
@@ -23625,7 +23627,7 @@ async function quoteDetailsWithStrongLogoFingerprint(details) { return details; 
 const window = { setTimeout(callback) { callback(); } };
 async function postJson(url, payload) {
   posted.push({ url, payload });
-  return { ok: true, data: { profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
+  return { ok: true, data: { status: "saved", profile: { ...payload, saved_at: "2026-06-21T00:00:00Z" } } };
 }
 
 eval([
@@ -23649,6 +23651,8 @@ eval([
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
+  "isPlainObject",
+  "ownAnswer",
   "saveNamedCompanyProfile",
 ].map(extractFunction).join("\n"));
 
@@ -24836,6 +24840,7 @@ global.fetch = async (url) => {
   return {
     ok: true,
     json: async () => ({
+      status: "deleted",
       pricing_references: [{ id: "default-ref", label: "Default Ref", source: "local" }],
     }),
   };
@@ -24852,6 +24857,8 @@ eval([
   "recoverFromAuthenticationResponse",
   "replyWasCut",
   "jsonFromResponse",
+  "isPlainObject",
+  "ownAnswer",
   "deleteRepoPricingReference",
 ].map(extractFunction).join("\n"));
 
@@ -29326,7 +29333,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "referenceFileHasPayload", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
-  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startDraftJob", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput", "sameLineItemSourceIdentities", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
@@ -30414,7 +30421,7 @@ eval([
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        for function_name, start in (("handleDraftBasis", "await startDraftJob("), ("handleGenerate", "await startJob(")):
+        for function_name, start in (("handleDraftBasis", 'await startJobOnce("draft"'), ("handleGenerate", "await startJob(")):
             body = js.split(f"async function {function_name}", 1)[1].split("\nasync function ", 1)[0]
             self.assertLess(body.index("synchronizeDraft: true"), body.index(start))
             self.assertIn("if (!synchronizedSessionId)", body)

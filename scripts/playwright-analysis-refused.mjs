@@ -264,8 +264,6 @@ async function reMessages() {
     return chat(page);
   };
   const arrived = (seen) => seen.apply && !seen.job;
-  await run.setScenario({ ...reply(), basis_chat_reply: true });
-  await run.restartServer();
   const statusAnswers = { serverError500: json(500, { status: "failed", errors: ["Synthetic server error"] }), gateway502: proxyPage(502), proxyPage200: proxyPage(200) };
   for (const [name, answer] of Object.entries(statusAnswers)) {
     await testCase(`reKeepsItsJob:${name}`, async (page) => {
@@ -314,7 +312,6 @@ async function reMessages() {
     const after = await answered(page);
     return { ok: bad === 1 && arrived(after), detail: { bad, after } };
   }, { expectedStarts: 2, expectedCalls: 1 });
-  await run.setScenario(reply());
 }
 
 // Two quotes each fail their first analysis in one tab, with references of their own. Reopened, each says its own failure
@@ -366,7 +363,8 @@ async function twoFailedQuotesInOneTab() {
 }
 
 try {
-  await run.start(reply());
+  // The server reads at its start that a Re message is answered from basis-chat-reply.json.
+  await run.start({ ...reply(), basis_chat_reply: true });
   await refusedReAnalyse();
   await reAnalyseThatCannotStart();
   await keptAnalysis();

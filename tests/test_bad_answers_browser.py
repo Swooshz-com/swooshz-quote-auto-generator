@@ -1,5 +1,6 @@
 """An answer that is not the app's own complete reply is a failure and keeps what staff had: Confirm pricing, Back to
-Dashboard deleting an unfinished quote, and quote templates (#209).
+Dashboard deleting an unfinished quote, quote templates, company profiles, and pricing references with their template tag
+(#209).
 Synthetic data and the mock AI only, no paid AI."""
 import os
 import subprocess
@@ -51,6 +52,48 @@ CHECKS = (
     'templateDeleteNotTaken:proxyJsonNotFound',
     'templateDeleteNotTaken:gateway502',
     'templateDeleteWorks',
+    'profileSaveNotTaken:proxyPage200',
+    'profileSaveNotTaken:emptyObject',
+    'profileSaveNotTaken:cutShort',
+    'profileSaveNotTaken:proxyNotFound',
+    'profileSaveNotTaken:proxyJsonNotFound',
+    'profileSaveNotTaken:gateway502',
+    'profileSaveNotTaken:noProfile',
+    'profileSaveNotTaken:profileWithoutId',
+    'profileSaveWorks',
+    'profileDeleteNotTaken:proxyPage200',
+    'profileDeleteNotTaken:emptyObject',
+    'profileDeleteNotTaken:cutShort',
+    'profileDeleteNotTaken:proxyNotFound',
+    'profileDeleteNotTaken:proxyJsonNotFound',
+    'profileDeleteNotTaken:gateway502',
+    'profileDeleteWorks',
+    'referenceTagNotTaken:proxyPage200',
+    'referenceTagNotTaken:emptyObject',
+    'referenceTagNotTaken:cutShort',
+    'referenceTagNotTaken:proxyNotFound',
+    'referenceTagNotTaken:proxyJsonNotFound',
+    'referenceTagNotTaken:gateway502',
+    'referenceTagNotTaken:noTag',
+    'referenceTagNotTaken:otherTag',
+    'referenceTagWorks',
+    'referenceSaveNotTaken:proxyPage200',
+    'referenceSaveNotTaken:emptyObject',
+    'referenceSaveNotTaken:cutShort',
+    'referenceSaveNotTaken:proxyNotFound',
+    'referenceSaveNotTaken:proxyJsonNotFound',
+    'referenceSaveNotTaken:gateway502',
+    'referenceSaveNotTaken:noReference',
+    'referenceSaveWorks',
+    'referenceDeleteNotTaken:proxyPage200',
+    'referenceDeleteNotTaken:emptyObject',
+    'referenceDeleteNotTaken:cutShort',
+    'referenceDeleteNotTaken:proxyNotFound',
+    'referenceDeleteNotTaken:proxyJsonNotFound',
+    'referenceDeleteNotTaken:gateway502',
+    'referenceDeleteNotTaken:noList',
+    'referenceDeleteNotTaken:listOnly',
+    'referenceDeleteWorks',
 )
 
 

@@ -3,6 +3,7 @@
 // shares the module but says where it stands is not flagged. The note survives reopening, a refresh while the
 // analysis runs and Re-analyse, each time once. It follows its lines: X, typed quantities, a size applied from Known
 // details and Reset Draft change, remove or bring back the note, and the saved draft never holds its wording.
+// A Re-analyse the AI fails leaves the note as it was, still following its lines (PR 631 G2 L3).
 // Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 
@@ -83,6 +84,13 @@ const typeQuantity = async (page, lineId, value) => {
   await input.press("Enter");
   await input.waitFor({ state: "detached", timeout: 10000 });
 };
+const analyseAgain = async (page) => {
+  await page.locator("#analyseAgainButton").click();
+  const again = page.locator("#analysisConfirmStartButton");
+  await again.waitFor({ state: "visible", timeout: 10000 });
+  await again.click();
+  await page.waitForFunction(() => appIsBusy(), null, { timeout: 20000 }).catch(() => {});
+};
 const resetDraft = async (page) => {
   await page.locator("#resetQuoteBasisButton").click();
   await page.locator("#confirmResetDraftButton").click();
@@ -108,13 +116,25 @@ try {
   check("analysed", analysed);
   page = await reopenElsewhere(page);
   check("reopened in another browser", await seen(page));
-  await page.locator("#analyseAgainButton").click();
-  const again = page.locator("#analysisConfirmStartButton");
-  await again.waitFor({ state: "visible", timeout: 10000 });
-  await again.click();
-  await page.waitForFunction(() => appIsBusy(), null, { timeout: 20000 }).catch(() => {});
+  await analyseAgain(page);
   await run.basisReady(page);
   check("analysed again", await seen(page));
+
+  // The finished job answers as the server's own starter draft does when the AI fails, which the mock AI never gives. Its
+  // findings are the starter draft's, not this quote's.
+  const jobStatus = (url) => /^\/api\/jobs\/[^/]+$/.test(url.pathname);
+  const refused = async (route) => {
+    const job = await (await route.fetch()).json();
+    if (job.result) Object.assign(job.result, { source: "local", ai_failed: true, error_reference: "ERR-0000ABCD", analysis_findings: [{ text: "Synthetic starter draft finding", confidence_pct: 40 }] });
+    await route.fulfill({ json: job });
+  };
+  await page.route(jobStatus, refused);
+  await analyseAgain(page);
+  await page.locator("#stepMessagePopup").getByText("Reference: ERR-0000ABCD.").waitFor({ state: "visible", timeout: 60000 });
+  await saved(page);
+  await page.unroute(jobStatus, refused);
+  check("a Re-analyse that failed", await seen(page));
+  await page.locator("#stepMessagePopupClose").click();
 
   // The note follows its lines (PR 534 G2 L1).
   const carpet = (count, measure) => [count, "carpet tile", measure];

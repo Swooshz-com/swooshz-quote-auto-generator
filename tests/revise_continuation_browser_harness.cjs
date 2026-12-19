@@ -79,6 +79,9 @@ let counter = 0;
 function token() { counter += 1; return `r3proof${String(counter).padStart(4, "0")}`; }
 function newClientJobId() { return `job-${token()}`; }
 function newClientOperationId() { return `operation-${token()}`; }
+function newClientErrorReference() { return "ERR-0A1B2C3D"; }
+function logClientEvent() {}
+function authenticationRecoveryNavigating() { return false; }
 function newBasisChatLineageId() { return `lineage-${token()}`; }
 
 // The synthetic server: every request is recorded; each reply is the next queued outcome.
@@ -104,6 +107,7 @@ eval([
   "ACTIVE_JOB_CLOCK_SKEW_MS", "BASIS_CHAT_PROPOSAL_ORIGIN_VERSION", "BASIS_CHAT_LINEAGE_VERSION", "BASIS_CHAT_OPERATION_VERSION",
   "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE", "ERROR_CODES",
   "BASIS_CHAT_REPLY_UNUSABLE_CODE", "BASIS_CHAT_REPLY_UNUSABLE_MESSAGE", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE",
+  "BASIS_CHAT_UNREAD_MESSAGE",
 ].map(extractConst).join("\n").replace(/^const /gm, "var "));
 eval(source.slice(source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES"), source.indexOf("]);", source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES")) + 3).replace(/^const /, "var "));
 eval([
@@ -121,6 +125,7 @@ eval([
   "basisChatProposalAlias", "setBasisChatBusy", "canonicalTargetOnlyBasisChatProposal", "setBasisChatProposal",
   "normalizeServerBasisChatProposal", "pollBasisChatOperation", "buildAiBasisChatResponse", "handleBasisChatSubmit",
   "basisChatPayload", "basisChatFriendlyError", "genericFailureMessage", "errorReferenceFrom", "errorCodeFrom", "withErrorCode", "failureMessage",
+  "genericFailureMessages", "isPlainObject", "ownAnswer", "jobAnswerIsComplete", "readJob", "isInterruptedJobPoll", "startJobOnce",
   "canonicalBasisChatContinuation", "canonicalBasisChatCompletionNotice", "currentBasisChatContinuation",
   "basisChatBrowserSnapshot", "restoreBasisChatTransientAuthority", "normalizeActiveJob", "activeJobBrowserSnapshot",
 ].map(extract).join("\n"));
@@ -287,13 +292,13 @@ function resetBasis() {
   // job, so a reply that then fails leaves the question open, as without a reload; the server's refusal text and
   // an answer end it. The reply is sent once: resuming never sends it again.
   const REFUSED = { status: "blocked", errors: [BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE] };
-  const NOT_FOUND = { ok: false, data: { errors: ["Job not found."] } };
+  const NOT_FOUND = { ok: false, status: 404, data: { error: "Not found" } };
   for (const [phase, ending, outcome, lookup, keeps] of [
     ["running", "fails", { status: "failed", result: UNUSABLE }, null, true],
     ["starting", "fails", { status: "failed", result: UNUSABLE }, null, true],
     ["starting", "is not found", { status: "failed", result: UNUSABLE }, NOT_FOUND, true],
     ["running", "is refused", { status: "blocked", result: REFUSED }, null, false],
-    ["starting", "is refused at the lookup", { status: "failed", result: UNUSABLE }, { ok: false, data: REFUSED }, false],
+    ["starting", "is refused at the lookup", { status: "failed", result: UNUSABLE }, { ok: false, status: 400, data: REFUSED }, false],
     ["running", "is answered", { result: ANSWER }, null, false],
     ["starting", "is answered", { result: ANSWER }, null, false],
   ]) {
