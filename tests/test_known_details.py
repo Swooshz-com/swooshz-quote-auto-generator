@@ -913,6 +913,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
             ("Deck (size 8m (W) x 9m (D)) in oak", 72): ("Deck (size 96 sqm) in oak", "Deck (size 8m x 12m) in oak"),
             ("Deck 8m x 9m L-shaped", 72): ("Deck 96 sqm L-shaped", "Deck 8m x 12m L-shaped"),
             # A unit is read whole, and a word it touches stays apart from the new one.
+            ("Carpet (8m W) x 9m, 72 sqm", 72): ("Carpet (8m W) x 9m, 96 sqm",) * 2,
             ("Lamps 8 x 9kg, 72 sqm", 72): ("Lamps 8 x 9kg, 96 sqm",) * 2,
             ("Carpet 72 sqm, 8 x 9% off", 72): ("Carpet 96 sqm, 8 x 9% off",) * 2,
             ("Carpet 72m\u00b2grey", 72): ("Carpet 96 sqm grey",) * 2,
