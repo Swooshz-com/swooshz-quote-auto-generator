@@ -129,7 +129,7 @@ class LineCostTest(unittest.TestCase):
             # One section for each line, so that its one row names it.
             lines = [line for section in payload["quote_basis_sections"] for line in without(section["lines"], "pricing_keyword")]
             named = webapp.quote_basis_sections_with_catalog_exact_lines(
-                [{"id": f"section-{line['id']}", "title": line["id"], "lines": [line]} for line in lines],
+                [{"id": f"section-{line['id']}", "title": line["id"], "lines": [{**line, "tag": "Confirm"}]} for line in lines],
                 [{**row, "section": row["source_basis_line_id"]} for row in payload["line_items"]],
                 list(lookup.values()), provider_result=True)
             self.assertTrue(all(line.get("pricing_keyword") for section in named for line in section["lines"]), named)
