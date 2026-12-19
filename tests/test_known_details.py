@@ -910,7 +910,6 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "+8m x 9m carpet, 72 sqm": ("+ 96 sqm carpet, 96 sqm", "+8m x 12m carpet, 96 sqm"),
             "-8m x 9m carpet (72 sqm)": ("- 96 sqm carpet (96 sqm)", "-8m x 12m carpet (96 sqm)"),
             "-8m x 9m carpet - 72 sqm": ("- 96 sqm carpet - 96 sqm", "-8m x 12m carpet - 96 sqm"),
-            "-8m x 9m raised platform, 72 sqm": ("- 96 sqm raised platform, 96 sqm", "-8m x 12m raised platform, 96 sqm"),
             "-(8m x 9m) 72 sqm carpet": ("-(96 sqm) 96 sqm carpet", "-(8m x 12m) 96 sqm carpet"),
             "1,8m x 9m carpet, 72 sqm": ("1, 96 sqm carpet, 96 sqm", "1,8m x 12m carpet, 96 sqm"),
             "1.(8m x 9m) 72 sqm carpet": ("1.(96 sqm) 96 sqm carpet", "1.(8m x 12m) 96 sqm carpet"),
@@ -956,6 +955,11 @@ class KnownDetailsDraftTest(unittest.TestCase):
         near = drafted("8m x 9m, 93 sqm carpet per Known details", "Booth is 92.8 sqm", staff_reply(area=92.8))
         numbers, text = carpet(near["known_details_size_proposal"]["applied"])
         self.assertEqual((numbers[:4], text), ((92.8, "sqm", 92.8, "matched"), "93 sqm carpet per Known details"))
+        # PR 641 G2 M1: the same for a line the catalogue has no item for.
+        platform = drafted("-8m x 9m raised platform, 72 sqm", *sizes[0][:2])["known_details_size_proposal"]["applied"]
+        row = next(row for row in platform["line_items"] if row["source_basis_line_id"] == "carpet")
+        self.assertEqual((row["quantity"], row["unit"], row["status"], row["description"]),
+                         (96, "sqm", "unmatched", "- 96 sqm raised platform, 96 sqm"))
 
     def test_apply_after_a_staff_edit_counts_only_lines_apply_changed(self):
         # #385 L1 (comment 7009812666): staff change the floor line before Apply; Apply keeps their number, and the
