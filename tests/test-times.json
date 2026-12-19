@@ -58,6 +58,8 @@
   "tests/test_cloud_cutover.py": 0.2,
   "tests/test_codeql_boundaries.py": 0.1,
   "tests/test_codeql_diagnostic_privacy.py": 0.0,
+  "tests/test_confirm_again_basis_browser.py": 75.0,
+  "tests/test_confirm_again_browser.py": 155.0,
   "tests/test_confirm_line_order_browser.py": 33.7,
   "tests/test_confirm_undecided_lines_browser.py": 46.8,
   "tests/test_confirmed_quantities.py": 1.8,
