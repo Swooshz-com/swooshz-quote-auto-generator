@@ -12782,6 +12782,10 @@ class LocalSqagStorage:
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(read_quote_session_draft_files(session_id))
 
+    def quote_session_pricing_scope(self, session_id: str) -> str:
+        """The scope a saved quote's pricing receipts are signed in, or "" when there is no such quote."""
+        return pricing_ledger_scope_for_storage(self) if read_quote_session_metadata(session_id) else ""
+
     def delete_quote_session(self, session_id: str) -> bool:
         return delete_quote_session(session_id)
 
@@ -18159,6 +18163,12 @@ class DatabaseSqagStorage:
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(self._read_quote_session_metadata(session_id)[1])
 
+    def quote_session_pricing_scope(self, session_id: str) -> str:
+        """The scope a saved quote's pricing receipts are signed in: its owner's, whoever opens it. "" when this
+        user cannot open the quote or it names no owner."""
+        owner_id = self._quote_session_owner_id(self._read_quote_session_metadata(session_id)[0])
+        return pricing_ledger_scope(self.workspace_id, owner_id) if owner_id else ""
+
     def _publication_version_lock_identities_for_session(
         self, session_id: str
     ) -> tuple[tuple[str, str], ...]:
@@ -21714,7 +21724,9 @@ def normalize_owned_line_item(
     quote_currency: str | None = None,
     reference_authority: dict[str, Any] | None = None,
     catalog_lookup: dict[str, dict[str, Any]] | None = None,
+    keep_blank: bool = False,
 ) -> dict[str, Any] | None:
+    """One row as sent, its price checked; None for a row with no text, price or pricing keyword unless keep_blank."""
     raw = canonicalize_primary_order_fields(raw)
     original_description = raw.get("description")
     display_price = clean_text(raw.get("display_price"))
@@ -21727,7 +21739,7 @@ def normalize_owned_line_item(
     raw_unit = normalize_pricing_unit(raw.get("unit"))
     quantity_parts = row_quantity_parts(raw)
     description = clean_customer_quote_line_text(quantity_parts["text"])
-    if not description and not display_price and not clean_text(raw.get("pricing_keyword")):
+    if not keep_blank and not description and not display_price and not clean_text(raw.get("pricing_keyword")):
         return None
     item: dict[str, Any] = {
         "section": normalize_catalog_section(raw.get("section")),
@@ -21894,7 +21906,9 @@ def normalize_line_items(
     *,
     provider_result: bool = False,
     trusted_input_authorities: dict[str, dict[str, Any]] | None = None,
+    keep_rows: bool = False,
 ) -> list[dict[str, Any]]:
+    """keep_rows (a Duplicate's copy, #445): one row for each row sent, in its words, for a new quote too."""
     raw_items = payload.get("line_items")
     if not isinstance(raw_items, list):
         return []
@@ -21920,7 +21934,7 @@ def normalize_line_items(
     authority_currency = normalize_currency_label(reference_detail.get("currency"))
     authority_digest = reference_detail.get("digest_sha256") if isinstance(reference_detail.get("digest_sha256"), str) else ""
 
-    if commercial_state.get("owned") and not provider_result:
+    if keep_rows or (commercial_state.get("owned") and not provider_result):
         needs_catalog_validation = any(
             isinstance(raw, dict)
             and isinstance(raw.get("pricing_authority"), dict)
@@ -21948,6 +21962,7 @@ def normalize_line_items(
                     reference_authority=authority,
                     catalog_lookup=owned_catalog_lookup,
                     quote_currency=quote_currency_from_payload(payload),
+                    keep_blank=keep_rows,
                 )
             ]
             if item
@@ -25567,9 +25582,13 @@ def pricing_units_share_quantity_basis(source_unit: Any, catalog_unit: Any) -> b
     return bool(basis) and basis == pricing_unit_quantity_basis(catalog_unit)
 
 
+def pricing_ledger_scope(workspace_id: str, user_id: str) -> str:
+    return json.dumps(["database", workspace_id, user_id], separators=(",", ":"))
+
+
 def pricing_ledger_scope_for_storage(storage: Any) -> str:
     if isinstance(storage, DatabaseSqagStorage):
-        return json.dumps(["database", storage.workspace_id, storage.user_id], separators=(",", ":"))
+        return pricing_ledger_scope(storage.workspace_id, storage.user_id)
     return json.dumps(["local"], separators=(",", ":"))
 
 
@@ -25584,7 +25603,7 @@ def pricing_ledger_scope_for_auth_session(auth_session: dict[str, Any] | None) -
     if not workspace_id:
         return ""
     user_id = privacy_safe_tracking_id(platform_user_id_from_auth_session(auth_session), "")
-    return json.dumps(["database", workspace_id, user_id], separators=(",", ":"))
+    return pricing_ledger_scope(workspace_id, user_id)
 
 
 @contextlib.contextmanager
@@ -27105,7 +27124,9 @@ def apply_pricing_selections(
             if same_saved_draft:
                 saved["draft_version"] = quote_session_draft_version(persisted, scope)
         view = PricingLedgerView(effective_pricing_ledger(persisted))
-        line_items = normalize_line_items_for_quote_basis_review(payload, auth_session=auth_session, ledger_view=view)
+        # A Duplicate's rows come back one for one, the lines just granted with their price (#445).
+        line_items = normalize_line_items_for_quote_basis_review(
+            payload, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
         line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
@@ -27113,6 +27134,41 @@ def apply_pricing_selections(
             "selections": outcomes,
             "quote_session": {**saved, "pricing_ledger": public_pricing_ledger(persisted)},
         }
+
+
+def pricing_deferral_receipt_of(row: Any) -> str:
+    """The price-later receipt a row holds, offered or taken up, or ""."""
+    for key in ("unmatched_pricing_offer", "deferred_pricing"):
+        value = row.get(key) if isinstance(row, dict) else None
+        if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value):
+            return value
+    return ""
+
+
+def copied_pricing_offers(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, str]:
+    """A Duplicate's own price-later offers, each by the source quote's receipt it stands in for (#445).
+
+    Only an analysis offers a line to price later, and a receipt holds for its own quote only, so a copy had none.
+    The request names the source quote and its analysis' rows and lines. A row gets a receipt signed for the copy only
+    when this user can open the source, the row's receipt is the one this server signed for that row of the source,
+    and the row passes every check of a new offer against the current pricing reference. No price is granted."""
+    request = payload.get("copied_pricing_offers")
+    if not isinstance(request, dict) or not isinstance(request.get("line_items"), list):
+        return {}
+    session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+    source_id = safe_quote_session_id(request.get("session_id"), "")
+    rows = [row for row in request["line_items"][:QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS] if pricing_deferral_receipt_of(row)]
+    if not rows or not source_id or source_id == safe_quote_session_id(session.get("session_id"), ""):
+        return {}
+    source_scope = quote_session_storage_for_auth_session(auth_session).quote_session_pricing_scope(source_id)
+    if not source_scope:
+        return {}
+    offered = project_deferred_pricing(
+        {**payload, "quote_basis_sections": request.get("quote_basis_sections") or []},
+        rows, auth_session, offer=True, copied_from=(source_scope, source_id),
+    )
+    return {pricing_deferral_receipt_of(row): own["unmatched_pricing_offer"]
+            for row, own in zip(rows, offered) if own.get("unmatched_pricing_offer")}
 
 
 def project_deferred_pricing(
@@ -27124,12 +27180,18 @@ def project_deferred_pricing(
     source_measurements: dict[str, list[Any]] | None = None,
     reference_reader: Callable[..., dict[str, Any] | None] | None = None,
     storage_scope: str | None = None,
+    copied_from: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Bind an explicit pricing deferral to the current unpriced physical row and reference."""
+    """Bind an explicit pricing deferral to the current unpriced physical row and reference.
+
+    copied_from (with offer) is the (scope, session id) of the quote these rows were copied from: a row is offered
+    only when it also holds the receipt this server signed for the same row of that quote."""
     raw_rows = rows if offer else payload.get("line_items")
+    # A copied row is answered with its own offer or none, never with the source's.
+    dropped = {"deferred_pricing"} if copied_from is None else {"deferred_pricing", "unmatched_pricing_offer"}
     rows = [
-        {key: value for key, value in row.items() if key != "deferred_pricing"}
-        if isinstance(row, dict) and "deferred_pricing" in row else row
+        {key: value for key, value in row.items() if key not in dropped}
+        if isinstance(row, dict) and dropped & row.keys() else row
         for row in rows
     ]
     if not isinstance(raw_rows, list):
@@ -27253,9 +27315,15 @@ def project_deferred_pricing(
     accepted = {}
     for row_id in unmatched.intersection(candidates):
         row, raw, context, quantity, basis_identity = candidates[row_id]
-        binding = [scope, session_id, reference["source"], reference["id"], digest, context, quantity, basis_identity]
-        claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-        token = hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        def receipt(owner_scope: str, owner_session_id: str) -> str:
+            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], digest, context, quantity, basis_identity]
+            claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+            return hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        token = receipt(scope, session_id)
+        if copied_from is not None and not hmac.compare_digest(pricing_deferral_receipt_of(raw), receipt(*copied_from)):
+            continue
         if offer:
             accepted[row_id] = {**row, "unmatched_pricing_offer": token}
         elif hmac.compare_digest(raw["deferred_pricing"], token):
@@ -27271,19 +27339,23 @@ def normalize_line_items_for_quote_basis_review(
     keep_rows: bool = False,
 ) -> list[dict[str, Any]]:
     """Rows priced for review. A new quote's rows are rebuilt from its approved Quote Basis lines, as Confirm does;
-    keep_rows (a Duplicate's copy of a saved Output, #445) returns each row sent as one row instead: none is rebuilt
-    from, rewritten by or dropped against the basis. Either way no new price is granted here."""
+    keep_rows (a Duplicate's copy of a saved Output, #445) returns each row as it was sent instead, in the order sent:
+    none is rebuilt from, rewritten by or dropped against the basis, for a new quote or one with its own commercial
+    terms. Either way no new price is granted here: a row is priced only from a grant the quote already holds, and that
+    row takes the name and reference of the catalogue item the grant is for."""
     commercial_state = quote_commercial_state(payload)
     if commercial_state.get("review_required"):
         return []
     if pricing_reference_authority_error(payload, auth_session=auth_session):
         return []
     ledger_view = ledger_view or pricing_ledger_view_for_payload(payload, auth_session)
-    if commercial_state.get("owned"):
-        line_items = normalize_line_items(payload, auth_session=auth_session)
+    if keep_rows or commercial_state.get("owned"):
+        line_items = normalize_line_items(payload, auth_session=auth_session, keep_rows=keep_rows)
         line_items = line_items_with_confirmed_basis_selections(payload, line_items, auth_session=auth_session, ledger_view=ledger_view)
         line_items = line_items_with_pricing_ledger(line_items, ledger_view)
         line_items = project_deferred_pricing(payload, line_items, auth_session)
+        if keep_rows:
+            return line_items
         return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session=auth_session)
     trusted_input_authorities: dict[str, dict[str, Any]] = {}
     trusted_input_items = normalize_line_items(payload, auth_session=auth_session)
@@ -27294,7 +27366,7 @@ def normalize_line_items_for_quote_basis_review(
         provider_result=True,
         trusted_input_authorities=trusted_input_authorities,
     )
-    sections = [] if keep_rows else normalize_quote_basis_sections(
+    sections = normalize_quote_basis_sections(
         payload,
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session),
     )
@@ -27345,6 +27417,8 @@ class LineItemPricing:
 
     line_items: list[dict[str, Any]]
     blocked: dict[str, Any] | None = None
+    # A Duplicate's own price-later offers (copied_pricing_offers); None for every other request.
+    copied_offers: dict[str, str] | None = None
 
 
 def normalized_line_items_answer(payload: dict[str, Any], line_items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -27391,7 +27465,10 @@ def price_line_items(
         ))
     line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session, keep_rows=keep_rows)
     line_items = line_items_for_saved_pricing_reference(resolved_payload, line_items, auth_session)
-    return LineItemPricing([canonicalize_primary_order_fields(row) for row in line_items])
+    return LineItemPricing(
+        [canonicalize_primary_order_fields(row) for row in line_items],
+        copied_offers=copied_pricing_offers(resolved_payload, auth_session) if keep_rows else None,
+    )
 
 
 def normalize_line_items_for_final_brief(
@@ -38233,7 +38310,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(error, status=403)
                 return
             # A damaged selected pack fails closed with a support reference (#375). keep_rows_as_sent: a Duplicate's
-            # copy keeps its source's Output rows as they are (#445); only this route reads it.
+            # copy keeps its source's Output rows as they are and gets price-later offers of its own (#445); only this
+            # route reads it.
             try:
                 pricing = price_line_items(payload, auth_session=auth_session, keep_rows=payload.get("keep_rows_as_sent") is True)
             except SqagStorageAccessError as exc:
@@ -38242,7 +38320,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if pricing.blocked is not None:
                 self.send_json(pricing.blocked, status=400)
                 return
-            self.send_json(normalized_line_items_answer(payload, pricing.line_items))
+            self.send_json({**normalized_line_items_answer(payload, pricing.line_items),
+                            **({"copied_pricing_offers": pricing.copied_offers} if pricing.copied_offers is not None else {})})
             return
 
         if parsed.path == "/api/quote-sessions/pricing-selections":
