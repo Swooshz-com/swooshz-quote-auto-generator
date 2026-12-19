@@ -88,9 +88,9 @@ class UnmatchedLineCostTest(unittest.TestCase):
                 self.assertLess(growth, 4)
 
     def test_the_next_draft_reads_a_changed_reference_afresh(self):
-        def suggested(description, family):
+        def suggested(description):
             [bench, other] = mixed_rows(2)
-            bench.update(description=description, match_terms=[], object_families=[family])
+            bench.update(description=description, match_terms=[], object_families=["bench"])
             other.update(description="nos tall plinth", match_terms=[], object_families=["plinth"])
             line = {**unmatched(0), "text": "curved bench with shelf"}
             scaffold = self.drafts_on([bench, other])
@@ -98,8 +98,9 @@ class UnmatchedLineCostTest(unittest.TestCase):
             return [(match["pricing_keyword"], match["description"]) for match in found.get("possible_pricing_matches", [])]
 
         for _ in range(2):  # The same row ID each time: only the reference's wording changes.
-            self.assertEqual(suggested("nos curved bench", "bench"), [(catalog_prompt.row_id(1), "nos curved bench")])
-            self.assertEqual(suggested("nos round bench", "bench"), [])
+            for description in ("nos curved bench", "nos bench with storage"):
+                self.assertEqual(suggested(description), [(catalog_prompt.row_id(1), description)])
+            self.assertEqual(suggested("nos round bench"), [])
 
 
 class SharedCatalogEvidenceTest(unittest.TestCase):
