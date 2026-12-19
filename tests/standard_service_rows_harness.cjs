@@ -19,7 +19,12 @@ const ignored = new Proxy(function () {}, {
 });
 // A failed step rejects the run, which exits non-zero with the error.
 const finish = (value) => console.log(JSON.stringify(value));
-const ctx = { inputText, TextEncoder, console, finish, elements: new Proxy({}, { get: () => ignored }), document: ignored, window: {},
+// Download Excel and View PDF keep what the page sets on them; every other element ignores it.
+const button = () => ({ title: "", disabled: "", classList: { toggle: () => {} },
+  setAttribute(name, value) { if (name === "aria-disabled") this.disabled = value; },
+  getAttribute(name) { return name === "aria-disabled" ? this.disabled : null; } });
+const buttons = { sideDownloadButton: button(), sideViewPdfButton: button() };
+const ctx = { inputText, TextEncoder, console, finish, buttons, elements: new Proxy({}, { get: (target, key) => buttons[key] || ignored }), document: ignored, window: {},
   quoteTemplatesSettings: ignored, pricingReferenceTemplateTag: ignored };
 vm.createContext(ctx);
 vm.runInContext(constants + "\n" + funcs.join("\n"), ctx);
@@ -38,10 +43,12 @@ const catalogItem = (row) => ({
 });
 const catalogue = [...new Map(input.steps.flatMap((step) => [...(step.adopt?.line_items || []), ...(step.analyse?.draft?.line_items || []), ...(step.reopen?.lineItems || [])])
   .filter((row) => row.catalog_price !== undefined).map((row) => [row.pricing_keyword, catalogItem(row)])).values()];
-const reference = { id: "standard-rows-reference", source: "local", currency: "SGD", digest_sha256: "sha256:" + "a".repeat(64), items: catalogue };
+const reference = { id: "standard-rows-reference", source: "local", currency: "SGD", digest_sha256: "sha256:" + "a".repeat(64), ...input.reference, items: catalogue };
 currentPricingReference = () => reference;
 appIsBusy = () => false;
 collectQuoteCurrency = () => "SGD";
+collectQuoteExchangeRate = () => 1;
+collectTaxDetails = () => ({ label: "GST", rate: 0.09 });
 commitActiveOutputEditor = () => "committed";
 referenceFilesDependencySignature = () => "";
 [
@@ -118,12 +125,12 @@ const setTag = (id, tag) => {
   applyBasisTag(section.id, tag, section.lines.findIndex((line) => line.id === id));
 };
 // A saved draft reopened through the page's own restore, as the saved quotes list and a reload do.
-const reopen = async (saved) => {
+const reopen = async (saved, viewOnly = false) => {
   const restored = await applyQuoteSessionSnapshot({
     version: QUOTE_SESSION_STATE_VERSION, browserRecoveryScope: currentBrowserRecoveryScope(), images: [], quoteBasis: {},
     outputRows: [], originalOutputRows: [], analysisFindings: [], blockingClarificationQuestions: [], pricingMatches: [],
     basisChat: {}, ...saved, lineItems: (saved.lineItems || []).map(priced),
-  }, { forceQuoteView: true });
+  }, { forceQuoteView: true, viewOnly });
   if (restored !== true) throw new Error("the saved draft was not restored");
 };
 // An edit typed into an Output cell, committed by the page's own editor code. Output starts from the priced rows.
@@ -136,17 +143,36 @@ const editOutput = ({ id, field, value }) => {
     denomination: outputPriceDenomination(state.outputRows[index]), staged: false };
   if (commitOutputEditor(editor) !== "committed") throw new Error("the Output edit was not committed");
 };
+// Output as staff read it: the rows as the page saves and sends them, what each Amount cell shows, the status, and
+// for Download Excel and View PDF whether each is off, why, and the messages above the table once it is pressed.
+const outputView = () => {
+  state.activeSidePanel = "output";
+  updateDownloadButton();
+  const press = ({ title, disabled }, pressed) => {
+    state.outputErrors = [];
+    if (disabled === "true") pressed();
+    return { off: disabled === "true", why: title, named: [...state.outputErrors] };
+  };
+  return {
+    lifecycle: state.quoteCommercialLifecycle, review: quoteCommercialReviewRequired(), rows: state.outputRows, line_items: outputRowsToLineItems(),
+    amounts: state.outputRows.map((row) => outputCellDisplayValue(row, "amount")), status: outputHeaderStatus().label,
+    excel: press(buttons.sideDownloadButton, () => sayDownloadBlocked()),
+    pdf: press(buttons.sideViewPdfButton, () => handleViewPdf({ preventDefault: () => {} })),
+  };
+};
 (async () => {
 const steps = [];
 for (const step of input.steps) {
-  if (step.reopen) await reopen(step.reopen);
+  if (step.reopen) await reopen(step.reopen, step.view_only);
   if (step.adopt) await analyse({ draft: step.adopt });
   if (step.analyse) await analyse(step.analyse);
   if (step.tag) setTag(step.tag.id, step.tag.tag);
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
   if (step.edit) editOutput(step.edit);
-  steps.push(view());
+  if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
+  const errorsAfterStep = [...state.outputErrors];
+  steps.push({ ...view(), output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });
 }
 return { steps, rows: STANDARD_SERVICE_ROWS };
 })().then(finish);

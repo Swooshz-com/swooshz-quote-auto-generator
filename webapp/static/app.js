@@ -11644,12 +11644,17 @@ function downloadButtonBlockReason(validation, fileReady) {
 }
 
 // Download Excel or View PDF pressed while it is off: the reason in view, and each row to price above the table.
-function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.downloadFile)) {
+function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.downloadFile), rowsValid = outputRowsValid) {
   // Work in progress shows its own state.
   if (appIsBusy()) return;
-  const validation = outputRowsValid();
+  const validation = rowsValid();
   if (!validation.valid) renderOutputValidationMessages(validation.errors);
-  showBlockedAction(() => downloadButtonBlockReason(outputRowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
+  showBlockedAction(() => downloadButtonBlockReason(rowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
+}
+
+// A PDF already made for these rows opens as it is; Download Excel makes the workbook again on every press.
+function pdfRowsValid() {
+  return outputRowsValid(state.outputRows, { newFile: !pdfFileIsFresh(state.pdfFile) });
 }
 
 function updateDownloadButton() {
@@ -11659,7 +11664,7 @@ function updateDownloadButton() {
   const validation = outputRowsValid();
   const onOutput = state.activeSidePanel === "output";
   const downloadReason = downloadButtonBlockReason(validation, Boolean(freshFile));
-  const pdfReason = downloadButtonBlockReason(validation, Boolean(freshPdfFile));
+  const pdfReason = downloadButtonBlockReason(pdfRowsValid(), Boolean(freshPdfFile));
   const enabled = onOutput && !downloadReason;
   const pdfEnabled = onOutput && !pdfReason;
   if (elements.sideDownloadButton) {
@@ -11874,7 +11879,7 @@ async function closePdfTabIfSessionEnded(opened) {
 async function handleViewPdf(event) {
   event.preventDefault();
   if (elements.sideViewPdfButton.getAttribute("aria-disabled") === "true") {
-    sayDownloadBlocked(() => pdfFileIsFresh(state.pdfFile));
+    sayDownloadBlocked(() => pdfFileIsFresh(state.pdfFile), pdfRowsValid);
     return;
   }
   if (commitActiveOutputEditor() === "blocked") return;
@@ -12941,7 +12946,16 @@ function outputPricingIsDeferred(row) {
     && (row.unit_price_override === "" || row.unit_price_override == null);
 }
 
-function outputRowsValid(rows = state.outputRows) {
+// An Included row the server refuses to export: its Included was given for other words, or before rows kept a price
+// record (an older draft), so it shows "???" (#569). The server checks this only once the quote owns its commercial
+// details: before that the same row still exports. A quote opened to read makes no file, so nothing is asked there.
+function includedRowIsRefused(row) {
+  return row.price_mode === "Included" && quoteCommercialStateIsOwned() && !state.quoteViewOnly
+    && pricingAuthorityPrice(outputPriceAuthority(row)) === null;
+}
+
+// `newFile`: false when the rows are read for a file already made, which opens without the server checking them again.
+function outputRowsValid(rows = state.outputRows, { newFile = true } = {}) {
   const ownedCommercial = typeof quoteCommercialStateIsOwned === "function" && quoteCommercialStateIsOwned();
   const errors = [];
   rows.forEach((row, index) => {
@@ -12952,7 +12966,9 @@ function outputRowsValid(rows = state.outputRows) {
     if (quantity === null || quantity <= 0) {
       errors.push(`${label}: Quantity must be greater than 0.`);
     }
-    if (row.price_mode !== "Included" && !outputPricingIsDeferred(row)) {
+    if (row.price_mode === "Included") {
+      if (newFile && includedRowIsRefused(row)) errors.push(`${label}: Unit price is required. Choose Included again or enter a price.`);
+    } else if (!outputPricingIsDeferred(row)) {
       // A row the server priced holds its price in its authority, which is what Output shows; its cached
       // catalogue price is display only, so a row showing "???" always needs a price here too.
       const authorityPriced = ownedCommercial || Object.hasOwn(row, "pricing_authority");
@@ -13064,7 +13080,8 @@ function rowNeedsManualInput(row = {}) {
   // As outputRowsValid: every row needs a size, an Included one too.
   const quantity = numberOrNull(row.quantity);
   if (quantity === null || quantity <= 0 || !String(row.unit || "").trim()) return true;
-  if (row.price_mode === "Included" || outputPricingIsDeferred(row)) return false;
+  if (row.price_mode === "Included") return includedRowIsRefused(row);
+  if (outputPricingIsDeferred(row)) return false;
   const unitPrice = effectiveOutputUnitPrice(row);
   const hasPricingKeyword = Boolean(String(row.pricing_keyword || "").trim());
   const amountMissing = outputCellDisplayValue(row, "amount") === "???";
@@ -13348,6 +13365,7 @@ function applyOutputIncludedAction(button) {
   state.outputRows[index] = recalculateOutputRow(next);
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   markOutputRowsDirty();
+  renderOutputValidationMessages(outputRowsValid().errors);
   renderPricingMatches(state.outputRows);
   renderMatchSummary({ pricing_matches: state.outputRows });
   syncControlStates();
