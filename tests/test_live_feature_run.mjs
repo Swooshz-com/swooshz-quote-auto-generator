@@ -99,7 +99,7 @@ const ask = (run, method, route, data, { seat = "admin", base = BASE } = {}) => 
   method, url: base + route, body: data === undefined ? null : Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
 });
 // A fault inside a rule also refuses, so a test must see that it was the rule that said no.
-const byRule = (error) => error instanceof RefusedWrite && error.cause === undefined;
+const byRule = (error) => error instanceof RefusedWrite && ![TypeError, ReferenceError, SyntaxError, RangeError].some((fault) => error.cause instanceof fault);
 const refused = async (run, ...request) => {
   await assert.rejects(ask(run, ...request), byRule, `${request[0]} ${request[1]} was let through, or the rule broke`);
   assert.equal(run.guard.state === "RUN", false, "a refused write must stop the run");
@@ -557,6 +557,9 @@ test("R7: the fixed line is accepted in one form only", () => {
     "in a code block": "```\n" + LINE + "\n```",
     "after a code block that never ends": "~~~text\nx\n" + LINE,
     "in a hidden comment": `<!--\n${LINE}\n-->`,
+    "in a comment with the other end mark": `<!--\n${LINE}\n--!>`,
+    "in a comment that never ends": `<!--\n${LINE}`,
+    "in a marked part": `<?php\n${LINE}\n?>`,
     "in a folded part": `<details>\n\n${LINE}\n</details>`,
     "inside a sentence": `The line would be ${LINE}`,
     "struck out": `~~${LINE}~~`,

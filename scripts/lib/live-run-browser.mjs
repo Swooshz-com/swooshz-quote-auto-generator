@@ -89,7 +89,6 @@ class GuardedWindow {
   async prepare() {
     const { context } = this;
     await context.route("**/*", (route) => this.#carry(route));
-    await context.routeWebSocket(/.*/, (socket) => socket.close());
     this.#readOnly(context.request);
     // Steps get a page, and from a page its context. Neither offers another way out from here on.
     for (const name of ["route", "unroute", "unrouteAll", "routeFromHAR", "routeWebSocket", "newCDPSession", "browser", "setExtraHTTPHeaders"]) this.#shut(context, name);
@@ -143,12 +142,11 @@ class GuardedWindow {
     return this.#follow(route, request, response, new URL(to, url)).catch(gone);
   }
 
-  // A redirect is a new request: it is put to the guard again, is only ever a read, and stays on this site.
+  // A redirect is a new request: it is only ever a read, and the guard judges it again, which keeps it on this site.
   async #follow(route, request, response, target) {
     const asRead = READS.has(request.method()) || [301, 302, 303].includes(response.status());
-    if (target.origin !== this.baseUrl || !asRead) {
-      await this.guard.admit(this.record, { method: asRead ? "GET" : request.method(), url: target.href }).catch(() => {});
-      if (!asRead) this.guard.stop("the app redirected a write");
+    if (!asRead) {
+      this.guard.stop("the app redirected a write");
       throw new RefusedWrite("a redirect the run does not follow");
     }
     if (request.resourceType() === "document") {

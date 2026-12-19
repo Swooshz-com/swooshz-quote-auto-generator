@@ -52,7 +52,7 @@ export function readOkLine(body) {
 // Text a person reading the comment on GitHub would not see as a line of it.
 function hidden(lines, at) {
   const before = lines.slice(0, at).join("\n");
-  return lines.some((line) => /<!--|-->|<\/?[a-z]/i.test(line)) || /^ {0,3}(`{3,}|~{3,})/m.test(before);
+  return lines.some((line) => /<[!?/a-z]/i.test(line)) || /^ {0,3}(`{3,}|~{3,})/m.test(before);
 }
 
 export async function readRecordedComment(id) {
