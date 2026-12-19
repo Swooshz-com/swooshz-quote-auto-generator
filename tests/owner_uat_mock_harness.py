@@ -98,7 +98,7 @@ def serve(storage: str) -> int:
     pricing_import = json.loads(scenario_path.read_text(encoding='utf-8')).get('pricing_import') if scenario_path.is_file() else None
     if pricing_import is not None:
         original_gateway = webapp.configured_ai_gateway
-        webapp.configured_ai_gateway = lambda feature, *args, **kwargs: (
+        webapp.configured_ai_gateway = lambda feature='', *args, **kwargs: (
             None if feature == 'pricing_reference_import' else original_gateway(feature, *args, **kwargs))
         webapp.request_openai_pricing_catalog_import = lambda *_args, **_kwargs: webapp.PRICING_IMPORT.admit(pricing_import)
     if storage != 'file':

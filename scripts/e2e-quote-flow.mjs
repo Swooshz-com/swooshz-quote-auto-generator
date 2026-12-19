@@ -235,13 +235,15 @@ const scenarios = {
 
   // A copy has its own files with its source's prices, and its source still has its own: reopened, it holds the same saved
   // prices and gives both its files again. An admin then changes a price in the pricing reference: the
-  // finished quote keeps the prices it was sent with, and a new quote in a newly opened browser takes the new price.
-  // Not checked, because today neither works: a copy made after the change, and a new quote in a browser left open.
+  // finished quote keeps the prices it was sent with, and a new quote in the browser left open takes the price as it is by
+  // the time it is priced, also changed again while its Customer step is filled in. A copy made after the change holds the
+  // finished quote's rows without its catalogue prices, and Confirm gives them the new ones. With the reference in another
+  // currency a copy is refused, and leaves nothing behind.
   "duplicate-and-changed-reference": {
     draft: cannedDraft([carpet(36), counter(2), banner(6), spotlight(5)]),
     async steps(flow) {
-      const build = async (details) => {
-        await flow.run.buildToBasis(flow.page, { details });
+      const build = async (details, atCustomer) => {
+        await flow.run.buildToBasis(flow.page, { details, atCustomer });
         await flow.decideLine("counter", "Include");
         await flow.run.tickOpenLines(flow.page);
         await flow.confirmPricing();
@@ -255,7 +257,7 @@ const scenarios = {
         MANAGEMENT, WASTE,
       ];
       const before = { rows: rows("14.40", "518.40"), subtotal: "1,619.50", tax: "145.76", total: "1,765.26", details: DETAILS, pages: 2 };
-      const after = { rows: rows("18.00", "648.00"), subtotal: "1,749.10", tax: "157.42", total: "1,906.52", details: OTHER_DETAILS, pages: 2 };
+      const after = { rows: rows("19.20", "691.20"), subtotal: "1,792.30", tax: "161.31", total: "1,953.61", details: OTHER_DETAILS, pages: 2 };
       await build(DETAILS);
       await flow.checkQuote(before);
       const sourceId = await flow.quoteId();
@@ -276,9 +278,25 @@ const scenarios = {
       await flow.checkOutput(before);
       await flow.toDashboard();
       await flow.checkCard(sourceId, before);
-      await flow.openBrowser();
-      await build(OTHER_DETAILS);
+      await build(OTHER_DETAILS, () => flow.changeReferenceCost("sqm synthetic carpet tile", "16"));
       await flow.checkQuote(after);
+      await flow.toDashboard();
+
+      const laterCopyId = await flow.duplicate(sourceId);
+      // The finished quotes still count as generated. Their files are not offered while the reference differs.
+      await flow.checkCounts([4, 3, 1], "the copy made after the change, or its source, is counted wrongly");
+      await flow.run.openDashboardQuote(flow.page, laterCopyId);
+      const copied = await flow.page.evaluate(() => state.outputRows.map((row) => [row.description, row.effective_unit_price ?? ""]));
+      assert(JSON.stringify(copied) === JSON.stringify(before.rows.map(([, words]) => [words, words.startsWith("Reception") ? 450 : ""])),
+        "the copy does not hold its source's rows without its catalogue prices", copied);
+      await flow.nextToOutput();
+      await flow.checkQuote({ ...after, details: DETAILS });
+      await flow.toDashboard();
+      await flow.checkCard(sourceId, before);
+
+      await flow.changeReferenceCurrency("USD");
+      await flow.duplicateRefused(sourceId);
+      await flow.checkCounts([4, 4, 0], "a refused duplicate changed the Dashboard's counts");
     },
   },
 

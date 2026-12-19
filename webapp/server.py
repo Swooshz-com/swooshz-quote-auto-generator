@@ -12843,12 +12843,14 @@ class LocalSqagStorage:
             publication_id=publication["id"], run_id=publication["run_id"],
         ) else None
 
-    def quote_session_export_metadata(self, session_id: str, kind: str, *, expected_projection_identity: tuple[Any, ...]) -> dict[str, Any] | None:
+    def quote_session_export_metadata(
+        self, session_id: str, kind: str, *, expected_projection_identity: tuple[Any, ...], require_current_reference: bool = True,
+    ) -> dict[str, Any] | None:
         """Current local path/metadata projection; byte admission remains at delivery."""
         metadata = read_quote_session_metadata(session_id)
         if quote_publication_projection_identity(metadata, self, kind) != expected_projection_identity:
             return None
-        if not quote_session_has_current_v2_publication(metadata, storage=self):
+        if require_current_reference and not quote_session_has_current_v2_publication(metadata, storage=self):
             return None
         path = quote_session_recorded_export_path(session_id, kind, metadata)
         export = metadata["exports"][kind]
@@ -13869,7 +13871,42 @@ class DatabaseSqagStorage:
         detail["source"] = "company"
         return detail
 
-    def save_profile(self, profile: dict[str, Any], *, operation: str | None = None, revision=None) -> dict[str, Any]:
+    def save_profile(
+        self, profile: dict[str, Any], *, operation: str | None = None, revision=None, save_key: str = "",
+    ) -> dict[str, Any]:
+        """Save a profile. A create sent again under the same save_key is the same save: it never makes a second
+        profile, whichever of the two the server finishes first, and answers with the profile it made."""
+        if not save_key:
+            return self._write_profile(profile, operation=operation, revision=revision)
+        if operation != "create" or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", save_key):
+            raise ValueError("Invalid profile save key.")
+        identity = "\x1f".join((self.workspace_id, self.user_id, save_key)).encode("utf-8")
+        profile_id = "profile-" + hashlib.sha256(identity).hexdigest()[:32]
+        try:
+            return self._write_profile(profile, operation=operation, revision=revision, new_id=profile_id)
+        except SqagStorageAccessError as exc:
+            saved = self._profile_saved_as(profile_id, profile) if exc.reason == "profile_collision" else None
+            if saved is None:
+                raise
+            return saved
+
+    def _profile_saved_as(self, profile_id: str, profile: dict[str, Any]) -> dict[str, Any] | None:
+        """The stored profile when it still holds exactly what this save sent, else None."""
+        stored = self._read_payload("sqag_profiles", "profile_id", profile_id)
+        if stored is None or self._is_deleted_profile_payload(stored) or not self.profile_policy.can_update(stored):
+            return None
+        if any(stored.get(key) != profile.get(key) for key in ("label", "description", "defaults")):
+            return None
+        layout = self._prepare_profile_layout_artifact(profile)
+        if layout is not None and configured_artifact_storage_mode() in {"database", "object"}:
+            artifact = self.profile_layout_artifact(profile_id)
+            if artifact is None or artifact["content"] != layout.content:
+                return None
+        return self._public_access_profile(stored)
+
+    def _write_profile(
+        self, profile: dict[str, Any], *, operation: str | None, revision, new_id: str = "",
+    ) -> dict[str, Any]:
         if operation not in {None, "create", "update"}:
             raise ValueError("Invalid profile operation.")
         if operation == "update" and type(revision) is not int:
@@ -13878,7 +13915,7 @@ class DatabaseSqagStorage:
             raise ValueError("Profile access fields cannot be submitted.")
         if operation == "create":
             profile = copy.deepcopy(profile)
-            profile["id"] = "profile-" + secrets.token_hex(16)
+            profile["id"] = new_id or "profile-" + secrets.token_hex(16)
         profile_id = safe_resource_id(profile.get("id") or profile.get("label"), "")
         if not profile_id:
             raise ValueError("Profile id is required and may only contain letters, numbers, dashes, or underscores.")
@@ -33673,6 +33710,7 @@ class QuotePublicationReadView:
                 if artifact and not quote_session_has_current_v2_publication(metadata, storage=self.storage):
                     artifact = None
             if artifact is None:
+                fact["as_generated"] = self.job is None and self._file_is_as_generated(metadata, kind, identity)
                 continue
             # Body bytes never enter the public facts.
             fact.update({
@@ -33680,6 +33718,22 @@ class QuotePublicationReadView:
                 "url": quote_publication_url(metadata["session_id"], kind, identity),
                 "view_url": quote_publication_url(metadata["session_id"], kind, identity, inline=True) if kind == "pdf" else None,
             })
+
+    def _file_is_as_generated(self, metadata: dict[str, Any], kind: str, identity: tuple[Any, ...]) -> bool:
+        """The quote and its stored file are as they were generated; only what Settings holds changed since.
+
+        That is its pricing reference, as a rule. Such a file is not offered, but its quote is still a finished one
+        (project_saved).
+        """
+        if quote_session_has_current_v2_publication(metadata, storage=self.storage):
+            return False
+        if isinstance(self.storage, DatabaseSqagStorage):
+            stored = self.storage._quote_artifact_metadata(metadata["session_id"], kind, expected_projection_identity=identity)
+        else:
+            stored = self.storage.quote_session_export_metadata(
+                metadata["session_id"], kind, expected_projection_identity=identity, require_current_reference=False)
+        export = metadata["exports"][kind]
+        return bool(stored and all(stored.get(key) == export.get(key) for key in ("sha256", "size_bytes")))
 
     def project_saved(
         self, *, include_draft_state: bool = False,
@@ -33707,6 +33761,7 @@ class QuotePublicationReadView:
             public.pop("draft_files", None)
         has_stale = False
         has_available = False
+        as_generated = False
         for kind, filename in QUOTE_SESSION_EXPORT_KINDS.items():
             export = public["exports"].get(kind)
             export = export if isinstance(export, dict) else {}
@@ -33728,8 +33783,9 @@ class QuotePublicationReadView:
             public["exports"][kind] = export
             has_stale = has_stale or stale
             has_available = has_available or eligible
+            as_generated = as_generated or bool(fact.get("as_generated") and not stale)
         public["status"]["draft_modified"] = bool(has_stale and not has_available)
-        public["status"]["quote_generated"] = has_available
+        public["status"]["quote_generated"] = has_available or as_generated
         return public
 
     def project_job(self) -> dict[str, Any]:
@@ -38202,6 +38258,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 revision = payload.get("revision")
                 if operation in {"update", "access"} and type(revision) is not int:
                     raise ValueError("Profile revision is required.")
+                save_key = payload.get("save_key", "")
+                if not isinstance(save_key, str):
+                    raise ValueError("Invalid profile save key.")
                 profile = normalize_profile_payload(payload)
                 if profile_payload_has_layout_artifact(profile):
                     try:
@@ -38218,7 +38277,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                         raise ValueError("Access changes require user-scoped storage.")
                     saved = storage.change_profile_access(profile["id"], payload.get("access"), revision=revision)
                 else:
-                    saved = storage.save_profile(profile, operation=operation, revision=revision)
+                    saved = storage.save_profile(profile, operation=operation, revision=revision, save_key=save_key)
                 append_runtime_telemetry(
                     auth_session,
                     "profile_change",

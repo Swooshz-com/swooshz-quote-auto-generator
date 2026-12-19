@@ -621,6 +621,45 @@ class PublicationProjectionTest(unittest.TestCase):
                     self.assertEqual(s.JOBS[job_id], before)
                     self.generator.assert_called_once()
 
+    def test_a_finished_quote_stays_generated_when_its_pricing_reference_changes(self):
+        for mode, owner, authority_name in (
+            ("local", s, "local_current_publication_authority"),
+            ("database", s, "database_current_publication_authority_for_metadata"),
+        ):
+            with self.subTest(mode=mode), self.case(mode):
+                _job_id, first, _content = self.publish()
+                current = getattr(owner, authority_name)
+
+                def changed(*args, **kwargs):
+                    authority = copy.deepcopy(current(*args, **kwargs))
+                    authority["pricing_reference"]["digest"] = "sha256:" + "f" * 64
+                    return authority
+
+                with mock.patch.object(owner, authority_name, new=changed):
+                    saved = self.storage.get_quote_session(self.session_id)
+                    listed = self.storage.list_quote_sessions()[0]
+                    for answer in (saved, listed):
+                        self.assertTrue(answer["status"]["quote_generated"])
+                        self.assertFalse(answer["status"]["draft_modified"])
+                        for kind in ("xlsx", "pdf"):
+                            # The label only: the file itself is refused as before.
+                            self.assertIsNone(answer["exports"][kind]["url"])
+                            self.assertEqual(answer["exports"][kind]["availability"], "unverified")
+                    for url in self.links(first):
+                        self.assertEqual(self.request(url)[0], 404)
+                    # A file that is not the recorded one is no proof of a finished quote.
+                    reader = "quote_session_export_metadata" if mode == "local" else "_quote_artifact_metadata"
+                    other = None if mode == "local" else {"filename": "quotation.xlsx", "sha256": "0" * 64, "size_bytes": 1}
+                    with mock.patch.object(type(self.storage), reader, return_value=other):
+                        self.assertFalse(self.storage.get_quote_session(self.session_id)["status"]["quote_generated"])
+                self.payload["quote_session"]["draft_state"]["outputRows"][0]["description"] = "Substantively edited row"
+                self.payload["quote_session"]["draft_state"]["outputRevision"] = 1
+                self.storage.create_or_update_quote_session(copy.deepcopy(self.payload))
+                with mock.patch.object(owner, authority_name, new=changed):
+                    edited = self.storage.get_quote_session(self.session_id)
+                self.assertFalse(edited["status"]["quote_generated"])
+                self.assertTrue(edited["status"]["draft_modified"])
+
     def test_invalid_query_and_wrong_kind_deny_before_artifact_fetch(self):
         for mode in ("local", "database", "object"):
             with self.subTest(mode=mode), self.case(mode):

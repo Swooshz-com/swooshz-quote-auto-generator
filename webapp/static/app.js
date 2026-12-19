@@ -1683,6 +1683,7 @@ const BASIS_CHAT_DROPPED_MESSAGE = "The reply to your last Re message was not us
 // A save or delete whose answer, and then the list that would show it, could not be read (#209).
 const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but the profile list could not be read to check. Press Save to check again.";
 const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
+const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.";
 const PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE = "The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
@@ -3129,6 +3130,30 @@ function applyDraftPricingReferenceReview(result = null) {
     review.blocked_identity.source,
   );
   return true;
+}
+
+// The server refused this quote because its pricing reference changed since the quote took it. A quote that holds no price
+// from the old one (its caller knows) goes on with the reference as it is now, read again here (#209). The exchange rate was
+// set for the old currency, so a reference in another currency stays a review, as does every other reason.
+async function takeChangedPricingReference() {
+  const review = state.quoteCommercialReview;
+  if (review?.reason_code !== "pricing_reference_digest_mismatch") return false;
+  const sessionId = state.quoteSessionId;
+  const { id, source } = review.blocked_identity;
+  const before = quoteCommercialSnapshotPricingBasis() || pricingReferenceAuthorityBasis(currentPricingReference());
+  if (!before || before.id !== id || before.source !== source || !await loadProfiles()) return false;
+  const reference = pricingReferenceFromSelectionValue(`${source}::${id}`);
+  if (state.quoteSessionId !== sessionId || pricingReferenceAuthorityBasis(reference)?.currency !== before.currency) return false;
+  const details = collectQuoteDetails(); // read while the review holds: without it, reading checks the old reference again
+  clearQuoteCommercialReview();
+  const snapshot = normalizeQuoteCommercialSnapshot(
+    quoteCommercialSnapshotForDetails(details, { reference, replacePricingAuthority: true }), state.quoteCommercialLifecycle, details);
+  if (snapshot) state.quoteCommercialSnapshot = snapshot;
+  else setQuoteCommercialReview(review.reason_code, id, source);
+  renderQuoteCommercialReviewState();
+  renderProfileOptions();
+  syncControlStates();
+  return Boolean(snapshot);
 }
 
 async function draftPricingReferenceBasisIsCurrent(value = null) {
@@ -6369,6 +6394,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     && !options.sessionId
     && savedState.browserRecoveryScope === currentBrowserRecoveryScope();
   const canRestoreBrowserTransientAuthority = isOwnedBrowserSnapshot && options.suppressAutomaticOperations !== true;
+  const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot && restoredState.activeJob?.type === "basis_chat");
   invalidateAuthorityProfileRequests();
   let rejectedRestoredActiveJob = false;
   state.profileId = typeof restoredState.profileId === "string" ? restoredState.profileId : "";
@@ -6548,7 +6574,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.draftSource = restoredState.draftSource || "";
   state.lastAnalysisMode = normalizeAnalysisMode(restoredState.lastAnalysisMode || restoredState.originalAnalysisSnapshot?.analysis_mode);
   state.pendingAnalysisMode = normalizeAnalysisMode(restoredState.pendingAnalysisMode || state.lastAnalysisMode);
-  const savedBasisChat = canRestoreBrowserTransientAuthority ? restoredState.basisChat : null;
+  const savedBasisChat = canRestoreBasisChat ? restoredState.basisChat : null;
   if (typeof revokeBasisChatRuntimeAuthority === "function") revokeBasisChatRuntimeAuthority();
   state.basisChat = {
     scope: "quote",
@@ -6579,10 +6605,10 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   );
   state.pricingMatches = Array.isArray(restoredState.pricingMatches) ? restoredState.pricingMatches : [];
   state.pricingIssues = [];
-  state.activeJob = options.suppressAutomaticOperations === true && isOwnedBrowserSnapshot
-    ? normalizeActiveJob(analysisKeptForSignIn(restoredState.activeJob), { restoring: true }) : null;
-  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob) && !state.activeJob;
-  if (canRestoreBrowserTransientAuthority && savedBasisChat && Reflect.ownKeys(savedBasisChat).length) {
+  state.activeJob = options.suppressAutomaticOperations === true && isOwnedBrowserSnapshot && !canRestoreBasisChat
+    ? normalizeActiveJob(jobKeptForSignIn(restoredState.activeJob), { restoring: true }) : null;
+  rejectedRestoredActiveJob = options.suppressAutomaticOperations === true && Boolean(restoredState.activeJob) && !state.activeJob && !canRestoreBasisChat;
+  if (canRestoreBasisChat && savedBasisChat && Reflect.ownKeys(savedBasisChat).length) {
     try {
       const detachedActiveJob = restoredState.activeJob === undefined || restoredState.activeJob === null
         ? null : detachedBasisChatAuthorityValue(restoredState.activeJob);
@@ -7269,10 +7295,12 @@ function openProfileNameModal(options = {}) {
 function profilePayloadForLabel(label = "", options = {}) {
   const sourceProfile = options.profile || null;
   const existingProfile = options.existingProfile || null;
-  const profileId = safeProfileId(existingProfile?.id || label, sourceProfile?.id || `profile-${Date.now().toString(36)}`);
+  const profileId = safeProfileId(existingProfile?.id || label, sourceProfile?.id || `profile-${options.saveKey}`);
   const payload = {
     // An import whose name is taken overwrites that profile only after the overwrite question.
     operation: existingProfile ? "update" : "create",
+    // The server makes one profile per key, however often a new profile is sent.
+    ...(existingProfile ? {} : { save_key: options.saveKey }),
     revision: existingProfile?.revision ?? existingProfile?._revision ?? 0,
     id: profileId,
     label,
@@ -7391,6 +7419,7 @@ async function profileSaveAttempt(payload) {
     details: await details(payload.defaults),
     pack: JSON.stringify(payload.pack || null),
     updates: payload.operation === "update" ? { id: payload.id, revision: payload.revision } : null,
+    saveKey: payload.save_key,
     knownIds: new Set(state.companyProfiles.map((profile) => profile.id)),
   };
 }
@@ -7401,6 +7430,16 @@ function profileSavedBy(attempt) {
     ? profile.id === attempt.updates.id && Number(profile.revision ?? profile._revision ?? 0) > attempt.updates.revision
     : !attempt.knownIds.has(profile.id))
     && profile.label === attempt.label && profileDetailsKey(profile.defaults) === attempt.details) || null;
+}
+
+// How a save whose outcome is unknown goes out again under the same name: as the same save, so the server never makes a
+// second profile when the first is still on its way, and over the same profile without asking again while nobody else
+// changed it.
+function profileResendOptions(attempt, label, options) {
+  if (attempt.label !== label) return {};
+  const target = attempt.updates ? existingCompanyProfileForLabel(label, options) : null;
+  return { saveKey: attempt.saveKey, overwriteConfirmed: target !== null && target.id === attempt.updates.id
+    && Number(target.revision ?? target._revision ?? 0) === attempt.updates.revision };
 }
 
 function showProfileSaveFailure(message) {
@@ -7437,10 +7476,10 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
     requestProfileOverwriteConfirmation(safeLabel, { ...options, existingProfile });
     return;
   }
-  const payload = profilePayloadForLabel(safeLabel, { ...options, existingProfile });
+  const payload = profilePayloadForLabel(safeLabel, { ...options, existingProfile, saveKey: options.saveKey || randomQuoteSessionToken() });
   const isImport = options.mode === "import";
   const layoutCopy = profilePackPayloadForSave()?.quotation_layout ? " Layout workbook included." : "";
-  let sendAgain = false;
+  let resend = null;
   state.profileSaveBusy = true;
   state.profileNameError = "";
   renderPresetStatus(`${isImport ? "Importing and saving" : "Saving"} "${safeLabel}"...${isImport ? layoutCopy : ""}`);
@@ -7457,7 +7496,7 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       state.profileSaveUnconfirmed = null;
       const saved = ["label", "details", "pack"].every((key) => unconfirmed[key] === attempt[key]) ? profileSavedBy(unconfirmed) : null;
       if (saved) finishProfileSave(saved, safeLabel, isImport, layoutCopy);
-      sendAgain = !saved;
+      else resend = { ...options, ...profileResendOptions(unconfirmed, safeLabel, options) };
       return;
     }
     const url = "/api/settings/profiles";
@@ -7469,15 +7508,18 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       finishProfileSave(saved, safeLabel, isImport, layoutCopy);
       return;
     }
-    // No answer from the app, or its own failure part way: the profile list says whether the save was done.
-    if ((unread || status >= 500) && !data.page_unloading) {
-      if (!await loadCompanyProfiles()) {
-        state.profileSaveUnconfirmed = attempt;
+    // No answer from the app, its own failure part way, or a profile changed meanwhile: the profile list says whether the
+    // save was done. Without an answer the server may still be saving, so the next press reads the list again first.
+    const inDoubt = (unread || status >= 500) && !data.page_unloading;
+    if (inDoubt || status === 409) {
+      if (inDoubt) state.profileSaveUnconfirmed = attempt;
+      if (!await loadCompanyProfiles() && inDoubt) {
         showProfileSaveFailure(failureMessage(PROFILE_SAVE_UNCONFIRMED_MESSAGE, data));
         return;
       }
-      const saved = profileSavedBy(attempt);
+      const saved = inDoubt ? profileSavedBy(attempt) : null;
       if (saved) {
+        state.profileSaveUnconfirmed = null;
         finishProfileSave(saved, safeLabel, isImport, layoutCopy);
         return;
       }
@@ -7490,8 +7532,9 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
     renderProfileNameModal();
     updatePresetButtons();
     syncControlStates();
+    // Sent only once this pass has ended: that save must run on a free page.
+    if (resend) await saveNamedCompanyProfile(label, resend);
   }
-  if (sendAgain) await saveNamedCompanyProfile(label, options);
 }
 
 async function confirmProfileNameSave() {
@@ -7928,6 +7971,9 @@ async function deleteSelectedPreset() {
       return;
     }
     state.companyProfiles = state.companyProfiles.filter((profile) => safeProfileId(profile.id || profile.label, "") !== preset.id);
+    // The profile of a save still in doubt is deleted with it: saving that name again is a new save.
+    const unconfirmed = state.profileSaveUnconfirmed;
+    if (unconfirmed?.label === preset.name && !unconfirmed.knownIds.has(preset.id)) state.profileSaveUnconfirmed = null;
     state.selectedPresetValue = lastSelectedPresetValue() || "";
     renderPresetOptions();
     renderPresetStatus(status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
@@ -8826,8 +8872,11 @@ function markPricingReferenceDraftChanged() {
   renderPricingReferenceManageStatus(state.pendingPricingReference);
 }
 
+// The id a new pricing reference of this name gets. The same name always gives the same one, also without any ASCII
+// letter or digit, so the server never makes a repeated save twice (#209).
 function pricingReferenceNameId(value = "") {
-  return safeId(value, "");
+  const name = String(value || "").trim();
+  return name ? safeId(name, `pricing-ref-${changeDigest(name.toLowerCase())}`) : "";
 }
 
 function pricingReferenceById(referenceId = "") {
@@ -10817,9 +10866,8 @@ async function savePricingReferenceFromModal(event) {
   startElapsedTimer("pricingReferenceSaveElapsed", saveStartedAt);
   let didSave = false;
   try {
-    const url = "/api/settings/pricing-references";
-    const { ok, data } = ownAnswer(url, await postJson(url, {
-      id: state.editingPricingReferenceId || safeId(name, `pricing-ref-${Date.now().toString(36)}`),
+    const reference = {
+      id: state.editingPricingReferenceId || pricingReferenceNameId(name),
       source: state.editingPricingReferenceSource || "",
       label: name,
       description: result.description || `Imported from ${result.sourceName || "settings upload"}`,
@@ -10828,14 +10876,17 @@ async function savePricingReferenceFromModal(event) {
       items: result.items,
       update_existing: Boolean(state.editingPricingReferenceId),
       editing_reference_id: state.editingPricingReferenceId || "",
-    }, { pricingReferenceOrders: true }), (answer) => ["saved", "unchanged"].includes(answer.status)
-      && typeof answer.pricing_reference?.id === "string" && Boolean(answer.pricing_reference.id));
-    if (!ok) {
+    };
+    const { ok, data, status, unread } = await postPricingReference(reference);
+    // No answer from the app, or its own failure part way: the server says whether it was saved (#209).
+    const stored = !ok && !data.page_unloading && (unread || status >= 500) ? await storedPricingReference(reference) : null;
+    if (!ok && !stored?.saved) {
+      const errors = stored?.unsure ? [failureMessage(PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE, data)] : genericFailureMessages(data);
       state.pricingReferenceSaveBusy = false;
       stopElapsedTimer("pricingReferenceSaveElapsed");
-      rememberPricingReferenceSaveFailure(genericFailureMessages(data));
-      renderPricingReferencePreview({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
-      renderPricingReferenceManageStatus({ ...result, errors: genericFailureMessages(data), error_reference: errorReferenceFrom(data) });
+      rememberPricingReferenceSaveFailure(errors);
+      renderPricingReferencePreview({ ...result, errors, error_reference: errorReferenceFrom(data) });
+      renderPricingReferenceManageStatus({ ...result, errors, error_reference: errorReferenceFrom(data) });
       setPricingReferenceSaveButtonState({
         canSave: Boolean(result?.canSave),
         reason: pricingReferenceSaveBlockReason(result),
@@ -10844,7 +10895,7 @@ async function savePricingReferenceFromModal(event) {
       return;
     }
     didSave = true;
-    const savedReference = data.pricing_reference;
+    const savedReference = ok ? data.pricing_reference : stored.saved;
     // A new or replaced pack keeps the tag its row has; read the tags again rather than guess.
     pricingReferenceTemplateTag.load();
     if (!await loadProfiles()) throw new Error("settings_list_refresh_failed");
@@ -10925,6 +10976,29 @@ async function readPricingReferenceList() {
   const { ok, data } = ownAnswer(url, await getJson(url, { logFetchFailure: false }), (answer) => Array.isArray(answer.pricing_references)
     && answer.pricing_references.every((item) => isPlainObject(item) && typeof item.id === "string" && typeof item.source === "string"));
   return ok ? data.pricing_references : null;
+}
+
+// Saves a pricing reference. Never an answer that is not the app's own.
+async function postPricingReference(reference) {
+  const url = "/api/settings/pricing-references";
+  return ownAnswer(url, await postJson(url, reference, { pricingReferenceOrders: true }), (answer) => ["saved", "unchanged"].includes(answer.status)
+    && typeof answer.pricing_reference?.id === "string" && Boolean(answer.pricing_reference.id));
+}
+
+// Whether the server already holds this pricing reference as it was sent: { saved }, its own copy, or {} when it does
+// not: it is not listed, or still listed as the page had it before the save. unsure: it could not be asked. A pricing
+// reference that is listed and sent as a new one is only compared: the server answers unchanged or refuses it, and
+// writes nothing.
+async function storedPricingReference(reference) {
+  const listed = await readPricingReferenceList();
+  if (!listed) return { unsure: true };
+  const entry = (references) => references.find((item) => item.id === reference.id && (!reference.source || item.source === reference.source));
+  const contents = (item) => JSON.stringify([item.label, item.tax?.label, item.tax?.rate, item.currency, item.digest_sha256]);
+  const now = entry(listed);
+  const before = reference.update_existing ? entry(state.pricingReferences) : null;
+  if (!now || (before && contents(now) === contents(before))) return {};
+  const { ok, data, status, unread } = await postPricingReference({ ...reference, update_existing: false, editing_reference_id: "" });
+  return ok ? { saved: data.pricing_reference } : { unsure: unread || status >= 500 };
 }
 
 async function deleteRepoPricingReference(referenceId, source = "") {
@@ -15735,6 +15809,8 @@ function checkKeptBasisChat(sectionId, lineIndex) {
     void resumeSavedJob();
     return;
   }
+  // The same message, closed with its x, is a new press: said again.
+  renderMessages([], "", { source: "basis_chat" });
   renderMessages([withErrorCode(`Your last Re message was about ${keptBasisChatLine()} and its reply is not read yet. Press Re on that line first.`, "RESULT_NOT_READY")],
     "error", { source: "basis_chat" });
 }
@@ -17516,17 +17592,24 @@ function authenticationRecoveryMarkerPresent() {
   try { return window.localStorage.getItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY)) === "1"; } catch { return true; }
 }
 
-// An analysis goes on while staff sign in again (#209). It comes back as already started, so the page only asks for its
-// result and never starts it. Every other running step is left behind, as staff press it again.
-function analysisKeptForSignIn(activeJob) {
+// An analysis or a Re message goes on while staff sign in again (#209), and the page then only asks for its result: the
+// analysis comes back as already started, and a Re message is never sent again, also one not known to have started.
+// Every other running step is left behind, as staff press it again.
+function jobKeptForSignIn(activeJob) {
+  if (activeJob?.type === "basis_chat") return activeJob;
   return activeJob?.type === "draft" ? { ...activeJob, phase: "running" } : null;
+}
+
+// The Re chat stays open over the sign-in only with its own message still waiting.
+function overlayKeptForSignIn(overlay, activeJob) {
+  return overlay === "basis_chat" && activeJob?.type === "basis_chat" ? overlay : "";
 }
 
 function authenticationRecoveryDraftSnapshot() {
   const snapshot = buildSessionSnapshot();
-  snapshot.activeJob = analysisKeptForSignIn(snapshot.activeJob);
-  snapshot.basisChat = null;
-  snapshot.restorableOverlay = "";
+  snapshot.activeJob = jobKeptForSignIn(snapshot.activeJob);
+  if (snapshot.activeJob?.type !== "basis_chat") snapshot.basisChat = null;
+  snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob);
   snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
   return snapshot;
 }
@@ -17536,8 +17619,10 @@ function finishAuthenticationRecovery() {
   try {
     const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
+    const keptRe = saved?.activeJob?.type === "basis_chat";
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
-      || (saved.activeJob && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running")) || saved.basisChat?.authorityOwner || saved.basisChat?.proposal)) return;
+      || (saved.activeJob && !keptRe && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running"))
+      || (saved.basisChat?.authorityOwner && !keptRe) || saved.basisChat?.proposal)) return;
     if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
@@ -17612,7 +17697,7 @@ async function recoverRequiredAuthentication(status, data = {}) {
         const fileKey = JSON.stringify(fileRecords);
         const basisPromptText = elements.basisChatPrompt?.value;
         const snapshotText = JSON.stringify(buildRecoverySnapshot(snapshot));
-        const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: "" });
+        const workspaceText = JSON.stringify({ ...buildWorkspaceViewSnapshot(), restorableOverlay: snapshot.restorableOverlay });
         window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), snapshotText);
         window.localStorage.setItem(tabRecordKey(WORKSPACE_VIEW_STORAGE_KEY), workspaceText);
         window.localStorage.removeItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY));
@@ -18049,6 +18134,10 @@ function refuseQuoteSessionSave(result, url, saveFailure = null) {
   return null;
 }
 
+function quoteHasRows() {
+  return Boolean(state.lineItems.length || state.outputRows.length || state.quoteBasisSections.length);
+}
+
 async function saveCurrentQuoteSession(options = {}) {
   if (state.quoteViewOnly) return null;
   if (commitActiveOutputEditor({ commit: options.commitEditor !== false }) === "blocked") return null;
@@ -18203,7 +18292,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
-    const session = await saveCurrentQuoteSession({
+    const send = () => saveCurrentQuoteSession({
       quoteGenerated: Boolean(options.quoteGenerated ?? (state.basisConfirmed || state.outputRows.length)),
       includeDraftState: true,
       commitEditor: options.commitEditor !== false,
@@ -18212,6 +18301,13 @@ async function saveQuoteSessionDraftState(options = {}) {
       draftFiles,
       saveFailure: options.saveFailure,
     });
+    let session = await send();
+    // Refused because the pricing reference changed, with no row priced from it yet: sent once more with the reference as
+    // it is now. A caller that made the draft itself makes it again (advanceCustomerStep).
+    if (!session && options.referenceTaken !== true && !quoteHasRows() && await takeChangedPricingReference() && !options.draftState) {
+      draftState = JSON.parse(JSON.stringify(currentQuoteSessionDraftState()));
+      session = await send();
+    }
     if (session) saveSessionState();
     return session;
   })();
@@ -19576,6 +19672,8 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
+  // It holds no price of its source's, so a pricing reference changed since then is taken as it is now.
+  await takeChangedPricingReference();
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   restampCopiedCustomerStepCheckpoint();
   // A source with Output rows: the copy's rows are its Output's, sent in their order. A source without (a re-analysed
@@ -19588,7 +19686,8 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   // against Quote Basis, which once lost a row of a re-analysed quote and every copy's Output wording (#445).
   const normalizePayload = { ...buildLineItemNormalizePayload(), keep_rows_as_sent: true,
     ...copiedPricingOffersRequest(source.originalAnalysisSnapshot, sourceSessionId) };
-  const normalized = await postJson("/api/line-items/normalize", normalizePayload);
+  // A refusal never saves the copy on its own (persistSession).
+  const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false });
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   if (!normalized.ok) return { error: genericFailureMessages(normalized.data || {})[0], neverSaved: true };
   if (!sameLineItemSourceOrder(normalized.data?.line_items, normalizePayload.line_items)) {
@@ -19676,6 +19775,9 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     }
     draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
     draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
+    if (!operationIsCurrent()) return false;
+    // A browser left open may hold the pricing references as they were: the copy is made with them as they are now.
+    await loadProfiles();
     if (!operationIsCurrent()) return false;
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
@@ -20815,8 +20917,15 @@ async function handleDraftBasis(options = {}) {
   }
   const missing = missingDetailFields();
   if (missing.length) {
+    const reason = () => missingDetailsReason("Fill Customer and Quote Company before AI analysis");
+    // Answers that cannot be sent yet stay on screen with their questions.
+    if (state.blockingClarificationQuestions.length) {
+      showBlockedAction(reason, { details: false });
+      syncControlStates();
+      return;
+    }
     setWorkflowStage("details_review");
-    showBlockedAction(() => missingDetailsReason("Fill Customer and Quote Company before AI analysis"));
+    showBlockedAction(reason);
     renderBasisEmptyState("Complete the missing Customer and Quote Company details, then start analysis to draft the quote basis.");
     setDetailsDrawer(true);
     syncControlStates();
@@ -21816,7 +21925,7 @@ function stepNotSaved(saveFailure) {
   return false;
 }
 
-async function advanceCustomerStep(saveFailure) {
+async function advanceCustomerStep(saveFailure, { referenceTaken = false } = {}) {
   if (state.customerStepCheckpointSaveBusy) return false;
   ensureClientQuoteSessionId();
   const checkpoint = customerStepCheckpointForCurrent();
@@ -21832,7 +21941,13 @@ async function advanceCustomerStep(saveFailure) {
       quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
       draftState,
       saveFailure,
+      referenceTaken,
     });
+    // The save took the changed pricing reference for this quote: the step is made again with it, once.
+    if (!saved && !referenceTaken && (customerStepCheckpointForCurrent()?.pricingReferenceDigest || checkpoint.pricingReferenceDigest) !== checkpoint.pricingReferenceDigest) {
+      state.customerStepCheckpointSaveBusy = false;
+      return await advanceCustomerStep(saveFailure, { referenceTaken: true });
+    }
     // A failed save shows once, in the step's own "Quote not saved" dialog (withQuoteStepLoading).
     if (!saved || safeQuoteSessionId(saved.session_id) !== checkpoint.sessionId) return stepNotSaved(saveFailure);
     // An acknowledgement for old Customer inputs must not unlock their replacement.
@@ -23506,7 +23621,7 @@ async function boot() {
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
     if (recoveringAuthentication || newSignIn) {
       clearDashboardOperation();
-      if (workspaceView) workspaceView = { ...workspaceView, restorableOverlay: "" };
+      if (workspaceView) workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, safeSessionJson()?.activeJob) };
     } else dashboardOperation = restoredDashboardOperation();
     if (dashboardOperation) setDashboardLoadingState(true, dashboardOperationLoadingOptions(dashboardOperation));
     try {
@@ -23541,8 +23656,8 @@ async function boot() {
   }
   finishAuthenticationRecovery();
   if (state.activeJob) setDashboardLoadingState(false);
-  // Staff who signed in again during an analysis stay on its quote, where its result or failure shows (#209).
-  const resumesAnalysis = state.activeJob?.type === "draft";
+  // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows (#209).
+  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type);
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);

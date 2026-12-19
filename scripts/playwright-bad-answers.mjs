@@ -5,6 +5,7 @@
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { AnalysisCases, card, outcome, settled } from "./lib/analysis-cases.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("bad-answers");
@@ -21,6 +22,13 @@ const scenario = { raw: {
   line_items: lines.map(({ id, section, text, quantity, unit, keyword }) => (
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
 } };
+
+// A catalogue file for a new pricing reference, and the mock AI's reading of it.
+const newReferenceRows = ["Synthetic display", "Synthetic speaker"].map((description, index) => ({ section: "Synthetic AV", description, unit_hint: "nos",
+  internal_cost: 80 + index, markup_multiplier: 1.25, remarks: index ? ["Synthetic note, kept", "Second note"] : [], aliases: [], category_order: 1, item_order: index + 1,
+  source_row_index: null, warning: null, status: null }));
+const NEW_REFERENCE_CSV = ["Category,Item,Unit,Cost,Markup", ...newReferenceRows.map((row) => `Synthetic AV,${row.description},nos,${row.internal_cost},1.25`)].join("\n");
+scenario.pricing_import = { currency: "SGD", items: newReferenceRows };
 
 const only = process.argv[2] || "";
 const result = { checks: {} };
@@ -380,8 +388,10 @@ async function settingsSaves() {
     await page.locator("#confirmProfileNameButton").click();
     await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
   };
-  // Each step starts with no dialog left open by the one before, and the profiles as the server has them.
+  // Each step starts with no dialog or save in doubt left by the one before, and the profiles as the server has them.
   const fresh = () => page.evaluate(async () => {
+    state.profileSaveUnconfirmed = null;
+    hideProfileOverwriteModal({ force: true });
     hideProfileNameModal({ force: true });
     hideProfileDeleteModal({ force: true });
     await loadProfiles();
@@ -446,18 +456,115 @@ async function settingsSaves() {
       check("profileSavedAnswerAndListLost", said.every((form) => form.open && MAY_BE_SAVED.test(form.error) && / Code: [A-Z_]+\.$/.test(form.error)) && posts === 1
         && !after.open && after.status.startsWith(`Saved "${UNSURE}".`) && await named(UNSURE) === 1, { said, posts, after, stored: await named(UNSURE) });
     });
+    const pressOverwrite = async () => {
+      await page.locator("#confirmProfileNameButton").click();
+      await page.locator("#confirmProfileOverwriteButton").click();
+      await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
+    };
     // Saving over a profile: its new revision shows the save was done.
     await scenarioStep("profileOverwrittenAnswerLost", async () => {
       const revision = async () => (await (await page.request.get(templatesRun.server.baseUrl + "/api/profiles")).json()).company_profiles.find((profile) => profile.label === UNSURE)?.revision;
       const before = await revision();
       await askSave(UNSURE);
-      await answering(PROFILES, "POST", DONE_BUT_LOST.cut200, async () => {
-        await page.locator("#confirmProfileNameButton").click();
-        await page.locator("#confirmProfileOverwriteButton").click();
-        await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
-      });
+      await answering(PROFILES, "POST", DONE_BUT_LOST.cut200, pressOverwrite);
       const after = await saveForm();
       check("profileOverwrittenAnswerLost", !after.open && after.status.startsWith(`Saved "${UNSURE}".`) && await revision() === before + 1 && await named(UNSURE) === 1, { before, after });
+    });
+    // Counts the saves the page sends while body runs, whoever answers them.
+    const sends = async (body) => {
+      let posts = 0;
+      const count = (request) => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/settings/profiles") posts += 1; };
+      page.on("request", count);
+      try { await body(); } finally { page.off("request", count); }
+      return posts;
+    };
+    // "May have been saved", and it was not: one press saves it once, and the page behind is done with it.
+    const onePressSaves = async (name, press, savedAsAsked) => {
+      await scenarioStep(name, async () => {
+        const label = name === "profileNotSavedThenOnePress" ? "Synthetic one press" : UNSURE;
+        await askSave(label);
+        await answering(...LIST, () => answering(PROFILES, "POST", proxyPage(502), press));
+        const first = await saveForm();
+        const posts = await sends(pressSave);
+        await page.waitForTimeout(300);
+        const after = await saveForm();
+        const asked = await page.locator("#profileOverwriteModal").isVisible();
+        check(name, first.open && MAY_BE_SAVED.test(first.error) && posts === 1 && !after.open && !asked && after.status.startsWith(`Saved "${label}".`)
+          && await named(label) === 1 && await savedAsAsked(), { first, posts, after, asked, stored: await named(label) });
+      });
+    };
+    const storedRevision = async (label) => (await (await page.request.get(templatesRun.server.baseUrl + "/api/profiles")).json()).company_profiles.find((profile) => profile.label === label)?.revision;
+    await onePressSaves("profileNotSavedThenOnePress", pressSave, async () => true);
+    const replaced = await storedRevision(UNSURE);
+    await onePressSaves("profileNotOverwrittenThenOnePress", pressOverwrite, async () => await storedRevision(UNSURE) === replaced + 1);
+    // The connection drops while the server is still saving: the list does not show the profile yet. Whichever of the
+    // two sends the server finishes first, it makes one profile.
+    const heldSave = () => {
+      const held = {};
+      held.hold = async (route) => { held.request = { headers: await route.request().allHeaders(), data: route.request().postData() }; return route.abort("connectionreset"); };
+      held.finish = async () => {
+        const answer = await page.request.post(templatesRun.server.baseUrl + "/api/settings/profiles", held.request);
+        held.status = answer.status();
+      };
+      return held;
+    };
+    for (const [name, order] of [["firstSendDoneFirst", "before"], ["firstSendDoneLast", "after"]]) {
+      await scenarioStep(`profileStillSaving:${name}`, async () => {
+        const label = `Synthetic still saving ${order}`;
+        const first = heldSave();
+        await askSave(label);
+        await answering(PROFILES, "POST", first.hold, pressSave);
+        const unsure = await saveForm();
+        if (order === "before") await answering(PROFILES, "POST", async (route) => { await first.finish(); return route.continue(); }, pressSave);
+        else { await pressSave(); await first.finish(); }
+        const after = await saveForm();
+        check(`profileStillSaving:${name}`, unsure.open && first.status === 200 && !after.open && after.status.startsWith(`Saved "${label}".`)
+          && await named(label) === 1 && await shows(label) === 1, { unsure, first: first.status, after, stored: await named(label) });
+      });
+    }
+    // The same, but staff changed the details before the second press: still one profile, and Save asks before it replaces it.
+    await scenarioStep("profileStillSaving:detailsChanged", async () => {
+      const label = "Synthetic still saving changed";
+      const first = heldSave();
+      await askSave(label);
+      await answering(PROFILES, "POST", first.hold, pressSave);
+      await page.locator("#cancelProfileNameButton").click();
+      await page.locator("#quoteCompanyNameEditor").fill("Synthetic changed company");
+      await page.locator("#savePresetButton").click();
+      await page.locator("#profileNameInput").fill(label);
+      await answering(PROFILES, "POST", async (route) => { await first.finish(); return route.continue(); }, pressSave);
+      const refused = await saveForm();
+      await page.locator("#confirmProfileNameButton").click();
+      await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
+      const asked = await page.locator("#profileOverwriteModal").isVisible();
+      check("profileStillSaving:detailsChanged", first.status === 200 && refused.open && /^Failed\..* Code: STATE_CONFLICT\.$/.test(refused.error) && asked && await named(label) === 1,
+        { first: first.status, refused, asked, stored: await named(label) });
+    });
+    // A listed profile is this save only when this save made or changed it. Both were there before, as they were sent.
+    await scenarioStep("profileNotThisSave:unchangedRevision", async () => {
+      const label = "Synthetic saved as it is";
+      await askSave(label);
+      await pressSave();
+      const before = await storedRevision(label);
+      await askSave(label);
+      await answering(PROFILES, "POST", json(200, {}), pressOverwrite);
+      const first = await saveForm();
+      check("profileNotThisSave:unchangedRevision", first.open && first.error.startsWith("Failed.") && await storedRevision(label) === before, { before, after: await storedRevision(label), first });
+    });
+    await scenarioStep("profileNotThisSave:knownBefore", async () => {
+      // A shared profile of the same name and details, as a staff member who may not change it sees it.
+      const label = "Synthetic shared name";
+      await askSave(label);
+      await pressSave();
+      const shared = changed((answer) => ({ ...answer, company_profiles: answer.company_profiles.map((profile) => (
+        profile.label === label ? { ...profile, permissions: { ...profile.permissions, canUpdate: false } } : profile)) }));
+      let first;
+      await answering("**/api/profiles", "GET", shared, () => answering(PROFILES, "GET", shared, async () => {
+        await askSave(label);
+        await answering(PROFILES, "POST", json(200, {}), pressSave);
+        first = await saveForm();
+      }));
+      check("profileNotThisSave:knownBefore", first.open && first.error.startsWith("Failed.") && await named(label) === 1, { first, stored: await named(label) });
     });
     await scenarioStep("profileDeletedAnswerAndListLost", async () => {
       await askDelete(UNSURE);
@@ -617,12 +724,106 @@ async function settingsSaves() {
       check("referenceAlreadyGone", gone(shown), shown);
     });
   };
+  // A new pricing reference, imported from a file. The mock AI answers the import.
+  const newPricingReferences = async () => {
+    const LIST = ["**/api/profiles", "GET", proxyPage(502)];
+    const status = page.locator("#pricingReferenceManageStatus");
+    const held = async (name) => (await stored()).references.filter((reference) => reference.label === name).length;
+    const press = async () => {
+      await page.locator("#pricingReferenceSaveButton").click();
+      await page.waitForFunction(() => !state.pricingReferenceSaveBusy, null, { timeout: 30000 });
+    };
+    const shown = async () => `${await status.innerText()} ${await page.locator("#pricingReferencePreview").innerText()}`.replace(/\s+/g, " ");
+    const importAs = async (name) => {
+      await page.locator("#pricingReferenceImportTab").click();
+      await page.locator("#pricingReferenceFile").setInputFiles([]);
+      await page.locator("#pricingReferenceFile").setInputFiles({ name: "synthetic-new.csv", mimeType: "text/csv", buffer: Buffer.from(NEW_REFERENCE_CSV) });
+      await page.locator("#pricingReferenceName").waitFor({ state: "visible", timeout: 60000 });
+      await page.locator("#pricingReferenceName").fill(name);
+    };
+    const saysSaved = (text) => text.includes("Saved successfully.") && !text.includes("Failed.");
+    for (const [name, answer] of Object.entries(DONE_BUT_LOST)) {
+      await scenarioStep(`referenceNewSavedAnswerLost:${name}`, async () => {
+        const label = `Synthetic import ${name}`;
+        await importAs(label);
+        await answering(`**${REFERENCES}`, "POST", (route) => (route.request().postDataJSON().label === label && !answer.used ? (answer.used = true, answer(route)) : route.continue()), press);
+        const after = await shown();
+        check(`referenceNewSavedAnswerLost:${name}`, saysSaved(after) && await held(label) === 1, { after, stored: await held(label) });
+      });
+    }
+    // The list is lost too: a press asks the server again, and no name makes a second one, also one without a Latin letter.
+    for (const [name, label] of [["latinName", "Synthetic import twice"], ["otherScript", "\u5408\u6210\u76ee\u5f55"]]) {
+      await scenarioStep(`referenceNewNeverTwice:${name}`, async () => {
+        await importAs(label);
+        await answering(...LIST, () => answering(`**${REFERENCES}`, "POST", DONE_BUT_LOST.cut200, press));
+        const first = await shown();
+        await press();
+        const after = await shown();
+        check(`referenceNewNeverTwice:${name}`, /The pricing reference may have been saved, .+ Press Save to check again\./.test(first) && !first.includes("Failed.") && !after.includes("Failed.")
+          && await held(label) === 1, { first, after, stored: await held(label) });
+      });
+    }
+    // Not saved at all: it reads Failed, and the next press saves it.
+    await scenarioStep("referenceNewNotSaved", async () => {
+      const label = "Synthetic import not saved";
+      await importAs(label);
+      await answering(`**${REFERENCES}`, "POST", proxyPage(502), press);
+      const first = await shown();
+      await press();
+      const after = await shown();
+      check("referenceNewNotSaved", first.includes("Failed.") && saysSaved(after) && await held(label) === 1, { first, after, stored: await held(label) });
+    });
+    // An edit the server saved, and one it did not.
+    for (const [name, answer, says] of [["editSaved", DONE_BUT_LOST.cut200, saysSaved], ["editNotSaved", proxyPage(502), (text) => text.includes("Failed.") && !text.includes("Saved successfully.")]]) {
+      await scenarioStep(`referenceEditAnswerLost:${name}`, async () => {
+        await status.locator("[data-pricing-reference-table-open]").click();
+        await page.locator("#pricingReferenceTableBody [data-preview-field='internal_cost']").first().fill(name === "editSaved" ? "81.5" : "82.5");
+        await page.locator("#pricingReferenceTableCloseButton").click();
+        let posts = 0;
+        await answering(`**${REFERENCES}`, "POST", (route) => (posts += 1, posts === 1 ? answer(route) : route.continue()), press);
+        const after = await shown();
+        check(`referenceEditAnswerLost:${name}`, says(after), { posts, after });
+      });
+    }
+  };
   if (!only || only.startsWith("profile")) await profiles();
   if (!only) {
     await page.locator("#backToDashboardButton").click();
     await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
   }
-  if (!only || only.startsWith("reference")) await pricingReferences();
+  if (!only || only.startsWith("reference")) {
+    await pricingReferences();
+    await newPricingReferences();
+  }
+  await page.context().close();
+}
+
+// A quote asks its questions, and its pricing reference is then deleted in Settings: the answers cannot be sent yet. The
+// page says why and the questions stay on screen with their answers, and nothing is started (#209).
+async function questionsStayWithADetailMissing() {
+  const name = "answersWithADetailMissingKeepTheQuestions";
+  if (!name.includes(only)) return;
+  if (only) await templatesRun.seedDatabase(); // the full run has it seeded by now
+  const page = await templatesRun.signedInPage({ address: "198.51.100.250" });
+  await scenarioStep(name, async () => {
+    await new AnalysisCases(templatesRun).askQuestions(page);
+    await page.locator("#settingsButton").click();
+    await page.locator("#settingsPricingTab").click();
+    await page.locator("#pricingReferenceManageTab").click();
+    await page.locator("#deletePricingReferenceSelect").selectOption(await page.evaluate(() => pricingReferenceSelectValue(currentPricingReference())));
+    await page.locator("#deletePricingReferenceButton").click();
+    await page.locator("#confirmPricingReferenceDeleteButton").click();
+    await page.waitForFunction(() => !state.pricingReferenceDeleteBusy && !currentPricingReference(), null, { timeout: 30000 });
+    await page.locator("#pricingReferenceCloseButton").click();
+    let starts = 0;
+    page.on("request", (request) => { starts += request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs" ? 1 : 0; });
+    const question = page.locator("#basisReviewSurface [data-clarification-index]").first();
+    await question.fill("1 metre");
+    await page.locator("#basisReviewSurface button[type=submit]").click();
+    await settled(page);
+    const seen = { ...await card(page), onScreen: await question.isVisible(), answer: await question.inputValue({ timeout: 2000 }).catch(() => ""), ...await outcome(page) };
+    check(name, seen.onScreen && seen.answer === "1 metre" && /Code: PRICING_REFERENCE_UNAVAILABLE\.$/.test(seen.popup) && starts === 0, { seen, starts });
+  });
   await page.context().close();
 }
 
@@ -633,6 +834,7 @@ try {
   await templatesRun.start(scenario, { storage: "sqlite" });
   await quoteTemplates();
   await settingsSaves();
+  await questionsStayWithADetailMissing();
   templatesRun.server.boundary.assertClean();
   result.failed = failed;
   if (failed.length) throw new Error("bad answer checks failed: " + JSON.stringify(failed, null, 1));

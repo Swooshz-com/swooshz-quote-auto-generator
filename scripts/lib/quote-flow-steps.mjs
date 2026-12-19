@@ -305,6 +305,15 @@ export class QuoteFlow {
     await admin.context().close();
   }
 
+  // An admin saves the pricing reference in another currency, its items as they were.
+  async changeReferenceCurrency(currency) {
+    const route = "/api/settings/pricing-references";
+    const { body } = await this.run.api(this.page, "GET", `${route}/synthetic-reference?source=company`);
+    const { id, label, tax, items } = body.pricing_reference;
+    const saved = await this.run.api(this.page, "POST", route, { id, label, tax, items, currency, update_existing: true });
+    assert(saved.status === 200, "the pricing reference was not saved", saved);
+  }
+
   // Does this, and returns what each save it made sent and got: "200 with 2 files".
   async savesOf(action) {
     const saves = [];
@@ -327,6 +336,29 @@ export class QuoteFlow {
     await this.page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
       && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, quoteId, { timeout: 90000 });
     return this.page.evaluate(() => state.dashboardActiveSessionId);
+  }
+
+  // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.
+  async duplicateRefused(quoteId) {
+    const before = await this.page.locator("#dashboardTotalSessions").innerText();
+    await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
+    await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+    await this.page.waitForFunction(() => !document.querySelector("#stepMessagePopup").hidden && !appIsBusy() && !state.quoteSessionRestoreBusy, null, { timeout: 60000 });
+    const said = await this.page.locator("#stepMessagePopup").innerText();
+    assert(said.includes("Code: PRICING_REFERENCE_UNAVAILABLE."), "the refused duplicate does not say why", said);
+    await this.page.reload();
+    await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.activeAppView === "dashboard", null, { timeout: 60000 });
+    same(await this.page.locator("#dashboardTotalSessions").innerText(), before, "a refused duplicate left a quote behind");
+  }
+
+  // Next, from the step a quote opens on, as far as Output.
+  async nextToOutput() {
+    while (await this.page.evaluate(() => state.activeSidePanel) !== "output") {
+      const step = await this.page.evaluate(() => state.activeSidePanel);
+      await this.page.locator("#sideNextButton").click();
+      await this.page.waitForFunction((from) => state.activeSidePanel !== from && !appIsBusy(), step, { timeout: 60000 });
+      await this.idle();
+    }
   }
 
   async toDashboard() {
