@@ -38,7 +38,7 @@ const DETAILS = { customer: "Synthetic Customer", project: "Synthetic Project", 
 const OTHER_DETAILS = { customer: "Another Synthetic Customer", project: "Second Synthetic Project", projectNumber: "SQ-E2E-2", date: "2026-04-15", printedDate: "15 April 2026",
   terms: ["Full synthetic payment in advance"], notes: ["Prices hold for 14 days"] };
 
-// A quote whose price table runs over three pages: [words, quantity, unit, unit price, amount] under each section, priced
+// A quote of three printed pages: [words, quantity, unit, unit price, amount] under each section, priced
 // from the reference. 1.1 with 36 sqm and 1.13 with 6 sqm read alike unless each is read as its own cell.
 const LONG_QUOTE = {
   [FLOORS]: [
