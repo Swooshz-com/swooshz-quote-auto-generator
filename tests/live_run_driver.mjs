@@ -5,13 +5,22 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { chromium } from "playwright";
 import { liveFeatureRun } from "../scripts/live-feature-run.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RELEASE = "a".repeat(40);
 
-// settings: { command: "run"|"clean", baseUrl, work, env, steps?, list?, cap? }
-export async function drive({ command, baseUrl, work, env, steps, list, cap = 1 }, print = console.log) {
+// Chromium as one client of its own for the made-up server, which limits each client's requests per minute.
+const asClient = (address) => ({
+  launch: async (options) => {
+    const browser = await chromium.launch(options);
+    return { newContext: (more) => browser.newContext({ ...more, extraHTTPHeaders: { "X-Forwarded-For": address } }), close: () => browser.close() };
+  },
+});
+
+// settings: { command: "run"|"clean", baseUrl, work, env, address, steps?, list?, cap? }
+export async function drive({ command, baseUrl, work, env, address, steps, list, cap = 1 }, print = console.log) {
   const now = new Date(Math.floor(Date.now() / 1000) * 1000);
   const stamp = (at) => at.toISOString().replace(".000Z", "Z");
   const ok = { schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host: new URL(baseUrl).host, roles: "admin+staff", ai_cap_usd: cap, high_quality: false, expires_at: stamp(new Date(now.getTime() + 3600000)) };
@@ -20,7 +29,7 @@ export async function drive({ command, baseUrl, work, env, steps, list, cap = 1 
   const line = `LIVE-RUN-OK v1 release=${RELEASE} host=${ok.host} roles=admin+staff ai_cap_usd=${cap} high_quality=no expires=${ok.expires_at}`;
   const argv = command === "clean" ? ["clean", "--run", list] : ["run", "--ok", file, ...(steps ? ["--steps", steps] : [])];
   return liveFeatureRun([...argv, "--allow-loopback-http"], {
-    env: { ...env }, print, logs: path.join(work, "live-run"),
+    env: { ...env }, chromium: asClient(address), print, logs: path.join(work, "live-run"),
     readComment: async () => ({ id: 12345, author_association: "MEMBER", created_at: stamp(now), body: `Made up.\n\n${line}\n` }),
     releaseFiles: { requireReviewed: async () => "release", appHash: async () => createHash("sha256").update(fs.readFileSync(path.join(root, "webapp/static/app.js"))).digest("hex") },
   });
