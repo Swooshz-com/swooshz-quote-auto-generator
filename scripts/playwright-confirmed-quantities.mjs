@@ -1,5 +1,5 @@
 // The size staff set or confirm on a line is the size every output holds (tests/fixtures/confirmed-quantity-cases.json):
-// Output, the saved quote, the quote reopened elsewhere, a copy, both workbooks and, but for Output edits, a second
+// Output, the saved quote, the quote reopened elsewhere, a copy, both workbooks and a second
 // Confirm, whatever size the catalogue name, the line's words or an AI reply starts with. Every step is done as staff do
 // it, in the real page.
 // All cases are checked at every stage before the run fails. Synthetic data, mocked AI reply, loopback only, no paid AI.

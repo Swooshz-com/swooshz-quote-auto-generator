@@ -10,7 +10,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const PARTS = ["rowsLoaded", "rowsUnloaded", "basisLoaded", "basisUnloaded"];
+const PARTS = ["rowsLoaded", "rowsUnloaded", "basisLoaded", "basisUnloaded", "reopenedLoaded", "reopenedUnloaded"];
 const part = process.argv[2];
 assert(PARTS.includes(part), "name a part: " + PARTS.join(", "), part);
 const loadCompany = part.endsWith("Loaded");
@@ -112,17 +112,36 @@ const LINES = [
     typed: [["description", "Logo decals"], ["unit_price_override", "20"]], basis: { tag: "Exclude" }, now: null },
   { id: "socket", section: "Synthetic Lighting And AV", text: "nos. synthetic socket point", quantity: 5, unit: "nos",
     excludedFirst: true, basis: { tag: "Include" }, now: { quantity: 5, variant: "catalog" } },
-].map((line) => ({ ...line, keyword: line.section === "Bespoke Works" ? "" : line.section.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-"
-  + line.text.replace(/^(?:sqm|nos\.) /, "").replace(/[^a-z0-9]+/g, "-") }));
-const basisScenario = { basis_chat_reply: true, raw: {
+];
+// A reopened quote whose Quote Basis changed shows the older Output until Confirm. What is typed there (`reopened`) was
+// typed with the line as it is now, so it stays, also in a field the basis changed.
+const REOPENED_LINES = [
+  { id: "spotlight", section: "Synthetic Lighting And AV", text: "nos. synthetic spotlight 3 inch", quantity: 7, unit: "nos",
+    typed: [["quantity", "9"]], basis: { quantity: "12" }, reopened: [["quantity", "15"], ["description", "Small spotlights"]],
+    now: { description: "Small spotlights", quantity: 15 } },
+  { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 4, unit: "nos",
+    reopened: [["quantity", "6"]], now: { quantity: 6, variant: "catalog" } },
+  { id: "table", section: "Synthetic Rentals", text: "nos. synthetic round table", quantity: 2, unit: "nos",
+    typed: [["quantity", "7"]], deleted: true, now: { quantity: 2, description: "nos. synthetic round table" } },
+  { id: "sign", section: "Bespoke Works", text: "Carved timber sign", quantity: 2, unit: "nos",
+    reopened: [["unit_price_override", "60"]], now: { quantity: 2, price: 60 } },
+  { id: "rail", section: "Bespoke Works", text: "Brass handrail", quantity: 3, unit: "nos",
+    typed: [["quantity", "6"]], basis: { quantity: "8" }, reopened: [["description", "Handrail, polished"]],
+    now: { description: "Handrail, polished", quantity: 8 }, named: "Quantity" },
+];
+for (const line of [...LINES, ...REOPENED_LINES]) {
+  line.keyword = line.section === "Bespoke Works" ? "" : line.section.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-"
+    + line.text.replace(/^(?:sqm|nos\.) /, "").replace(/[^a-z0-9]+/g, "-");
+}
+const basisScenario = (list) => ({ basis_chat_reply: true, raw: {
   analysis_findings: [], blocking_clarification_questions: [],
   project: { booth_width: 6, booth_depth: 6, staff_booth_size: { booth_width: null, booth_depth: null, booth_area_sqm: 93, stated: "clear" } },
-  quote_basis_sections: [...new Set(LINES.map((line) => line.section))].map((title) => ({ id: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"), title,
-    lines: LINES.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
+  quote_basis_sections: [...new Set(list.map((line) => line.section))].map((title) => ({ id: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"), title,
+    lines: list.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
       { id, tag: "Include", text, quantity, unit, confidence_pct: 95, pricing_keyword: keyword })) })),
-  line_items: LINES.map(({ id, section, text, quantity, unit, keyword }) => (
+  line_items: list.map(({ id, section, text, quantity, unit, keyword }) => (
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
-} };
+} });
 const revise = async (page, id, reply) => {
   await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, ...reply }));
   const at = await (await run.basisControl(page, id, "[data-basis-quantity-edit]"))
@@ -146,6 +165,12 @@ const changeBasis = async (page, id, { text, unit = null, tag, quantity }) => {
     await box.press("Enter");
     await idle(page);
   }
+};
+
+// What an Output row shows against what its line says it must, or null when it is right.
+const offFrom = (line, [, variant, price, quantity, description, unit, section]) => {
+  const now = { variant, price, quantity, description, unit, section };
+  return Object.entries(line.now).some(([field, value]) => now[field] !== value) ? { expected: line.now, now } : null;
 };
 
 async function basis() {
@@ -188,10 +213,8 @@ async function basis() {
         if (Boolean(line.now) !== Boolean(row)) note(line.id, row || "no row");
         continue;
       }
-      const [, variant, price, quantity, description, unit, section] = row;
-      const now = { variant, price, quantity, description, unit, section };
-      const off = Object.entries(line.now).filter(([field, value]) => now[field] !== value);
-      if (off.length) note(line.id, { expected: line.now, now });
+      const off = offFrom(line, row);
+      if (off) note(line.id, off);
     }
     if (standard(output) !== standardTyped) note("standard services", { typed: standardTyped, now: standard(output) });
     const lineNotice = (line) => line.now && notice.includes(`"${output[line.id]?.[4]}" (${line.named}`);
@@ -222,9 +245,42 @@ async function basis() {
   result.basis = { source: sourceId, copy: copyId };
 }
 
+async function reopened() {
+  const page = await run.signedInPage();
+  await run.buildToBasis(page, { loadCompany });
+  await toOutput(page);
+  const sourceId = await page.evaluate(() => state.quoteSessionId);
+  for (const line of REOPENED_LINES) await type(page, line.id, line.typed || []);
+  await idle(page);
+  await run.openPanel(page, "basis");
+  for (const line of REOPENED_LINES) if (line.basis) await changeBasis(page, line.id, line.basis);
+  await staff.toDashboard(page);
+  await run.openDashboardQuote(page, sourceId);
+  await run.openPanel(page, "output");
+  for (const line of REOPENED_LINES) await type(page, line.id, line.reopened || []);
+  for (const { id } of REOPENED_LINES.filter((line) => line.deleted)) {
+    const index = await page.evaluate((lineId) => state.outputRows.findIndex((row) => row.source_basis_line_id === lineId), id);
+    await page.locator(`[data-output-delete-row="${index}"]`).click();
+    await page.locator("#confirmOutputDeleteButton").click();
+    await idle(page);
+  }
+  await idle(page);
+  await reload(page);
+  for (const [stage, named] of [["Confirm after typing in the reopened Output", true], ["Confirm again", false]]) {
+    const { output, notice } = await confirmAgain(page);
+    const wrong = Object.fromEntries(REOPENED_LINES.map((line) => [line.id, output[line.id] ? offFrom(line, output[line.id]) : "no row"]).filter(([, off]) => off));
+    const message = named ? `"${output.rail?.[4]}" (Quantity)` : "";
+    assert(!Object.keys(wrong).length && (named ? notice.includes(" for " + message + ".") : !notice),
+      stage + ": Output is not what staff typed", { wrong, notice });
+  }
+  result.reopened = { source: sourceId };
+}
+
+const [scenario, steps] = part.startsWith("rows") ? [editedRows, rows]
+  : part.startsWith("basis") ? [basisScenario(LINES), basis] : [basisScenario(REOPENED_LINES), reopened];
 try {
-  await run.start(part.startsWith("rows") ? editedRows : basisScenario);
-  await (part.startsWith("rows") ? rows : basis)();
+  await run.start(scenario);
+  await steps();
   run.finish(result);
 } catch (error) {
   run.fail(error);

@@ -20880,8 +20880,36 @@ class HeldOutput {
   }
 
   static hold() {
-    if (!state.outputRows.length || !state.originalOutputRows.length) return;
-    state.heldOutput = { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() };
+    if (state.outputRows.length && state.originalOutputRows.length) {
+      state.heldOutput = { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() };
+    } else if (state.outputRows.length && state.heldOutput) state.heldOutput = HeldOutput.withTypedSince(state.heldOutput);
+  }
+
+  // A quote reopened before its next Confirm shows the older Output again, the rows held here, and staff can type there
+  // too. What they typed there was typed with the line as it reads now, so it stays; a row deleted there is held no more.
+  static withTypedSince(held) {
+    const [confirmedOf, rowOf] = [held.confirmedRows, state.outputRows].map(copiedSourceRows);
+    const [before, now] = [held.lines, HeldOutput.lines()].map(HeldOutput.byId);
+    const [confirmedNow, linesNow] = [new Map(), new Map()];
+    const rows = held.rows.flatMap((own) => {
+      const row = rowOf(own);
+      if (!row) return [];
+      const id = String(own.source_basis_line_id);
+      const [confirmed, was, line] = [confirmedOf(own), before.get(id), now.get(id)];
+      const [mine, typed] = [own, row].map(HeldOutput.fields);
+      const changed = !confirmed || !was || !line ? [] : Object.keys(HeldOutput.FIELDS).filter((field) => mine[field] !== typed[field] && was[field] !== line[field]);
+      const reads = Object.fromEntries(changed.map((field) => [field, line[field]]));
+      if (changed.length) {
+        confirmedNow.set(confirmed, normalizeOutputRow({ ...confirmed, ...reads }));
+        linesNow.set(was, { ...was, ...reads });
+      }
+      return [row];
+    });
+    return {
+      rows,
+      confirmedRows: held.confirmedRows.map((row) => confirmedNow.get(row) || row),
+      lines: held.lines.map((line) => linesNow.get(line) || line),
+    };
   }
 
   // Called before the new lines are set. Returns whether there was an Output to set aside.
@@ -20905,16 +20933,17 @@ class HeldOutput {
     return { ...held, rows: rows(held.rows), confirmedRows: rows(held.confirmedRows) };
   }
 
+  static byId(lines) {
+    const map = new Map();
+    lines.forEach((line) => line.ids.forEach((id) => map.set(id, map.has(id) ? null : line)));
+    return map;
+  }
+
   constructor(held) {
     this.ownOf = copiedSourceRows(held?.rows);
     this.confirmedOf = copiedSourceRows(held?.confirmedRows);
-    const byId = (lines) => {
-      const map = new Map();
-      lines.forEach((line) => line.ids.forEach((id) => map.set(id, map.has(id) ? null : line)));
-      return map;
-    };
-    this.before = byId(held?.lines || []);
-    this.now = byId(HeldOutput.lines());
+    this.before = HeldOutput.byId(held?.lines || []);
+    this.now = HeldOutput.byId(HeldOutput.lines());
     this.sent = new Map();
   }
 

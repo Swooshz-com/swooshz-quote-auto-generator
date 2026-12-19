@@ -27972,6 +27972,7 @@ function commitActiveOutputEditor(){return "unchanged";}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 
 function extractFunction(name, isAsync = false) {
   const marker = `${isAsync ? "async " : ""}function ${name}(`;
@@ -28225,6 +28226,7 @@ function commitActiveOutputEditor(){return "unchanged";}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -28539,6 +28541,7 @@ function commitActiveOutputEditor(){return "unchanged";}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 
 function extractFunction(name) {
   const marker = `function ${name}(`;
@@ -29013,6 +29016,7 @@ assert.ok(!saveBody.includes("persistLastPricingReferenceSelection(savedReferenc
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 const scenario = JSON.parse(process.argv[1]);
 function extractFunction(name) {
   let start = source.indexOf(`function ${name}(`);
@@ -31921,6 +31925,7 @@ assert.ok(!standardHtml.includes(">High Quality<"));
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 
 function extractFunction(name) {
   const marker = `function ${name}`;
@@ -32797,6 +32802,7 @@ assert.ok(!source.includes('startJob("draft", buildPayload())'));
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
+const HeldOutput = eval("(" + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ")");
 
 function extractFunction(name) {
   const marker = `function ${name}`;
