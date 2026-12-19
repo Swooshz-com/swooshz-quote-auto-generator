@@ -280,7 +280,7 @@ const scenarios = {
     },
   },
 
-  // A long quote: its price table runs over three pages, and every page's lines, amounts and totals are in both files.
+  // A long quote of three pages: its price table runs over two, its totals are on the third, and both files hold them all.
   "several-pages": {
     draft: cannedDraft(longLines.map(({ section, words, quantity, unit, keyword }, index) => ({ id: "line-" + index, section, text: words, quantity, unit, keyword }))),
     catalogueItems: extraFloorings,
@@ -291,7 +291,7 @@ const scenarios = {
       await flow.confirmPricing();
       await flow.checkQuote({
         rows: [...longLines.map(({ section, words, quantity, unit, price, amount }) => [section, words, `${quantity} ${unit}`, price, amount]), MANAGEMENT, WASTE],
-        subtotal: "9,971.50", tax: "897.44", total: "10,868.94", details: DETAILS, pages: 3, tablePages: 3,
+        subtotal: "9,971.50", tax: "897.44", total: "10,868.94", details: DETAILS, pages: 3, tablePages: 2,
       });
     },
   },

@@ -144,10 +144,14 @@ class PrintedLine:
     def __init__(self, middle: float, height: float):
         self.middle, self.height, self.chars = middle, height, []
 
+    def in_order(self) -> list[tuple[float, float, str]]:
+        """From left to right. Letters printed as one joined shape ("ti") share a place, and keep the file's own order."""
+        return sorted(self.chars, key=lambda char: char[0])
+
     def words(self, left: float = float("-inf"), right: float = float("inf")) -> str:
         """The characters that start from left up to right, with a space where the print leaves one."""
         text, end = "", None
-        for start, stop, char in sorted(self.chars):
+        for start, stop, char in self.in_order():
             if left <= start < right:
                 text += (" " if end is not None and start - end > 0.1 * self.height else "") + char
                 end = stop
@@ -156,7 +160,9 @@ class PrintedLine:
     def fields(self, left: float = float("-inf")) -> list[tuple[float, float, str]]:
         """The line's separate pieces (left, right, words) from left: a gap wider than a few spaces ends one."""
         pieces: list[list[float]] = []
-        for start, stop, _char in sorted(char for char in self.chars if char[0] >= left):
+        for start, stop, _char in self.in_order():
+            if start < left:
+                continue
             if pieces and start - pieces[-1][1] <= 0.7 * self.height:
                 pieces[-1][1] = max(stop, pieces[-1][1])
             else:
