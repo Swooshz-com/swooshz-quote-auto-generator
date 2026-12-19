@@ -20,6 +20,7 @@ The PDF also has "lines", the words of each printed line, for a file made with a
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
 import sys
@@ -309,15 +310,14 @@ def printed_lines(page) -> list[PrintedLine]:
 
 def pdf_extras(document) -> list[str]:
     """What a PDF holds outside its printed words: its properties, attached files, bookmarks, and notes or links on a page."""
-    import pypdfium2.raw as pdfium_c
-
     allowed = {"Author": MAKER, "Creator": r"Calc|Microsoft\W+Excel\W.*", "Producer": r"LibreOffice\W.*|Microsoft\W+Excel\W.*",
                "CreationDate": r"D:[\d+\-'Z]+", "ModDate": r"D:[\d+\-'Z]+"}
     extras = [f"property {name}: {value}" for name, value in document.get_metadata_dict().items()
               if value and not re.fullmatch(allowed.get(name, ""), value)]
     extras += ["attached file: " + document.get_attachment(index).get_name() for index in range(document.count_attachments())]
     extras += ["bookmark: " + bookmark.get_title() for bookmark in document.get_toc() if bookmark.get_title() != "Quotation"]
-    return extras + [f"a note or link on page {number}" for number, page in enumerate(document, 1) if pdfium_c.FPDFPage_GetAnnotCount(page)]
+    document.save(copy := io.BytesIO())  # in this copy each page's own list of notes and links is plain, where the file may pack it
+    return extras + ["a note or link on a page"] * (b"/Annots" in copy.getvalue())
 
 
 def read_pdf(path: str) -> dict:

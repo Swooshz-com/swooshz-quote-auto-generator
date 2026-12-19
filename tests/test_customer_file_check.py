@@ -218,7 +218,7 @@ class CustomerFileCheckTest(unittest.TestCase):
             ("none", small_pdf(printer), []),
             ("property", small_pdf(f"/Title({COST})"), ["property Title: " + COST]),
             ("bookmark", small_pdf(outline="/Outlines 5 0 R"), ["bookmark: " + COST]),
-            ("note", small_pdf(page=f"/Annots[<</Type/Annot/Subtype/Text/Rect[1 1 9 9]/Contents({COST})>>]"), ["a note or link on page 1"]),
+            ("note", small_pdf(page=f"/Annots[<</Type/Annot/Subtype/Text/Rect[1 1 9 9]/Contents({COST})>>]"), ["a note or link on a page"]),
         ):
             with self.subTest(fault=fault):
                 document = pypdfium2.PdfDocument(content)
