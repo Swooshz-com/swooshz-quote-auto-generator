@@ -21038,6 +21038,7 @@ class HeldOutput {
       ids: [...new Set([line.id, line.source_line_item_id].map((id) => String(id || "")).filter(Boolean))],
       ...HeldOutput.fields({ ...line, section: section.title || section.id, description: basisLineRowText(line) }),
       pricing_keyword: String(line.pricing_keyword || ""),
+      text: String(line.text || "").trim(),
     })));
   }
 
@@ -21250,9 +21251,10 @@ class HeldOutput {
     return Boolean(this.confirmedOf(built)) && !this.ownIds.has(id) && !this.held.again?.includes(id);
   }
 
-  // Reset Draft on Output still has the row.
+  // Any change of the line brings the row back, also words of it that Output does not show. Reset Draft on Output has it.
   deletedRow(built) {
-    if (this.changedSince(HeldOutput.idOf(built)).size) return { row: built, confirmed: built, replaced: ["Deleted row"] };
+    const id = HeldOutput.idOf(built);
+    if (this.changedSince(id).size || this.before.get(id).text !== this.now.get(id).text) return { row: built, confirmed: built, replaced: ["Deleted row"] };
     return { row: null, confirmed: built, replaced: [] };
   }
 
