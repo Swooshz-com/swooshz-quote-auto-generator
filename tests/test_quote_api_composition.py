@@ -27,10 +27,12 @@ import zipfile
 from tests import quote_steps_support as support
 from tests import test_quote_result_storage as result_test
 from tests import test_runtime_privilege_contract as runtime
+from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
 from tests.test_generate_quote import cell_value
-from tests.test_quote_steps import timed_out
+from tests.test_quote_steps import deferral_draft, timed_out
 from tests.test_quote_upload_storage import create_body
 from tests.test_s3_client_retry_config import isolated_aws_environment, synthetic_env
+from webapp import api_projection
 from webapp import quote_api_composition as composition
 from webapp import quote_api_details as details
 from webapp import quote_service as qs
@@ -606,8 +608,8 @@ class ComposedCases:
 
     @staticmethod
     def real_render(command, **kwargs):
-        """The real generator on the app's own brief. Service lines carry no catalogue price yet, so each
-        gets a made-up one here; nothing else in the brief changes."""
+        """The real generator on the app's own brief. The fixture's analysis gives no measured unit, so its lines
+        have no catalogue price and each gets a made-up one here; nothing else in the brief changes."""
         path = Path(command[command.index("--brief") + 1])
         brief = json.loads(path.read_text(encoding="utf-8"))
         brief.pop("_pricing_authority_enforced")
@@ -616,6 +618,27 @@ class ComposedCases:
             line.pop("pricing_authority", None)
         path.write_text(json.dumps(brief), encoding="utf-8")
         return support.real_generator(command)
+
+    def test_a_straight_through_quote_prices_the_catalogue_line_it_matched(self):
+        # 12 sqm at the reference's 20.00 is 240.00; the other line has no catalogue row. The grants'
+        # own cases are in tests/test_service_price_grants.py.
+        def reply(request):
+            return FixtureHttpResponse(responses_envelope(
+                json.loads(request.data)["model"], json.dumps({**deferral_draft(), "analysis_findings": []})))
+        with self.composed() as h, support.real_provider_path(h.world, reply) as provider:
+            h.generator = support.real_generator
+            rid = self.create(h, client=CLIENT, project=PROJECT)
+            self.assertTrue(h.assembly.runner.run_once())
+            record = h.world.request(rid)
+            self.assertEqual((record.state, provider.sends), ("completed", 1))
+            cell, _texts = self.printed(h, rid)
+            self.assertEqual([cell(ref) for ref in ("B24", "C24", "E24", "C28", "E28")],
+                             ["12 sqm", "Workspace printed graphics", "240.0",
+                              "Synthetic raised platform", "Price to be discussed"])
+            priced = record.json("priced_json")
+            money = api_projection.estimate_money(priced["outcome"], priced["line_items"], currency="SGD", tax=None)
+            self.assertEqual([(line["price_status"], line["price"]["amount"]) for line in money["lines"]],
+                             [("priced", "240.00"), ("deferred", None)])
 
     def test_client_text_saved_in_the_profile_never_prints_on_a_clients_quote(self):
         # A staff profile import keeps the file's defaults whole, so a profile can hold another client's text.

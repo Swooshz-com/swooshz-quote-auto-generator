@@ -550,8 +550,8 @@ the owner-approved CI lane.
   open at any batch send), worker deaths never
   calling twice, export pricing refusals, export reruns after a generator
   crash or storage error, and unmapped results raising. The real
-  generator case pins today's limit: without confirmed catalogue prices the
-  export asks for confirmation. The budget rows "service draft step", "service
+  generator case pins that an analysis with no measured unit gives no catalogue
+  price, so the export asks for confirmation. The budget rows "service draft step", "service
   price step" and "service export step" count each step's database work, with
   no connection open during the paid analysis or while the generator runs.
   The SQLite export budget includes one statement and one transaction end
@@ -1890,6 +1890,27 @@ rejection) is `answered`; no response, a cut-off, oversized or badly framed
 response is `no_answer`. `tests.test_quote_ai_spend`
 `test_send_outcome_and_usage_leave_the_staff_attempts_byte_identical` keeps the
 staff ledger unchanged.
+
+## Quote service catalogue price grants
+
+After a change to `webapp/service_price_grants.py`, the analysis seal, the size
+estimates (AI, re-ask or booth-size rule), the pricing ledger or the service price and export
+steps, run `python -m unittest tests.test_service_price_grants tests.test_quote_steps
+tests.test_quote_api_composition`. One canned AI reply runs through the real
+analysis, pricing cores and generator to the stored workbook, with fixed expected
+amounts: a straight-through quote prices its matched line and leaves the other to
+be discussed; a size the AI estimated in its first reply, the size re-ask predicted
+or the booth-size rule set gets no price and the quote stops for a person, while
+staff keep that match; the rows equal the staff normalize
+route's; pricing again after a price edit or a reference switch uses only the list
+it runs on; an item that list no longer has (the line back in its measured unit),
+a list holding the line's name twice, an item the line's words contradict, a line
+not included, another client's item id, an invented id and a price the AI wrote
+give no price; a changed stored price, grant or seal prints nothing; a line the
+price job returned no row for stops the export; and a price job whose reference is
+gone is refused. The composition case repeats the
+straight-through quote on PostgreSQL. No v1 operation is served, so browser and
+owner UAT are not required.
 
 ## Quotation API service price and export
 

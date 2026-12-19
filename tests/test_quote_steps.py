@@ -893,9 +893,10 @@ class StepsCases:
                 world.runner.run_once()
             self.assertEqual(outcome(world, rid), ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
 
-    def test_real_generator_leaves_unconfirmed_catalogue_prices_for_a_person(self):
-        # Staff confirm catalogue prices into a quote session's pricing ledger; a service request has
-        # none yet (slice E), so its rows stay unmatched and the real generator asks for confirmation.
+    def test_real_generator_leaves_ungranted_catalogue_prices_for_a_person(self):
+        # This stand-in analysis gives no measured unit, so the price job grants no catalogue price
+        # (`tests/test_service_price_grants.py` covers the grants) and the real generator asks for
+        # confirmation.
         with self.world() as world:
             world.fixture.generator.side_effect = sup.real_generator
             rid = priced(world)
