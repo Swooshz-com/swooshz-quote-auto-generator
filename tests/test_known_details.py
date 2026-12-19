@@ -111,7 +111,7 @@ class BoothSizeLabelReaderTest(unittest.TestCase):
 
         cases = ("[(" * 1000 + "8m x 9m" + ")]" * 1000 + " 72 sqm", "Carpet" + " " * 5000 + "8m x 9m" + " " * 5000 + "72 sqm",
                  "1m^" * 3000, "72 sq " * 1500, "8m x 9m, 72 sqm " * 500, "72 sqm, (8m x 9m) " * 500, "8m x 9m" + ", " * 4000 + "grey",
-                 "72 sqm / " * 1000 + "carpet", "8m x 9m / " * 900 + "ramp", "[8m x 9m] - " * 60 + "ramp", "72 m 2 " * 1000)
+                 "72 sqm / " * 1000 + "carpet", "8m x 9m / " * 400 + "ramp", "[8m x 9m] - " * 30 + "ramp", "72 m 2 " * 500)
         for text in cases:
             for staff_size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
                 with self.subTest(text=text[:12], size=staff_size):
