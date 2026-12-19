@@ -477,7 +477,7 @@ class CatalogRowEvidence:
         return frozenset(frozenset(sequence) for sequence in sequences if sequence)
 
 
-class DetailFamilyOverlap:
+class DetailFamilyEvidence:
     """How one detail's words meet every object family of a catalogue, read once for all its rows."""
 
     def __init__(
@@ -534,7 +534,7 @@ class CatalogEvidence:
         self._supplied = bool(catalog_items)
         self._rows = {id(item): CatalogRowEvidence(item) for item in catalog_items or [] if isinstance(item, dict)}
         self._wording: dict[tuple[Callable[[Any], Any], str], Any] = {}
-        self._overlaps: dict[tuple[frozenset[str], frozenset[str]], DetailFamilyOverlap] = {}
+        self._details: dict[tuple[frozenset[str], frozenset[str]], DetailFamilyEvidence] = {}
 
     @classmethod
     def of(cls, catalog_items: list[dict[str, Any]] | CatalogEvidence | None) -> CatalogEvidence:
@@ -617,11 +617,11 @@ class CatalogEvidence:
         """The object families of every row that shares the selected row's ID."""
         return selected.families | self._families_by_id.get(selected.identity, set())
 
-    def family_overlap(self, detail_tokens: set[str], full_detail_tokens: set[str]) -> DetailFamilyOverlap:
+    def detail_evidence(self, detail_tokens: set[str], full_detail_tokens: set[str]) -> DetailFamilyEvidence:
         key = (frozenset(detail_tokens), frozenset(full_detail_tokens))
-        if key not in self._overlaps:
-            self._overlaps[key] = DetailFamilyOverlap(self._families, *key)
-        return self._overlaps[key]
+        if key not in self._details:
+            self._details[key] = DetailFamilyEvidence(self._families, *key)
+        return self._details[key]
 
 
 def catalog_family_evidence_tokens(
@@ -699,7 +699,7 @@ def catalog_detail_matches_other_catalog_object_family(
                 detail_text=primary,
             )
 
-    return evidence.family_overlap(detail_tokens, full_detail_tokens).names_other_family(
+    return evidence.detail_evidence(detail_tokens, full_detail_tokens).names_other_family(
         own_families, selected_reference_established=selected_reference_established,
     )
 

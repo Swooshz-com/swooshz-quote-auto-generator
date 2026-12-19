@@ -150,7 +150,7 @@ class SharedCatalogEvidenceTest(unittest.TestCase):
         quote_line["description"] = "nos white wall"
         self.assertTrue(quote_engine.catalog_line_contradicts_item("black panel", quote_line, catalog_items=shared))
 
-    def test_family_overlap_follows_the_rule_family_by_family(self):
+    def test_detail_evidence_follows_the_rule_family_by_family(self):
         def rule(families, own, detail, full, established):
             """The rule as one comparison of the detail with each family of the other rows."""
             for family in families - own:
@@ -172,8 +172,8 @@ class SharedCatalogEvidenceTest(unittest.TestCase):
             families = frozenset(some(3) for _ in range(self.random.randint(0, 5))) - {frozenset()}
             own = frozenset(self.random.sample(sorted(families, key=sorted), min(len(families), self.random.randint(0, 2))))
             detail, full, established = some(4), some(2), self.random.random() < 0.5
-            overlap = quote_engine.DetailFamilyOverlap(families, detail, full)
-            answer = overlap.names_other_family(own, selected_reference_established=established)
+            evidence = quote_engine.DetailFamilyEvidence(families, detail, full)
+            answer = evidence.names_other_family(own, selected_reference_established=established)
             self.assertEqual(answer, rule(families, own, detail, full, established), (families, own, detail, full, established))
             answers.append(answer)
         self.assertGreater(min(answers.count(True), answers.count(False)), 500)
