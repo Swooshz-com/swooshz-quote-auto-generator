@@ -325,10 +325,20 @@ commit SHA of the same action, so Dependabot updates still pass).
 - Budgets: 900 seconds of test time per leg and 300 seconds per file, with a
   larger budget for a named file only with its reason in `tests/test-times.json`;
   each `Validate app` work job has a 25-minute timeout.
-- Refresh the times: download the six `python-test-report-N` artifacts of a
-  run whose legs all passed (a run with a leg over its budget is never green)
-  and copy each file's `seconds` into `tests/test-times.json`. A new
+- Refresh the times: take the ten latest runs of `main` and its merge trains
+  whose legs all passed (a run with a leg over its budget is never green),
+  download their `python-test-report-N` artifacts, and write each file's slowest
+  `seconds` over those runs into `tests/test-times.json`, with the run ids in
+  `source`. Never copy one run's numbers: the same file can take 350 s in one run
+  and 600 s in the next (`tests/test_runtime_privilege_contract.py`), and a plan
+  made from a fast run puts a leg near its budget in a slow one. A leg's planned
+  seconds are then what it takes when all its files are slow together. A new
   test file runs without being measured; measure it when a leg nears its budget.
+- Tests that read the local test server wait up to `LOCAL_READ_LIMIT_SECONDS`
+  (`tests/test_webapp.py`), because a CI runner can stall a request that saves
+  something for several seconds. `local_http_get_bytes` and
+  `local_http_get_json` print every thread's stack and the wait to the leg's log
+  when an answer takes over 3 s: read it to tell a stalled runner from a slow app.
 - Locally, `python scripts/ci_test_shard.py --shard 1 --of 1` runs the whole
   suite as one leg with the same report.
 
