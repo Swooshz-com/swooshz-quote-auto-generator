@@ -155,10 +155,15 @@ try {
   same(await standardTags(page), DECIDED, "Modify did not reopen the decisions on the standard service rows");
   for (const [name, reply] of Object.entries({ "failed analysis": { raw: { not: "an analysis" } }, "only a question": onlyAQuestion })) {
     const before = await page.evaluate(() => JSON.stringify(state.quoteBasisSections));
+    await run.openPanel(page, "basis");
+    const cardBefore = await card(page);
     await run.setScenario(reply);
     await startReAnalyse(page);
-    await page.waitForFunction(() => state.workflowStage === "ready_to_analyze" && !appIsBusy(), null, { timeout: 90000 });
+    await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 30000 });
+    await page.waitForFunction(() => !appIsBusy() && !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 90000 });
     await idle(page);
+    // The card shows the quote's lines again without a refresh (#209).
+    same(await card(page), cardBefore, `${name}: the card does not show the quote as it was`);
     for (const where of ["on the page", "after a refresh"]) {
       if (where === "after a refresh") await reload(page);
       same(await standardTags(page), DECIDED, `${name}, ${where}: the standard service rows lost their decisions`);

@@ -1,0 +1,310 @@
+// An AI job the page keeps when an answer about it goes wrong (#209). A kept analysis is found again by Re-Analyse in the
+// clarification questions, after a refresh where the page cannot tell its files apart, and after staff sign in again
+// while it runs. A Re message keeps its job through server errors. Every case counts the job starts and AI calls.
+// Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import fs from "node:fs/promises";
+import path from "node:path";
+import { signIn } from "./internal-password-browser-test.mjs";
+import { AnalysisCases, JOB_STATUS, aiFailedJob, basisArrived, card, json, line, outcome, proxyPage, reply, said, sameCard, settled } from "./lib/analysis-cases.mjs";
+import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+
+const run = new SyntheticQuoteRun("analysis-kept");
+const cases = new AnalysisCases(run, process.argv[2] || "");
+const { result, failed } = cases;
+const testCase = cases.testCase.bind(cases);
+const quoteReady = cases.quoteReady.bind(cases);
+const START = "**/api/jobs";
+const MOST_SAVES_PER_BROWSER = 24;
+
+async function keptAnalysis() {
+  const FILES_CHANGED = /files or details changed after the last analysis started/;
+  // Re-Analyse in the questions step, nothing changed: the kept analysis is read, with no note and no third analysis.
+  await testCase("reAnalyseInTheQuestionsUsesTheKeptAnalysis", async (page, starts) => {
+    const limit = await cases.answeredToLimit(page, "1 metre");
+    await page.locator("#analyseAgainButton").click();
+    await page.waitForFunction(() => !elements.analysisConfirmModal.hidden || state.isAnalysisRunning || state.lineItems.length, null, { timeout: 20000 });
+    const pressed = await outcome(page);
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 30000 }).catch(() => {});
+    await settled(page);
+    const after = await outcome(page);
+    return { ok: limit.job === starts[1] && !pressed.confirmOpen && !FILES_CHANGED.test(pressed.popup) && basisArrived(after), detail: { limit, pressed, after } };
+  }, { expectedStarts: 2 });
+  // An answer typed over in the questions is a change: the kept analysis, made from the old answer, is not used.
+  await testCase("reAnalyseInTheQuestionsReadsTheTypedAnswer", async (page, starts, sent) => {
+    const limit = await cases.answeredToLimit(page, "1 metre");
+    await page.locator("#basisReviewSurface [data-clarification-index]").first().fill("3 metres");
+    await page.locator("#analyseAgainButton").click();
+    await page.waitForFunction(() => !elements.analysisConfirmModal.hidden || state.lineItems.length, null, { timeout: 20000 });
+    const pressed = await outcome(page);
+    if (pressed.confirmOpen) await page.locator("#analysisConfirmStartButton").click();
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 });
+    await settled(page);
+    const answers = JSON.parse(sent.at(-1)).payload.blocking_clarification_questions.map((question) => question.answer);
+    return { ok: limit.job === starts[1] && pressed.confirmOpen && FILES_CHANGED.test(pressed.popup) && answers.join() === "3 metres"
+      && (await outcome(page)).lines.includes(line.id), detail: { limit, pressed, answers } };
+  }, { expectedStarts: 3 });
+
+  // A refresh keeps the job when there is nothing to compare: one the earlier build started holds no digest of its
+  // inputs, and a file whose content has not loaded yet cannot be told apart. The saved copy is changed as the page opens.
+  const copies = {
+    jobWithoutDigest: () => {
+      for (const key of Object.keys(localStorage).filter((name) => name.startsWith("swooshz_quote_session_v2:"))) {
+        const saved = JSON.parse(localStorage.getItem(key));
+        if (!saved?.activeJob) continue;
+        delete saved.activeJob.inputSignature;
+        localStorage.setItem(key, JSON.stringify(saved));
+      }
+    },
+    fileNotToldApart: () => {
+      for (const key of Object.keys(localStorage).filter((name) => name.startsWith("swooshz_quote_session_v2:"))) {
+        const saved = JSON.parse(localStorage.getItem(key));
+        if (!saved?.activeJob) continue;
+        saved.images.forEach((image) => { image.content_fingerprint = ""; });
+        localStorage.setItem(key, JSON.stringify(saved));
+      }
+      IDBFactory.prototype.open = () => { throw new Error("Synthetic file store not ready"); };
+    },
+  };
+  for (const [name, change] of Object.entries(copies)) {
+    await testCase(`refreshKeepsAJobItCannotCompare:${name}`, async (page, starts) => {
+      const release = await cases.holdStatus(page);
+      await cases.start(page);
+      await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+      const digest = await page.evaluate(() => state.activeJob.inputSignature);
+      await page.addInitScript(change);
+      // The server's own copy of the files is not there yet either.
+      await page.route(/\/api\/quote-sessions\/[^/?]+(\?.*)?$/, (route) => (route.request().method() === "GET" ? route.abort("connectionreset") : route.fallback()));
+      await page.reload();
+      await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+      const resumed = await page.evaluate(() => ({ job: state.activeJob?.id || "", saved: state.activeJob?.inputSignature || "", now: analysisInputSignature(state.activeJob?.analysisMode) }));
+      release();
+      await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+      const after = await outcome(page);
+      return { ok: Boolean(digest) && (name === "jobWithoutDigest" ? !resumed.saved : resumed.saved === digest && !resumed.now) && resumed.job === starts[0]
+        && after.lines.includes(line.id) && after.items > 0 && !after.job && !FILES_CHANGED.test(after.popup), detail: { digest, resumed, after } };
+    });
+  }
+}
+
+// The session ends while an analysis runs: staff sign in again in the same tab and its result arrives on the quote.
+async function signInDuringAnAnalysis() {
+  const signInAgain = async (page) => {
+    await signIn(page, run.server.baseUrl);
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+  };
+  const onQuote = (page) => page.evaluate(() => state.activeAppView);
+  for (const [name, { refresh = false, finish, again = false }] of Object.entries({
+    whileItRuns: {}, refreshedPage: { refresh: true }, failedMeanwhile: { finish: aiFailedJob("ERR-0000ABCD"), again: true } })) {
+    await testCase(`signInKeepsTheAnalysis:${name}`, async (page, starts) => {
+      const before = again ? await quoteReady(page) : null;
+      const release = await cases.holdStatus(page, finish);
+      if (again) await cases.reAnalyse(page);
+      else await cases.start(page);
+      await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+      await page.context().clearCookies();
+      // The page goes to sign-in by itself; a refresh gets the server's own "Sign in required" page.
+      if (refresh) {
+        await page.reload();
+        await page.getByText("Sign in required").waitFor({ timeout: 30000 });
+      } else await page.waitForURL((url) => url.pathname === "/login", { timeout: 30000 });
+      await signInAgain(page);
+      const resumed = await outcome(page);
+      release();
+      await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+      await settled(page);
+      const after = await outcome(page);
+      const view = await onQuote(page);
+      const left = again ? sameCard(before, await card(page)) && /Reference: ERR-0000ABCD\./.test(after.popup) : basisArrived(after);
+      return { ok: resumed.running && resumed.job === starts.at(-1) && view === "quote" && left, detail: { resumed, after, view } };
+    }, { expectedStarts: again ? 2 : 1 });
+  }
+  // The server no longer knows the job: staff are told, the quote stays, and the page starts nothing by itself.
+  await testCase("signInKeepsTheAnalysis:jobGone", async (page) => {
+    const before = await quoteReady(page);
+    await cases.holdStatus(page);
+    await cases.reAnalyse(page);
+    await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+    await page.context().clearCookies();
+    await page.waitForURL((url) => url.pathname === "/login", { timeout: 30000 });
+    await page.unroute(JOB_STATUS);
+    await page.route(JOB_STATUS, json(404, { error: "Not found" }));
+    await signInAgain(page);
+    await said(page);
+    await settled(page);
+    const after = await outcome(page);
+    return { ok: sameCard(before, await card(page)) && !after.job && /^AI analysis failed\./.test(after.popup), detail: { after } };
+  }, { expectedStarts: 2 });
+}
+
+async function reMessages() {
+  const replacement = { text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null };
+  const lineOf = (page, index = 0) => page.locator("#basisReviewSurface [data-revise-section]").nth(index);
+  const openRe = async (page) => {
+    await quoteReady(page);
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify(replacement));
+    await lineOf(page).click();
+    await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#basisChatPrompt").fill("should be red");
+  };
+  const chat = (page) => page.evaluate(() => ({ job: state.activeJob?.type || "", text: elements.basisChatMessages.innerText,
+    typing: Boolean(document.querySelector("[data-basis-chat-typing]")), proposal: state.basisChat.proposal?.replacement_line?.text || "",
+    apply: !elements.basisChatProposalActions.hidden && !elements.basisChatApplyButton.disabled }));
+  const answered = async (page) => {
+    await page.waitForFunction(() => !elements.basisChatProposalActions.hidden && !elements.basisChatApplyButton.disabled
+      || state.basisChat.completionNotice?.kind === "error", null, { timeout: 60000 }).catch(() => {});
+    return chat(page);
+  };
+  const arrived = (seen) => seen.apply && !seen.job;
+  const statusAnswers = { serverError500: json(500, { status: "failed", errors: ["Synthetic server error"] }), gateway502: proxyPage(502), proxyPage200: proxyPage(200) };
+  for (const [name, answer] of Object.entries(statusAnswers)) {
+    await testCase(`reKeepsItsJob:${name}`, async (page) => {
+      await openRe(page);
+      let bad = 0;
+      await page.route(JOB_STATUS, (route) => (bad < 2 ? (bad += 1, answer(route)) : route.continue()));
+      await page.locator("#basisChatSendButton").click();
+      const seen = await answered(page);
+      return { ok: bad === 2 && arrived(seen), detail: { bad, seen } };
+    }, { expectedStarts: 2, expectedCalls: 1 });
+  }
+  // The server had the message, and its answer to the start was a gateway's.
+  await testCase("reKeepsItsJob:lostStartAnswer", async (page) => {
+    await openRe(page);
+    await page.route(START, async (route) => { await route.fetch(); await proxyPage(502)(route); });
+    await page.locator("#basisChatSendButton").click();
+    const seen = await answered(page);
+    return { ok: arrived(seen), detail: { seen } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  const UNREAD = /^The AI reply about "\[ sqm synthetic carpet tile \]" could not be read\. It may still be running\. .+ Code: RESULT_NOT_READY\.$/;
+  const popup = (page) => page.evaluate(() => (document.querySelector("#stepMessagePopup")?.hidden === false ? document.querySelector("#stepMessagePopup").innerText.trim() : ""));
+  // Whether staff can carry on: nothing runs, and these controls work.
+  const usable = (page) => page.evaluate(() => !appIsBusy()
+    && ["#sideNextButton", "#sideBackButton", "#analyseAgainButton", "#backToDashboardButton", "#settingsButton"].every((id) => !document.querySelector(id).disabled));
+  // The message is sent, the chat closed while its reply is awaited, and the status answers stay bad up to the limit.
+  const closedToLimit = async (page) => {
+    await page.route(JOB_STATUS, proxyPage(502));
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running", null, { timeout: 30000 });
+    await page.locator("#basisChatCloseButton").click();
+    await page.waitForFunction(() => document.querySelector("#stepMessagePopup")?.hidden === false || state.basisChat.completionNotice?.kind === "error", null, { timeout: 25000 }).catch(() => {});
+    const limit = { popup: await popup(page), usable: await usable(page), job: (await chat(page)).job };
+    await page.unroute(JOB_STATUS);
+    return limit;
+  };
+  const told = (limit) => UNREAD.test(limit.popup) && limit.usable && limit.job === "basis_chat";
+  // The chat is closed: the popup says so, the page works, and Re on that line shows the message and reads its reply.
+  await testCase("reAtTheLimitWithTheChatClosed:carryOnThenRe", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    if (limit.usable) {
+      await run.openPanel(page, "customer");
+      await run.openPanel(page, "basis");
+    }
+    await lineOf(page).click();
+    const after = await answered(page);
+    return { ok: told(limit) && arrived(after) && after.text.includes("should be red") && !await popup(page) && await usable(page), detail: { limit, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // Still no answer when it is checked again, now after a refresh: the page says so again and is free again.
+  await testCase("reAtTheLimitWithTheChatClosed:refreshedAndStillNoAnswer", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    await page.route(JOB_STATUS, proxyPage(502));
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#stepMessagePopup")?.hidden === false, null, { timeout: 40000 }).catch(() => {});
+    const again = { popup: await popup(page), usable: await usable(page), job: (await chat(page)).job };
+    await page.unroute(JOB_STATUS);
+    await lineOf(page).click();
+    const after = await answered(page);
+    return { ok: told(limit) && told(again) && arrived(after), detail: { limit, again, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // The quote changes first: staff are told the reply is not used, and a new message can be sent on the line.
+  const DROPPED = /^The reply to your last Re message was not used/;
+  const canSendAgain = async (page) => {
+    await lineOf(page).click();
+    await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
+    return page.evaluate(() => !elements.basisChatPrompt.disabled && !elements.basisChatSendButton.disabled && !state.activeJob);
+  };
+  await testCase("reAtTheLimitWithTheChatClosed:lineChanged", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    if (limit.usable) await run.tag(page, line.id, "Exclude");
+    const said = await popup(page);
+    return { ok: told(limit) && DROPPED.test(said) && await canSendAgain(page), detail: { limit, said } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // Re-Analyse takes its place: the page stays locked while that runs, as always, and its result arrives.
+  await testCase("reAtTheLimitWithTheChatClosed:reAnalysed", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    const release = await cases.holdStatus(page);
+    if (limit.usable) await cases.reAnalyse(page);
+    const said = await popup(page);
+    await page.waitForFunction(() => state.activeJob?.phase === "running", null, { timeout: 30000 });
+    const locked = !await usable(page);
+    release();
+    await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+    await settled(page);
+    const after = await outcome(page);
+    return { ok: told(limit) && DROPPED.test(said) && locked && after.lines.includes(line.id) && !after.job && await canSendAgain(page), detail: { limit, said, locked, after } };
+  }, { expectedStarts: 3, expectedCalls: 2 });
+  // Re on another line would drop the kept message without a word, so it names the line to check first.
+  await testCase("reAtTheLimitWithTheChatClosed:anotherLine", async (page) => {
+    const two = reply();
+    two.raw.quote_basis_sections[0].lines.push({ ...two.raw.quote_basis_sections[0].lines[0], id: "counter", text: "nos. synthetic counter", quantity: 1, unit: "nos", pricing_keyword: "" });
+    await run.setScenario(two);
+    try { await openRe(page); } finally { await run.setScenario(reply()); }
+    const limit = await closedToLimit(page);
+    await lineOf(page, 1).click();
+    const other = { popup: await popup(page), open: await page.locator("#basisChatOverlay.is-open").isVisible() };
+    if (other.open) await page.locator("#basisChatCloseButton").click();
+    await lineOf(page).click();
+    const after = await answered(page);
+    return { ok: told(limit) && !other.open && /"\[ sqm synthetic carpet tile \]".+Press Re on that line first/.test(other.popup) && arrived(after), detail: { limit, other, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // No answer up to the limit: the chat says so and keeps the job, and a refresh reads the reply. Nothing is sent again.
+  await testCase("reKeepsItsJob:atTheLimitThenRefresh", async (page) => {
+    await openRe(page);
+    await page.route(JOB_STATUS, proxyPage(502));
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => /The AI reply about .+ could not be read/.test(elements.basisChatMessages.innerText)
+      || state.basisChat.completionNotice?.kind === "error", null, { timeout: 60000 });
+    const limit = { ...await chat(page), usable: await usable(page), canSend: await page.locator("#basisChatSendButton").isEnabled() };
+    await page.unroute(JOB_STATUS);
+    await page.reload();
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+    const after = await answered(page);
+    return { ok: limit.job === "basis_chat" && limit.usable && !limit.canSend && !limit.typing && /Code: RESULT_NOT_READY\./.test(limit.text) && arrived(after), detail: { limit, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // Refreshed before the start was answered, and the first lookup meets a server error.
+  await testCase("reKeepsItsJob:lookupAfterRefresh", async (page) => {
+    await openRe(page);
+    let sent = null;
+    const reached = new Promise((resolve) => { sent = resolve; });
+    await page.route(START, async (route) => { await route.fetch(); sent(); });
+    await page.locator("#basisChatSendButton").click();
+    await reached;
+    let bad = 0;
+    await page.route(JOB_STATUS, (route) => (bad < 1 ? (bad += 1, proxyPage(502)(route)) : route.continue()));
+    await page.reload();
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+    const after = await answered(page);
+    return { ok: bad === 1 && arrived(after), detail: { bad, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+}
+
+try {
+  // The server reads at its start that a Re message is answered from basis-chat-reply.json.
+  await run.start({ ...reply(), basis_chat_reply: true });
+  await keptAnalysis();
+  await signInDuringAnAnalysis();
+  await reMessages();
+  const saves = run.saves.totals();
+  if (!process.argv[2]) cases.check("savesStayUnderTheLimit", run.saves.most() <= MOST_SAVES_PER_BROWSER, saves);
+
+  result.failed = failed;
+  if (failed.length) throw new Error("analysis-kept checks failed: " + JSON.stringify(failed, null, 1));
+  run.finish(result);
+} catch (error) {
+  console.log(JSON.stringify(result, null, 2));
+  run.fail(error);
+} finally {
+  await run.close();
+}
