@@ -322,7 +322,7 @@ class PublicationProjectionTest(unittest.TestCase):
         headers = self.headers() or {}
         headers.update({"Content-Type": "application/json", "Idempotency-Key": job_id})
         headers[s.configured_csrf_header_name()] = s.csrf_token_for_cookie_header(headers.get("Cookie", ""))
-        connection = http.client.HTTPConnection(*self.runner.server.server_address[:2], timeout=3)
+        connection = http.client.HTTPConnection(*self.runner.server.server_address[:2], timeout=existing.LOCAL_READ_LIMIT_SECONDS)
         try:
             connection.request("POST", "/api/generate", body=json.dumps(self.payload), headers=headers)
             response = connection.getresponse()
