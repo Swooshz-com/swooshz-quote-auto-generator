@@ -54,10 +54,12 @@ messages current by hand.
   reason).
 - **With:** `scripts/live-feature-run.mjs` (runbook steps 8.2 and 8.6), which
   has steps for the core lines, makes its own items and takes them away again.
-  Its `lines.md` has one row per line and role. `NOT RUN` with "no step of this
-  run covers it" is a line to do by hand; "does not cover" beside a pass names
-  the part of that line still to do by hand. It reads the tables below, so a
-  line it has a step for cannot be renumbered or lose that role unnoticed.
+  Its `lines.md` has one row per line and role. `NOT RUN` means that the run
+  did not do that line. Look for "not covered:" beside a pass: it names the
+  part of that line the run did not do. On the copy of live the agent does both
+  by hand. On live nobody does: the runbook (step 8.6) says what is recorded.
+  The run reads the tables below, so a line it has a step for cannot be
+  renumbered or lose that role unnoticed.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs

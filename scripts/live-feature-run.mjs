@@ -10,6 +10,7 @@
 //        --db-guard is needed on the copy of live, as for scripts/rehearsal-check.mjs.
 // clean  takes away what an earlier run left, from its list file. It needs no OK and can be run again.
 //
+// All runs and clean-ups of one OK share one AI ledger, in _logs/live-run/ai-ledgers/ of this computer's main checkout.
 // Sign-ins come from the environment only. The admin sign-in is the owner's saved one; the staff one is the test staff
 // sign-in. Without the staff sign-in the staff lines are NOT RUN. Everything is written under _logs/live-run/<tag>/.
 // Exit code: 0 all well, 1 something failed or is left behind, 2 the run did not start.
@@ -19,13 +20,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { signIn } from "./internal-password-browser-test.mjs";
-import { loadBudget } from "./lib/ai-budget.mjs";
 import { RunAi } from "./lib/live-run-ai.mjs";
 import { LiveRunBrowser } from "./lib/live-run-browser.mjs";
 import { Checklist } from "./lib/live-run-checklist.mjs";
 import { CleanUp, listAll } from "./lib/live-run-clean-up.mjs";
 import { LiveRunGuard } from "./lib/live-run-guard.mjs";
 import { RunItems } from "./lib/live-run-items.mjs";
+import { OkLedger } from "./lib/live-run-ledger.mjs";
 import { readRecordedComment, ReleaseFiles, ReleaseOk } from "./lib/live-run-ok.mjs";
 import { AppPage, must } from "./lib/live-run-page.mjs";
 import { CORE_STEPS, DELETE_STEPS, NotRun, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step, StepKit } from "./lib/live-run-steps.mjs";
@@ -38,14 +39,16 @@ const RATE_LIMIT_MS = 61000;
 const STAFF_LIVE = { email: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL", password: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD" };
 const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD" };
 // Read from git before a run: none of these may differ from the release, or from what was merged since.
-// This is every script the run loads.
-export const RUN_FILES = ["scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
+// This is every script the run loads or starts, the checklist that says which lines there are, and the drawing it uploads.
+export const RUN_FILES = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py", "scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
   ...["ai-budget", "artifact-checks", "basis-click-probe", "live-cases", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
-  ...["ai", "browser", "checklist", "clean-up", "guard", "items", "ok", "page", "steps"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
+  ...["ai", "browser", "checklist", "clean-up", "guard", "items", "ledger", "ok", "page", "steps", "view"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
+// Every sign-in a script of this repository takes. Windows does not tell capitals from small letters in these names.
+const SIGN_IN_NAME = /^(SWOOSHZ_SQAG|SQAG_REHEARSAL)_.*LOGIN_(EMAIL|PASSWORD)$/i;
 const FLAGS = { run: ["--ok", "--steps", "--db-guard"], clean: ["--run"] };
 
 export function parseArgs(argv, env = process.env) {
-  const secrets = Object.entries(env).filter(([name, value]) => /^(SWOOSHZ_SQAG|SQAG_REHEARSAL)_.*LOGIN_(EMAIL|PASSWORD)$/.test(name) && value.length >= 4).map(([, value]) => value);
+  const secrets = Object.entries(env).filter(([name, value]) => SIGN_IN_NAME.test(name) && value.length >= 4).map(([, value]) => value);
   if (argv.some((arg) => secrets.some((secret) => arg.includes(secret)))) throw new UsageError("a credential was passed as an argument; credentials come from the environment only");
   const [command, ...rest] = argv;
   if (!Object.hasOwn(FLAGS, command)) throw new UsageError("say run or clean");
@@ -68,19 +71,25 @@ function addressOf(host, { allowLoopbackHttp }) {
   return `${allowLoopbackHttp ? "http" : "https"}://${host}`;
 }
 
-// The sign-ins for this host. Taken out of the environment, so nothing started later inherits them.
-function takeLogins(env, baseUrl) {
+// Takes every sign-in out of the environment, before git, gh, the browser or a steps file starts and could inherit one.
+function takeSignIns(env) {
+  const taken = {};
+  for (const name of Object.keys(env).filter((key) => SIGN_IN_NAME.test(key))) {
+    taken[name.toUpperCase()] = env[name];
+    delete env[name];
+  }
+  return taken;
+}
+
+// The sign-ins for this host, of those taken.
+function loginsFor(taken, baseUrl) {
   const names = { admin: loginNames("live-readonly", baseUrl), staff: new URL(baseUrl).hostname.includes("rehearsal") ? STAFF_REHEARSAL : STAFF_LIVE };
   const logins = {};
   for (const [seat, { email, password }] of Object.entries(names)) {
-    if (env[email] && env[password]) logins[seat] = { email: env[email], password: env[password] };
-    else if (env[email] || env[password]) throw new UsageError(`set both ${email} and ${password}, or neither`);
+    if (taken[email] && taken[password]) logins[seat] = { email: taken[email], password: taken[password] };
+    else if (taken[email] || taken[password]) throw new UsageError(`set both ${email} and ${password}, or neither`);
   }
   if (!logins.admin) throw new UsageError(`set ${names.admin.email} and ${names.admin.password}`);
-  for (const { email, password } of [...Object.values(names), STAFF_LIVE, STAFF_REHEARSAL, loginNames("live-readonly", "https://live.invalid")]) {
-    delete env[email];
-    delete env[password];
-  }
   return { logins, staffMissing: logins.staff ? "" : `the test staff sign-in is not set up (${names.staff.email})` };
 }
 
@@ -96,6 +105,8 @@ export function withoutPrivate(value, logins) {
 // One run or one clean-up: the browser, the signed-in pages and what is written about them.
 class LiveFeatureRun {
   #logins;
+  // What steps are not given: each page's own signed-in browser.
+  #windowOf = new Map();
 
   constructor({ guard, items, ai, browser, out, logins, staffMissing, wait, print }) {
     Object.assign(this, { guard, items, ai, browser, out, staffMissing, wait, print });
@@ -107,40 +118,51 @@ class LiveFeatureRun {
   say(value) { return withoutPrivate(value, Object.values(this.#logins)); }
 
   async openPage(seat) {
-    const app = await AppPage.open(await this.browser.open(seat), this.out);
+    const window = await this.browser.open(seat);
+    const app = await AppPage.open(window.steps, this.out);
+    this.#windowOf.set(app, window);
     this.pages.push(app);
     return app;
   }
 
+  windowOf(app) { return this.#windowOf.get(app); }
+
   // Signs in, then has the guard check who that is before the window may write.
   async enter(app) {
-    const { email, password } = this.#logins[app.window.record.seat.name];
+    const window = this.windowOf(app);
+    const seat = window.record.seat.name;
+    const { email, password } = this.#logins[seat];
     for (let attempt = 1; ; attempt += 1) {
       app.limited = false;
       try {
-        await signIn(app.page, app.window.baseUrl, email, password);
+        await signIn(app.page, window.baseUrl, email, password);
         break;
       } catch {
-        if (!app.limited || attempt === 2) throw new Error(`the ${app.window.record.seat.name} sign-in did not work`);
+        if (!app.limited || attempt === 2) throw new Error(`the ${seat} sign-in did not work`);
         await this.wait(RATE_LIMIT_MS);
       }
     }
-    await this.guard.checkSignIn(app.window.record);
+    await this.guard.checkSignIn(window.record);
     return app;
   }
 
   async signIn(seat) { return this.enter(await this.openPage(seat)); }
 
   async takeAway() {
-    for (const { window } of this.pages) for (const page of window.context.pages()) await page.close().catch(() => {});
+    for (const window of this.#windowOf.values()) await window.closePages();
     await this.guard.startCleanUp();
+    // Before the quotes go: what their AI calls cost can be read only while they are there.
+    await this.ai.settle().catch(() => {});
+    if (this.ai.ledger?.summary().within_cap === false) this.print("Paid AI: a cost was not reported, or the total is over the OK's cap. No more paid AI may run under this OK.");
     const cleanUp = new CleanUp({ guard: this.guard, items: this.items, windows: this.windows, wait: this.wait });
     await cleanUp.run();
     const check = await cleanUp.check().catch((error) => ({ not_checked: this.say(error) }));
     this.guard.end();
     const left = cleanUp.left.map((item) => ({ ...item, reason: this.say(item.reason) }));
-    const ok = !left.length && !check.not_checked && !check.missing_by_this_run.length && !check.still_there.length && check.default_template_same;
+    const ok = cleanUp.isDone(check);
     for (const item of left) this.print(`Left behind: ${item.kind.replace("_", " ")} ${item.name ?? item.id} (${item.reason})`);
+    for (const item of check.not_proved_ours ?? []) this.print(`New since the run began, and it may be the run's: ${item.kind.replace("_", " ")} ${item.id}. A person must look.`);
+    for (const item of check.not_seen ?? []) this.print(`Not there, but its save was never answered: ${item.kind.replace("_", " ")} ${item.name ?? item.id}. Run the clean command later to look again.`);
     if (!ok) this.print("Clean-up is not complete. Run it again with the clean command.");
     return { ok, removed: cleanUp.removed, left, ...check };
   }
@@ -161,7 +183,8 @@ class StepRunner {
     const notRun = (reason) => checklist.record(item, seat, { result: "NOT RUN", reason });
     if (!app) return notRun(live.staffMissing);
     if (this.#stopped) return notRun(`the run had stopped: ${live.say(this.#stopped)}`);
-    if (item.usd && !live.ai.fits(item.usd)) return notRun(live.ai.budget ? "its paid AI calls would not fit under the cap" : "the OK allows no paid AI");
+    const noAi = item.usd ? await live.ai.refusal(item.usd) : "";
+    if (noAi) return notRun(noAi);
     const started = Date.now();
     for (let attempt = 1; ; attempt += 1) {
       app.limited = false;
@@ -212,9 +235,12 @@ async function start({ guard, chromium, ...rest }) {
   return new LiveFeatureRun({ guard, browser, ...rest });
 }
 
+// What a run must have done to count as a pass. A line that was not run is told, and is no failure.
+export const isPass = ({ stopped, errors, clean_up: cleanUp, counts }) => !stopped && !errors?.length && cleanUp?.ok === true && counts.fail === 0;
+
 const seatsOf = (logins) => Object.fromEntries(Object.entries(logins).map(([seat, { email }]) => [seat, { email }]));
 
-async function run(options, { env, readComment, releaseFiles, chromium, logs, wait, print }) {
+async function run(options, { taken, readComment, releaseFiles, chromium, logs, ledgers, wait, print }) {
   const ok = await ReleaseOk.read(options.ok, { readComment });
   const baseUrl = addressOf(ok.host, options);
   const copy = new URL(baseUrl).hostname.includes("rehearsal");
@@ -225,17 +251,18 @@ async function run(options, { env, readComment, releaseFiles, chromium, logs, wa
   const checklist = await Checklist.read(CHECKLIST);
   const extra = await extraSteps(options.steps);
   checklist.requireKnown([...SIGNED_OUT_STEPS, ...SIGNED_IN_STEPS, ...CORE_STEPS, ...extra.steps, ...DELETE_STEPS, ...SIGN_OUT_STEPS]);
-  const { logins, staffMissing } = takeLogins(env, baseUrl);
+  const { logins, staffMissing } = loginsFor(taken, baseUrl);
 
   const tag = `${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${randomBytes(4).toString("hex")}`;
   const out = path.join(logs, tag);
   const list = path.join(out, "items.jsonl");
-  const items = RunItems.create(list, { tag, host: ok.host, release: ok.release });
-  const ledger = path.join(out, "ai-ledger.json");
-  const ai = new RunAi({ ok, budget: ok.paidAi ? await loadBudget(ledger, { ok: true, capUsd: ok.aiCapUsd }) : null, file: ledger, wait });
+  const ledger = ok.paidAi ? OkLedger.open(OkLedger.file(ledgers ?? await releaseFiles.ledgerFolder(), ok.record), { record: ok.record, capUsd: ok.aiCapUsd, tag }) : null;
+  const items = RunItems.create(list, { tag, host: ok.host, release: ok.release, okRecord: ok.record, aiCapUsd: ok.aiCapUsd });
+  const ai = new RunAi({ ok, ledger, wait });
   const guard = new LiveRunGuard({ baseUrl, ok, items, ai, seats: seatsOf(logins), appHash });
   const result = { schema: "sqag-live-run/v1", tag, host: ok.host, release: ok.release, ok_record: ok.record, run_files_as_in: reviewed, extra_steps: extra.used, db_guard: dbGuard, started_at: new Date().toISOString() };
   print(`Run ${tag} on ${ok.host}. If it stops half way: node scripts/live-feature-run.mjs clean --run ${path.relative(process.cwd(), list)}`);
+  if (ledger) print(`Paid AI: US$${ledger.spentUsd} of this OK's US$${ledger.capUsd} is already used.${ledger.closed ? " One cost was not reported, so no more of it may be used." : ""}`);
   if (staffMissing) print(`Staff lines will be NOT RUN: ${staffMissing}.`);
 
   const live = await start({ guard, chromium, items, ai, out, logins, staffMissing, wait, print });
@@ -249,7 +276,7 @@ async function run(options, { env, readComment, releaseFiles, chromium, logs, wa
       for (const item of SIGNED_OUT_STEPS) await steps.one(item, seat, app);
       if (!app) continue;
       await live.enter(app);
-      live.windows[seat] = app.window;
+      live.windows[seat] = live.windowOf(app);
       kit.seats[seat] = app;
     }
     const before = await listAll(live.windows);
@@ -279,17 +306,28 @@ async function run(options, { env, readComment, releaseFiles, chromium, logs, wa
   const count = (wanted) => lines.filter((row) => row.result === wanted).length;
   Object.assign(result, {
     counts: { lines: checklist.lines.size, rows: lines.length, pass: count("PASS"), fail: count("FAIL"), not_run: count("NOT RUN") },
-    ai: ai.budget?.summary() ?? { cap_usd: 0, spent_usd: 0 }, sent: guard.sent, refused: guard.refused.map((entry) => ({ ...entry, reason: live.say(entry.reason) })),
+    ai: ledger?.summary() ?? { cap_usd: 0, spent_usd: 0 }, sent: guard.sent, refused: guard.refused.map((entry) => ({ ...entry, reason: live.say(entry.reason) })),
     finished_at: new Date().toISOString(),
   });
-  const passed = !result.stopped && !result.errors?.length && result.clean_up?.ok === true && !result.counts.fail;
+  const passed = isPass(result);
   await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
   await fs.writeFile(path.join(out, "lines.md"), Checklist.table(lines));
   print(`${passed ? "PASS" : "FAIL"}: ${result.counts.pass} pass, ${result.counts.fail} fail, ${result.counts.not_run} not run. See ${path.relative(process.cwd(), path.join(out, "lines.md"))}`);
   return passed ? 0 : 1;
 }
 
-async function clean(options, { env, releaseFiles, chromium, wait, print }) {
+// The AI ledger of an earlier run's OK. Items are taken away also when it cannot be read.
+async function ledgerOf({ okRecord, aiCapUsd, tag }, { ledgers, releaseFiles, print }) {
+  if (!aiCapUsd) return null;
+  try {
+    return OkLedger.find(OkLedger.file(ledgers ?? await releaseFiles.ledgerFolder(), okRecord), { tag });
+  } catch (error) {
+    print(`AI ledger: ${error.message}. What that run's AI cost is not settled.`);
+    return null;
+  }
+}
+
+async function clean(options, { taken, releaseFiles, chromium, ledgers, wait, print }) {
   const items = RunItems.open(options.run);
   try {
     const { host, release } = items.header;
@@ -299,16 +337,19 @@ async function clean(options, { env, releaseFiles, chromium, wait, print }) {
       print("That run stopped before it made anything: there is nothing to take away.");
       return 0;
     }
-    const { logins, staffMissing } = takeLogins(env, baseUrl);
+    const { logins, staffMissing } = loginsFor(taken, baseUrl);
     const ok = { host, paidAi: false, highQuality: false, aiCapUsd: 0, ends: 0 };
-    const ai = new RunAi({ ok, wait });
+    const ledger = await ledgerOf(items.header, { ledgers, releaseFiles, print });
+    let live = null;
+    const ai = new RunAi({ ok, ledger, readerOf: (seat) => live?.windows[seat]?.reader, wait });
     const guard = new LiveRunGuard({ baseUrl, ok, items, ai, seats: seatsOf(logins), appHash: null });
-    const live = await start({ guard, chromium, items, ai, out: path.dirname(path.resolve(options.run)), logins, staffMissing, wait, print });
+    live = await start({ guard, chromium, items, ai, out: path.dirname(path.resolve(options.run)), logins, staffMissing, wait, print });
     try {
-      for (const seat of Object.keys(logins)) live.windows[seat] = (await live.signIn(seat)).window;
+      for (const seat of Object.keys(logins)) live.windows[seat] = live.windowOf(await live.signIn(seat));
       const done = await live.takeAway();
-      await fs.writeFile(path.join(live.out, `clean-${Date.now()}.json`), JSON.stringify({ schema: "sqag-live-run-clean/v1", tag: items.tag, host, at: new Date().toISOString(), ...done, sent: guard.sent }, null, 2) + "\n");
-      print(done.ok ? `PASS: ${done.removed.length} items taken away, nothing of the run is left.` : "FAIL: something of the run is left.");
+      await fs.writeFile(path.join(live.out, `clean-${Date.now()}.json`), JSON.stringify({ schema: "sqag-live-run-clean/v1", tag: items.tag, host, at: new Date().toISOString(), ...done, ...(ledger ? { ai: ledger.summary() } : {}), sent: guard.sent }, null, 2) + "\n");
+      print(!done.ok ? "FAIL: something of the run is left, or could not be checked."
+        : `PASS: ${done.removed.length} items taken away, ${done.not_seen.length ? `nothing else of the run is there now, but ${done.not_seen.length} may still appear.` : "nothing of the run is left."}`);
       return done.ok ? 0 : 1;
     } catch (error) {
       print(`FAIL: ${live.say(error)}`);
@@ -322,10 +363,11 @@ async function clean(options, { env, releaseFiles, chromium, wait, print }) {
 }
 
 // The parts that differ between the command and its tests are handed in: nothing in here knows about a test.
-export async function liveFeatureRun(argv, { env = process.env, readComment = readRecordedComment, releaseFiles = new ReleaseFiles(root), chromium, logs = path.join(root, "_logs", "live-run"), wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), print = console.log } = {}) {
+export async function liveFeatureRun(argv, { env = process.env, readComment = readRecordedComment, releaseFiles = new ReleaseFiles(root), chromium, logs = path.join(root, "_logs", "live-run"), ledgers = null, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), print = console.log } = {}) {
   try {
     const options = parseArgs(argv, env);
-    const parts = { env, readComment, releaseFiles, chromium: chromium ?? (await import("playwright")).chromium, logs, wait, print };
+    const taken = takeSignIns(env);
+    const parts = { taken, readComment, releaseFiles, chromium: chromium ?? (await import("playwright")).chromium, logs, ledgers, wait, print };
     return await (options.command === "run" ? run : clean)(options, parts);
   } catch (error) {
     print(`Not started: ${scrub(String(error.message).split("\n")[0])}`);

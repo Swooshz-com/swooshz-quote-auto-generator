@@ -151,7 +151,7 @@ class Call {
     if (body.expected_draft_version !== "") this.refuse("a quote that is not the run's");
     if (this.items.existed("quote", id)) this.refuse("a quote that was there before the run");
     return {
-      before: () => (entry ??= this.items.plan({ kind: "quote", seat: this.seat.name, id })),
+      before: () => (entry = entry ? this.items.sentAgain(entry) : this.items.plan({ kind: "quote", seat: this.seat.name, id })),
       made: (status, answer) => (status === 200 && answer?.quote_session?.session_id === id ? id : null),
       alreadyThere: (status) => status === 409 || status === 403,
     };
@@ -177,7 +177,7 @@ class Call {
     if (paid) {
       // Anything but the two spellings of the ordinary mode counts as High Quality.
       const highQuality = ![undefined, "", "standard"].includes(payload.analysis_mode);
-      await this.guard.ai.job({ id: body.job_id, type, quote: id, highQuality, reader: this.window.reader });
+      return { job: await this.guard.ai.job({ id: body.job_id, type, quote: id, highQuality, seat: this.seat.name, reader: this.window.reader }) };
     }
     return {};
   }
@@ -206,7 +206,7 @@ class Call {
     await this.guard.ai.priceListSave();
     if (update === true) return {};
     return {
-      before: () => (entry ??= this.items.plan({ kind: "price_list", seat: this.seat.name, id, name: label })),
+      before: () => (entry = entry ? this.items.sentAgain(entry) : this.items.plan({ kind: "price_list", seat: this.seat.name, id, name: label })),
       made: (status, answer) => (status === 200 && answer?.status === "saved" && answer.pricing_reference?.id === id ? id : null),
       alreadyThere: (status, answer) => answer?.status === "unchanged" || /already exists/.test(String(answer?.errors ?? "")),
     };
@@ -373,15 +373,17 @@ export class LiveRunGuard {
       if (row.signedIn && !window.open) throw new RefusedWrite("the sign-in has not been checked");
       if (row.signedIn && this.state === "RUN" && Date.now() > this.ok.ends) throw new RefusedWrite("the OK has expired");
     };
+    let plan;
     try {
       allowed();
-      const plan = await row.check(new Call(this, window, row, url, row.pattern.exec(url.pathname)[1], body));
+      plan = await row.check(new Call(this, window, row, url, row.pattern.exec(url.pathname)[1], body));
       // The run may have stopped while that rule was waiting for an answer.
       allowed();
       const listed = plan.before?.();
       this.sent[`${method} ${route}`] = (this.sent[`${method} ${route}`] ?? 0) + 1;
       return new Ticket(this, { ...plan, entry: plan.made ? listed : null });
     } catch (error) {
+      plan?.job?.(0);
       this.refused.push({ sign_in: window.seat.name, method, route, state: this.state, reason: error.message });
       // A read of another site is only kept from leaving. A refused write means the script is wrong.
       if (!READS.has(method)) this.stop(`refused ${method} ${route}: ${error.message}`);
@@ -390,29 +392,36 @@ export class LiveRunGuard {
   }
 }
 
+// Only these say for certain that the app did not do what it was asked. Any other answer may come from something in
+// front of the app, after the app has done it: a 5xx, a 408, a redirect.
+export const saidNo = (status) => status >= 400 && status < 500 && status !== 408;
+
 // What becomes of one request the guard let through.
 class Ticket {
   #done = () => {};
 
-  constructor(guard, { entry = null, made, alreadyThere = () => false, removes = null } = {}) {
-    Object.assign(this, { guard, entry, made, alreadyThere, removes });
-    this.wantsAnswer = Boolean(entry || removes);
+  // job: told the status of a paid job's answer, or null when none came.
+  constructor(guard, { entry = null, made, alreadyThere = () => false, removes = null, job = null } = {}) {
+    Object.assign(this, { guard, entry, made, alreadyThere, removes, job });
+    this.wantsAnswer = Boolean(entry || removes || job);
     if (entry) guard.answers.set(entry.n, new Promise((resolve) => { this.#done = resolve; }));
   }
 
   answered(status, answer) {
-    const { guard, entry, removes } = this;
+    const { guard, entry, removes, job } = this;
     try {
+      job?.(status);
       if (removes) {
         if (status === 200 || status === 404) guard.items.gone(removes);
         else guard.items.deleteRefused(removes, status);
       }
       if (entry && entry.state === "planned") {
         const id = this.made(status, answer);
+        const there = this.alreadyThere(status, answer);
         if (id) guard.items.made(entry, id);
-        else if (status >= 200 && status < 300 && answer?.status !== "unchanged") guard.lost.add(entry.n);
-        // "Already there" after an answer that was lost may be the run's own first try: clean-up reads it to find out.
-        else if (this.alreadyThere(status, answer) && !guard.lost.has(entry.n)) guard.items.notOurs(entry);
+        else if (!saidNo(status) && !(status === 200 && there)) guard.lost.add(entry.n);
+        // A "no" after an answer that was lost says nothing about that first try: clean-up reads the app to find out.
+        else if (!guard.lost.has(entry.n)) guard.items[there ? "notOurs" : "saidNo"](entry);
       }
     } catch (error) {
       if (entry?.state === "planned") guard.items.notOurs(entry);
@@ -425,6 +434,7 @@ class Ticket {
   // Sent, but no answer came back. The item stays on the list as planned, so clean-up looks for it.
   unanswered() {
     if (this.entry) this.guard.lost.add(this.entry.n);
+    this.job?.(null);
     this.#done();
   }
 }

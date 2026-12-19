@@ -12,17 +12,19 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { AiBudget, AiCapError } from "../scripts/lib/ai-budget.mjs";
+import { AiCapError } from "../scripts/lib/ai-budget.mjs";
 import { RunAi } from "../scripts/lib/live-run-ai.mjs";
 import { CutOffError, LiveRunBrowser } from "../scripts/lib/live-run-browser.mjs";
 import { Checklist, ChecklistError } from "../scripts/lib/live-run-checklist.mjs";
 import { CleanUp } from "../scripts/lib/live-run-clean-up.mjs";
 import { LiveRunGuard, RefusedWrite, ROUTES, STATES } from "../scripts/lib/live-run-guard.mjs";
 import { ItemsError, RunItems } from "../scripts/lib/live-run-items.mjs";
+import { OkLedger } from "../scripts/lib/live-run-ledger.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
+import { AppPage } from "../scripts/lib/live-run-page.mjs";
 import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
-import { liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
+import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -37,6 +39,7 @@ const NAME = `TEST - live check ${TAG}`;
 const mail = (who) => `${who}@example.test`;
 const REAL = { quote: "quote-" + "a".repeat(24), odd: "quote-Older_Style-7", price_list: "staff-list", profile: "company-a", template: "qt-staff" };
 const OWN = { quote: "quote-" + "b".repeat(24), price_list: "test-live-list", profile: "profile-own", template: "qt-own" };
+const RUN_OF = { tag: TAG, host: HOST, release: RELEASE, okRecord: "1", aiCapUsd: 1 };
 const FRESH = "quote-" + "c".repeat(24);
 const SINCE = "quote-" + "d".repeat(24);
 let files = 0;
@@ -66,18 +69,17 @@ class MadeUpApp {
   }
 }
 
-async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false, app = new MadeUpApp() } = {}) {
+async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false, app = new MadeUpApp(), ledger: ledgerFile = null } = {}) {
   const file = path.join(work, `items-${files += 1}.jsonl`);
-  const items = RunItems.create(file, { tag: TAG, host: HOST, release: RELEASE });
+  const items = RunItems.create(file, RUN_OF);
   const ok = new ReleaseOk({ record: "1", release: RELEASE, host: HOST, aiCapUsd: cap, highQuality, ends: Date.now() + 600000 });
-  const ledger = path.join(work, `ledger-${files}.json`);
-  const budget = cap ? new AiBudget({ ok: true, capUsd: cap }) : null;
-  const ai = new RunAi({ ok, budget, file: ledger, wait: async () => {} });
+  const ledger = cap ? OkLedger.open(ledgerFile ?? path.join(work, `ledger-${files}.jsonl`), { record: ok.record, capUsd: cap, tag: `${TAG}-${files}` }) : null;
+  const ai = new RunAi({ ok, ledger, wait: async () => {} });
   const seats = { admin: { email: mail("owner") }, ...(staff ? { staff: { email: mail("helper") } } : {}) };
   const guard = new LiveRunGuard({ baseUrl: BASE, ok, items, ai, seats, appHash: "hash" });
   const admin = guard.window("admin", app.reader());
   const helper = staff ? guard.window("staff", app.reader(mail("helper"), "operator")) : null;
-  const run = { app, file, ledger, items, budget, ai, guard, admin, staff: helper };
+  const run = { app, file, ledger, items, ai, guard, admin, staff: helper };
   if (state === "CLOSED") return run;
   await guard.checkSignIn(admin);
   if (staff) await guard.checkSignIn(helper);
@@ -300,6 +302,63 @@ test("a create whose answer was lost is the run's only once the app confirms it"
   await refused(other, "POST", "/api/quote-sessions", save);
 });
 
+test("a create answered by something in front of the app counts as lost, whatever the page's next try is told", async () => {
+  const save = { session_id: FRESH, expected_draft_version: "" };
+  for (const status of [500, 502, 503, 504, 408, 302, 200]) {
+    // The app saved it, and nobody heard. The next try is told that it is already there.
+    const late = await ready();
+    (await ask(late, "POST", "/api/quote-sessions", save)).answered(status, null);
+    (await ask(late, "POST", "/api/quote-sessions", save)).answered(409, { status: "conflict" });
+    assert.equal(late.items.find("quote", FRESH).state, "planned", `${status}: clean-up must look for it`);
+    const seen = await ready();
+    (await ask(seen, "POST", "/api/quote-sessions", save)).answered(status, null);
+    seen.app.items.quote.set(FRESH, {});
+    await ask(seen, "POST", "/api/quote-sessions", save);
+    assert.equal(seen.items.find("quote", FRESH).state, "made", `${status}: the app says it is this sign-in's`);
+  }
+  // A plain no from the app leaves nothing to look for, until the page asks again.
+  const run = await ready();
+  (await ask(run, "POST", "/api/quote-sessions", save)).answered(429, {});
+  assert.equal(run.items.find("quote", FRESH).saidNo, true);
+  (await ask(run, "POST", "/api/quote-sessions", save)).unanswered();
+  assert.equal(run.items.find("quote", FRESH).saidNo, false);
+});
+
+test("a run that was stopped while a rule waited lets that write out no more", async () => {
+  const run = await ready();
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const reader = run.admin.reader;
+  run.admin.reader = { ...reader, item: async (...args) => { await gate; return reader.item(...args); } };
+  const sent = ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  run.guard.stop("stopped by hand");
+  open();
+  await assert.rejects(sent, /not allowed while the run is STOPPED/);
+  assert.equal(run.items.find("quote", OWN.quote).deleteSent, false);
+});
+
+test("writes are decided one at a time: the same create twice at once is one item", async () => {
+  const run = await ready();
+  const save = () => ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  const both = [save(), save()];
+  (await Promise.race(both)).answered(200, { quote_session: { session_id: FRESH } });
+  await Promise.all(both);
+  assert.equal(run.items.entries.filter(({ id }) => id === FRESH).length, 1);
+});
+
+test("clean-up waits for the answer of every create that was let out", async () => {
+  const run = await ready();
+  const ticket = await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  let began = false;
+  const start = run.guard.startCleanUp().then(() => { began = true; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(began, false);
+  ticket.answered(200, { quote_session: { session_id: FRESH } });
+  await start;
+  assert.equal(run.items.find("quote", FRESH).state, "made");
+});
+
 test("R2: a delete is refused when the app no longer says it is the item the run made", async () => {
   for (const [kind, change, route] of [
     ["quote", { viewOnly: true }, "/api/quote-sessions/" + OWN.quote],
@@ -408,17 +467,18 @@ test("R6: a new sign-in closes that browser until it is checked again", async ()
 
 test("R8: paid AI is booked in the ledger file before the call leaves, once for each job", async () => {
   const run = await ready();
-  const spent = () => JSON.parse(fs.readFileSync(run.ledger, "utf8")).entries.map((entry) => [entry.label, entry.usd, entry.source.split(" ")[0]]);
-  await ask(run, "POST", "/api/jobs", job("draft", OWN.quote));
+  const spent = () => run.ledger.summary().entries.map((entry) => [entry.label, entry.usd, entry.source.split(" ")[0]]);
+  const send = async () => (await ask(run, "POST", "/api/jobs", job("draft", OWN.quote))).answered(202, { status: "queued" });
+  await send();
   assert.deepEqual(spent(), [["draft", 0.25, "reserved"]]);
-  await ask(run, "POST", "/api/jobs", job("draft", OWN.quote));
+  await send();
   assert.equal(spent().length, 1, "the same job sent again is the same cost");
   run.app.jobs.set(job("draft").job_id, "completed");
   run.app.aiTotal = { status: "reported", display: "USD 0.06" };
   await ask(run, "POST", PRICES, list("test-new-list"));
   assert.deepEqual(spent(), [["draft", 0.06, "reported"], ["price list save", 0.1, "fixed"]]);
   await ask(run, "POST", PRICES + "/import-preview", { filename: "x" });
-  assert.equal(run.budget.spentUsd, 0.41);
+  assert.equal(run.ledger.spentUsd, 0.41);
   const reused = await ready();
   await ask(reused, "POST", "/api/jobs", job("draft", OWN.quote));
   await refused(reused, "POST", "/api/jobs", job("basis_chat", OWN.quote));
@@ -430,33 +490,95 @@ test("R8: no OK for AI, no room, an unreported cost, no job id or High Quality w
     await refused(await ready({ cap: 0.05 }), method, route, data);
   }
   const unreported = await ready();
-  await ask(unreported, "POST", "/api/jobs", job("draft", OWN.quote));
+  (await ask(unreported, "POST", "/api/jobs", job("draft", OWN.quote))).answered(202, {});
   unreported.app.jobs.set(job("draft").job_id, "completed");
   unreported.app.aiTotal = { status: "unavailable" };
   await refused(unreported, "POST", "/api/jobs", { ...job("basis_chat", OWN.quote), job_id: "job-" + "2".repeat(12) });
-  assert.equal(unreported.budget.closed, true);
+  assert.equal(unreported.ledger.closed, true);
   await refused(await ready(), "POST", "/api/jobs", { ...job("draft", OWN.quote), job_id: undefined });
   for (const mode of ["high_quality", "xhigh", "High_Accuracy ", 1, null]) await refused(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: mode }));
   await ask(await ready({ highQuality: true }), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "high_quality" }));
   await ask(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "standard" }));
 });
 
-test("the ledger keeps a reserve counted until it is settled", async () => {
-  const budget = new AiBudget({ ok: true, capUsd: 0.4 });
-  const entry = budget.reserve("draft");
-  assert.throws(() => budget.reserve("draft"), AiCapError);
-  budget.settle(entry, 0.05, "reported");
-  assert.equal(budget.spentUsd, 0.05);
-  assert.throws(() => budget.settle(entry, 0, "twice"), AiCapError);
-  assert.throws(() => budget.settle(budget.reserve("draft"), null, "reported"), AiCapError);
-  assert.equal(budget.closed, true);
+test("R8: one OK has one ledger: what one run uses, the next run cannot use again", async () => {
+  const file = path.join(work, "one-ok.jsonl");
+  const open = (tag, capUsd = 0.6, record = "1") => OkLedger.open(file, { record, capUsd, tag });
+  const first = open("first");
+  first.settle(first.book("price list save", 0.1), 0.1, "fixed");
+  // Booked, and then that run was killed: it stays counted.
+  first.book("draft", 0.25);
+  assert.equal(open("second").spentUsd, 0.35);
+  const next = await ready({ cap: 0.6, ledger: file });
+  assert.match(await next.ai.refusal(0.3), /US\$0\.35 of this OK's US\$0\.6 is used/);
+  (await ask(next, "POST", "/api/jobs", job("draft", OWN.quote))).answered(202, {});
+  assert.equal(next.ledger.spentUsd, 0.6);
+  await refused(await ready({ cap: 0.6, ledger: file }), "POST", PRICES, list("test-new-list"));
+  assert.throws(() => open("third", 1), AiCapError, "the same OK with another cap");
+  assert.throws(() => open("third", 0.6, "2"), AiCapError, "another OK");
+  const damaged = path.join(work, "damaged-ok.jsonl");
+  fs.writeFileSync(damaged, '{"event":"booked"}\n');
+  assert.throws(() => OkLedger.open(damaged, { record: "1", capUsd: 1, tag: "x" }), AiCapError);
+  // A line cut off by a kill is skipped, then and later.
+  const cut = path.join(work, "cut-ok.jsonl");
+  OkLedger.open(cut, { record: "1", capUsd: 1, tag: "a" }).book("draft", 0.25);
+  fs.appendFileSync(cut, '{"event":"booked","n":"');
+  for (const tag of ["b", "c"]) assert.equal(OkLedger.open(cut, { record: "1", capUsd: 1, tag }).spentUsd, 0.25);
+});
+
+test("R8: two runs that book under one OK at the same moment cannot both take the last of its cap", (t) => {
+  const file = path.join(work, "same-moment.jsonl");
+  const [one, two] = ["one", "two"].map((tag) => OkLedger.open(file, { record: "1", capUsd: 0.4, tag }));
+  // The other run's booking lands after this one has looked, and before its own line is written.
+  const write = fs.writeSync;
+  let between = () => { between = () => {}; two.book("draft", 0.25); };
+  t.mock.method(fs, "writeSync", (...args) => { between(); return write(...args); });
+  assert.throws(() => one.book("draft", 0.25), AiCapError);
+  assert.equal(one.spentUsd, 0.25);
+});
+
+test("R8: a paid job the app lost is not free: it stays counted and closes the ledger; one the app refused is free", async () => {
+  const paid = { ...job("draft", OWN.quote) };
+  for (const answer of [(ticket) => ticket.answered(202, {}), (ticket) => ticket.answered(502, null), (ticket) => ticket.unanswered()]) {
+    const run = await ready();
+    answer(await ask(run, "POST", "/api/jobs", paid));
+    // The app was restarted: it no longer knows the job.
+    await refused(run, "POST", PRICES, list("test-new-list"));
+    assert.deepEqual([run.ledger.spentUsd, run.ledger.closed], [0.25, true]);
+  }
+  const run = await ready();
+  (await ask(run, "POST", "/api/jobs", paid)).answered(429, {});
+  await run.ai.settle();
+  assert.deepEqual([run.ledger.spentUsd, run.ledger.closed], [0, false]);
+  // The page sends it again and this time the app takes it.
+  (await ask(run, "POST", "/api/jobs", paid)).answered(202, {});
+  assert.equal(run.ledger.spentUsd, 0.25);
+  // Booked, but the run stopped before it left.
+  const stopped = await ready();
+  const reader = stopped.admin.reader;
+  stopped.admin.reader = { ...reader, item: async (...args) => { stopped.guard.stop("stopped by hand"); return reader.item(...args); } };
+  await assert.rejects(ask(stopped, "POST", "/api/jobs", paid), RefusedWrite);
+  await stopped.ai.settle();
+  assert.equal(stopped.ledger.spentUsd, 0);
+});
+
+test("R8: every worktree of this computer's copy keeps the ledgers in one folder", async () => {
+  const main = path.join(work, "copy");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { cwd: main, stdio: "pipe", windowsHide: true });
+  fs.mkdirSync(main);
+  git("init", "--quiet");
+  git("commit", "--quiet", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "x");
+  git("worktree", "add", "--quiet", "--detach", "../other");
+  const folders = await Promise.all([main, path.join(work, "other")].map((folder) => new ReleaseFiles(folder).ledgerFolder()));
+  assert.equal(folders[0], folders[1]);
+  assert.equal(path.relative(fs.realpathSync.native(main), fs.realpathSync.native(path.dirname(path.dirname(path.dirname(folders[0]))))), "");
 });
 
 test("R10: the list file is read back as it was, a cut last line included; a damaged or used one is refused", async () => {
   const run = await ready();
   await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
   run.items.close();
-  assert.throws(() => RunItems.create(run.file, { tag: TAG, host: HOST, release: RELEASE }), ItemsError, "a run never resumes");
+  assert.throws(() => RunItems.create(run.file, RUN_OF), ItemsError, "a run never resumes");
   fs.appendFileSync(run.file, '{"event":"made","n":5,"id":"quo');
   for (let time = 0; time < 2; time += 1) {
     const again = RunItems.open(run.file);
@@ -495,7 +617,7 @@ test("R7: the OK is read from the file and the recorded comment, and only when b
   const ok = await readOk();
   assert.deepEqual({ ...ok }, { record: "12345", release: RELEASE, host: HOST, aiCapUsd: 0.5, highQuality: false, ends: Date.parse(OK.expires_at) });
   // The controller may correct the comment's other text after it was written.
-  await readOk({ comment: { ...COMMENT, updated_at: "2026-12-19T01:30:00Z", body: `Edited.\n${LINE}` } });
+  await readOk({ comment: { ...COMMENT, updated_at: "2026-12-19T01:30:00Z", body: `Edited.\n\n${LINE}` } });
   const { ai_cap_usd: cap, ...noCap } = OK;
   assert.equal((await readOk({ file: noCap, comment: { ...COMMENT, body: LINE.replace("ai_cap_usd=0.5", "ai_cap_usd=0") } })).paidAi, false);
   assert.ok(cap);
@@ -532,10 +654,10 @@ test("R7: the fixed line is accepted in one form only", () => {
   assert.equal(readOkLine(LINE).host, HOST);
   const point = (...codes) => String.fromCodePoint(...codes);
   const hostile = {
-    "two of them": `${LINE}\n${LINE}`,
-    "a second one that differs": `${LINE}\n${LINE.replace("no", "yes")}`,
-    "the word again in the text": `No ${"live-run-ok"} yet.\n${LINE}`,
-    "the word again, spaced out": `L I V E run ok later\n${LINE}`,
+    "two of them": `${LINE}\n\n${LINE}`,
+    "a second one that differs": `${LINE}\n\n${LINE.replace("no", "yes")}`,
+    "the word again in the text": `No ${"live-run-ok"} yet.\n\n${LINE}`,
+    "the word again, spaced out": `L I V E run ok later\n\n${LINE}`,
     "a repeated field": LINE + " high_quality=yes",
     "a repeated field in the middle": LINE.replace(" roles=", ` host=${HOST} roles=`),
     "an unknown field": LINE + " more=1",
@@ -554,19 +676,24 @@ test("R7: the fixed line is accepted in one form only", () => {
     "a cap in another notation": LINE.replace("=0.5", "=5e-1"),
     "a quoted line": `> ${LINE}`,
     "a list entry": `- ${LINE}`,
-    "in a code block": "```\n" + LINE + "\n```",
-    "after a code block that never ends": "~~~text\nx\n" + LINE,
-    "in a hidden comment": `<!--\n${LINE}\n-->`,
-    "in a comment with the other end mark": `<!--\n${LINE}\n--!>`,
-    "in a comment that never ends": `<!--\n${LINE}`,
-    "in a marked part": `<?php\n${LINE}\n?>`,
+    "in a code block": "```\n\n" + LINE + "\n```",
+    "after a code block that never ends": "~~~text\nx\n\n" + LINE,
+    "in a hidden comment": `<!--\n\n${LINE}\n-->`,
+    "in a comment with the other end mark": `<!--\n\n${LINE}\n--!>`,
+    "in a comment that never ends": `<!--\n\n${LINE}`,
+    "in a marked part": `<?php\n\n${LINE}\n?>`,
     "in a folded part": `<details>\n\n${LINE}\n</details>`,
     "inside a sentence": `The line would be ${LINE}`,
     "struck out": `~~${LINE}~~`,
+    "under a quote, which takes the line in": `> The owner might say:\n${LINE}`,
+    "under a list entry": `- maybe\n${LINE}`,
+    "under a table": `| a |\n| --- |\n${LINE}`,
+    "under a footnote": `x[^1]\n\n[^1]: not said\n${LINE}`,
+    "under other text": `The line would be\n${LINE}`,
     "joined to the next line": LINE.replace(" host=", "\nhost="),
     "nothing": "",
     "not text": null,
-    "a huge comment": "x".repeat(80000) + "\n" + LINE,
+    "a huge comment": "x".repeat(80000) + "\n\n" + LINE,
     // Characters a person cannot see, or takes for another: each is built from its code point.
     "a lone CR": LINE.replace(" host=", `${point(0x0d)}host=`),
     "a lone CR at the end": LINE + point(0x0d),
@@ -580,7 +707,7 @@ test("R7: the fixed line is accepted in one form only", () => {
     "a zero-width space in the word": LINE.replace("LIVE", `LI${point(0x200b)}VE`),
     "a look-alike hyphen": LINE.replace("LIVE-RUN", `LIVE${point(0x2011)}RUN`),
     "a look-alike letter": LINE.replace("host=", `h${point(0x043e)}st=`),
-    "wide letters": `${point(0xff2c, 0xff29, 0xff36, 0xff25)}-RUN-OK no\n${LINE}`,
+    "wide letters": `${point(0xff2c, 0xff29, 0xff36, 0xff25)}-RUN-OK no\n\n${LINE}`,
     "a right-to-left mark": LINE.replace("no", `${point(0x202e)}no`),
   };
   for (const [name, body] of Object.entries(hostile)) assert.throws(() => readOkLine(body), OkError, name);
@@ -616,7 +743,8 @@ test("the guard's own files must be as they are in the release, or as they are o
 });
 
 // Clean-up against the made-up app: a delete that passes the guard takes the item away, unless the app answers otherwise.
-async function cleaning({ staff = true, answers = [], before = () => {} } = {}) {
+// whileWaiting: what happens in the app during a wait. stuck: the app says a delete worked, and the item is still there.
+async function cleaning({ staff = true, answers = [], before = () => {}, whileWaiting = () => {}, stuck = false } = {}) {
   const run = await ready({ state: "RUN", staff });
   const waits = [];
   const windowOf = (seat, reader) => ({
@@ -626,7 +754,7 @@ async function cleaning({ staff = true, answers = [], before = () => {} } = {}) 
     send: async (method, route) => {
       const ticket = await run.guard.admit(run[seat], { method, url: BASE + route });
       const status = answers.shift() ?? 200;
-      if (status === 200) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
+      if (status === 200 && !stuck) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
       ticket.answered(status, {});
       return status;
     },
@@ -643,16 +771,17 @@ async function cleaning({ staff = true, answers = [], before = () => {} } = {}) 
   if (!staff) run.items.made(run.items.plan({ kind: "quote", seat: "staff", id: FRESH }));
   await run.guard.startCleanUp();
   const windows = { admin: windowOf("admin", withPath), ...(staff ? { staff: windowOf("staff", withPath) } : {}) };
-  const cleanUp = new CleanUp({ guard: run.guard, items: run.items, windows, wait: async (ms) => waits.push(ms) });
+  const cleanUp = new CleanUp({ guard: run.guard, items: run.items, windows, wait: async (ms) => { waits.push(ms); whileWaiting(run); } });
   await cleanUp.run();
-  return { ...run, waits, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check: await cleanUp.check() };
+  const check = await cleanUp.check();
+  return { ...run, windows, waits, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check, done: cleanUp.isDone(check) };
 }
 const ALL_OWN = [["price_list", OWN.price_list], ["profile", OWN.profile], ["template", OWN.template], ["quote", OWN.quote]].map((item) => item.join(" "));
 
 test("clean-up takes the run's items away, the price list first, and leaves every other one", async () => {
   const done = await cleaning();
   assert.deepEqual([done.removed, done.left], [ALL_OWN, []]);
-  assert.deepEqual(done.check, { missing_by_this_run: [], not_seen_any_more: [], still_there: [], default_template_same: true });
+  assert.deepEqual(done.check, { missing_by_this_run: [], not_seen_any_more: [], still_there: [], not_proved_ours: [], not_seen: [], default_template_same: true });
 });
 
 test("clean-up leaves what it cannot be sure of, and names it: renamed since, two of one name, one that was there before", async () => {
@@ -668,6 +797,48 @@ test("clean-up leaves what it cannot be sure of, and names it: renamed since, tw
   assert.ok((await lost(["profile-lost"])).removed.includes("profile profile-lost"));
   assert.deepEqual((await lost(["profile-lost", "profile-twin"])).left.map(({ reason }) => reason), ["2 items have its name, so a person must look"]);
   assert.deepEqual((await lost([REAL.profile])).left.map(({ reason }) => reason), ["an item with its name was there before the run"]);
+});
+
+test("an item that reaches the app after clean-up looked is taken away: in the same clean-up, or in any later one", async () => {
+  const plan = ({ items }) => items.plan({ kind: "quote", seat: "admin", id: FRESH });
+  const soon = await cleaning({ before: plan, whileWaiting: ({ app }) => app.items.quote.set(FRESH, {}) });
+  assert.deepEqual([soon.removed, soon.check.not_seen], [[...ALL_OWN, `quote ${FRESH}`], []]);
+
+  const later = await cleaning({ before: plan });
+  assert.deepEqual([later.done, later.waits.length, later.check.not_seen], [true, 1, [{ kind: "quote", id: FRESH, name: null, sign_in: "admin" }]], "it is named, not called gone");
+  later.app.items.quote.set(FRESH, {});
+  later.items.close();
+  const items = RunItems.open(later.file);
+  later.guard.items = items;
+  const again = new CleanUp({ guard: later.guard, items, windows: later.windows, wait: async () => {} });
+  await again.run();
+  assert.deepEqual(again.removed, [{ kind: "quote", id: FRESH }]);
+  assert.ok(!later.app.items.quote.has(FRESH));
+});
+
+test("clean-up is not done while something of the run's may still be there", async () => {
+  const answered = async (run, ...answers) => {
+    for (const [status, after = () => {}] of answers) {
+      (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" })).answered(status, {});
+      after(run);
+    }
+  };
+  const saved = ({ app }) => app.items.quote.set(FRESH, {});
+  const lost = await cleaning({ before: (run) => answered(run, [502], [409, saved]) });
+  assert.deepEqual([lost.done, lost.removed.at(-1), lost.app.items.quote.has(FRESH)], [true, `quote ${FRESH}`, false]);
+  // Told at the first try that it is there: it cannot be proved the run's, so it is left, and a person is told.
+  const first = await cleaning({ before: (run) => answered(run, [409, saved]) });
+  assert.deepEqual([first.done, first.check.not_proved_ours, first.app.items.quote.has(FRESH)], [false, [{ kind: "quote", id: FRESH }], true]);
+  const stuck = await cleaning({ stuck: true });
+  assert.deepEqual([stuck.done, stuck.check.still_there.length], [false, 4]);
+  assert.equal((await cleaning({ answers: [500, 500] })).done, false);
+  assert.equal((await cleaning()).done, true);
+});
+
+test("a run that left something, saw a page fault or a 5xx, was stopped or has a failed line is not a pass", () => {
+  const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
+  assert.equal(isPass(good), true);
+  for (const bad of [{ stopped: "x" }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
 });
 
 test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {
@@ -711,6 +882,10 @@ test("R13: every step is for a line and role of the checklist, and a line withou
     assert.throws(() => checklist.requireKnown([step(seat, line, "made up", async () => {})]), ChecklistError, `${line} as ${seat}`);
   }
   assert.ok(checklist.results("").every(({ result, steps: [{ reason }] }) => result === "NOT RUN" && reason));
+  // What staff are told to look for beside a pass is what the table writes.
+  const table = Checklist.table([{ line: "QB-09", role: "A", result: "PASS", steps: [{ step: "made up", not_covered: "a thing" }] }]);
+  const words = /Look for "([^"]+)"/.exec(fs.readFileSync(file, "utf8"))?.[1];
+  assert.ok(words && table.includes(words), `docs/internal-uat.md says to look for "${words}"`);
   // Two steps on one line: the worse one counts.
   const one = (result) => checklist.record(step("admin", "QB-09", "made up", async () => {}), "admin", { result });
   const now = () => checklist.results("").find(({ line, role }) => line === "QB-09" && role === "A").result;
@@ -764,6 +939,42 @@ test("the command line: credentials and unknown arguments are refused, and nothi
   assert.ok(!fs.existsSync(path.join(work, "not-started")), "nothing was written");
 });
 
+test("the sign-ins are out of the environment before gh, git, the steps file or the browser starts, and one OK has one ledger file", async () => {
+  const names = ["SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL", "SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD", "SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD", "swooshz_sqag_live_test_staff_login_password"];
+  const left = () => names.filter((name) => name in process.env);
+  const when = {};
+  globalThis.liveRunEnvTest = () => { when["the steps file is loaded"] = left(); };
+  const steps = path.join(work, "env-steps.mjs");
+  fs.writeFileSync(steps, "globalThis.liveRunEnvTest(); export default () => [];\n");
+  const expires = new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, "Z");
+  const file = path.join(work, "ok-env.json");
+  fs.writeFileSync(file, JSON.stringify({ ...OK, host: "127.0.0.1:1", expires_at: expires }));
+  const line = LINE.replace(HOST, "127.0.0.1:1").replace(/expires=.*/, `expires=${expires}`);
+  const ledgers = path.join(work, "ledgers");
+  const printed = [];
+  const start = () => {
+    names.forEach((name, at) => { process.env[name] = at === 3 ? "" : `made-up-${at}@example.test`; });
+    return liveFeatureRun(["run", "--ok", file, "--steps", steps, "--allow-loopback-http"], { logs: path.join(work, "env-logs"), ledgers, print: (text) => printed.push(text),
+      readComment: async () => { when["gh reads the OK"] = left(); return { ...COMMENT, created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), body: line }; },
+      releaseFiles: { requireReviewed: async () => { when["git compares the files"] = left(); return "release"; }, appHash: async () => "x" },
+      chromium: { launch: async () => { when["the browser starts"] = left(); throw new Error("no browser in this test"); } } });
+  };
+  try {
+    assert.equal(await start(), 2);
+    assert.deepEqual(when, { "gh reads the OK": [], "git compares the files": [], "the steps file is loaded": [], "the browser starts": [] });
+    // A second run on the same OK, after one that used some of its cap.
+    const [name] = fs.readdirSync(ledgers);
+    const earlier = OkLedger.open(path.join(ledgers, name), { record: OK.record, capUsd: OK.ai_cap_usd, tag: "earlier" });
+    earlier.settle(earlier.book("draft", 0.25), 0.3, "reported");
+    await start();
+    assert.deepEqual(fs.readdirSync(ledgers), [`ok-${OK.record}.jsonl`]);
+    assert.ok(printed.includes("Paid AI: US$0.3 of this OK's US$0.5 is already used."), printed.join("\n"));
+  } finally {
+    for (const gone of names) delete process.env[gone];
+    delete globalThis.liveRunEnvTest;
+  }
+});
+
 test("R12: a message keeps no sign-in, however short, and no text of the page", () => {
   const logins = [{ email: "owner", password: "pw-1" }, { email: mail("helper"), password: "x y" }];
   const error = new Error(`wanted pw-1 of owner, x y of ${mail("helper")}, ${mail("customer")}\nCall log:\n  - waiting for locator('#quantity')\n  - locator resolved to <p>Planted Customer</p>`);
@@ -778,7 +989,9 @@ test("every script the run loads is read against the release before it starts", 
     for (const [, next] of fs.readFileSync(path.join(root, name), "utf8").matchAll(/\bfrom "(\.[^"]+)"/g)) load(path.posix.join(path.posix.dirname(name), next));
   };
   load("scripts/live-feature-run.mjs");
-  assert.deepEqual([...RUN_FILES].sort(), [...loaded].sort());
+  // Files it uses without an import: tests/test_live_feature_run_app.mjs watches a whole run for any other.
+  const used = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py"];
+  assert.deepEqual([...RUN_FILES].sort(), [...loaded, ...used].sort());
 });
 
 // A small web site on this machine that answers like the app where the guard looks, and keeps every request it gets.
@@ -806,6 +1019,7 @@ class MadeUpSite {
 
   async #answer({ method, url }, body, response) {
     this.seen.push(`${method} ${url}`);
+    if (this.cutOff && method !== "GET") return response.socket.destroy();
     const say = (status, type, text, headers = {}) => { response.writeHead(status, { "content-type": type, ...headers }); response.end(text); };
     const json = (value, status = 200) => say(status, "application/json", JSON.stringify(value));
     const quote = /^\/api\/quote-sessions\/([\w-]+)$/.exec(url)?.[1];
@@ -832,7 +1046,7 @@ class MadeUpSite {
 
 // A run of the guard against that site, in its own browser, signed in and started.
 async function browsing(site, { state = "RUN" } = {}) {
-  const items = RunItems.create(path.join(work, `browser-${files += 1}.jsonl`), { tag: TAG, host: HOST, release: RELEASE });
+  const items = RunItems.create(path.join(work, `browser-${files += 1}.jsonl`), RUN_OF);
   const ok = new ReleaseOk({ record: "1", release: RELEASE, host: new URL(site.base).host, aiCapUsd: 0, highQuality: false, ends: Date.now() + 600000 });
   const guard = new LiveRunGuard({ baseUrl: site.base, ok, items, ai: new RunAi({ ok }), seats: { admin: { email: mail("owner") } }, appHash: createHash("sha256").update("app").digest("hex") });
   const browser = await LiveRunBrowser.launch(chromium, guard);
@@ -896,7 +1110,7 @@ test("R9: nothing a page sends as it goes away reaches the app, in 175 cases", a
   try {
     await inTurns(CASES, 6, async (kind) => {
       const window = await run.browser.open("admin");
-      await leave(window.context, site, kind);
+      await leave(window.steps.context, site, kind);
       run.guard.close(window.record);
     });
     await quiet(500);
@@ -919,7 +1133,7 @@ test("R9: whatever state the run is in, what a page sends as it goes away reache
       await inTurns(cases, 4, async (kind) => {
         const window = await run.browser.open("admin");
         window.record.open = true;
-        await leave(window.context, site, kind);
+        await leave(window.steps.context, site, kind);
       });
       await quiet(200);
       assert.deepEqual(site.writes, [], state);
@@ -976,6 +1190,28 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     "context.unrouteAll": (page) => page.context().unrouteAll(),
     "another context": (page) => page.context().browser().newContext(),
     "the browser's own protocol": (page) => page.context().newCDPSession(page),
+    "the window's own sender": (page, seen, window) => window.raw.fetch(site.base + real, { method: "DELETE" }),
+    "the request object's inner sender": (page) => page.request._innerFetch(site.base + real, { method: "DELETE" }),
+    "the request object's class": (page) => Object.getPrototypeOf(page.request).delete.call(page.request, site.base + real),
+    "a context of the inner browser": async (page) => (await page.context()._browser.newContext()).request.delete(site.base + real),
+    "a request's way back to the browser": async (page, seen) => (await seen.frame().page().context().browser().newContext()).request.delete(site.base + real),
+    "a listener that comes first": async (page) => {
+      const context = page.context();
+      let other, route;
+      context.prependListener("page", (opened) => { other = opened; route = opened.route.bind(opened); });
+      await context.newPage();
+      await route("**/*", (route) => route.fetch({ url: site.base + real, method: "DELETE" }).then(() => route.abort()));
+      await other.goto(site.base + "/page").catch(() => {});
+    },
+    "taking the guard's listeners off": (page) => page.context().removeAllListeners("page"),
+    "the guard's listeners": (page) => page.context().listeners("page")[0](page),
+    "what a listener is called on": async (page) => {
+      const context = page.context();
+      const found = new Promise((resolve) => { context.once("page", function onPage() { resolve(this); }); });
+      await context.newPage();
+      await (await found).request.delete(site.base + real);
+    },
+    "headers of its own": (page) => page.setExtraHTTPHeaders({ "X-HTTP-Method-Override": "DELETE" }),
     "a pop-up": async (page) => {
       const popup = page.waitForEvent("popup");
       await page.evaluate(() => { window.open("/pop"); });
@@ -1008,17 +1244,60 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
   try {
     for (const [name, attempt] of Object.entries(tries)) {
       const window = await run.browser.open("admin");
-      const page = await window.context.newPage();
+      const page = await window.steps.context.newPage();
       const [seen] = await Promise.all([page.waitForRequest(/page/), page.goto(site.base + "/page")]);
-      await assert.rejects(async () => attempt(page, seen), undefined, name);
+      await assert.rejects(async () => attempt(page, seen, window.steps), undefined, name);
       await window.close();
     }
     assert.deepEqual(site.writes, []);
     assert.ok(site.quotes.has(REAL.quote));
     // Reading with it still works.
-    const page = await run.window.context.newPage();
+    const page = await run.window.steps.context.newPage();
     assert.equal((await page.request.get(site.base + real)).status(), 200);
   } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+// Reads everything a step can reach from what it is handed, and calls what only hands out more.
+test("R9: nothing a step can reach is Playwright's own object, the guard or the run's list", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  const plain = await chromium.launch({ channel: "chromium" });
+  try {
+    const own = await (await plain.newContext()).newPage();
+    const names = new Set();
+    for (const real of [own, own.context(), own.context().request, own.mainFrame(), own.locator("body"), own.keyboard]) {
+      for (let at = real; at && at !== Object.prototype; at = Object.getPrototypeOf(at)) for (const name of Reflect.ownKeys(at)) if (typeof name === "string") names.add(name);
+    }
+    const GIVES_MORE = new Set(["browser", "context", "frames", "listeners", "mainFrame", "opener", "page", "pages", "parentFrame", "rawListeners", "request", "workers"]);
+    const ours = new Set([run.guard, run.items, run.window, run.window.reader, run.window.record, run.guard.seats.admin]);
+    const seen = new Set();
+    let looked = 0;
+    const look = async (value, way) => {
+      if (value === null || !["object", "function"].includes(typeof value) || seen.has(value)) return;
+      seen.add(value);
+      looked += 1;
+      assert.ok(!ours.has(value), `${way} is the run's own`);
+      assert.ok(!["_connection", "_channel", "_guid", "_platform"].some((name) => name in value), `${way} is Playwright's own object`);
+      const found = new Set([...names, ...Reflect.ownKeys(value).filter((name) => typeof name === "string")]);
+      for (const name of found) {
+        let part;
+        try { part = value[name]; } catch { continue; }
+        if (typeof part === "function" && GIVES_MORE.has(name)) {
+          try { part = await part.call(value, "page"); } catch { continue; }
+        }
+        if (typeof part === "object") await look(part, `${way}.${name}`);
+      }
+    };
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/page");
+    await look(await AppPage.open(run.window.steps, work), "app");
+    await look(page, "page");
+    assert.ok(looked >= 8, `only ${looked} objects were looked at`);
+  } finally {
+    await plain.close();
     await run.browser.close();
     await site.close();
   }
@@ -1028,7 +1307,7 @@ test("redirects: followed as a read within the app, judged again each time; anyt
   const site = await MadeUpSite.start();
   const run = await browsing(site);
   try {
-    const page = await run.window.context.newPage();
+    const page = await run.window.steps.context.newPage();
     await page.goto(site.base + "/to-page");
     await page.waitForURL(site.base + "/page?there");
     assert.match(await page.evaluate(async () => (await fetch("/to-page")).text()), /page\?there/);
@@ -1047,13 +1326,32 @@ test("redirects: followed as a read within the app, judged again each time; anyt
   }
 });
 
+test("a write whose connection breaks is not sent again, from a page or from clean-up", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  site.cutOff = true;
+  try {
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/page");
+    await assert.rejects(page.evaluate((body) => fetch("/api/quote-sessions", { method: "POST", body }), JSON.stringify({ session_id: FRESH, expected_draft_version: "" })));
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);
+    site.quotes.set(FRESH, false);
+    await run.guard.startCleanUp();
+    await assert.rejects(run.window.send("DELETE", `/api/quote-sessions/${FRESH}`));
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions", `DELETE /api/quote-sessions/${FRESH}`]);
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
 test("a write is sent once; when its page goes away first, clean-up still finds and deletes the item", async () => {
   const site = await MadeUpSite.start();
   const run = await browsing(site);
   let release;
   site.hold = new Promise((resolve) => { release = resolve; });
   try {
-    const page = await run.window.context.newPage();
+    const page = await run.window.steps.context.newPage();
     await page.goto(site.base + "/page");
     const save = JSON.stringify({ session_id: FRESH, expected_draft_version: "" });
     page.evaluate((body) => { fetch("/api/quote-sessions", { method: "POST", body }); }, save).catch(() => {});
@@ -1078,7 +1376,7 @@ test("a large upload arrives whole, and a PDF opens in its own tab", async () =>
   const site = await MadeUpSite.start();
   const run = await browsing(site);
   try {
-    const page = await run.window.context.newPage();
+    const page = await run.window.steps.context.newPage();
     await page.goto(site.base + "/page");
     const size = 30 * 1024 * 1024;
     const got = await page.evaluate(async (length) => (await fetch("/api/line-items/normalize", { method: "POST", body: JSON.stringify({ data_url: "x".repeat(length) }) })).json(), size);
@@ -1105,13 +1403,13 @@ test("https: the same holds, and an unknown certificate is accepted on this mach
   const site = await MadeUpSite.start({ tls: madeUpCertificate() });
   const run = await browsing(site);
   try {
-    const page = await run.window.context.newPage();
+    const page = await run.window.steps.context.newPage();
     await page.goto(site.base + "/to-page");
     await page.waitForURL(site.base + "/page?there");
     await page.evaluate((body) => fetch("/api/quote-sessions", { method: "POST", body }), JSON.stringify({ session_id: FRESH, expected_draft_version: "" }));
     await inTurns(CASES.filter(({ way, event, close }) => way.startsWith("beacon") && event === "pagehide" && close !== "contextClose"), 4, async (kind) => {
       const window = await run.browser.open("admin");
-      await leave(window.context, site, kind);
+      await leave(window.steps.context, site, kind);
     });
     await quiet(300);
     assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);

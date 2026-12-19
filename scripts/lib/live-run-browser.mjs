@@ -3,6 +3,7 @@
 // that is seen is put to the guard, sent from here, and its answer handed to the page.
 import { createHash } from "node:crypto";
 import { RefusedWrite } from "./live-run-guard.mjs";
+import { StepView } from "./live-run-view.mjs";
 
 const NOWHERE = ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>"];
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -16,12 +17,15 @@ const jsonOf = async (response) => response.json().catch(() => null);
 
 // Reads what the guard and clean-up need to know, as the person signed in to one browser.
 export class SeatReader {
+  #get;
+
   constructor(baseUrl, get) {
-    Object.assign(this, { baseUrl, get });
+    this.baseUrl = baseUrl;
+    this.#get = get;
   }
 
   async #json(path, { missing = false } = {}) {
-    const response = await this.get(this.baseUrl + path, { maxRedirects: 0, timeout: 60000 });
+    const response = await this.#get(this.baseUrl + path, { maxRedirects: 0, timeout: 60000 });
     if (missing && response.status() === 404) return null;
     const body = response.status() === 200 ? await jsonOf(response) : null;
     if (!body) throw new Error(`the app answered ${response.status()} to a read the run needs`);
@@ -30,7 +34,7 @@ export class SeatReader {
 
   async signedIn() {
     const session = await this.#json("/api/session");
-    const page = await this.get(this.baseUrl + "/static/app.js", { maxRedirects: 0, timeout: 60000 });
+    const page = await this.#get(this.baseUrl + "/static/app.js", { maxRedirects: 0, timeout: 60000 });
     const appHash = page.status() === 200 ? createHash("sha256").update(await page.body()).digest("hex") : null;
     return { who: session.authenticated === true ? session.staff_identity : null, appHash };
   }
@@ -74,45 +78,37 @@ export class SeatReader {
   }
 }
 
-// One signed-in browser: a guarded context, its reader, and the guard's record of it.
+// One signed-in browser: a guarded context, its reader, and the guard's record of it. What can send without the guard is
+// private to it, and only "steps" is ever handed to a step.
 class GuardedWindow {
+  #guard;
+  #context;
+  #get;
+  #fetch;
+
   constructor(guard, seatName, context) {
-    this.context = context;
+    this.#guard = guard;
+    this.#context = context;
+    this.#get = context.request.get.bind(context.request);
+    this.#fetch = context.request.fetch.bind(context.request);
     this.baseUrl = guard.baseUrl;
-    this.guard = guard;
-    const request = context.request;
-    this.raw = Object.fromEntries(["get", "fetch"].map((name) => [name, request[name].bind(request)]));
-    this.reader = new SeatReader(guard.baseUrl, this.raw.get);
+    this.reader = new SeatReader(guard.baseUrl, this.#get);
     this.record = guard.window(seatName, this.reader);
+    const view = new StepView(context, (url, options) => this.#read(url, options));
+    // seat: a copy, so a step cannot change whose items the guard takes this window's to be.
+    this.steps = Object.freeze({ baseUrl: this.baseUrl, seat: Object.freeze({ ...this.record.seat }), context: view.context, close: () => this.close() });
   }
 
-  async prepare() {
-    const { context } = this;
-    await context.route("**/*", (route) => this.#carry(route));
-    this.#readOnly(context.request);
-    // Steps get a page, and from a page its context. Neither offers another way out from here on.
-    for (const name of ["route", "unroute", "unrouteAll", "routeFromHAR", "routeWebSocket", "newCDPSession", "browser", "setExtraHTTPHeaders"]) this.#shut(context, name);
-    // Playwright tells of a new page, a pop-up too, before it hands it to anyone.
-    context.on("page", (page) => { for (const name of ["route", "unroute", "unrouteAll", "routeFromHAR", "routeWebSocket"]) this.#shut(page, name); });
-  }
-
-  #shut(target, name) {
-    Object.defineProperty(target, name, { value: () => { throw new RefusedWrite(`a step may not use ${name}`); }, configurable: false });
-  }
+  async prepare() { await this.#context.route("**/*", (route) => this.#carry(route)); }
 
   // Playwright's own request object sends from here, past the page's route, so steps may only read with it.
-  #readOnly(request) {
-    const read = async (url, options = {}) => {
-      const method = String(options?.method ?? "GET").toUpperCase();
-      if (typeof url !== "string" || new URL(url, this.baseUrl).origin !== this.baseUrl || !READS.has(method)) {
-        this.guard.stop("a step used the request object to write");
-        throw new RefusedWrite("the request object may only read this app");
-      }
-      return this.raw.fetch(new URL(url, this.baseUrl).href, { ...options, method, maxRedirects: 0 });
-    };
-    const write = (method) => async (url) => read(url, { method });
-    const own = { fetch: read, get: read, head: (url, options) => read(url, { ...options, method: "HEAD" }), post: write("POST"), put: write("PUT"), patch: write("PATCH"), delete: write("DELETE") };
-    for (const [name, value] of Object.entries(own)) Object.defineProperty(request, name, { value, configurable: false });
+  async #read(url, options = {}) {
+    const method = String(options?.method ?? "GET").toUpperCase();
+    if (typeof url !== "string" || new URL(url, this.baseUrl).origin !== this.baseUrl || !READS.has(method)) {
+      this.#guard.stop("a step used the request object to write");
+      throw new RefusedWrite("the request object may only read this app");
+    }
+    return this.#fetch(new URL(url, this.baseUrl).href, { ...options, method, maxRedirects: 0 });
   }
 
   async #carry(route) {
@@ -124,7 +120,7 @@ class GuardedWindow {
     const gone = () => route.abort("blockedbyclient").catch(() => {});
     let ticket;
     try {
-      ticket = await this.guard.admit(this.record, { method: request.method(), url: request.url(), body: request.postDataBuffer() });
+      ticket = await this.#guard.admit(this.record, { method: request.method(), url: request.url(), body: request.postDataBuffer() });
     } catch {
       return gone();
     }
@@ -146,7 +142,7 @@ class GuardedWindow {
   async #follow(route, request, response, target) {
     const asRead = READS.has(request.method()) || [301, 302, 303].includes(response.status());
     if (!asRead) {
-      this.guard.stop("the app redirected a write");
+      this.#guard.stop("the app redirected a write");
       throw new RefusedWrite("a redirect the run does not follow");
     }
     if (request.resourceType() === "document") {
@@ -154,7 +150,7 @@ class GuardedWindow {
       return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><script>location.replace(${address})</script>` });
     }
     for (let hop = 1; hop <= MAX_HOPS; hop += 1) {
-      await this.guard.admit(this.record, { method: "GET", url: target.href });
+      await this.#guard.admit(this.record, { method: "GET", url: target.href });
       const next = await route.fetch({ url: target.href, method: "GET", maxRedirects: 0, maxRetries: 0, timeout: ANSWER_MS });
       const to = next.status() >= 300 && next.status() < 400 ? next.headers().location : null;
       if (!to) return route.fulfill({ response: next });
@@ -166,10 +162,10 @@ class GuardedWindow {
   // Clean-up's own writes, with no page: the same guard, the same one send.
   async send(method, path) {
     const url = this.baseUrl + path;
-    const session = await jsonOf(await this.raw.get(this.baseUrl + "/api/session", { maxRedirects: 0 }));
-    const ticket = await this.guard.admit(this.record, { method, url });
+    const session = await jsonOf(await this.#get(this.baseUrl + "/api/session", { maxRedirects: 0 }));
+    const ticket = await this.#guard.admit(this.record, { method, url });
     try {
-      const response = await this.raw.fetch(url, { method, maxRedirects: 0, maxRetries: 0, headers: { [session.csrf_header]: session.csrf_token, Origin: this.baseUrl } });
+      const response = await this.#fetch(url, { method, maxRedirects: 0, maxRetries: 0, headers: { [session.csrf_header]: session.csrf_token, Origin: this.baseUrl } });
       ticket.answered(response.status(), await jsonOf(response));
       return response.status();
     } catch (error) {
@@ -178,9 +174,13 @@ class GuardedWindow {
     }
   }
 
+  async closePages() {
+    for (const page of this.#context.pages()) await page.close().catch(() => {});
+  }
+
   async close() {
-    this.guard.close(this.record);
-    await this.context.close().catch(() => {});
+    this.#guard.close(this.record);
+    await this.#context.close().catch(() => {});
   }
 }
 

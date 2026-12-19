@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import { AI_CAP_MAX_USD } from "./ai-budget.mjs";
 
@@ -30,7 +31,7 @@ function moment(text, what) {
   return at.getTime();
 }
 
-// Exactly one fixed line, alone on its line, in plain characters. The word anywhere else in the comment, in any
+// Exactly one fixed line, alone on its line with an empty line (or nothing) above it, in plain characters. The word anywhere else in the comment, in any
 // case, or anything that is not that one form, is refused: a person reads the comment before it is fixed by hand.
 export function readOkLine(body) {
   if (typeof body !== "string" || body.length > 70000) refuse("the recorded comment cannot be read");
@@ -43,7 +44,10 @@ export function readOkLine(body) {
   if (/[^\n\x20-\x7e]/.test(found[0])) refuse("the fixed line has a character that is not plain text");
   const match = LINE.exec(found[0]);
   if (!match) refuse("the fixed line is not in the one form that is accepted");
-  if (hidden(lines, lines.indexOf(found[0]))) refuse("the fixed line is inside a comment, a quote or a code block");
+  const at = lines.indexOf(found[0]);
+  // Text directly above it can make GitHub show it as part of that text: a quote, a table, a list.
+  if (at > 0 && lines[at - 1] !== "") refuse("the fixed line needs an empty line above it");
+  if (hidden(lines, at)) refuse("the fixed line is inside a comment, a quote or a code block");
   const [, release, host, roles, cap, quality, expires] = match;
   if (String(Number(cap)) !== cap) refuse("ai_cap_usd is not a plain number");
   return { release, host, roles, aiCapUsd: Number(cap), highQuality: quality === "yes", expires };
@@ -98,7 +102,8 @@ export class ReleaseOk {
   get paidAi() { return this.aiCapUsd > 0; }
 }
 
-// What the release is, read from git: the page file it serves, and whether this copy of the guard is the reviewed one.
+// What git knows about this copy: the page file the release serves, whether this copy of the guard is the reviewed one,
+// and the one checkout that all its worktrees share.
 export class ReleaseFiles {
   constructor(root, { git } = {}) {
     this.git = git ?? (async (args) => (await promisify(execFile)("git", args, { cwd: root, windowsHide: true, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 })).stdout);
@@ -110,6 +115,12 @@ export class ReleaseFiles {
     } catch {
       return refuse(`${what} cannot be read from git (fetch origin first)`);
     }
+  }
+
+  // Where every run on this computer keeps the AI ledgers, whichever worktree it starts from.
+  async ledgerFolder() {
+    const shared = String(await this.#read(["rev-parse", "--path-format=absolute", "--git-common-dir"], "this repository's folder")).trim();
+    return path.join(path.dirname(shared), "_logs", "live-run", "ai-ledgers");
   }
 
   async appHash(release) {

@@ -20,7 +20,8 @@ const isId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id)
 
 export class RunItems {
   // A run starts only with a new file: the same one twice is refused ("wx").
-  static create(file, { tag, host, release }) {
+  // okRecord and aiCapUsd: which OK it runs under, so that a clean-up finds that OK's AI ledger.
+  static create(file, { tag, host, release, okRecord, aiCapUsd }) {
     must(TAG.test(tag), "the run's tag is not a date and 8 hex digits");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     let handle;
@@ -30,7 +31,7 @@ export class RunItems {
       throw new ItemsError(error?.code === "EEXIST" ? "this run file already exists: a run never resumes, so start a new one or use clean" : "the run file cannot be made");
     }
     const items = new RunItems(handle);
-    items.#add({ event: "run", schema: LIST_SCHEMA, tag, host, release });
+    items.#add({ event: "run", schema: LIST_SCHEMA, tag, host, release, ok_record: okRecord, ai_cap_usd: aiCapUsd });
     return items;
   }
 
@@ -89,8 +90,9 @@ export class RunItems {
   #apply(row) {
     if (row.event === "cut_line") return;
     if (row.event === "run") {
-      must(!this.header && row.schema === LIST_SCHEMA && TAG.test(row.tag) && typeof row.host === "string" && /^[0-9a-f]{40}$/.test(row.release), "its first line is not a run");
-      this.header = { tag: row.tag, host: row.host, release: row.release };
+      must(!this.header && row.schema === LIST_SCHEMA && TAG.test(row.tag) && typeof row.host === "string" && /^[0-9a-f]{40}$/.test(row.release)
+        && /^[1-9]\d{0,19}$/.test(row.ok_record) && Number.isFinite(row.ai_cap_usd), "its first line is not a run");
+      this.header = { tag: row.tag, host: row.host, release: row.release, okRecord: row.ok_record, aiCapUsd: row.ai_cap_usd };
       return;
     }
     must(this.header, "it does not start with the run");
@@ -101,7 +103,7 @@ export class RunItems {
     }
     if (row.event === "planned") {
       must(this.before && !this.#entries.has(row.n) && KINDS.includes(row.kind) && SEATS.has(row.seat) && (row.id === null || isId(row.id)), "a planned item is wrong");
-      this.#entries.set(row.n, { n: row.n, kind: row.kind, seat: row.seat, id: row.id, name: row.name ?? null, state: "planned", deleteSent: false });
+      this.#entries.set(row.n, { n: row.n, kind: row.kind, seat: row.seat, id: row.id, name: row.name ?? null, state: "planned", saidNo: false, deleteSent: false });
       return;
     }
     const entry = this.#entries.get(row.n);
@@ -110,6 +112,8 @@ export class RunItems {
       must(isId(row.id) && (entry.id === null || entry.id === row.id), "a made item changed its id");
       Object.assign(entry, { id: row.id, state: "made" });
     } else if (row.event === "not_ours") entry.state = "not_ours";
+    else if (row.event === "said_no") entry.saidNo = true;
+    else if (row.event === "sent_again") entry.saidNo = false;
     else if (row.event === "delete_sent") entry.deleteSent = true;
     else if (row.event === "delete_refused") entry.deleteRefused = true;
     else if (row.event === "gone") entry.state = "gone";
@@ -136,6 +140,14 @@ export class RunItems {
   made(entry, id = entry.id) {
     must(!this.existed(entry.kind, id), "the server answered with an item that was there before the run");
     this.#add({ event: "made", n: entry.n, id });
+  }
+
+  // The app answered that it did not make it, so there is nothing to look for, unless it is sent again.
+  saidNo(entry) { this.#add({ event: "said_no", n: entry.n }); }
+
+  sentAgain(entry) {
+    if (entry.saidNo) this.#add({ event: "sent_again", n: entry.n });
+    return entry;
   }
 
   notOurs(entry) { this.#add({ event: "not_ours", n: entry.n }); }

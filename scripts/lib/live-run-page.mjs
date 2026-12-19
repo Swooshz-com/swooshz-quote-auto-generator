@@ -7,7 +7,7 @@ export const SAVE_MS = 4 * 60 * 1000;
 export const must = (ok, message, detail) => { if (!ok) throw new Error(detail === undefined ? message : `${message}: ${JSON.stringify(detail)}`); };
 
 export class AppPage extends QuoteFlow {
-  // window: one signed-in browser behind the guard (scripts/lib/live-run-browser.mjs).
+  // window: what a step may use of one signed-in browser behind the guard (its "steps", scripts/lib/live-run-browser.mjs).
   static async open(window, out) {
     const page = await window.context.newPage();
     page.setDefaultTimeout(60000);

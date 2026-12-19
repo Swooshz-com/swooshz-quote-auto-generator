@@ -62,21 +62,6 @@ export class AiBudget {
     if (this.spentUsd > this.capUsd) throw new AiCapError(`${label}: AI spend US$${this.spentUsd} is over the US$${this.capUsd} cap`);
   }
 
-  // Books a call's reserve before it is sent, so a run that stops half way has still counted it. settle() puts the
-  // reported cost in its place; until then the reserve counts as spent.
-  reserve(label, reserveUsd = AI_DRAFT_RESERVE_USD) {
-    this.admit(label, reserveUsd);
-    const entry = { label, usd: round(reserveUsd), source: "reserved" };
-    this.entries.push(entry);
-    return entry;
-  }
-
-  settle(entry, usd, source) {
-    if (!this.entries.includes(entry) || entry.source !== "reserved") throw new AiCapError(`${entry?.label}: this call has no open reserve`);
-    this.entries.splice(this.entries.indexOf(entry), 1);
-    this.record(entry.label, usd, source);
-  }
-
   summary() {
     return { cap_usd: this.capUsd, spent_usd: this.spentUsd, within_cap: !this.closed && this.spentUsd <= this.capUsd, entries: this.entries };
   }

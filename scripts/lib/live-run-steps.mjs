@@ -105,7 +105,7 @@ export const SIGNED_OUT_STEPS = [
   step("each", "SI-02", "A wrong password, then an email that is not allowed: the same answer", async (kit, app) => {
     const { page } = app;
     const answers = [];
-    for (const email of [app.window.record.seat.email, "not-allowed@example.com"]) {
+    for (const email of [app.window.seat.email, "not-allowed@example.com"]) {
       await page.goto(app.window.baseUrl + "/login", { waitUntil: "domcontentloaded" });
       await page.getByLabel("Email", { exact: true }).fill(email);
       await page.getByLabel("Password", { exact: true }).fill("TEST-not-the-password");
@@ -120,7 +120,7 @@ export const SIGNED_OUT_STEPS = [
 
 export const SIGNED_IN_STEPS = [
   step("each", "SI-03", "Signed in: the Dashboard, who is signed in, and Logout", async (kit, app) => {
-    const { email, role } = app.window.record.seat;
+    const { email, role } = app.window.seat;
     await app.home();
     const shown = await app.text("#topbarAuthState");
     must(shown.toLowerCase().includes(email.toLowerCase()) && shown.includes(role === "admin" ? "(Admin)" : "(Operator)"), "the top bar does not name the sign-in and its role");

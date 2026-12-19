@@ -618,8 +618,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      OK of its own for the copy's host and the copy's `--db-guard` record, and
      signs in with `SQAG_REHEARSAL_LOGIN_EMAIL`, `SQAG_REHEARSAL_LOGIN_PASSWORD`
      and, for staff, `SQAG_REHEARSAL_STAFF_LOGIN_EMAIL` and
-     `SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD`. The agent does the rest by hand. It
-     records each line with one
+     `SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD`. The agent does the rest by hand,
+     here on the copy and never on live (8.6). It records each line with one
      of the checklist's results (pass, known and planned, fail, not run or
      not applicable) before the owner is asked. A failure goes back to the
      builder and blocks the release when no open task's plan covers it and
@@ -665,7 +665,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > 2. The agent then runs the same checklist on live, signed in with your
      >    saved live sign-in, on made-up items named "TEST - live check <tag>".
      > 3. It changes and deletes on live only what that run itself made.
-     > 4. That run spends at most US$<cap> on AI.
+     > 4. That run spends at most US$<cap> on AI, any repeat of it included.
      > 5. It puts live back to the version before if the live check, that run
      >    or your own test on live fails. These known failures do not count:
      >    <each, with its task>.
@@ -680,8 +680,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      release's task. It is never a standing OK: each release asks again. If
      the owner leaves out any of the six, do not switch until that is settled.
    - **The run's OK.** Once the owner has typed the pass, the same comment that
-     records it also carries one fixed line, alone on its line, which the
-     feature run reads back from GitHub before it opens a browser:
+     records it also carries one fixed line, alone on its line with an empty
+     line above it, which the feature run reads back from GitHub before it opens
+     a browser:
 
      `LIVE-RUN-OK v1 release=<full commit> host=<host> roles=admin+staff ai_cap_usd=<cap> high_quality=<yes or no> expires=<time like 2026-12-31T23:59:59Z>`
 
@@ -694,6 +695,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      one. The copy of live and live are two hosts, so each needs
      its own comment and file; the one for the copy is recorded before the agent
      UAT, under the owner's OK for paid AI (prerequisite 10).
+     The cap is for the OK, not for each run: every run and clean-up under one
+     comment uses the same AI ledger, kept in `_logs/live-run/ai-ledgers/` of
+     this computer's main checkout, so use one computer for one OK. Once the cap
+     is used, or a cost was not reported, paid steps are `NOT RUN` until the
+     owner gives a new OK.
    - **UAT fail.** The fix goes back to the builder. The next candidate
      replaces the image on the same copy: set its `REHEARSAL_IMAGE_ID`,
      redeploy and run 8.1's walk and checks again, then this step again.
@@ -810,9 +816,16 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **How:** `scripts/live-feature-run.mjs`, the same script as on the copy
      (8.2), not the `seed` and `verify` profiles: they write, so they refuse
      live, and that check is never worked around. Do not write another script
-     for a release: its own UAT steps go in a file given with `--steps`, whose
-     steps pass through the same guard. `toolkit env run` starts it with the two
-     sign-ins of prerequisite 7, as in 8.4, so the agent never sees them:
+     for a release: its own UAT steps go in a file given with `--steps`.
+   - **Read a steps file before it runs.** What its steps do in the app's pages
+     passes through the same guard. A connection it opened itself would not, and
+     nothing in the run can stop that. So a session that did not write it reads
+     all of it first, and refuses it when it imports anything or uses `import()`,
+     `require`, `process`, or Node's own `fetch` or `WebSocket` outside a page.
+     Record its sha256 then, and check that `extra_steps` in the result has the
+     same one.
+   - **Start it** with `toolkit env run` and the two sign-ins of prerequisite 7,
+     as in 8.4, so the agent never sees them:
 
      ```powershell
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs run --ok "<OK file>" --steps "<this release's steps file>"
@@ -828,7 +841,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      failure or something left behind, 2 a run that did not start.
    - **If it was stopped half way** (a crash, a closed laptop), run the line it
      printed first. It needs no OK, works after a rollback too, and can be run
-     again until it reports nothing left:
+     again until it reports nothing left. If it says that an item may still
+     appear (its save was never answered), run it once more before step 9:
 
      ```powershell
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs clean --run "_logs\live-run\<tag>\items.jsonl"
@@ -836,11 +850,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **What runs:** every line of the [release UAT checklist](internal-uat.md),
      plus this release's own UAT steps. The script's result file
      (`_logs/live-run/<tag>/result.json`, and `lines.md` to read) has every line
-     for each of its roles. A line it has no step for is `NOT RUN`, never a pass:
-     the agent does it by hand on this run's made-up items, or records where it
-     last passed. Left out, each recorded `NOT RUN` with its reason and where it
-     last passed: the lines marked "On the copy only", and those that need a
-     sign-in or workspace live does not have.
+     for each of its roles. A line it has no step for, or that live has no
+     sign-in or workspace for, and the lines marked "On the copy only", read
+     `NOT RUN` there, never a pass. Leave them so, and record where each last
+     passed, normally the agent UAT on the copy (8.2) of this same release.
+     **Never do a line by hand on live:** no guard is there, and the run has
+     already deleted its items. To have one run on live, give it a step, in this
+     release's steps file or in the script itself.
    - **Made-up items only:** the run makes its own quotes, pricing reference,
      template and profile, named `TEST - live check` with the run's tag (the
      checklist's `UAT ...` names stand for these), and keeps a list of them.
@@ -849,12 +865,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      is not on its list, so a quote staff save meanwhile is safe too. At the
      end, delete what it made and check that nothing else is gone and that the
      default template is unchanged. An item staff deleted themselves meanwhile
-     is not a failure. A finished quote may stay for the owner to look at;
-     name it in the result. The agent deletes it, under the same OK of 8.2,
-     once the owner says their own test on live is done (passed or failed),
-     and at the latest before the next release's step 1, and records that.
-   - **Paid AI** stays inside the cap agreed in 8.2, in the live run's own
-     ledger.
+     is not a failure. The run leaves nothing for the owner to look at: the
+     owner makes their own quote in their own test. An item the result names as
+     left, or as new and not proved the run's (`not_proved_ours`), needs a
+     person to look at it.
+   - **Paid AI** stays inside the cap agreed in 8.2, for this run and every
+     repeat together, in the OK's own ledger.
    - **A known failure does not roll live back:** one the owner accepted
      beforehand in 8.2 (point 5), recorded with its task, such as a step that
      also fails in the version live ran before (on 17 Dec 2026: Duplicate on a
@@ -865,7 +881,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      and deploy, as 8.5 says for a failed identity check. Run Pass B again on
      the previous image, record the release as failed and send the fix to the
      builder. A fault in the run's own script is not an app failure: correct
-     it and repeat the run, which has not passed until then.
+     it through a reviewed and merged change and repeat the run, which has not
+     passed until then. The repeat has only what is left of the OK's AI cap.
    - **After a failure on live**, step 9 deletes this run's rehearsal and
      copies. The fixed candidate starts again at step 1 with new ones: a new
      copy of live data, a new UAT on it (8.2) and the owner's new

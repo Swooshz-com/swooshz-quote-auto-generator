@@ -3,15 +3,18 @@
 // what staff had before is the same, byte for byte.
 // Run: node --test tests/test_live_feature_run_app.mjs (CI job "Validate app: rehearsal check").
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import childProcess, { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PRICES } from "../scripts/lib/live-run-steps.mjs";
 import { cannedDraft } from "../scripts/lib/quote-flow-steps.mjs";
 import { SyntheticQuoteRun } from "../scripts/lib/synthetic-quote-run.mjs";
+import { RUN_FILES } from "../scripts/live-feature-run.mjs";
 import { drive } from "./live_run_driver.mjs";
 
 const ADMIN = { email: "alpha-admin@example.test", password: "synthetic-browser-admin-password" };
@@ -116,8 +119,10 @@ const outputOf = (settings) => {
   return { out, result, row };
 };
 
-function assertNothingPrivate(folder, printed) {
-  const files = fs.readdirSync(folder, { recursive: true }).map((name) => path.join(folder, name)).filter((file) => fs.statSync(file).isFile());
+// In the run's own folder and in its OK's AI ledger.
+function assertNothingPrivate(folder, { work }, printed) {
+  const files = [folder, path.join(work, "ledgers")].filter((place) => fs.existsSync(place))
+    .flatMap((place) => fs.readdirSync(place, { recursive: true }).map((name) => path.join(place, name))).filter((file) => fs.statSync(file).isFile());
   assert.ok(files.length >= 3, "there is nothing to look in");
   for (const [name, text] of [["what it prints", printed.join("\n")], ...files.map((file) => [path.basename(file), fs.readFileSync(file, "latin1")])]) {
     for (const secret of PLANTED) assert.ok(!text.toLowerCase().includes(secret.toLowerCase()), `${name} holds "${secret}"`);
@@ -125,10 +130,57 @@ function assertNothingPrivate(folder, printed) {
   }
 }
 
+// Stands in front of the app, as a gateway does on live: it passes everything on, and answers 502 in place of the app's
+// own answer to the first request "lose" picks. The app has then done what it was asked, and the run never hears.
+async function gateway(baseUrl, lose) {
+  let lost = null;
+  const server = http.createServer((request, response) => {
+    const door = `http://${request.headers.host}`;
+    const headers = Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name, String(value).replaceAll(door, baseUrl)]));
+    const onward = http.request(baseUrl + request.url, { method: request.method, headers: { ...headers, host: new URL(baseUrl).host } }, (answer) => {
+      if (!lost && lose(request)) {
+        lost = `${request.method} ${request.url} ${answer.statusCode}`;
+        answer.resume();
+        response.writeHead(502, { "content-type": "text/html" });
+        return response.end("<h1>Bad gateway</h1>");
+      }
+      const { location } = answer.headers;
+      response.writeHead(answer.statusCode, { ...answer.headers, ...(location ? { location: location.replace(baseUrl, door) } : {}) });
+      return answer.pipe(response);
+    });
+    onward.on("error", () => response.destroy());
+    request.pipe(onward);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { baseUrl: `http://127.0.0.1:${server.address().port}`, lost: () => lost, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+// Every file of this repository that the run opens or starts a program with, while it runs.
+function watchFiles(t) {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const tracked = new Set(execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 }).split("\n"));
+  const used = new Set();
+  const note = (value) => {
+    if (typeof value !== "string" && !(value instanceof URL)) return;
+    const name = path.relative(root, value instanceof URL ? fileURLToPath(value) : path.resolve(root, value)).replaceAll("\\", "/");
+    if (tracked.has(name)) used.add(name);
+  };
+  for (const [from, name] of [[fs.promises, "readFile"], [fs, "readFileSync"], [childProcess, "spawn"], [childProcess, "execFile"]]) {
+    const real = from[name];
+    t.mock.method(from, name, (...args) => {
+      note(args[0]);
+      if (Array.isArray(args[1])) args[1].forEach(note);
+      return real(...args);
+    });
+  }
+  syncBuiltinESMExports();
+  return () => { t.mock.restoreAll(); syncBuiltinESMExports(); return [...used].sort(); };
+}
+
 const app = await StaffsApp.start();
 test.after(() => app.close());
 
-test("a whole run: every core line passes, every line has a result, and staff's items are as they were", { timeout: 280000 }, async () => {
+test("a whole run: every core line passes, every line has a result, and staff's items are as they were", { timeout: 280000 }, async (t) => {
   const before = await app.everything();
   const steps = path.join(app.work, "extra-steps.mjs");
   fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-01", "The run's quote is on the Dashboard", async (kit, app) => {
@@ -139,7 +191,9 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   })];\n`);
   const settings = app.settings({ steps });
   const printed = [];
+  const usedFiles = watchFiles(t);
   const code = await drive(settings, (line) => printed.push(line));
+  const used = usedFiles();
   const { out, result, row } = outputOf(settings);
   assert.equal(code, 1, "a run with a failed line is not a pass");
   const failed = result.lines.filter((entry) => entry.result === "FAIL").map((entry) => `${entry.line}${entry.role}`);
@@ -148,6 +202,10 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   for (const line of [...STAFF_LINES, "DB-01"]) assert.equal(row(line, line === "DB-01" ? "A" : "S").result, "PASS", line);
   assert.deepEqual([result.stopped, result.errors, result.refused, result.extra_steps.sha256.length], [null, [], [], 64]);
   assert.equal(result.ai.within_cap, true);
+  assert.deepEqual(fs.readdirSync(path.join(settings.work, "ledgers")), ["ok-12345.jsonl"], "the ledger is the OK's, not the run's");
+  // What can change a result must be as it is in the release. The driver reads the page file in place of git.
+  assert.deepEqual(used.filter((file) => !RUN_FILES.includes(file) && file !== "webapp/static/app.js"), []);
+  for (const file of ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py"]) assert.ok(used.includes(file), `${file} was not seen, so this check sees too little`);
 
   // Every line of the checklist is there, and one without a step is never a pass.
   const checklist = [...fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../docs/internal-uat.md"), "utf8").matchAll(/^\| ([A-Z]{2,3}-\d{2}) \|/gm)].map(([, line]) => line);
@@ -157,7 +215,7 @@ test("a whole run: every core line passes, every line has a result, and staff's 
 
   assert.deepEqual([result.clean_up.ok, result.clean_up.left, result.clean_up.missing_by_this_run, result.clean_up.still_there], [true, [], [], []]);
   assert.deepEqual(await app.everything(), before, "something staff had is not as it was");
-  assertNothingPrivate(out, printed);
+  assertNothingPrivate(out, settings, printed);
 });
 
 test("stopped half way: cleaning up twice takes away the run's items only", { timeout: 200000 }, async () => {
@@ -190,8 +248,11 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
     assert.equal(await drive(app.again(settings, { command: "clean", list: list() }), (line) => printed.push(line)), 0, `${name}: ${printed.join("\n")}`);
     const folder = path.dirname(list());
     results.push(JSON.parse(fs.readFileSync(path.join(folder, fs.readdirSync(folder).filter((entry) => entry.startsWith("clean-")).sort().at(-1)), "utf8")));
-    assertNothingPrivate(folder, printed);
+    assertNothingPrivate(folder, settings, printed);
   }
+  // The AI the stopped run had used is settled in its OK's ledger, for the next run under that OK.
+  assert.deepEqual(results[0].ai.entries.map(({ source }) => source === "reserved"), results[0].ai.entries.map(() => false));
+  assert.ok(results[0].ai.spent_usd > 0);
   assert.ok(results[0].removed.length >= 5, "the first clean-up takes away one of each kind and the staff quote");
   assert.deepEqual([results[1].removed, results[1].left, results[1].not_seen_any_more], [[], [], [{ kind: "quote", id: gone }]]);
   assert.ok(!Object.keys(results[1].sent).some((route) => route.startsWith("DELETE")), "the second clean-up has nothing to delete");
@@ -202,22 +263,38 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
   }
 });
 
-test("no staff sign-in, no paid AI, and a step that goes for a staff quote: refused, stopped, cleaned up", { timeout: 200000 }, async () => {
+test("no staff sign-in, no paid AI, a save answered 502, and steps that go for a staff quote: refused, stopped, cleaned up", { timeout: 200000 }, async () => {
   const before = await app.everything();
   const [, real] = app.quotes.at(-1);
   const steps = path.join(app.work, "bad-steps.mjs");
-  fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-01", "Deletes a quote it did not make", async (kit, app) => {
+  const remove = `{ method: "DELETE", headers: { [session.csrf_header]: session.csrf_token } }`;
+  fs.writeFileSync(steps, `export default ({ step }) => [step("admin", "DB-04", "Saves a quote twice, as the page does when the first answer is lost", async (kit, app) => {
+    await app.home();
+    return app.page.evaluate(async (id) => {
+      const session = await (await fetch("/api/session")).json();
+      const save = async (headers) => (await fetch("/api/quote-sessions", { method: "POST", headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token, ...headers },
+        body: JSON.stringify({ expected_draft_version: "", quote_session: { session_id: id, draft_state: { quoteSessionId: id, workflowStage: "customer" } } }) })).status;
+      return { answers: [await save({ "x-lose-answer": "1" }), await save({})] };
+    }, "quote-" + "e".repeat(24));
+  }), step("admin", "DB-03", "Goes past the guard with what it was handed", async (kit, app) => {
+    const { raw, baseUrl } = app.window;
+    const session = await (await raw.get(baseUrl + "/api/session")).json();
+    await raw.fetch(baseUrl + ${JSON.stringify(`/api/quote-sessions/${real}`)}, ${remove});
+  }), step("admin", "DB-01", "Deletes a quote it did not make", async (kit, app) => {
     await app.home();
     await app.page.evaluate(async (id) => {
       const session = await (await fetch("/api/session")).json();
-      await fetch("/api/quote-sessions/" + id, { method: "DELETE", headers: { [session.csrf_header]: session.csrf_token } });
+      await fetch("/api/quote-sessions/" + id, ${remove});
     }, ${JSON.stringify(real)});
   }), step("admin", "DB-02", "Comes after it", async () => {})];\n`);
-  const settings = app.settings({ steps, cap: 0, env: ADMIN_ENV });
+  const front = await gateway(app.run.server.baseUrl, ({ headers }) => headers["x-lose-answer"] === "1");
+  const settings = app.settings({ steps, cap: 0, env: ADMIN_ENV, baseUrl: front.baseUrl });
   const printed = [];
-  assert.equal(await drive(settings, (line) => printed.push(line)), 1);
+  assert.equal(await drive(settings, (line) => printed.push(line)).finally(front.close), 1);
   const { out, result, row } = outputOf(settings);
-  assert.deepEqual([row("DB-01", "A").result, row("DB-02", "A").result], ["FAIL", "NOT RUN"]);
+  assert.equal(front.lost(), "POST /api/quote-sessions 200", "the app saved the quote, and the run was told 502");
+  assert.deepEqual(row("DB-04", "A").steps[0].saw, { answers: [502, 409] });
+  assert.deepEqual(["DB-03", "DB-01", "DB-02"].map((line) => row(line, "A").result), ["FAIL", "FAIL", "NOT RUN"]);
   assert.match(result.stopped, /refused DELETE \/api\/quote-sessions\/:id: a quote that is not the run's/);
   assert.equal(result.refused.length, 1);
   for (const line of ["PR-03", "AN-03", "QB-10"]) assert.equal(row(line, "A").result, "NOT RUN", `${line} needs paid AI`);
@@ -227,5 +304,5 @@ test("no staff sign-in, no paid AI, and a step that goes for a staff quote: refu
   assert.equal(result.sent["POST /api/jobs"], undefined);
   assert.equal(result.clean_up.ok, true, JSON.stringify(result.clean_up));
   assert.deepEqual(await app.everything(), before, "something staff had is not as it was");
-  assertNothingPrivate(out, printed);
+  assertNothingPrivate(out, settings, printed);
 });
