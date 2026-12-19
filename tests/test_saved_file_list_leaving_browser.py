@@ -1,5 +1,5 @@
 """A quote left or copied while a file change, its save or the server's answer is still on its way (#209, PR 568 G2 H2, H3,
-L7, L9 and L10): the change reaches the server, or the page keeps it. The third group of scripts/playwright-saved-file-list.mjs,
+L7 and L9 to L12): the change reaches the server, or the page keeps it. The third group of scripts/playwright-saved-file-list.mjs,
 in a file of its own for the time budget. Synthetic data, no paid AI."""
 import unittest
 
@@ -14,6 +14,10 @@ CHECKS = (
     'aLateAnswerLeavesTheNextQuoteAlone',
     'aFileChangedDuringASaveIsSavedBeforeLeaving',
     'aFileStillBeingReadIsSavedBeforeLeaving',
+    'aLogoStillBeingReadIsSavedBeforeLeaving',
+    'aFileThatCannotBeReadSaysSoAfterBack',
+    'aFileWhoseReadNeverEndsDoesNotHoldThePage',
+    'aLogoWhoseReadNeverEndsDoesNotHoldThePage',
     'aSignInEndedWhileAFileIsReadLosesNothing',
     'aSignInEndedWhileAFileIsReadKeepsANewQuote',
     'leavingDoesNotWaitForTheBrowsersFileStore',

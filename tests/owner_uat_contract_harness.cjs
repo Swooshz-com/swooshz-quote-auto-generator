@@ -99,7 +99,7 @@ if (input.mode==='reopen') {
   const vm = require('node:vm');
   const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
-    'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'refreshLineItemsFromServer', 'reinclusionRowsAtLineQuantity', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
+    'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'refreshLineItemsFromServer', 'reinclusionRowsAtLineQuantity', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
     'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'mergedQuoteSessionSaveOptions',
     'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
     + '\n' + RECOVERY_ACK_STUB;
@@ -131,7 +131,7 @@ if (input.mode==='reopen') {
       pricingAuthorityPrice: authority => authority?.price ?? null,
       pendingPricingSelections: () => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
         expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }],
-      buildLineItemNormalizePayload: () => ({ draft: c.state.value }),
+      buildLineItemNormalizePayload: () => ({ draft: c.state.value, line_items: [{ source_basis_line_id: 'row' }] }),
       saveCurrentQuoteSession: async options => {
         writes.push({ draft: options.draftState.value, generated: options.quoteGenerated });
         await new Promise(resolve => releases.push(resolve));

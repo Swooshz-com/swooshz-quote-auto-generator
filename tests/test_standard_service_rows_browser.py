@@ -43,6 +43,8 @@ class StandardServiceRowsBrowserTest(unittest.TestCase):
         })
         # New wording in Output keeps the ticked row Included, so Download Excel is not refused (#569).
         self.assertEqual(evidence['standardServiceRowsReworded'], {'output': 'included', 'amount': 'Included'})
+        # The same row as an earlier release saved it is named when Download Excel is pressed; Included again fixes it.
+        self.assertEqual(evidence['standardServiceRowsOlderDraft'], {'named': True, 'amountBefore': '???', 'afterIncluded': 'Included'})
         # The ticked row prints once, in its new wording, as Included (adding nothing); the crossed row and
         # missing exclusions fail the workbook check.
         self.assertIn({'id': 'standard-project-management-fee',

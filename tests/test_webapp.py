@@ -5,6 +5,7 @@ import unittest
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import copy
+import faulthandler
 import hashlib
 import html
 import http.client
@@ -1199,19 +1200,17 @@ class _PricingLedgerTimeoutProbe:
             self._restore()
 
 
+# A local request that saves something can wait for the CI runner: the same download took 0.03 s,
+# then 4.7 s and 7.1 s when a runner stalled (#575), so the limit sits well above that. A server
+# that never answers still fails its test after this long.
+LOCAL_READ_LIMIT_SECONDS = 20
+# An answer slower than this is reported with every thread's stack, so a slow app still shows.
+LOCAL_READ_SLOW_SECONDS = 3
+
+
 def local_http_get_json(runner: LocalRunnerServer, path: str) -> tuple[int, dict]:
-    connection = http.client.HTTPConnection(
-        runner.server.server_address[0],
-        runner.server.server_address[1],
-        timeout=3,
-    )
-    try:
-        connection.request("GET", path)
-        response = connection.getresponse()
-        body = response.read().decode("utf-8")
-        return response.status, json.loads(body or "{}")
-    finally:
-        connection.close()
+    status, body = local_http_get_bytes(runner, path)
+    return status, json.loads(body.decode("utf-8") or "{}")
 
 
 def local_http_get_bytes(
@@ -1222,14 +1221,21 @@ def local_http_get_bytes(
     connection = http.client.HTTPConnection(
         runner.server.server_address[0],
         runner.server.server_address[1],
-        timeout=3,
+        timeout=LOCAL_READ_LIMIT_SECONDS,
     )
+    started = time.perf_counter()
+    faulthandler.dump_traceback_later(LOCAL_READ_SLOW_SECONDS, file=sys.__stderr__)
     try:
         connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
         return response.status, response.read()
     finally:
+        faulthandler.cancel_dump_traceback_later()
         connection.close()
+        seconds = time.perf_counter() - started
+        if seconds > LOCAL_READ_SLOW_SECONDS:
+            print(f"Waited {seconds:.1f} s for the local test server to answer {path.partition('?')[0]}; "
+                  "the stacks above show what it was doing.", file=sys.__stderr__, flush=True)
 
 
 class JsonResponseMock:
@@ -1998,7 +2004,7 @@ class WebappServerTest(unittest.TestCase):
         self.assertIn("must conform to this baseline", baseline)
 
         with LocalRunnerServer() as runner:
-            response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=3)
+            response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=LOCAL_READ_LIMIT_SECONDS)
             body = response.read().decode("utf-8")
 
         self.assertEqual(response.status, 200)
@@ -2020,7 +2026,7 @@ class WebappServerTest(unittest.TestCase):
         deploy_env = self.deploy_auth_env()
         with mock.patch.dict(os.environ, deploy_env, clear=True):
             with LocalRunnerServer() as runner:
-                response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=3)
+                response = urllib.request.urlopen(f"{runner.base_url}/privacy", timeout=LOCAL_READ_LIMIT_SECONDS)
                 body = response.read().decode("utf-8")
 
         self.assertEqual(response.status, 200)
@@ -4432,7 +4438,7 @@ eval([
   "collectQuoteExchangeRate", "syncQuoteExchangeRateField", "quoteCommercialTaxText", "quoteExchangeRateText",
   "quoteFxMultiplier", "outputRowFxMultiplier", "quoteAmountValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
-  "outputPricingIsDeferred", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
+  "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
   "applyQuoteDetails", "applyPricingReferenceCommercialDefaults",
 ].map(extractFunction).join("\n"));
 
@@ -8152,22 +8158,22 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         opener = self.no_redirect_opener()
         with mock.patch.dict(os.environ, env, clear=True):
             with LocalRunnerServer() as runner:
-                health = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/health", timeout=3).read().decode("utf-8"))
+                health = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/health", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 self.assertEqual(health["status"], "ok")
                 self.assertEqual(health, {"status": "ok"})
 
                 with self.assertRaises(urllib.error.HTTPError) as root_error:
-                    opener.open(f"{runner.base_url}/", timeout=3)
+                    opener.open(f"{runner.base_url}/", timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(root_error.exception.code, 503)
 
                 with self.assertRaises(urllib.error.HTTPError) as api_error:
-                    opener.open(f"{runner.base_url}/api/session", timeout=3)
+                    opener.open(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(api_error.exception.code, 503)
                 api_body = json.loads(api_error.exception.read().decode("utf-8"))
                 self.assertEqual(api_body["status"], "blocked")
 
                 with self.assertRaises(urllib.error.HTTPError) as login_error:
-                    opener.open(f"{runner.base_url}/login", timeout=3)
+                    opener.open(f"{runner.base_url}/login", timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(login_error.exception.code, 503)
 
     def test_deploy_platform_auth_pages_link_back_to_platform_home(self):
@@ -8176,7 +8182,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         with mock.patch.dict(os.environ, env, clear=True):
             with LocalRunnerServer() as runner:
                 parsed = urllib.parse.urlparse(runner.base_url)
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request("GET", "/signed-out")
                     signed_out_response = connection.getresponse()
@@ -8204,7 +8210,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             ).split(";", 1)[0]
             with LocalRunnerServer() as runner:
                 request = urllib.request.Request(f"{runner.base_url}/", headers={"Cookie": session_cookie})
-                response = opener.open(request, timeout=3)
+                response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                 body = response.read().decode("utf-8")
 
         self.assertEqual(response.status, 200)
@@ -8263,7 +8269,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    response = opener.open(request, timeout=3)
+                    response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(response.read().decode("utf-8"))
 
                     self.assertEqual(response.status, 200)
@@ -8285,7 +8291,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    finalize_response = opener.open(finalize_request, timeout=3)
+                    finalize_response = opener.open(finalize_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     finalize_body = json.loads(finalize_response.read().decode("utf-8"))
                     self.assertEqual(finalize_body["status"], "platform_session_created")
                     session_cookie = finalize_response.headers["Set-Cookie"]
@@ -8512,7 +8518,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             method="POST",
                         )
                         with self.assertRaises(urllib.error.HTTPError) as response_error:
-                            opener.open(request, timeout=3)
+                            opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         statuses.append(response_error.exception.code)
 
         limit = webapp.POST_RATE_LIMITS[webapp.PLATFORM_FINALIZATION_ENDPOINT]
@@ -8926,7 +8932,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         headers={"Cookie": state_cookie},
                     )
                     with self.assertRaises(urllib.error.HTTPError) as callback_error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
 
         self.assertEqual(callback_error.exception.code, 503)
         self.assertFalse(callback_error.exception.headers.get_all("Set-Cookie"))
@@ -8949,7 +8955,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             f"{runner.base_url}/logout",
                             headers={"Cookie": legacy_cookie},
                         ),
-                        timeout=3,
+                        timeout=LOCAL_READ_LIMIT_SECONDS,
                     )
                 with self.assertRaises(urllib.error.HTTPError) as rejected_post:
                     opener.open(
@@ -8959,7 +8965,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             headers={"Cookie": legacy_cookie},
                             method="POST",
                         ),
-                        timeout=3,
+                        timeout=LOCAL_READ_LIMIT_SECONDS,
                     )
 
         self.assertEqual(unsafe_get.exception.code, 405)
@@ -9036,7 +9042,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             },
                             method="POST",
                         )
-                        launch_response = opener.open(launch_request, timeout=3)
+                        launch_response = opener.open(launch_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         launch_body = json.loads(launch_response.read().decode("utf-8"))
                         finalization_handle = launch_response.headers[webapp.PLATFORM_FINALIZATION_HANDLE_HEADER]
                         finalization_request = urllib.request.Request(
@@ -9048,7 +9054,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             },
                             method="POST",
                         )
-                        finalization_response = opener.open(finalization_request, timeout=3)
+                        finalization_response = opener.open(finalization_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         session_cookie = finalization_response.headers["Set-Cookie"].split(";", 1)[0]
 
                     with mock.patch.object(webapp.subprocess, "run", side_effect=fake_generator_run):
@@ -9056,7 +9062,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             f"{runner.base_url}/api/session",
                             headers={"Cookie": session_cookie},
                         )
-                        session_body = json.loads(opener.open(session_request, timeout=3).read().decode("utf-8"))
+                        session_body = json.loads(opener.open(session_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                         start_job_request = urllib.request.Request(
                             f"{runner.base_url}/api/jobs",
                             data=json.dumps({"type": "generate", "payload": payload}).encode("utf-8"),
@@ -9077,7 +9083,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                                 f"{runner.base_url}/api/jobs/{job_id}",
                                 headers={"Cookie": session_cookie},
                             )
-                            job_body = json.loads(opener.open(job_request, timeout=3).read().decode("utf-8"))
+                            job_body = json.loads(opener.open(job_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                             if job_body["status"] in {"completed", "failed", "blocked", "needs_review"}:
                                 generate_body = job_body.get("result") or job_body
                                 break
@@ -9089,13 +9095,13 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         f"{runner.base_url}/api/quote-sessions",
                         headers={"Cookie": session_cookie},
                     )
-                    sessions_body = json.loads(opener.open(sessions_request, timeout=3).read().decode("utf-8"))
+                    sessions_body = json.loads(opener.open(sessions_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
                     download_request = urllib.request.Request(
                         f"{runner.base_url}/api/quote-sessions/quote-platform-uat-smoke/download/xlsx",
                         headers={"Cookie": session_cookie},
                     )
-                    download_response = opener.open(download_request, timeout=3)
+                    download_response = opener.open(download_request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     downloaded = download_response.read()
 
             connection = sqlite3.connect(db_path)
@@ -9381,7 +9387,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         def raw_get_status(runner, path, *host_values):
             parsed = urllib.parse.urlparse(runner.base_url)
-            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
             try:
                 connection.putrequest("GET", path, skip_host=True)
                 for host_value in host_values:
@@ -9834,7 +9840,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertEqual(error.exception.code, 400)
@@ -9879,7 +9885,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 parsed = urllib.parse.urlparse(runner.base_url)
                 for label, service_headers in cases:
                     with self.subTest(label=label):
-                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                         try:
                             connection.putrequest("POST", webapp.PLATFORM_LAUNCH_ENDPOINT)
                             connection.putheader(webapp.PLATFORM_LAUNCH_TOKEN_HEADER, raw_launch_token)
@@ -9932,7 +9938,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertEqual(error.exception.code, 403)
@@ -9970,7 +9976,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertEqual(error.exception.code, 502)
@@ -10033,7 +10039,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     },
                     method="OPTIONS",
                 )
-                response = opener.open(allowed, timeout=3)
+                response = opener.open(allowed, timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(response.status, 204)
                 self.assertEqual(response.headers["Access-Control-Allow-Origin"], env["SQAG_PLATFORM_BASE_URL"])
                 self.assertEqual(response.headers["Access-Control-Allow-Credentials"], "true")
@@ -10065,7 +10071,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             method="OPTIONS",
                         )
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            opener.open(denied, timeout=3)
+                            opener.open(denied, timeout=LOCAL_READ_LIMIT_SECONDS)
                         self.assertEqual(error.exception.code, 403)
                         self.assertIsNone(error.exception.headers.get("Access-Control-Allow-Origin"))
 
@@ -10114,7 +10120,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        opener.open(request, timeout=3)
+                        opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
         self.assertEqual(error.exception.code, 403)
         urlopen.assert_not_called()
         warm.assert_not_called()
@@ -10177,7 +10183,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     )
                     for path, headers, expected_status in cases:
                         with self.subTest(path=path, expected_status=expected_status):
-                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                             try:
                                 connection.putrequest("POST", path)
                                 for name, value in headers:
@@ -10225,11 +10231,11 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                             method="POST",
                         )
                         if expected_status == 200:
-                            response = opener.open(request, timeout=3)
+                            response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(response.status, 200)
                         else:
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                opener.open(request, timeout=3)
+                                opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(error.exception.code, expected_status)
 
         for field, value in (("appKey", "other"), ("workspaceId", ""), ("userId", "")):
@@ -10268,8 +10274,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         with mock.patch.dict(os.environ, env, clear=True):
             with mock.patch.object(webapp.urllib.request, "urlopen", side_effect=fake_urlopen):
                 with LocalRunnerServer() as runner:
-                    first = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=3).read())
-                    second = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=3).read())
+                    first = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=LOCAL_READ_LIMIT_SECONDS).read())
+                    second = json.loads(opener.open(urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": session_cookie}), timeout=LOCAL_READ_LIMIT_SECONDS).read())
 
         self.assertEqual(first["permissions"]["role"], "operator")
         self.assertEqual(second["permissions"]["role"], "viewer")
@@ -10303,7 +10309,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         with LocalRunnerServer() as runner:
                             request = urllib.request.Request(f"{runner.base_url}/api/session", headers={"Cookie": cookie})
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                opener.open(request, timeout=3)
+                                opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(error.exception.code, 401)
 
     def test_platform_logout_revokes_grant_best_effort_and_always_clears_local_cookie(self):
@@ -10331,7 +10337,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    response = opener.open(request, timeout=3)
+                    response = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
         self.assertEqual(response.status, 204)
         self.assertEqual(response.headers["X-SQAG-Logout-Location"], "https://swooshz.com/")
         self.assertTrue(any(value.startswith(f"{webapp.SESSION_COOKIE_NAME}=") and "Max-Age=0" in value for value in response.headers.get_all("Set-Cookie")))
@@ -10362,7 +10368,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         },
                         method="POST",
                     )
-                    finalized = opener.open(request, timeout=3)
+                    finalized = opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     cookie = finalized.headers["Set-Cookie"].split(";", 1)[0]
 
             with mock.patch.object(
@@ -10375,7 +10381,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         f"{replacement_runner.base_url}/api/session",
                         headers={"Cookie": cookie},
                     )
-                    body = json.loads(opener.open(request, timeout=3).read())
+                    body = json.loads(opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS).read())
 
         self.assertTrue(body["authenticated"])
         self.assertEqual(body["user"]["account"], "workspace-123")
@@ -10455,7 +10461,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             request=urllib.request.Request(runner.base_url + "/api/v1/quote-requests",
                 data=b"{}",method="POST")
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(request,timeout=3)
+                urllib.request.urlopen(request,timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(caught.exception.code,404)
 
     def test_quote_admission_flags_off_keep_legacy_and_close_internal_service_headers(self):
@@ -10465,7 +10471,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             webapp, "create_job", side_effect=AssertionError("disabled accepted work")
         ), LocalRunnerServer() as runner:
             before = dict(webapp.JOBS)
-            session = json.loads(urllib.request.urlopen(runner.base_url + "/api/session", timeout=3).read())
+            session = json.loads(urllib.request.urlopen(runner.base_url + "/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read())
             self.assertFalse(session["authenticated"])
             self.assertFalse(session["auth_required"])
             for method, path in (("GET", "/api/v1/jobs/job-test"),
@@ -10474,12 +10480,12 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 request = urllib.request.Request(runner.base_url + path,
                     data=b"{}" if method == "POST" else None, method=method)
                 with self.subTest(method=method, path=path), self.assertRaises(urllib.error.HTTPError) as caught:
-                    urllib.request.urlopen(request, timeout=3)
+                    urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                 self.assertEqual(caught.exception.code, 404)
             request = urllib.request.Request(runner.base_url + "/api/session",
                 headers={"X-SQAG-Service-Authorization": "synthetic-invalid-test-token"})
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(request, timeout=3)
+                urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(caught.exception.code, 401)
             self.assertEqual(before, webapp.JOBS)
 
@@ -10488,7 +10494,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             self.assertFalse(webapp.auth_required())
             with mock.patch.object(webapp, "trigger_runtime_database_warm") as warm:
                 with LocalRunnerServer() as runner:
-                    session_body = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                    session_body = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                     request = urllib.request.Request(
                         f"{runner.base_url}/api/platform/launch",
                         data=b"",
@@ -10496,7 +10502,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        urllib.request.urlopen(request, timeout=3)
+                        urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                     body = json.loads(error.exception.read().decode("utf-8"))
 
         self.assertFalse(session_body["auth_required"])
@@ -10517,7 +10523,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             ), LocalRunnerServer() as runner:
                 request = urllib.request.Request(f"{runner.base_url}/logout")
                 with self.assertRaises(urllib.error.HTTPError) as logout_error:
-                    opener.open(request, timeout=3)
+                    opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
         self.assertEqual(logout_error.exception.code, 405)
 
         with mock.patch.dict(os.environ, self.deploy_auth_env(OIDC_LOGOUT_URL="javascript:alert(1)"), clear=True):
@@ -12165,7 +12171,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             self.assertNotIn(customer_specific, template_text)
 
         with LocalRunnerServer() as runner:
-            with urllib.request.urlopen(f"{runner.base_url}/api/pricing-reference/template.xlsx", timeout=3) as response:
+            with urllib.request.urlopen(f"{runner.base_url}/api/pricing-reference/template.xlsx", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 downloaded = response.read()
                 self.assertEqual(response.headers["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
                 self.assertIn("pricing-reference-template.xlsx", response.headers["Content-Disposition"])
@@ -12180,7 +12186,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
     def test_local_static_assets_are_served_no_store_for_uat_restarts(self):
         with LocalRunnerServer() as runner:
             for path in ("/", "/static/app.js", "/static/styles.css"):
-                with urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3) as response:
+                with urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                     cache_control = response.headers.get("Cache-Control", "")
 
                 for directive in ("no-store", "no-cache", "must-revalidate", "max-age=0", "private"):
@@ -12242,7 +12248,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     with LocalRunnerServer() as runner:
                         response = urllib.request.urlopen(
                             f"{runner.base_url}/api/settings/pricing-references/export-ref/export.xlsx",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                         downloaded = response.read()
                         content_type = response.headers["Content-Type"]
@@ -12402,7 +12408,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             + base64.b64encode(raw).decode("ascii"),
         }).encode("utf-8")
         with LocalRunnerServer() as runner:
-            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
             request = urllib.request.Request(
                 f"{runner.base_url}/api/pricing-reference/validate",
                 data=payload,
@@ -12413,7 +12419,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     session["csrf_header"]: session["csrf_token"],
                 },
             )
-            response = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+            response = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertTrue(response["errors"])
         self.assertEqual(response["error_code"], "FILE_UNREADABLE")
@@ -12421,7 +12427,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
     def test_session_endpoint_includes_current_permissions(self):
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
             with LocalRunnerServer() as runner:
-                response = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                response = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertEqual(response["permissions"]["role"], "viewer")
         self.assertFalse(response["permissions"]["canManageSettings"])
@@ -12632,7 +12638,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             for path in ("/api/samples", "/api/samples/kent-group"):
                 with self.subTest(path=path):
                     with self.assertRaises(urllib.error.HTTPError) as raised:
-                        urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3)
+                        urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS)
                     self.assertEqual(raised.exception.code, 404)
 
     def test_reference_image_decoder_rejects_oversized_payload(self):
@@ -15335,7 +15341,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
     def test_http_post_requires_allowed_host_csrf_and_json_content_type(self):
         with LocalRunnerServer(allow_any_host=False, canonical_origin=False) as runner:
-            session_response = urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3)
+            session_response = urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS)
             cache_control = session_response.headers["Cache-Control"]
             for directive in ("no-store", "no-cache", "must-revalidate", "max-age=0", "private"):
                 self.assertIn(directive, cache_control)
@@ -15355,7 +15361,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 headers={"Origin": "http://evil.example", "Access-Control-Request-Method": "POST"},
             )
             with self.assertRaises(urllib.error.HTTPError) as preflight_error:
-                urllib.request.urlopen(preflight, timeout=3)
+                urllib.request.urlopen(preflight, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(preflight_error.exception.code, 403)
             self.assertIsNone(preflight_error.exception.headers.get("Access-Control-Allow-Origin"))
 
@@ -15366,7 +15372,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 headers={"Content-Type": "application/json", "Origin": runner.base_url},
             )
             with self.assertRaises(urllib.error.HTTPError) as missing_error:
-                urllib.request.urlopen(missing_csrf, timeout=3)
+                urllib.request.urlopen(missing_csrf, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(missing_error.exception.code, 403)
 
             bad_type = urllib.request.Request(
@@ -15380,7 +15386,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 },
             )
             with self.assertRaises(urllib.error.HTTPError) as type_error:
-                urllib.request.urlopen(bad_type, timeout=3)
+                urllib.request.urlopen(bad_type, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(type_error.exception.code, 415)
 
             bad_host = urllib.request.Request(
@@ -15388,7 +15394,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 headers={"Host": "evil.example"},
             )
             with self.assertRaises(urllib.error.HTTPError) as host_error:
-                urllib.request.urlopen(bad_host, timeout=3)
+                urllib.request.urlopen(bad_host, timeout=LOCAL_READ_LIMIT_SECONDS)
             self.assertEqual(host_error.exception.code, 403)
 
             ignored = urllib.request.Request(
@@ -15401,7 +15407,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     csrf_header: csrf_token,
                 },
             )
-            response = json.loads(urllib.request.urlopen(ignored, timeout=3).read().decode("utf-8"))
+            response = json.loads(urllib.request.urlopen(ignored, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
             self.assertEqual(response["status"], "ignored")
 
             valid = urllib.request.Request(
@@ -15414,7 +15420,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     csrf_header: csrf_token,
                 },
             )
-            response = json.loads(urllib.request.urlopen(valid, timeout=3).read().decode("utf-8"))
+            response = json.loads(urllib.request.urlopen(valid, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
             self.assertEqual(response["status"], "logged")
 
     def test_structured_security_log_redacts_sensitive_request_targets(self):
@@ -15729,7 +15735,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                 with LocalRunnerServer() as runner:
                     with urllib.request.urlopen(
                         f"{runner.base_url}/api/jobs/job-local-download/files/quotation.xlsx",
-                        timeout=3,
+                        timeout=LOCAL_READ_LIMIT_SECONDS,
                     ) as response:
                         status = response.status
                         body = response.read()
@@ -15762,7 +15768,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     parsed = urllib.parse.urlparse(runner.base_url)
                     for cookie in (owner_cookie, other_cookie):
                         with self.subTest(cookie=cookie[:20]):
-                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                            connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                             try:
                                 connection.request(
                                     "GET",
@@ -15818,7 +15824,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     f"{runner.base_url}/api/jobs/{job_id}",
                     headers={"Cookie": owner_cookie},
                 )
-                owner_body = json.loads(opener.open(owner_request, timeout=3).read().decode("utf-8"))
+                owner_body = json.loads(opener.open(owner_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
                 for cookie in (same_workspace_cookie, other_workspace_cookie):
                     with self.subTest(cookie=cookie[:20]):
@@ -15827,7 +15833,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                             headers={"Cookie": cookie},
                         )
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            opener.open(request, timeout=3)
+                            opener.open(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         self.assertIn(error.exception.code, {403, 404})
 
         self.assertEqual(owner_body["job_id"], job_id)
@@ -17997,12 +18003,12 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
             with mock.patch.object(webapp, "configured_data_root", return_value=data_root):
                 with LocalRunnerServer() as runner:
                     empty = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     self.assertEqual(empty["quote_sessions"], [])
 
                     session_response = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     create_request = urllib.request.Request(
                         f"{runner.base_url}/api/quote-sessions",
@@ -18017,7 +18023,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                             session_response["csrf_header"]: session_response["csrf_token"],
                         },
                     )
-                    created = json.loads(urllib.request.urlopen(create_request, timeout=3).read().decode("utf-8"))
+                    created = json.loads(urllib.request.urlopen(create_request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                     self.assertEqual(created["quote_session"]["session_id"], "quote-api")
 
                     exports_dir = webapp.quote_session_export_dir("quote-api")
@@ -18037,7 +18043,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     with self.assertRaises(urllib.error.HTTPError) as legacy_error:
                         urllib.request.urlopen(
                             f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                     self.assertEqual(legacy_error.exception.code, 404)
 
@@ -18047,7 +18053,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     with self.assertRaises(urllib.error.HTTPError) as stale_error:
                         urllib.request.urlopen(
                             f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                     self.assertEqual(stale_error.exception.code, 404)
 
@@ -18057,14 +18063,14 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     ):
                         with self.subTest(path=path):
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3)
+                                urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS)
                             self.assertEqual(error.exception.code, 404)
 
                     metadata["exports"]["xlsx"]["filename"] = "../secret.xlsx"
                     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
                     (data_root / "secret.xlsx").write_bytes(b"secret")
                     with self.assertRaises(urllib.error.HTTPError) as error:
-                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx", timeout=3)
+                        urllib.request.urlopen(f"{runner.base_url}/api/quote-sessions/quote-api/download/xlsx", timeout=LOCAL_READ_LIMIT_SECONDS)
                     self.assertEqual(error.exception.code, 404)
 
     def test_quote_session_delete_endpoint_rejects_invalid_ids_without_path_leakage(self):
@@ -18073,7 +18079,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
             with mock.patch.object(webapp, "configured_data_root", return_value=data_root):
                 with LocalRunnerServer() as runner:
                     session_response = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     headers = {
                         "Origin": runner.base_url,
@@ -18090,7 +18096,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                                 headers=headers,
                             )
                             with self.assertRaises(urllib.error.HTTPError) as error:
-                                urllib.request.urlopen(request, timeout=3)
+                                urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             body = error.exception.read().decode("utf-8")
                             self.assertEqual(error.exception.code, 404)
                             self.assertNotIn(str(data_root), body)
@@ -18115,7 +18121,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
 
                 with LocalRunnerServer() as runner:
                     session_response = json.loads(
-                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8")
+                        urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8")
                     )
                     request = urllib.request.Request(
                         f"{runner.base_url}/api/quote-sessions/quote-delete",
@@ -18125,7 +18131,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                             session_response["csrf_header"]: session_response["csrf_token"],
                         },
                     )
-                    response = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+                    response = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
                 response_text = json.dumps(response)
                 self.assertEqual(response["status"], "deleted")
@@ -19906,7 +19912,7 @@ function legacySampledFingerprint(dataUrl = "") {
   return `${text.length}:${(hash >>> 0).toString(16)}`;
 }
 
-global.window = { crypto: webcrypto };
+global.window = { crypto: webcrypto, setTimeout, clearTimeout };
 const MAX_REFERENCE_IMAGES = 8;
 const SERVER_JOB_TYPES = new Set(["draft", "basis_chat", "generate", "generate_pdf"]);
 const state = {
@@ -19923,6 +19929,7 @@ function quoteDraftHasAiAnalysis() { return Boolean(state.originalAnalysisSnapsh
 function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function isAcceptedReferenceFile() { return true; }
 function fileToDataUrl(file) { return Promise.resolve(file.dataUrl); }
+const FILE_READ_MAX_MS = 60000;
 function syncRichTextSources() {}
 function collectQuoteCompanyProfileDetails() { return { company: { name: quoteCompanyName } }; }
 function markOutputRowsDirty() {
@@ -19938,6 +19945,7 @@ eval([
   "contentFingerprintFromDataUrl",
   "ensureContentFingerprint",
   "referenceFileType",
+  "readChosenFile",
   "filesToImageEntries",
   "referenceFileDependencyKey",
   "referenceFilesDependencySignature",
@@ -21181,11 +21189,12 @@ assert.strictEqual(await downloadCurrentExcelFile({}), false);
         self.assertIn("errors: genericFailureMessages({ error_reference: errorReference, fetch_failed: true })", js)
         self.assertIn("maxFetchFailures = 4", js)
         self.assertIn('getJson(url, { logFetchFailure: false })', js)
+        self.assertIn("ANALYSIS_UNREAD_MESSAGE", js)
         self.assertIn("return { ok, data, aborted: true }", js)
         self.assertIn("isInterruptedJobPoll", js)
         self.assertIn("handleInterruptedJobPoll", js)
         self.assertIn('handleInterruptedJobPoll("draft", polled)', js)
-        self.assertIn('showAiFailureBanner(genericFailureMessage(data, "CONNECTION_LOST"))', js)
+        self.assertIn('renderMessages([failureMessage(ANALYSIS_UNREAD_MESSAGE, data, "RESULT_NOT_READY")], "error"', js)
         self.assertIn('showExportFailure(genericFailureMessages(data, "CONNECTION_LOST"))', js)
         self.assertIn("fetchFailureLogDetails", js)
         self.assertIn('reason: "fetch_failed"', js)
@@ -21228,8 +21237,11 @@ let renderedMessages = [];
 let workflowStage = "";
 let synced = false;
 const state = { isAnalysisRunning: true, isGenerating: true };
+const ANALYSIS_UNREAD_MESSAGE = source.match(/const ANALYSIS_UNREAD_MESSAGE = "([^"]+)";/)[1];
 function showAiFailureBanner(message) { bannerMessage = message; }
-function setWorkflowStage(stage) { workflowStage = stage; }
+function clearAiFailureBanner() { bannerMessage = ""; }
+// The quote's own step, as it was before this analysis.
+function showQuoteBeforeAnalysis() { workflowStage = "basis_review"; }
 function setResultStatus() {}
 function renderMessages(messages) { renderedMessages = messages; }
 function showExportFailure(messages) { renderedMessages = messages; }
@@ -21247,8 +21259,15 @@ eval([
 
 const failedPoll = { data: { fetch_failed: true, error_reference: "ERR-1234ABCD" } };
 handleInterruptedJobPoll("draft", failedPoll);
-assert.strictEqual(bannerMessage, "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST.");
-assert.strictEqual(workflowStage, "analyzing");
+// The analysis may still be running, so it is not called failed, and checking it again starts no new one (#209). No
+// answer at all is a lost connection.
+assert.match(ANALYSIS_UNREAD_MESSAGE, /may still be running\. Press Re-Analyse to check it again\. This does not start a new analysis while the files and details stay the same\.$/);
+assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-1234ABCD. Code: CONNECTION_LOST.`]);
+assert.strictEqual(bannerMessage, "");
+assert.strictEqual(workflowStage, "basis_review");
+// An answer the page cannot read says the result is not read yet.
+handleInterruptedJobPoll("draft", { data: { response_parse_failed: true, error_reference: "ERR-5678ABCD" } });
+assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-5678ABCD. Code: RESULT_NOT_READY.`]);
 assert.strictEqual(state.isAnalysisRunning, false);
 handleInterruptedJobPoll("generate_pdf", failedPoll);
 assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
@@ -21531,7 +21550,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         clear_index = draft_body.index("clearBasisReviewSurface()")
         panel_index = draft_body.index('setSidePanel("basis", { force: true })')
         sync_index = draft_body.index("syncControlStates();", panel_index)
-        job_index = draft_body.index('const started = await startJob("draft"')
+        job_index = draft_body.index("const started = await startDraftJob(")
 
         self.assertLess(banner_index, clear_index)
         self.assertLess(clear_index, panel_index)
@@ -21539,7 +21558,7 @@ assert.strictEqual(rowNeedsManualInput(manualDisplayZeroRow), false);
         self.assertLess(sync_index, job_index)
         self.assertIn("const analysisRequestedAt = new Date().toISOString()", draft_body)
         self.assertIn("started.data.created_at || analysisRequestedAt", draft_body)
-        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt }', draft_body)
+        self.assertIn('state.activeJob = { ...operation, id: started.data.job_id || operation.id, phase: "running", startedAt, generationRunId: startedRunId }', draft_body)
         self.assertIn("const hasFeedback = Boolean(state.pendingFeedback.trim())", draft_body)
         self.assertIn("includeDraftContext: hasFeedback", draft_body)
         self.assertIn("const includeDraftContext = options.includeDraftContext !== false", js)
@@ -26881,7 +26900,7 @@ eval([
   "markOutputRowsDirty",
   "downloadFileIsFresh",
   "pdfFileIsFresh",
-  "downloadButtonBlockReason",
+  "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
@@ -28966,7 +28985,10 @@ assert.ok(!saveBody.includes("persistLastPricingReferenceSelection(savedReferenc
             handle_body.index("await saveQuoteSessionDraftState({ quoteGenerated: false })"),
         )
         self.assertIn("const quoteCommercialSnapshot = quoteCommercialOverrideSnapshot()", resume_body)
-        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 4)
+        # A finished analysis restores it in the one completion both paths share (#209).
+        self.assertIn("await completeDraftJob(startedJob, polled, quoteCommercialSnapshot);", handle_body)
+        self.assertIn("await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);", resume_body)
+        self.assertGreaterEqual(resume_body.count("restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot"), 2)
 
     def test_static_quote_commercial_payload_and_draft_paths_use_quote_controls(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
@@ -29008,10 +29030,9 @@ const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSA
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
-  "SERVER_JOB_TYPES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
+  "SERVER_JOB_TYPES", "FINAL_JOB_STATUSES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
   "ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS",
   "ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS"];
-if (scenario.kind === "excel") constantNames.push("FINAL_JOB_STATUSES");
 if (scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_FILE_STORE_NAME",
   "QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA", "QUOTE_COMMERCIAL_SNAPSHOT_VERSION", "QUOTE_COMMERCIAL_LIFECYCLES",
   "QUOTE_COMMERCIAL_SNAPSHOT_ORIGINS", "QUOTE_COMMERCIAL_PRESENCE_VALUES",
@@ -29020,6 +29041,7 @@ if (scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_FILE_STORE_
 if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
   "MAX_REFERENCE_IMAGES");
 constantNames.push("PRICING_AUTHORITY_VARIANTS");
+if (source.includes("const ANALYSIS_INPUTS_CHANGED_MESSAGE = ")) constantNames.push("ANALYSIS_INPUTS_CHANGED_MESSAGE");
 const constantSource = constantNames.map(name => {
   const match = source.match(new RegExp(`const ${name} = [\\s\\S]*?;`));
   assert(match, name);
@@ -29125,7 +29147,10 @@ const resultStatuses = [];
 const setResultStatus = (label, tone) => resultStatuses.push({ label, tone });
 const renderQuoteCommercialReviewState = () => {};
 const fetchFailureLogDetails = (url, details) => ({ url, ...details });
+// The server does not know this analysis: its start never reached it (#209).
+const unknownJob = { error: "Not found" };
 const syntheticGetJson = async url => {
+  if (url === "/api/jobs/job-synthetic-stable") return { ok: false, status: 404, data: unknownJob };
   assert.strictEqual(url, "/api/session");
   calls.push({ url, method: "GET" });
   return { ok: scenario.refresh !== "fail", data: { csrf_token: "refreshed" } };
@@ -29140,10 +29165,11 @@ async function fetch(url, options) {
   }
   assert(["/api/quote-sessions", "/api/jobs", "/api/log", "/api/session", "/api/jobs/job-synthetic-stable", "/api/line-items/normalize"].includes(url), "Non-synthetic transport denied");
   if (url === "/api/quote-sessions" && !options) { calls.push({ url, method: "GET" }); return responseFor(200, { quote_sessions: persisted ? [persisted] : [] }); }
+  if (url === "/api/jobs/job-synthetic-stable" && scenario.kind !== "excel") return responseFor(404, unknownJob);
   if (url === "/api/jobs/job-synthetic-stable") {
     calls.push({ url, method: "GET" });
-    return responseFor(200, scenario.excelFault === "poll" ? { status: "failed", result: { status: "failed", error_reference: "ERR-1234ABCD" } } :
-      { status: "completed", result: { status: "completed",
+    return responseFor(200, scenario.excelFault === "poll" ? { job_id: "job-synthetic-stable", status: "failed", result: { status: "failed", error_reference: "ERR-1234ABCD" } } :
+      { job_id: "job-synthetic-stable", status: "completed", result: { status: "completed",
         quote_session: { session_id: persisted.session_id, draft_version: "f".repeat(64), pricing_ledger: { revision: 0, rows: {} } },
         output_rows: {schema:"swooshz.quote-output-rows.v1",rows:state.outputRows.map((row,index)=>({...row,diagnostic_row_id:`row-${index}`,source_basis_line_id:String(row.source_basis_line_id||"")}))}, files: [{ name: "quotation.xlsx", url: "/api/synthetic-current.xlsx" }] } });
   }
@@ -29159,12 +29185,14 @@ async function fetch(url, options) {
     return responseFor(200, { csrf_token: "refreshed", browser_recovery_scope: "a".repeat(64) });
   }
   const payload = JSON.parse(options.body);
-  if (url === "/api/line-items/normalize") return {ok:true,status:200,json:async()=>({line_items:payload.line_items})};
+  if (url === "/api/line-items/normalize") return {ok:true,status:200,json:async()=>({status:"normalized",line_items:payload.line_items})};
   if (url === "/api/log") { logs.push(payload); return responseFor(204, {}); }
   if (scenario.path === "duplicate") assert.strictEqual(state.quoteSessionLoadError, "", "Duplicate save did not reset its attempt error");
   calls.push({ url, payload });
   if (url === "/api/jobs") return scenario.kind === "excel" && scenario.excelFault !== "start"
-    ? responseFor(202, { job_id: payload.job_id, status: "queued" }) : responseFor(500, { errors: ["Synthetic job stop"] });
+    ? responseFor(202, { job_id: payload.job_id, status: "queued" }) : scenario.kind === "excel" ? responseFor(500, { errors: ["Synthetic job stop"] })
+    // The server refuses the analysis outright: a 500 would leave the page asking whether it started (#209).
+    : responseFor(400, { status: "blocked", errors: ["Synthetic job stop"] });
   sequence += 1;
   if (scenario.kind === "dashboard-order") {
     persisted = structuredClone(payload);
@@ -29304,20 +29332,23 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "referenceFileHasPayload", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "saveQuoteSessionDraftState", "ensureQuoteSession",
-  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startDraftJob", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "priceDuplicatedOutput", "sameLineItemSourceIdentities", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
 if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
 if (scenario.tentativeBoundary) required.push("handleBeforeUnload");
 const pricingReferenceShouldWarnBeforeUnload = () => false;
+// What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
+// here the files and details stay the same.
+const analysisInputSignature = () => "synthetic-analysis-inputs";
 if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
 if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
 if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
-  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot"]) {
+  "tabRecordKey", "sessionFileRecordKey", "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft", "recoveryAcknowledgement", "recoveryWorkIsOpen", "recoveryCleanDraftVersion", "buildRecoverySnapshot", "keptDraftJobForPage", "dropChangedDraftJob"]) {
   if (source.includes(`function ${name}(`)) required.push(name);
 }
 // These adapters supply only synthetic projection inputs and DOM/file effects.
@@ -29703,7 +29734,11 @@ async function act() {
       assert.strictEqual(startingActivity.analysis, scenario.consumer === "analyse");
       assert.strictEqual(startingActivity.generation, scenario.consumer === "generate");
     }
-    if (scenario.kind === "failure" && scenario.path !== "duplicate") {
+    if (scenario.kind === "failure" && scenario.consumer === "resume") {
+      // A refreshed page first asks whether the server holds this analysis (#209), then saves.
+      await tick();
+      assert.notStrictEqual(state.quoteSessionLoadError, "OLD-REFERENCE-CANARY", "Attempt did not reset prior save failure");
+    } else if (scenario.kind === "failure" && scenario.path !== "duplicate") {
       assert.strictEqual(state.quoteSessionLoadError, "", "Attempt did not reset prior save failure");
     }
     if (scenario.gated) {
@@ -30385,9 +30420,9 @@ eval([
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
-        for function_name in ("handleDraftBasis", "handleGenerate"):
+        for function_name, start in (("handleDraftBasis", "await startDraftJob("), ("handleGenerate", "await startJob(")):
             body = js.split(f"async function {function_name}", 1)[1].split("\nasync function ", 1)[0]
-            self.assertLess(body.index("synchronizeDraft: true"), body.index("await startJob("))
+            self.assertLess(body.index("synchronizeDraft: true"), body.index(start))
             self.assertIn("if (!synchronizedSessionId)", body)
         resume_body = js.split("async function ensureSavedServerJobStarted", 1)[1].split("\nasync function ", 1)[0]
         self.assertLess(resume_body.index("synchronizeDraft: true"), resume_body.index("await startJob("))
@@ -35762,7 +35797,7 @@ main().catch((error) => {
                 session_cookie = f"{webapp.SESSION_COOKIE_NAME}={cookie}"
                 with LocalRunnerServer() as runner:
                     parsed = urllib.parse.urlparse(runner.base_url)
-                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     try:
                         connection.request(
                             "POST",
@@ -36426,7 +36461,7 @@ main().catch((error) => {
                 session_cookie = f"{webapp.SESSION_COOKIE_NAME}={cookie}"
                 with LocalRunnerServer() as runner:
                     parsed = urllib.parse.urlparse(runner.base_url)
-                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     try:
                         connection.request(
                             "GET",
@@ -36447,7 +36482,7 @@ main().catch((error) => {
                             (json.dumps(metadata), storage.workspace_id, "quote-http-artifact"),
                         )
                         update_connection.commit()
-                    stale_connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    stale_connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     try:
                         stale_connection.request(
                             "GET",
@@ -36497,7 +36532,7 @@ main().catch((error) => {
             session_cookie = f"{webapp.SESSION_COOKIE_NAME}={cookie}"
             with LocalRunnerServer() as runner:
                 parsed = urllib.parse.urlparse(runner.base_url)
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request(
                         "GET",
@@ -36509,14 +36544,14 @@ main().catch((error) => {
                 finally:
                     connection.close()
 
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request("GET", "/api/session", headers={"Cookie": session_cookie})
                     session_http_response = connection.getresponse()
                     session_response = json.loads(session_http_response.read().decode("utf-8"))
                 finally:
                     connection.close()
-                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                 try:
                     connection.request(
                         "DELETE",
@@ -36537,7 +36572,7 @@ main().catch((error) => {
                     "/api/jobs/job-db-delete/files/quotation.xlsx",
                 ):
                     with self.subTest(path=path):
-                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                         try:
                             connection.request("GET", path, headers={"Cookie": session_cookie})
                             response = connection.getresponse()
@@ -41512,7 +41547,7 @@ main().catch((error) => {
             with mock.patch.object(webapp, "company_config_store", return_value=store):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                         request = urllib.request.Request(
                             f"{runner.base_url}/api/settings/profiles",
                             data=json.dumps(exported_profile).encode("utf-8"),
@@ -41522,9 +41557,9 @@ main().catch((error) => {
                             },
                             method="POST",
                         )
-                        response = urllib.request.urlopen(request, timeout=3)
+                        response = urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         body = json.loads(response.read().decode("utf-8"))
-                        settings_response = urllib.request.urlopen(f"{runner.base_url}/api/settings/profiles", timeout=3)
+                        settings_response = urllib.request.urlopen(f"{runner.base_url}/api/settings/profiles", timeout=LOCAL_READ_LIMIT_SECONDS)
                         settings_body = json.loads(settings_response.read().decode("utf-8"))
             default_store = Path(tmp) / "default" / "profiles.json"
             default_store_exists = default_store.exists()
@@ -41573,7 +41608,7 @@ main().catch((error) => {
                     with LocalRunnerServer() as runner:
                         response = urllib.request.urlopen(
                             f"{runner.base_url}/api/settings/profiles/portable-layout-profile/export.json",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                         body = json.loads(response.read().decode("utf-8"))
                         content_type = response.headers["Content-Type"]
@@ -41604,7 +41639,7 @@ main().catch((error) => {
                     with self.assertRaises(urllib.error.HTTPError) as error:
                         urllib.request.urlopen(
                             f"{runner.base_url}/api/settings/profiles/missing-profile/export.json",
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                     body = json.loads(error.exception.read().decode("utf-8"))
 
@@ -42583,7 +42618,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                         request = urllib.request.Request(
                             f"{runner.base_url}/api/settings/pricing-references",
                             data=json.dumps(payload).encode("utf-8"),
@@ -42912,7 +42947,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                               wraps=webapp.repair_ai_pricing_import_source_placement) as placement,
             LocalRunnerServer() as runner,
         ):
-            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3) as response:
+            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 session = json.load(response)
             for case, text, expected in cases:
                 self.reset_rate_limit_state()
@@ -42982,7 +43017,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             mock.patch.object(webapp, "write_local_log") as logs,
             LocalRunnerServer() as runner,
         ):
-            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3) as response:
+            with urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS) as response:
                 session = json.load(response)
             endpoint = "/api/settings/pricing-references"
 
@@ -43185,7 +43220,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 with mock.patch.object(webapp, "ai_pricing_reference_metadata_enrichment", side_effect=AssertionError("metadata should not run")):
                     with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                         with LocalRunnerServer() as runner:
-                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                             request = urllib.request.Request(
                                 f"{runner.base_url}/api/settings/pricing-references",
                                 data=json.dumps(payload).encode("utf-8"),
@@ -43195,7 +43230,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                                 },
                                 method="POST",
                             )
-                            response = urllib.request.urlopen(request, timeout=3)
+                            response = urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                             body = json.loads(response.read().decode("utf-8"))
 
         self.assertEqual(body["status"], "unchanged")
@@ -43246,7 +43281,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 with mock_pricing_metadata_enrichment():
                     with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                         with LocalRunnerServer() as runner:
-                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                            session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                             headers = {
                                 "Content-Type": "application/json",
                                 session["csrf_header"]: session["csrf_token"],
@@ -43300,7 +43335,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 webapp.save_pricing_reference_pack(reference)
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        response = urllib.request.urlopen(f"{runner.base_url}/api/settings/pricing-references/detail-ref?source=local", timeout=3)
+                        response = urllib.request.urlopen(f"{runner.base_url}/api/settings/pricing-references/detail-ref?source=local", timeout=LOCAL_READ_LIMIT_SECONDS)
                         body = json.loads(response.read().decode("utf-8"))
 
         detail = body["pricing_reference"]
@@ -43332,7 +43367,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 webapp.save_pricing_reference_pack(reference)
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                        session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                         request = urllib.request.Request(
                             f"{runner.base_url}/api/settings/pricing-references/delete-me-ref?source=local",
                             headers={session["csrf_header"]: session["csrf_token"]},
@@ -43400,7 +43435,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=3)
+                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=LOCAL_READ_LIMIT_SECONDS)
                         payload = json.loads(response.read().decode("utf-8"))
 
         serialized = json.dumps(payload["pricing_references"])
@@ -43432,7 +43467,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
             ):
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
                     with LocalRunnerServer() as runner:
-                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=3)
+                        response = urllib.request.urlopen(f"{runner.base_url}/api/profiles", timeout=LOCAL_READ_LIMIT_SECONDS)
                         payload = json.loads(response.read().decode("utf-8"))
 
         workspace = payload["workspace"]
@@ -43466,7 +43501,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 for path in paths:
                     with self.subTest(path=path):
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            urllib.request.urlopen(f"{runner.base_url}{path}", timeout=3)
+                            urllib.request.urlopen(f"{runner.base_url}{path}", timeout=LOCAL_READ_LIMIT_SECONDS)
                         self.assertEqual(error.exception.code, 403)
 
     def test_line_item_normalize_endpoint_requires_quote_permission(self):
@@ -43483,7 +43518,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 request = urllib.request.Request(
                     f"{runner.base_url}/api/line-items/normalize",
                     data=json.dumps(payload).encode("utf-8"),
@@ -43494,7 +43529,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     method="POST",
                 )
                 with self.assertRaises(urllib.error.HTTPError) as error:
-                    urllib.request.urlopen(request, timeout=3)
+                    urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                 body_text = error.exception.read().decode("utf-8")
 
         self.assertEqual(error.exception.code, 403)
@@ -43510,7 +43545,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "viewer"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 for path, payload in cases:
                     with self.subTest(path=path):
                         request = urllib.request.Request(
@@ -43523,7 +43558,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                             method="POST",
                         )
                         with self.assertRaises(urllib.error.HTTPError) as error:
-                            urllib.request.urlopen(request, timeout=3)
+                            urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS)
                         body_text = error.exception.read().decode("utf-8")
 
                         self.assertEqual(error.exception.code, 403)
@@ -45166,7 +45201,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 request = urllib.request.Request(
                     f"{runner.base_url}/api/line-items/normalize",
                     data=json.dumps(payload).encode("utf-8"),
@@ -45176,7 +45211,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     },
                     method="POST",
                 )
-                body = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+                body = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertEqual(body["status"], "normalized")
         self.assertEqual(len(body["line_items"]), 1)
@@ -45280,14 +45315,14 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         def normalize(body):
             with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
                 with LocalRunnerServer() as runner:
-                    session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                    session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                     request = urllib.request.Request(
                         f"{runner.base_url}/api/line-items/normalize",
                         data=json.dumps(body).encode("utf-8"),
                         headers={"Content-Type": "application/json", session["csrf_header"]: session["csrf_token"]},
                         method="POST",
                     )
-                    return json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+                    return json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         rebuilt = [item["source_basis_line_id"] for item in normalize(payload)["line_items"]]
         self.assertNotIn("basis-lounge", rebuilt)
@@ -45345,7 +45380,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "operator"}, clear=False):
             with LocalRunnerServer() as runner:
-                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=3).read().decode("utf-8"))
+                session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
                 request = urllib.request.Request(
                     f"{runner.base_url}/api/line-items/normalize",
                     data=json.dumps(payload).encode("utf-8"),
@@ -45355,7 +45390,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                     },
                     method="POST",
                 )
-                body = json.loads(urllib.request.urlopen(request, timeout=3).read().decode("utf-8"))
+                body = json.loads(urllib.request.urlopen(request, timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
 
         self.assertEqual(body["status"], "normalized")
         self.assertEqual(len(body["line_items"]), 1)
@@ -45789,12 +45824,18 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
     def test_static_repeated_clarification_blockers_keep_clarification_ui(self):
         js = (ROOT / "webapp" / "static" / "app.js").read_text(encoding="utf-8")
         self.assertIn("openBlockingClarifications(data.blocking_clarification_questions", js)
-        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569).
+        # An analysis that only asks questions shows them, also when the page was refreshed while it ran (#569): the
+        # start and the resume both finish in the one completeDraftJob, which asks them (#209).
         for owner in ("async function handleDraftBasis(", "async function resumeSavedJob("):
             body = js[js.index(owner):]
-            self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", body[:body.index("\n}\n")])
-        self.assertIn("const hasFinalBasis", js)
-        self.assertIn("if (options.finalAfterClarifications && !hasFinalBasis)", js)
+            self.assertIn("await completeDraftJob(", body[:body.index("\n}\n")])
+        completion = js[js.index("async function completeDraftJob("):]
+        completion = completion[:completion.index("\n}\n")]
+        self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", completion)
+        self.assertIn("applyAnalysedDraft(data);", completion)
+        # A result with no usable basis leaves the questions on screen; tests.test_analysis_recovery_browser walks it.
+        self.assertIn("if (aiFailed || !usable) {\n    showQuoteBeforeAnalysis();", js)
+        self.assertIn("if ((state.blockingClarificationQuestions || []).length) renderClarificationQuestions();", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)
         self.assertIn("hasClarificationQuestions || state.lineItems.length > 0", js)
         self.assertIn("renderClarificationQuestionText", js)
@@ -46093,7 +46134,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         connection = http.client.HTTPConnection(
                             runner.server.server_address[0],
                             runner.server.server_address[1],
-                            timeout=3,
+                            timeout=LOCAL_READ_LIMIT_SECONDS,
                         )
                         try:
                             connection.request("GET", path)

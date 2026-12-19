@@ -34,9 +34,11 @@ tokens, a whole number from 1 to 999,999,999 with no leading zero, from the
 model's reviewed specification for the pinned provider. They set the draft's
 pricing reference size stop: the catalogue may use
 `(input tokens - DRAFT_INPUT_RESERVE_TOKENS) x DRAFT_CHARS_PER_TOKEN`
-characters (`webapp/server.py`), so a reference that passes it stops before any
+characters (`webapp/draft_input_budget.py`), so a reference that passes it stops before any
 AI call with a staff message instead of overflowing the model. A value at or
-below the reserve fails the draft as a configuration error. Like the other
+below the reserve fails the draft as a configuration error, and
+`scripts/check_release_settings.py` refuses one, or one outside the range above,
+in the release record before a deploy. Like the other
 route settings, a missing or invalid value fails configuration capture, so
 every AI operation stops until it is set.
 

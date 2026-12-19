@@ -155,7 +155,42 @@ replaceOnce('    result.saveReopen = "PASS";', `    result.saveReopen = "PASS";
     assert(rewordedRow.authority?.variant === "included" && rewordedRow.amount === "Included"
       && rewordedDescription === "Lump sum for project management and site coordination",
       "new wording on the ticked standard row lost Included", { rewordedRow, rewordedDescription });
-    result.standardServiceRowsReworded = { output: rewordedRow.authority.variant, amount: rewordedRow.amount };`);
+    result.standardServiceRowsReworded = { output: rewordedRow.authority.variant, amount: rewordedRow.amount };
+    // A draft an earlier release saved after the same edit: the row is still Included, but its price record is
+    // "historical". Saved here through the page's own save, then reopened from the Dashboard.
+    const olderId = await page.evaluate(async (index) => {
+      const row = state.outputRows[index];
+      row.pricing_authority = buildPricingAuthority("historical", row);
+      state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+      await saveQuoteSessionDraftState({ quoteGenerated: true });
+      return state.quoteSessionId;
+    }, rewordedRow.index);
+    await page.waitForFunction(async (id) => {
+      const detail = await fetch("/api/quote-sessions/" + encodeURIComponent(id)).then((r) => r.json());
+      const row = detail.quote_session?.draft_state?.outputRows?.find((item) => item.source_basis_line_id === "standard-project-management-fee");
+      return row?.price_mode === "Included" && row.pricing_authority?.variant === "historical";
+    }, olderId, { timeout: 30000, polling: 500 });
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => !appIsBusy() && state.activeAppView === "dashboard", null, { timeout: 30000 });
+    await page.locator('[data-quote-session-id="' + olderId + '"]').first().click();
+    await page.locator('[data-dashboard-panel-action="modify-session"]').click();
+    await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId === id, olderId, { timeout: 30000 });
+    if (!(await page.locator("#outputSidePanel.is-active").isVisible())) await page.locator('button[data-side-panel="output"]').click();
+    // Download Excel names the row and says what to do; Included again puts it right and takes the message away.
+    const olderRow = await rowFor("standard-project-management-fee");
+    const asked = "Row " + (olderRow.index + 1) + ": Unit price is required. Choose Included again or enter a price.";
+    const messages = () => page.locator("#pricingReviewMessages .message").allInnerTexts();
+    await page.locator("#sideDownloadButton").click({ force: true }); // greyed, but it answers a press with the reason
+    const named = await messages();
+    assert(olderRow.amount === "???" && named.includes(asked), "Download Excel does not name the Included row of an older draft", { olderRow, named });
+    await page.locator("#stepMessagePopupClose").click();
+    await page.locator('[data-output-row="' + olderRow.index + '"][data-output-edit-field="unit_price_override"][data-output-denomination="quote"]').first().click();
+    await page.locator("[data-output-included-action]").click();
+    const againRow = await rowFor("standard-project-management-fee");
+    const left = await messages();
+    assert(againRow.authority?.variant === "included" && againRow.amount === "Included" && !left.includes(asked),
+      "Included again did not put the older row right", { againRow, left });
+    result.standardServiceRowsOlderDraft = { named: true, amountBefore: olderRow.amount, afterIncluded: againRow.amount };`);
 replaceOnce('      { id: "u1-review", description: cases.find((entry) => entry.id === "u1-review").text, quantity: quantityText(1, "lot"), amount: 500 },',
   `      { id: "u1-review", description: cases.find((entry) => entry.id === "u1-review").text, quantity: quantityText(1, "lot"), amount: 500 },
       { id: "standard-project-management-fee", description: "Lump sum for project management and site coordination", quantity: quantityText(1, "nos"), amount: "Included" },`);
