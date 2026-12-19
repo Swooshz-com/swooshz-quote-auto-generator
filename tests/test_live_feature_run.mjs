@@ -98,8 +98,10 @@ async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false
 const ask = (run, method, route, data, { seat = "admin", base = BASE } = {}) => run.guard.admit(run[seat], {
   method, url: base + route, body: data === undefined ? null : Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
 });
+// A fault inside a rule also refuses, so a test must see that it was the rule that said no.
+const byRule = (error) => error instanceof RefusedWrite && error.cause === undefined;
 const refused = async (run, ...request) => {
-  await assert.rejects(ask(run, ...request), RefusedWrite, `${request[0]} ${request[1]} was let through`);
+  await assert.rejects(ask(run, ...request), byRule, `${request[0]} ${request[1]} was let through, or the rule broke`);
   assert.equal(run.guard.state === "RUN", false, "a refused write must stop the run");
 };
 
@@ -200,7 +202,7 @@ for (const state of STATES) {
   test(`R1 R2 R5: what may leave while the run is ${state}`, async () => {
     for (const [name, allowedIn, method, route, data] of MATRIX) {
       const run = await ready({ state });
-      const sent = await ask(run, method, route, data).then(() => true, (error) => { assert.ok(error instanceof RefusedWrite, `${name}: ${error.stack}`); return false; });
+      const sent = await ask(run, method, route, data).then(() => true, (error) => { assert.ok(byRule(error), `${name}: ${error.cause?.stack ?? error.stack}`); return false; });
       assert.equal(sent, allowedIn.includes(state), `${name} while ${state}: ${run.guard.refused.at(-1)?.reason ?? "sent"}`);
       run.items.close();
     }
@@ -342,6 +344,12 @@ test("an item is changed or deleted only under the sign-in that made it", async 
   away.app.items.quote.set(FRESH, { viewOnly: true });
   await ask(away, "DELETE", "/api/quote-sessions/" + FRESH);
   await assert.rejects(ask(away, "DELETE", "/api/quote-sessions/" + REAL.quote), RefusedWrite, "a real staff quote");
+
+  // Never before clean-up, also when the staff sign-in is away.
+  const early = await theirs();
+  early.guard.close(early.staff);
+  early.app.items.quote.set(FRESH, { viewOnly: true });
+  await refused(early, "DELETE", "/api/quote-sessions/" + FRESH);
 
   // One the run only planned as staff was never confirmed as its own, so the admin sign-in leaves it.
   const planned = await ready();
