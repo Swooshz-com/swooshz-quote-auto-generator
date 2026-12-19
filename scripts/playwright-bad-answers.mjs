@@ -1,7 +1,10 @@
 // Bad answers are never taken as real (#209). A web proxy's page, a cut-short answer, one without its rows or with fewer
 // of them, or a 404 that is not the app's is a failure: Confirm pricing, Back to Dashboard deleting an unfinished quote,
-// and saving or deleting a quote template each keep what staff had and say so, and work once the app answers again.
+// and saving or deleting a quote template, a company profile or a pricing reference, or its template tag, each keep what
+// staff had and say so, and work once the app answers again.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import fs from "node:fs/promises";
+import path from "node:path";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("bad-answers");
@@ -57,6 +60,13 @@ const BAD_ANSWERS = {
   proxyNotFound: proxyPage(404),
   proxyJsonNotFound: json(404, { message: "no Route matched with those values" }),
   gateway502: proxyPage(502),
+};
+
+// The server does it, and its answer is lost on the way back.
+const DONE_BUT_LOST = {
+  cut200: async (route) => { const real = await route.fetch(); return route.fulfill({ status: 200, contentType: "application/json", body: (await real.text()).slice(0, 8) }); },
+  gateway502: async (route) => { await route.fetch(); return proxyPage(502)(route); },
+  dropped: async (route) => { await route.fetch(); return route.abort("connectionreset"); },
 };
 
 const idle = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy()
@@ -233,7 +243,6 @@ async function backFromAnUnfinishedQuote() {
 
 async function quoteTemplates() {
   if (only && !only.startsWith("template")) return;
-  await templatesRun.start(scenario, { storage: "sqlite" });
   const page = await templatesRun.signedInPage();
   // What body does while one kind of request gets this answer; returns how many requests got it.
   const answering = async (method, answer, body) => {
@@ -323,14 +332,308 @@ async function quoteTemplates() {
     await page.waitForFunction(() => document.querySelector("#qtDeleteModal").hidden, null, { timeout: 30000 });
     check("templateDeleteWorks", !(await listed()).includes(KEPT), await listed());
   });
-  templatesRun.server.boundary.assertClean();
+}
+
+// Company profiles and pricing references: a save, delete or template tag counts only on the app's whole answer.
+async function settingsSaves() {
+  if (only && !only.startsWith("profile") && !only.startsWith("reference")) return;
+  await templatesRun.seedDatabase();
+  const page = await templatesRun.signedInPage({ address: "198.51.100.200" });
+  const REFERENCES = "/api/settings/pricing-references";
+  const stored = async () => {
+    const read = async (route) => (await page.request.get(templatesRun.server.baseUrl + route)).json();
+    return { profiles: (await read("/api/profiles")).company_profiles.map((profile) => profile.label), references: (await read(REFERENCES)).pricing_references };
+  };
+  // The bad answers this request gets, one press each, then the app's own answer. `show` is what staff see after a press.
+  const eachAnswer = async (name, { method, pattern, extra, press, show, kept, works }) => {
+    for (const [answerName, answer] of Object.entries({ ...BAD_ANSWERS, ...extra })) {
+      await scenarioStep(`${name}NotTaken:${answerName}`, async () => {
+        let answered = 0;
+        const bad = (route) => (route.request().method() === method ? (answered += 1, answer(route)) : route.fallback());
+        await page.route(pattern, bad);
+        try { await press(); } finally { await page.unroute(pattern, bad); }
+        const shown = await show();
+        check(`${name}NotTaken:${answerName}`, answered === 1 && kept(shown), { answered, shown });
+      });
+    }
+    await scenarioStep(`${name}Works`, async () => {
+      await press();
+      check(`${name}Works`, works(await stored(), await show()), { stored: (await stored()).profiles, shown: await show() });
+    });
+  };
+
+  // Company profiles, on a new quote's Quote Company step.
+  const PROFILES = "**/api/settings/profiles";
+  const status = () => page.locator("#presetStatus").innerText();
+  const named = async (name) => (await stored()).profiles.filter((label) => label === name).length;
+  const listed = () => page.locator("#presetSelect option").allTextContents();
+  const shows = async (name) => (await listed()).filter((text) => text.includes(name)).length;
+  // Requests of one method on one address get this answer while body runs; returns how many did.
+  const answering = async (pattern, method, answer, body) => {
+    let answered = 0;
+    const handler = (route) => (route.request().method() === method ? (answered += 1, answer(route)) : route.fallback());
+    await page.route(pattern, handler);
+    try { await body(); } finally { await page.unroute(pattern, handler); }
+    return answered;
+  };
+  const pressSave = async () => {
+    await page.locator("#confirmProfileNameButton").click();
+    await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
+  };
+  // Each step starts with no dialog left open by the one before, and the profiles as the server has them.
+  const fresh = () => page.evaluate(async () => {
+    hideProfileNameModal({ force: true });
+    hideProfileDeleteModal({ force: true });
+    await loadProfiles();
+  });
+  const askSave = async (name) => {
+    await fresh();
+    await page.locator("#savePresetButton").click();
+    await page.locator("#profileNameInput").fill(name);
+  };
+  const saveForm = async () => ({ open: await page.locator("#profileNameModal").isVisible(), error: await page.locator("#profileNameError").textContent(), status: await status() });
+  const pressDelete = async () => {
+    await page.locator("#confirmProfileDeleteButton").click();
+    await page.waitForFunction(() => !state.profileDeleteBusy, null, { timeout: 30000 });
+  };
+  const askDelete = async (name) => {
+    await fresh();
+    await page.evaluate((label) => { state.selectedPresetValue = companyProfileOptionValue(state.companyProfiles.find((profile) => profile.label === label).id); renderPresetOptions(); updatePresetButtons(); }, name);
+    await page.locator("#profileActionsMenuButton").click();
+    await page.locator("#deletePresetButton").click();
+    await page.locator("#profileDeleteModal").waitFor({ state: "visible" });
+  };
+  const deleteForm = async () => ({ open: await page.locator("#profileDeleteModal").isVisible(), error: await page.locator("#profileDeleteError").textContent(), status: await status() });
+
+  // The server saved or deleted the profile and its answer was lost (#209): the page reads the profile list and goes by it,
+  // so a repeat never makes a second profile and a delete that worked never reads Failed.
+  const profilesDoneButLost = async () => {
+    const MAY_BE_SAVED = /^The profile may have been saved, .+ Press Save to check again\./;
+    const MAY_BE_DELETED = /^The profile may have been deleted, .+ Press Delete to check again\./;
+    for (const [name, answer] of Object.entries(DONE_BUT_LOST)) {
+      const profile = `Synthetic lost ${name}`;
+      await scenarioStep(`profileSavedAnswerLost:${name}`, async () => {
+        await askSave(profile);
+        const posts = await answering(PROFILES, "POST", answer, pressSave);
+        const first = await saveForm();
+        if (first.open) await pressSave();
+        check(`profileSavedAnswerLost:${name}`, posts === 1 && !first.open && first.status.startsWith(`Saved "${profile}".`) && await named(profile) === 1
+          && await shows(profile) === 1, { posts, first, stored: await named(profile) });
+      });
+      await scenarioStep(`profileDeletedAnswerLost:${name}`, async () => {
+        await askDelete(profile);
+        await answering(`${PROFILES}/*`, "DELETE", answer, pressDelete);
+        const after = await deleteForm();
+        check(`profileDeletedAnswerLost:${name}`, !after.open && after.status.startsWith(`Deleted "${profile}".`) && await named(profile) === 0 && await shows(profile) === 0, after);
+      });
+    }
+    // The list cannot be read either: the page says so, a press only reads the list again, and nothing is sent twice.
+    const LIST = [PROFILES, "GET", proxyPage(502)];
+    const UNSURE = "Synthetic unsure profile";
+    await scenarioStep("profileSavedAnswerAndListLost", async () => {
+      await askSave(UNSURE);
+      let posts = 0;
+      const count = (request) => { if (request.method() === "POST" && new URL(request.url()).pathname === "/api/settings/profiles") posts += 1; };
+      page.on("request", count);
+      const said = [];
+      for (const list of [proxyPage(502), json(200, {})]) {
+        await answering(PROFILES, "GET", list, () => answering(PROFILES, "POST", DONE_BUT_LOST.cut200, pressSave));
+        said.push(await saveForm());
+      }
+      await pressSave();
+      page.off("request", count);
+      const after = await saveForm();
+      check("profileSavedAnswerAndListLost", said.every((form) => form.open && MAY_BE_SAVED.test(form.error) && / Code: [A-Z_]+\.$/.test(form.error)) && posts === 1
+        && !after.open && after.status.startsWith(`Saved "${UNSURE}".`) && await named(UNSURE) === 1, { said, posts, after, stored: await named(UNSURE) });
+    });
+    // Saving over a profile: its new revision shows the save was done.
+    await scenarioStep("profileOverwrittenAnswerLost", async () => {
+      const revision = async () => (await (await page.request.get(templatesRun.server.baseUrl + "/api/profiles")).json()).company_profiles.find((profile) => profile.label === UNSURE)?.revision;
+      const before = await revision();
+      await askSave(UNSURE);
+      await answering(PROFILES, "POST", DONE_BUT_LOST.cut200, async () => {
+        await page.locator("#confirmProfileNameButton").click();
+        await page.locator("#confirmProfileOverwriteButton").click();
+        await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
+      });
+      const after = await saveForm();
+      check("profileOverwrittenAnswerLost", !after.open && after.status.startsWith(`Saved "${UNSURE}".`) && await revision() === before + 1 && await named(UNSURE) === 1, { before, after });
+    });
+    await scenarioStep("profileDeletedAnswerAndListLost", async () => {
+      await askDelete(UNSURE);
+      await answering(...LIST, () => answering(`${PROFILES}/*`, "DELETE", DONE_BUT_LOST.cut200, pressDelete));
+      const first = await deleteForm();
+      await pressDelete();
+      const after = await deleteForm();
+      check("profileDeletedAnswerAndListLost", first.open && MAY_BE_DELETED.test(first.error) && !after.open && /was not found\. Code: NOT_FOUND\.$/.test(after.status)
+        && await shows(UNSURE) === 0, { first, after });
+    });
+    // Someone else's profile of the same name is not this save: the page does not say Saved, and Save asks before it replaces it.
+    const SAME = "Synthetic same name";
+    await scenarioStep("profileOfTheSameNameIsNotThisSave", async () => {
+      await askSave(SAME);
+      const other = await templatesRun.api(page, "POST", "/api/settings/profiles", { operation: "create", id: "synthetic-same", label: SAME, defaults: { company: { name: "Another synthetic company" } } });
+      await answering(PROFILES, "POST", proxyPage(502), pressSave);
+      const first = await saveForm();
+      await page.locator("#confirmProfileNameButton").click();
+      await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
+      const asked = await page.locator("#profileOverwriteModal").isVisible();
+      check("profileOfTheSameNameIsNotThisSave", other.status === 200 && first.open && first.error.startsWith("Failed.") && asked && await named(SAME) === 1, { other: other.status, first, asked });
+    });
+    // Deleted in another window meanwhile: the page says it was not found and stops listing it.
+    await scenarioStep("profileAlreadyGone", async () => {
+      await askDelete(SAME);
+      const { id, revision } = await page.evaluate((label) => state.companyProfiles.find((profile) => profile.label === label), SAME);
+      const removed = await templatesRun.api(page, "DELETE", `/api/settings/profiles/${id}?revision=${revision}`);
+      await pressDelete();
+      const after = await deleteForm();
+      check("profileAlreadyGone", removed.status === 200 && !after.open && after.status === `"${SAME}" was not found. Code: NOT_FOUND.` && await shows(SAME) === 0, { removed, after });
+    });
+  };
+
+  const profiles = async () => {
+    const PROFILE = "Synthetic new profile";
+    await templatesRun.buildToBasis(page, { startAnalysis: false });
+    await page.locator("#analysisConfirmCancelButton").click();
+    await templatesRun.openPanel(page, "quote_company");
+    await page.locator("#savePresetButton").click();
+    await page.locator("#profileNameInput").fill(PROFILE);
+    await eachAnswer("profileSave", {
+      method: "POST", pattern: "**/api/settings/profiles", extra: { noProfile: json(200, { status: "saved" }), profileWithoutId: json(200, { status: "saved", profile: { label: PROFILE } }) },
+      press: async () => {
+        await page.locator("#confirmProfileNameButton").click();
+        await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
+      },
+      show: async () => ({ open: await page.locator("#profileNameModal").isVisible(), name: await page.locator("#profileNameInput").inputValue(),
+        error: await page.locator("#profileNameError").textContent(), listed: (await listed()).some((text) => text.includes(PROFILE)) }),
+      kept: (shown) => shown.open && shown.name === PROFILE && shown.error.startsWith("Failed.") && !shown.listed,
+      works: (saved, shown) => saved.profiles.includes(PROFILE) && shown.listed && !shown.open,
+    });
+    await page.locator("#profileActionsMenuButton").click();
+    await page.locator("#deletePresetButton").click();
+    await page.locator("#profileDeleteModal").waitFor({ state: "visible" });
+    await eachAnswer("profileDelete", {
+      method: "DELETE", pattern: "**/api/settings/profiles/*", extra: {},
+      press: async () => {
+        await page.locator("#confirmProfileDeleteButton").click();
+        await page.waitForFunction(() => !state.profileDeleteBusy, null, { timeout: 30000 });
+      },
+      show: async () => ({ open: await page.locator("#profileDeleteModal").isVisible(), error: await page.locator("#profileDeleteError").textContent(),
+        listed: (await listed()).some((text) => text.includes(PROFILE)) }),
+      kept: (shown) => shown.open && shown.error.startsWith("Failed.") && shown.listed,
+      works: (saved, shown) => !saved.profiles.includes(PROFILE) && !shown.listed && !shown.open,
+    });
+    await profilesDoneButLost();
+  };
+
+  // Pricing references, in Settings > Pricing Reference > Manage.
+  const pricingReferences = async () => {
+    await page.locator("#settingsButton").click();
+    await page.locator("#settingsPricingTab").click();
+    await page.locator("#pricingReferenceManageTab").click();
+    await page.waitForFunction(() => pricingReferenceTemplateTag.loaded, null, { timeout: 30000 });
+    await page.locator("#deletePricingReferenceSelect").selectOption("company::synthetic-reference");
+    await page.locator("#pricingReferenceManageStatus [data-pricing-reference-table-open]").waitFor({ state: "visible", timeout: 30000 });
+    const ours = ({ references }) => references.find((reference) => reference.id === "synthetic-reference");
+    const tagSelect = page.locator("#pricingReferenceTemplateSelect");
+    const status = page.locator("#pricingReferenceManageStatus");
+    await eachAnswer("referenceTag", {
+      method: "POST", pattern: "**/quote-template", extra: { noTag: json(200, { status: "saved" }),
+        otherTag: json(200, { status: "saved", pricing_reference_id: "synthetic-reference", quote_template_id: "default" }) },
+      press: async () => {
+        await tagSelect.selectOption("standard");
+        await page.waitForFunction(() => !pricingReferenceTemplateTag.busy && pricingReferenceTemplateTag.notice, null, { timeout: 30000 });
+      },
+      show: async () => ({ tag: await tagSelect.inputValue(), status: await status.innerText() }),
+      kept: (shown) => shown.tag === "default" && shown.status.includes("The quote template was not saved."),
+      works: (saved, shown) => ours(saved)?.quote_template_id === "standard" && shown.tag === "standard" && shown.status.includes("now use Standard."),
+    });
+    await status.locator("[data-pricing-reference-table-open]").click();
+    await page.locator("#pricingReferenceTableBody [data-preview-field='description']").first().fill("sqm synthetic carpet tile edited");
+    await page.locator("#pricingReferenceTableCloseButton").click();
+    await eachAnswer("referenceSave", {
+      method: "POST", pattern: `**${REFERENCES}`, extra: { noReference: json(200, { status: "saved" }) },
+      press: async () => {
+        await page.locator("#pricingReferenceSaveButton").click();
+        await page.waitForFunction(() => !state.pricingReferenceSaveBusy, null, { timeout: 30000 });
+      },
+      show: async () => ({ status: await status.innerText(), edit: await page.evaluate(() => state.pendingPricingReference?.items?.[0]?.description || ""),
+        canSave: await page.locator("#pricingReferenceSaveButton").isEnabled() }),
+      kept: (shown) => /Failed\.\s/.test(shown.status) && !shown.status.includes("Saved successfully") && shown.edit.endsWith("edited") && shown.canSave,
+      works: (saved, shown) => shown.status.includes("Saved successfully.") && shown.edit.endsWith("edited"),
+    });
+    await page.locator("#deletePricingReferenceButton").click();
+    await page.locator("#confirmPricingReferenceDeleteButton").waitFor({ state: "visible" });
+    await eachAnswer("referenceDelete", {
+      method: "DELETE", pattern: `**${REFERENCES}/*`, extra: { noList: json(200, { status: "deleted" }), listOnly: json(200, { pricing_references: [] }) },
+      press: async () => {
+        await page.locator("#confirmPricingReferenceDeleteButton").click();
+        await page.waitForFunction(() => !state.pricingReferenceDeleteBusy, null, { timeout: 30000 });
+      },
+      show: async () => ({ asking: await page.locator("#confirmPricingReferenceDeleteButton").isVisible(), error: await page.locator("#pricingReferenceDeleteError").textContent(),
+        listed: await page.locator('#deletePricingReferenceSelect option[value="company::synthetic-reference"]').count() }),
+      kept: (shown) => shown.asking && shown.error.startsWith("Failed.") && shown.listed === 1,
+      works: (saved, shown) => !ours(saved) && shown.listed === 0,
+    });
+    // The server deleted it and the answer was lost, or it was already gone: neither reads Failed.
+    const option = (id) => page.locator(`#deletePricingReferenceSelect option[value="company::${id}"]`).count();
+    const copies = [...Object.keys(DONE_BUT_LOST), "listLostToo", "alreadyGone"];
+    const { items } = JSON.parse(await fs.readFile(path.join(templatesRun.dirs.pricing, "synthetic-exhibition-fixture-pricing", "pricing-catalog.json"), "utf8"));
+    for (const name of copies) {
+      const made = await templatesRun.api(page, "POST", REFERENCES, { id: `synthetic-${name.toLowerCase()}`, label: `Synthetic ${name}`, tax: { label: "GST", rate: 0.09 }, currency: "SGD", items: items.slice(0, 1) });
+      if (made.status !== 200) throw new Error("reference not made: " + JSON.stringify(made).slice(0, 300));
+    }
+    await page.evaluate(async () => { await loadProfiles(); renderPricingReferenceDeleteOptions(); });
+    const asked = async (id, body) => {
+      if (await page.locator("#confirmPricingReferenceDeleteButton").isVisible()) await page.locator("#cancelPricingReferenceDeleteButton").click();
+      await page.locator("#deletePricingReferenceSelect").selectOption(`company::${id}`);
+      await page.locator("#deletePricingReferenceButton").click();
+      await page.locator("#confirmPricingReferenceDeleteButton").waitFor({ state: "visible" });
+      await body();
+      return { asking: await page.locator("#confirmPricingReferenceDeleteButton").isVisible(), error: await page.locator("#pricingReferenceDeleteError").textContent(), listed: await option(id) };
+    };
+    const press = async () => {
+      await page.locator("#confirmPricingReferenceDeleteButton").click();
+      await page.waitForFunction(() => !state.pricingReferenceDeleteBusy, null, { timeout: 30000 });
+    };
+    const gone = (shown) => !shown.asking && shown.listed === 0;
+    for (const [name, answer] of Object.entries(DONE_BUT_LOST)) {
+      await scenarioStep(`referenceDeletedAnswerLost:${name}`, async () => {
+        const shown = await asked(`synthetic-${name}`, () => answering(`**${REFERENCES}/*`, "DELETE", answer, press));
+        check(`referenceDeletedAnswerLost:${name}`, gone(shown), shown);
+      });
+    }
+    await scenarioStep("referenceDeletedAnswerAndListLost", async () => {
+      const first = await asked("synthetic-listlosttoo", () => answering("**/api/profiles", "GET", proxyPage(502), () => answering(`**${REFERENCES}/*`, "DELETE", DONE_BUT_LOST.cut200, press)));
+      await press();
+      const after = { asking: await page.locator("#confirmPricingReferenceDeleteButton").isVisible(), listed: await option("synthetic-listlosttoo") };
+      check("referenceDeletedAnswerAndListLost", first.asking && /^The pricing reference may have been deleted, .+ Press Delete to check again\./.test(first.error) && gone(after), { first, after });
+    });
+    await scenarioStep("referenceAlreadyGone", async () => {
+      const shown = await asked("synthetic-alreadygone", async () => {
+        await templatesRun.api(page, "DELETE", `${REFERENCES}/synthetic-alreadygone?source=company`);
+        await press();
+      });
+      check("referenceAlreadyGone", gone(shown), shown);
+    });
+  };
+  if (!only || only.startsWith("profile")) await profiles();
+  if (!only) {
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  }
+  if (!only || only.startsWith("reference")) await pricingReferences();
+  await page.context().close();
 }
 
 try {
   await run.start(scenario);
   await confirmPricing();
   await backFromAnUnfinishedQuote();
+  await templatesRun.start(scenario, { storage: "sqlite" });
   await quoteTemplates();
+  await settingsSaves();
+  templatesRun.server.boundary.assertClean();
   result.failed = failed;
   if (failed.length) throw new Error("bad answer checks failed: " + JSON.stringify(failed, null, 1));
   run.finish(result);

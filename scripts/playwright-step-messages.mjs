@@ -525,7 +525,7 @@ try {
 
   // 9d. After a first analysis the AI failed, Confirm says the failure again on every press, also after the X, with the
   // failure's own reference, and Next's tooltip says the same (#250, PR 587 G2 L5, PR 607 G2 L1 to L3). It used to stop
-  // first at the placeholder line the failure left ("Rows need a decision"). When Analyse Again fails on a quote that has
+  // first at the placeholder line the failure left ("Rows need a decision"). When Re-Analyse fails on a quote that has
   // lines, the page says it and keeps the quote as it was (#209). Both analyses run for real; the finished job answers as
   // the server's local starter draft does when the AI fails, which the mock AI never gives.
   await run.setScenario(booth);
@@ -554,9 +554,9 @@ try {
   await idle(dash);
   await dash.unroute(jobPoll, aiFailedJob);
   const againAnswer = await popup(dash);
-  check(againAnswer.onScreen && failedAnalysis.test(againAnswer.text), "an Analyse Again the AI failed was not said", againAnswer);
+  check(againAnswer.onScreen && failedAnalysis.test(againAnswer.text), "a Re-Analyse the AI failed was not said", againAnswer);
   const heldAfter = await quoteHeld();
-  check(JSON.stringify(heldAfter) === JSON.stringify(held), "an Analyse Again the AI failed did not keep the quote as it was", { before: held, after: heldAfter });
+  check(JSON.stringify(heldAfter) === JSON.stringify(held), "a Re-Analyse the AI failed did not keep the quote as it was", { before: held, after: heldAfter });
   result.failedAnalyseAgain = { said: againAnswer.text, linesKept: heldAfter.lines };
   await dash.context().close();
 
