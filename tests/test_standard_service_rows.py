@@ -76,20 +76,23 @@ TITLED_SECTIONS = {
 TITLED_SECTIONS_TOTAL = 2 * 150 + 3 * 80 + 200 + 500
 
 
+def run_steps(test, steps, decisions=None, *, old_draft=False, reference=None):
+    node = existing.require_node(test)
+    value = {"steps": steps, "reference": reference or {}}
+    if old_draft:
+        value["decisions"] = None
+    elif decisions is not None:
+        value["decisions"] = decisions
+    completed = subprocess.run(
+        [node, "tests/standard_service_rows_harness.cjs"], input=json.dumps(value), cwd=existing.ROOT,
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    test.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
+    return json.loads(completed.stdout)
+
+
 class StandardServiceRowsTest(unittest.TestCase):
-    def run_steps(self, steps, decisions=None, *, old_draft=False):
-        node = existing.require_node(self)
-        value = {"steps": steps}
-        if old_draft:
-            value["decisions"] = None
-        elif decisions is not None:
-            value["decisions"] = decisions
-        completed = subprocess.run(
-            [node, "tests/standard_service_rows_harness.cjs"], input=json.dumps(value), cwd=existing.ROOT,
-            capture_output=True, text=True, encoding="utf-8", timeout=60,
-        )
-        self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
-        return json.loads(completed.stdout)
+    run_steps = run_steps
 
     def line_ids(self, step):
         return [entry["id"] for section in step["sections"] for entry in section["lines"]]
@@ -351,6 +354,121 @@ class StandardServiceRowsServerTest(unittest.TestCase):
             [self.expected(WASTE, "Waste disposal / Recycling at production venue")],
         )
         self.assertEqual(self.reviewed("Exclude", "Exclude"), [])
+
+
+class IncludedRowInAnOlderDraftTest(unittest.TestCase):
+    """An older saved quote reopened in the page, with what the page says about its rows set against the server (#569)."""
+
+    run_steps = run_steps
+
+    def setUp(self):
+        fixture = existing.WebappServerTest()  # the synthetic pricing reference and company profile
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+
+    # An Included row exactly as release 9dfb600 saves it once staff retype its words there: still Included, but its
+    # price record is "historical", so the page shows "???" for it.
+    REWORDED_ON_AN_EARLIER_RELEASE = {
+        "section": "Project management fee", "description": "Lump sum for project management and site coordination",
+        "quantity": 1, "unit": "nos", "price_mode": "Included", "unit_price_override": "", "catalog_description": "",
+        "pricing_reference_description": "", "pricing_keyword": "", "source_basis_line_id": PM, "category_order": "",
+        "item_order": "", "basis_order": "", "status": "included", "amount": 0, "approved_quote_amount": 0,
+        "display_price": "Included",
+    }
+
+    def included_row(self, variant, **changes):
+        item = {**self.REWORDED_ON_AN_EARLIER_RELEASE, **changes}
+        if variant is not None:
+            item["pricing_authority"] = webapp.build_pricing_authority(
+                variant, item, price=0, reference_authority={"detail": {"currency": "SGD"}})
+        return item
+
+    def saved_quote(self, rows, *, lifecycle="RECOVERED", **draft):
+        """A saved quote holding these Output rows, and the pricing reference it was priced from."""
+        payload = existing.recovered_convergence_payload(include_included_row=False)
+        saved = payload["quote_session"]["draft_state"]
+        snapshot = saved["quoteDetails"]["commercial_snapshot"]
+        snapshot.update(lifecycle=lifecycle, origin="session_recovery" if lifecycle == "RECOVERED" else "new_quote")
+        saved.update(quoteCommercialLifecycle=lifecycle, outputRows=rows, basisConfirmed=True, activeSidePanel="output",
+                     pricingReferenceId=snapshot["pricing_basis"]["id"], pricingReferenceSource=snapshot["pricing_basis"]["source"], **draft)
+        return payload
+
+    def open_saved_quote(self, payload, *, included=None, view_only=False, reference_changed=False):
+        """Reopen it through the page's own restore (then press Included on a row): what Output says, step by step."""
+        basis = payload["quote_session"]["draft_state"]["quoteDetails"]["commercial_snapshot"]["pricing_basis"]
+        steps = [{"reopen": payload["quote_session"]["draft_state"], "view_only": view_only, "output": True}]
+        if included is not None:
+            steps.append({"included": included, "output": True})
+        reference = {"id": basis["id"], "source": basis["source"], "digest_sha256": basis["digest"], "currency": basis["currency"]}
+        if reference_changed:
+            reference["digest_sha256"] = "sha256:" + "0" * 64
+        outputs = [step["output"] for step in self.run_steps(steps, reference=reference)["steps"]]
+        for output in outputs:
+            self.assertEqual(output["review"], reference_changed, "held for its commercial details only when the reference changed")
+        return outputs
+
+    def server_errors(self, payload, output):
+        """What the server answers when this page asks for the Excel: the page sends its own rows."""
+        request = copy.deepcopy(payload)
+        request["quote_session"]["draft_state"]["outputRows"] = output["rows"]
+        request["line_items"] = output["line_items"]
+        return webapp.validate_generation_payload(request)
+
+    def test_an_included_row_the_server_refuses_is_named_and_one_it_takes_is_not(self):
+        # #569: an older draft can hold an Included row whose price record the server does not trust. The page said
+        # nothing and the Excel was refused without naming a row. It may name only a row the server refuses.
+        trusted = self.included_row("included", source_basis_line_id=WASTE, section="Waste disposal", description="Waste disposal")
+        stale = self.included_row("included")
+        stale["pricing_authority"]["context"]["description"] = "Lump sum for project management"
+        cases = (
+            ("reworded on an earlier release", self.included_row("historical"), "RECOVERED", True),
+            ("saved before rows had a price record", self.included_row(None), "RECOVERED", True),
+            ("price record for other words", stale, "RECOVERED", True),
+            ("no price given yet", self.included_row("none"), "RECOVERED", True),
+            ("Included and trusted", self.included_row("included"), "RECOVERED", False),
+            # The server checks price records only once the quote owns its commercial details, so this exports today.
+            ("reworded, in a quote that does not own its details yet", self.included_row("historical"), "NEW_UNINITIALISED", False),
+        )
+        named = "Row 2: Unit price is required. Choose Included again or enter a price."
+        for name, row_under_test, lifecycle, refused in cases:
+            with self.subTest(name):
+                payload = self.saved_quote([trusted, row_under_test], lifecycle=lifecycle)
+                [output] = self.open_saved_quote(payload)
+                self.assertEqual(output["lifecycle"], lifecycle)
+                self.assertEqual(self.server_errors(payload, output), [webapp.QUOTE_COMMERCIAL_REVIEW_MESSAGE] if refused else [])
+                expected = {"off": True, "why": "Price every row first.", "named": [named]} if refused else {"off": False, "why": "", "named": []}
+                self.assertEqual((output["excel"], output["pdf"]), (expected, expected))
+                self.assertEqual(output["status"], "Needs pricing" if refused else "Ready")
+
+    def test_included_again_puts_the_named_row_right(self):
+        payload = self.saved_quote([self.included_row("historical")])
+        before, after = self.open_saved_quote(payload, included=0)
+        self.assertEqual((before["amounts"], before["excel"]["off"]), (["???"], True))
+        # The message it answered is gone at once, and the server takes the row as it now is.
+        self.assertEqual(after["errors_after_step"], [])
+        self.assertEqual((after["amounts"], after["status"]), (["Included"], "Ready"))
+        self.assertEqual((after["excel"]["off"], after["pdf"]["off"]), (False, False))
+        self.assertEqual(self.server_errors(payload, after), [])
+        self.assertEqual([item["approved_quote_amount"] for item in after["line_items"]], [0])
+
+    def test_files_already_made_for_an_older_quote_still_open(self):
+        # A PDF made earlier opens as it is, and so does the Excel of a quote opened to read: the server does not price
+        # them again. An editable quote's Download Excel makes a new file, which the server refuses.
+        files = {"downloadFile": {"name": "quotation.xlsx", "url": "/synthetic.xlsx"}, "pdfFile": {"name": "quotation.pdf", "url": "/synthetic.pdf"},
+                 "outputRevision": 3, "downloadFileRevision": 3, "pdfFileRevision": 3}
+        payload = self.saved_quote([self.included_row("historical")], **files)
+        for view_only, excel_off in ((True, False), (False, True)):
+            with self.subTest(view_only=view_only):
+                [output] = self.open_saved_quote(payload, view_only=view_only)
+                self.assertEqual((output["excel"]["off"], output["pdf"]["off"]), (excel_off, False))
+                self.assertEqual(output["status"], "Ready" if view_only else "Needs pricing")
+        # Off for another reason (its pricing reference has changed since): View PDF gives that reason, not a row to price.
+        [held] = self.open_saved_quote(payload, reference_changed=True)
+        self.assertEqual((held["pdf"]["off"], held["pdf"]["named"]), (True, []))
+        self.assertNotEqual(held["pdf"]["why"], "Price every row first.")
+        # An edit since then: neither file is the quote's any more.
+        [edited] = self.open_saved_quote(self.saved_quote([self.included_row("historical")], **{**files, "outputRevision": 4}))
+        self.assertEqual((edited["excel"]["off"], edited["pdf"]["off"]), (True, True))
 
 
 if __name__ == "__main__":
