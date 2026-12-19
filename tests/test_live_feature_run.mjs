@@ -1193,6 +1193,7 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
     "the window's own sender": (page, seen, window) => window.raw.fetch(site.base + real, { method: "DELETE" }),
     "the request object's inner sender": (page) => page.request._innerFetch(site.base + real, { method: "DELETE" }),
     "the request object's class": (page) => Object.getPrototypeOf(page.request).delete.call(page.request, site.base + real),
+    "the page's inner channel, to take the route off": (page) => page._channel.setNetworkInterceptionPatterns({ patterns: [] }),
     "a context of the inner browser": async (page) => (await page.context()._browser.newContext()).request.delete(site.base + real),
     "a request's way back to the browser": async (page, seen) => (await seen.frame().page().context().browser().newContext()).request.delete(site.base + real),
     "a listener that comes first": async (page) => {
