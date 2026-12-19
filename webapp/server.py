@@ -155,6 +155,7 @@ from webapp.basis_confirmation import BasisConfirmation, BasisConfirmationRules
 from webapp.quote_outcome import QuoteOutcomeBuilder, QuoteOutcomeRules, outcome_counts
 from webapp.quote_engine import (
     PreparedDraftMedia,
+    CatalogEvidence,
     QuoteDraftRunner,
     best_catalog_item_for_basis_line,
     bracketed_catalog_reference_parts,
@@ -5311,7 +5312,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         detail_words = detail_key.split()
         suffix_words = detail_words[len(reference_words):]
         if suffix_words:
-            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"\W*"
+            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"[^\w(\[{]*"
             suffix = re.sub(suffix_pattern, "", detail, flags=re.IGNORECASE).strip(" -:;,.")
             if suffix:
                 return clean_customer_quote_line_text(suffix)
@@ -5321,7 +5322,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         detail_words = detail_key.split()
         suffix_words = detail_words[len(reference_words):]
         if suffix_words:
-            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"\W*"
+            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"[^\w(\[{]*"
             suffix = re.sub(suffix_pattern, "", detail, flags=re.IGNORECASE).strip(" -:;,.")
             if suffix:
                 return clean_customer_quote_line_text(suffix)
@@ -12782,6 +12783,10 @@ class LocalSqagStorage:
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(read_quote_session_draft_files(session_id))
 
+    def quote_session_pricing_scope(self, session_id: str) -> str:
+        """The scope a saved quote's pricing receipts are signed in, or "" when there is no such quote."""
+        return pricing_ledger_scope_for_storage(self) if read_quote_session_metadata(session_id) else ""
+
     def delete_quote_session(self, session_id: str) -> bool:
         return delete_quote_session(session_id)
 
@@ -18159,6 +18164,12 @@ class DatabaseSqagStorage:
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(self._read_quote_session_metadata(session_id)[1])
 
+    def quote_session_pricing_scope(self, session_id: str) -> str:
+        """The scope a saved quote's pricing receipts are signed in: its owner's, whoever opens it. "" when this
+        user cannot open the quote or it names no owner."""
+        owner_id = self._quote_session_owner_id(self._read_quote_session_metadata(session_id)[0])
+        return pricing_ledger_scope(self.workspace_id, owner_id) if owner_id else ""
+
     def _publication_version_lock_identities_for_session(
         self, session_id: str
     ) -> tuple[tuple[str, str], ...]:
@@ -21714,7 +21725,9 @@ def normalize_owned_line_item(
     quote_currency: str | None = None,
     reference_authority: dict[str, Any] | None = None,
     catalog_lookup: dict[str, dict[str, Any]] | None = None,
+    keep_blank: bool = False,
 ) -> dict[str, Any] | None:
+    """One row as sent, its price checked; None for a row with no text, price or pricing keyword unless keep_blank."""
     raw = canonicalize_primary_order_fields(raw)
     original_description = raw.get("description")
     display_price = clean_text(raw.get("display_price"))
@@ -21727,7 +21740,7 @@ def normalize_owned_line_item(
     raw_unit = normalize_pricing_unit(raw.get("unit"))
     quantity_parts = row_quantity_parts(raw)
     description = clean_customer_quote_line_text(quantity_parts["text"])
-    if not description and not display_price and not clean_text(raw.get("pricing_keyword")):
+    if not keep_blank and not description and not display_price and not clean_text(raw.get("pricing_keyword")):
         return None
     item: dict[str, Any] = {
         "section": normalize_catalog_section(raw.get("section")),
@@ -21894,7 +21907,9 @@ def normalize_line_items(
     *,
     provider_result: bool = False,
     trusted_input_authorities: dict[str, dict[str, Any]] | None = None,
+    keep_rows: bool = False,
 ) -> list[dict[str, Any]]:
+    """keep_rows (a Duplicate's copy, #445): one row for each row sent, in its words, for a new quote too."""
     raw_items = payload.get("line_items")
     if not isinstance(raw_items, list):
         return []
@@ -21920,7 +21935,7 @@ def normalize_line_items(
     authority_currency = normalize_currency_label(reference_detail.get("currency"))
     authority_digest = reference_detail.get("digest_sha256") if isinstance(reference_detail.get("digest_sha256"), str) else ""
 
-    if commercial_state.get("owned") and not provider_result:
+    if keep_rows or (commercial_state.get("owned") and not provider_result):
         needs_catalog_validation = any(
             isinstance(raw, dict)
             and isinstance(raw.get("pricing_authority"), dict)
@@ -21948,6 +21963,7 @@ def normalize_line_items(
                     reference_authority=authority,
                     catalog_lookup=owned_catalog_lookup,
                     quote_currency=quote_currency_from_payload(payload),
+                    keep_blank=keep_rows,
                 )
             ]
             if item
@@ -24102,6 +24118,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             continue
         exact_catalog_items_by_id.setdefault(clean_text(item.get("id")), item)
     exact_catalog_items = list(exact_catalog_items_by_id.values())
+    catalog_evidence = CatalogEvidence(exact_catalog_items)
 
     def catalog_item_for_pricing_keyword(keyword: Any) -> dict[str, Any] | None:
         normalized_keyword = clean_text(keyword)
@@ -24260,7 +24277,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             catalog_line_contradicts_item(
                 evidence,
                 catalog_item,
-                catalog_items=exact_catalog_items,
+                catalog_items=catalog_evidence,
             )
             for evidence in evidence_descriptions
             if clean_text(evidence)
@@ -24271,13 +24288,13 @@ def quote_basis_sections_with_catalog_exact_lines(
                 source_item.get("description"),
                 line.get("text"),
                 catalog_item,
-                catalog_items=exact_catalog_items,
+                catalog_items=catalog_evidence,
             )
             if reviewed_selection and not catalog_item_for_pricing_keyword(source_item.get("pricing_keyword"))
             else catalog_line_contradicts_item(
                 source_item.get("description"),
                 catalog_item,
-                catalog_items=exact_catalog_items,
+                catalog_items=catalog_evidence,
             )
             for source_item in associated_source_items
             if clean_text(source_item.get("description"))
@@ -24359,7 +24376,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             return "unit_review_required"
         selected = {**line, "text": f"[ {clean_text(item.get('description'))} ] - {clean_text(line.get('text'))}"}
         return pricing_selection_compatibility_refusal(
-            selected, row, next(iter(measured_units), None), item, exact_catalog_items_by_id,
+            selected, row, next(iter(measured_units), None), item, catalog_evidence,
         )
 
     def possible_catalog_items_for_line(line: dict[str, Any], section: dict[str, Any]) -> list[dict[str, Any]]:
@@ -24685,7 +24702,7 @@ def quote_basis_sections_with_catalog_exact_lines(
                 if not catalog_line_contradicts_item(
                     line.get("text"),
                     item,
-                    catalog_items=exact_catalog_items,
+                    catalog_items=catalog_evidence,
                 ):
                     apply_catalog_item_metadata(
                         line,
@@ -25567,9 +25584,13 @@ def pricing_units_share_quantity_basis(source_unit: Any, catalog_unit: Any) -> b
     return bool(basis) and basis == pricing_unit_quantity_basis(catalog_unit)
 
 
+def pricing_ledger_scope(workspace_id: str, user_id: str) -> str:
+    return json.dumps(["database", workspace_id, user_id], separators=(",", ":"))
+
+
 def pricing_ledger_scope_for_storage(storage: Any) -> str:
     if isinstance(storage, DatabaseSqagStorage):
-        return json.dumps(["database", storage.workspace_id, storage.user_id], separators=(",", ":"))
+        return pricing_ledger_scope(storage.workspace_id, storage.user_id)
     return json.dumps(["local"], separators=(",", ":"))
 
 
@@ -25584,7 +25605,7 @@ def pricing_ledger_scope_for_auth_session(auth_session: dict[str, Any] | None) -
     if not workspace_id:
         return ""
     user_id = privacy_safe_tracking_id(platform_user_id_from_auth_session(auth_session), "")
-    return json.dumps(["database", workspace_id, user_id], separators=(",", ":"))
+    return pricing_ledger_scope(workspace_id, user_id)
 
 
 @contextlib.contextmanager
@@ -26484,7 +26505,7 @@ def pricing_selection_refusal(
         return "ineligible"
     if not catalog_item or clean_text(catalog_item.get("id")) != item_id:
         return "not_in_catalogue"
-    return pricing_selection_compatibility_refusal(line, row, source_unit, catalog_item, lookup)
+    return pricing_selection_compatibility_refusal(line, row, source_unit, catalog_item, CatalogEvidence(list(lookup.values())))
 
 
 def pricing_selection_compatibility_refusal(
@@ -26492,7 +26513,7 @@ def pricing_selection_compatibility_refusal(
     row: dict[str, Any],
     source_unit: str | None,
     catalog_item: dict[str, Any],
-    lookup: dict[str, dict[str, Any]],
+    catalog_evidence: CatalogEvidence,
 ) -> str:
     """Shared candidate/Confirm checks, including explicit selection's low-overlap waiver."""
     if pricing_reference_sale_unit_price(catalog_item) is None:
@@ -26501,10 +26522,9 @@ def pricing_selection_compatibility_refusal(
     if not all(pricing_units_share_quantity_basis(unit, catalog_unit)
                for unit in (source_unit if source_unit is not None else row.get("unit"), row.get("unit"), line.get("unit"))):
         return "unit_review_required"
-    catalog_items = list(lookup.values())
-    if (clean_text(line.get("text")) and catalog_line_contradicts_item(line.get("text"), catalog_item, catalog_items=catalog_items)) or (
+    if (clean_text(line.get("text")) and catalog_line_contradicts_item(line.get("text"), catalog_item, catalog_items=catalog_evidence)) or (
         clean_text(row.get("description")) and unresolved_detail_contradicts_selected_reference(
-            row.get("description"), line.get("text"), catalog_item, catalog_items=catalog_items)):
+            row.get("description"), line.get("text"), catalog_item, catalog_items=catalog_evidence)):
         return "contradiction"
     return ""
 
@@ -27105,7 +27125,9 @@ def apply_pricing_selections(
             if same_saved_draft:
                 saved["draft_version"] = quote_session_draft_version(persisted, scope)
         view = PricingLedgerView(effective_pricing_ledger(persisted))
-        line_items = normalize_line_items_for_quote_basis_review(payload, auth_session=auth_session, ledger_view=view)
+        # A Duplicate's rows come back one for one, the lines just granted with their price (#445).
+        line_items = normalize_line_items_for_quote_basis_review(
+            payload, auth_session=auth_session, ledger_view=view, keep_rows=payload.get("keep_rows_as_sent") is True)
         line_items = line_items_for_saved_pricing_reference(payload, line_items, auth_session)
         return {
             # Same contract as /api/line-items/normalize, plus each selection's outcome.
@@ -27113,6 +27135,41 @@ def apply_pricing_selections(
             "selections": outcomes,
             "quote_session": {**saved, "pricing_ledger": public_pricing_ledger(persisted)},
         }
+
+
+def pricing_deferral_receipt_of(row: Any) -> str:
+    """The price-later receipt a row holds, offered or taken up, or ""."""
+    for key in ("unmatched_pricing_offer", "deferred_pricing"):
+        value = row.get(key) if isinstance(row, dict) else None
+        if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value):
+            return value
+    return ""
+
+
+def copied_pricing_offers(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, str]:
+    """A Duplicate's own price-later offers, each by the source quote's receipt it stands in for (#445).
+
+    Only an analysis offers a line to price later, and a receipt holds for its own quote only, so a copy had none.
+    The request names the source quote and its analysis' rows and lines. A row gets a receipt signed for the copy only
+    when this user can open the source, the row's receipt is the one this server signed for that row of the source,
+    and the row passes every check of a new offer against the current pricing reference. No price is granted."""
+    request = payload.get("copied_pricing_offers")
+    if not isinstance(request, dict) or not isinstance(request.get("line_items"), list):
+        return {}
+    session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+    source_id = safe_quote_session_id(request.get("session_id"), "")
+    rows = [row for row in request["line_items"][:QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS] if pricing_deferral_receipt_of(row)]
+    if not rows or not source_id or source_id == safe_quote_session_id(session.get("session_id"), ""):
+        return {}
+    source_scope = quote_session_storage_for_auth_session(auth_session).quote_session_pricing_scope(source_id)
+    if not source_scope:
+        return {}
+    offered = project_deferred_pricing(
+        {**payload, "quote_basis_sections": request.get("quote_basis_sections") or []},
+        rows, auth_session, offer=True, copied_from=(source_scope, source_id),
+    )
+    return {pricing_deferral_receipt_of(row): own["unmatched_pricing_offer"]
+            for row, own in zip(rows, offered) if own.get("unmatched_pricing_offer")}
 
 
 def project_deferred_pricing(
@@ -27124,12 +27181,18 @@ def project_deferred_pricing(
     source_measurements: dict[str, list[Any]] | None = None,
     reference_reader: Callable[..., dict[str, Any] | None] | None = None,
     storage_scope: str | None = None,
+    copied_from: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Bind an explicit pricing deferral to the current unpriced physical row and reference."""
+    """Bind an explicit pricing deferral to the current unpriced physical row and reference.
+
+    copied_from (with offer) is the (scope, session id) of the quote these rows were copied from: a row is offered
+    only when it also holds the receipt this server signed for the same row of that quote."""
     raw_rows = rows if offer else payload.get("line_items")
+    # A copied row is answered with its own offer or none, never with the source's.
+    dropped = {"deferred_pricing"} if copied_from is None else {"deferred_pricing", "unmatched_pricing_offer"}
     rows = [
-        {key: value for key, value in row.items() if key != "deferred_pricing"}
-        if isinstance(row, dict) and "deferred_pricing" in row else row
+        {key: value for key, value in row.items() if key not in dropped}
+        if isinstance(row, dict) and dropped & row.keys() else row
         for row in rows
     ]
     if not isinstance(raw_rows, list):
@@ -27253,9 +27316,15 @@ def project_deferred_pricing(
     accepted = {}
     for row_id in unmatched.intersection(candidates):
         row, raw, context, quantity, basis_identity = candidates[row_id]
-        binding = [scope, session_id, reference["source"], reference["id"], digest, context, quantity, basis_identity]
-        claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-        token = hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        def receipt(owner_scope: str, owner_session_id: str) -> str:
+            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], digest, context, quantity, basis_identity]
+            claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+            return hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        token = receipt(scope, session_id)
+        if copied_from is not None and not hmac.compare_digest(pricing_deferral_receipt_of(raw), receipt(*copied_from)):
+            continue
         if offer:
             accepted[row_id] = {**row, "unmatched_pricing_offer": token}
         elif hmac.compare_digest(raw["deferred_pricing"], token):
@@ -27271,19 +27340,23 @@ def normalize_line_items_for_quote_basis_review(
     keep_rows: bool = False,
 ) -> list[dict[str, Any]]:
     """Rows priced for review. A new quote's rows are rebuilt from its approved Quote Basis lines, as Confirm does;
-    keep_rows (a Duplicate's copy of a saved Output, #445) returns each row sent as one row instead: none is rebuilt
-    from, rewritten by or dropped against the basis. Either way no new price is granted here."""
+    keep_rows (a Duplicate's copy of a saved Output, #445) returns each row as it was sent instead, in the order sent:
+    none is rebuilt from, rewritten by or dropped against the basis, for a new quote or one with its own commercial
+    terms. Either way no new price is granted here: a row is priced only from a grant the quote already holds, and that
+    row takes the name and reference of the catalogue item the grant is for."""
     commercial_state = quote_commercial_state(payload)
     if commercial_state.get("review_required"):
         return []
     if pricing_reference_authority_error(payload, auth_session=auth_session):
         return []
     ledger_view = ledger_view or pricing_ledger_view_for_payload(payload, auth_session)
-    if commercial_state.get("owned"):
-        line_items = normalize_line_items(payload, auth_session=auth_session)
+    if keep_rows or commercial_state.get("owned"):
+        line_items = normalize_line_items(payload, auth_session=auth_session, keep_rows=keep_rows)
         line_items = line_items_with_confirmed_basis_selections(payload, line_items, auth_session=auth_session, ledger_view=ledger_view)
         line_items = line_items_with_pricing_ledger(line_items, ledger_view)
         line_items = project_deferred_pricing(payload, line_items, auth_session)
+        if keep_rows:
+            return line_items
         return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session=auth_session)
     trusted_input_authorities: dict[str, dict[str, Any]] = {}
     trusted_input_items = normalize_line_items(payload, auth_session=auth_session)
@@ -27294,7 +27367,7 @@ def normalize_line_items_for_quote_basis_review(
         provider_result=True,
         trusted_input_authorities=trusted_input_authorities,
     )
-    sections = [] if keep_rows else normalize_quote_basis_sections(
+    sections = normalize_quote_basis_sections(
         payload,
         pricing_reference_section_names_for_payload(payload, auth_session=auth_session),
     )
@@ -27345,6 +27418,8 @@ class LineItemPricing:
 
     line_items: list[dict[str, Any]]
     blocked: dict[str, Any] | None = None
+    # A Duplicate's own price-later offers (copied_pricing_offers); None for every other request.
+    copied_offers: dict[str, str] | None = None
 
 
 def normalized_line_items_answer(payload: dict[str, Any], line_items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -27391,7 +27466,10 @@ def price_line_items(
         ))
     line_items = normalize_line_items_for_quote_basis_review(resolved_payload, auth_session=auth_session, keep_rows=keep_rows)
     line_items = line_items_for_saved_pricing_reference(resolved_payload, line_items, auth_session)
-    return LineItemPricing([canonicalize_primary_order_fields(row) for row in line_items])
+    return LineItemPricing(
+        [canonicalize_primary_order_fields(row) for row in line_items],
+        copied_offers=copied_pricing_offers(resolved_payload, auth_session) if keep_rows else None,
+    )
 
 
 def normalize_line_items_for_final_brief(
@@ -27872,39 +27950,15 @@ def rescaled_footprint_text(
     prefix = leading_quantity_prefix(value)
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
     lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
-    # A stated area of the old size takes the new one, written in sqm (customer text never says m2).
-    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
-    text = re.sub(pattern, f"{format_dimension(new_area)} sqm", prefix["text"] if prefix else value, flags=re.IGNORECASE)
+    applied = f"{format_dimension(new_area)} sqm"
+    # A stated area of the old size takes the new one, written in sqm (customer text never says m2), apart from a "1,".
+    pattern = rf"(\d,)?(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
+    text = re.sub(pattern, lambda match: f"{match.group(1)} {applied}" if match.group(1) else applied,
+                  prefix["text"] if prefix else value, flags=re.IGNORECASE)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
-
-    def rewritten(said: Callable[[str], bool] | None) -> str:
-        words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
-            footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)),
-            said=said)
-        return f"{lead} {words}".strip() if prefix else words
-
-    def count(words: str) -> tuple[Any, str] | None:
-        read = leading_quantity_prefix(words)
-        return (read["quantity"], read["unit"]) if read else None
-
-    shorter = rewritten(lambda rest: text_states_booth_size(f"{lead} {rest}", new_size, new_area))
-    # The server reads a count at the start of the text as the line's: a size said twice is dropped only where that
-    # puts no other count there ("8m x 9m, 1 lot ..., 72 sqm" keeps its size first), else it is written in place.
-    uncovered = count(shorter)
-    if uncovered and not (uncovered[1] == "sqm" and footprint_quantity_matches(uncovered[0], new_area)):
-        whole = rewritten(None)
-        if count(whole) != uncovered:
-            return whole
-    return shorter
-
-
-def text_states_booth_size(text: str, size: str, area: float) -> bool:
-    """True when text already says size: its own words, or, for an area-only size such as "96 sqm", that area in sqm or m2."""
-    if re.search(rf"(?<![\w.]){re.escape(size)}(?![\w])", text, re.IGNORECASE):
-        return True
-    return size == booth_size_label(None, None, area) and any(
-        footprint_quantity_matches(parse_float_or_none(match.group(1).replace(",", "")), area)
-        for match in BOOTH_SIZE_AREA_RE.finditer(text))
+    words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
+        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))
+    return booth_size_said_once(f"{lead} {words}".strip() if prefix else words, new_size, new_area)
 
 
 def row_text_measurement(value: Any) -> dict[str, Any] | None:
@@ -27941,70 +27995,67 @@ def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
 
 # An area unit right after a pair ("8m x 9m2", "8 x 9 m2", "8m x 9m sqm") belongs to that pair.
 BOOTH_PAIR_AREA_UNIT_RE = re.compile(rf"\s*{BOOTH_AREA_UNIT}", re.IGNORECASE)
-# What joins a dropped size to the words around it: spaces and joining marks, not brackets or a full stop.
-DROPPED_SIZE_JOINERS = " \t\r\n\u00a0,;:=+-\u2013\u2014/|@"
-BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
+# What joins a pair to a third measure after it ("6m x 6m x 4m H"); an area there is not one ("6m x 6m * 36 sqm").
+BOOTH_PAIR_HEIGHT_RE = re.compile(
+    rf"\s*(?:x|\u00d7|\*|by)\s*(?=\d)(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})", re.IGNORECASE)
+# Put before a size written over a width x depth, until booth_size_said_once has looked at what stands beside it.
+WRITTEN_SIZE_MARK = "\x00"
+# Marks that can stand between a size and the same size said again. Not "+" or "&": they add a second thing.
+REPEATED_SIZE_MARKS = r"[\s,;:=\-\u2013\u2014/|@]*"
+# Signs and dashes that would make a size written right after them a number below or above it: "-8m x 9m" as "-96 sqm".
+SIZE_SIGNS = r"+\-\u2212\u2013\u2014"
 
 
-def text_around_dropped_size(left: str, right: str) -> tuple[str, int]:
-    """The words before a dropped size, and how many characters after it go too: the marks that joined the size to
-    its words go with it ("Carpet 8m x 9m = 96 sqm" reads "Carpet 96 sqm"), and so do brackets it leaves empty
-    ("Carpet 96 sqm [8mx9m]" reads "Carpet 96 sqm"). A list comma after it stays between the words."""
-    end, skip = len(left), 0
-    while True:  # One pass over each side, however deep the emptied brackets.
-        while end and left[end - 1] in DROPPED_SIZE_JOINERS:
-            end -= 1
-        run = skip
-        while skip < len(right) and right[skip] in DROPPED_SIZE_JOINERS:
-            skip += 1
-        if not (end and skip < len(right) and BRACKET_PAIRS.get(left[end - 1]) == right[skip]):
-            break
-        end, skip = end - 1, skip + 1
-    head = left[:end]
-    if not head or head[-1] in BRACKET_PAIRS or skip == len(right) or right[skip] in ")]}.!?":
-        return head, skip
-    comma = next((mark for mark in right[run:skip] if mark in ",;"), "")
-    return f"{head}{comma} ", skip
+def booth_size_said_once(text: str, size: str, area: float) -> str:
+    """text with its size marks gone, and a marked area ("96 sqm") left out where the text states that area right beside it.
+
+    Beside means nothing but spaces or "=" between them ("Carpet 96 sqm (96 sqm) grey"), or other marks when the
+    second one ends its phrase ("Carpet 96 sqm, 96 sqm"). Either may stand alone in its own brackets. Anywhere else
+    the size stays, even if the line then says it twice: leaving it out could take a joining mark or leave a word
+    pointing at nothing, and no count behind it ever moves to the front, where the server reads the line's quantity.
+
+    The server also reads the start of a text as a signed count or a "[name] -": a new area never joins a sign or
+    digits before it ("- 96 sqm", not "-96 sqm"), and stands in round brackets where "[96 sqm]" would be the name.
+    """
+    written = rf"{re.escape(format_dimension(area))} sqm"
+    text = re.sub(rf"((?<!\w)[{SIZE_SIGNS}]|\d,(?={WRITTEN_SIZE_MARK}))(?={WRITTEN_SIZE_MARK}?{written})", r"\1 ", text)
+    if size == booth_size_label(None, None, area):
+        def alone(what: str) -> str:
+            return rf"(?:{what}|\(\s*{what}\s*\)|\[\s*{what}\s*\]|\{{\s*{what}\s*\}})"
+
+        marked = alone(WRITTEN_SIZE_MARK + re.escape(size))
+        stated = alone(rf"(?<![\d.,{WRITTEN_SIZE_MARK}]){re.escape(format_dimension(area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}")
+        ends = r"(?=\s*(?:$|[,;.)\]}]))"
+        # Not after a word, sign or "1.": the stated area would take the place of the size left out and join it.
+        text = re.sub(rf"(?<![\w{SIZE_SIGNS}])(?<!\d[.,]){marked}(?:[\s=]*(?={stated})|{REPEATED_SIZE_MARKS}(?={stated}{ends}))",
+                      "", text, flags=re.IGNORECASE)
+        text = re.sub(rf"({stated})(?:[\s=]*{marked}(?!\w)|{REPEATED_SIZE_MARKS}{marked}{ends})", r"\1", text,
+                      flags=re.IGNORECASE)
+    text = text.replace(WRITTEN_SIZE_MARK, "")
+    counted = leading_quantity_prefix(text)
+    if bracketed_catalog_reference_parts(counted["text"] if counted else text):
+        text = re.sub(rf"\[\s*({written})\s*\]", r"(\1)", text)
+    return text
 
 
 def with_booth_size_pairs_replaced(
     value: str, size: str, height_separator: str, replace: Callable[[float, int, int], bool],
-    said: Callable[[str], bool] | None = None,
 ) -> str:
     """value with each stated pair that replace(area, start, end) picks written as size, with any area unit after it;
-    "6m x 6m x 4m H" keeps its height. With said, a pair is dropped instead when said(the rest of the text) is True,
-    so a line does not state the size twice."""
+    "6m x 6m x 4m H" keeps its height. Each written size is marked for booth_size_said_once, which takes the mark out."""
     pieces: list[str] = []
     position = 0
     for start, end, area in stated_booth_size_pairs(value):
         if not replace(area, start, end):
             continue
-        before = value[position:start]
+        pieces.extend((value[position:start].replace(WRITTEN_SIZE_MARK, ""), WRITTEN_SIZE_MARK, size))
         unit = BOOTH_PAIR_AREA_UNIT_RE.match(value, end)
         position = unit.end() if unit else end
-        height = re.match(r"\s*(?:x|\u00d7|\*|by)\s*(?=\d)", value[position:], re.IGNORECASE)
-        if said and said("".join(pieces) + before + value[position:]):
-            # Said already: the pair goes, with what joined it to the words around it.
-            left = "".join(pieces) + before
-            if height:
-                # "72 sqm, 8m x 9m x 100mm H" keeps its height: "96 sqm, 100mm H".
-                left = left.rstrip(DROPPED_SIZE_JOINERS)
-                position += height.end()
-                pieces = [f"{left}, " if left.strip() else ""]
-            elif same := re.match(rf"[{re.escape(DROPPED_SIZE_JOINERS)}]*(?={re.escape(size)}(?!\w))", value[position:], re.IGNORECASE):
-                # The size follows at once: it takes the pair's place ("for 8m x 9m, 96 sqm" reads "for 96 sqm").
-                position += same.end()
-                pieces = [left]
-            else:
-                left, skip = text_around_dropped_size(left, value[position:])
-                position += skip
-                pieces = [left]
-            continue
-        pieces.extend((before, size))
+        height = BOOTH_PAIR_HEIGHT_RE.match(value, position)
         if height:
             pieces.append(height_separator)
-            position += height.end()
-    return "".join((*pieces, value[position:]))
+            position = height.end()
+    return "".join((*pieces, value[position:].replace(WRITTEN_SIZE_MARK, "")))
 
 
 def booth_size_height_separator(dimensions: dict[str, Any]) -> str:
@@ -28013,7 +28064,7 @@ def booth_size_height_separator(dimensions: dict[str, Any]) -> str:
 
 
 def applied_booth_profile_text(value: Any, staff: dict[str, Any], ai_area: float | None) -> Any:
-    """Replace a booth size in a booth profile line that contradicts the size staff applied."""
+    """Replace a booth size in a booth profile line that contradicts the size staff applied; every area it states reads in sqm."""
     if not isinstance(value, str):
         return value
     staff_area = parse_float_or_none(staff.get("booth_area_sqm"))
@@ -28035,13 +28086,17 @@ def applied_booth_profile_text(value: Any, staff: dict[str, Any], ai_area: float
 
     text = with_booth_size_pairs_replaced(
         value, label, booth_size_height_separator(staff), lambda area, start, end: contradicts(area, value, start, end))
+    sides = stated_booth_size_pairs(text)
     pieces: list[str] = []
     position = 0
     for match in BOOTH_SIZE_AREA_RE.finditer(text):
-        if contradicts(parse_float_or_none(match.group(1).replace(",", "")), text, match.start(), match.end()):
-            pieces.extend((text[position:match.start(1)], format_dimension(round(staff_area, 2))))
-            position = match.end(1)
-    return "".join((*pieces, text[position:]))
+        stated = parse_float_or_none(match.group(1).replace(",", ""))
+        wrong = contradicts(stated, text, match.start(), match.end())
+        if not wrong and any(start <= match.start() < end for start, end, _area in sides):
+            continue  # "2m x 1m2" states another object's sides, not an area.
+        pieces.extend((text[position:match.start()], format_dimension(round(staff_area, 2)) if wrong else match.group(1), " sqm"))
+        position = match.end()
+    return booth_size_said_once("".join((*pieces, text[position:])), label, round(staff_area, 2))
 
 
 def with_applied_booth_profile(parsed: dict[str, Any], staff: dict[str, Any], ai: dict[str, Any]) -> dict[str, Any]:
@@ -38233,7 +38288,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(error, status=403)
                 return
             # A damaged selected pack fails closed with a support reference (#375). keep_rows_as_sent: a Duplicate's
-            # copy keeps its source's Output rows as they are (#445); only this route reads it.
+            # copy keeps its source's Output rows as they are and gets price-later offers of its own (#445); only this
+            # route reads it.
             try:
                 pricing = price_line_items(payload, auth_session=auth_session, keep_rows=payload.get("keep_rows_as_sent") is True)
             except SqagStorageAccessError as exc:
@@ -38242,7 +38298,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if pricing.blocked is not None:
                 self.send_json(pricing.blocked, status=400)
                 return
-            self.send_json(normalized_line_items_answer(payload, pricing.line_items))
+            self.send_json({**normalized_line_items_answer(payload, pricing.line_items),
+                            **({"copied_pricing_offers": pricing.copied_offers} if pricing.copied_offers is not None else {})})
             return
 
         if parsed.path == "/api/quote-sessions/pricing-selections":

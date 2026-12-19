@@ -137,7 +137,7 @@ async function generationOutputCases() {
     if(outcome==='malformed-snapshot')vm.runInContext('sourceDraft.version=QUOTE_SESSION_STATE_VERSION;sourceDraft.originalAnalysisSnapshot.line_items={invalid:true};',c);
     const sourceReference=c.currentPricingReference;
     if(outcome==='different-reference'){c.currentPricingReference=()=>({...sourceReference(),currency:'EUR'});c.collectQuoteCurrency=()=> 'EUR';}
-    const sourceBefore=JSON.stringify(c.sourceDraft); let saved, sent, release, requests=0; const notices=[];
+    const sourceBefore=JSON.stringify(c.sourceDraft); let saved, sent, release, requests=0; const notices=[]; const pageSaves=[];
     const gate=new Promise(resolve=>{release=resolve;}); const noop=()=>{};
     Object.assign(c, {
       currentBrowserRecoveryScope:()=>scope,commitActiveOutputEditor:()=> 'none',appIsBusy:()=>false,
@@ -153,6 +153,7 @@ async function generationOutputCases() {
       saveCurrentQuoteSession:async()=>{saved=JSON.stringify({lineItems:st.lineItems,outputRows:st.outputRows,originalOutputRows:st.originalOutputRows});return{session_id:'quote-target'};},
       clearDashboardOperation:()=>{st.dashboardOperation=null;},finishDashboardOperation:()=>{st.dashboardOperation=null;},dashboardRestoreError:noop,
       renderQuoteDashboard:noop,scrollDashboardSessionIntoView:noop,renderMessages:messages=>notices.push(...messages),
+      resetCurrentQuoteDraftState:()=>{Object.assign(st,{quoteSessionId:'',lineItems:[],outputRows:[]});},saveSessionState:()=>{pageSaves.push(st.quoteSessionId);},
     });
     if(outcome==='malformed-snapshot')c.applyQuoteSessionSnapshot=actualApplySnapshot;
     const pending=c.duplicateDashboardQuote('quote-original');
@@ -192,6 +193,9 @@ async function generationOutputCases() {
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.outputRows[1])),null);
     } else if(['operation','scope','epoch','target','auth','departure'].includes(outcome))assert.equal(st.outputRows[0].source_basis_line_id,'unrelated-sentinel');
     if(!['success','different-reference'].includes(outcome))assert.deepEqual(notices,[],outcome);
+    // A copy the server refused leaves the page; one refused after the person or page moved on touches nothing.
+    if(['failure','malformed'].includes(outcome)){assert.deepEqual(pageSaves,[''],outcome);assert.equal(st.activeAppView,'dashboard',outcome);assert.equal(st.outputRows.length,0,outcome);}
+    else assert.deepEqual(pageSaves,[],outcome);
     duplicateCases++;
   }
   console.log(JSON.stringify({generation_output_cases:count,negative_reader_cases:8,duplicate_cases:duplicateCases,ai:'switched off'}));
