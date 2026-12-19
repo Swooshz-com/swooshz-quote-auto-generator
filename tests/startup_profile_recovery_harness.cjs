@@ -118,7 +118,7 @@ async function checkSaveCompletionBoundary() {
   assert.strictEqual(boundary.split(completion).length, 2);
   const priorBoundary = boundary.replace(completion, '');
   const helper = extract('finishPendingQuoteSaves', driver);
-  const owner = ['clearQuoteSessionDraftSaveTimer', 'ensureQuoteSession', 'saveQuoteSessionDraftState'].map(name => extract(name)).join('\n');
+  const owner = ['clearQuoteSessionDraftSaveTimer', 'ensureQuoteSession', 'quoteHasRows', 'takeChangedPricingReference', 'saveQuoteSessionDraftState'].map(name => extract(name)).join('\n');
   let cases = 0;
   const turn = () => new Promise(setImmediate);
   async function run(mode, corrected = true) {
@@ -127,7 +127,7 @@ async function checkSaveCompletionBoundary() {
     const c = {
       state: { quoteSessionId: 'synthetic-session', authenticated: true, isBooting: false,
         isSigningOut: false, authenticationRecoveryRequested: false, isRecoveryScopeTransitioning: false,
-        basisConfirmed: true, outputRows: [] },
+        basisConfirmed: true, lineItems: [], outputRows: [], quoteBasisSections: [], quoteCommercialReview: null },
       targetId: 'synthetic-session', scope: 'synthetic-scope', fault: 'unavailable',
       QUOTE_SESSION_STORAGE_KEY: 'quote', WORKSPACE_VIEW_STORAGE_KEY: 'workspace', tabRecordKey: name => name,
       performance: { now: () => 0 }, window: { clearTimeout: () => { cleared++; } },

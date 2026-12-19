@@ -23440,6 +23440,7 @@ eval([
   "hideProfileNameModal",
   "renderProfileNameModal",
   "openProfileNameModal",
+  "randomQuoteSessionToken",
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
@@ -23657,6 +23658,7 @@ eval([
   "confirmProfileOverwriteSave",
   "hideProfileNameModal",
   "renderProfileNameModal",
+  "randomQuoteSessionToken",
   "profilePayloadForLabel",
   "existingCompanyProfileForLabel",
   "applySavedCompanyProfileProfile",
@@ -23694,6 +23696,7 @@ eval([
   assert.strictEqual(posted.length, 1);
   assert.strictEqual(posted[0].url, "/api/settings/profiles");
   assert.strictEqual(posted[0].payload.id, "legacy-profile-id");
+  assert.strictEqual("save_key" in posted[0].payload, false, "Only a new profile is sent with a save key");
   assert.strictEqual(posted[0].payload.label, "Existing Profile");
   assert.deepStrictEqual(posted[0].payload.defaults.company, { name: "Current Defaults" });
   assert.strictEqual(state.companyProfiles.length, 1);
@@ -23737,6 +23740,7 @@ eval([
   assert.strictEqual(posted.length, 3);
   assert.strictEqual(posted[2].payload.operation, "create");
   assert.strictEqual(posted[2].payload.revision, 0);
+  assert.match(posted[2].payload.save_key, /^[a-z0-9]{16,24}$/);
   // The same non-ASCII name typed again matches by name and asks first.
   await saveNamedCompanyProfile("展台公司", { mode: "import", profile: imported });
   assert.strictEqual(elements.profileOverwriteModal.hidden, false);
@@ -30323,6 +30327,9 @@ const state = {
   pricingDraftVersion: "a".repeat(64),
   basisConfirmed: true,
   outputRows: [],
+  lineItems: [],
+  quoteBasisSections: [],
+  quoteCommercialReview: null,
   images: [],
   headerLogo: null,
 };
@@ -30374,6 +30381,8 @@ eval([
   "rememberConfirmedQuoteSessionDraft",
   "quoteSessionDraftIsConfirmed",
   "clearQuoteSessionDraftSaveTimer",
+  "quoteHasRows",
+  "takeChangedPricingReference",
   "saveQuoteSessionDraftState",
   "ensureQuoteSession",
   "validQuoteDraftVersion",
