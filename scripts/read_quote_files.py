@@ -1,11 +1,13 @@
 """Print what a customer reads in a quote's Excel or PDF file, as JSON, for the end-to-end quote check.
 
-usage: read_quote_files.py xlsx|pdf PATH
+usage: read_quote_files.py xlsx|xlsx-cells|pdf PATH
 
 xlsx: {"rows": [{"quantity", "description", "amount"}], "sections": [{"position", "title"}],
 "totals": [{"label", "amount", "currency", "formula"}]} from the Standard quote template's columns (Pos., Quantity,
 Service, Estimate), in sheet order. A section heading ("1.0" and its title, no quantity) is in sections, not rows. An
 amount is the cell's own number, or its words ("Included").
+xlsx-cells, for any quote template: {"columns": {"A": [each cell's words or number, top to bottom]},
+"formulas": [{"formula", "value"}]}.
 pdf: {"pages", "lines"}, the words of each printed line from left to right.
 """
 from __future__ import annotations
@@ -70,6 +72,16 @@ def read_xlsx(path: str) -> dict:
     return {"rows": rows, "sections": sections, "totals": totals}
 
 
+def read_xlsx_cells(path: str) -> dict:
+    columns: dict[str, list] = {}
+    formulas = []
+    for (column, _row), cell in sorted(xlsx_cells(path).items(), key=lambda item: item[0][1]):
+        columns.setdefault(column, []).append(cell["value"] if isinstance(cell["value"], str) else str(cell["value"]))
+        if cell["formula"]:
+            formulas.append({"formula": cell["formula"], "value": cell["value"]})
+    return {"columns": columns, "formulas": formulas}
+
+
 def read_pdf(path: str) -> dict:
     import pypdfium2 as pdfium
 
@@ -93,4 +105,4 @@ def read_pdf(path: str) -> dict:
 
 if __name__ == "__main__":
     kind, file_path = sys.argv[1:3]
-    print(json.dumps({"xlsx": read_xlsx, "pdf": read_pdf}[kind](file_path)))
+    print(json.dumps({"xlsx": read_xlsx, "xlsx-cells": read_xlsx_cells, "pdf": read_pdf}[kind](file_path)))
