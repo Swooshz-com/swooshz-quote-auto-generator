@@ -531,8 +531,8 @@ class CatalogEvidence:
     """
 
     def __init__(self, catalog_items: list[dict[str, Any]] | None = None):
-        self._supplied = bool(catalog_items)
-        self._rows = {id(item): CatalogRowEvidence(item) for item in catalog_items or [] if isinstance(item, dict)}
+        self.items = list(catalog_items or [])
+        self._rows = {id(item): CatalogRowEvidence(item) for item in self.items if isinstance(item, dict)}
         self._wording: dict[tuple[Callable[[Any], Any], str], Any] = {}
         self._details: dict[tuple[frozenset[str], frozenset[str]], DetailFamilyEvidence] = {}
 
@@ -541,7 +541,7 @@ class CatalogEvidence:
         return catalog_items if isinstance(catalog_items, cls) else cls(catalog_items)
 
     def __bool__(self) -> bool:
-        return self._supplied
+        return bool(self.items)
 
     def row(self, item: dict[str, Any]) -> CatalogRowEvidence:
         # A row from elsewhere, such as a quote line, can change between calls, so it is not kept.

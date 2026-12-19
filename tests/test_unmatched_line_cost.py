@@ -1,10 +1,10 @@
-"""#446: a line with no catalogue match costs a draft one read of the pricing reference, not one read per candidate row.
+"""#446: each step of a quote reads the pricing reference once, not again for each line or for each candidate row.
 
 Work is counted in function calls, so a slow machine cannot fail it. Synthetic data and a mocked provider only.
 """
-import contextlib
+import cProfile
+import copy
 import random
-import sys
 import unittest
 from unittest import mock
 
@@ -33,21 +33,11 @@ def mixed_rows(count):
     return rows
 
 
-@contextlib.contextmanager
-def counted_calls():
-    """Every Python and built-in call made inside the block."""
-    total = [0]
-
-    def count(_frame, event, _argument):
-        if event in ("call", "c_call"):
-            total[0] += 1
-
-    previous = sys.getprofile()
-    sys.setprofile(count)
-    try:
-        yield total
-    finally:
-        sys.setprofile(previous)
+def calls_made(work):
+    """Every Python and built-in call made by `work`."""
+    profile = cProfile.Profile()
+    profile.runcall(work)
+    return sum(entry.callcount for entry in profile.getstats())
 
 
 def unmatched(number):
@@ -56,8 +46,8 @@ def unmatched(number):
     return {**drafts.line(f"unmatched-{number}", 1, keyword=False), "text": words}
 
 
-class UnmatchedLineCostTest(unittest.TestCase):
-    """Full drafts through `draft_quote_basis`."""
+class LineCostTest(unittest.TestCase):
+    """What one more line adds to each step of a quote, in calls, as the pricing reference grows."""
 
     def drafts_on(self, rows):
         scaffold = drafts.DuplicateRowsDraftTest()
@@ -66,26 +56,137 @@ class UnmatchedLineCostTest(unittest.TestCase):
             scaffold.setUp()
         return scaffold
 
-    def extra_line_work(self, rows):
-        """The calls that a second and a third unmatched line add to a draft, for each line."""
-        scaffold = self.drafts_on(rows)
-        work = []
-        judge = webapp.pricing_selection_compatibility_refusal
-        with mock.patch.object(webapp, "pricing_selection_compatibility_refusal", side_effect=judge) as judged:
-            scaffold.draft([unmatched(number) for number in range(3)])
-        self.assertGreaterEqual(judged.call_count, 3 * len(rows), "every row is a candidate, or there is no work to count")
-        for count in (1, 3):
-            with counted_calls() as calls:
-                scaffold.draft([unmatched(number) for number in range(count)])
-            work.append(calls[0])
-        return (work[1] - work[0]) / 2
+    @staticmethod
+    def extra_line_work(step, lines):
+        """The calls that each line after the first adds to `step`, which has run on them before."""
+        first, every = calls_made(lambda: step(lines[:1])), calls_made(lambda: step(lines))
+        return (every - first) / (len(lines) - 1)
+
+    @staticmethod
+    def matched(rows):
+        """Lines the AI matched to a row, each with a detail of its own."""
+        return [{**drafts.line(f"matched-{number}", number), "text": f"[ {rows[number - 1]['description']} ] - {detail}"}
+                for number, detail in ((3, "with lights"), (14, "near entrance"), (25, "for storage"))]
+
+    def steps(self, scaffold, rows):
+        """Every step that prices a matched line, as work on the lines that the AI sent."""
+        lookup = webapp.pricing_catalog_runtime_lookup({"items": rows})
+
+        def tagged(sections, tag):
+            return [{**section, "lines": [{**line, "tag": tag} for line in section["lines"]]} for section in sections]
+
+        def drafted(lines):
+            draft = scaffold.draft(lines)
+            return draft["pricing_reference_basis"], {
+                **scaffold.payload(), "pricing_analysis_seal": draft["pricing_analysis_seal"], "line_items": draft["line_items"],
+                "quote_basis_sections": tagged(draft["quote_basis_sections"], "Include"),
+            }
+
+        # Made here, so that no step's count holds the draft it starts from.
+        prepared = {count: drafted(self.matched(rows)[:count]) for count in (1, 3)}
+
+        def step(work):
+            def run(lines):
+                basis, payload = copy.deepcopy(prepared[len(lines)])
+                work(payload, (basis["source"], basis["id"], basis["digest"], basis["currency"]))
+            return run
+
+        def without(values, *keys):
+            return [{key: value for key, value in each.items() if key not in keys} for each in values]
+
+        def unpriced(payload):
+            return [{**row, "pricing_authority": {"variant": "none"}} for row in payload["line_items"]]
+
+        def priced(items):
+            self.assertEqual({item["pricing_authority"]["variant"] for item in items}, {"catalog"}, items)
+
+        def confirmed(payload, reference):
+            """The ledger once staff confirm every line's row."""
+            choices = [{"source_basis_line_id": line["id"], "catalog_item_id": line["pricing_keyword"], "expected_revision": 0}
+                       for section in payload["quote_basis_sections"] for line in section["lines"]]
+            ledger = {"revision": 0, "rows": {}}
+            draft = {"lineItems": unpriced(payload), "quoteBasisSections": payload["quote_basis_sections"]}
+            outcomes, _changed = webapp.plan_pricing_selection_grants(choices, ledger, draft, reference, lookup, {})
+            self.assertEqual({outcome["status"] for outcome in outcomes}, {"selected"}, outcomes)
+            return choices, ledger
+
+        def reincluded(payload, reference):
+            choices, ledger = confirmed(payload, reference)
+            sections = payload["quote_basis_sections"]
+            saved = {"lineItems": payload["line_items"], "quoteBasisSections": tagged(sections, "Exclude")}
+            self.assertEqual(webapp.pricing_reinclude_refusals(
+                [{**choice, "reinclude": True} for choice in choices], {"draft_state": saved, "pricing_ledger": ledger},
+                {**ledger, "origin": "current"}, {"lineItems": payload["line_items"], "quoteBasisSections": sections},
+                payload, reference, lookup, scope="", session_id=""), {})
+
+        def granted(payload, reference):
+            _choices, ledger = confirmed(payload, reference)
+            payload["line_items"] = unpriced(payload)
+            priced(webapp.line_items_with_confirmed_basis_selections(
+                payload, payload["line_items"], ledger_view=webapp.PricingLedgerView(ledger)))
+
+        def named_from_rows(payload, _reference):
+            # One section for each line, so that its one row names it.
+            lines = [line for section in payload["quote_basis_sections"] for line in without(section["lines"], "pricing_keyword")]
+            named = webapp.quote_basis_sections_with_catalog_exact_lines(
+                [{"id": f"section-{line['id']}", "title": line["id"], "lines": [line]} for line in lines],
+                [{**row, "section": row["source_basis_line_id"]} for row in payload["line_items"]],
+                list(lookup.values()), provider_result=True)
+            self.assertTrue(all(line.get("pricing_keyword") for section in named for line in section["lines"]), named)
+
+        def priced_from_lines(payload, _reference, **reviewed):
+            items = without(unpriced(payload), "pricing_keyword")
+            sections = webapp.quote_basis_sections_with_catalog_exact_lines(
+                payload["quote_basis_sections"], items, list(lookup.values()), **reviewed)
+            items = webapp.line_items_with_resolved_basis_catalog(items, sections, lookup, **reviewed)
+            self.assertTrue(all(item.get("pricing_keyword") for item in items), items)
+
+        return {
+            "draft": lambda lines: priced(scaffold.draft(lines)["line_items"]),
+            "review": step(lambda payload, _: priced(webapp.price_line_items(payload).line_items)),
+            "review of unpriced rows": step(
+                lambda payload, _: priced(webapp.price_line_items({**payload, "line_items": unpriced(payload)}).line_items)),
+            "lines named from their rows": step(named_from_rows),
+            "rows priced from their lines": step(priced_from_lines),
+            "reviewed rows priced from their lines": step(
+                lambda payload, reference: priced_from_lines(payload, reference, reviewed_selection=True)),
+            "Confirm pricing": step(confirmed),
+            "re-included rows": step(reincluded),
+            "confirmed rows": step(granted),
+            "final rows": step(lambda payload, _: priced(webapp.normalize_line_items_for_final_brief(payload))),
+            "rows kept as sent": step(lambda payload, _: priced(webapp.normalize_line_items(payload, keep_rows=True))),
+        }
+
+    def test_a_matched_line_costs_the_same_on_a_larger_reference(self):
+        work = {}
+        for size in (30, 120):
+            rows = mixed_rows(size)
+            lines = self.matched(rows)
+            for name, step in self.steps(self.drafts_on(rows), rows).items():
+                step(lines)
+                work[name, size] = self.extra_line_work(step, lines)
+        for name in {name for name, _size in work}:
+            with self.subTest(step=name):
+                self.assertGreater(work[name, 30], 0)
+                # Reading the reference, or one index of it, again for each line is a call or more for every added row.
+                self.assertLess(work[name, 120] - work[name, 30], 120 - 30)
 
     def test_work_for_an_unmatched_line_grows_with_the_reference_not_its_square(self):
+        lines = [unmatched(number) for number in range(3)]
+        judge = webapp.pricing_selection_compatibility_refusal
         for name, rows in (("rows alike", catalog_prompt.synthetic_rows), ("mixed rows", mixed_rows)):
             with self.subTest(reference=name):
-                growth = self.extra_line_work(rows(90)) / self.extra_line_work(rows(30))
-                # Three times the rows is three times the work. Reading every row for each candidate makes it nine.
-                self.assertLess(growth, 4)
+                work = {}
+                for size in (30, 60, 120):
+                    draft = self.drafts_on(rows(size)).draft
+                    with mock.patch.object(webapp, "pricing_selection_compatibility_refusal", side_effect=judge) as judged:
+                        draft(lines)
+                    self.assertGreaterEqual(judged.call_count, 3 * size, "every row is a candidate, or there is no work to count")
+                    work[size] = self.extra_line_work(draft, lines)
+                # Each added row costs a line the same at every size. One call for every row, made again for each
+                # candidate row, would cost an added row 180 calls at the larger sizes and 90 at the smaller ones.
+                added_row = [(work[60] - work[30]) / 30, (work[120] - work[60]) / 60]
+                self.assertLess(added_row[1] - added_row[0], 180 - 90)
 
     def test_the_next_draft_reads_a_changed_reference_afresh(self):
         def suggested(description):
