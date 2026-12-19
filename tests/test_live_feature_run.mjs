@@ -1,0 +1,588 @@
+// The write guard of the live feature run (scripts/live-feature-run.mjs): what it lets out, what it refuses, and what
+// is left behind after a run that stops half way. Made-up data on this machine only.
+// Run: node --test tests/test_live_feature_run.mjs (CI job "Validate app: rehearsal check").
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { AiBudget, AiCapError } from "../scripts/lib/ai-budget.mjs";
+import { RunAi } from "../scripts/lib/live-run-ai.mjs";
+import { LiveRunGuard, RefusedWrite, ROUTES, STATES } from "../scripts/lib/live-run-guard.mjs";
+import { ItemsError, RunItems } from "../scripts/lib/live-run-items.mjs";
+import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "live-run-"));
+test.after(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
+
+const BASE = "https://app.example.test";
+const HOST = "app.example.test";
+const RELEASE = "a".repeat(40);
+const TAG = "20261219-0123abcd";
+const NAME = `TEST - live check ${TAG}`;
+const mail = (who) => `${who}@example.test`;
+const REAL = { quote: "quote-" + "a".repeat(24), odd: "quote-Older_Style-7", price_list: "staff-list", profile: "company-a", template: "qt-staff" };
+const OWN = { quote: "quote-" + "b".repeat(24), price_list: "test-live-list", profile: "profile-own", template: "qt-own" };
+const FRESH = "quote-" + "c".repeat(24);
+let files = 0;
+
+// The app as the guard reads it: every item it holds, by kind.
+class MadeUpApp {
+  constructor() {
+    this.items = {
+      quote: new Map([[REAL.quote, { viewOnly: true }], [REAL.odd, { viewOnly: true }]]),
+      price_list: new Map([[REAL.price_list, { name: "Staff list" }]]),
+      profile: new Map([[REAL.profile, { name: "Staff company" }]]),
+      template: new Map([[REAL.template, { name: "Staff template" }]]),
+    };
+    this.aiTotal = { status: "none" };
+    this.jobs = new Map();
+  }
+
+  reader(email = mail("owner"), role = "admin", appHash = "hash") {
+    return {
+      signedIn: async () => ({ who: email && { email, role }, appHash }),
+      item: async (kind, id) => {
+        const found = this.items[kind].get(id);
+        return found ? { id, viewOnly: false, aiTotal: this.aiTotal, ...found } : null;
+      },
+      jobStatus: async (id) => this.jobs.get(id) ?? "missing",
+    };
+  }
+}
+
+async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false, app = new MadeUpApp() } = {}) {
+  const file = path.join(work, `items-${files += 1}.jsonl`);
+  const items = RunItems.create(file, { tag: TAG, host: HOST, release: RELEASE });
+  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: HOST, aiCapUsd: cap, highQuality, ends: Date.now() + 60000 });
+  const ledger = path.join(work, `ledger-${files}.json`);
+  const budget = cap ? new AiBudget({ ok: true, capUsd: cap }) : null;
+  const ai = new RunAi({ ok, budget, file: ledger, wait: async () => {} });
+  const seats = { admin: { email: mail("owner") }, ...(staff ? { staff: { email: mail("helper") } } : {}) };
+  const guard = new LiveRunGuard({ baseUrl: BASE, ok, items, ai, seats, appHash: "hash" });
+  const admin = guard.window("admin", app.reader());
+  const helper = staff ? guard.window("staff", app.reader(mail("helper"), "operator")) : null;
+  const run = { app, file, ledger, items, budget, ai, guard, admin, staff: helper };
+  if (state === "CLOSED") return run;
+  await guard.checkSignIn(admin);
+  if (staff) await guard.checkSignIn(helper);
+  items.saveBefore({ quote: [REAL.quote, REAL.odd], price_list: [REAL.price_list], profile: [REAL.profile], template: [REAL.template, "standard"] }, "standard");
+  guard.start();
+  for (const kind of ["price_list", "profile", "template", "quote"]) {
+    const entry = items.plan({ kind, seat: "admin", id: ["quote", "price_list"].includes(kind) ? OWN[kind] : null, name: kind === "quote" ? null : `${NAME} ${kind}` });
+    items.made(entry, OWN[kind]);
+    app.items[kind].set(OWN[kind], { name: kind === "quote" ? undefined : `${NAME} ${kind}` });
+  }
+  if (state === "STOPPED") guard.stop("test");
+  if (state === "CLEAN" || state === "ENDED") guard.startCleanUp();
+  if (state === "ENDED") guard.end();
+  return run;
+}
+
+const ask = (run, method, route, data, { seat = "admin", base = BASE } = {}) => run.guard.admit(run[seat], {
+  method, url: base + route, body: data === undefined ? null : Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
+});
+const refused = async (run, ...request) => {
+  await assert.rejects(ask(run, ...request), RefusedWrite, `${request[0]} ${request[1]} was let through`);
+  assert.equal(run.guard.state === "RUN", false, "a refused write must stop the run");
+};
+
+const list = (id, extra = {}) => ({ id, source: "", label: `${NAME} price_list`, items: [], update_existing: false, editing_reference_id: "", ...extra });
+const job = (type, id, extra = {}) => ({ type, job_id: "job-" + "1".repeat(12), payload: { quote_session: { session_id: id }, ...extra } });
+const PRICES = "/api/settings/pricing-references";
+const PROFILES = "/api/settings/profiles";
+const TEMPLATES = "/api/settings/quote-templates";
+
+// Every command of the plan's matrix, with the states it is allowed in. Written out here, not read from the guard.
+const always = ["CLOSED", "RUN", "STOPPED", "CLEAN", "ENDED"];
+const MATRIX = [
+  ["read", always, "GET", "/api/quote-sessions/" + REAL.quote],
+  ["sign in", ["CLOSED", "RUN", "STOPPED", "CLEAN"], "POST", "/login", "email=x"],
+  ["sign out", always, "POST", "/logout", {}],
+  ["page log", always, "POST", "/api/log", { event: "x" }],
+  ["create a quote", ["RUN"], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }],
+  ["save the run's quote", ["RUN"], "POST", "/api/quote-sessions", { session_id: OWN.quote, expected_draft_version: "1".repeat(64) }],
+  ["tick a line of it", ["RUN"], "POST", "/api/quote-sessions/line-decisions", { session_id: OWN.quote, lines: [] }],
+  ["pick a price on it", ["RUN"], "POST", "/api/quote-sessions/pricing-selections", { quote_session: { session_id: OWN.quote } }],
+  ["copy it", ["RUN"], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", copied_from_session_id: OWN.quote, draft_state: { customerStepCheckpoint: { sessionId: OWN.quote } } }],
+  ["analyse it", ["RUN"], "POST", "/api/jobs", job("draft", OWN.quote)],
+  ["chat about it", ["RUN"], "POST", "/api/jobs", job("basis_chat", OWN.quote)],
+  ["Excel of it", ["RUN"], "POST", "/api/jobs", job("generate", OWN.quote)],
+  ["PDF of it", ["RUN"], "POST", "/api/jobs", job("generate_pdf", OWN.quote)],
+  ["price lines", ["RUN"], "POST", "/api/line-items/normalize", { line_items: [] }],
+  ["check a price file", ["RUN"], "POST", "/api/pricing-reference/validate", { filename: "x" }],
+  ["read a price file", ["RUN"], "POST", PRICES + "/import-preview", { filename: "x" }],
+  ["create a price list", ["RUN"], "POST", PRICES, list("test-new-list")],
+  ["change the run's price list", ["RUN"], "POST", PRICES, list(OWN.price_list, { update_existing: true, editing_reference_id: OWN.price_list })],
+  ["tag it with the run's template", ["RUN"], "POST", `${PRICES}/${OWN.price_list}/quote-template`, { source: "company", quote_template_id: OWN.template }],
+  ["create a template", ["RUN"], "POST", TEMPLATES, { definition: { name: `${NAME} other` } }],
+  ["change the run's template", ["RUN"], "POST", `${TEMPLATES}/${OWN.template}`, { definition: { name: `${NAME} template` }, save_number: 1 }],
+  ["preview a template", ["RUN"], "POST", TEMPLATES + "/preview", { definition: {} }],
+  ["create a profile", ["RUN"], "POST", PROFILES, { operation: "create", id: "p", label: `${NAME} other` }],
+  ["change the run's profile", ["RUN"], "POST", PROFILES, { operation: "update", revision: 1, id: OWN.profile, label: `${NAME} profile` }],
+  ["delete the run's quote", ["RUN", "CLEAN"], "DELETE", "/api/quote-sessions/" + OWN.quote],
+  ["delete its price list", ["RUN", "CLEAN"], "DELETE", `${PRICES}/${OWN.price_list}?source=company`],
+  ["delete its template", ["RUN", "CLEAN"], "DELETE", `${TEMPLATES}/${OWN.template}?save_number=1`],
+  ["delete its profile", ["RUN", "CLEAN"], "DELETE", `${PROFILES}/${OWN.profile}?revision=1`],
+  // Never, in any state.
+  ["save a real quote", [], "POST", "/api/quote-sessions", { session_id: REAL.quote, expected_draft_version: "1".repeat(64) }],
+  ["save a real quote as new", [], "POST", "/api/quote-sessions", { session_id: REAL.quote, expected_draft_version: "" }],
+  ["save a real quote with an odd id", [], "POST", "/api/quote-sessions", { session_id: REAL.odd }],
+  ["save a quote named one level down", [], "POST", "/api/quote-sessions", { session_id: OWN.quote, quote_session: { session_id: REAL.quote } }],
+  ["save with two ids that disagree", [], "POST", "/api/quote-sessions", { session_id: REAL.quote, quote_session: { session_id: OWN.quote } }],
+  ["save with no id", [], "POST", "/api/quote-sessions", {}],
+  ["save with spaces round the id", [], "POST", "/api/quote-sessions", { session_id: ` ${REAL.quote}`, expected_draft_version: "" }],
+  ["save a quote that is nobody's as if it existed", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "1".repeat(64) }],
+  ["save with no version at all", [], "POST", "/api/quote-sessions", { session_id: FRESH }],
+  ["copy a real quote", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", copied_from_session_id: REAL.quote }],
+  ["copy a real quote, named by its Customer step", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", draft_state: { customerStepCheckpoint: { sessionId: REAL.quote } } }],
+  ["a new field that names a real quote", [], "POST", "/api/quote-sessions", { session_id: OWN.quote, more: [{ target_quote_id: REAL.quote }] }],
+  ["tick a real quote", [], "POST", "/api/quote-sessions/line-decisions", { session_id: REAL.quote, lines: [] }],
+  ["price a real quote", [], "POST", "/api/quote-sessions/pricing-selections", { quote_session: { session_id: REAL.quote } }],
+  ["analyse a real quote", [], "POST", "/api/jobs", job("draft", REAL.quote)],
+  ["Excel of a real quote", [], "POST", "/api/jobs", job("generate", REAL.quote)],
+  ["a job with no quote", [], "POST", "/api/jobs", { type: "draft", payload: {} }],
+  ["a job with its type in another field", [], "POST", "/api/jobs", { job_type: "draft", session_id: OWN.quote }],
+  ["a job of a type that is not known", [], "POST", "/api/jobs", job("other", OWN.quote)],
+  ["a price list over a real one", [], "POST", PRICES, list(REAL.price_list)],
+  ["change a real price list", [], "POST", PRICES, list(REAL.price_list, { update_existing: true, editing_reference_id: REAL.price_list })],
+  ["change a real price list, named second", [], "POST", PRICES, list(OWN.price_list, { update_existing: true, editing_reference_id: REAL.price_list })],
+  ["a price list staff made since", [], "POST", PRICES, list("new-staff-list", { update_existing: true, editing_reference_id: "new-staff-list", items: [{ name: NAME }] })],
+  ["a price list with no test name", [], "POST", PRICES, list("test-new-list", { label: "Price list" })],
+  ["rename the run's price list", [], "POST", PRICES, list(OWN.price_list, { label: `${NAME} renamed`, update_existing: true, editing_reference_id: OWN.price_list })],
+  ["tag a real price list", [], "POST", `${PRICES}/${REAL.price_list}/quote-template`, { source: "company", quote_template_id: "standard" }],
+  ["tag the run's price list with a real template", [], "POST", `${PRICES}/${OWN.price_list}/quote-template`, { source: "company", quote_template_id: REAL.template }],
+  ["change a real template", [], "POST", `${TEMPLATES}/${REAL.template}`, { definition: { name: `${NAME} template` }, save_number: 1 }],
+  ["set the default template", [], "POST", TEMPLATES + "/default", { template_id: OWN.template }],
+  ["change a real profile", [], "POST", PROFILES, { operation: "update", revision: 1, id: REAL.profile, label: "Staff company" }],
+  ["change a real profile through an export", [], "POST", PROFILES, { schema: "swooshz.quote-company-profile.v1", operation: "update", revision: 1, id: OWN.profile, profile: { id: REAL.profile, label: `${NAME} profile` } }],
+  ["change a real profile past a made-up export", [], "POST", PROFILES, { schema: "other", operation: "update", revision: 1, label: "company-a", profile: { id: OWN.profile, label: `${NAME} profile` } }],
+  ["share the run's profile with everyone", [], "POST", PROFILES, { operation: "access", revision: 1, id: OWN.profile, label: `${NAME} profile`, access: { visibility: "shared" } }],
+  ["a profile save that does not say what it is", [], "POST", PROFILES, { id: "p", label: `${NAME} other` }],
+  ["delete a real quote", [], "DELETE", "/api/quote-sessions/" + REAL.quote],
+  ["delete a real price list", [], "DELETE", `${PRICES}/${REAL.price_list}?source=company`],
+  ["delete a real template", [], "DELETE", `${TEMPLATES}/${REAL.template}?save_number=1`],
+  ["delete a real profile", [], "DELETE", `${PROFILES}/${REAL.profile}?revision=1`],
+  ["delete a bundled price list", [], "DELETE", `${PRICES}/${OWN.price_list}?source=bundled`],
+  ["delete with a body", [], "DELETE", "/api/quote-sessions/" + OWN.quote, { session_id: REAL.quote }],
+  ["send feedback", [], "POST", "/api/feedback", { message: "x" }],
+  ["change a report's status", [], "POST", "/api/support/feedback/fb-1/status", { status: "closed" }],
+  ["the old analysis route", [], "POST", "/api/draft", { quote_session: { session_id: OWN.quote } }],
+  ["the old Excel route", [], "POST", "/api/generate", { quote_session: { session_id: OWN.quote } }],
+  ["platform sign-in", [], "POST", "/api/platform/launch", {}],
+  ["a route that is not known", [], "POST", "/api/settings/workspace", {}],
+  ["a known path with another method", [], "PUT", "/api/quote-sessions/" + OWN.quote, {}],
+  ["a body that is not JSON", [], "POST", PROFILES, "x=1"],
+  ["a body that is a list", [], "POST", "/api/quote-sessions", [{ session_id: OWN.quote }]],
+  ["a write with a query", [], "POST", "/api/quote-sessions?session_id=" + REAL.quote, { session_id: OWN.quote }],
+];
+
+for (const state of STATES) {
+  test(`R1 R2 R5: what may leave while the run is ${state}`, async () => {
+    for (const [name, allowedIn, method, route, data] of MATRIX) {
+      const run = await ready({ state });
+      const sent = await ask(run, method, route, data).then(() => true, (error) => { assert.ok(error instanceof RefusedWrite, `${name}: ${error.stack}`); return false; });
+      assert.equal(sent, allowedIn.includes(state), `${name} while ${state}: ${run.guard.refused.at(-1)?.reason ?? "sent"}`);
+      run.items.close();
+    }
+  });
+}
+
+test("R1: every write route of the server has a row, and every row is a route of the server", () => {
+  const source = fs.readFileSync(path.join(root, "webapp", "server.py"), "utf8");
+  const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+  const named = (name) => new RegExp(`^${name} = "([^"]+)"`, "m").exec(source)[1];
+  const written = (text) => new Set([
+    ...[...text.matchAll(/parsed\.path == ("[^"]+"|[A-Z_]+)/g)].map(([, route]) => (route.startsWith('"') ? route.slice(1, -1) : named(route))),
+    ...[...text.matchAll(/re\.fullmatch\(\s*r"([^"]+)"/g)].map(([, route]) => route.replace("([A-Za-z0-9_-]+)", ":id").replace("(?:/:id)?", "/:id")),
+  ].filter((route) => route.startsWith("/") && !route.startsWith("/api/v1")));
+  const found = { POST: written(part("    def handle_post_request(self)", "    def handle_quote_session_delete(")), DELETE: written(part("    def do_DELETE(self)", "    def do_OPTIONS(self)")) };
+  // One handler serves both methods here: its two fixed names and the list itself.
+  const templates = part("    def handle_quote_template_route(", "    def current_ai_log_tracking(");
+  for (const route of written(templates)) found.DELETE.add(route), found.POST.add(route);
+  found.POST.add("/api/settings/quote-templates");
+  for (const [, name] of templates.matchAll(/method == "POST" and target == "([a-z]+)"/g)) found.POST.add("/api/settings/quote-templates/" + name);
+  for (const method of ["POST", "DELETE"]) {
+    assert.ok(found[method].size >= 4, `the ${method} routes could not be read out of server.py`);
+    assert.deepEqual(ROUTES.filter((row) => row.method === method).map((row) => row.route).sort(), [...found[method]].sort(), `the guard's ${method} rows and the server's routes differ: give each new route a row, even if it says never`);
+  }
+  // Any other write method would need rows of its own.
+  assert.deepEqual([...source.matchAll(/^    def do_([A-Z]+)\(/gm)].map(([, name]) => name).sort(), ["DELETE", "GET", "HEAD", "OPTIONS", "POST"].filter((name) => source.includes(`    def do_${name}(`)));
+});
+
+test("R1: another site is refused; a read of one does not stop the run, a write does", async () => {
+  const run = await ready();
+  await assert.rejects(ask(run, "GET", "/x", undefined, { base: "https://other.example.test" }), RefusedWrite);
+  assert.equal(run.guard.state, "RUN");
+  await refused(run, "POST", "/api/log", {}, { base: "https://other.example.test" });
+  assert.ok(!JSON.stringify(run.guard.refused).includes("other.example"), "a refusal keeps no address");
+});
+
+test("R3: an item is on the list file before its request leaves", async () => {
+  const run = await ready();
+  for (const [route, data, want] of [
+    ["/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, FRESH],
+    [PRICES, list("test-new-list"), "test-new-list"],
+    [PROFILES, { operation: "create", id: "p", label: `${NAME} second company` }, `${NAME} second company`],
+    [TEMPLATES, { definition: { name: `${NAME} second template` } }, `${NAME} second template`],
+  ]) {
+    await ask(run, "POST", route, data);
+    const last = JSON.parse(fs.readFileSync(run.file, "utf8").trim().split("\n").at(-1));
+    assert.equal(last.event, "planned");
+    assert.ok([last.id, last.name].includes(want));
+  }
+});
+
+test("R4: what is already there is never the run's, so it can never be deleted", async () => {
+  for (const [kind, id, route, data, status, answer] of [
+    ["quote", FRESH, "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, 409, { status: "conflict" }],
+    ["quote", FRESH, "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, 403, {}],
+    ["price_list", "test-new-list", PRICES, list("test-new-list"), 400, { errors: ['A pricing reference named "x" already exists. Choose a different name.'] }],
+    ["price_list", "test-new-list", PRICES, list("test-new-list"), 200, { status: "unchanged", pricing_reference: { id: "test-new-list" } }],
+  ]) {
+    const run = await ready();
+    (await ask(run, "POST", route, data)).answered(status, answer);
+    assert.equal(run.items.find(kind, id).state, "not_ours", kind);
+    run.app.items[kind].set(id, { name: data.label });
+    await refused(run, "DELETE", kind === "quote" ? `/api/quote-sessions/${id}` : `${PRICES}/${id}?source=company`);
+    assert.ok(!run.items.left().some((entry) => entry.id === id), "clean-up must not see it");
+  }
+});
+
+test("R4: the server answering with an item that was there before stops the run and lists nothing", async () => {
+  const run = await ready();
+  (await ask(run, "POST", PROFILES, { operation: "create", id: "p", label: `${NAME} x` })).answered(200, { status: "saved", profile: { id: REAL.profile } });
+  assert.equal(run.guard.state, "STOPPED");
+  assert.equal(run.items.entries.at(-1).state, "not_ours");
+});
+
+test("a save sent while the first one is still on its way waits for it", async () => {
+  const run = await ready();
+  const first = await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  const second = ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "1".repeat(64) });
+  const early = await Promise.race([second.then(() => "let out"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 50))]);
+  assert.equal(early, "waiting");
+  first.answered(200, { quote_session: { session_id: FRESH } });
+  await second;
+  assert.equal(run.items.find("quote", FRESH).state, "made");
+});
+
+test("a create whose answer was lost is the run's only once the app confirms it", async () => {
+  const save = { session_id: FRESH, expected_draft_version: "1".repeat(64) };
+  const run = await ready();
+  (await ask(run, "POST", "/api/quote-sessions", { ...save, expected_draft_version: "" })).unanswered();
+  run.app.items.quote.set(FRESH, {});
+  await ask(run, "POST", "/api/quote-sessions", save);
+  const other = await ready();
+  (await ask(other, "POST", "/api/quote-sessions", { ...save, expected_draft_version: "" })).unanswered();
+  other.app.items.quote.set(FRESH, { viewOnly: true });
+  await refused(other, "POST", "/api/quote-sessions", save);
+});
+
+test("R2: a delete is refused when the app no longer says it is the item the run made", async () => {
+  for (const [kind, change, route] of [
+    ["quote", { viewOnly: true }, "/api/quote-sessions/" + OWN.quote],
+    ["price_list", { name: "Staff took it over" }, `${PRICES}/${OWN.price_list}?source=company`],
+    ["template", { name: "Staff took it over" }, `${TEMPLATES}/${OWN.template}?save_number=2`],
+    ["profile", { name: "Staff took it over" }, `${PROFILES}/${OWN.profile}?revision=2`],
+  ]) {
+    const run = await ready();
+    run.app.items[kind].set(OWN[kind], change);
+    await refused(run, "DELETE", route);
+  }
+});
+
+test("an item is changed or deleted only under the sign-in that made it", async () => {
+  const theirs = async (options) => {
+    const run = await ready(options);
+    (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, { seat: "staff" })).answered(200, { quote_session: { session_id: FRESH } });
+    run.app.items.quote.set(FRESH, {});
+    return run;
+  };
+  const change = { session_id: FRESH, expected_draft_version: "1".repeat(64) };
+  await ask(await theirs(), "POST", "/api/quote-sessions", change, { seat: "staff" });
+  await refused(await theirs(), "POST", "/api/quote-sessions", change);
+  await refused(await theirs(), "POST", "/api/quote-sessions", { session_id: "quote-" + "d".repeat(24), expected_draft_version: "", copied_from_session_id: FRESH });
+  await refused(await theirs(), "POST", "/api/jobs", job("generate", FRESH));
+  await refused(await theirs(), "DELETE", "/api/quote-sessions/" + FRESH);
+  await refused(await theirs(), "DELETE", "/api/quote-sessions/" + OWN.quote, undefined, { seat: "staff" });
+
+  // In clean-up the staff sign-in deletes its own. The admin sign-in may only when that one cannot.
+  const working = await theirs();
+  working.guard.startCleanUp();
+  working.app.items.quote.set(FRESH, {});
+  await assert.rejects(ask(working, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
+  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH, undefined, { seat: "staff" })).answered(403, {});
+  working.app.items.quote.set(FRESH, { viewOnly: true });
+  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH)).answered(200, {});
+  assert.equal(working.items.find("quote", FRESH).state, "gone");
+
+  const away = await theirs();
+  away.guard.startCleanUp();
+  away.guard.close(away.staff);
+  away.app.items.quote.set(FRESH, { viewOnly: true });
+  await ask(away, "DELETE", "/api/quote-sessions/" + FRESH);
+  await assert.rejects(ask(away, "DELETE", "/api/quote-sessions/" + REAL.quote), RefusedWrite, "a real staff quote");
+
+  // One the run only planned as staff was never confirmed as its own, so the admin sign-in leaves it.
+  const planned = await ready();
+  (await ask(planned, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, { seat: "staff" })).unanswered();
+  planned.app.items.quote.set(FRESH, { viewOnly: true });
+  planned.guard.startCleanUp();
+  planned.guard.close(planned.staff);
+  await assert.rejects(ask(planned, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
+});
+
+test("R6: the wrong person, role or app version on either sign-in stops the run before its first write", async () => {
+  const good = { admin: [mail("owner"), "admin", "hash"], staff: [mail("helper"), "operator", "hash"] };
+  for (const seat of ["admin", "staff"]) {
+    for (const [what, at, value] of [["account", 0, mail("someone")], ["role", 1, seat === "admin" ? "operator" : "admin"], ["app version", 2, "other"], ["nobody", 0, null]]) {
+      const run = await ready({ state: "CLOSED" });
+      for (const name of ["admin", "staff"]) {
+        const says = [...good[name]];
+        if (name === seat) says[at] = value;
+        run[name].reader = run.app.reader(...says);
+      }
+      const results = await Promise.allSettled([run.guard.checkSignIn(run.admin), run.guard.checkSignIn(run.staff)]);
+      assert.ok(results.some((result) => result.status === "rejected"), `${seat}: ${what}`);
+      run.items.saveBefore({ quote: [], price_list: [], profile: [], template: [] }, "standard");
+      assert.throws(() => run.guard.start(), RefusedWrite);
+      assert.throws(() => run.guard.startCleanUp(), RefusedWrite);
+      await refused(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+      assert.ok(!run.guard.stopReason.includes("@"), "the reason names no account");
+    }
+  }
+});
+
+test("R6: the run starts only for the host in the OK, with every sign-in and the earlier items checked", async () => {
+  const run = await ready({ state: "CLOSED" });
+  assert.throws(() => new LiveRunGuard({ baseUrl: "https://other.example.test", ok: run.guard.ok, items: run.items, ai: run.ai, seats: {}, appHash: "hash" }), RefusedWrite);
+  await run.guard.checkSignIn(run.admin);
+  run.items.saveBefore({ quote: [], price_list: [], profile: [], template: [] }, "standard");
+  assert.throws(() => run.guard.start(), RefusedWrite, "the staff sign-in was not checked");
+  const early = await ready({ state: "CLOSED", staff: false });
+  await early.guard.checkSignIn(early.admin);
+  assert.throws(() => early.guard.start(), RefusedWrite, "the earlier items were not saved");
+});
+
+test("R6: a new sign-in closes that browser until it is checked again", async () => {
+  const run = await ready();
+  await ask(run, "POST", "/login", "email=x");
+  await refused(run, "POST", "/api/quote-sessions/line-decisions", { session_id: OWN.quote });
+  const again = await ready();
+  await ask(again, "POST", "/login", "email=x");
+  await again.guard.checkSignIn(again.admin);
+  await ask(again, "POST", "/api/quote-sessions/line-decisions", { session_id: OWN.quote });
+  await ask(again, "POST", "/logout", {});
+  again.admin.reader = again.app.reader(mail("someone"));
+  await assert.rejects(again.guard.checkSignIn(again.admin), RefusedWrite);
+  await refused(again, "DELETE", "/api/quote-sessions/" + OWN.quote);
+});
+
+test("R8: paid AI is booked in the ledger file before the call leaves, once for each job", async () => {
+  const run = await ready();
+  const spent = () => JSON.parse(fs.readFileSync(run.ledger, "utf8")).entries.map((entry) => [entry.label, entry.usd, entry.source.split(" ")[0]]);
+  await ask(run, "POST", "/api/jobs", job("draft", OWN.quote));
+  assert.deepEqual(spent(), [["draft", 0.25, "reserved"]]);
+  await ask(run, "POST", "/api/jobs", job("draft", OWN.quote));
+  assert.equal(spent().length, 1, "the same job sent again is the same cost");
+  run.app.jobs.set(job("draft").job_id, "completed");
+  run.app.aiTotal = { status: "reported", display: "USD 0.06" };
+  await ask(run, "POST", PRICES, list("test-new-list"));
+  assert.deepEqual(spent(), [["draft", 0.06, "reported"], ["price list save", 0.1, "fixed"]]);
+  await ask(run, "POST", PRICES + "/import-preview", { filename: "x" });
+  assert.equal(run.budget.spentUsd, 0.41);
+  const reused = await ready();
+  await ask(reused, "POST", "/api/jobs", job("draft", OWN.quote));
+  await refused(reused, "POST", "/api/jobs", job("basis_chat", OWN.quote));
+});
+
+test("R8: no OK for AI, no room, an unreported cost, no job id or High Quality without an OK: refused", async () => {
+  for (const [method, route, data] of [["POST", "/api/jobs", job("draft", OWN.quote)], ["POST", PRICES, list("test-new-list")], ["POST", PRICES + "/import-preview", {}]]) {
+    await refused(await ready({ cap: 0 }), method, route, data);
+    await refused(await ready({ cap: 0.05 }), method, route, data);
+  }
+  const unreported = await ready();
+  await ask(unreported, "POST", "/api/jobs", job("draft", OWN.quote));
+  unreported.app.jobs.set(job("draft").job_id, "completed");
+  unreported.app.aiTotal = { status: "unavailable" };
+  await refused(unreported, "POST", "/api/jobs", { ...job("basis_chat", OWN.quote), job_id: "job-" + "2".repeat(12) });
+  assert.equal(unreported.budget.closed, true);
+  await refused(await ready(), "POST", "/api/jobs", { ...job("draft", OWN.quote), job_id: undefined });
+  for (const mode of ["high_quality", "xhigh", "High_Accuracy ", 1, null]) await refused(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: mode }));
+  await ask(await ready({ highQuality: true }), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "high_quality" }));
+  await ask(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "standard" }));
+});
+
+test("the ledger keeps a reserve counted until it is settled", async () => {
+  const budget = new AiBudget({ ok: true, capUsd: 0.4 });
+  const entry = budget.reserve("draft");
+  assert.throws(() => budget.reserve("draft"), AiCapError);
+  budget.settle(entry, 0.05, "reported");
+  assert.equal(budget.spentUsd, 0.05);
+  assert.throws(() => budget.settle(entry, 0, "twice"), AiCapError);
+  assert.throws(() => budget.settle(budget.reserve("draft"), null, "reported"), AiCapError);
+  assert.equal(budget.closed, true);
+});
+
+test("R10: the list file is read back as it was, a cut last line included; a damaged or used one is refused", async () => {
+  const run = await ready();
+  await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  run.items.close();
+  assert.throws(() => RunItems.create(run.file, { tag: TAG, host: HOST, release: RELEASE }), ItemsError, "a run never resumes");
+  fs.appendFileSync(run.file, '{"event":"made","n":5,"id":"quo');
+  for (let time = 0; time < 2; time += 1) {
+    const again = RunItems.open(run.file);
+    assert.deepEqual(again.left().map((entry) => [entry.kind, entry.state]), [["price_list", "made"], ["profile", "made"], ["template", "made"], ["quote", "made"], ["quote", "planned"]]);
+    assert.equal(again.find("quote", REAL.quote), null);
+    again.close();
+  }
+  const text = fs.readFileSync(run.file, "utf8");
+  for (const [name, broken] of [
+    ["a line in the middle is cut", text.replace('"event":"made"', '"event":"ma')],
+    ["no first line", text.split("\n").slice(1).join("\n")],
+    ["an unknown event", text + '{"event":"other","n":1}\n'],
+    ["an item nobody listed", text + '{"event":"made","n":99,"id":"quote-x"}\n'],
+    ["a planned item that was there before", text.replace('"kind":"quote","seat"', '"kind":"other","seat"')],
+    ["empty", ""],
+  ]) {
+    const file = path.join(work, "broken.jsonl");
+    fs.writeFileSync(file, broken);
+    assert.throws(() => RunItems.open(file), ItemsError, name);
+  }
+  assert.throws(() => RunItems.open(path.join(work, "missing.jsonl")), ItemsError);
+});
+
+const CREATED = "2026-12-19T01:00:00Z";
+const NOW = Date.parse("2026-12-19T02:00:00Z");
+const LINE = `LIVE-RUN-OK v1 release=${RELEASE} host=${HOST} roles=admin+staff ai_cap_usd=0.5 high_quality=no expires=2026-12-19T23:00:00Z`;
+const OK = { schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host: HOST, roles: "admin+staff", ai_cap_usd: 0.5, high_quality: false, expires_at: "2026-12-19T23:00:00Z" };
+const COMMENT = { id: 12345, created_at: CREATED, author_association: "MEMBER", body: `The owner said yes to the run.\r\n\r\n${LINE}\r\n` };
+async function readOk({ file = OK, comment = COMMENT, now = NOW, raw } = {}) {
+  const place = path.join(work, "ok.json");
+  fs.writeFileSync(place, raw ?? JSON.stringify(file));
+  return ReleaseOk.read(place, { readComment: async () => comment, now });
+}
+
+test("R7: the OK is read from the file and the recorded comment, and only when both say the same", async () => {
+  const ok = await readOk();
+  assert.deepEqual({ ...ok }, { record: "12345", release: RELEASE, host: HOST, aiCapUsd: 0.5, highQuality: false, ends: Date.parse(OK.expires_at) });
+  // The controller may correct the comment's other text after it was written.
+  await readOk({ comment: { ...COMMENT, updated_at: "2026-12-19T01:30:00Z", body: `Edited.\n${LINE}` } });
+  const { ai_cap_usd: cap, ...noCap } = OK;
+  assert.equal((await readOk({ file: noCap, comment: { ...COMMENT, body: LINE.replace("ai_cap_usd=0.5", "ai_cap_usd=0") } })).paidAi, false);
+  assert.ok(cap);
+});
+
+test("R7: a missing, old, foreign or different OK is refused", async () => {
+  await assert.rejects(ReleaseOk.read(path.join(work, "no-such-ok.json"), { readComment: async () => COMMENT, now: NOW }), OkError);
+  const said = (from, to) => ({ ...COMMENT, body: COMMENT.body.replace(from, to) });
+  for (const [name, options] of Object.entries({
+    "not JSON": { raw: "yes" },
+    "a list": { raw: "[]" },
+    "another schema": { file: { ...OK, schema: "sqag-live-run-ok/v2" } },
+    "an unknown field": { file: { ...OK, note: "x" } },
+    "the old single role": { file: { ...OK, roles: "admin" }, comment: said("roles=admin+staff", "roles=admin") },
+    "no record": { file: { ...OK, record: "" } },
+    "a record that is a path": { file: { ...OK, record: "1/../2" } },
+    "expired": { now: Date.parse("2026-12-19T23:00:00Z") },
+    "valid for too long": { file: { ...OK, expires_at: "2026-12-20T01:00:01Z" }, comment: said("2026-12-19T23:00:00Z", "2026-12-20T01:00:01Z") },
+    "a date that does not exist": { file: { ...OK, expires_at: "2026-12-32T01:00:00Z" }, comment: said("2026-12-19T23:00:00Z", "2026-12-32T01:00:00Z") },
+    "another release": { file: { ...OK, release_commit: "b".repeat(40) } },
+    "another host": { file: { ...OK, host: "other.example.test" } },
+    "a higher cap than was said": { file: { ...OK, ai_cap_usd: 1 } },
+    "a cap over the most allowed": { file: { ...OK, ai_cap_usd: 2 }, comment: said("ai_cap_usd=0.5", "ai_cap_usd=2") },
+    "a cap that is text": { file: { ...OK, ai_cap_usd: "0.5" } },
+    "High Quality that was not said": { file: { ...OK, high_quality: true } },
+    "no fixed line": { comment: { ...COMMENT, body: "The owner said yes." } },
+    "another comment": { comment: { ...COMMENT, id: 54321 } },
+    "a comment by a passer-by": { comment: { ...COMMENT, author_association: "NONE" } },
+    "no comment": { comment: null },
+  })) await assert.rejects(readOk(options), OkError, name);
+});
+
+test("R7: the fixed line is accepted in one form only", () => {
+  assert.equal(readOkLine(LINE).host, HOST);
+  const point = (...codes) => String.fromCodePoint(...codes);
+  const hostile = {
+    "two of them": `${LINE}\n${LINE}`,
+    "a second one that differs": `${LINE}\n${LINE.replace("no", "yes")}`,
+    "the word again in the text": `No ${"live-run-ok"} yet.\n${LINE}`,
+    "the word again, spaced out": `L I V E run ok later\n${LINE}`,
+    "a repeated field": LINE + " high_quality=yes",
+    "a repeated field in the middle": LINE.replace(" roles=", ` host=${HOST} roles=`),
+    "an unknown field": LINE + " more=1",
+    "another order": LINE.replace(/(release=\S+) (host=\S+)/, "$2 $1"),
+    "two spaces": LINE.replace(" host=", "  host="),
+    "a space at the end": LINE + " ",
+    "a space at the start": " " + LINE,
+    "a tab": LINE.replace(" host=", "\thost="),
+    "small letters": LINE.replace("LIVE-RUN-OK", "live-run-ok"),
+    "another version": LINE.replace(" v1 ", " v2 "),
+    "a short release": LINE.replace(RELEASE, RELEASE.slice(1)),
+    "capital hex": LINE.replace(RELEASE, RELEASE.toUpperCase()),
+    "an address with a path": LINE.replace(HOST, HOST + "/x"),
+    "a cap with a spare zero": LINE.replace("=0.5", "=0.50"),
+    "a cap with no digit": LINE.replace("=0.5", "=."),
+    "a cap in another notation": LINE.replace("=0.5", "=5e-1"),
+    "a quoted line": `> ${LINE}`,
+    "a list entry": `- ${LINE}`,
+    "in a code block": "```\n" + LINE + "\n```",
+    "after a code block that never ends": "~~~text\nx\n" + LINE,
+    "in a hidden comment": `<!--\n${LINE}\n-->`,
+    "in a folded part": `<details>\n\n${LINE}\n</details>`,
+    "inside a sentence": `The line would be ${LINE}`,
+    "struck out": `~~${LINE}~~`,
+    "joined to the next line": LINE.replace(" host=", "\nhost="),
+    "nothing": "",
+    "not text": null,
+    "a huge comment": "x".repeat(80000) + "\n" + LINE,
+    // Characters a person cannot see, or takes for another: each is built from its code point.
+    "a lone CR": LINE.replace(" host=", `${point(0x0d)}host=`),
+    "a lone CR at the end": LINE + point(0x0d),
+    "a next-line mark": `x${point(0x85)}${LINE}`,
+    "a line separator": `x${point(0x2028)}${LINE}`,
+    "a paragraph separator": LINE + point(0x2029),
+    "a byte order mark": point(0xfeff) + LINE,
+    "a no-break space": LINE.replace(" host=", `${point(0xa0)}host=`),
+    "a wide space": LINE.replace(" host=", `${point(0x3000)}host=`),
+    "a zero-width space": LINE.replace("host=", `ho${point(0x200b)}st=`),
+    "a zero-width space in the word": LINE.replace("LIVE", `LI${point(0x200b)}VE`),
+    "a look-alike hyphen": LINE.replace("LIVE-RUN", `LIVE${point(0x2011)}RUN`),
+    "a look-alike letter": LINE.replace("host=", `h${point(0x043e)}st=`),
+    "wide letters": `${point(0xff2c, 0xff29, 0xff36, 0xff25)}-RUN-OK no\n${LINE}`,
+    "a right-to-left mark": LINE.replace("no", `${point(0x202e)}no`),
+  };
+  for (const [name, body] of Object.entries(hostile)) assert.throws(() => readOkLine(body), OkError, name);
+});
+
+test("R7: nothing in the run's scripts writes an OK", () => {
+  const scripts = fs.readdirSync(path.join(root, "scripts", "lib")).filter((name) => name.startsWith("live-run-")).map((name) => path.join("scripts", "lib", name));
+  scripts.push(path.join("scripts", "live-feature-run.mjs"));
+  for (const script of scripts) {
+    const source = fs.readFileSync(path.join(root, script), "utf8");
+    assert.doesNotMatch(source, /comments\W[^\n]*(POST|PATCH)|-X |--method|issue comment/, `${script} writes to GitHub`);
+    if (/OK_SCHEMA|OK_WORD|sqag-live-run-ok/.test(source)) assert.doesNotMatch(source, /writeFile|appendFile|createWriteStream|openSync/, `${script} knows the OK's form and writes files`);
+  }
+});
+
+test("the guard's own files must be as they are in the release, or as they are on main", async () => {
+  const files = ["scripts/lib/a.mjs", "scripts/lib/b.mjs"];
+  const source = (release, main) => new ReleaseFiles(root, { git: async ([command, ref]) => {
+    if (command === "hash-object") return "new\n";
+    const [commit, file] = ref.split(":");
+    const blob = (commit === RELEASE ? release : main)[files.indexOf(file)];
+    if (!blob) throw new Error("not there");
+    return blob + "\n";
+  } });
+  assert.equal(await source(["new", "new"], []).requireReviewed(RELEASE, files), "release");
+  assert.equal(await source(["old", "new"], ["new", "new"]).requireReviewed(RELEASE, files), "main");
+  await assert.rejects(source(["new", "old"], ["old", "new"]).requireReviewed(RELEASE, files), OkError, "part from each is neither");
+  await assert.rejects(source(["new"], ["new"]).requireReviewed(RELEASE, files), OkError, "a file that is in neither");
+  // The real reader, on this repository's own last commit.
+  const here = new ReleaseFiles(root);
+  assert.match(await here.appHash("HEAD"), /^[0-9a-f]{64}$/);
+  await assert.rejects(here.appHash("0".repeat(40)), OkError);
+});
