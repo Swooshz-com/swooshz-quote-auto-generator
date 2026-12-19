@@ -65,6 +65,16 @@ class ViewOnlyQuoteStorageTest(unittest.TestCase):
         self.assertIsNone(self.member.get_quote_session(QUOTE, include_draft_state=True))
         self.assertEqual(self.member.list_quote_sessions(), [])
 
+    def test_receipts_of_a_copied_quote_are_read_in_its_owners_scope_by_those_who_can_open_it(self):
+        # An admin's Duplicate proves the source's price-later receipts, which were signed for its owner (#445).
+        scope = webapp.pricing_ledger_scope_for_storage(self.owner)
+        self.assertEqual(self.owner.quote_session_pricing_scope(QUOTE), scope)
+        self.assertEqual(self.admin.quote_session_pricing_scope(QUOTE), scope)
+        self.assertNotEqual(webapp.pricing_ledger_scope_for_storage(self.admin), scope)
+        # Staff who cannot open the quote, and a quote that is not there, give no scope to check against.
+        self.assertEqual(self.member.quote_session_pricing_scope(QUOTE), "")
+        self.assertEqual(self.admin.quote_session_pricing_scope("quote-that-is-not-there"), "")
+
     def test_a_save_never_makes_a_copy_whatever_it_carries(self):
         version = self.owner.get_quote_session(QUOTE, include_draft_state=True).get("draft_version") or "0" * 64
         for user in (self.admin, self.member):

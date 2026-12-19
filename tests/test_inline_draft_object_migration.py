@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from webapp import server as webapp
-from tests.test_webapp import LocalRunnerServer
+from tests.test_webapp import LOCAL_READ_LIMIT_SECONDS, LocalRunnerServer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = ROOT / "scripts" / "migrate_inline_draft_files_to_object_storage.py"
@@ -588,7 +588,7 @@ class InlineDraftObjectMigrationTest(unittest.TestCase):
 
                 def request(runner, path, request_cookie=cookie):
                     parsed = urllib.parse.urlparse(runner.base_url)
-                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     connection.request("GET", path, headers={"Cookie": request_cookie})
                     response = connection.getresponse()
                     body = json.loads(response.read().decode("utf-8"))
@@ -692,7 +692,7 @@ class InlineDraftObjectMigrationTest(unittest.TestCase):
                     if body is not None:
                         request_headers["Content-Type"] = "application/json"
                     request_headers.update(headers or {})
-                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3)
+                    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=LOCAL_READ_LIMIT_SECONDS)
                     try:
                         connection.request(
                             method,

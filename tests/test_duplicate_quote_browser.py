@@ -8,23 +8,27 @@ from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
 
-class DuplicateQuoteBrowserTest(unittest.TestCase):
-    # Two parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-    def run_part(self, part):
-        with owned_browser_evidence_directory() as evidence_root:
-            result = subprocess.run(
-                [fixtures.require_node(self), 'scripts/playwright-duplicate-quote.mjs', part],
-                env={**os.environ, 'SQAG_OWNER_UAT_EVIDENCE_ROOT': evidence_root},
-                text=True, capture_output=True, cwd=fixtures.ROOT, timeout=600,
-            )
-        self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[:4000])
-        self.assertIn('"status": "PASS"', result.stdout)
+def run_part(test, part):
+    """One part of the browser script, on a server of its own: the app takes at most 30 quote saves a minute from one person."""
+    with owned_browser_evidence_directory() as evidence_root:
+        result = subprocess.run(
+            [fixtures.require_node(test), 'scripts/playwright-duplicate-quote.mjs', part],
+            env={**os.environ, 'SQAG_OWNER_UAT_EVIDENCE_ROOT': evidence_root},
+            text=True, capture_output=True, cwd=fixtures.ROOT, timeout=600,
+        )
+    test.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[:4000])
+    test.assertIn('"status": "PASS"', result.stdout)
 
+
+class DuplicateQuoteBrowserTest(unittest.TestCase):
     def test_copy_of_a_finished_quote_opens_at_output_priced(self):
-        self.run_part('finished')
+        run_part(self, 'finished')
 
     def test_copy_of_a_reanalysed_quote_is_whole_and_a_short_answer_is_refused(self):
-        self.run_part('reanalysed')
+        run_part(self, 'reanalysed')
+
+    def test_copy_keeps_a_line_to_price_later_and_a_reworded_rows_catalogue_reference(self):
+        run_part(self, 'later')
 
 
 if __name__ == '__main__':
