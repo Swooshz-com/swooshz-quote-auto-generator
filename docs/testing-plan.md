@@ -2138,17 +2138,23 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
 
 ## Cost of matching a line against the pricing reference
 
-Judging one line against many rows reads the reference's wording once.
-`CatalogEvidence` (`webapp/quote_engine.py`) holds that reading for one matching
-step and goes with it: nothing is kept between steps, quotes, workspaces or
-versions of a reference. Run
+Each step that checks lines against a reference (draft, review, Confirm pricing,
+final rows) reads the reference's wording once for all its lines and rows.
+`CatalogEvidence` (`webapp/quote_engine.py`) holds that reading for one step and
+goes with it: nothing is kept between steps, quotes, workspaces or versions of a
+reference. A function that checks one line takes the step's `CatalogEvidence`;
+given a plain list it reads the list afresh, which is right for one line only. Run
 `python -m unittest tests.test_unmatched_line_cost tests.test_pricing_spatial_context tests.test_webapp`
 after any change to `catalog_line_contradicts_item`, its helpers, the possible
 pricing matches or the object family rules.
 
-- The work an unmatched line adds to a full draft is counted in function calls,
-  never seconds: three times the rows may add at most four times the work, on a
-  reference of rows that are alike and on a mixed one.
+- Work is counted in function calls, never seconds.
+- A matched line adds the same work to each step that prices it on 30 rows and on
+  120: less than one call more for each added row. Reading the reference, one
+  index of it or the quote's currency again for each line fails it.
+- The work an unmatched line adds to a full draft grows with the rows, on 30, 60
+  and 120 rows that are alike and on mixed ones. Reading the reference or one
+  index of it again for each candidate row fails it.
 - One shared `CatalogEvidence` gives the same answers as the reference read
   afresh for every line and row, also for a row that is not in the reference.
 - The object family rule, read once for a detail, gives the same answers as
