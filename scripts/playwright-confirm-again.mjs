@@ -3,7 +3,7 @@
 // changed since the last Confirm (its size, its unit, its words, its item, or the booth size from Known details), the
 // new basis wins for what changed and Output names the lines whose typing it replaced; a line X'd leaves Output and one
 // ticked in arrives priced. A line X'd, confirmed out and ticked back in has what was typed in its row again, a row deleted
-// in Output stays out, and an Included row the live release saved without its price record is asked for again.
+// in Output stays out, and an Included row the live release saved without its price record stays Included.
 // With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
@@ -365,8 +365,8 @@ async function returned() {
   await run.restartServer();
 
   // The live release gave a re-worded Included row its line's words back when Confirm was pressed again, still Included but
-  // without its price record. Saved like that, it can be confirmed: Output asks for Included or a price and never shows the
-  // catalogue price this quote holds for it.
+  // without its price record. Saved like that, it can be confirmed: the row stays Included and never shows the catalogue price
+  // this quote holds for it.
   const aged = await run.signedInPage();
   await run.openDashboardQuote(aged, sourceId);
   const { id: agedId } = RETURNED_LINES.find((line) => line.aged);
