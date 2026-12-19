@@ -84,6 +84,15 @@ function takeLogins(env, baseUrl) {
   return { logins, staffMissing: logins.staff ? "" : `the test staff sign-in is not set up (${names.staff.email})` };
 }
 
+// What may be written of a message: no sign-in and no page text. The first line only, and for a wait that ended the
+// control it waited for.
+export function withoutPrivate(value, logins) {
+  const [first, ...rest] = stripVTControlCharacters(String(value?.message ?? value)).split("\n");
+  let text = [first, rest.find((line) => /^\s*- waiting for (locator|getBy)/.test(line))?.trim()].filter(Boolean).join(" ");
+  for (const { email, password } of logins) text = text.replaceAll(password, "<password>").replaceAll(email, "<email>");
+  return scrub(text);
+}
+
 // One run or one clean-up: the browser, the signed-in pages and what is written about them.
 class LiveFeatureRun {
   #logins;
@@ -95,13 +104,7 @@ class LiveFeatureRun {
     this.pages = [];
   }
 
-  // No sign-in and no page text: the first line only, and for a wait that ended the control it waited for.
-  say(value) {
-    const [first, ...rest] = stripVTControlCharacters(String(value?.message ?? value)).split("\n");
-    let text = [first, rest.find((line) => /^\s*- waiting for (locator|getBy)/.test(line))?.trim()].filter(Boolean).join(" ");
-    for (const { email, password } of Object.values(this.#logins)) text = text.replaceAll(password, "<password>").replaceAll(email, "<email>");
-    return scrub(text);
-  }
+  say(value) { return withoutPrivate(value, Object.values(this.#logins)); }
 
   async openPage(seat) {
     const app = await AppPage.open(await this.browser.open(seat), this.out);

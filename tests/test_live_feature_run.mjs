@@ -22,7 +22,7 @@ import { ItemsError, RunItems } from "../scripts/lib/live-run-items.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
 import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
-import { liveFeatureRun, parseArgs, RUN_FILES } from "../scripts/live-feature-run.mjs";
+import { liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -762,6 +762,12 @@ test("the command line: credentials and unknown arguments are refused, and nothi
     assert.match(printed.at(-1), why);
   }
   assert.ok(!fs.existsSync(path.join(work, "not-started")), "nothing was written");
+});
+
+test("R12: a message keeps no sign-in, however short, and no text of the page", () => {
+  const logins = [{ email: "owner", password: "pw-1" }, { email: mail("helper"), password: "x y" }];
+  const error = new Error(`wanted pw-1 of owner, x y of ${mail("helper")}, ${mail("customer")}\nCall log:\n  - waiting for locator('#quantity')\n  - locator resolved to <p>Planted Customer</p>`);
+  assert.equal(withoutPrivate(error, logins), "wanted <password> of <email>, <password> of <email>, <email> - waiting for locator('#quantity')");
 });
 
 test("every script the run loads is read against the release before it starts", () => {
