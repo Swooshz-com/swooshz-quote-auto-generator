@@ -82,6 +82,8 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis | Pricing review needed | Message only | PRICING_REFERENCE_UNAVAILABLE |
 | Revise basis line | AI failed, unusable reply, refused message | Message only | ANALYSIS_FAILED, NEEDS_INPUT |
+| Revise basis line | The reply's status could not be read, so the message is kept and may still be running: in the chat, or in the popup when the chat is closed | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
+| Revise basis line | Re pressed on another line while a message's reply is not read yet | Unmapped (the first message was dropped without a word) | RESULT_NOT_READY |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
@@ -95,6 +97,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Dashboard | Delete not done or not confirmed | Message only | By answer, NOT_FOUND, CONNECTION_LOST |
 | Any step | Back to Dashboard deletes an unfinished quote: refused, or its answer could not be read | Message only (an unread answer was called "not deleted") | By answer, NOT_FOUND; unread: CONNECTION_LOST or RESULT_NOT_READY |
 | Company profile | Save, delete or export failed | Message only | By answer, PROFILE_UNAVAILABLE, NOT_FOUND |
+| Company profile, Pricing Reference | A save or delete may have been done: its answer, and then the list, could not be read | Message only (said as failed) | By answer, CONNECTION_LOST |
 | Company profile | A chosen file is not a profile | Unmapped (the browser's own parse error) | FILE_UNREADABLE |
 | Company profile | Logo of the wrong type or size, or not checked | Message only, small text in the menu | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED, FILE_UNREADABLE |
 | Pricing Reference | Import failed: wrong type, too large, no rows, missing columns, AI failed | Message only, in the preview; missing columns by their internal names | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED, NEEDS_INPUT, ANALYSIS_FAILED, CAPACITY_UNAVAILABLE |
@@ -151,6 +154,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `I could not use that question any more. Please send the full change in one message.` | 1 | Its code is added where it is shown |
 | `Images from this saved quote are unavailable in this browser. Upload the reference images again before re-analysing.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Import error` | 1 | A title, step state or short label; the message beside it has the code |
+| `It may still be running. Press Re on that line to check it again. This does not send your message again. If you change or leave this quote first, the reply is not used.` | 1 | Its code is added where it is shown |
 | `Local session unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Maximum reference files added` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Not available` | 2 | A title, step state or short label; the message beside it has the code |
@@ -186,7 +190,10 @@ state beside a message that has its code, or a text whose code is added where it
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
+| `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | 1 | Its code is added where it is shown |
+| `The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
+| `The profile may have been saved, but the profile list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
 | `The quote template was not saved.` | 1 | A title, step state or short label; the message beside it has the code |
 | `The selected file could not be securely verified. Please try adding it again.` | 1 | Its code is added where it is shown |
 | `The selected logo could not be securely verified. Please try adding it again.` | 1 | Its code is added where it is shown |
