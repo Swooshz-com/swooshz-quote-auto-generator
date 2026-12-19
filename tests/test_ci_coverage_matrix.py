@@ -2,7 +2,7 @@
 
 `Validate app` is split into four work jobs (checks and browser smokes, quote
 flow browser tests, Python tests in legs, rehearsal check) and one gate job that
-keeps the `Validate app` name. This contract pins that layout: the workflow header and the four jobs must
+keeps the `Validate app` name. This contract pins that layout: the workflow header and the five jobs must
 equal `tests/fixtures/ci-validate-jobs.yml` (action pins may move to a new full
 commit SHA of the same action), every test step must match the coverage tables
 in `docs/testing-plan.md`, and the structural rules below hold, so a narrowed,
