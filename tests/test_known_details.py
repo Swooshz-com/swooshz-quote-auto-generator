@@ -110,7 +110,8 @@ class BoothSizeLabelReaderTest(unittest.TestCase):
         import time
 
         cases = ("[(" * 1000 + "8m x 9m" + ")]" * 1000 + " 72 sqm", "Carpet" + " " * 5000 + "8m x 9m" + " " * 5000 + "72 sqm",
-                 "1m^" * 3000, "72 sq " * 1500, "8m x 9m, 72 sqm " * 500, "72 sqm, (8m x 9m) " * 500, "8m x 9m" + ", " * 4000 + "grey")
+                 "1m^" * 3000, "72 sq " * 1500, "8m x 9m, 72 sqm " * 500, "72 sqm, (8m x 9m) " * 500, "8m x 9m" + ", " * 4000 + "grey",
+                 "72 sqm / " * 1000 + "carpet", "8m x 9m / " * 900 + "ramp", "[8m x 9m] - " * 60 + "ramp", "72 m 2 " * 1000)
         for text in cases:
             for staff_size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
                 with self.subTest(text=text[:12], size=staff_size):
@@ -766,7 +767,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "Carpet 8m x 9m. Laid at 72 sqm": ("Carpet 96 sqm. Laid at 96 sqm", "Carpet 8m x 12m. Laid at 96 sqm"),
             "8m x 9m = 72 sqm carpet": ("96 sqm carpet", "8m x 12m = 96 sqm carpet"),
             "8m x 9m: 72 sqm carpet": ("96 sqm: 96 sqm carpet", "8m x 12m: 96 sqm carpet"),
-            "8m x 9m + 72 sqm carpet": ("96 sqm + 96 sqm carpet", "8m x 12m + 96 sqm carpet"),
+            # PR 641 G2 L4: the server takes a leading "96 sqm" off as the count, so no joiner is left in front of the line.
+            "8m x 9m + 72 sqm carpet": ("(96 sqm) + 96 sqm carpet", "8m x 12m + 96 sqm carpet"),
             # An area right after the size takes its place, so the words that led to the size still lead to one.
             "Carpet for 8m x 9m, 72 sqm": ("Carpet for 96 sqm", "Carpet for 8m x 12m, 96 sqm"),
             "Carpet w/ 8m x 9m, 72 sqm": ("Carpet w/ 96 sqm", "Carpet w/ 8m x 12m, 96 sqm"),
@@ -863,9 +865,9 @@ class KnownDetailsDraftTest(unittest.TestCase):
     def test_a_bracket_after_a_catalogue_name_keeps_its_other_half(self):
         # Found by the PR 622 build: "synthetic carpet tile (72m2)" showed as "[ sqm synthetic carpet tile ] - 72m2)".
         for text, before, after in (
-                ("synthetic carpet tile (72m2)", "(72m2)", "(96 sqm)"),
+                ("synthetic carpet tile (72m2)", "(72sqm)", "(96 sqm)"),
                 # PR 641 G2 L1: the AI writes the whole name, unit too, with other marks in it.
-                ("sqm synthetic carpet-tile (72m2)", "(72m2)", "(96 sqm)"),
+                ("sqm synthetic carpet-tile (72m2)", "(72sqm)", "(96 sqm)"),
                 ("synthetic carpet tile [72 sqm] grey", "[72 sqm] grey", "[96 sqm] grey"),
                 ("synthetic carpet tile - (8m x 9m, 72 sqm) grey", "(8m x 9m, 72 sqm) grey", "(96 sqm) grey"),
                 ("synthetic carpet tile, grey", "Grey", "Grey")):
@@ -881,6 +883,190 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     self.assertEqual((webapp.parse_float_or_none(line["quantity"]), row["quantity"], row["status"]),
                                      (quantity, quantity, "matched"))
                     self.assertEqual(line["text"], f"[ sqm synthetic carpet tile ] - {detail}")
+
+    def test_a_size_is_read_and_written_whole(self):
+        # #385, the five floor-text rows: no number, unit or bracket is cut, and no joiner is left in front of the line.
+        cases = {
+            # text, the AI's booth area: (with an area-only staff size "96 sqm", with a staff width x depth "8m x 12m")
+            # A line that opens with a size in square brackets takes the new one; a name with other words stays.
+            ("[8m x 9m] - grey carpet", 72): ("[ 96 sqm ] - grey carpet", "[ 8m x 12m ] - grey carpet"),
+            ("[8mx9m, 72 m2] - 8m x 9m vinyl", 72): ("[ 96 sqm ] - 96 sqm vinyl", "[ 8m x 12m, 96 sqm ] - 8m x 12m vinyl"),
+            ("[8 \u00d7 9] - deck", 72): ("[ 96 sqm ] - deck", "[ 8m x 12m ] - deck"),
+            ("[8m x 9m]", 72): ("[ (96 sqm) ]", "[ 8m x 12m ]"),
+            ("[Deck 8m x 9m] - grey", 72): ("[ Deck 8m x 9m ] - grey",) * 2,
+            ("[3m x 4m] - grey store", 72): ("[ 3m x 4m ] - grey store",) * 2,
+            ("[8m x 9m] [72 sqm] grey", 72): ("[96 sqm] grey", "[8m x 12m] [96 sqm] grey"),
+            # A number is read whole: the booth's area at the end of a longer one is not the booth's area.
+            ("Hall 1,200 sqm", 200): ("Hall 1,200 sqm",) * 2,
+            ("Carpet in hall (11,200m2), 200 sqm", 200): ("Carpet in hall (11,200m2), 96 sqm",) * 2,
+            ("Hall 1'200 sqm, carpet 200 m2", 200): ("Hall 1'200 sqm, carpet 96 sqm",) * 2,
+            ("Hall 2,200,200 sqm", 200): ("Hall 2,200,200 sqm",) * 2,
+            ("Hall 1,200.00 sqm carpet", 1200): ("Hall 96 sqm carpet",) * 2,
+            ("Hall 30.250 sqm", 30.25): ("Hall 96 sqm",) * 2,
+            ("Hall 1, 200 sqm", 200): ("Hall 1, 96 sqm",) * 2,
+            ("Lot 2,72 sqm carpet", 72): ("Lot 2, 96 sqm carpet",) * 2,
+            # What a side is called goes with the size, with both of its brackets or with none.
+            ("Carpet (8m W x 9m D), 72 sqm", 72): ("Carpet 96 sqm", "Carpet (8m x 12m), 96 sqm"),
+            ("Carpet 8m x 9m (W x D), 72 sqm", 72): ("Carpet 96 sqm", "Carpet 8m x 12m, 96 sqm"),
+            ("Carpet 8m x 9m (L x W) grey", 72): ("Carpet 96 sqm grey", "Carpet 8m x 12m grey"),
+            ("Deck [8m wide by 9m deep] in oak", 72): ("Deck [96 sqm] in oak", "Deck [8m x 12m] in oak"),
+            ("Deck (size 8m (W) x 9m (D)) in oak", 72): ("Deck (size 96 sqm) in oak", "Deck (size 8m x 12m) in oak"),
+            ("Deck 8m x 9m L-shaped", 72): ("Deck 96 sqm L-shaped", "Deck 8m x 12m L-shaped"),
+            # A unit is read whole, and a word it touches stays apart from the new one.
+            ("Lamps 8 x 9kg, 72 sqm", 72): ("Lamps 8 x 9kg, 96 sqm",) * 2,
+            ("Carpet 72 sqm, 8 x 9% off", 72): ("Carpet 96 sqm, 8 x 9% off",) * 2,
+            ("Carpet 72m\u00b2grey", 72): ("Carpet 96 sqm grey",) * 2,
+            ("Wall height 72m 2 sides", 72): ("Wall height 72m 2 sides",) * 2,
+            # No joiner is left in front once the server takes the leading count off.
+            ("8m x 9m / 72 sqm carpet", 72): ("96 sqm carpet", "8m x 12m / 96 sqm carpet"),
+            ("8m x 9m x 72 sqm carpet", 72): ("96 sqm carpet", "8m x 12m x 96 sqm carpet"),
+            ("8m x 9m & 72 sqm carpet", 72): ("(96 sqm) & 96 sqm carpet", "8m x 12m & 96 sqm carpet"),
+            ("8m x 9m for 72 sqm carpet", 72): ("(96 sqm) for 96 sqm carpet", "8m x 12m for 96 sqm carpet"),
+            ("8m x 9m + ramp", 72): ("(96 sqm) + ramp", "8m x 12m + ramp"),
+            ("72m2 / grey carpet", 72): ("(96 sqm) / grey carpet",) * 2,
+            ("8m x 9m \u2013 grey carpet", 72): ("96 sqm grey carpet", "8m x 12m \u2013 grey carpet"),
+            ("8m x 9m / 12 sqm store", 72): ("(96 sqm) / 12 sqm store", "8m x 12m / 12 sqm store"),
+            ("72 sqm / 8m x 9m carpet", 72): ("96 sqm carpet", "96 sqm 8m x 12m carpet"),
+            ("72 sqm & 8m x 9m carpet", 72): ("96 sqm carpet", "96 sqm 8m x 12m carpet"),
+            ("72 sqm (8m x 9m) + ramp", 72): ("(96 sqm) + ramp", "96 sqm (8m x 12m) + ramp"),
+        }
+        for (text, area), expected in cases.items():
+            for size, separator, said in (("96 sqm", ", ", expected[0]), ("8m x 12m", " x ", expected[1])):
+                with self.subTest(text=text, size=size):
+                    self.assertEqual(webapp.rescaled_footprint_text(text, area, 96, size, separator), said)
+        # A catalogue item that is named after its size keeps its name.
+        self.assertEqual(webapp.rescaled_footprint_text("[8m x 9m] - deck", 72, 96, "96 sqm", ", ", ("8m x 9m",)), "[ 8m x 9m ] - deck")
+
+    def test_only_the_size_changes_in_random_floor_lines(self):
+        # Lines put together at random from sizes of the booth, joiners and things that are not its size. Apply may change
+        # the sizes only: each thing is still there, whole and in order, with its "+" or "&", brackets still pair up, and
+        # what the server leaves of the line once it takes the count off opens with no joiner Apply left there.
+        import random
+
+        pick = random.Random(385)
+        things = ("grey carpet", "ramp (oak)", "hall 1,{a:03d}sqm", "hall 12,{a:03d} sqm", "level 2", "96.5 sqm mat", "2m x 1m2 desk", "L-shaped deck",
+                  "height 4m 2 open sides", "lamps 1.5kg/m", "450mm2 cable", "[type A-4]", "\u00b15mm", "3m x 1m counter", "10% off")
+        sides = ("{w}m x {d}m", "{w}mx{d}m", "{w} x {d}", "{w}m W x {d}m D", "{w}m (W) x {d}m (D)", "{w}m x {d}m (W x D)",
+                 "{w}m x {d}m W x D", "{w}m \u00d7 {d}m\u00b2", "{w} x {d} m2", "{w}m wide by {d}m deep")
+        areas = ("{a} sqm", "{a}m2", "{a}.0 m\u00b2", "{a} sq. m", "{a} square metres")
+        joiners = (" ", ", ", " - ", " / ", " + ", " & ", " = ", " for ", " \u2013 ", "; ", " x ")
+        loose = re.compile(r"\s*(?:[/+&=\u2013]|x\b|for\b)")
+
+        def unpaired(text):
+            opened = []
+            for mark in re.findall(r"[()\[\]]", text):
+                if mark in "([":
+                    opened.append(mark)
+                elif not opened or opened.pop() + mark not in ("()", "[]"):
+                    return True
+            return bool(opened)
+
+        def shown(text, quantity):
+            try:
+                webapp.provider_row_measurement({"quantity": quantity, "unit": "sqm"}, text)
+            except webapp.AIModelOutputError:
+                return None
+            return webapp.normalized_line_text_quantity_parts(text, quantity, "sqm")["text"]
+
+        checked = 0
+        for _ in range(3000):
+            width, depth = pick.choice(((8, 9), (10, 20), (12, 25)))
+            area = width * depth
+            parts = []
+            for _part in range(pick.randint(2, 5)):
+                kind = pick.random()
+                form = pick.choice(things if kind < 0.45 else sides if kind < 0.75 else areas).format(w=width, d=depth, a=area)
+                wrap = pick.choice(("{}", "{}", "{}", "({})", "[{}]")) if kind >= 0.45 else "{}"
+                parts.append((wrap.format(form), kind < 0.45))
+            joined = [pick.choice(joiners) for _join in parts[1:]]
+            text = parts[0][0] + "".join(join + part for join, (part, _thing) in zip(joined, parts[1:]))
+            drafted = shown(text, area)
+            if drafted is None:
+                continue  # The AI's own count disagrees with its quantity: refused before any resize.
+            checked += 1
+            named = webapp.bracketed_catalog_reference_parts(text)
+            counted = shown(named[1], area) if named and named[1] else drafted
+            for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                said = webapp.rescaled_footprint_text(text, area, 96, size, separator)
+                after = shown(said, 96)
+                plain = re.sub(r"(?<=\[)\s+|\s+(?=\])", "", said)  # The server writes "[name] -" as "[ name ] -".
+                position, whole = 0, True
+                for part, thing in parts:
+                    if thing and whole:
+                        position = plain.find(part, position) + len(part)
+                        whole = position >= len(part)
+                marks = [mark for mark in "+&" if said.count(mark) < text.count(mark)]
+                if marks and not loose.match(counted or ""):
+                    whole = False  # Only a joiner the count had left in front already may go.
+                if not whole or unpaired(said) or after is None or (loose.match(after) and not loose.match(drafted)):
+                    self.fail(f"{text!r} reads {said!r}, shown as {after!r}")
+        self.assertGreater(checked, 2000)
+
+    def test_floor_text_faults_on_the_draft_path(self):
+        # The same rows through the real draft, the offered Apply and a new analysis after it: the line reads right before
+        # and after, and its quantity, match and price are those of the plain line.
+        def drafted(text, quantity, project, staff):
+            reply = self.fake_ai({**project, "staff_booth_size": staff}, carpet_quantity=quantity)
+            reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword=keyword)
+            reply["line_items"][0].update(description=text, pricing_keyword=keyword)
+            result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides" if staff["booth_area_sqm"]
+                                                          else "Booth is 8m x 12m, 2 open sides"), reply)
+            self.assertIn("quote_basis_sections", result, f"the draft is blocked: {result.get('error_code')}")
+            return result, result["known_details_size_proposal"]["applied"]
+
+        def facts(draft):
+            line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
+            row = next(row for row in draft["line_items"] if row["source_basis_line_id"] == "carpet")
+            return line["text"], (webapp.parse_float_or_none(line["quantity"]), line["unit"], float(row["quantity"]), row["status"],
+                                  row.get("catalog_unit_price"))
+
+        eight_by_nine = {"booth_width": 8, "booth_depth": 9}
+        ten_by_twenty = {"booth_width": 10, "booth_depth": 20}
+        name = "[ sqm synthetic carpet tile ] - "
+        cases = (
+            # text, matched, the AI's booth, (text before Apply, after it with "96 sqm", after it with "8m x 12m")
+            ("synthetic carpet tile + underlay", True, eight_by_nine, (f"{name}+ underlay",) * 3),
+            ("synthetic carpet tile & underlay, 72 sqm", True, eight_by_nine,
+             (f"{name}& underlay, 72 sqm", f"{name}& underlay, 96 sqm", f"{name}& underlay, 96 sqm")),
+            ("Raised floor (72m2)", False, eight_by_nine, ("Raised floor (72sqm)", "Raised floor (96 sqm)", "Raised floor (96 sqm)")),
+            ("Raised floor 72m\u00b2, edge 12m^2", False, eight_by_nine,
+             ("Raised floor 72sqm, edge 12sqm", "Raised floor 96 sqm, edge 12sqm", "Raised floor 96 sqm, edge 12sqm")),
+            ("Raised floor with a 2m x 1m2 desk", False, eight_by_nine, ("Raised floor with a 2m x 1m2 desk",) * 3),
+            ("[8m x 9m]", False, eight_by_nine, ("8m x 9m", "(96 sqm)", "8m x 12m")),
+            ("[8m x 9m] - raised floor", False, eight_by_nine, ("raised floor",) * 3),
+            ("Raised floor, hall 1,200 sqm", False, ten_by_twenty, ("Raised floor, hall 1,200 sqm",) * 3),
+            ("Raised floor (8m W x 9m D), 72 sqm", False, eight_by_nine,
+             ("Raised floor (8m W x 9m D), 72 sqm", "Raised floor 96 sqm", "Raised floor (8m x 12m), 96 sqm")),
+            ("8m x 9m / 72 sqm raised floor", False, eight_by_nine,
+             ("8m x 9m / 72 sqm raised floor", "raised floor", "8m x 12m / 96 sqm raised floor")),
+            ("8m wide x 9m deep x L-shaped ramp", False, eight_by_nine,
+             ("8m wide x 9m deep x L-shaped ramp", "(96 sqm) x L-shaped ramp", "8m x 12m x L-shaped ramp")),
+            ("8m x 9m + ramp", False, eight_by_nine, ("8m x 9m + ramp", "(96 sqm) + ramp", "8m x 12m + ramp")),
+        )
+        for text, matched, project, expected in cases:
+            keyword = CARPET if matched else ""
+            quantity = project["booth_width"] * project["booth_depth"]
+            for staff, after in ((staff_reply(area=96), expected[1]), (staff_reply(width=8, depth=12), expected[2])):
+                with self.subTest(text=text, after=after):
+                    before, applied = (facts(draft) for draft in drafted(text, quantity, project, staff))
+                    price = ("matched", 14.40) if matched else ("unmatched", None)
+                    self.assertEqual(before, (expected[0], (quantity, "sqm", quantity, *price)))
+                    self.assertEqual(applied, (after, (96, "sqm", 96, *price)))
+        # A matched line that says nothing but its size keeps its match.
+        for text in ("8m x 9m +", "8m W x 9m D"):
+            with self.subTest(text=text):
+                keyword = CARPET
+                before, applied = (facts(draft) for draft in drafted(text, 72, eight_by_nine, staff_reply(area=96)))
+                self.assertEqual(before, (f"{name}{text}", (72, "sqm", 72, "matched", 14.40)))
+                self.assertEqual(applied, (name[:-3], (96, "sqm", 96, "matched", 14.40)))
+
+    def test_an_area_in_a_catalogue_name_stays_as_the_catalogue_writes_it(self):
+        parsed = {"quote_basis_sections": [{"lines": [{"text": "Stage kit 12m2 with 72m2 carpet"}, "note 72m2"]}],
+                  "line_items": [{"description": "Stage kit 12m2 with 72m2 carpet"}]}
+        catalogue = {"kit": {"description": "Stage kit", "aliases": ["Stage kit 12 m2 (12M2)"], "sale_unit_price": 5}}
+        written = webapp.with_areas_in_sqm(parsed, catalogue, 72)
+        self.assertEqual(written["quote_basis_sections"][0]["lines"][0]["text"], "Stage kit 12m2 with 72sqm carpet")
+        self.assertEqual(written["line_items"][0]["description"], "Stage kit 12m2 with 72sqm carpet")
 
     def test_floor_line_text_after_apply_never_blocks_the_draft(self):
         # PR 622 G2 M1, L1, L2 on the real draft path: the reviewer's shapes draft, offer Apply and draft again after it,
