@@ -13,8 +13,31 @@ const reader = fileURLToPath(new URL("../read_quote_files.py", import.meta.url))
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const money = (value) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
-// PDF writers split a line into words differently, so printed lines are compared without their spaces.
-const printed = (text) => text.replace(/\s+/g, "");
+// Everything in a quote's files but its header, project number, payment terms and prices. A file that holds anything else,
+// an internal cost or a note say, fails. Each page of the price table repeats the currency.
+const restOfFile = (kind, { notes }, tablePages) => [
+  "Synthetic Quote Company | Singapore", ...Array(tablePages).fill("SGD"),
+  "The above quote excludes:", "Organiser Admin Fees", "Connection fees for electrical fittings",
+  "Power sockets which can be directly ordered with connection fees with the organiser",
+  "Note:", ...notes.map((note, index) => `${index + 1}.00 ${note}`),
+  "Synthetic Quote Company", "_".repeat(29), "Synthetic Signatory", "Synthetic Title", "Date:",
+  "We accept the quotation amount and the terms", "_".repeat(37), "Person in charge", "Company name & stamp", "Date:",
+  ...(kind === "xlsx" ? ["Swooshz Quote Generator", "Swooshz Quote Generator"] : []), // the workbook's own properties
+];
+// The words of one list that the other does not have. Files are compared by word, as PDF writers break lines differently.
+const missingFrom = (list, other) => {
+  const words = (texts) => texts.join(" ").split(/\s+/).filter(Boolean);
+  const left = words(other);
+  return words(list).filter((word) => { const index = left.indexOf(word); if (index >= 0) left.splice(index, 1); return index < 0; });
+};
+// What was typed, if these are its lines in a file: where words wrap, the typed text has a space or, inside a long word, nothing.
+// Other words are given back as the file has them.
+const unwrapped = (lines, typed) => {
+  const pieces = lines.map((line) => String(line).trim());
+  return new RegExp(`^${pieces.map((piece) => piece.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(" ?")}$`).test(typed) ? typed : pieces.join(" ");
+};
+// A date as the PDF prints it, from the number of days Excel keeps.
+const excelDate = (days) => new Date(Date.UTC(1899, 11, 30 + days)).toLocaleDateString("en-GB", { day: "2-digit", month: "long", year: "numeric", timeZone: "UTC" });
 
 // The AI's reply for a list of lines: { id, section, text, quantity, unit, keyword }. No keyword: not in the reference.
 export function cannedDraft(lines, { project = { booth_width: 6, booth_depth: 6 }, profile = "" } = {}) {
@@ -173,12 +196,18 @@ export class QuoteFlow {
     same([shown.cards.Subtotal, shown.cards[totalLabel], shown.status], ["SGD " + subtotal, "SGD " + total, status], "Output does not show the expected totals");
   }
 
-  // The quote as the server saved it: its rows, and the file it keeps is the one staff just opened.
-  async checkSaved(rows, kind, bytes) {
+  // The quote as the server saved it: its rows with their prices, its totals, and the file it keeps is the one staff just
+  // opened.
+  async checkSaved({ rows, subtotal, tax, total }, kind, bytes) {
     const response = await this.page.request.get(`${this.run.server.baseUrl}/api/quote-sessions/${await this.quoteId()}`);
     const saved = (await response.json()).quote_session;
-    same(saved.draft_state.outputRows.map((row) => [row.section, row.description, `${Number(row.quantity)} ${row.unit}`]), rows.map((row) => row.slice(0, 3)),
-      "the saved quote does not hold the expected rows");
+    // An Included line is saved with no price and an amount of 0, one to be priced later with neither.
+    const price = (row) => row.price_mode === "Included" && row.effective_unit_price === undefined && row.amount === 0 ? ["Included", "Included"]
+      : row.effective_unit_price === undefined && row.amount === "" ? ["-", "Price to be discussed"]
+        : [row.effective_unit_price, row.amount].map((value) => typeof value === "number" ? money(value) : value);
+    same(saved.draft_state.outputRows.map((row) => [row.section, row.description, `${Number(row.quantity)} ${row.unit}`, ...price(row)]), rows, "the saved quote does not hold the expected rows and prices");
+    const { commercials } = saved;
+    same([commercials.subtotal, commercials.tax_amount, commercials.grand_total].map(money), [subtotal, tax, total], "the saved quote does not hold the expected totals");
     same([saved.exports[kind].sha256, saved.exports[kind].stale], [createHash("sha256").update(bytes).digest("hex"), false], `the saved ${kind} file is not the one opened`);
   }
 
@@ -211,50 +240,51 @@ export class QuoteFlow {
     return response.body();
   }
 
-  // The whole quote: the screen, then the Excel and PDF made from it, hold the same rows, amounts and totals.
+  // The whole quote: the screen, the saved quote, then the Excel and PDF made from it, hold the same rows, amounts and totals.
+  // expected also has details (what was typed for the customer, see buildToBasis), pages (the printed pages) and tablePages
+  // (those the price table runs over, 1 if left out).
   async checkQuote(expected) {
     await this.checkOutput(expected);
-    const { rows, subtotal, tax, total } = expected;
-    const excelBytes = await this.excel();
-    await this.checkSaved(rows, "xlsx", excelBytes);
-    const excel = await this.readFile("xlsx", excelBytes);
+    for (const [kind, open] of [["xlsx", () => this.excel()], ["pdf", () => this.pdf()]]) {
+      const bytes = await open();
+      await this.checkSaved(expected, kind, bytes);
+      this.checkFile(kind, await this.readFile(kind, bytes), expected);
+    }
+  }
+
+  // One file as the customer reads it, each cell on its own: a position never runs into the quantity beside it.
+  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1 }) {
+    const name = kind === "xlsx" ? "Excel" : "PDF";
+    same(read.unexpected, [], `the ${name} file holds something the app never puts there`);
     const amount = (value) => {
-      if (typeof value !== "number") return value;
+      if (kind === "pdf" || typeof value !== "number") return value;
       assert(Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, "an Excel amount is not whole cents", value);
       return money(value);
     };
-    same(excel.rows.map((row) => [row.description, row.quantity, amount(row.amount)]), rows.map(([, words, quantity, , value]) => [words, quantity, value]),
-      "the Excel file does not hold the expected rows");
-    // Each section heading, numbered in order: "1.0 Synthetic Floors".
+    // Each section heading, numbered in order ("1.0 Synthetic Floors"), and its lines below it (1.1, 1.2).
     const sections = [...new Set(rows.map(([section]) => section))];
-    const headings = sections.map((section, index) => `${index + 1}.0 ${section}`);
-    same(excel.sections.map(({ position, title }) => `${position} ${title}`), headings, "the Excel file does not hold the expected section headings");
+    const positions = rows.map(([section], index) => `${sections.indexOf(section) + 1}.${rows.slice(0, index + 1).filter((row) => row[0] === section).length}`);
+    same(read.sections.map(({ position, title }) => `${position} ${title}`), sections.map((section, index) => `${index + 1}.0 ${section}`),
+      `the ${name} file does not hold the expected section headings`);
+    same(read.rows.map((row, index) => [row.position, row.quantity, row.unit, unwrapped(row.description, rows[index]?.[1]), amount(row.amount)]),
+      rows.map(([, words, quantity, , value], index) => [positions[index], ...quantity.split(/ (.*)/, 2), words, value]), `the ${name} file does not hold the expected rows`);
     const totals = [["Total", subtotal], ["GST 9%", tax], ["Total including GST", total]];
-    same(excel.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, "SGD"]), "the Excel file does not hold the expected totals");
-    assert(excel.totals.every((row) => row.formula), "an Excel total is not a formula", excel.totals);
-    const pdfBytes = await this.pdf();
-    await this.checkSaved(rows, "pdf", pdfBytes);
-    const pdf = await this.readFile("pdf", pdfBytes);
-    const start = pdf.lines.findIndex((line) => printed(line).startsWith("Pos.Quantity"));
-    const end = pdf.lines.findIndex((line, index) => index > start && printed(line) === printed(`Total ${subtotal} SGD`));
-    assert(start >= 0 && end > start, "the PDF has no price table with the expected subtotal", pdf.lines);
-    // A quote line prints as "1.2 10 sqm ...": its position, quantity, words and amount. A section heading is "1.0 ...".
-    // A wide quantity wraps, so its unit prints on the line below, kept here after a "|".
-    const table = [];
-    for (const line of pdf.lines.slice(start + 1, end).map(printed)) {
-      if (/^\d+\.\d/.test(line)) table.push(line);
-      else if (table.length) table[table.length - 1] += "|" + line;
+    same(read.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, "SGD"]), `the ${name} file does not hold the expected totals`);
+    if (kind === "xlsx") {
+      same(read.logos, [this.run.logo], "the Excel file does not hold the company's logo alone");
+      same(read.totals.map((row) => row.covers), [positions, ["Total"], ["Total", "GST 9%"]], "an Excel total's formula does not cover every row");
+      same(read.totals.map((row) => amount(row.recalculated)), [subtotal, tax, total], "an Excel total's formula gives another amount");
     }
-    same(table.filter((line) => /^\d+\.0/.test(line)), headings.map(printed), "the PDF does not hold the expected section headings");
-    const printedRows = table.filter((line) => /^\d+\.[1-9]/.test(line));
-    const expectedRows = rows.map(([section, words, quantity, , value], index) => {
-      const position = `${sections.indexOf(section) + 1}.${rows.slice(0, index + 1).filter((row) => row[0] === section).length}`;
-      const [number, unit] = quantity.split(" ");
-      const wrapped = printed(`${position} ${number} ${words} ${value}`) + "|" + unit;
-      return printedRows[index] === wrapped ? wrapped : printed(`${position} ${quantity} ${words} ${value}`);
-    });
-    same(printedRows, expectedRows, "the PDF does not hold the expected rows");
-    same(pdf.lines.slice(end, end + 3).map(printed), totals.map(([label, value]) => printed(`${label} ${value} SGD`)), "the PDF does not hold the expected totals");
+    same(read.header.map((value) => typeof value === "number" ? excelDate(value) : value),
+      [details.customer, "Synthetic address", "Attention:", "Synthetic Reviewer", "Synthetic Lead", details.printedDate, details.project],
+      `the ${name} file does not hold the expected customer, date and project in their places`);
+    same(unwrapped(read.project_number, details.projectNumber), details.projectNumber, `the ${name} file does not show the project number`);
+    same(read.terms.map(([number, lines], index) => [number, unwrapped(lines, details.terms[index])]),
+      details.terms.map((term, index) => [`${index + 1}.00`, term]), `the ${name} file does not hold the payment terms`);
+    same(read.pages, pages, `the ${name} file does not have the expected pages`);
+    const found = read.other.map(String);
+    const rest = restOfFile(kind, details, tablePages);
+    same({ extra: missingFrom(found, rest), missing: missingFrom(rest, found) }, { extra: [], missing: [] }, `the ${name} file holds what a customer should not see, or misses something`);
   }
 
   // An admin, in a browser of their own, changes one cost in Settings, Pricing Reference, Manage.
