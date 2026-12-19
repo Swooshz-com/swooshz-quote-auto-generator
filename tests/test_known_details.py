@@ -780,6 +780,31 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "Carpet 72 sq. m": ("Carpet 96 sqm", "Carpet 96 sqm"),
             "Carpet 72m^2": ("Carpet 96 sqm", "Carpet 96 sqm"),
             "Carpet 72 sqmetres": ("Carpet 96 sqm", "Carpet 96 sqm"),
+            # PR 641 G2 M1: a sign or digits touching the size never join the new one into another number, which the
+            # server would refuse ("-96 sqm") or the customer would read ("1.96 sqm").
+            "-8m x 9m carpet, 72 sqm": ("- 96 sqm carpet, 96 sqm", "-8m x 12m carpet, 96 sqm"),
+            "+8m x 9m carpet, 72 sqm": ("+ 96 sqm carpet, 96 sqm", "+8m x 12m carpet, 96 sqm"),
+            "-8m x 9m 72 sqm carpet": ("- 96 sqm carpet", "-8m x 12m 96 sqm carpet"),
+            "-8m x 9m carpet": ("- 96 sqm carpet", "-8m x 12m carpet"),
+            "Carpet -8m x 9m": ("Carpet - 96 sqm", "Carpet -8m x 12m"),
+            "\u22128m x 9m carpet, 72 sqm": ("\u2212 96 sqm carpet, 96 sqm", "\u22128m x 12m carpet, 96 sqm"),
+            "-(8m x 9m) 72 sqm carpet": ("-(96 sqm) 96 sqm carpet", "-(8m x 12m) 96 sqm carpet"),
+            "1,8m x 9m carpet, 72 sqm": ("1, 96 sqm carpet, 96 sqm", "1,8m x 12m carpet, 96 sqm"),
+            "Hall 1.(8m x 9m) 72 sqm": ("Hall 1.(96 sqm) 96 sqm", "Hall 1.(8m x 12m) 96 sqm"),
+            "Hall 1,(8m x 9m) 72 sqm": ("Hall 1,(96 sqm) 96 sqm", "Hall 1,(8m x 12m) 96 sqm"),
+            "-72m2 carpet, 8m x 9m": ("- 96 sqm carpet, 96 sqm", "- 96 sqm carpet, 8m x 12m"),
+            "8m x 9m carpet, hall 1,72 sqm": ("96 sqm carpet, hall 1,72 sqm", "8m x 12m carpet, hall 1,72 sqm"),
+            # PR 641 G2 M2: where an area in square brackets would read as a catalogue name, it goes in round ones.
+            "[72 sqm] 8m x 9m - grey carpet": ("(96 sqm) - grey carpet", "[96 sqm] 8m x 12m - grey carpet"),
+            "[72 sqm] 8m x 9m": ("(96 sqm)", "[96 sqm] 8m x 12m"),
+            "8m x 9m [72 sqm] - grey carpet": ("(96 sqm) - grey carpet", "8m x 12m [96 sqm] - grey carpet"),
+            "72 sqm [72 sqm] - 8m x 9m grey carpet": ("96 sqm (96 sqm) - 96 sqm grey carpet",
+                                                      "96 sqm (96 sqm) - 8m x 12m grey carpet"),
+            "Carpet [72 sqm] 8m x 9m - grey": ("Carpet [96 sqm] - grey", "Carpet [96 sqm] 8m x 12m - grey"),
+            # PR 641 G2 L1: the end of a longer number is not the stated area.
+            "Hall 196 sqm 8m x 9m carpet": ("Hall 196 sqm 96 sqm carpet", "Hall 196 sqm 8m x 12m carpet"),
+            "Hall 1,096 sqm (8m x 9m) carpet": ("Hall 1,096 sqm (96 sqm) carpet", "Hall 1,096 sqm (8m x 12m) carpet"),
+            "Hall 8m x 9m 0.96 sqm mat": ("Hall 96 sqm 0.96 sqm mat", "Hall 8m x 12m 0.96 sqm mat"),
         }
         for text, (area_only, sides) in cases.items():
             for size, separator, expected in (("96 sqm", ", ", area_only), ("8m x 12m", " x ", sides)):
@@ -805,33 +830,41 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     self.assertNotRegex(json.dumps(value), r"m2|8mx9m|8m x 9m")
 
     def test_applied_size_never_takes_a_word_or_joining_mark_with_it(self):
-        # The rule over many wordings: every word, "+" and "&" of the AI's text is still there, the new size is too, and a
-        # leading count the server reads is the staff area.
+        # The rule over many wordings: every word, "+" and "&" of the AI's text is still there, the new size is too, the
+        # server reads the staff area or no count at the start, and no text becomes a catalogue reference.
         import itertools
 
         pairs = ("8m x 9m", "(8m x 9m)", "8 x 9 m2")
         areas = ("72 sqm", "[72 sqm]")
         joins = (" ", ", ", " - ", " = ", " + ", " / ", " & ", ": ", " for ", " laid over ", " (")
         things = ("grey carpet", "ramp", "1 lot laying", "96 nos tiles", "96.5 sqm mat")
-        for lead, first, second, third in itertools.product(("", "Skirting + "), joins, joins, range(3)):
+
+        def measured(text, quantity):
+            try:
+                return webapp.provider_row_measurement({"quantity": quantity, "unit": "sqm"}, text)
+            except webapp.AIModelOutputError:
+                return None
+
+        for lead, first, second, third in itertools.product(("", "Skirting + ", "-", "+", "1,"), joins, joins, range(3)):
             for pair, area, thing in itertools.product(pairs, areas, things):
                 parts = [pair, area]
                 parts.insert(third, thing)
                 text = f"{lead}{parts[0]}{first}{parts[1]}{second}{parts[2]}"
-                read = webapp.leading_quantity_prefix(text)
-                if read and (read["quantity"], read["unit"]) != (72, "sqm"):
+                if measured(text, 72) is None:
                     continue  # The AI's own count disagrees with its quantity: refused before any resize.
                 shown = webapp.rescaled_footprint_text(text, 72, 96, "96 sqm", ", ")
                 kept = re.findall(r"[^\W\d]\w*|[+&]|96\.5|\d+ (?:nos|lot)", shown.replace("96 sqm", ""))
                 wanted = re.findall(r"[^\W\d]\w*|[+&]|96\.5|\d+ (?:nos|lot)", text.replace(pair, "").replace(area, ""))
-                read = webapp.leading_quantity_prefix(shown)
-                if kept != wanted or "96 sqm" not in shown or (read and (read["quantity"], read["unit"]) != (96, "sqm")):
+                named = [webapp.bracketed_catalog_reference_parts(re.sub(r"^\d+ sqm[ ,;:.-]*", "", value)) for value in (text, shown)]
+                if kept != wanted or "96 sqm" not in shown or (named[1] and not named[0]) or measured(shown, 96) != (96, "sqm"):
                     self.fail(f"{text!r} reads {shown!r}")
 
     def test_a_bracket_after_a_catalogue_name_keeps_its_other_half(self):
         # Found by the PR 622 build: "synthetic carpet tile (72m2)" showed as "[ sqm synthetic carpet tile ] - 72m2)".
         for text, before, after in (
                 ("synthetic carpet tile (72m2)", "(72m2)", "(96 sqm)"),
+                # PR 641 G2 L1: the AI writes the whole name, unit too, with other marks in it.
+                ("sqm synthetic carpet-tile (72m2)", "(72m2)", "(96 sqm)"),
                 ("synthetic carpet tile [72 sqm] grey", "[72 sqm] grey", "[96 sqm] grey"),
                 ("synthetic carpet tile - (8m x 9m, 72 sqm) grey", "(8m x 9m, 72 sqm) grey", "(96 sqm) grey"),
                 ("synthetic carpet tile, grey", "Grey", "Grey")):
@@ -871,6 +904,19 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "Carpet flooring 72 sqm for 8m x 9m": ("Carpet flooring 96 sqm for 96 sqm", "Carpet flooring 96 sqm for 8m x 12m"),
             # PR 622 G2 L5: a count equal to the staff area in another unit is not the area.
             "8m x 9m, 96 nos tiles, 72 sqm": ("96 nos tiles, 96 sqm", "8m x 12m, 96 nos tiles, 96 sqm"),
+            # PR 641 G2 M1: a sign or digits touching the size blocked the draft.
+            "-8m x 9m carpet, 72 sqm": ("- 96 sqm carpet, 96 sqm", "-8m x 12m carpet, 96 sqm"),
+            "+8m x 9m carpet, 72 sqm": ("+ 96 sqm carpet, 96 sqm", "+8m x 12m carpet, 96 sqm"),
+            "-8m x 9m carpet (72 sqm)": ("- 96 sqm carpet (96 sqm)", "-8m x 12m carpet (96 sqm)"),
+            "-8m x 9m carpet - 72 sqm": ("- 96 sqm carpet - 96 sqm", "-8m x 12m carpet - 96 sqm"),
+            "-8m x 9m raised platform, 72 sqm": ("- 96 sqm raised platform, 96 sqm", "-8m x 12m raised platform, 96 sqm"),
+            "-(8m x 9m) 72 sqm carpet": ("-(96 sqm) 96 sqm carpet", "-(8m x 12m) 96 sqm carpet"),
+            "1,8m x 9m carpet, 72 sqm": ("1, 96 sqm carpet, 96 sqm", "1,8m x 12m carpet, 96 sqm"),
+            "1.(8m x 9m) 72 sqm carpet": ("1.(96 sqm) 96 sqm carpet", "1.(8m x 12m) 96 sqm carpet"),
+            # PR 641 G2 M2: an area alone in square brackets lost the line its match, or kept the old area.
+            "[72 sqm] 8m x 9m - grey carpet": ("(96 sqm) - grey carpet", "[96 sqm] 8m x 12m - grey carpet"),
+            "[72 sqm] 8m x 9m - 72 nos tiles": ("(96 sqm) - 72 nos tiles", "[96 sqm] 8m x 12m - 72 nos tiles"),
+            "72 sqm [72 sqm] - 8m x 9m grey carpet": ("(96 sqm) - 96 sqm grey carpet", "(96 sqm) - 8m x 12m grey carpet"),
         }
         sizes = (
             ("Booth is 96 sqm, 2 open sides", staff_reply(area=96), {"booth_size": "96 sqm", "booth_area_sqm": "96"}),

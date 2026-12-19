@@ -27873,7 +27873,7 @@ def rescaled_footprint_text(
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
     lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
     # A stated area of the old size takes the new one, written in sqm (customer text never says m2).
-    pattern = rf"(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
+    pattern = rf"(?<![\d.])(?<!\d,){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
     text = re.sub(pattern, f"{format_dimension(new_area)} sqm", prefix["text"] if prefix else value, flags=re.IGNORECASE)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
     words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
@@ -27922,6 +27922,8 @@ BOOTH_PAIR_HEIGHT_RE = re.compile(
 WRITTEN_SIZE_MARK = "\x00"
 # Marks that can stand between a size and the same size said again. Not "+" or "&": they add a second thing.
 REPEATED_SIZE_MARKS = r"[\s,;:=\-\u2013\u2014/|@]*"
+# Signs and dashes that would make a size written right after them a number below or above it: "-8m x 9m" as "-96 sqm".
+SIZE_SIGNS = r"+\-\u2212\u2013\u2014"
 
 
 def booth_size_said_once(text: str, size: str, area: float) -> str:
@@ -27931,7 +27933,12 @@ def booth_size_said_once(text: str, size: str, area: float) -> str:
     second one ends its phrase ("Carpet 96 sqm, 96 sqm"). Either may stand alone in its own brackets. Anywhere else
     the size stays, even if the line then says it twice: leaving it out could take a joining mark or leave a word
     pointing at nothing, and no count behind it ever moves to the front, where the server reads the line's quantity.
+
+    The server also reads the start of a text as a signed count or a "[name] -": a new area never joins a sign or
+    digits before it ("- 96 sqm", not "-96 sqm"), and stands in round brackets where "[96 sqm]" would be the name.
     """
+    written = rf"{re.escape(format_dimension(area))} sqm"
+    text = re.sub(rf"((?<!\w)[{SIZE_SIGNS}]|\d,(?={WRITTEN_SIZE_MARK}))(?={WRITTEN_SIZE_MARK}?{written})", r"\1 ", text)
     if size == booth_size_label(None, None, area):
         def alone(what: str) -> str:
             return rf"(?:{what}|\(\s*{what}\s*\)|\[\s*{what}\s*\]|\{{\s*{what}\s*\}})"
@@ -27939,11 +27946,16 @@ def booth_size_said_once(text: str, size: str, area: float) -> str:
         marked = alone(WRITTEN_SIZE_MARK + re.escape(size))
         stated = alone(rf"(?<![\d.,{WRITTEN_SIZE_MARK}]){re.escape(format_dimension(area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}")
         ends = r"(?=\s*(?:$|[,;.)\]}]))"
-        text = re.sub(rf"(?<!\w){marked}(?:[\s=]*(?={stated})|{REPEATED_SIZE_MARKS}(?={stated}{ends}))", "", text,
-                      flags=re.IGNORECASE)
+        # Not after a word, sign or "1.": the stated area would take the place of the size left out and join it.
+        text = re.sub(rf"(?<![\w{SIZE_SIGNS}])(?<!\d[.,]){marked}(?:[\s=]*(?={stated})|{REPEATED_SIZE_MARKS}(?={stated}{ends}))",
+                      "", text, flags=re.IGNORECASE)
         text = re.sub(rf"({stated})(?:[\s=]*{marked}(?!\w)|{REPEATED_SIZE_MARKS}{marked}{ends})", r"\1", text,
                       flags=re.IGNORECASE)
-    return text.replace(WRITTEN_SIZE_MARK, "")
+    text = text.replace(WRITTEN_SIZE_MARK, "")
+    counted = leading_quantity_prefix(text)
+    if bracketed_catalog_reference_parts(counted["text"] if counted else text):
+        text = re.sub(rf"\[\s*({written})\s*\]", r"(\1)", text)
+    return text
 
 
 def with_booth_size_pairs_replaced(

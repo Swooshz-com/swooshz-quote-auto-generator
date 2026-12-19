@@ -216,6 +216,8 @@ class AppliedBoothSizeTextTest(unittest.TestCase):
             "Booth footprint 6m x 6m, 93m2, corner": "Booth footprint 93 sqm, corner",
             "Booth size 6m x 6m = 36 square metres": "Booth size 93 sqm",
             "Booth footprint 36 sq. metres (6m x 6m)": "Booth footprint 93 sqm",
+            # PR 641 G2 M1: a sign touching the size does not make the new one a negative area, which is refused.
+            "-6m x 6m booth footprint, 36 m2": "- 93 sqm booth footprint, 93 sqm",
             # Words between the two keep both.
             "Booth footprint 6m x 6m, totalling 36 m2": "Booth footprint 93 sqm, totalling 93 sqm",
         }
