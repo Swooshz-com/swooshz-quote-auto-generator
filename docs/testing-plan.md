@@ -329,9 +329,11 @@ commit SHA of the same action, so Dependabot updates still pass).
   whose legs all passed (a run with a leg over its budget is never green),
   download their `python-test-report-N` artifacts, and write each file's slowest
   `seconds` over those runs into `tests/test-times.json`, with the run ids in
-  `source`. Never copy one run's numbers: the same file can take 350 s in one run
-  and 600 s in the next (`tests/test_runtime_privilege_contract.py`), and a plan
-  made from a fast run puts a leg near its budget in a slow one. A leg's planned
+  `source`. Never copy one run's numbers: the same file took 350 s in one run
+  and 600 s in the next (`tests/test_runtime_privilege_contract.py`, before it got
+  faster), and a plan made from a fast run puts a leg near its budget in a slow
+  one. A file that was split or made faster takes its times only from runs since
+  then, named in `source`. A leg's planned
   seconds are then what it takes when all its files are slow together. A new
   test file runs without being measured; measure it when a leg nears its budget.
 - Tests that read the local test server wait up to `LOCAL_READ_LIMIT_SECONDS`
