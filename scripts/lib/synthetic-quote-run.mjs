@@ -3,6 +3,7 @@
 import { signIn } from "../internal-password-browser-test.mjs";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "../synthetic-browser-boundary.mjs";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -260,7 +261,9 @@ export class SyntheticQuoteRun {
       await page.locator("#loadPresetButton").click();
       await page.locator("#confirmProfileLoadButton").click();
     }
-    await page.locator("#headerLogoInput").setInputFiles({ name: this.name + "-logo.png", mimeType: "image/png", buffer: await this.png(page, 240, 96) });
+    const logo = await this.png(page, 240, 96);
+    this.logo = createHash("sha256").update(logo).digest("hex"); // the only picture the customer's Excel may hold
+    await page.locator("#headerLogoInput").setInputFiles({ name: this.name + "-logo.png", mimeType: "image/png", buffer: logo });
     const company = [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"],
       ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]];
     for (const [selector, value] of company) await page.locator(selector).fill(value);

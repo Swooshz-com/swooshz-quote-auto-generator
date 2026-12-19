@@ -35,8 +35,10 @@ const SERVICES = (pill) => ({
 // still print a number with no words beside it.
 const DETAILS = { customer: "Synthetic Customer", project: "Synthetic Project", projectNumber: "SQ-E2E-1", date: "2026-03-02", printedDate: "02 March 2026",
   terms: ["50% synthetic deposit on confirmation", "Balance before handover"], notes: ["Prices hold for 30 days"] };
-const OTHER_DETAILS = { customer: "Another Synthetic Customer", project: "Second Synthetic Project", projectNumber: "SQ-E2E-2", date: "2026-04-15", printedDate: "15 April 2026",
-  terms: ["Full synthetic payment in advance"], notes: ["Prices hold for 14 days"] };
+// A project number and a payment term that run over more than one line.
+const OTHER_DETAILS = { customer: "Another Synthetic Customer", project: "Second Synthetic Project", projectNumber: "SQ-E2E-2026-LONG-PROJECT-NUMBER-0002",
+  date: "2026-04-15", printedDate: "15 April 2026", notes: ["Prices hold for 14 days"],
+  terms: ["Full synthetic payment is due on written confirmation of this quotation and before any production or booking of venue services starts on site by the appointed contractor"] };
 
 // A quote of three printed pages: [words, quantity, unit, unit price, amount] under each section, priced
 // from the reference. 1.1 with 36 sqm and 1.13 with 6 sqm read alike unless each is read as its own cell.
