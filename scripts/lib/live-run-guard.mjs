@@ -133,11 +133,10 @@ class Call {
     return {};
   }
 
-  // The quote a body is about, where the server reads it. Any other place it looks must agree.
+  // The quote a body is about, where the server reads it. Any other quote a body names is checked by namesOnlyOwnQuotes.
   quoteId(body) {
     const inner = isObject(body.quote_session) ? body.quote_session.session_id : body.session_id;
     if (typeof inner !== "string" || !QUOTE_ID.test(inner)) this.refuse("no quote named where the server reads it");
-    if (body.session_id !== undefined && body.session_id !== inner) this.refuse("two quote ids that disagree");
     return inner;
   }
 

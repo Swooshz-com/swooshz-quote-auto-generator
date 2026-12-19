@@ -124,7 +124,12 @@ by each run.
    `toolkit env run`: the live read-only check (8.4) and, with the owner's OK
    for that release (8.2), the feature run on live (8.6). So the values never
    pass through a chat or a command line, and the rehearsal's synthetic logins
-   never reach live.
+   never reach live. The feature run also uses a test staff sign-in, which the
+   owner adds to live and to the credential store the same way, under
+   `SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL` and
+   `SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD`. Nothing else reads it. Until
+   it is there, the run records the staff lines `NOT RUN`; it never uses the
+   admin sign-in for them.
 8. An R2 token with Object Read only on live's bucket, in the laptop
    credential store under the `live-r2-readonly` entry names in the map. Only
    the copy script reads it. The owner creates it.
@@ -608,7 +613,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **Agent UAT.** The agent signs in to the copy in a browser as the owner
      would (the owner's email and `SWOOSHZ_SQAG_REHEARSAL_UAT_LOGIN_PASSWORD`)
      and runs every line of the [release UAT checklist](internal-uat.md) on
-     the copy, plus this release's own UAT steps, and records each with one
+     the copy, plus this release's own UAT steps. `scripts/live-feature-run.mjs`
+     runs the lines it has steps for, exactly as 8.6 does on live; it needs an
+     OK of its own for the copy's host and the copy's `--db-guard` record, and
+     signs in with `SQAG_REHEARSAL_LOGIN_EMAIL`, `SQAG_REHEARSAL_LOGIN_PASSWORD`
+     and, for staff, `SQAG_REHEARSAL_STAFF_LOGIN_EMAIL` and
+     `SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD`. The agent does the rest by hand. It
+     records each line with one
      of the checklist's results (pass, known and planned, fail, not run or
      not applicable) before the owner is asked. A failure goes back to the
      builder and blocks the release when no open task's plan covers it and
@@ -658,14 +669,31 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      > 5. It puts live back to the version before if the live check, that run
      >    or your own test on live fails. These known failures do not count:
      >    <each, with its task>.
+     > 6. The live run signs in as two people: your saved admin sign-in and the
+     >    test staff sign-in.
      >
-     > Reply "UAT pass <short>", or tell me what failed or which of the five
+     > Reply "UAT pass <short>", or tell me what failed or which of the six
      > you do not approve.
 
    - **UAT pass line.** Live waits for the owner's typed `UAT pass <short>`
      in the acting thread. Nothing else counts as the pass. Record it on the
      release's task. It is never a standing OK: each release asks again. If
-     the owner leaves out any of the five, do not switch until that is settled.
+     the owner leaves out any of the six, do not switch until that is settled.
+   - **The run's OK.** Once the owner has typed the pass, the same comment that
+     records it also carries one fixed line, alone on its line, which the
+     feature run reads back from GitHub before it opens a browser:
+
+     `LIVE-RUN-OK v1 release=<full commit> host=<host> roles=admin+staff ai_cap_usd=<cap> high_quality=<yes or no> expires=<time like 2026-12-31T23:59:59Z>`
+
+     Write the same facts in an OK file outside the repository:
+     `{"schema": "sqag-live-run-ok/v1", "record": "<comment id>",
+     "release_commit": "<full commit>", "host": "<host>", "roles": "admin+staff",
+     "ai_cap_usd": <cap>, "high_quality": false, "expires_at": "<time>"}`. The
+     run does not start unless both say the same, the comment holds the line
+     once, and it ends within 24 hours of that comment. No script writes either
+     one. The copy of live and live are two hosts, so each needs
+     its own comment and file; the one for the copy is recorded before the agent
+     UAT, under the owner's OK for paid AI (prerequisite 10).
    - **UAT fail.** The fix goes back to the builder. The next candidate
      replaces the image on the same copy: set its `REHEARSAL_IMAGE_ID`,
      redeploy and run 8.1's walk and checks again, then this step again.
@@ -779,14 +807,40 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    done only when the feature run that passed on the copy has also passed on
    live, and then the owner's own test (owner, INT-SQAG-202612170004). Run it
    as soon as 8.4 and 8.5 keep the candidate, inside the OK of 8.2.
-   - **How:** a browser run of 8.2's agent UAT, not the `seed` and `verify`
-     profiles: they write, so they refuse live, and that check is never worked
-     around. `toolkit env run` starts the run's own browser script with the
-     live sign-in of prerequisite 7, as in 8.4, so the agent never sees it.
+   - **How:** `scripts/live-feature-run.mjs`, the same script as on the copy
+     (8.2), not the `seed` and `verify` profiles: they write, so they refuse
+     live, and that check is never worked around. Do not write another script
+     for a release: its own UAT steps go in a file given with `--steps`, whose
+     steps pass through the same guard. `toolkit env run` starts it with the two
+     sign-ins of prerequisite 7, as in 8.4, so the agent never sees them:
+
+     ```powershell
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs run --ok "<OK file>" --steps "<this release's steps file>"
+     ```
+
+     Leave out the two staff names while that sign-in does not exist, and
+     `--steps` when the release has none. The script must be as it is in the
+     release, or as it is on main. It checks the host, the app version and who
+     is signed in, and with which role, before its first write.
+   - **What stops it:** its browser has no network of its own. Every request is
+     judged and sent by one guard, which refuses a write that is not to one of
+     the run's own items and then stops the run. Exit code 0 is a pass, 1 a
+     failure or something left behind, 2 a run that did not start.
+   - **If it was stopped half way** (a crash, a closed laptop), run the line it
+     printed first. It needs no OK, works after a rollback too, and can be run
+     again until it reports nothing left:
+
+     ```powershell
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs clean --run "_logs\live-run\<tag>\items.jsonl"
+     ```
    - **What runs:** every line of the [release UAT checklist](internal-uat.md),
-     plus this release's own UAT steps. Left out, each recorded `NOT RUN` with
-     its reason and where it last passed: the lines marked "On the copy only",
-     and those that need a sign-in or workspace live does not have.
+     plus this release's own UAT steps. The script's result file
+     (`_logs/live-run/<tag>/result.json`, and `lines.md` to read) has every line
+     for each of its roles. A line it has no step for is `NOT RUN`, never a pass:
+     the agent does it by hand on this run's made-up items, or records where it
+     last passed. Left out, each recorded `NOT RUN` with its reason and where it
+     last passed: the lines marked "On the copy only", and those that need a
+     sign-in or workspace live does not have.
    - **Made-up items only:** the run makes its own quotes, pricing reference,
      template and profile, named `TEST - live check` with the run's tag (the
      checklist's `UAT ...` names stand for these), and keeps a list of them.
