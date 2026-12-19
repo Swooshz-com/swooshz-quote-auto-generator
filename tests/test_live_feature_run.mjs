@@ -63,7 +63,7 @@ class MadeUpApp {
 async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false, app = new MadeUpApp() } = {}) {
   const file = path.join(work, `items-${files += 1}.jsonl`);
   const items = RunItems.create(file, { tag: TAG, host: HOST, release: RELEASE });
-  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: HOST, aiCapUsd: cap, highQuality, ends: Date.now() + 60000 });
+  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: HOST, aiCapUsd: cap, highQuality, ends: Date.now() + 600000 });
   const ledger = path.join(work, `ledger-${files}.json`);
   const budget = cap ? new AiBudget({ ok: true, capUsd: cap }) : null;
   const ai = new RunAi({ ok, budget, file: ledger, wait: async () => {} });
@@ -83,7 +83,7 @@ async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false
     app.items[kind].set(OWN[kind], { name: kind === "quote" ? undefined : `${NAME} ${kind}` });
   }
   if (state === "STOPPED") guard.stop("test");
-  if (state === "CLEAN" || state === "ENDED") guard.startCleanUp();
+  if (state === "CLEAN" || state === "ENDED") await guard.startCleanUp();
   if (state === "ENDED") guard.end();
   return run;
 }
@@ -318,7 +318,7 @@ test("an item is changed or deleted only under the sign-in that made it", async 
 
   // In clean-up the staff sign-in deletes its own. The admin sign-in may only when that one cannot.
   const working = await theirs();
-  working.guard.startCleanUp();
+  await working.guard.startCleanUp();
   working.app.items.quote.set(FRESH, {});
   await assert.rejects(ask(working, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
   (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH, undefined, { seat: "staff" })).answered(403, {});
@@ -327,7 +327,7 @@ test("an item is changed or deleted only under the sign-in that made it", async 
   assert.equal(working.items.find("quote", FRESH).state, "gone");
 
   const away = await theirs();
-  away.guard.startCleanUp();
+  await away.guard.startCleanUp();
   away.guard.close(away.staff);
   away.app.items.quote.set(FRESH, { viewOnly: true });
   await ask(away, "DELETE", "/api/quote-sessions/" + FRESH);
@@ -337,7 +337,7 @@ test("an item is changed or deleted only under the sign-in that made it", async 
   const planned = await ready();
   (await ask(planned, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, { seat: "staff" })).unanswered();
   planned.app.items.quote.set(FRESH, { viewOnly: true });
-  planned.guard.startCleanUp();
+  await planned.guard.startCleanUp();
   planned.guard.close(planned.staff);
   await assert.rejects(ask(planned, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
 });
@@ -356,7 +356,7 @@ test("R6: the wrong person, role or app version on either sign-in stops the run 
       assert.ok(results.some((result) => result.status === "rejected"), `${seat}: ${what}`);
       run.items.saveBefore({ quote: [], price_list: [], profile: [], template: [] }, "standard");
       assert.throws(() => run.guard.start(), RefusedWrite);
-      assert.throws(() => run.guard.startCleanUp(), RefusedWrite);
+      await assert.rejects(run.guard.startCleanUp(), RefusedWrite);
       await refused(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
       assert.ok(!run.guard.stopReason.includes("@"), "the reason names no account");
     }
@@ -646,7 +646,7 @@ class MadeUpSite {
 // A run of the guard against that site, in its own browser, signed in and started.
 async function browsing(site, { state = "RUN" } = {}) {
   const items = RunItems.create(path.join(work, `browser-${files += 1}.jsonl`), { tag: TAG, host: HOST, release: RELEASE });
-  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: new URL(site.base).host, aiCapUsd: 0, highQuality: false, ends: Date.now() + 60000 });
+  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: new URL(site.base).host, aiCapUsd: 0, highQuality: false, ends: Date.now() + 600000 });
   const guard = new LiveRunGuard({ baseUrl: site.base, ok, items, ai: new RunAi({ ok }), seats: { admin: { email: mail("owner") } }, appHash: createHash("sha256").update("app").digest("hex") });
   const browser = await LiveRunBrowser.launch(chromium, guard);
   const window = await browser.open("admin");
@@ -854,7 +854,7 @@ test("a write is sent once; when its page goes away first, clean-up still finds 
     release();
     await quiet(500);
     assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);
-    run.guard.startCleanUp();
+    await run.guard.startCleanUp();
     const [entry] = run.items.left();
     assert.equal(entry.id, FRESH);
     assert.equal(await run.window.send("DELETE", `/api/quote-sessions/${FRESH}`), 200);

@@ -74,7 +74,9 @@ class Call {
   }
 
   // Any field, at any depth, that names a quote must name one of the run's own. This only ever refuses.
-  async namesOnlyOwnQuotes(body, also = null) {
+  // newToo is for the routes that save nothing: Duplicate Quote checks its rows under the copy's new id before it
+  // saves the copy, so an id that no quote has, before the run or now, is let through there.
+  async namesOnlyOwnQuotes(body, also = null, { newToo = false } = {}) {
     const ids = new Set();
     const look = (value) => {
       if (Array.isArray(value)) value.forEach(look);
@@ -86,7 +88,10 @@ class Call {
       }
     };
     look(body);
-    for (const id of ids) await this.own("quote", id);
+    for (const id of ids) {
+      const isNew = newToo && typeof id === "string" && QUOTE_ID.test(id) && !this.items.existed("quote", id) && !this.items.find("quote", id);
+      if (!isNew || (await this.window.reader.item("quote", id))) await this.own("quote", id);
+    }
   }
 
   // The run's item as it stands once an answer still on its way has come back.
@@ -124,7 +129,7 @@ class Call {
   }
 
   async savesNothing() {
-    await this.namesOnlyOwnQuotes(this.json());
+    await this.namesOnlyOwnQuotes(this.json(), null, { newToo: true });
     return {};
   }
 
@@ -270,6 +275,8 @@ export class LiveRunGuard {
   #windows = [];
 
   // seats: { admin: { email }, staff: { email } } as configured; a seat left out is recorded as not available.
+  // appHash is null only for clean-up after an earlier run, which must also work once live was rolled back; such a
+  // guard can never start a run.
   constructor({ baseUrl, ok, items, ai, seats, appHash }) {
     if (new URL(baseUrl).origin !== baseUrl || new URL(baseUrl).host !== ok.host) throw new RefusedWrite("the address is not the host in the OK");
     Object.assign(this, { baseUrl, ok, items, ai, appHash });
@@ -308,7 +315,7 @@ export class LiveRunGuard {
     const { who, appHash } = await window.reader.signedIn();
     const wrong = !sameText(who?.email, window.seat.email) ? "another account than the one set up"
       : who.role !== window.seat.role ? "another role than the one in the OK"
-        : appHash !== this.appHash ? "another version of the app than the release" : "";
+        : this.appHash !== null && appHash !== this.appHash ? "another version of the app than the release" : "";
     if (wrong || this.sealed) {
       this.sealed = true;
       this.stop(`the ${window.seat.name} sign-in is ${wrong || "closed"}`);
@@ -319,6 +326,7 @@ export class LiveRunGuard {
 
   start() {
     const signedIn = (name) => this.#windows.some((window) => window.seat.name === name && window.open);
+    if (this.appHash === null) throw new RefusedWrite("a clean-up cannot start a run");
     if (!this.items.before || !Object.keys(this.seats).every(signedIn)) throw new RefusedWrite("the run cannot start before every sign-in and the list of earlier items are checked");
     this.#go("RUN", ["CLOSED"]);
   }
@@ -328,7 +336,14 @@ export class LiveRunGuard {
     if (["CLOSED", "RUN"].includes(this.state)) this.state = "STOPPED";
   }
 
-  startCleanUp() { this.#go("CLEAN", ["CLOSED", "RUN", "STOPPED"]); }
+  // Clean-up begins once every write that was let out has its answer, or has none coming.
+  async startCleanUp() {
+    if (["CLOSED", "RUN"].includes(this.state)) this.state = "STOPPED";
+    await this.#turn;
+    await Promise.all(this.answers.values());
+    this.#go("CLEAN", ["STOPPED"]);
+  }
+
   end() { this.state = "ENDED"; }
 
   // A staff quote is the admin sign-in's to delete only in clean-up, only if this run's own staff sign-in made it,
@@ -357,6 +372,7 @@ export class LiveRunGuard {
       if (!row.check) throw new RefusedWrite(row.why);
       if (!row.states.includes(this.state) || (this.sealed && row.signedIn)) throw new RefusedWrite(`not allowed while the run is ${this.state}`);
       if (row.signedIn && !window.open) throw new RefusedWrite("the sign-in has not been checked");
+      if (row.signedIn && this.state === "RUN" && Date.now() > this.ok.ends) throw new RefusedWrite("the OK has expired");
     };
     try {
       allowed();

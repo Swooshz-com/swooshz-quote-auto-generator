@@ -1,0 +1,29 @@
+// Runs scripts/live-feature-run.mjs against a made-up server on this machine, with a made-up OK comment and the page file
+// on disk as the release's. tests/test_live_feature_run.mjs uses it, and starts it as its own process to stop it half way.
+// usage: node tests/live_run_driver.mjs <settings.json>
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { liveFeatureRun } from "../scripts/live-feature-run.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const RELEASE = "a".repeat(40);
+
+// settings: { command: "run"|"clean", baseUrl, work, env, steps?, list?, cap? }
+export async function drive({ command, baseUrl, work, env, steps, list, cap = 1 }, print = console.log) {
+  const now = new Date(Math.floor(Date.now() / 1000) * 1000);
+  const stamp = (at) => at.toISOString().replace(".000Z", "Z");
+  const ok = { schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host: new URL(baseUrl).host, roles: "admin+staff", ai_cap_usd: cap, high_quality: false, expires_at: stamp(new Date(now.getTime() + 3600000)) };
+  const file = path.join(work, "ok.json");
+  fs.writeFileSync(file, JSON.stringify(ok));
+  const line = `LIVE-RUN-OK v1 release=${RELEASE} host=${ok.host} roles=admin+staff ai_cap_usd=${cap} high_quality=no expires=${ok.expires_at}`;
+  const argv = command === "clean" ? ["clean", "--run", list] : ["run", "--ok", file, ...(steps ? ["--steps", steps] : [])];
+  return liveFeatureRun([...argv, "--allow-loopback-http"], {
+    env: { ...env }, print, logs: path.join(work, "live-run"),
+    readComment: async () => ({ id: 12345, author_association: "MEMBER", created_at: stamp(now), body: `Made up.\n\n${line}\n` }),
+    releaseFiles: { requireReviewed: async () => "release", appHash: async () => createHash("sha256").update(fs.readFileSync(path.join(root, "webapp/static/app.js"))).digest("hex") },
+  });
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) process.exitCode = await drive(JSON.parse(fs.readFileSync(process.argv[2], "utf8")));

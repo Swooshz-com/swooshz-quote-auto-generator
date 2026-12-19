@@ -63,13 +63,14 @@ export class SeatReader {
     return kind === "quote" ? [] : (await this.#all(kind)).filter((item) => item.name === name);
   }
 
-  // Every item this sign-in can see, ids only. Settings need the admin sign-in.
+  // Every item this sign-in can see, ids only. Price lists and templates need the admin sign-in.
   async list({ settings }) {
-    const quote = (await this.#json("/api/quote-sessions")).quote_sessions.map((item) => item.session_id);
-    if (!settings) return { ids: { quote, price_list: [], profile: [], template: [] }, defaultTemplate: null };
-    const [lists, profiles, templates] = await Promise.all(["price_list", "profile", "template"].map((kind) => this.#all(kind)));
     const ids = (items) => items.map((item) => item.id);
-    return { ids: { quote, price_list: ids(lists), profile: ids(profiles), template: ids(templates) }, defaultTemplate: templates.find((item) => item.isDefault).id };
+    const quote = (await this.#json("/api/quote-sessions")).quote_sessions.map((item) => item.session_id);
+    const profile = ids(await this.#all("profile"));
+    if (!settings) return { ids: { quote, profile, price_list: [], template: [] }, defaultTemplate: null };
+    const templates = await this.#all("template");
+    return { ids: { quote, profile, price_list: ids(await this.#all("price_list")), template: ids(templates) }, defaultTemplate: templates.find((item) => item.isDefault).id };
   }
 }
 
