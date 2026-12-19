@@ -875,7 +875,9 @@ test("R11: an item that was there before and is gone is a failure only if this r
 test("R13: every step is for a line and role of the checklist, and a line without a step is never a pass", async () => {
   const file = path.join(root, "docs", "internal-uat.md");
   const checklist = await Checklist.read(file);
-  assert.equal(checklist.lines.size, 148);
+  const written = new Set([...fs.readFileSync(file, "utf8").matchAll(/^\| ([A-Z]{2,3}-\d{2}) \|/gm)].map(([, line]) => line));
+  assert.ok(written.size > 100);
+  assert.deepEqual([...checklist.lines].sort(), [...written].sort(), "a line of the checklist is not read");
   const steps = [...SIGNED_OUT_STEPS, ...SIGNED_IN_STEPS, ...CORE_STEPS, ...DELETE_STEPS, ...SIGN_OUT_STEPS];
   checklist.requireKnown(steps);
   for (const [seat, line] of [["admin", "QB-99"], ["staff", "PR-03"], ["each", "PR-02"], ["nobody", "QB-02"]]) {
