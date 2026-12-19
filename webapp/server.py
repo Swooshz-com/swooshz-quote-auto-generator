@@ -6892,7 +6892,7 @@ def normalize_pricing_authority(
     reference_authority: dict[str, Any] | None = None,
     quote_currency: str | None = None,
     catalog_item: dict[str, Any] | None = None,
-    catalog_items: list[dict[str, Any]] | None = None,
+    catalog_items: list[dict[str, Any]] | CatalogEvidence | None = None,
     catalog_evidence_descriptions: tuple[Any, ...] | list[Any] | None = None,
 ) -> dict[str, Any] | None:
     """Validate a persisted/client authority against the current row and catalog."""
@@ -6979,7 +6979,7 @@ def normalize_pricing_authority(
         if selected_catalog_id and not selected_catalog_id_matches:
             active_catalog_items = {
                 clean_text(candidate.get("id")): candidate
-                for candidate in catalog_items or []
+                for candidate in CatalogEvidence.of(catalog_items).items
                 if isinstance(candidate, dict) and clean_text(candidate.get("id"))
             }
             if selected_catalog_id in active_catalog_items:
@@ -7036,9 +7036,13 @@ def rebind_pricing_authority_context(
     reference_authority: dict[str, Any] | None = None,
     quote_currency: str | None = None,
     catalog_lookup: dict[str, dict[str, Any]] | None = None,
+    catalog_evidence: CatalogEvidence | None = None,
     catalog_evidence_descriptions: tuple[Any, ...] | list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Revalidate authority after a current-operation row display is normalised."""
+    """Revalidate authority after a current-operation row display is normalised.
+
+    A step that rebinds many rows passes its one `catalog_evidence` of the lookup's items.
+    """
     raw = row.get("pricing_authority") if isinstance(row.get("pricing_authority"), dict) else None
     if raw is None:
         return row
@@ -7063,7 +7067,7 @@ def rebind_pricing_authority_context(
         reference_authority=authority,
         quote_currency=quote_currency,
         catalog_item=catalog_item,
-        catalog_items=list(lookup.values()),
+        catalog_items=catalog_evidence or list(lookup.values()),
         catalog_evidence_descriptions=catalog_evidence_descriptions,
     )
     row["pricing_authority"] = normalized or build_pricing_authority("historical", row)
@@ -21744,6 +21748,7 @@ def normalize_owned_line_item(
     quote_currency: str | None = None,
     reference_authority: dict[str, Any] | None = None,
     catalog_lookup: dict[str, dict[str, Any]] | None = None,
+    catalog_evidence: CatalogEvidence | None = None,
     keep_blank: bool = False,
 ) -> dict[str, Any] | None:
     """One row as sent, its price checked; None for a row with no text, price or pricing keyword unless keep_blank."""
@@ -21797,13 +21802,13 @@ def normalize_owned_line_item(
         candidate = (catalog_lookup or {}).get(catalog_item_id)
         if isinstance(candidate, dict) and clean_text(candidate.get("id")) == catalog_item_id:
             catalog_item = candidate
-    catalog_items = list((catalog_lookup or {}).values())
+    catalog_evidence = catalog_evidence or CatalogEvidence(list((catalog_lookup or {}).values()))
     catalog_family_rejected = bool(
         catalog_item
         and catalog_line_contradicts_item(
             original_description,
             catalog_item,
-            catalog_items=catalog_items,
+            catalog_items=catalog_evidence,
         )
     )
     authority = normalize_pricing_authority(
@@ -21812,7 +21817,7 @@ def normalize_owned_line_item(
         reference_authority=reference_authority,
         quote_currency=quote_currency,
         catalog_item=catalog_item,
-        catalog_items=catalog_items,
+        catalog_items=catalog_evidence,
         catalog_evidence_descriptions=(original_description,),
     ) if raw_authority_present else None
     if authority is None:
@@ -21954,6 +21959,9 @@ def normalize_line_items(
     authority_currency = normalize_currency_label(reference_detail.get("currency"))
     authority_digest = reference_detail.get("digest_sha256") if isinstance(reference_detail.get("digest_sha256"), str) else ""
 
+    # Reading the quote's currency can read the whole reference: once for all the rows, when one needs it.
+    quote_currency = functools.cache(lambda: quote_currency_from_payload(payload))
+
     if keep_rows or (commercial_state.get("owned") and not provider_result):
         needs_catalog_validation = any(
             isinstance(raw, dict)
@@ -21970,6 +21978,7 @@ def normalize_line_items(
             if use_catalog and needs_catalog_validation
             else {}
         )
+        owned_catalog_evidence = CatalogEvidence(list(owned_catalog_lookup.values()))
         exchange_rate = quote_exchange_rate_from_payload(payload)
         return [
             item
@@ -21981,7 +21990,8 @@ def normalize_line_items(
                     exchange_rate=exchange_rate,
                     reference_authority=authority,
                     catalog_lookup=owned_catalog_lookup,
-                    quote_currency=quote_currency_from_payload(payload),
+                    catalog_evidence=owned_catalog_evidence,
+                    quote_currency=quote_currency(),
                     keep_blank=keep_rows,
                 )
             ]
@@ -21997,7 +22007,12 @@ def normalize_line_items(
         if use_catalog
         else {}
     )
-    catalog_items = list(catalog_lookup.values())
+    catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
+    actual_catalog_items = {
+        clean_text(candidate.get("id")): candidate
+        for candidate in catalog_evidence.items
+        if isinstance(candidate, dict) and clean_text(candidate.get("id"))
+    }
     reference_ids = pricing_reference_canonical_ids(catalog_lookup)
     items: list[dict[str, Any]] = []
     for raw in raw_items:
@@ -22132,9 +22147,9 @@ def normalize_line_items(
                 },
                 reference_authority=authority,
                 catalog_item=catalog_item,
-                catalog_items=catalog_items,
+                catalog_items=catalog_evidence,
                 catalog_evidence_descriptions=(original_description,),
-                quote_currency=quote_currency_from_payload(payload),
+                quote_currency=quote_currency(),
             )
             if incoming_authority is None:
                 catalog_item = None
@@ -22146,11 +22161,6 @@ def normalize_line_items(
             )
         else:
             if provider_result:
-                actual_catalog_items = {
-                    clean_text(candidate.get("id")): candidate
-                    for candidate in catalog_items
-                    if isinstance(candidate, dict) and clean_text(candidate.get("id"))
-                }
                 catalog_item = actual_catalog_items.get(pricing_keyword)
                 pricing_keyword_was_explicit = bool(pricing_keyword and catalog_item)
                 if catalog_item:
@@ -22186,7 +22196,7 @@ def normalize_line_items(
             and catalog_line_contradicts_item(
                 original_description,
                 catalog_item or catalog_item_for_family_admission,
-                catalog_items=catalog_items,
+                catalog_items=catalog_evidence,
             )
         )
         if catalog_item_rejected_for_contradiction:
@@ -22326,9 +22336,9 @@ def normalize_line_items(
                 item,
                 reference_authority=authority,
                 catalog_item=catalog_item,
-                catalog_items=catalog_items,
+                catalog_items=catalog_evidence,
                 catalog_evidence_descriptions=(original_description,),
-                quote_currency=quote_currency_from_payload(payload),
+                quote_currency=quote_currency(),
             )
             if (
                 normalized_authority is None
@@ -22340,8 +22350,9 @@ def normalize_line_items(
                     {**item, "pricing_authority": incoming_authority},
                     reference_authority=authority,
                     catalog_lookup=catalog_lookup,
+                    catalog_evidence=catalog_evidence,
                     catalog_evidence_descriptions=(original_description,),
-                    quote_currency=quote_currency_from_payload(payload),
+                    quote_currency=quote_currency(),
                 )
                 normalized_authority = rebound.get("pricing_authority")
         elif price_mode == "Included":
@@ -25005,6 +25016,7 @@ def line_items_with_resolved_basis_catalog(
     if not basis_catalog_lines_by_id and not basis_catalog_lines_by_description:
         return line_items
 
+    catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
     resolved_items: list[dict[str, Any]] = []
     for item in line_items:
         if not isinstance(item, dict):
@@ -25077,7 +25089,7 @@ def line_items_with_resolved_basis_catalog(
             catalog_line_contradicts_item(
                 evidence,
                 current_catalog_item,
-                catalog_items=list(catalog_lookup.values()),
+                catalog_items=catalog_evidence,
             )
             for evidence in current_evidence
             if clean_text(evidence)
@@ -25113,7 +25125,7 @@ def line_items_with_resolved_basis_catalog(
             and catalog_line_contradicts_item(
                 basis_line.get("text"),
                 catalog_item,
-                catalog_items=list(catalog_lookup.values()),
+                catalog_items=catalog_evidence,
             )
         ) or (
             clean_text(item.get("description"))
@@ -25121,7 +25133,7 @@ def line_items_with_resolved_basis_catalog(
                 item.get("description"),
                 basis_line.get("text"),
                 catalog_item,
-                catalog_items=list(catalog_lookup.values()),
+                catalog_items=catalog_evidence,
             )
         ):
             resolved_items.append(
@@ -25171,6 +25183,7 @@ def line_items_with_resolved_basis_catalog(
             rebind_pricing_authority_context(
                 next_item,
                 catalog_lookup=catalog_lookup,
+                catalog_evidence=catalog_evidence,
                 catalog_evidence_descriptions=(item.get("description"), basis_line.get("text")),
             )
         )
@@ -25365,6 +25378,7 @@ def line_items_aligned_to_quote_basis(
         text = catalog_reference or (bracketed[1] or bracketed[0] if bracketed else line.get("text"))
         return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
+    catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
     aligned: list[dict[str, Any]] = []
     for section in sections:
         if not isinstance(section, dict):
@@ -25445,7 +25459,7 @@ def line_items_aligned_to_quote_basis(
                 catalog_line_contradicts_item(
                     evidence,
                     catalog_item,
-                    catalog_items=list(catalog_lookup.values()),
+                    catalog_items=catalog_evidence,
                 )
                 for evidence in (line.get("text"), existing.get("description"))
                 if clean_text(evidence)
@@ -25535,6 +25549,7 @@ def line_items_aligned_to_quote_basis(
             next_item = rebind_pricing_authority_context(
                 next_item,
                 catalog_lookup=catalog_lookup,
+                catalog_evidence=catalog_evidence,
                 quote_currency=quote_currency,
                 catalog_evidence_descriptions=(line.get("text"), existing.get("description")),
             )
@@ -26244,6 +26259,7 @@ def line_items_with_confirmed_basis_selections(
     )
     basis_lines = [line for section in sections for line in section.get("lines") or [] if isinstance(line, dict)]
     source, reference_id, digest, currency = pricing_authority_reference_identity(authority)
+    catalog_evidence = CatalogEvidence(list(lookup.values()))
     result = []
     for item in line_items:
         source_id = safe_resource_id(item.get("source_basis_line_id"), "")
@@ -26274,9 +26290,9 @@ def line_items_with_confirmed_basis_selections(
                 or canonical_pricing_authority_unit(catalog_item_unit_hint(catalog_item)) != grant["catalog_unit"]
                 or not pricing_units_share_quantity_basis(ledger_view.source_unit(source_id) or original.get("unit"), unit)
                 or (clean_text(line.get("text")) and catalog_line_contradicts_item(
-                    line.get("text"), catalog_item, catalog_items=list(lookup.values())))
+                    line.get("text"), catalog_item, catalog_items=catalog_evidence))
                 or (clean_text(original.get("description")) and unresolved_detail_contradicts_selected_reference(
-                    original.get("description"), line.get("text"), catalog_item, catalog_items=list(lookup.values())))):
+                    original.get("description"), line.get("text"), catalog_item, catalog_items=catalog_evidence))):
             result.append(item)
             continue
         price = pricing_reference_sale_unit_price(catalog_item)
@@ -26506,6 +26522,7 @@ def pricing_selection_refusal(
     source_unit: str | None,
     catalog_item: dict[str, Any] | None,
     lookup: dict[str, dict[str, Any]],
+    catalog_evidence: CatalogEvidence | None = None,
 ) -> str:
     """Why the persisted row cannot take this catalogue item now ("" when it can)."""
     row = (view or {}).get("row")
@@ -26524,7 +26541,9 @@ def pricing_selection_refusal(
         return "ineligible"
     if not catalog_item or clean_text(catalog_item.get("id")) != item_id:
         return "not_in_catalogue"
-    return pricing_selection_compatibility_refusal(line, row, source_unit, catalog_item, CatalogEvidence(list(lookup.values())))
+    return pricing_selection_compatibility_refusal(
+        line, row, source_unit, catalog_item, catalog_evidence or CatalogEvidence(list(lookup.values())),
+    )
 
 
 def pricing_selection_compatibility_refusal(
@@ -26994,6 +27013,7 @@ def plan_pricing_selection_grants(
 ) -> tuple[list[dict[str, str]], bool]:
     views = pricing_ledger_draft_rows(draft)
     source, reference_id, digest, _currency = reference
+    catalog_evidence = CatalogEvidence(list(lookup.values()))
     outcomes = []
     changed = False
     now = time.time()
@@ -27002,7 +27022,7 @@ def plan_pricing_selection_grants(
         entry = ledger["rows"].setdefault(row_id, pricing_ledger_new_row())
         catalog_item = lookup.get(item_id)
         reason = reinclude_refusals.get(row_id) or pricing_selection_refusal(
-            request, views.get(row_id), entry.get("source_unit"), catalog_item, lookup,
+            request, views.get(row_id), entry.get("source_unit"), catalog_item, lookup, catalog_evidence,
         )
         if not reason and not (source and reference_id and PRICING_REFERENCE_DIGEST_RE.fullmatch(digest)):
             reason = "reference_changed"
@@ -27035,6 +27055,7 @@ def pricing_reinclude_refusals(
         "lineItems": payload.get("line_items"), "quoteBasisSections": payload.get("quote_basis_sections"),
     }, include_unlinked_lines=True)
     refusals = {}
+    catalog_evidence = CatalogEvidence(list(lookup.values()))
     source, reference_id, digest, _currency = reference
     saved_reference = existing.get("pricing_reference") or {}
     reference_changed = any(claim and claim != value for claim, value in (
@@ -27065,7 +27086,7 @@ def pricing_reinclude_refusals(
         ):
             refusals[row_id] = "reference_changed"
         else:
-            reason = pricing_selection_refusal(request, view, source_unit, catalog_item, lookup)
+            reason = pricing_selection_refusal(request, view, source_unit, catalog_item, lookup, catalog_evidence)
             if reason:
                 refusals[row_id] = reason
     return refusals
