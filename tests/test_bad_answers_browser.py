@@ -1,6 +1,6 @@
 """An answer that is not the app's own complete reply is a failure and keeps what staff had: Confirm pricing, Back to
 Dashboard deleting an unfinished quote, quote templates, company profiles, and pricing references with their template tag
-(#209).
+(#209). Where the server did the save or delete and only its answer was lost, the page reads the list and goes by it.
 Synthetic data and the mock AI only, no paid AI."""
 import os
 import subprocess
@@ -68,6 +68,17 @@ CHECKS = (
     'profileDeleteNotTaken:proxyJsonNotFound',
     'profileDeleteNotTaken:gateway502',
     'profileDeleteWorks',
+    'profileSavedAnswerLost:cut200',
+    'profileSavedAnswerLost:gateway502',
+    'profileSavedAnswerLost:dropped',
+    'profileDeletedAnswerLost:cut200',
+    'profileDeletedAnswerLost:gateway502',
+    'profileDeletedAnswerLost:dropped',
+    'profileSavedAnswerAndListLost',
+    'profileOverwrittenAnswerLost',
+    'profileDeletedAnswerAndListLost',
+    'profileOfTheSameNameIsNotThisSave',
+    'profileAlreadyGone',
     'referenceTagNotTaken:proxyPage200',
     'referenceTagNotTaken:emptyObject',
     'referenceTagNotTaken:cutShort',
@@ -94,6 +105,11 @@ CHECKS = (
     'referenceDeleteNotTaken:noList',
     'referenceDeleteNotTaken:listOnly',
     'referenceDeleteWorks',
+    'referenceDeletedAnswerLost:cut200',
+    'referenceDeletedAnswerLost:gateway502',
+    'referenceDeletedAnswerLost:dropped',
+    'referenceDeletedAnswerAndListLost',
+    'referenceAlreadyGone',
 )
 
 

@@ -29,6 +29,20 @@ async function keptAnalysis() {
     const after = await outcome(page);
     return { ok: limit.job === starts[1] && !pressed.confirmOpen && !FILES_CHANGED.test(pressed.popup) && basisArrived(after), detail: { limit, pressed, after } };
   }, { expectedStarts: 2 });
+  // An answer typed over in the questions is a change: the kept analysis, made from the old answer, is not used.
+  await testCase("reAnalyseInTheQuestionsReadsTheTypedAnswer", async (page, starts, sent) => {
+    const limit = await cases.answeredToLimit(page, "1 metre");
+    await page.locator("#basisReviewSurface [data-clarification-index]").first().fill("3 metres");
+    await page.locator("#analyseAgainButton").click();
+    await page.waitForFunction(() => !elements.analysisConfirmModal.hidden || state.lineItems.length, null, { timeout: 20000 });
+    const pressed = await outcome(page);
+    if (pressed.confirmOpen) await page.locator("#analysisConfirmStartButton").click();
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 });
+    await settled(page);
+    const answers = JSON.parse(sent.at(-1)).payload.blocking_clarification_questions.map((question) => question.answer);
+    return { ok: limit.job === starts[1] && pressed.confirmOpen && FILES_CHANGED.test(pressed.popup) && answers.join() === "3 metres"
+      && (await outcome(page)).lines.includes(line.id), detail: { limit, pressed, answers } };
+  }, { expectedStarts: 3 });
 
   // A refresh keeps the job when there is nothing to compare: one the earlier build started holds no digest of its
   // inputs, and a file whose content has not loaded yet cannot be told apart. The saved copy is changed as the page opens.
@@ -124,10 +138,11 @@ async function signInDuringAnAnalysis() {
 
 async function reMessages() {
   const replacement = { text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null };
+  const lineOf = (page, index = 0) => page.locator("#basisReviewSurface [data-revise-section]").nth(index);
   const openRe = async (page) => {
     await quoteReady(page);
     await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify(replacement));
-    await page.locator("#basisReviewSurface [data-revise-section]").first().click();
+    await lineOf(page).click();
     await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#basisChatPrompt").fill("should be red");
   };
@@ -159,19 +174,104 @@ async function reMessages() {
     const seen = await answered(page);
     return { ok: arrived(seen), detail: { seen } };
   }, { expectedStarts: 2, expectedCalls: 1 });
+  const UNREAD = /^The AI reply about "\[ sqm synthetic carpet tile \]" could not be read\. It may still be running\. .+ Code: RESULT_NOT_READY\.$/;
+  const popup = (page) => page.evaluate(() => (document.querySelector("#stepMessagePopup")?.hidden === false ? document.querySelector("#stepMessagePopup").innerText.trim() : ""));
+  // Whether staff can carry on: nothing runs, and these controls work.
+  const usable = (page) => page.evaluate(() => !appIsBusy()
+    && ["#sideNextButton", "#sideBackButton", "#analyseAgainButton", "#backToDashboardButton", "#settingsButton"].every((id) => !document.querySelector(id).disabled));
+  // The message is sent, the chat closed while its reply is awaited, and the status answers stay bad up to the limit.
+  const closedToLimit = async (page) => {
+    await page.route(JOB_STATUS, proxyPage(502));
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running", null, { timeout: 30000 });
+    await page.locator("#basisChatCloseButton").click();
+    await page.waitForFunction(() => document.querySelector("#stepMessagePopup")?.hidden === false || state.basisChat.completionNotice?.kind === "error", null, { timeout: 25000 }).catch(() => {});
+    const limit = { popup: await popup(page), usable: await usable(page), job: (await chat(page)).job };
+    await page.unroute(JOB_STATUS);
+    return limit;
+  };
+  const told = (limit) => UNREAD.test(limit.popup) && limit.usable && limit.job === "basis_chat";
+  // The chat is closed: the popup says so, the page works, and Re on that line shows the message and reads its reply.
+  await testCase("reAtTheLimitWithTheChatClosed:carryOnThenRe", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    if (limit.usable) {
+      await run.openPanel(page, "customer");
+      await run.openPanel(page, "basis");
+    }
+    await lineOf(page).click();
+    const after = await answered(page);
+    return { ok: told(limit) && arrived(after) && after.text.includes("should be red") && !await popup(page) && await usable(page), detail: { limit, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // Still no answer when it is checked again, now after a refresh: the page says so again and is free again.
+  await testCase("reAtTheLimitWithTheChatClosed:refreshedAndStillNoAnswer", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    await page.route(JOB_STATUS, proxyPage(502));
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#stepMessagePopup")?.hidden === false, null, { timeout: 40000 }).catch(() => {});
+    const again = { popup: await popup(page), usable: await usable(page), job: (await chat(page)).job };
+    await page.unroute(JOB_STATUS);
+    await lineOf(page).click();
+    const after = await answered(page);
+    return { ok: told(limit) && told(again) && arrived(after), detail: { limit, again, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // The quote changes first: staff are told the reply is not used, and a new message can be sent on the line.
+  const DROPPED = /^The reply to your last Re message was not used/;
+  const canSendAgain = async (page) => {
+    await lineOf(page).click();
+    await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
+    return page.evaluate(() => !elements.basisChatPrompt.disabled && !elements.basisChatSendButton.disabled && !state.activeJob);
+  };
+  await testCase("reAtTheLimitWithTheChatClosed:lineChanged", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    if (limit.usable) await run.tag(page, line.id, "Exclude");
+    const said = await popup(page);
+    return { ok: told(limit) && DROPPED.test(said) && await canSendAgain(page), detail: { limit, said } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // Re-Analyse takes its place: the page stays locked while that runs, as always, and its result arrives.
+  await testCase("reAtTheLimitWithTheChatClosed:reAnalysed", async (page) => {
+    await openRe(page);
+    const limit = await closedToLimit(page);
+    const release = await cases.holdStatus(page);
+    if (limit.usable) await cases.reAnalyse(page);
+    const said = await popup(page);
+    await page.waitForFunction(() => state.activeJob?.phase === "running", null, { timeout: 30000 });
+    const locked = !await usable(page);
+    release();
+    await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+    await settled(page);
+    const after = await outcome(page);
+    return { ok: told(limit) && DROPPED.test(said) && locked && after.lines.includes(line.id) && !after.job && await canSendAgain(page), detail: { limit, said, locked, after } };
+  }, { expectedStarts: 3, expectedCalls: 2 });
+  // Re on another line would drop the kept message without a word, so it names the line to check first.
+  await testCase("reAtTheLimitWithTheChatClosed:anotherLine", async (page) => {
+    const two = reply();
+    two.raw.quote_basis_sections[0].lines.push({ ...two.raw.quote_basis_sections[0].lines[0], id: "counter", text: "nos. synthetic counter", quantity: 1, unit: "nos", pricing_keyword: "" });
+    await run.setScenario(two);
+    try { await openRe(page); } finally { await run.setScenario(reply()); }
+    const limit = await closedToLimit(page);
+    await lineOf(page, 1).click();
+    const other = { popup: await popup(page), open: await page.locator("#basisChatOverlay.is-open").isVisible() };
+    if (other.open) await page.locator("#basisChatCloseButton").click();
+    await lineOf(page).click();
+    const after = await answered(page);
+    return { ok: told(limit) && !other.open && /"\[ sqm synthetic carpet tile \]".+Press Re on that line first/.test(other.popup) && arrived(after), detail: { limit, other, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
   // No answer up to the limit: the chat says so and keeps the job, and a refresh reads the reply. Nothing is sent again.
   await testCase("reKeepsItsJob:atTheLimitThenRefresh", async (page) => {
     await openRe(page);
     await page.route(JOB_STATUS, proxyPage(502));
     await page.locator("#basisChatSendButton").click();
-    await page.waitForFunction(() => /Refresh the page to check it again/.test(elements.basisChatMessages.innerText)
+    await page.waitForFunction(() => /The AI reply about .+ could not be read/.test(elements.basisChatMessages.innerText)
       || state.basisChat.completionNotice?.kind === "error", null, { timeout: 60000 });
-    const limit = await chat(page);
+    const limit = { ...await chat(page), usable: await usable(page), canSend: await page.locator("#basisChatSendButton").isEnabled() };
     await page.unroute(JOB_STATUS);
     await page.reload();
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
     const after = await answered(page);
-    return { ok: limit.job === "basis_chat" && !limit.typing && /Code: RESULT_NOT_READY\./.test(limit.text) && arrived(after), detail: { limit, after } };
+    return { ok: limit.job === "basis_chat" && limit.usable && !limit.canSend && !limit.typing && /Code: RESULT_NOT_READY\./.test(limit.text) && arrived(after), detail: { limit, after } };
   }, { expectedStarts: 2, expectedCalls: 1 });
   // Refreshed before the start was answered, and the first lookup meets a server error.
   await testCase("reKeepsItsJob:lookupAfterRefresh", async (page) => {

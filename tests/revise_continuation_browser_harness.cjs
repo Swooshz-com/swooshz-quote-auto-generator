@@ -65,6 +65,7 @@ function selectedBasisLine() { return state.quoteBasisSections[0].lines[state.ba
 function currentBrowserRecoveryScope() { return state.browserRecoveryScope; }
 function activeJobMaxAgeMs() { return 600000; }
 function syncControlStates() {}
+function renderMessages() {}
 function saveSessionState() {}
 function appendBasisChatMessage() {}
 function appendBasisChatTyping() { return null; }
@@ -107,7 +108,6 @@ eval([
   "ACTIVE_JOB_CLOCK_SKEW_MS", "BASIS_CHAT_PROPOSAL_ORIGIN_VERSION", "BASIS_CHAT_LINEAGE_VERSION", "BASIS_CHAT_OPERATION_VERSION",
   "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE", "ERROR_CODES",
   "BASIS_CHAT_REPLY_UNUSABLE_CODE", "BASIS_CHAT_REPLY_UNUSABLE_MESSAGE", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE",
-  "BASIS_CHAT_UNREAD_MESSAGE",
 ].map(extractConst).join("\n").replace(/^const /gm, "var "));
 eval(source.slice(source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES"), source.indexOf("]);", source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES")) + 3).replace(/^const /, "var "));
 eval([
@@ -121,7 +121,7 @@ eval([
   "basisChatOriginIsCurrent", "canonicalBasisChatLineage", "newBasisChatLineage", "basisChatLineageIsCurrent",
   "canonicalBasisChatAuthorityOwner", "basisChatIsoTimestamp", "canonicalBasisChatOperation",
   "basisChatOperationIsCurrent", "canonicalBasisChatJobResponse", "bindBasisChatServerOperation",
-  "invalidateBasisChatAuthority", "installBasisChatOwner", "completeBasisChatOwner", "finishBasisChatNotice",
+  "basisChatIsKept", "invalidateBasisChatAuthority", "installBasisChatOwner", "completeBasisChatOwner", "finishBasisChatNotice",
   "basisChatProposalAlias", "setBasisChatBusy", "canonicalTargetOnlyBasisChatProposal", "setBasisChatProposal",
   "normalizeServerBasisChatProposal", "pollBasisChatOperation", "buildAiBasisChatResponse", "handleBasisChatSubmit",
   "basisChatPayload", "basisChatFriendlyError", "genericFailureMessage", "errorReferenceFrom", "errorCodeFrom", "withErrorCode", "failureMessage",

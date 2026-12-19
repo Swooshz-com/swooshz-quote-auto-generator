@@ -10,6 +10,7 @@ from tests import test_webapp as fixtures
 
 CHECKS = (
     'reAnalyseInTheQuestionsUsesTheKeptAnalysis',
+    'reAnalyseInTheQuestionsReadsTheTypedAnswer',
     'refreshKeepsAJobItCannotCompare:jobWithoutDigest',
     'refreshKeepsAJobItCannotCompare:fileNotToldApart',
     'signInKeepsTheAnalysis:whileItRuns',
@@ -20,6 +21,11 @@ CHECKS = (
     'reKeepsItsJob:gateway502',
     'reKeepsItsJob:proxyPage200',
     'reKeepsItsJob:lostStartAnswer',
+    'reAtTheLimitWithTheChatClosed:carryOnThenRe',
+    'reAtTheLimitWithTheChatClosed:refreshedAndStillNoAnswer',
+    'reAtTheLimitWithTheChatClosed:lineChanged',
+    'reAtTheLimitWithTheChatClosed:reAnalysed',
+    'reAtTheLimitWithTheChatClosed:anotherLine',
     'reKeepsItsJob:atTheLimitThenRefresh',
     'reKeepsItsJob:lookupAfterRefresh',
     'savesStayUnderTheLimit',

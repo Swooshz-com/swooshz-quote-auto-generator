@@ -23445,6 +23445,9 @@ eval([
   "applySavedCompanyProfileProfile",
   "isPlainObject",
   "ownAnswer",
+  "profileDetailsKey",
+  "profileSaveAttempt",
+  "finishProfileSave",
   "saveNamedCompanyProfile",
   "confirmProfileNameSave",
   "normalizeImportedCompanyProfile",
@@ -23659,6 +23662,9 @@ eval([
   "applySavedCompanyProfileProfile",
   "isPlainObject",
   "ownAnswer",
+  "profileDetailsKey",
+  "profileSaveAttempt",
+  "finishProfileSave",
   "saveNamedCompanyProfile",
 ].map(extractFunction).join("\n"));
 
@@ -24865,6 +24871,7 @@ eval([
   "jsonFromResponse",
   "isPlainObject",
   "ownAnswer",
+  "deleteJson",
   "deleteRepoPricingReference",
 ].map(extractFunction).join("\n"));
 
