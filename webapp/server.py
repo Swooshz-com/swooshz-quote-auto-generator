@@ -155,6 +155,7 @@ from webapp.basis_confirmation import BasisConfirmation, BasisConfirmationRules
 from webapp.quote_outcome import QuoteOutcomeBuilder, QuoteOutcomeRules, outcome_counts
 from webapp.quote_engine import (
     PreparedDraftMedia,
+    CatalogEvidence,
     QuoteDraftRunner,
     best_catalog_item_for_basis_line,
     bracketed_catalog_reference_parts,
@@ -24117,6 +24118,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             continue
         exact_catalog_items_by_id.setdefault(clean_text(item.get("id")), item)
     exact_catalog_items = list(exact_catalog_items_by_id.values())
+    catalog_evidence = CatalogEvidence(exact_catalog_items)
 
     def catalog_item_for_pricing_keyword(keyword: Any) -> dict[str, Any] | None:
         normalized_keyword = clean_text(keyword)
@@ -24275,7 +24277,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             catalog_line_contradicts_item(
                 evidence,
                 catalog_item,
-                catalog_items=exact_catalog_items,
+                catalog_items=catalog_evidence,
             )
             for evidence in evidence_descriptions
             if clean_text(evidence)
@@ -24286,13 +24288,13 @@ def quote_basis_sections_with_catalog_exact_lines(
                 source_item.get("description"),
                 line.get("text"),
                 catalog_item,
-                catalog_items=exact_catalog_items,
+                catalog_items=catalog_evidence,
             )
             if reviewed_selection and not catalog_item_for_pricing_keyword(source_item.get("pricing_keyword"))
             else catalog_line_contradicts_item(
                 source_item.get("description"),
                 catalog_item,
-                catalog_items=exact_catalog_items,
+                catalog_items=catalog_evidence,
             )
             for source_item in associated_source_items
             if clean_text(source_item.get("description"))
@@ -24374,7 +24376,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             return "unit_review_required"
         selected = {**line, "text": f"[ {clean_text(item.get('description'))} ] - {clean_text(line.get('text'))}"}
         return pricing_selection_compatibility_refusal(
-            selected, row, next(iter(measured_units), None), item, exact_catalog_items_by_id,
+            selected, row, next(iter(measured_units), None), item, catalog_evidence,
         )
 
     def possible_catalog_items_for_line(line: dict[str, Any], section: dict[str, Any]) -> list[dict[str, Any]]:
@@ -24700,7 +24702,7 @@ def quote_basis_sections_with_catalog_exact_lines(
                 if not catalog_line_contradicts_item(
                     line.get("text"),
                     item,
-                    catalog_items=exact_catalog_items,
+                    catalog_items=catalog_evidence,
                 ):
                     apply_catalog_item_metadata(
                         line,
@@ -26503,7 +26505,7 @@ def pricing_selection_refusal(
         return "ineligible"
     if not catalog_item or clean_text(catalog_item.get("id")) != item_id:
         return "not_in_catalogue"
-    return pricing_selection_compatibility_refusal(line, row, source_unit, catalog_item, lookup)
+    return pricing_selection_compatibility_refusal(line, row, source_unit, catalog_item, CatalogEvidence(list(lookup.values())))
 
 
 def pricing_selection_compatibility_refusal(
@@ -26511,7 +26513,7 @@ def pricing_selection_compatibility_refusal(
     row: dict[str, Any],
     source_unit: str | None,
     catalog_item: dict[str, Any],
-    lookup: dict[str, dict[str, Any]],
+    catalog_evidence: CatalogEvidence,
 ) -> str:
     """Shared candidate/Confirm checks, including explicit selection's low-overlap waiver."""
     if pricing_reference_sale_unit_price(catalog_item) is None:
@@ -26520,10 +26522,9 @@ def pricing_selection_compatibility_refusal(
     if not all(pricing_units_share_quantity_basis(unit, catalog_unit)
                for unit in (source_unit if source_unit is not None else row.get("unit"), row.get("unit"), line.get("unit"))):
         return "unit_review_required"
-    catalog_items = list(lookup.values())
-    if (clean_text(line.get("text")) and catalog_line_contradicts_item(line.get("text"), catalog_item, catalog_items=catalog_items)) or (
+    if (clean_text(line.get("text")) and catalog_line_contradicts_item(line.get("text"), catalog_item, catalog_items=catalog_evidence)) or (
         clean_text(row.get("description")) and unresolved_detail_contradicts_selected_reference(
-            row.get("description"), line.get("text"), catalog_item, catalog_items=catalog_items)):
+            row.get("description"), line.get("text"), catalog_item, catalog_items=catalog_evidence)):
         return "contradiction"
     return ""
 
