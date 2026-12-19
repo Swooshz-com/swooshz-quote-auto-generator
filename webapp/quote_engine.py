@@ -6,8 +6,10 @@ catalogue and validate pricing authority before applying any calculated price.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import cached_property
 import math
 import re
 from typing import Any
@@ -419,21 +421,6 @@ def catalog_item_identity_key(item: dict[str, Any] | None) -> str:
     return clean_text(item.get("id")) if isinstance(item, dict) else ""
 
 
-def catalog_items_grouped_by_identity_key(
-    catalog_items: list[dict[str, Any]] | None,
-    selected_item: dict[str, Any] | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    values = [*(catalog_items or []), selected_item]
-    for item in values:
-        if not isinstance(item, dict):
-            continue
-        item_id = catalog_item_identity_key(item)
-        if item_id:
-            grouped.setdefault(item_id, []).append(item)
-    return {item_id: grouped[item_id] for item_id in sorted(grouped)}
-
-
 def catalog_family_tokens(value: Any) -> set[str]:
     tokens = catalog_inference_tokens(value)
     normalized_unit = normalize_pricing_unit(infer_unit_prefix(value))
@@ -455,186 +442,286 @@ def catalog_family_token_sequence(value: Any) -> tuple[str, ...]:
     return tuple(sequence)
 
 
-def catalog_family_alternative_sequences(items: list[dict[str, Any]]) -> list[tuple[str, ...]]:
-    alternatives = {
-        sequence
-        for item in items
-        for family in catalog_item_object_families(item)
-        for sequence in [catalog_family_token_sequence(family)]
-        if sequence
-    }
-    return sorted(alternatives)
+class CatalogRowEvidence:
+    """One catalogue row's own names, words and object families, each worked out once when first needed."""
+
+    def __init__(self, item: dict[str, Any]):
+        self.item = item
+
+    @cached_property
+    def identity(self) -> str:
+        return catalog_item_identity_key(self.item)
+
+    @cached_property
+    def reference_keys(self) -> frozenset[str]:
+        return frozenset(
+            comparable_catalog_description_key_without_leading_unit(value)
+            for value in catalog_reference_values(self.item)
+        )
+
+    @cached_property
+    def reference_words(self) -> frozenset[tuple[str, ...]]:
+        return frozenset(tuple(key.split()) for key in self.reference_keys) - {()}
+
+    @cached_property
+    def inference_tokens(self) -> frozenset[str]:
+        return frozenset(
+            token
+            for value in catalog_inference_values(self.item)
+            for token in catalog_inference_tokens(value)
+        )
+
+    @cached_property
+    def families(self) -> frozenset[frozenset[str]]:
+        sequences = map(catalog_family_token_sequence, catalog_item_object_families(self.item))
+        return frozenset(frozenset(sequence) for sequence in sequences if sequence)
+
+
+class DetailFamilyEvidence:
+    """How one detail's words meet every object family of a catalogue, read once for all its rows."""
+
+    def __init__(
+        self,
+        families: frozenset[frozenset[str]],
+        detail_tokens: frozenset[str],
+        full_detail_tokens: frozenset[str],
+    ):
+        self.detail_tokens = detail_tokens
+        # Families the detail names in full, then the others by the words they share with it.
+        self.named = {family for family in families if family <= full_detail_tokens}
+        self.partly_named: dict[frozenset[str], set[frozenset[str]]] = {}
+        self.partly_named_by_word: dict[tuple[frozenset[str], str], set[frozenset[str]]] = {}
+        for family in families - self.named:
+            shared = family & detail_tokens
+            if not shared:
+                continue
+            self.partly_named.setdefault(shared, set()).add(family)
+            for word in family:
+                self.partly_named_by_word.setdefault((shared, word), set()).add(family)
+
+    def names_other_family(self, own: frozenset[frozenset[str]], *, selected_reference_established: bool) -> bool:
+        """Whether the detail points at a family that is not one of the selected row's own."""
+        if not self.named <= own:
+            return True
+        for shared, families in self.partly_named.items():
+            if any(family <= self.detail_tokens and shared <= family for family in own):
+                continue
+            for family in own:
+                if shared <= family:
+                    continue
+                if shared & family:
+                    related = not families <= own
+                else:
+                    # An established reference also relates families through words the detail left out.
+                    related = selected_reference_established and any(
+                        not self.partly_named_by_word.get((shared, word), set()) <= own
+                        for word in family
+                    )
+                if related:
+                    return True
+        return False
+
+
+class CatalogEvidence:
+    """One catalogue's wording, so that judging a line against every row reads the catalogue once.
+
+    A matching step builds it from the rows it was given and drops it when the step ends: nothing
+    reaches another quote, workspace or version of a pricing reference. The rows must not change
+    while it is in use.
+    """
+
+    def __init__(self, catalog_items: list[dict[str, Any]] | None = None):
+        self._supplied = bool(catalog_items)
+        self._rows = {id(item): CatalogRowEvidence(item) for item in catalog_items or [] if isinstance(item, dict)}
+        self._wording: dict[tuple[Callable[[Any], Any], str], Any] = {}
+        self._details: dict[tuple[frozenset[str], frozenset[str]], DetailFamilyEvidence] = {}
+
+    @classmethod
+    def of(cls, catalog_items: list[dict[str, Any]] | CatalogEvidence | None) -> CatalogEvidence:
+        return catalog_items if isinstance(catalog_items, cls) else cls(catalog_items)
+
+    def __bool__(self) -> bool:
+        return self._supplied
+
+    def row(self, item: dict[str, Any]) -> CatalogRowEvidence:
+        # A row from elsewhere, such as a quote line, can change between calls, so it is not kept.
+        return self._rows.get(id(item)) or CatalogRowEvidence(item)
+
+    def read(self, work: Callable[[Any], Any], value: Any) -> Any:
+        """One of this module's wording functions applied to a text, once per text. Never change the answer."""
+        text = str(value or "")
+        key = (work, text)
+        if key not in self._wording:
+            self._wording[key] = work(text)
+        return self._wording[key]
+
+    @cached_property
+    def _identified_rows(self) -> list[CatalogRowEvidence]:
+        return [row for row in self._rows.values() if row.identity]
+
+    @cached_property
+    def _ids_by_key(self) -> dict[str, set[str]]:
+        ids: dict[str, set[str]] = {}
+        for row in self._identified_rows:
+            for key in row.reference_keys:
+                ids.setdefault(key, set()).add(row.identity)
+        return ids
+
+    @cached_property
+    def _ids_by_words(self) -> dict[tuple[str, ...], set[str]]:
+        ids: dict[tuple[str, ...], set[str]] = {}
+        for row in self._identified_rows:
+            for words in row.reference_words:
+                ids.setdefault(words, set()).add(row.identity)
+        return ids
+
+    @cached_property
+    def _name_lengths(self) -> set[int]:
+        return {len(words) for words in self._ids_by_words}
+
+    @cached_property
+    def _families(self) -> frozenset[frozenset[str]]:
+        return frozenset(family for row in self._identified_rows for family in row.families)
+
+    @cached_property
+    def _families_by_id(self) -> dict[str, set[frozenset[str]]]:
+        families: dict[str, set[frozenset[str]]] = {}
+        for row in self._identified_rows:
+            families.setdefault(row.identity, set()).update(row.families)
+        return families
+
+    def ids_with_reference_key(self, key: str, selected: CatalogRowEvidence) -> set[str]:
+        own = {selected.identity} if selected.identity and key in selected.reference_keys else set()
+        return self._ids_by_key.get(key, set()) | own
+
+    def longest_names(
+        self, words: list[str], selected: CatalogRowEvidence, *, at_start: bool,
+    ) -> tuple[int, set[int], set[str]]:
+        """The length, places and row IDs of the longest row names found in a wording (0 when none is)."""
+        own_names = selected.reference_words if selected.identity else frozenset()
+        lengths = self._name_lengths | {len(name) for name in own_names}
+        for length in sorted((length for length in lengths if length <= len(words)), reverse=True):
+            starts: set[int] = set()
+            ids: set[str] = set()
+            for start in range(1 if at_start else len(words) - length + 1):
+                name = tuple(words[start:start + length])
+                found = self._ids_by_words.get(name, set()) | ({selected.identity} if name in own_names else set())
+                if found:
+                    starts.add(start)
+                    ids |= found
+            if ids:
+                return length, starts, ids
+        return 0, set(), set()
+
+    def own_families(self, selected: CatalogRowEvidence) -> frozenset[frozenset[str]]:
+        """The object families of every row that shares the selected row's ID."""
+        return selected.families | self._families_by_id.get(selected.identity, set())
+
+    def detail_evidence(self, detail_tokens: set[str], full_detail_tokens: set[str]) -> DetailFamilyEvidence:
+        key = (frozenset(detail_tokens), frozenset(full_detail_tokens))
+        if key not in self._details:
+            self._details[key] = DetailFamilyEvidence(self._families, *key)
+        return self._details[key]
 
 
 def catalog_family_evidence_tokens(
     line_text: Any,
     item: dict[str, Any],
-    catalog_items: list[dict[str, Any]] | None,
+    catalog_items: list[dict[str, Any]] | CatalogEvidence | None,
 ) -> tuple[set[str], bool, bool, str]:
     """Return independent row-detail tokens, selected-reference evidence, and mismatch state."""
-    selected_id = catalog_item_identity_key(item)
-    grouped = catalog_items_grouped_by_identity_key(catalog_items, item)
-    bracketed = bracketed_catalog_reference_parts(line_text)
+    evidence = CatalogEvidence.of(catalog_items)
+    selected = evidence.row(item)
+    only_selected = {selected.identity} if selected.identity else None
+    bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
     if bracketed:
         reference, detail = bracketed
-        reference_key = comparable_catalog_description_key_without_leading_unit(reference)
-        matching_ids = {
-            item_id
-            for item_id, entries in grouped.items()
-            if any(
-                comparable_catalog_description_key_without_leading_unit(candidate)
-                == reference_key
-                for entry in entries
-                for candidate in catalog_reference_values(entry)
-            )
-        } if reference_key else set()
-        if matching_ids == {selected_id} and selected_id:
-            return catalog_family_tokens(detail), True, False, clean_text(detail)
+        reference_key = evidence.read(comparable_catalog_description_key_without_leading_unit, reference)
+        if reference_key and evidence.ids_with_reference_key(reference_key, selected) == only_selected:
+            return evidence.read(catalog_family_tokens, detail), True, False, clean_text(detail)
         return set(), False, True, ""
 
-    description_words = comparable_catalog_description_key_without_leading_unit(line_text).split()
-    prefixes: list[tuple[int, str]] = []
-    for item_id, entries in grouped.items():
-        for entry in entries:
-            for reference in catalog_reference_values(entry):
-                reference_words = comparable_catalog_description_key_without_leading_unit(reference).split()
-                if (
-                    reference_words
-                    and len(reference_words) <= len(description_words)
-                    and description_words[:len(reference_words)] == reference_words
-                ):
-                    prefixes.append((len(reference_words), item_id))
-    if prefixes:
-        longest = max(length for length, _item_id in prefixes)
-        matching_ids = {item_id for length, item_id in prefixes if length == longest}
-        if matching_ids == {selected_id} and selected_id:
+    description_words = evidence.read(comparable_catalog_description_key_without_leading_unit, line_text).split()
+    longest, _starts, matching_ids = evidence.longest_names(description_words, selected, at_start=True)
+    if longest:
+        if matching_ids == only_selected:
             # A name in original unbracketed wording is independent evidence.
             # Do not erase it when it is the primary of a spatial description.
-            spatial = catalog_spatial_context_parts(line_text)
+            spatial = evidence.read(catalog_spatial_context_parts, line_text)
             detail_text = clean_text(line_text) if spatial else " ".join(description_words[longest:])
-            return catalog_family_tokens(detail_text), True, False, detail_text
+            return evidence.read(catalog_family_tokens, detail_text), True, False, detail_text
         return set(), False, True, ""
 
-    occurrences: list[tuple[int, int, str]] = []
-    for item_id, entries in grouped.items():
-        for entry in entries:
-            for reference in catalog_reference_values(entry):
-                reference_words = comparable_catalog_description_key_without_leading_unit(reference).split()
-                width = len(reference_words)
-                if not width or width > len(description_words):
-                    continue
-                for start in range(len(description_words) - width + 1):
-                    if description_words[start:start + width] == reference_words:
-                        occurrences.append((width, start, item_id))
-    if occurrences:
-        longest = max(width for width, _start, _item_id in occurrences)
-        matching = [
-            (start, item_id)
-            for width, start, item_id in occurrences
-            if width == longest
-        ]
-        matching_ids = {item_id for _start, item_id in matching}
-        matching_positions = {start for start, _item_id in matching}
-        if matching_ids == {selected_id} and len(matching_positions) == 1 and selected_id:
+    longest, matching_positions, matching_ids = evidence.longest_names(description_words, selected, at_start=False)
+    if longest:
+        if matching_ids == only_selected and len(matching_positions) == 1:
             start = next(iter(matching_positions))
             detail_words = description_words[:start] + description_words[start + longest:]
             detail_text = " ".join(detail_words)
-            return catalog_family_tokens(detail_text), True, False, detail_text
+            return evidence.read(catalog_family_tokens, detail_text), True, False, detail_text
         return set(), False, True, ""
 
-    detail_text = comparable_catalog_description_key_without_leading_unit(line_text)
-    return catalog_family_tokens(detail_text), False, False, detail_text
+    detail_text = evidence.read(comparable_catalog_description_key_without_leading_unit, line_text)
+    return evidence.read(catalog_family_tokens, detail_text), False, False, detail_text
 
 
 def catalog_detail_matches_other_catalog_object_family(
     detail_tokens: set[str],
     item: dict[str, Any],
-    catalog_items: list[dict[str, Any]] | None,
+    catalog_items: list[dict[str, Any]] | CatalogEvidence | None,
     *,
     selected_reference_established: bool = False,
     detail_text: Any = None,
 ) -> bool:
+    evidence = CatalogEvidence.of(catalog_items)
     full_detail_tokens = (
-        set(catalog_family_token_sequence(detail_text))
+        set(evidence.read(catalog_family_token_sequence, detail_text))
         if detail_text is not None
         else set(detail_tokens)
     )
-    if not (detail_tokens or full_detail_tokens) or not catalog_items:
+    if not (detail_tokens or full_detail_tokens) or not evidence:
         return False
 
-    grouped = catalog_items_grouped_by_identity_key(catalog_items, item)
-    selected_id = catalog_item_identity_key(item)
-    selected_alternatives = {
-        frozenset(sequence)
-        for sequence in catalog_family_alternative_sequences(grouped.get(selected_id, [item]))
-    }
+    own_families = evidence.own_families(evidence.row(item))
 
-    spatial = catalog_spatial_context_parts(detail_text) if detail_text is not None else None
+    spatial = evidence.read(catalog_spatial_context_parts, detail_text) if detail_text is not None else None
     if spatial:
         primary, _context = spatial
-        primary_tokens = catalog_family_tokens(primary)
-        primary_family_tokens = set(catalog_family_token_sequence(primary))
-        if any(alternative <= primary_family_tokens for alternative in selected_alternatives):
+        primary_tokens = evidence.read(catalog_family_tokens, primary)
+        primary_family_tokens = set(evidence.read(catalog_family_token_sequence, primary))
+        if any(family <= primary_family_tokens for family in own_families):
             # A complete selected family must occur independently before the
             # relation. Apply every existing conflict rule to that primary;
             # only later contextual object evidence is then out of scope.
             return catalog_detail_matches_other_catalog_object_family(
-                primary_tokens, item, catalog_items,
+                primary_tokens, item, evidence,
                 selected_reference_established=selected_reference_established,
                 detail_text=primary,
             )
 
-    for candidate_id, entries in grouped.items():
-        if candidate_id == selected_id:
-            continue
-        for family_sequence in catalog_family_alternative_sequences(entries):
-            family_tokens = frozenset(family_sequence)
-            if family_tokens in selected_alternatives:
-                continue
-            if family_tokens <= full_detail_tokens:
-                return True
-
-            competing_evidence = family_tokens & detail_tokens
-            if any(
-                alternative <= detail_tokens
-                and competing_evidence <= alternative
-                for alternative in selected_alternatives
-            ):
-                continue
-
-            for alternative in selected_alternatives:
-                shared_tokens = family_tokens & alternative
-                discriminating_detail = (family_tokens - alternative) & detail_tokens
-                if (
-                    discriminating_detail
-                    and shared_tokens
-                    and (
-                        selected_reference_established
-                        or shared_tokens & detail_tokens
-                    )
-                ):
-                    return True
-    return False
+    return evidence.detail_evidence(detail_tokens, full_detail_tokens).names_other_family(
+        own_families, selected_reference_established=selected_reference_established,
+    )
 
 
 def catalog_line_contradicts_item(
     line_text: Any,
     item: dict[str, Any],
     *,
-    catalog_items: list[dict[str, Any]] | None = None,
+    catalog_items: list[dict[str, Any]] | CatalogEvidence | None = None,
 ) -> bool:
+    """Whether a line's wording rules this row out. Judge many rows with one CatalogEvidence, not a list each time."""
+    evidence = CatalogEvidence.of(catalog_items)
     line_tokens, selected_reference, reference_mismatch, detail_text = catalog_family_evidence_tokens(
         line_text,
         item,
-        catalog_items,
+        evidence,
     )
     if reference_mismatch:
         return True
-    item_tokens: set[str] = set()
-    for value in catalog_inference_values(item):
-        item_tokens.update(catalog_inference_tokens(value))
-    spatial = catalog_spatial_context_parts(detail_text)
-    if spatial and item_tokens and catalog_attribute_conflicts(catalog_family_tokens(spatial[0]), item_tokens):
+    item_tokens = evidence.row(item).inference_tokens
+    spatial = evidence.read(catalog_spatial_context_parts, detail_text)
+    if spatial and item_tokens and catalog_attribute_conflicts(evidence.read(catalog_family_tokens, spatial[0]), item_tokens):
         # Context attributes cannot cancel a conflicting primary-object attribute.
         return True
     if line_tokens and item_tokens and catalog_attribute_conflicts(line_tokens, item_tokens):
@@ -642,7 +729,7 @@ def catalog_line_contradicts_item(
     if catalog_detail_matches_other_catalog_object_family(
         line_tokens,
         item,
-        catalog_items,
+        evidence,
         selected_reference_established=selected_reference,
         detail_text=detail_text,
     ):
@@ -662,7 +749,7 @@ def unresolved_detail_contradicts_selected_reference(
     line_text: Any,
     item: dict[str, Any],
     *,
-    catalog_items: list[dict[str, Any]] | None = None,
+    catalog_items: list[dict[str, Any]] | CatalogEvidence | None = None,
 ) -> bool:
     """Judge an unclaimed row's detail under the basis line's exact selected reference.
 
@@ -670,44 +757,38 @@ def unresolved_detail_contradicts_selected_reference(
     row's original wording is that same detail, so it keeps every family and attribute
     check but not the generic low-overlap rule an established reference already waives.
     """
-    bracketed = bracketed_catalog_reference_parts(line_text)
-    if bracketed and not bracketed_catalog_reference_parts(detail):
-        _tokens, established, mismatch, _detail = catalog_family_evidence_tokens(line_text, item, catalog_items)
+    evidence = CatalogEvidence.of(catalog_items)
+    bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
+    if bracketed and not evidence.read(bracketed_catalog_reference_parts, detail):
+        _tokens, established, mismatch, _detail = catalog_family_evidence_tokens(line_text, item, evidence)
         if established and not mismatch:
-            detail_key = comparable_catalog_description_key_without_leading_unit(detail)
-            reference_only = bool(detail_key) and any(
-                comparable_catalog_description_key_without_leading_unit(reference) == detail_key
-                for reference in catalog_reference_values(item)
-            )
+            detail_key = evidence.read(comparable_catalog_description_key_without_leading_unit, detail)
             # A reference-only label supplies identity, not a second independent
             # description whose words can contradict that same catalogue item.
+            reference_only = bool(detail_key) and detail_key in evidence.row(item).reference_keys
             detail = f"[ {bracketed[0]} ]" if reference_only else f"[ {bracketed[0]} ] - {clean_text(detail)}"
-    return catalog_line_contradicts_item(detail, item, catalog_items=catalog_items)
+    return catalog_line_contradicts_item(detail, item, catalog_items=evidence)
 
 
 def explicit_catalog_keyword_has_usable_overlap(
     line_text: Any,
     item: dict[str, Any],
     *,
-    catalog_items: list[dict[str, Any]] | None = None,
+    catalog_items: list[dict[str, Any]] | CatalogEvidence | None = None,
 ) -> bool:
+    evidence = CatalogEvidence.of(catalog_items)
     line_tokens, _selected_reference, reference_mismatch, _detail_text = catalog_family_evidence_tokens(
         line_text,
         item,
-        catalog_items,
+        evidence,
     )
     if reference_mismatch or catalog_line_contradicts_item(
         line_text,
         item,
-        catalog_items=catalog_items,
+        catalog_items=evidence,
     ):
         return False
-    item_tokens: set[str] = set()
-    for value in catalog_inference_values(item):
-        item_tokens.update(catalog_inference_tokens(value))
-    if not line_tokens or not item_tokens or not (line_tokens & item_tokens):
-        return False
-    return True
+    return bool(line_tokens & evidence.row(item).inference_tokens)
 
 
 def catalog_inference_values(item: dict[str, Any]) -> list[str]:
