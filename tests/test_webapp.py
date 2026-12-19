@@ -32776,7 +32776,7 @@ assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["I could not use that question any more. Please send the full change in one message."] }),
   "I could not use that question any more. Please send the full change in one message. Code: NEEDS_INPUT."
 );
-assert.ok(source.includes('startJob("basis_chat", requestPayload, { jobId: operation.lineage.requestedJobId })'));
+assert.ok(source.includes('startJobOnce("basis_chat", requestPayload, operation.lineage.requestedJobId)'));
 assert.ok(!source.includes('startJob("draft", buildPayload())'));
 """
         completed = subprocess.run(
@@ -45836,7 +45836,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         self.assertIn("applyAnalysedDraft(data);", completion)
         # A result with no usable basis leaves the questions on screen; tests.test_analysis_recovery_browser walks it.
         self.assertIn("if (aiFailed || !usable) {\n    showQuoteBeforeAnalysis();", js)
-        self.assertIn("if ((state.blockingClarificationQuestions || []).length) renderClarificationQuestions();", js)
+        self.assertIn("if ((state.blockingClarificationQuestions || []).length) {\n    setWorkflowStage(\"basis_review\");\n    renderClarificationQuestions();", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)
         self.assertIn("hasClarificationQuestions || state.lineItems.length > 0", js)
         self.assertIn("renderClarificationQuestionText", js)
