@@ -27872,9 +27872,11 @@ def rescaled_footprint_text(
     prefix = leading_quantity_prefix(value)
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
     lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
-    # A stated area of the old size takes the new one, written in sqm (customer text never says m2).
-    pattern = rf"(?<![\d.])(?<!\d,){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
-    text = re.sub(pattern, f"{format_dimension(new_area)} sqm", prefix["text"] if prefix else value, flags=re.IGNORECASE)
+    applied = f"{format_dimension(new_area)} sqm"
+    # A stated area of the old size takes the new one, written in sqm (customer text never says m2), apart from a "1,".
+    pattern = rf"(\d,)?(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
+    text = re.sub(pattern, lambda match: f"{match.group(1)} {applied}" if match.group(1) else applied,
+                  prefix["text"] if prefix else value, flags=re.IGNORECASE)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
     words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
         footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))

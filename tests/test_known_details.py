@@ -793,7 +793,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
             "Hall 1.(8m x 9m) 72 sqm": ("Hall 1.(96 sqm) 96 sqm", "Hall 1.(8m x 12m) 96 sqm"),
             "Hall 1,(8m x 9m) 72 sqm": ("Hall 1,(96 sqm) 96 sqm", "Hall 1,(8m x 12m) 96 sqm"),
             "-72m2 carpet, 8m x 9m": ("- 96 sqm carpet, 96 sqm", "- 96 sqm carpet, 8m x 12m"),
-            "8m x 9m carpet, hall 1,72 sqm": ("96 sqm carpet, hall 1,72 sqm", "8m x 12m carpet, hall 1,72 sqm"),
+            "1,72m2 carpet": ("1, 96 sqm carpet", "1, 96 sqm carpet"),
+            "Carpet 72m2,72 sqm walkway": ("Carpet 96 sqm,96 sqm walkway", "Carpet 96 sqm,96 sqm walkway"),
             # PR 641 G2 M2: where an area in square brackets would read as a catalogue name, it goes in round ones.
             "[72 sqm] 8m x 9m - grey carpet": ("(96 sqm) - grey carpet", "[96 sqm] 8m x 12m - grey carpet"),
             "[72 sqm] 8m x 9m": ("(96 sqm)", "[96 sqm] 8m x 12m"),
