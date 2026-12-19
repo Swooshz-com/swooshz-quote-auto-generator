@@ -47,7 +47,7 @@ function textConstant(name) {
 }
 const COMMERCIAL_DETAILS_REASON = textConstant("COMMERCIAL_DETAILS_REASON");
 const VIEW_ONLY_FILE_REASON = textConstant("VIEW_ONLY_FILE_REASON");
-eval(["downloadButtonBlockReason", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
+eval(["downloadButtonBlockReason", "pdfRowsValid", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
 
 function check(name, setup, expected) {
   state = { activeSidePanel: "output", isGenerating: false, isPreparingOutput: false, quoteViewOnly: false,
