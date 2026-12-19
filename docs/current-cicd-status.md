@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -729,7 +729,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), and 18 since 18 Dec 2026, when the quote flow browser tests got their own job and the Python tests a sixth leg, so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: one CI run starts 19 jobs (18 until the seventh Python leg on 19 Dec 2026), but never 19 at once: 6 start first, 12 run together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 12 start. The limit is 20 jobs at once. Eleven pull request runs read on 19 Dec 2026, with six legs, peaked at 10 to 15 jobs, other workflows included, so seven legs should peak at 11 to 16. Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 
