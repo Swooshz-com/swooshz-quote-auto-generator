@@ -15,10 +15,15 @@ import { chromium } from "playwright";
 import { AiBudget, AiCapError } from "../scripts/lib/ai-budget.mjs";
 import { RunAi } from "../scripts/lib/live-run-ai.mjs";
 import { CutOffError, LiveRunBrowser } from "../scripts/lib/live-run-browser.mjs";
+import { Checklist, ChecklistError } from "../scripts/lib/live-run-checklist.mjs";
+import { CleanUp } from "../scripts/lib/live-run-clean-up.mjs";
 import { LiveRunGuard, RefusedWrite, ROUTES, STATES } from "../scripts/lib/live-run-guard.mjs";
 import { ItemsError, RunItems } from "../scripts/lib/live-run-items.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
+import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
+import { liveFeatureRun, parseArgs, RUN_FILES } from "../scripts/live-feature-run.mjs";
+import { UsageError } from "../scripts/rehearsal-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "live-run-"));
@@ -33,6 +38,7 @@ const mail = (who) => `${who}@example.test`;
 const REAL = { quote: "quote-" + "a".repeat(24), odd: "quote-Older_Style-7", price_list: "staff-list", profile: "company-a", template: "qt-staff" };
 const OWN = { quote: "quote-" + "b".repeat(24), price_list: "test-live-list", profile: "profile-own", template: "qt-own" };
 const FRESH = "quote-" + "c".repeat(24);
+const SINCE = "quote-" + "d".repeat(24);
 let files = 0;
 
 // The app as the guard reads it: every item it holds, by kind.
@@ -82,6 +88,7 @@ async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false
     items.made(entry, OWN[kind]);
     app.items[kind].set(OWN[kind], { name: kind === "quote" ? undefined : `${NAME} ${kind}` });
   }
+  app.items.quote.set(SINCE, { viewOnly: true });
   if (state === "STOPPED") guard.stop("test");
   if (state === "CLEAN" || state === "ENDED") await guard.startCleanUp();
   if (state === "ENDED") guard.end();
@@ -120,6 +127,7 @@ const MATRIX = [
   ["PDF of it", ["RUN"], "POST", "/api/jobs", job("generate_pdf", OWN.quote)],
   ["price lines", ["RUN"], "POST", "/api/line-items/normalize", { line_items: [] }],
   ["check a price file", ["RUN"], "POST", "/api/pricing-reference/validate", { filename: "x" }],
+  ["price the rows of a copy before it is saved", ["RUN"], "POST", "/api/line-items/normalize", { quote_session: { session_id: FRESH }, line_items: [] }],
   ["read a price file", ["RUN"], "POST", PRICES + "/import-preview", { filename: "x" }],
   ["create a price list", ["RUN"], "POST", PRICES, list("test-new-list")],
   ["change the run's price list", ["RUN"], "POST", PRICES, list(OWN.price_list, { update_existing: true, editing_reference_id: OWN.price_list })],
@@ -143,6 +151,8 @@ const MATRIX = [
   ["save with spaces round the id", [], "POST", "/api/quote-sessions", { session_id: ` ${REAL.quote}`, expected_draft_version: "" }],
   ["save a quote that is nobody's as if it existed", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "1".repeat(64) }],
   ["save with no version at all", [], "POST", "/api/quote-sessions", { session_id: FRESH }],
+  ["price the rows of a real quote", [], "POST", "/api/line-items/normalize", { quote_session: { session_id: REAL.quote }, line_items: [] }],
+  ["price the rows of a quote staff made since", [], "POST", "/api/line-items/normalize", { quote_session: { session_id: SINCE }, line_items: [] }],
   ["copy a real quote", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", copied_from_session_id: REAL.quote }],
   ["copy a real quote, named by its Customer step", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", draft_state: { customerStepCheckpoint: { sessionId: REAL.quote } } }],
   ["a new field that names a real quote", [], "POST", "/api/quote-sessions", { session_id: OWN.quote, more: [{ target_quote_id: REAL.quote }] }],
@@ -594,6 +604,161 @@ test("the guard's own files must be as they are in the release, or as they are o
   await assert.rejects(here.appHash("0".repeat(40)), OkError);
 });
 
+// Clean-up against the made-up app: a delete that passes the guard takes the item away, unless the app answers otherwise.
+async function cleaning({ staff = true, answers = [], before = () => {} } = {}) {
+  const run = await ready({ state: "RUN", staff });
+  const waits = [];
+  const windowOf = (seat, reader) => ({
+    record: run[seat],
+    reader: { ...reader, named: async (kind, name) => [...run.app.items[kind]].filter(([, item]) => item.name === name).map(([id]) => ({ id, name })),
+      list: async () => ({ ids: Object.fromEntries(Object.entries(run.app.items).map(([kind, items]) => [kind, [...items.keys()]])), defaultTemplate: run.app.defaultTemplate ?? "standard" }) },
+    send: async (method, route) => {
+      const ticket = await run.guard.admit(run[seat], { method, url: BASE + route });
+      const status = answers.shift() ?? 200;
+      if (status === 200) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
+      ticket.answered(status, {});
+      return status;
+    },
+  });
+  const reader = run.app.reader();
+  const withPath = { ...reader, item: async (kind, id) => {
+    const found = await reader.item(kind, id);
+    const route = { quote: `/api/quote-sessions/${id}`, price_list: `${PRICES}/${id}?source=company`, template: `${TEMPLATES}/${id}?save_number=1`, profile: `${PROFILES}/${id}?revision=1` }[kind];
+    return found && { ...found, remove: route };
+  } };
+  for (const window of [run.admin, run.staff]) if (window) window.reader = withPath;
+  run.app.items.template.set("standard", { name: "Standard" });
+  await before(run);
+  if (!staff) run.items.made(run.items.plan({ kind: "quote", seat: "staff", id: FRESH }));
+  await run.guard.startCleanUp();
+  const windows = { admin: windowOf("admin", withPath), ...(staff ? { staff: windowOf("staff", withPath) } : {}) };
+  const cleanUp = new CleanUp({ guard: run.guard, items: run.items, windows, wait: async (ms) => waits.push(ms) });
+  await cleanUp.run();
+  return { ...run, waits, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check: await cleanUp.check() };
+}
+const ALL_OWN = [["price_list", OWN.price_list], ["profile", OWN.profile], ["template", OWN.template], ["quote", OWN.quote]].map((item) => item.join(" "));
+
+test("clean-up takes the run's items away, the price list first, and leaves every other one", async () => {
+  const done = await cleaning();
+  assert.deepEqual([done.removed, done.left], [ALL_OWN, []]);
+  assert.deepEqual(done.check, { missing_by_this_run: [], not_seen_any_more: [], still_there: [], default_template_same: true });
+});
+
+test("clean-up leaves what it cannot be sure of, and names it: renamed since, two of one name, one that was there before", async () => {
+  const renamed = await cleaning({ before: ({ app }) => app.items.template.set(OWN.template, { name: "Staff's own now" }) });
+  assert.deepEqual(renamed.left, [{ kind: "template", id: OWN.template, name: `${NAME} template`, sign_in: "admin", reason: "someone gave it another name since" }]);
+  assert.ok(renamed.app.items.template.has(OWN.template));
+  // Made, but the answer was lost: the name is all there is to go by.
+  const lost = (ids) => cleaning({ before: ({ app, items }) => {
+    items.plan({ kind: "profile", seat: "admin", name: `${NAME} lost` });
+    for (const id of ids) app.items.profile.set(id, { name: `${NAME} lost` });
+  } });
+  assert.deepEqual((await lost([])).left, []);
+  assert.ok((await lost(["profile-lost"])).removed.includes("profile profile-lost"));
+  assert.deepEqual((await lost(["profile-lost", "profile-twin"])).left.map(({ reason }) => reason), ["2 items have its name, so a person must look"]);
+  assert.deepEqual((await lost([REAL.profile])).left.map(({ reason }) => reason), ["an item with its name was there before the run"]);
+});
+
+test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {
+  const slow = await cleaning({ answers: [429] });
+  assert.deepEqual([slow.waits.length, slow.left], [1, []]);
+  const broken = await cleaning({ answers: [500, 500] });
+  assert.deepEqual(broken.left.map(({ id, reason }) => [id, reason]), [[OWN.price_list, "the app answered 500 to the delete"]]);
+});
+
+test("the staff sign-in is away: an admin takes its quote away, and its profile is named as left", async () => {
+  const done = await cleaning({ staff: false, before: ({ app, items }) => {
+    app.items.quote.set(FRESH, { viewOnly: true });
+    items.made(items.plan({ kind: "profile", seat: "staff", name: `${NAME} staff company` }), "profile-staff");
+    app.items.profile.set("profile-staff", { name: `${NAME} staff company` });
+  } });
+  assert.ok(done.removed.includes(`quote ${FRESH}`));
+  assert.deepEqual(done.left.map(({ id, reason }) => [id, reason]), [["profile-staff", "only the staff sign-in can delete it"]]);
+});
+
+test("R11: an item that was there before and is gone is a failure only if this run sent a delete for it", async () => {
+  const meanwhile = await cleaning({ before: ({ app }) => app.items.quote.delete(REAL.quote) });
+  assert.deepEqual([meanwhile.check.missing_by_this_run, meanwhile.check.not_seen_any_more], [[], [{ kind: "quote", id: REAL.quote }]]);
+  // The list file cannot hold such a delete, so this one is put in its memory by hand.
+  const own = await cleaning({ before: ({ app, items }) => {
+    const entry = items.plan({ kind: "quote", seat: "admin", id: FRESH });
+    items.notOurs(entry);
+    Object.assign(entry, { id: REAL.quote, deleteSent: true });
+    app.items.quote.delete(REAL.quote);
+  } });
+  assert.deepEqual([own.check.missing_by_this_run, own.check.not_seen_any_more], [[{ kind: "quote", id: REAL.quote }], []]);
+  assert.equal((await cleaning({ before: ({ app }) => { app.defaultTemplate = REAL.template; } })).check.default_template_same, false);
+});
+
+test("R13: every step is for a line and role of the checklist, and a line without a step is never a pass", async () => {
+  const file = path.join(root, "docs", "internal-uat.md");
+  const checklist = await Checklist.read(file);
+  assert.equal(checklist.lines.size, 148);
+  const steps = [...SIGNED_OUT_STEPS, ...SIGNED_IN_STEPS, ...CORE_STEPS, ...DELETE_STEPS, ...SIGN_OUT_STEPS];
+  checklist.requireKnown(steps);
+  for (const [seat, line] of [["admin", "QB-99"], ["staff", "PR-03"], ["each", "PR-02"], ["nobody", "QB-02"]]) {
+    assert.throws(() => checklist.requireKnown([step(seat, line, "made up", async () => {})]), ChecklistError, `${line} as ${seat}`);
+  }
+  assert.ok(checklist.results("").every(({ result, steps: [{ reason }] }) => result === "NOT RUN" && reason));
+  // Two steps on one line: the worse one counts.
+  const one = (result) => checklist.record(step("admin", "QB-09", "made up", async () => {}), "admin", { result });
+  const now = () => checklist.results("").find(({ line, role }) => line === "QB-09" && role === "A").result;
+  assert.deepEqual([one("PASS") ?? now(), one("NOT RUN") ?? now(), one("FAIL") ?? now(), one("PASS") ?? now()], ["PASS", "NOT RUN", "FAIL", "FAIL"]);
+  assert.throws(() => one("SKIPPED"), ChecklistError);
+});
+
+test("the OK runs out half way: nothing more is written, and clean-up still works", async () => {
+  const run = await ready();
+  run.guard.ok = { ...run.guard.ok, ends: Date.now() - 1 };
+  await refused(run, "POST", "/api/quote-sessions", { session_id: OWN.quote });
+  assert.equal(run.guard.refused.at(-1).reason, "the OK has expired");
+  await run.guard.startCleanUp();
+  await ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote);
+});
+
+test("a clean-up does not need the release's page file, and can never start a run", async () => {
+  const run = await ready({ state: "CLOSED", staff: false });
+  run.guard.appHash = null;
+  run.items.saveBefore({ quote: [], price_list: [], profile: [], template: [] }, "standard");
+  await run.guard.checkSignIn(run.admin);
+  assert.throws(() => run.guard.start(), RefusedWrite);
+  await run.guard.startCleanUp();
+});
+
+test("the command line: credentials and unknown arguments are refused, and nothing starts without an OK", async () => {
+  const env = { SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD: "made-up-secret", SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL: mail("helper") };
+  for (const argv of [[], ["go"], ["run"], ["clean"], ["run", "--ok"], ["run", "--ok", "--steps"], ["run", "--run", "x"], ["run", "--ok", "x", "--force"], ["clean", "--run", "x", "--ok", "y"],
+    ["run", "--ok", "x/made-up-secret"], ["run", "--ok", "x", "--steps", mail("helper")]]) {
+    assert.throws(() => parseArgs(argv, env), UsageError, argv.join(" "));
+  }
+  assert.deepEqual(parseArgs(["run", "--ok", "ok.json", "--db-guard", "guard.json"], env), { command: "run", allowLoopbackHttp: false, ok: "ok.json", dbGuard: "guard.json" });
+  const printed = [];
+  const never = new Proxy({}, { get: () => { throw new Error("the browser was started"); } });
+  const start = (argv, more = {}) => liveFeatureRun(argv, { env: { ...env }, chromium: never, logs: path.join(work, "not-started"), print: (line) => printed.push(line), ...more });
+  assert.equal(await start(["run", "--ok", path.join(work, "no-such-ok.json")]), 2);
+  assert.equal(await start(["clean", "--run", path.join(work, "no-such-run.jsonl")]), 2);
+  // On the copy of live: the record that its database is not live's. Anywhere but this machine: https only.
+  const write = (host) => {
+    const expires = new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, "Z");
+    const file = path.join(work, `ok-${host}.json`);
+    fs.writeFileSync(file, JSON.stringify({ schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host, roles: "admin+staff", ai_cap_usd: 1, high_quality: false, expires_at: expires }));
+    const readComment = async () => ({ id: 12345, author_association: "OWNER", created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), body: `LIVE-RUN-OK v1 release=${RELEASE} host=${host} roles=admin+staff ai_cap_usd=1 high_quality=no expires=${expires}` });
+    return [file, { readComment, releaseFiles: never }];
+  };
+  for (const [host, extra, why] of [["quote-rehearsal-copy.example.test", [], /--db-guard/], ["quote.example.test", ["--allow-loopback-http"], /this machine/]]) {
+    const [file, parts] = write(host);
+    assert.equal(await start(["run", "--ok", file, ...extra], parts), 2);
+    assert.match(printed.at(-1), why);
+  }
+  assert.ok(!fs.existsSync(path.join(work, "not-started")), "nothing was written");
+});
+
+test("every file of the run is read against the release before it starts", () => {
+  const parts = fs.readdirSync(path.join(root, "scripts", "lib")).filter((name) => /^live-run-.*\.mjs$/.test(name)).map((name) => `scripts/lib/${name}`);
+  assert.deepEqual(parts.filter((name) => !RUN_FILES.includes(name)), []);
+  assert.deepEqual(RUN_FILES.filter((name) => !fs.existsSync(path.join(root, name))), []);
+});
+
 // A small web site on this machine that answers like the app where the guard looks, and keeps every request it gets.
 class MadeUpSite {
   static async start({ tls = null } = {}) {
@@ -716,6 +881,27 @@ test("R9: nothing a page sends as it goes away reaches the app, in 175 cases", a
     assert.deepEqual(site.writes, []);
     assert.ok(site.quotes.has(REAL.quote));
     assert.ok(site.seen.length > CASES.length, "the pages themselves were loaded");
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("R9: whatever state the run is in, what a page sends as it goes away reaches nothing", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    for (const state of STATES) {
+      run.guard.state = state;
+      const cases = ["pageClose", "navigate"].flatMap((close) => ["beacon", "keepaliveDelete"].map((way) => ({ close, way, event: "pagehide" })));
+      await inTurns(cases, 4, async (kind) => {
+        const window = await run.browser.open("admin");
+        window.record.open = true;
+        await leave(window.context, site, kind);
+      });
+      await quiet(200);
+      assert.deepEqual(site.writes, [], state);
+    }
   } finally {
     await run.browser.close();
     await site.close();
