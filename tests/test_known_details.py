@@ -1063,12 +1063,13 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual(applied, (name[:-3], (96, "sqm", 96, "matched", 14.40)))
 
     def test_an_area_in_a_catalogue_name_stays_as_the_catalogue_writes_it(self):
-        parsed = {"quote_basis_sections": [{"lines": [{"text": "Stage kit 12m2 with 72m2 carpet"}, "note 72m2"]}],
+        parsed = {"quote_basis_sections": [{"lines": [{"text": "Stage kit 12m2 with 72m2 carpet"}, {"text": "72m2 assumed", "note": True}]}],
                   "line_items": [{"description": "Stage kit 12m2 with 72m2 carpet"}]}
         catalogue = {"kit": {"description": "Stage kit", "aliases": ["Stage kit 12 m2 (12M2)"], "sale_unit_price": 5}}
         written = webapp.with_areas_in_sqm(parsed, catalogue, 72)
         self.assertEqual(written["quote_basis_sections"][0]["lines"][0]["text"], "Stage kit 12m2 with 72sqm carpet")
         self.assertEqual(written["line_items"][0]["description"], "Stage kit 12m2 with 72sqm carpet")
+        self.assertEqual(written["quote_basis_sections"][0]["lines"][1]["text"], "72m2 assumed")  # No quote shows a note.
 
     def test_floor_line_text_after_apply_never_blocks_the_draft(self):
         # PR 622 G2 M1, L1, L2 on the real draft path: the reviewer's shapes draft, offer Apply and draft again after it,

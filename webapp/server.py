@@ -28407,7 +28407,8 @@ def with_areas_in_sqm(parsed: dict[str, Any], catalog_lookup: Mapping[str, dict[
     entries = [(entry, key) for entry in (
         *(line for section in parsed.get("quote_basis_sections") or [] if isinstance(section, dict)
           for line in section.get("lines") or []), *(parsed.get("line_items") or []))
-        if isinstance(entry, dict) for key in ("text", "line", "description") if isinstance(entry.get(key), str)]
+        if isinstance(entry, dict) and entry.get("note") is not True  # A note keeps its words: no quote shows it.
+        for key in ("text", "line", "description") if isinstance(entry.get(key), str)]
     stated = set().union(*(units(entry[key]) for entry, key in entries))
     named = {unit for item in catalog_lookup.values() for text in texts(list(item.values())) for unit in units(text)} if stated else set()
 
