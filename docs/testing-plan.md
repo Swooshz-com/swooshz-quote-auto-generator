@@ -2124,6 +2124,25 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   the same size stop itself when given one that is too large, so no caller can
   build a draft prompt that skipped it.
 
+## Cost of matching a line against the pricing reference
+
+Judging one line against many rows reads the reference's wording once.
+`CatalogEvidence` (`webapp/quote_engine.py`) holds that reading for one matching
+step and goes with it: nothing is kept between steps, quotes, workspaces or
+versions of a reference. Run
+`python -m unittest tests.test_unmatched_line_cost tests.test_pricing_spatial_context tests.test_webapp`
+after any change to `catalog_line_contradicts_item`, its helpers, the possible
+pricing matches or the object family rules.
+
+- The work an unmatched line adds to a full draft is counted in function calls,
+  never seconds: three times the rows may add at most four times the work, on a
+  reference of rows that are alike and on a mixed one.
+- One shared `CatalogEvidence` gives the same answers as the reference read
+  afresh for every line and row, also for a row that is not in the reference.
+- The object family rule, read once for a detail, gives the same answers as
+  comparing the detail with each family in turn.
+- The same row ID with other wording in the next draft is read afresh.
+
 ## Industry trade know-how pack
 
 Every AI draft prompt carries the active industry pack
