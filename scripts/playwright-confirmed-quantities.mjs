@@ -200,11 +200,10 @@ try {
   await priceOpenRows(page);
   checkWorkbook("copy's workbook", await download(page, "copy.xlsx"));
 
-  // Back to Quote Basis and Confirm again: every line is read once more. Cases edited in Output are left out: this
-  // Confirm sets them back to their Quote Basis size, so it says nothing about the size typed in Output.
+  // Back to Quote Basis and Confirm again: every line is read once more, and a size typed in Output stays (#445).
   page = await reopen(sessionId, "basis");
   await toOutput(page);
-  check("second Confirm", await screenRows(page), { only: (entry) => !editedInOutput(entry) });
+  check("second Confirm", await screenRows(page));
   assert(!wrong.length, "a confirmed size did not reach every output");
   run.finish(result);
 } catch (error) {

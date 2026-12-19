@@ -2,7 +2,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const source=fs.readFileSync('webapp/static/app.js','utf8'), input=JSON.parse(fs.readFileSync(0,'utf8'));
 const funcs=[...source.matchAll(/^(?:async )?function ([A-Za-z0-9_]+)\([^]*?^}/gm)].map(m=>m[0]);
 const constants=source.slice(0,source.indexOf('const QUOTE_COMMERCIAL_REVIEW_REASONS'))+'\n'+source.slice(source.indexOf('const AUTHORITATIVE_BASIS_LIMITS'),source.indexOf('function authoritativeBasisKeyClass'))+'\n'+source.slice(source.indexOf('const QUOTE_BASIS_LEGACY_ORDER'),source.indexOf('function canonicalQuoteBasis('))+'\nconst AUTHORITATIVE_BASIS_KEY_SAFETY=new Map();';
-const ctx={input,TextEncoder,console,result:null};vm.createContext(ctx);vm.runInContext(constants+'\n'+funcs.join('\n'),ctx);
+const ctx={input,TextEncoder,console,result:null};vm.createContext(ctx);vm.runInContext(constants+'\n'+funcs.join('\n')+'\n'+source.match(/^class HeldOutput \{[^]*?^\}/m)[0],ctx);
 vm.runInContext(`
 const reference=input.reference;
 const state={quoteBasisSections:input.request.quote_basis_sections,lineItems:input.request.line_items,pricingLedgerRevisions:{},quoteSessionId:input.request.quote_session.session_id,outputRows:[],originalOutputRows:[],quoteCommercialLifecycle:'EXISTING',quoteCommercialReview:null,pricingReferences:[reference],quoteCommercialSnapshot:{pricing_basis:{currency:reference.currency,source:reference.source,id:reference.id,digest:reference.digest_sha256}}};

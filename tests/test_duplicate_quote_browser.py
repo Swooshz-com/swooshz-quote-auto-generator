@@ -8,11 +8,11 @@ from tests.rendered_browser_support import owned_browser_evidence_directory
 from tests import test_webapp as fixtures
 
 
-def run_part(test, part):
-    """One part of the browser script, on a server of its own: the app takes at most 30 quote saves a minute from one person."""
+def run_part(test, part, script='playwright-duplicate-quote.mjs'):
+    """One part of a browser script, on a server of its own: the app takes at most 30 quote saves a minute from one person."""
     with owned_browser_evidence_directory() as evidence_root:
         result = subprocess.run(
-            [fixtures.require_node(test), 'scripts/playwright-duplicate-quote.mjs', part],
+            [fixtures.require_node(test), f'scripts/{script}', part],
             env={**os.environ, 'SQAG_OWNER_UAT_EVIDENCE_ROOT': evidence_root},
             text=True, capture_output=True, cwd=fixtures.ROOT, timeout=600,
         )

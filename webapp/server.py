@@ -38288,8 +38288,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(error, status=403)
                 return
             # A damaged selected pack fails closed with a support reference (#375). keep_rows_as_sent: a Duplicate's
-            # copy keeps its source's Output rows as they are and gets price-later offers of its own (#445); only this
-            # route reads it.
+            # copy keeps its source's Output rows as they are and gets price-later offers of its own (#445). This
+            # route reads it for the copy's rows, and /api/quote-sessions/pricing-selections when the copy is priced.
             try:
                 pricing = price_line_items(payload, auth_session=auth_session, keep_rows=payload.get("keep_rows_as_sent") is True)
             except SqagStorageAccessError as exc:

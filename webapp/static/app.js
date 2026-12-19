@@ -331,6 +331,7 @@ const state = {
   outputRows: [],
   originalOutputRows: [],
   outputErrors: [],
+  heldOutput: null,
   outputSortMode: "pricing_reference",
   analysisFindings: [],
   blockingClarificationQuestions: [],
@@ -5738,6 +5739,7 @@ function buildSessionSnapshot() {
     outputRows: state.outputRows,
     originalOutputRows: state.originalOutputRows,
     outputErrors: state.outputErrors,
+    ...(state.heldOutput ? { heldOutput: state.heldOutput } : {}),
     outputSortMode: state.outputSortMode,
     analysisFindings: state.analysisFindings,
     blockingClarificationQuestions: state.blockingClarificationQuestions,
@@ -6513,6 +6515,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     : [];
   state.originalOutputRows = Array.isArray(restoredState.originalOutputRows) ? restoredState.originalOutputRows.map(normalizeOutputRow) : [];
   state.outputErrors = Array.isArray(restoredState.outputErrors) ? restoredState.outputErrors : [];
+  state.heldOutput = HeldOutput.restored(restoredState.heldOutput);
   state.outputSortMode = "pricing_reference";
   state.analysisFindings = Array.isArray(restoredState.analysisFindings) ? restoredState.analysisFindings : [];
   state.blockingClarificationQuestions = Array.isArray(restoredState.blockingClarificationQuestions) ? restoredState.blockingClarificationQuestions : [];
@@ -11169,6 +11172,7 @@ function clearGeneratedQuoteState() {
   state.lineItems = [];
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
   state.outputErrors = [];
   state.outputRevision = 0;
   state.analysisFindings = [];
@@ -14225,12 +14229,10 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
     };
     state.lineItems = state.lineItems.map((row) => (row === previous ? nextRow : row));
   }
-  const outputsCleared = Boolean(state.outputRows.length || state.originalOutputRows.length);
+  const outputsCleared = HeldOutput.clearForBasisChange();
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   state.basisConfirmed = false;
-  state.outputRows = [];
-  state.originalOutputRows = [];
   setDownloadFiles([]);
   markOutputRowsDirty();
   // Clearing Output can move other lines between groups, so that redraws the whole card.
@@ -14293,13 +14295,11 @@ function applyBasisCatalogueQuantity(sectionId, lineIndex, itemId, value) {
   state.lineItems = existing.length
     ? state.lineItems.map((row) => (row === existing[0] ? nextRow : row))
     : [...state.lineItems, nextRow];
+  // Same as choosing a possible match: the server admits the selection on Confirm.
+  const outputsCleared = HeldOutput.clearForBasisChange();
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   state.basisConfirmed = false;
-  // Same as choosing a possible match: the server admits the selection on Confirm.
-  const outputsCleared = Boolean(state.outputRows.length || state.originalOutputRows.length);
-  state.outputRows = [];
-  state.originalOutputRows = [];
   setDownloadFiles([]);
   markOutputRowsDirty();
   if (outputsCleared) updateQuoteBasisCard("edited");
@@ -14680,10 +14680,9 @@ async function decideKnownDetailsSize(action) {
   const proposal = state.knownDetailsSize?.proposal;
   if (!proposal || appIsBusy() || !["apply", "discard"].includes(action)) return;
   if (action === "apply") {
+    HeldOutput.clearForBasisChange();
     applyKnownDetailsSize(proposal);
     state.basisConfirmed = false;
-    state.outputRows = [];
-    state.originalOutputRows = [];
     setDownloadFiles([]);
     markOutputRowsDirty();
   }
@@ -14978,13 +14977,12 @@ function applyPossiblePricingMatch(sectionId, lineIndex, matchIndex) {
   delete nextLine.possible_pricing_matches;
   delete nextLine.possible_catalog_matches;
   section.lines[lineNumber] = nextLine;
+  // Preserve the unpriced input until the server admits this explicit selection.
+  // Projecting through old output first invalidates its pricing authority.
+  HeldOutput.clearForBasisChange();
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   state.basisConfirmed = false;
-  // Preserve the unpriced input until the server admits this explicit selection.
-  // Projecting through old output first invalidates its pricing authority.
-  state.outputRows = [];
-  state.originalOutputRows = [];
   setDownloadFiles([]);
   markOutputRowsDirty();
   updateQuoteBasisCard("edited");
@@ -15124,13 +15122,9 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
   const { sections, deferralChanged, pricingChanges, changedLineIds } = plan;
-  const outputsCleared = deferralChanged && Boolean(state.outputRows.length || state.originalOutputRows.length);
+  const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
   if (pricingChanges.size) {
     state.lineItems = [...state.lineItems.filter((row) => !pricingChanges.has(row.source_basis_line_id)), ...pricingChanges.values()];
-  }
-  if (deferralChanged) {
-    state.outputRows = [];
-    state.originalOutputRows = [];
   }
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
@@ -15146,12 +15140,12 @@ function commitBasisTagPlan(plan) {
   else updateBasisLines([...changedLineIds, ...pricingChanges.keys()], "edited");
   syncControlStates();
   if (deferralChanged || reinclusionChanged) {
-    // syncControlStates has just written the browser copy. Only the changed lines are sent (#429).
+    // syncControlStates has just written the browser copy. Only the changed lines are sent (#429), or the whole quote
+    // when this click set Output aside: what staff typed there is saved with it.
     queueQuoteSessionDraftStateSave({
       quoteGenerated: false,
       sessionStateSaved: true,
-      lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))],
-      clearOutput: outputsCleared,
+      ...(outputsCleared ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
     });
   }
 }
@@ -16325,11 +16319,10 @@ function applyBasisChatProposal() {
     return;
   }
   state.basisConfirmed = false;
+  HeldOutput.clearForBasisChange();
   state.quoteBasisSections = revised.sections;
   state.quoteBasis = quoteBasisFromSections(revised.sections);
   state.lineItems = revised.lineItems;
-  state.outputRows = [];
-  state.originalOutputRows = [];
   state.outputErrors = [];
   setDownloadFiles([]);
   if (typeof renderPricingMatches === "function") renderPricingMatches([]);
@@ -16375,6 +16368,14 @@ function applyRevisedRow(admitted) {
   return { sections, lineItems, sectionId, lineIndex, nextTag: tickTag };
 }
 
+// The price staff gave a row, for the row as it reads now: Included stays, and a typed price stays for the same unit.
+function typedPriceAuthority(held, row, { reference = currentPricingReference(), unitChanged = false } = {}) {
+  if (held?.variant === "included") return buildPricingAuthority("included", row, { reference });
+  if (held?.variant !== "manual" || unitChanged) return null;
+  return buildPricingAuthority("manual", row, { reference, price: held.price,
+    ...(Object.prototype.hasOwnProperty.call(held, "price_currency") ? { priceCurrency: held.price_currency } : {}) });
+}
+
 // The row keeps only a price it already held, checked against the row before the change: a typed
 // price and Included stay, a catalogue price stays for the same item; a new unit, another item and a
 // price to be discussed (its receipt names the old line) ask again. Nothing comes from the proposal.
@@ -16398,13 +16399,8 @@ function revisedQuoteRowForApply(row, before, line) {
   const unitChanged = canonicalPricingAuthorityUnit(next.unit) !== canonicalPricingAuthorityUnit(row.unit || "");
   // Only the tag changed: the row stays as it is and the tick decides its price.
   if (!reworded && !unitChanged && numberOrNull(next.quantity) === numberOrNull(row.quantity)) return row;
-  let authority = null;
-  if (held?.variant === "included") {
-    authority = buildPricingAuthority("included", next, { reference });
-  } else if (held?.variant === "manual" && !unitChanged) {
-    authority = buildPricingAuthority("manual", next, { reference, price: held.price,
-      ...(Object.prototype.hasOwnProperty.call(held, "price_currency") ? { priceCurrency: held.price_currency } : {}) });
-  } else if (held?.variant === "catalog" && !unitChanged && !differentItem) {
+  let authority = typedPriceAuthority(held, next, { reference, unitChanged });
+  if (held?.variant === "catalog" && !unitChanged && !differentItem) {
     authority = buildPricingAuthority("catalog", next, { reference, price: held.price,
       catalogItem: pricingReferenceCatalogItem(reference, held.catalog_item_id) });
   }
@@ -16533,6 +16529,7 @@ function applyDraftLineItems(lineItems = []) {
   )).map(normalizeLineItem);
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
   state.outputErrors = [];
 }
 
@@ -16873,6 +16870,7 @@ function openBlockingClarifications(questions = [], findings = [], project = {})
   state.lineItems = [];
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
   state.basisConfirmed = false;
   state.boothDimensions = normalizeBoothDimensions(project || state.boothDimensions);
   state.knownDetailsSize = { proposal: null, decision: state.knownDetailsSize?.decision || null };
@@ -17019,6 +17017,7 @@ function clearAiFailedDraftState() {
   state.lineItems = [];
   state.outputRows = [];
   state.originalOutputRows = [];
+  state.heldOutput = null;
   state.outputErrors = [];
   state.originalAnalysisSnapshot = null;
   state.basisConfirmed = false;
@@ -17049,6 +17048,8 @@ function resetQuoteBasisToOriginal() {
   const snapshot = state.originalAnalysisSnapshot;
   if (!snapshot) return;
   invalidateBasisChatAuthority();
+  // Output has its own Reset Draft: this one leaves what was typed there to the next Confirm, like any basis change.
+  HeldOutput.clearForBasisChange();
   state.quoteBasisSections = cloneQuoteBasisSections(snapshot.quote_basis_sections || snapshot.quote_basis || []);
   state.quoteBasis = cloneQuoteBasis(snapshot.quote_basis || quoteBasisFromSections(state.quoteBasisSections));
   state.lineItems = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
@@ -17056,8 +17057,6 @@ function resetQuoteBasisToOriginal() {
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
-  state.outputRows = [];
-  state.originalOutputRows = [];
   state.outputErrors = [];
   state.analysisFindings = Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [];
   state.blockingClarificationQuestions = [];
@@ -17746,6 +17745,7 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     outputRows: snapshot.outputRows,
     originalOutputRows: snapshot.originalOutputRows,
     outputErrors: snapshot.outputErrors,
+    ...(snapshot.heldOutput ? { heldOutput: snapshot.heldOutput } : {}),
     outputSortMode: snapshot.outputSortMode,
     analysisFindings: snapshot.analysisFindings,
     blockingClarificationQuestions: snapshot.blockingClarificationQuestions,
@@ -18188,13 +18188,12 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
 function mergedQuoteSessionSaveOptions(previous, next) {
   if (!next.lineDecisions || !previous) return next;
   if (!previous.lineDecisions) {
-    const { lineDecisions, clearOutput, ...whole } = next;
+    const { lineDecisions, ...whole } = next;
     return whole;
   }
   return {
     ...next,
     lineDecisions: [...new Set([...previous.lineDecisions, ...next.lineDecisions])],
-    clearOutput: Boolean(previous.clearOutput || next.clearOutput),
   };
 }
 
@@ -18202,12 +18201,11 @@ function mergedQuoteSessionSaveOptions(previous, next) {
 // would hold them (a line ticked back in stays saved as excluded until Confirm), its row's pricing deferral
 // and re-include mark, and what the click did to the draft as a whole. Null when only the whole quote can
 // carry the change; the server merges the rest under the draft version this page holds.
-function quoteLineDecisionRequest(ids, { clearOutput = false } = {}) {
+function quoteLineDecisionRequest(ids) {
   const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const expectedVersion = state.pricingDraftVersion;
   if (!sessionId || !validQuoteDraftVersion(expectedVersion) || state.basisConfirmed !== false) return null;
   if (!Number.isSafeInteger(state.outputRevision) || state.outputRevision < 0) return null;
-  if (clearOutput && (state.outputRows.length || state.originalOutputRows.length)) return null;
   const wanted = new Set(ids);
   const rows = currentReinclusionRows();
   const found = [];
@@ -18252,7 +18250,7 @@ function quoteLineDecisionRequest(ids, { clearOutput = false } = {}) {
       expected_draft_version: expectedVersion,
       lines,
       line_items: lineItems,
-      draft: { basisConfirmed: false, outputRevision: state.outputRevision, ...(clearOutput ? { outputRows: [], originalOutputRows: [] } : {}) },
+      draft: { basisConfirmed: false, outputRevision: state.outputRevision },
     },
   };
 }
@@ -18260,7 +18258,7 @@ function quoteLineDecisionRequest(ids, { clearOutput = false } = {}) {
 // Sent in turn with every other save of the quote. When the server's saved draft lacks one of the lines,
 // or the change needs the whole quote, it saves the whole quote instead, as before (#429).
 async function saveQuoteSessionLineDecisions(options = {}) {
-  const { lineDecisions, clearOutput, ...whole } = options;
+  const { lineDecisions, ...whole } = options;
   const priorSave = quoteSessionDraftSavePromise;
   const queuedSessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const savePromise = (async () => {
@@ -18271,7 +18269,7 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
     if (!sessionId || sessionId !== queuedSessionId || !quoteSessionDraftStateCanSave() || state.pricingDraftVersion === false) return null;
     if (quoteSessionDraftSaveTimer?.kind === "selection" && quoteSessionDraftSaveTimer.sessionId === sessionId) return null;
-    const request = quoteLineDecisionRequest(lineDecisions, { clearOutput });
+    const request = quoteLineDecisionRequest(lineDecisions);
     if (!request) return { wholeQuote: true };
     const expectedVersion = request.payload.expected_draft_version;
     const recoveryEpoch = browserRecoveryEpoch;
@@ -19341,6 +19339,7 @@ function copiedRowHasCataloguePrice(source) {
   return !source?.pricing_authority || source.pricing_authority.variant === "catalog";
 }
 
+// A row as Output had it, its price given anew: for a copy (below), and for this quote's own Confirm (HeldOutput).
 // A copy holds every row as its source's Output has it (#445). Whatever the row (catalogue, Custom, standard service, left
 // to price later), its words, unit, quantity, section, order and status are its source's own and never the server's, with
 // and without Load. Only its price is the server's (answer, its row for the same line): a row the answer gives none asks
@@ -19413,6 +19412,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const source = draftState;
   draftState = {
     ...draftState,
+    ...(draftState.heldOutput ? { heldOutput: HeldOutput.copied(draftState.heldOutput) } : {}),
     // The source's Excel and PDF stay the source's (publication proofs bind them to it); the copy generates its own.
     downloadFile: null, pdfFile: null, downloadFileRevision: -1, pdfFileRevision: -1,
     lineItems: Array.isArray(draftState.lineItems) ? draftState.lineItems.map((row) => copiedQuotePricingRow(row)) : draftState.lineItems,
@@ -19453,6 +19453,10 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.lineItems = withCopiedPricingOffers(normalized.data.line_items.map(normalizeLineItem), sourceRows, offers);
   state.originalOutputRows = withCopiedPricingOffers(state.originalOutputRows, source.originalOutputRows, offers);
   state.pricingMatches = withCopiedPricingOffers(state.pricingMatches, source.pricingMatches, offers);
+  if (state.heldOutput) {
+    state.heldOutput = { ...state.heldOutput, ...Object.fromEntries(["rows", "confirmedRows"]
+      .map((list) => [list, withCopiedPricingOffers(state.heldOutput[list], source.heldOutput[list], offers)])) };
+  }
   if (isPlainObject(state.originalAnalysisSnapshot)) {
     state.originalAnalysisSnapshot = { ...state.originalAnalysisSnapshot,
       line_items: withCopiedPricingOffers(state.originalAnalysisSnapshot.line_items, source.originalAnalysisSnapshot?.line_items, offers) };
@@ -20851,6 +20855,166 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   await saveQuoteSessionDraftState({ quoteGenerated: false });
 }
 
+// What staff typed in Output, kept through another Confirm (#445). state.heldOutput holds it from the moment Quote Basis
+// changes, or Confirm is pressed, until that Confirm has put it back: the rows as Output has them, the same rows as the
+// last Confirm gave them (what differs is what staff typed), and what each Quote Basis line said then. Confirm sends the
+// server the rows as Quote Basis has them, never with staff's own words or size, which it would price or refuse as the
+// line's. A typed field then stays unless its line changed there since the last Confirm; where it did, the new basis wins
+// and Output names the line. The price follows the rule of a copied row (copiedOutputRow) and of Re (typedPriceAuthority).
+class HeldOutput {
+  static FIELDS = { section: "Section", description: "Description", quantity: "Quantity", unit: "Unit" };
+  static WORDS = ["section", "description", "unit"];
+
+  // Each Quote Basis line as its row would say it, by the ids the row may name it by.
+  static lines() {
+    return (state.quoteBasisSections || []).flatMap((section) => (section.lines || []).map((line) => ({
+      ids: [...new Set([line.id, line.source_line_item_id].map((id) => String(id || "")).filter(Boolean))],
+      ...HeldOutput.fields({ ...line, section: section.title || section.id, description: basisLineRowText(line) }),
+      pricing_keyword: String(line.pricing_keyword || ""),
+    })));
+  }
+
+  static fields(row) {
+    const { section, description, unit } = pricingAuthorityContext({ ...row, section: normalizeCategoryTitle(row.section || "") });
+    return { section, description, unit, quantity: numberOrNull(row.quantity) };
+  }
+
+  static hold() {
+    if (!state.outputRows.length || !state.originalOutputRows.length) return;
+    state.heldOutput = { rows: [...state.outputRows], confirmedRows: [...state.originalOutputRows], lines: HeldOutput.lines() };
+  }
+
+  // Called before the new lines are set. Returns whether there was an Output to set aside.
+  static clearForBasisChange() {
+    const cleared = Boolean(state.outputRows.length || state.originalOutputRows.length);
+    HeldOutput.hold();
+    state.outputRows = [];
+    state.originalOutputRows = [];
+    return cleared;
+  }
+
+  static restored(held) {
+    if (!isPlainObject(held) || !["rows", "confirmedRows", "lines"].every((list) => Array.isArray(held[list]) && held[list].every(isPlainObject))) return null;
+    const rows = (list) => list.map((row) => normalizeRestoredPricingRow(row, normalizeOutputRow));
+    return { rows: rows(held.rows), confirmedRows: rows(held.confirmedRows), lines: held.lines.filter((line) => Array.isArray(line.ids)) };
+  }
+
+  // A Duplicate's: like its other rows, without the source's prices.
+  static copied(held) {
+    const rows = (list) => (Array.isArray(list) ? list.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : []);
+    return { ...held, rows: rows(held.rows), confirmedRows: rows(held.confirmedRows) };
+  }
+
+  constructor(held) {
+    this.ownOf = copiedSourceRows(held?.rows);
+    this.confirmedOf = copiedSourceRows(held?.confirmedRows);
+    const byId = (lines) => {
+      const map = new Map();
+      lines.forEach((line) => line.ids.forEach((id) => map.set(id, map.has(id) ? null : line)));
+      return map;
+    };
+    this.before = byId(held?.lines || []);
+    this.now = byId(HeldOutput.lines());
+    this.sent = new Map();
+  }
+
+  // What staff typed in this row and what its line changed since; null for a row that is not one staff could have typed in.
+  typedIn(row) {
+    const own = this.ownOf(row);
+    const confirmed = this.confirmedOf(row);
+    if (!own || !confirmed) return null;
+    const [mine, given] = [own, confirmed].map(HeldOutput.fields);
+    const [before, now] = [this.before, this.now].map((lines) => lines.get(String(row.source_basis_line_id)));
+    const changed = new Set([...Object.keys(HeldOutput.FIELDS), "pricing_keyword"].filter((field) => !before || !now || before[field] !== now[field]));
+    if (changed.has("pricing_keyword")) changed.add("description");
+    return { own, confirmed, changed, line: now, fields: Object.keys(HeldOutput.FIELDS).filter((field) => mine[field] !== given[field]) };
+  }
+
+  basisRows(rows) {
+    return rows.map((row) => {
+      const typed = row.reincluded_catalog_selection ? null : this.typedIn(row);
+      const next = typed && this.basisRow(row, typed);
+      if (next) this.sent.set(next, row);
+      return next || row;
+    });
+  }
+
+  basisRow(row, { own, confirmed, changed, line, fields }) {
+    const [current, mine] = [row, own].map(HeldOutput.fields);
+    // A change in Quote Basis may already have put the line's own words on the row.
+    const words = fields.filter((field) => HeldOutput.WORDS.includes(field) && current[field] === mine[field]);
+    const quantity = line?.quantity > 0 ? line.quantity : confirmed.quantity;
+    if (!words.length && current.quantity === numberOrNull(quantity)) return null;
+    const { pricing_authority, deferred_pricing, ...rest } = row;
+    const next = { ...rest, quantity, ...Object.fromEntries(words.map((field) => [field, confirmed[field]])) };
+    if (!words.length && !(confirmed.deferred_pricing && pricing_authority?.variant === "none")) return normalizeLineItem({ ...next, pricing_authority });
+    const authority = typedPriceAuthority(normalizeOutputPricingAuthority(pricing_authority, row, { reference: currentPricingReference() }), next);
+    if (authority) return normalizeLineItem({ ...next, pricing_authority: authority });
+    // Its price ended with the words it was given for: a line left for later is left for later again, any other asks afresh.
+    if (!changed.size && confirmed.pricing_authority?.variant === "none") {
+      return normalizeLineItem({ ...next, pricing_authority: buildPricingAuthority("none", next), ...(confirmed.deferred_pricing ? { deferred_pricing: confirmed.deferred_pricing } : {}) });
+    }
+    return normalizeRestoredPricingRow(next);
+  }
+
+  // After a refused Confirm the quote has its own rows again.
+  ownRows(rows) {
+    return rows.map((row) => this.sent.get(row) || row);
+  }
+
+  // The rows Confirm built from Quote Basis, with what staff typed put back where its line is as it was.
+  keptIn(builtRows) {
+    const merged = builtRows.map((built) => this.keptRow(built));
+    const replaced = merged.filter((entry) => entry.replaced.length)
+      .map(({ row, replaced: labels }) => `"${row.description}" (${labels.join(", ")})`);
+    return {
+      rows: merged.map((entry) => entry.row),
+      confirmedRows: merged.map((entry) => entry.confirmed),
+      messages: replaced.length ? [`Quote Basis changed, so what was typed in Output was replaced for ${replaced.join(", ")}. Check ${replaced.length === 1 ? "this row" : "these rows"}.`] : [],
+    };
+  }
+
+  keptRow(built) {
+    const typed = this.typedIn(built);
+    if (!typed) return { row: built, confirmed: built, replaced: [] };
+    const { own, confirmed, changed, fields } = typed;
+    const price = (row) => JSON.stringify(["variant", "price", "price_currency"].map((key) => row.pricing_authority?.[key] ?? null));
+    const priceTyped = ["manual", "included"].includes(own.pricing_authority?.variant);
+    if (!fields.length && price(own) === price(confirmed)) return { row: built, confirmed: built, replaced: [] };
+    const kept = Object.fromEntries(Object.keys(HeldOutput.FIELDS).map((field) => [field, (fields.includes(field) && !changed.has(field) ? own : built)[field]]));
+    const order = Object.fromEntries(["category_order", "item_order", "basis_order"].map((key) => [key, built[key]]));
+    const unitChanged = changed.has("unit");
+    // For another item, the change in Quote Basis has already settled which price its row keeps.
+    const source = changed.has("pricing_keyword") ? built : own;
+    const next = { ...source, ...kept, ...order };
+    const held = normalizeOutputPricingAuthority(source.pricing_authority, source, { reference: currentPricingReference() });
+    const authority = typedPriceAuthority(held, next, { unitChanged: source === own && unitChanged });
+    const asBuilt = JSON.stringify(pricingAuthorityContext(built)) === JSON.stringify(pricingAuthorityContext({ ...built, ...kept }));
+    let row;
+    if (authority) row = copiedOutputRow(next, { ...source, pricing_authority: authority });
+    else if (asBuilt) {
+      row = copiedOutputRow({ ...built, ...kept }, built);
+      if (built.deferred_pricing && numberOrNull(row.quantity) === numberOrNull(built.quantity)) row = normalizeOutputRow({ ...row, deferred_pricing: built.deferred_pricing });
+    } else {
+      row = copiedOutputRow(priceTyped ? { ...built, ...kept } : next,
+        { price_mode: "Priced", pricing_authority: { variant: own.pricing_authority?.variant === "none" ? "none" : "historical" } });
+    }
+    const [mine, now] = [own, row].map(HeldOutput.fields);
+    return {
+      row,
+      confirmed: this.confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }),
+      replaced: [...fields.filter((field) => mine[field] !== now[field]).map((field) => HeldOutput.FIELDS[field]),
+        ...(priceTyped && price(own) !== price(confirmed) && price(own) !== price(row) ? ["Unit price"] : [])],
+    };
+  }
+
+  // The row as this Confirm gives it, for Reset Draft on Output: a price staff typed is not the basis' own.
+  confirmedRow(built, confirmed, { changed, priceTyped, unitChanged }) {
+    if (!changed.size) return built.pricing_authority?.variant === "catalog" ? built : confirmed;
+    return priceTyped && !unitChanged && !changed.has("pricing_keyword") ? copiedOutputRow(built, confirmed) : built;
+  }
+}
+
 async function confirmBasis(options = {}) {
   if (appIsBusy()) {
     if (options.resume === true) clearActiveJob();
@@ -20911,9 +21075,14 @@ async function confirmBasis(options = {}) {
   // "AI analysis blocked." banner (#209).
   let saveConflict = false;
   const { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues } = state;
+  HeldOutput.hold();
+  const { heldOutput } = state;
+  const typed = new HeldOutput(heldOutput);
   try {
+    state.lineItems = typed.basisRows(state.lineItems);
     const refreshed = await refreshLineItemsFromServer({ waitForPaint: true });
     if (!refreshed.ok) {
+      state.lineItems = typed.ownRows(state.lineItems);
       if (refreshed.data?.page_unloading) {
         return;
       }
@@ -20952,7 +21121,10 @@ async function confirmBasis(options = {}) {
     }
     state.basisConfirmed = true;
     refreshOutputRowsFromLineItems();
-    state.originalOutputRows = snapshotOutputRows(state.outputRows);
+    const kept = typed.keptIn(state.outputRows);
+    state.outputRows = sortOutputRows(kept.rows);
+    state.originalOutputRows = snapshotOutputRows(kept.confirmedRows);
+    state.heldOutput = null;
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
     setWorkflowStage("completed");
     const saveFailure = {};
@@ -20960,7 +21132,7 @@ async function confirmBasis(options = {}) {
     clearActiveJob();
     if (saveFailure.failure?.basis_undecided) {
       // The server found a line undecided: the quote goes back to its rows from before this Confirm.
-      Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, basisConfirmed: false });
+      Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, heldOutput, basisConfirmed: false });
       setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
       showBlockedBasisAction(() => UNRESOLVED_BASIS_LINES_MESSAGE);
@@ -20970,8 +21142,8 @@ async function confirmBasis(options = {}) {
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");
     saveConflict = quoteSaveConflict.held();
-    renderOutputValidationMessages(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen)
-      ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors);
+    renderOutputValidationMessages([...kept.messages, ...(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen)
+      ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors)]);
     setSidePanel("output", { force: true });
   } finally {
     state.isPreparingOutput = false;

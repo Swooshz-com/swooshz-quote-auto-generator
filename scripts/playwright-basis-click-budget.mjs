@@ -170,7 +170,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       ["a second copy of the draft per click", "saveSessionState", "original(); JSON.stringify(currentQuoteSessionDraftState());", [tooMuch]],
       ["a second browser copy written per click", "saveSessionState", "original(); original();", ["more than once per click", "outside the click and its save", tooMuch]],
       ["a second copy of the draft per save", "saveQuoteSessionLineDecisions", "JSON.stringify(currentQuoteSessionDraftState()); return original();", [tooMuch]],
-      ["a tick or X that saves the whole quote", "saveQuoteSessionLineDecisions", "const { lineDecisions, clearOutput, ...whole } = values[0]; return saveQuoteSessionDraftState(whole);", ["saved the whole quote instead of only its lines"]],
+      ["a tick or X that saves the whole quote", "saveQuoteSessionLineDecisions", "const { lineDecisions, ...whole } = values[0]; return saveQuoteSessionDraftState(whole);", ["saved the whole quote instead of only its lines"]],
       ["a changed quote never written to the browser copy", "saveSessionState", "", ["without writing it to browser storage"]],
       ["a change only its save writes to the browser copy", "syncControlStates", "const real = window.saveSessionState; window.saveSessionState = () => {}; try { return original(); } finally { window.saveSessionState = real; }", ["without writing it to browser storage"]],
       ["a click the app ignores", "applyBasisTag", "", ["changed nothing although a line"]],
