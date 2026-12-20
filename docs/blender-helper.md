@@ -31,6 +31,14 @@ Measurements, the `.glb` and the pictures all hold what the file's own scene ren
 its active view layer stay out (nested ones too), and so do objects and collections switched off for rendering,
 even when they show in the viewport. Something hidden only in the viewport still renders, so it is measured and
 shown, and so are instances of a collection that is itself excluded (a common way to place one part many times).
+Inside such a placed copy the same holds: parts and collections switched off for rendering stay out, a placed copy
+of a switched-off collection stays out whole, and a shown part whose parent is switched off stays in. Blender's
+exporter does not check this itself, so `convert.py` does it through the exporter's own extension point, and the
+conversion fails if the exporter never calls it. Loose points, loose edges and lines without thickness are not
+drawn, so they are not measured.
+
+The app compares the overall size in the facts with the one it reads from the `.glb`: when a side differs by more
+than 1 cm and more than 1%, it refuses the answer (`converter_failed`, cause `answer_size`) instead of using either.
 
 ## Calling it
 
@@ -48,7 +56,7 @@ shown, and so are instances of a collection that is itself excluded (a common wa
 
 A signature is accepted once, and only inside its 120 s window: the helper stops reading a body that is
 still arriving when the window closes, checks the window again after the body, and remembers each used
-signature for as long as its window is open. The nonce makes each request's signature its own, so the same
+signature for as long as its window is open, also one stamped ahead of the helper's clock. The nonce makes each request's signature its own, so the same
 file sent twice in one second is converted twice; only a copied request is refused as a replay.
 
 How long to wait: one conversion runs (at most 600 s) and two wait, so a file the helper has taken can need
@@ -88,7 +96,7 @@ Refusals are `{"error": code, "message": plain text}` and never echo file conten
 | `too_slow` | 422 | Time limit reached; the whole process group is killed |
 | `out_of_memory` | 422 | Blender was killed by the memory cap |
 | `output_too_large` | 422 | A picture, the `.glb` or a written file passed its cap |
-| `busy` | 503 | One conversion running and the waiting slots full (a client that asks first hears it before sending the body) |
+| `busy` | 503 | One conversion running and the waiting slots full (a client that asks first, with `Expect: 100-continue`, hears it before sending the body; once told to go on, its place is held for it) |
 | `failed` | 500 | Anything unexpected (fixed message) |
 
 `GET /healthz` answers `{"ok": true, "blender": "5.2.5"}`.
@@ -146,7 +154,7 @@ these flags. That is checked on rehearsal before any live OK.
 
 `blender_helper/dist.lock` lists each file's SHA-256, name and address:
 
-- Blender 5.2.5 LTS for Linux x64 from download.blender.org; the hash matches blender.org's published
+- Blender 5.2.5 LTS for Linux x64 from download.blender.org, or one of its mirrors (below); the hash matches blender.org's published
   `blender-5.2.5.sha256`. 5.2 opens the design tool's Blender 5.2 files.
 - `io_scene_3ds` 3.0.2 ("Autodesk 3D Studio (.3ds)", maintainer Sebastian Sille, GPL-3.0-or-later) from
   extensions.blender.org, hash as listed by the extensions site. Reviewed on 2 Dec 2026 before use: four files
@@ -157,6 +165,9 @@ these flags. That is checked on rehearsal before any live OK.
 - Base image `debian:trixie-slim` by multi-arch digest (in the Dockerfile).
 
 `scripts/fetch_blender_helper_dist.py` downloads into a folder and checks every hash; CI caches that folder.
+download.blender.org turns some of GitHub's machines away (HTTP 403 on every path), so the script then asks the
+public mirrors named in it (`MIRRORS`) for the same file. The hash decides: a file that does not match fails at once,
+wherever it came from, and so does an address that says the file does not exist.
 A plain `docker build blender_helper` downloads and checks them itself.
 
 ### Updating them
@@ -220,7 +231,8 @@ rehearsal run.
 - `blender_helper/service.py`: HTTP service, admission, limits, output checks.
 - `blender_helper/convert.py`: the script Blender runs for one file.
 - `blender_helper/client.py`: signing client.
+- `scripts/fetch_blender_helper_dist.py`: downloads and checks the pinned files.
 - `scripts/check_blender_helper_updates.py`: the weekly check for newer, blocked or pulled pins.
 - Tests: `tests/test_blender_helper_service.py` (no Blender), `tests/test_blender_helper_container.py`
-  (real image), fixture scripts in `tests/blender_helper/`, `tests/test_check_blender_helper_updates.py`
-  (the weekly check).
+  (real image), fixture scripts in `tests/blender_helper/`, `tests/test_fetch_blender_helper_dist.py`
+  (the download), `tests/test_check_blender_helper_updates.py` (the weekly check).

@@ -593,12 +593,22 @@ _CONVERTER_NOTES = MappingProxyType({
 })
 
 
+def _same_size(booth, measured):
+    """Whether the .glb is as large as the converter measured, side by side, within 1 cm or 1 in 100."""
+    return booth is not None and all(
+        abs(side - other) <= max(0.01, 0.01 * max(side, other))
+        for side, other in zip((booth.width, booth.depth, booth.height), measured))
+
+
 def _evidence_from_converted(kind, data, converted):
     """Evidence from a converter's answer: its .glb read like any other (the converter exports +Y up), its
-    pictures as views. Sizes count only when the file states its unit."""
+    pictures as views. Sizes count only when the file states its unit. The sizes come from the .glb, so one that
+    holds more or less than the converter measured and pictured (a switched-off part, a missing one) is refused."""
     if converted.kind != kind:
         raise IntakeRefused("converter_failed", cause="answer_kind")
     evidence = _model_evidence(read_glb(converted.glb), hashlib.sha256(data).hexdigest(), "y")
+    if not _same_size(evidence.booth, converted.size):
+        raise IntakeRefused("converter_failed", cause="answer_size")
     notes = set(evidence.notes) | {_CONVERTER_NOTES[code] for code in converted.notes if code in _CONVERTER_NOTES}
     if not converted.units_known:
         notes.add(UNITS_UNKNOWN)

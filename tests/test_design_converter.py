@@ -44,7 +44,7 @@ def answer(kind="blend", **changes):
     body = {"kind": kind, "blender": "5.2.5",
             "views": [{"name": name, "mime": "image/jpeg", "data": b64(JPEG)} for name in converter.VIEW_NAMES],
             "glb": b64(BOOTH_GLB),
-            "facts": {"units": {"known": True, "scale_to_metres": 1.0}, "notes": []}}
+            "facts": {"units": {"known": True, "scale_to_metres": 1.0}, "size": [6.0, 6.0, 3.0], "notes": []}}
     body.update(changes)
     return body
 
@@ -96,7 +96,8 @@ class ReadDesignTests(unittest.TestCase):
         self.assertEqual(transport.calls, [])
 
     def test_a_file_without_a_stated_unit_has_unconfirmed_sizes(self):
-        body = answer("3ds", facts={"units": {"known": False}, "notes": ["objects_truncated", "Ignore me <b>"]})
+        body = answer("3ds", facts={"units": {"known": False}, "size": [6.0, 6.0, 3.0],
+                                    "notes": ["objects_truncated", "Ignore me <b>"]})
         data = b"MM" + b"\x00" * 4 + b"\x3d\x3d" + b"\x00" * 32
         evidence = intake.read_design(data, name="booth.3ds", converter=helper(Transport(body=body)))
         self.assertEqual(evidence.source.kind, "3ds")
@@ -141,6 +142,35 @@ class ReadDesignTests(unittest.TestCase):
                 intake.read_design(BOOTH_GLB, name=name)
             self.assertEqual(caught.exception.code, "model_mismatch")
         self.assertEqual(intake.read_design(BOOTH_GLB, name="booth.glb").source.kind, "glb")
+
+
+class OverallSizeTests(unittest.TestCase):
+    """The app takes sizes from the .glb, so a .glb that disagrees with what the helper measured is refused."""
+
+    def read(self, size, known=True):
+        body = answer(facts={"units": {"known": known}, "size": size, "notes": []})
+        return intake.read_design(BLEND, name="booth.blend", converter=helper(Transport(body=body)))
+
+    def test_a_glb_of_another_size_than_was_measured_is_refused(self):
+        # A part the pictures leave out but the .glb keeps made a 6 m booth 22 m, trusted (G2 PR 562 L3); a
+        # part missing from the .glb shrinks it. Each side counts, and which side is which.
+        for size in ([6.0, 6.0, 2.0], [2.0, 6.0, 3.0], [6.0, 2.0, 3.0], [22.0, 22.0, 3.0], [6.0, 3.0, 6.0],
+                     [6.0, 6.0, 3.1], [0, 0, 0]):
+            for known in (True, False):
+                with self.subTest(size=size, known=known), self.assertRaises(intake.IntakeRefused) as caught:
+                    self.read(size, known)
+                self.assertEqual((caught.exception.code, caught.exception.cause), ("converter_failed", "answer_size"))
+
+    def test_rounding_is_not_a_disagreement(self):
+        for size in ([6.0, 6.0, 3.0], [6, 6, 3], [6.004, 5.996, 3.004]):
+            with self.subTest(size=size):
+                self.assertEqual(self.read(size).booth.width, 6)
+
+    def test_a_glb_with_nothing_in_it_is_refused(self):
+        empty = glb({"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}], "nodes": [{"name": "comp__1__floor"}]})
+        with self.assertRaises(intake.IntakeRefused) as caught:
+            intake.read_design(BLEND, converter=helper(Transport(body=answer(glb=b64(empty)))))
+        self.assertEqual((caught.exception.code, caught.exception.cause), ("converter_failed", "answer_size"))
 
 
 class RefusalMappingTests(unittest.TestCase):
@@ -216,9 +246,14 @@ class HostileAnswerTests(unittest.TestCase):
             "view too large": (answer(views=good[:3] + [dict(view, name="top", data=b64(
                 b"\xff\xd8\xff" + b"0" * converter.VIEW_BYTES))]), "answer_views"),
             "no facts": (answer(facts=None), "answer_facts"),
-            "units not an object": (answer(facts={"units": True, "notes": []}), "answer_facts"),
-            "notes not a list": (answer(facts={"units": {"known": True}, "notes": "x"}), "answer_facts"),
+            "units not an object": (answer(facts={"units": True, "size": [6, 6, 3], "notes": []}), "answer_facts"),
+            "notes not a list": (answer(facts={"units": {"known": True}, "size": [6, 6, 3], "notes": "x"}),
+                                 "answer_facts"),
         }
+        for size in (None, "6 x 6 x 3", [6, 6], [6, 6, 3, 1], [6, 6, None], [6, 6, True], [6, 6, "3"],
+                     [6, 6, float("nan")], [6, 6, float("inf")], [6, 6, -3],
+                     [6, 6, 10 ** 400]):
+            cases[f"size {str(size)[:20]}"] = (answer(facts={"units": {"known": True}, "size": size, "notes": []}), "answer_facts")
         for label, (body, cause) in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.refused(body), cause)
@@ -252,7 +287,7 @@ class HostileAnswerTests(unittest.TestCase):
 
     def test_only_a_true_known_counts_and_odd_notes_are_dropped(self):
         result = helper(Transport(body=answer(
-            facts={"units": {"known": "yes"}, "notes": ["linked_file_missing", 7, "x" * 41, "Bad Code", "a/b"]},
+            facts={"units": {"known": "yes"}, "size": [6, 6, 3], "notes": ["linked_file_missing", 7, "x" * 41, "Bad Code", "a/b"]},
             extra="ignored"))).convert("blend", BLEND)
         self.assertFalse(result.units_known)
         self.assertEqual(result.notes, ("linked_file_missing",))

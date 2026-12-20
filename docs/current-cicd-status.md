@@ -205,7 +205,10 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   Restores `.tmp/blender-dist` from the Actions cache (key: the hash of
   `blender_helper/dist.lock`), then `python scripts/fetch_blender_helper_dist.py`
   downloads anything missing and checks every pinned file by SHA-256 (a stale or
-  altered cache fails or is replaced). Builds `blender_helper/Dockerfile` with that
+  altered cache fails or is replaced). When download.blender.org refuses the
+  runner (about 1 in 4 get HTTP 403 on every path), the script asks the mirrors it
+  names for the same pinned file; a wrong hash, a file the address says does not
+  exist, or every address refusing still fails the job. Builds `blender_helper/Dockerfile` with that
   folder as its `dist` build context; the build checks the hashes again. Runs
   `tests.test_blender_helper_service` in the image's own Python (the Python the
   service runs on; `Validate app` runs the same tests on 3.12), then
