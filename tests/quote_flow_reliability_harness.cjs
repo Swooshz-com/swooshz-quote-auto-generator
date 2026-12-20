@@ -398,6 +398,7 @@ async function lifecycleCases() {
     c.quoteSessionHasFreshOutputExports = () => false;
     c.ensureClientQuoteSessionId = () => "quote-test";
     c.quoteHasRows = () => true;
+    c.takePricingReferenceTaxToGoOn = () => false;
     c.customerStepCheckpointForCurrent = () => ({ sessionId: "quote-test" });
     c.hasReferenceFilesForNavigation = () => true;
     c.markQuoteSessionDraftSaveStartedAfterCustomerStep = () => { state.quoteSessionDraftSaveStarted = true; };

@@ -27223,7 +27223,7 @@ eval([
   "resetQuoteCommercialTouched",
   "quoteCommercialFieldKeyForElement",
   "quoteCommercialFieldIsTouched",
-  "markQuoteCommercialFieldTouched",
+  "markQuoteCommercialFieldTouched", "pricingReferenceTaxKey",
   "quoteCommercialFieldHasValue",
   "shouldApplyQuoteCommercialField",
   "quoteDetailsCommercialTouched",
@@ -27865,7 +27865,7 @@ eval([
   "resetQuoteCommercialTouched",
   "quoteCommercialFieldKeyForElement",
   "quoteCommercialFieldIsTouched",
-  "markQuoteCommercialFieldTouched",
+  "markQuoteCommercialFieldTouched", "pricingReferenceTaxKey",
   "quoteCommercialFieldHasValue",
   "shouldApplyQuoteCommercialField",
   "quoteDetailsCommercialTouched",
@@ -28434,9 +28434,7 @@ function pendingPricingReferenceSelection() {
 }
 function clearQuoteCommercialReview() { state.quoteCommercialReview = null; state.quoteCommercialRecoveryError = ""; }
 // The currency and tax a new reference brings are covered by the rendered customer summary test.
-function selectedPricingReferenceCurrency() { return "SGD"; }
-function quoteCommercialFieldIsTouched() { return false; }
-function setQuoteCurrencyControls() {}
+function takePricingReferenceCurrency() { return false; }
 function takePricingReferenceTax() { return false; }
 function persistLastPricingReferenceSelection() {}
 function clearGeneratedQuoteState() {}
@@ -29334,6 +29332,7 @@ const renderQuoteDashboard = () => {};
 const scrollDashboardSessionIntoView = () => {};
 const loadProfiles = async () => true; // Duplicate reads the profiles and pricing references again: here they have not changed.
 const takePricingReferenceTax = () => false;
+const takePricingReferenceTaxToGoOn = () => false;
 // The step message popup is a screen effect (its own browser test covers it).
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.

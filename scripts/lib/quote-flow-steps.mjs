@@ -15,8 +15,8 @@ const money = (value) => value.toLocaleString("en-US", { minimumFractionDigits: 
 const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
 // Everything in a quote's files but its header, project number, payment terms and prices. A file that holds anything else,
 // an internal cost or a note say, fails. Each page of the price table repeats the currency.
-const restOfFile = (kind, { notes }, tablePages) => [
-  "Synthetic Quote Company | Singapore", ...Array(tablePages).fill("SGD"),
+const restOfFile = (kind, { notes }, tablePages, currency) => [
+  "Synthetic Quote Company | Singapore", ...Array(tablePages).fill(currency),
   "The above quote excludes:", "Organiser Admin Fees", "Connection fees for electrical fittings",
   "Power sockets which can be directly ordered with connection fees with the organiser",
   "Note:", ...notes.map((note, index) => `${index + 1}.00 ${note}`),
@@ -189,12 +189,12 @@ export class QuoteFlow {
   }
 
   // expected: { rows: [[section, description, quantity, unit price, amount]], subtotal, tax, total, later }; later is the
-  // number of lines to be priced later.
-  async checkOutput({ rows, subtotal, total, later = 0 }, status = "Ready") {
+  // number of lines to be priced later. A quote is in SGD unless expected.currency says another one, here and below.
+  async checkOutput({ rows, subtotal, total, later = 0, currency = "SGD" }, status = "Ready") {
     const shown = await this.output();
     same(shown.rows, rows, "Output does not show the expected rows");
     const totalLabel = later ? `Total excl. ${later} line${later === 1 ? "" : "s"}` : "Total";
-    same([shown.cards.Subtotal, shown.cards[totalLabel], shown.status], ["SGD " + subtotal, "SGD " + total, status], "Output does not show the expected totals");
+    same([shown.cards.Subtotal, shown.cards[totalLabel], shown.status], [`${currency} ${subtotal}`, `${currency} ${total}`, status], "Output does not show the expected totals");
   }
 
   // The quote as the server saved it: its rows with their prices, its totals, and the file it keeps is the one staff just
@@ -254,7 +254,7 @@ export class QuoteFlow {
   }
 
   // One file as the customer reads it, each cell on its own: a position never runs into the quantity beside it.
-  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1, taxName = "GST 9%" }) {
+  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1, taxName = "GST 9%", currency = "SGD" }) {
     const name = kind === "xlsx" ? "Excel" : "PDF";
     same(read.unexpected, [], `the ${name} file holds something the app never puts there`);
     const amount = (value) => {
@@ -270,7 +270,7 @@ export class QuoteFlow {
     same(read.rows.map((row, index) => [row.position, row.quantity, row.unit, unwrapped(row.description, rows[index]?.[1]), amount(row.amount)]),
       rows.map(([, words, quantity, , value], index) => [positions[index], ...quantity.split(/ (.*)/, 2), words, value]), `the ${name} file does not hold the expected rows`);
     const totals = [["Total", subtotal], [taxName, tax], ["Total including GST", total]];
-    same(read.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, "SGD"]), `the ${name} file does not hold the expected totals`);
+    same(read.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, currency]), `the ${name} file does not hold the expected totals`);
     if (kind === "xlsx") {
       same(read.logos, [this.run.logo], "the Excel file does not hold the company's logo alone");
       same(read.totals.map((row) => row.covers), [positions, ["Total"], ["Total", taxName]], "an Excel total's formula does not cover every row");
@@ -284,7 +284,7 @@ export class QuoteFlow {
       details.terms.map((term, index) => [`${index + 1}.00`, term]), `the ${name} file does not hold the payment terms`);
     same(read.pages, pages, `the ${name} file does not have the expected pages`);
     const found = read.other.map(String);
-    const rest = restOfFile(kind, details, tablePages);
+    const rest = restOfFile(kind, details, tablePages, currency);
     same({ extra: missingFrom(found, rest), missing: missingFrom(rest, found) }, { extra: [], missing: [] }, `the ${name} file holds what a customer should not see, or misses something`);
   }
 
@@ -344,14 +344,28 @@ export class QuoteFlow {
   }
 
   // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.
-  async duplicateRefused(quoteId) {
+  async duplicateRefused(quoteId, { beforeRefresh = async () => {} } = {}) {
     const before = await this.page.locator("#dashboardTotalSessions").innerText();
     await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
     await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
     await this.page.locator("#dashboardSelectedSessionPanel").getByText("Code: PRICING_REFERENCE_UNAVAILABLE.").waitFor({ timeout: 60000 });
+    await beforeRefresh();
     await this.page.reload();
     await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.activeAppView === "dashboard", null, { timeout: 60000 });
     same(await this.page.locator("#dashboardTotalSessions").innerText(), before, "a refused duplicate left a quote behind");
+  }
+
+  // The server refused a step because the pricing reference is now in another currency. Staff go back to Customer, choose
+  // the same reference again and press Next. The message about the refusal may still be on screen.
+  async chooseReferenceAgain() {
+    await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
+    await this.idle();
+    if (await this.page.locator("#excelGeneratingModal").isVisible()) await this.page.locator("#excelGeneratingCloseButton").click();
+    await this.run.openPanel(this.page, "customer");
+    await this.page.locator("#profileSelect").selectOption("company::synthetic-reference");
+    await this.page.locator("#sideNextButton").click();
+    await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+    await this.idle();
   }
 
   // Next, from the step a quote opens on, as far as Output.
@@ -376,9 +390,9 @@ export class QuoteFlow {
       .map((selector) => Number(document.querySelector(selector).innerText))), expected, message);
   }
 
-  async checkCard(quoteId, { subtotal, total }) {
+  async checkCard(quoteId, { subtotal, total, currency = "SGD" }) {
     const card = this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`);
     same([await card.locator(".dashboard-session-subtotal").innerText(), await card.locator(".dashboard-session-total").innerText()],
-      ["SGD " + subtotal, "SGD " + total], "the Dashboard does not show the quote's totals");
+      [`${currency} ${subtotal}`, `${currency} ${total}`], "the Dashboard does not show the quote's totals");
   }
 }

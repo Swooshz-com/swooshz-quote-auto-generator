@@ -102,7 +102,7 @@ const signInAgain = async (page, where) => {
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
   return conflictShown(page, where);
 };
-const saveAsNew = async (page, sourceId) => {
+const saveAsNew = async (page, sourceId, { typedTax = false } = {}) => {
   await page.locator("#saveAsNewQuoteButton").click();
   await page.waitForFunction((id) => document.querySelector("#excelGeneratingTitle")?.innerText.trim() === "Saved as a new quote"
     && state.quoteSessionId && state.quoteSessionId !== id && !appIsBusy(), sourceId, { timeout: 90000 });
@@ -113,6 +113,8 @@ const saveAsNew = async (page, sourceId) => {
   const reference = view.session.slice(0, 8).toUpperCase();
   assert(shown && shown.message.includes(`Ref ${reference}`) && /other quote was not changed/.test(shown.message) && !shown.saveAsNew && !shown.reopen,
     "the new quote's reference was not shown", { shown, view });
+  // Staff are asked to check a tax they typed, and only then.
+  assert(shown.message.includes("Check the quote's commercial details first.") === typedTax, "the new quote asks wrongly about a typed tax", { typedTax, shown });
   assert(view.view === "quote" && typeof view.version === "string" && view.version.length === 64, "the new quote did not open saved", view);
   await page.locator("#excelGeneratingCloseButton").click();
   return view;
@@ -278,6 +280,14 @@ try {
   const referenceFile = path.join(run.dirs.pricing, pack, "reference.json");
   const reference = JSON.parse(await fs.readFile(referenceFile, "utf8"));
   await fs.writeFile(referenceFile, JSON.stringify({ ...reference, tax: { ...reference.tax, rate: 0.1 } }));
+  // With the pricing references not read there is no new quote, and the dialog still offers it.
+  await second.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
+  await second.locator("#saveAsNewQuoteButton").click();
+  await second.waitForFunction(() => !appIsBusy() && /pricing references could not be read/.test(document.querySelector("#excelGeneratingMessage").innerText), null, { timeout: 60000 });
+  const unread = await dialog(second);
+  assert(unread.title === "Quote not saved" && /Code: PRICING_REFERENCE_UNAVAILABLE\.$/.test(unread.message) && unread.saveAsNew && unread.reopen
+    && await second.evaluate(() => state.quoteSessionId) === quoteId, "the new quote was made without the pricing references", unread);
+  await second.unroute("**/api/profiles");
   const dashboardCopy = await saveAsNew(second, quoteId);
   const copiedDetails = (await run.record(dashboardCopy.session)).draft_state.quoteDetails;
   assert(copiedDetails?.signature?.company_title === "Synthetic Dashboard Title", "the new quote does not hold the second browser's change", copiedDetails?.signature);
@@ -296,7 +306,10 @@ try {
   };
   await second.locator("#backToDashboardButton").click();
   await second.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
-  await run.buildToBasis(second, { startAnalysis: false });
+  await run.buildToBasis(second, { startAnalysis: false, atCustomer: async () => {
+    await second.locator("#quoteTaxRate").fill("8");
+    await second.locator("#quoteTaxRate").press("Tab");
+  } });
   await second.route("**/api/jobs/*", holdPoll);
   await second.locator("#analysisConfirmStartButton").click();
   await second.waitForFunction(() => state.isAnalysisRunning && state.activeJob?.phase === "running", null, { timeout: 30000 });
@@ -331,7 +344,7 @@ try {
   assert(afterSignIn.view === "quote" && afterSignIn.session === analysedId
     && JSON.stringify(analysedLines(afterSignIn.sections)) === JSON.stringify(lineIds), "a new sign-in left the held analysis",
   { view: afterSignIn.view, lines: analysedLines(afterSignIn.sections) });
-  const analysisCopy = await saveAsNew(second, analysedId);
+  const analysisCopy = await saveAsNew(second, analysedId, { typedTax: true });
   const copied = (await run.record(analysisCopy.session)).draft_state;
   const copiedLines = analysedLines(copied.quoteBasisSections);
   assert(JSON.stringify(copiedLines) === JSON.stringify(analysed) && analysisCopy.panel === "basis",

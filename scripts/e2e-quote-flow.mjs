@@ -304,7 +304,7 @@ const scenarios = {
 
   // The tax of a quote that takes a changed pricing reference is the reference's as it is then, also when the tax is all
   // that changed, in a browser left open, with Customer filled in and for a copy: the customer's Excel adds up with it. A
-  // tax staff typed stays, and the page asks to check it.
+  // tax staff typed stays, and the page asks to check it. With the references not read, no copy is made.
   "changed-reference-tax": {
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
@@ -359,6 +359,9 @@ const scenarios = {
       await flow.checkQuote(later, ["xlsx"]);
       await flow.toDashboard();
       await flow.changeReference({ taxRate: 0.12 });
+      // With the pricing references not read the copy would keep the old tax: none is made, and Duplicate works once they are.
+      await flow.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
+      await flow.duplicateRefused(laterId, { beforeRefresh: () => flow.page.unroute("**/api/profiles") });
       await copyOf(laterId);
       await flow.checkQuote(quote(12, "19.20", "691.20", "82.94", "774.14"), ["xlsx"]);
       await flow.toDashboard();
@@ -386,6 +389,71 @@ const scenarios = {
       await Promise.all([checkTax(), copyOf(typedId)]);
       await flow.checkOutput(typed);
       await flow.toDashboard();
+
+      // Also when the page was refreshed before the analysis.
+      await flow.openBrowser();
+      await build({ atCustomer: async () => {
+        await flow.idle();
+        await flow.page.locator("#quoteTaxRate").fill("8");
+        await flow.page.locator("#quoteTaxRate").press("Tab");
+      }, beforeAnalysis: async () => {
+        await flow.idle();
+        await flow.changeReference({ taxRate: 0.14 });
+        await flow.page.reload();
+        await flow.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+        asked = checkTax();
+      } });
+      await asked;
+      await flow.checkOutput(typed);
+    },
+  },
+
+  // The pricing reference is replaced with one in another currency while a quote is open: the quote asks for a review, and
+  // once staff choose the reference again its new prices are in the new currency, on screen and in the customer's Excel. A
+  // currency or exchange rate staff typed stays, and the page asks to check it.
+  "changed-reference-currency": {
+    draft: cannedDraft([carpet(36)]),
+    async steps(flow) {
+      const start = () => flow.page.locator("#analysisConfirmStartButton").click();
+      const toOutput = async () => {
+        await flow.run.basisReady(flow.page);
+        await flow.run.tickOpenLines(flow.page);
+        await flow.confirmPricing();
+      };
+      const quote = { rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "19.20", "691.20"], MANAGEMENT, WASTE],
+        subtotal: "691.20", tax: "62.21", total: "753.41", details: DETAILS, pages: 2 };
+
+      // From SGD to USD, with a company profile loaded and the analysis about to start.
+      await flow.run.buildToBasis(flow.page, { details: DETAILS, startAnalysis: false });
+      await flow.idle();
+      await flow.changeReference({ currency: "USD", cost: 16 });
+      await start();
+      await flow.chooseReferenceAgain();
+      await flow.page.locator("#sideNextButton").click();
+      await start();
+      await toOutput();
+      await flow.checkQuote({ ...quote, currency: "USD" }, ["xlsx"]);
+      const dollarId = await flow.quoteId();
+      await flow.toDashboard();
+      await flow.checkCard(dollarId, { ...quote, currency: "USD" });
+
+      // From USD to EUR while Customer is filled in, with no company profile loaded.
+      await flow.openBrowser();
+      let chosenAgain;
+      await flow.run.buildToBasis(flow.page, { details: DETAILS, loadCompany: false, atCustomer: async () => {
+        await flow.idle();
+        await flow.changeReference({ currency: "EUR" });
+        await flow.page.locator("#sideNextButton").click();
+        await flow.chooseReferenceAgain();
+        await flow.run.openPanel(flow.page, "customer");
+        chosenAgain = await flow.page.locator("#quoteCurrency").inputValue();
+      } });
+      assert(chosenAgain === "EUR", "the quote keeps the old currency beside the new prices", chosenAgain);
+      await toOutput();
+      await flow.checkOutput({ ...quote, currency: "EUR" });
+      const { totals } = await flow.readFile("xlsx", await flow.excel());
+      const currencies = totals.map((row) => row.currency);
+      assert(JSON.stringify(currencies) === JSON.stringify(["EUR", "EUR", "EUR"]), "the Excel file is not in the reference's currency", totals);
     },
   },
 
