@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -28,6 +29,12 @@ import read_quote_files as reader  # noqa: E402
 SHEET, DRAWING, WORKBOOK = "xl/worksheets/sheet1.xml", "xl/drawings/drawing1.xml", "xl/workbook.xml"
 COST = "Supplier ABC cost 12.00"
 FLOORS, STRUCTURES = "Synthetic Floors", "Synthetic Structures"
+OUT_OF_PLACE = " file does not hold the exclusions, notes and names in their places"
+NO_LOGO = " file does not show the logo where the quote template puts it, on every page"
+NEEDS_LIBREOFFICE = unittest.skipUnless(
+    quote.libreoffice_candidates() or os.environ.get("CI", "").lower() in {"1", "true", "yes"},
+    "LibreOffice is unavailable locally; hosted CI must print this quote.",
+)
 
 # Reads files, and answers a server could give for a saved quote, with the check's own code: "passes", or why not.
 CHECK = r"""
@@ -56,22 +63,23 @@ def line(section, quantity, unit, description, price=None, mode="Priced"):
     )
 
 
-def expected(words, project_number, term):
+def expected(words, project_number, term, *more_notes):
     """A quote as the check wants it: three lines, one of them Included."""
     return {
         "rows": [[FLOORS, "Synthetic carpet tile", "40.5 sqm", "14.40", "583.20"], [FLOORS, "Synthetic vinyl floor", "8 sqm", "Included", "Included"],
                  [STRUCTURES, words, "2 nos", "450.00", "900.00"]],
         "subtotal": "1,483.20", "tax": "133.49", "total": "1,616.69", "pages": 2,
         "details": {"customer": "Synthetic Customer", "project": "Synthetic Project", "projectNumber": project_number, "printedDate": "02 March 2026",
-                    "terms": [term, "Balance before handover"], "notes": ["Prices hold for 30 days"]},
+                    "terms": [term, "Balance before handover"], "notes": ["Prices hold for 30 days", *more_notes]},
     }
 
 
 SHORT = expected("Reception counter", "SQ-E2E-1", "50% synthetic deposit on confirmation")
-# Each runs over more than one line: the words of a quote line, broken at a hyphen and inside a word, the project number and a payment term.
+# Each runs over more than one line: the words of a quote line, broken at a hyphen and inside a word, the project number, a payment
+# term and a note of one long word.
 LONG = expected("Reception counter with a synthetic timber top that is well-finished and " + "x" * 70, "SQ-E2E-2026-LONG-PROJECT-NUMBER-0001",
                 "Synthetic deposit of fifty percent is payable on written confirmation of this quotation and before any production or "
-                "booking of venue services starts on site by the appointed contractor")
+                "booking of venue services starts on site by the appointed contractor", "y" * 110)
 
 
 def write_quote(path, wanted):
@@ -109,6 +117,25 @@ def put_in_cell(place, new):
     return plant
 
 
+def take_style(place, other):
+    """Give a cell the style of another."""
+    def plant(parts):
+        text = parts[SHEET].decode("utf-8")
+        style = re.search(rf'<c r="{other}"[^>]* s="(\d+)"', text)[1]
+        text, count = re.subn(rf'(<c r="{place}"[^>]* s=")\d+', rf"\g<1>{style}", text)
+        assert count == 1, place
+        parts[SHEET] = text.encode("utf-8")
+    return plant
+
+
+def change(part, pattern, new):
+    def plant(parts):
+        text, count = re.subn(pattern, new, parts[part].decode("utf-8"), flags=re.S)
+        assert count, f"{part} has no {pattern}"
+        parts[part] = text.encode("utf-8")
+    return plant
+
+
 def add_part(name):
     return lambda parts: parts.update({name: COST.encode("utf-8")})
 
@@ -143,6 +170,27 @@ WORKBOOK_FAULTS = {
     "a note in the file's code": (put(SHEET, "<sheetData>", f"<!-- {COST} -->"), "a hidden note in the file's code"),
     "a hidden line": (put(SHEET, 'r="24"', 'hidden="1" '), "A24 is hidden"),
     "attention and project title in each other's place": (swap("Synthetic Reviewer", "Synthetic Project"), "customer, date and project in their places"),
+    "another number format in a cell": (take_style("E24", "C24"), "E24 has another number format"),
+    "the same cell twice": (put(SHEET, '<c r="E24"', f'<c r="E24" t="inlineStr"><is><t>{COST}</t></is></c>'), "a second E24"),
+    "an exclusion and a note in each other's place": (swap("Organiser Admin Fees", "Prices hold for 30 days"), "Excel" + OUT_OF_PLACE),
+    "the signature names in each other's place": (swap("Synthetic Signatory", "Person in charge"), "Excel" + OUT_OF_PLACE),
+    "a logo of no size": (change(DRAWING, 'cx="[0-9]+" cy="[0-9]+"', 'cx="1" cy="1"'), "Excel" + NO_LOGO),
+    "a logo of another size than its own": (change(DRAWING, '(<a:ext cx=")[0-9]+', r"\g<1>1"), "a logo of [1, "),
+    "a logo that no page shows": (change(DRAWING, "<xdr:oneCellAnchor>.*</xdr:oneCellAnchor>", ""), "Excel" + NO_LOGO),
+    "the logo over the price table": (change(DRAWING, "<xdr:row>1</xdr:row>", "<xdr:row>24</xdr:row>"), "Excel" + NO_LOGO),
+    "larger paper": (change(SHEET, 'paperSize="9"', 'paperSize="8"'), "Excel file is not on A4 paper"),
+}
+# The same, planted in the file that holds the parts: what to do to it, and what the check must say.
+ARCHIVE_FAULTS = {
+    "a part twice": (lambda archive, parts: archive.writestr(WORKBOOK, parts[WORKBOOK]), WORKBOOK + " twice"),
+    "a note on the file": (lambda archive, parts: setattr(archive, "comment", COST.encode()), "a note on the file: " + COST),
+    "a note on a part": (lambda archive, parts: setattr(archive.infolist()[0], "comment", COST.encode()), "a note on the file: " + COST),
+}
+# Faults that also show in the PDF printed from the workbook.
+PRINTED_FAULTS = {
+    "the signature names in each other's place": "PDF" + OUT_OF_PLACE,
+    "the logo over the price table": "PDF" + NO_LOGO,
+    "larger paper": "PDF file is not on A4 paper",
 }
 
 
@@ -172,7 +220,9 @@ class CustomerFileCheckTest(unittest.TestCase):
         write_quote(cls.long, LONG)
         with zipfile.ZipFile(cls.right) as archive:
             cls.parts = {name: archive.read(name) for name in archive.namelist()}
-        cls.logo = hashlib.sha256(cls.parts["xl/media/header_logo.png"]).hexdigest()
+        logo = cls.parts["xl/media/header_logo.png"]
+        width, height = quote.image_dimensions(logo, "image/png")
+        cls.logo = {"sha256": hashlib.sha256(logo).hexdigest(), "width": width, "height": height}
 
     def check(self, files=(), saved=()):
         cases = {"folder": str(self.folder), "logo": self.logo, "saved": list(saved),
@@ -182,33 +232,47 @@ class CustomerFileCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         return json.loads(result.stdout)
 
+    def faulty(self, name):
+        """The right workbook with this one planted fault."""
+        parts, path = dict(self.parts), self.folder / (re.sub(r"\W+", "-", name) + ".xlsx")
+        if name in WORKBOOK_FAULTS:
+            WORKBOOK_FAULTS[name][0](parts)
+        with warnings.catch_warnings(), zipfile.ZipFile(path, "w") as archive:
+            warnings.simplefilter("ignore")  # the part written twice
+            for part, content in parts.items():
+                archive.writestr(part, content)
+            if name in ARCHIVE_FAULTS:
+                ARCHIVE_FAULTS[name][0](archive, parts)
+        return path
+
     def test_a_right_workbook_passes_and_one_planted_fault_does_not(self):
-        files = [("right", "xlsx", self.right, SHORT)]
-        for number, (name, (plant, _reason)) in enumerate(WORKBOOK_FAULTS.items()):
-            parts = dict(self.parts)
-            plant(parts)
-            path = self.folder / f"fault-{number}.xlsx"
-            with zipfile.ZipFile(path, "w") as archive:
-                for part, content in parts.items():
-                    archive.writestr(part, content)
-            files.append((name, "xlsx", path, SHORT))
-        said = self.check(files)
+        faults = WORKBOOK_FAULTS | ARCHIVE_FAULTS
+        said = self.check([("right", "xlsx", self.right, SHORT)] + [(name, "xlsx", self.faulty(name), SHORT) for name in faults])
         self.assertEqual(said["right"], "passes")
-        for name, (_plant, reason) in WORKBOOK_FAULTS.items():
+        for name, (_plant, reason) in faults.items():
             with self.subTest(fault=name):
                 self.assertIn(reason, said[name].replace('\\"', '"'))
 
     def test_a_right_workbook_with_wrapped_words_passes(self):
         self.assertEqual(self.check([("long", "xlsx", self.long, LONG)]), {"long": "passes"})
 
-    @unittest.skipUnless(
-        quote.libreoffice_candidates() or os.environ.get("CI", "").lower() in {"1", "true", "yes"},
-        "LibreOffice is unavailable locally; hosted CI must print this quote.",
-    )
+    @NEEDS_LIBREOFFICE
     def test_a_right_pdf_with_wrapped_words_passes(self):
         printed = self.folder / "long.pdf"
         self.assertEqual(quote.export_layout_pdf(self.long, printed), "libreoffice_exported")
         self.assertEqual(self.check([("long", "pdf", printed, LONG)]), {"long": "passes"})
+
+    @NEEDS_LIBREOFFICE
+    def test_a_fault_that_shows_in_print_is_seen_in_the_pdf(self):
+        files = []
+        for name in PRINTED_FAULTS:
+            printed = (workbook := self.faulty(name)).with_suffix(".pdf")
+            self.assertEqual(quote.export_layout_pdf(workbook, printed), "libreoffice_exported")
+            files.append((name, "pdf", printed, SHORT))
+        said = self.check(files)
+        for name, reason in PRINTED_FAULTS.items():
+            with self.subTest(fault=name):
+                self.assertIn(reason, said[name])
 
     def test_a_pdf_holds_nothing_outside_its_printed_words(self):
         import pypdfium2

@@ -10,12 +10,18 @@ pages           printed pages
 sections        [{"position", "title"}], the headings ("1.0" and its title)
 rows            [{"position", "quantity", "unit", "description" (pieces), "amount"}], each cell on its own
 totals          [{"label", "amount", "currency"}]
+closing         what stands below the totals but the payment terms, from left to right and down: exclusions, notes, names
 other           every other word in the file
+paper           "A4 portrait", or what it is instead
 unexpected      whatever else the file holds that the app never puts there, so that nothing can be in it unseen
 
 In the Excel an amount is the cell's own number, or its words ("Included"), and each total also has "covers", the rows and
-totals its formula reads, and "recalculated", what the formula gives; "logos" has the fingerprint of each picture.
-The PDF also has "lines", the words of each printed line, for a file made with any other template.
+totals its formula reads, and "recalculated", what the formula gives; "logos" has the fingerprint of each picture, and
+"logo_places" where each page shows it: {"page", "column", "row" (counted from the page's first), "shift" (from the cell's
+corner) and "size"}, the last two [across, down] in points.
+The PDF also has "lines", the words of each printed line, for a file made with any other template, "printer", the program that
+printed it, "table", the price table's [left, right] edges, "lines_down", how far down page 1 the customer's name and the
+table's headings stand, and "logo_places", [left, top, width, height] on each page, all in points on the paper.
 xlsx-cells, for an Excel made with any quote template: {"columns": {"A": [each cell's words or number, top to bottom]},
 "formulas": [{"formula", "value"}]}.
 """
@@ -34,7 +40,9 @@ NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 HEADINGS = ["Pos.", "Quantity", "Service", "Estimate"]
 TERMS, NOTES, PROJECT_NUMBER = "Terms & Conditions:", "Note:", "Project No:"
 MAKER = "Swooshz Quote Generator"
-SHEET, STYLES = "xl/worksheets/sheet1.xml", "xl/styles.xml"
+SHEET, STYLES, DRAWING = "xl/worksheets/sheet1.xml", "xl/styles.xml", "xl/drawings/drawing1.xml"
+EMU_PER_POINT = 12700
+A4 = (595.3, 841.9)  # points
 LOGO = re.compile(r"xl/media/header_logo\.(png|jpeg)")
 
 # Everything a right workbook holds: each part's elements, as parent/element, with their attributes and "#", their text.
@@ -70,7 +78,7 @@ WORKBOOK = {
   worksheet/mergeCells count mergeCells/mergeCell ref worksheet/pageMargins left right top bottom header footer
   worksheet/pageSetup paperSize orientation=portrait fitToWidth fitToHeight
   worksheet/rowBreaks count manualBreakCount rowBreaks/brk id max man worksheet/drawing id""",
-    "xl/drawings/drawing1.xml": r"""/wsDr wsDr/twoCellAnchor wsDr/oneCellAnchor twoCellAnchor/from twoCellAnchor/to oneCellAnchor/from
+    DRAWING: r"""/wsDr wsDr/twoCellAnchor wsDr/oneCellAnchor twoCellAnchor/from twoCellAnchor/to oneCellAnchor/from
   from/col #=\d+ from/colOff #=\d+ from/row #=\d+ from/rowOff #=\d+ to/col #=\d+ to/colOff #=\d+ to/row #=\d+ to/rowOff #=\d+
   twoCellAnchor/clientData oneCellAnchor/clientData oneCellAnchor/ext cx cy
   oneCellAnchor/pic pic/nvPicPr nvPicPr/cNvPr id name=Header\sLogo(\s-\sPage\s\d+)? nvPicPr/cNvPicPr cNvPicPr/picLocks noChangeAspect
@@ -159,6 +167,24 @@ def cell_extras(sheet: ET.Element, styles: ET.Element, totals: set[str]) -> list
     return extras
 
 
+def logo_places(drawing: bytes | None, page_ends: list[int]) -> tuple[list[dict], list[str]]:
+    """Where each page shows the logo, and the pictures whose own size is not the size they are shown in."""
+    root = ET.fromstring(drawing) if drawing else ET.Element("none")
+    for node in root.iter():
+        node.tag = short(node.tag)
+    places, extras = [], []
+    for anchor in root.findall("oneCellAnchor"):
+        column, column_shift, row, row_shift = (int(anchor.findtext(f"from/{name}")) for name in ("col", "colOff", "row", "rowOff"))
+        size, own = ([int(node.get(side)) for side in ("cx", "cy")] for node in (anchor.find("ext"), anchor.find("pic/spPr/xfrm/ext")))
+        above = [end for end in page_ends if end <= row]
+        places.append({"page": len(above) + 1, "column": column + 1, "row": row + 1 - max(above, default=0),
+                       "shift": [round(value / EMU_PER_POINT, 1) for value in (column_shift, row_shift)],
+                       "size": [round(value / EMU_PER_POINT, 1) for value in size]})
+        if own != size:
+            extras.append(f"a logo of {own} shown as {size}")
+    return places, extras
+
+
 def xlsx_cells(path: str) -> dict[tuple[str, int], dict]:
     with zipfile.ZipFile(path) as archive:
         sheet = ET.fromstring(archive.read(SHEET))
@@ -240,7 +266,9 @@ def read_xlsx(path: str) -> dict:
             terms.append([get("A", row), [get("B", row) or ""]])
         elif in_terms and ("B", row) in cells and terms:
             terms[-1][1].append(get("B", row))
-    other = [cells[key]["value"] for key in sorted(cells, key=lambda key: (key[1], key[0])) if key not in used]
+    left = [key for key in sorted(cells, key=lambda key: (key[1], key[0])) if key not in used]
+    closing = [cells[key]["value"] for key in left if key[1] > first_total]
+    other = [cells[key]["value"] for key in left if key[1] <= first_total]
     unexpected = [f"{name} twice" for name in set(names) if names.count(name) > 1]
     unexpected += ["a note on the file: " + note.decode("utf-8", "replace") for note in notes if note]
     for name, content in parts.items():
@@ -252,10 +280,15 @@ def read_xlsx(path: str) -> dict:
             unexpected.append(f"{name}: not a part of a quote")
     sheet = ET.fromstring(parts[SHEET])
     unexpected += cell_extras(sheet, ET.fromstring(parts[STYLES]), total_cells)
+    page_ends = [int(end.get("id")) for end in sheet.findall("m:rowBreaks/m:brk", NS)]
+    places, resized = logo_places(parts.get(DRAWING), page_ends)
+    unexpected += resized
+    setup = sheet.find("m:pageSetup", NS)
+    paper = f"{ {'9': 'A4'}.get(setup.get('paperSize'), 'paper ' + str(setup.get('paperSize'))) } {setup.get('orientation')}"
     project_numbers = [text for text in other if isinstance(text, str) and text.startswith(PROJECT_NUMBER)]
     return {
         "header": header, "project_number": [text[len(PROJECT_NUMBER):].strip() for text in project_numbers], "terms": terms,
-        "pages": len(sheet.findall("m:rowBreaks/m:brk", NS)) + 1, "sections": sections,
+        "pages": len(page_ends) + 1, "sections": sections, "closing": closing, "paper": paper, "logo_places": places,
         "rows": [row | quantity_and_unit(row["quantity"]) for row in rows], "totals": totals,
         "other": [value for value in other if value not in project_numbers], "unexpected": unexpected,
         "logos": [hashlib.sha256(content).hexdigest() for name, content in parts.items() if LOGO.fullmatch(name)],
@@ -340,19 +373,29 @@ def read_pdf(path: str) -> dict:
 
     document = pdfium.PdfDocument(path)
     read: dict = {"header": [], "project_number": [], "terms": [], "pages": len(document), "sections": [], "rows": [], "totals": [],
-                  "other": [], "unexpected": pdf_extras(document), "lines": []}
+                  "closing": [], "other": [], "unexpected": pdf_extras(document), "lines": [], "lines_down": [], "paper": "", "logo_places": [],
+                  "printer": "Excel" if "Excel" in document.get_metadata_dict()["Producer"] else "LibreOffice"}
     edge = None  # the columns' edges, from the table's printed headings
     place = "top"  # then "table", "totals", "terms" and "end"
     margin = 0.0  # where the payment terms' numbers stand
-    above = []  # the pieces above the table
+    above = []  # the pieces above the table, each with its left edge and how far down the page it stands
+    heading_down = 0.0  # how far down page 1 the table's headings stand
     number_line = None  # where the project number's last line stands: its left edge and height on the page
     for page in document:
+        width, height = page.get_size()
+        paper = "A4 portrait" if abs(width - A4[0]) < 1 and abs(height - A4[1]) < 1 else f"{width:.0f} x {height:.0f} points"
+        read["paper"] = paper if read["paper"] in {"", paper} else f"{read['paper']}, then {paper}"
+        for picture in page.get_objects():
+            if isinstance(picture, pdfium.PdfImage):
+                left, bottom, right, top = picture.get_bounds()
+                read["logo_places"].append([round(value, 1) for value in (left, height - top, right - left, top - bottom)])
         table = False  # on this page, below the table's headings
         for line in printed_lines(page):
             fields = line.fields()
             words = [field[2] for field in fields]
             read["lines"].append(" ".join(words))
             if words == HEADINGS:
+                heading_down = heading_down or height - line.middle
                 (left, pos_right, _), (quantity, _, _), (service, _, _), (_, right, _) = fields
                 edge = {"left": left, "quantity": (pos_right + quantity) / 2, "service": service - 1, "right": right}
                 place, table = "table", True
@@ -395,12 +438,18 @@ def read_pdf(path: str) -> dict:
                 elif number_line and abs(start - number_line[0]) < 1 and 0 < number_line[1] - line.middle < 1.6 * line.height:
                     read["project_number"].append(text)  # right below it: a long number runs over more lines
                     number_line = (start, line.middle)
+                elif place == "top":
+                    above.append((start, text, height - line.middle))
                 else:
-                    above.append((start, text)) if place == "top" else read["other"].append(text)
+                    read["other" if place == "table" else "closing"].append(text)
     # The header stands at the left, up to the table's words column; the company's own details stand beside it.
-    for start, text in above:
-        read["header" if edge and start < edge["service"] else "other"].append(text)
+    for start, text, down in above:
+        at_left = edge and start < edge["service"]
+        read["header" if at_left else "other"].append(text)
+        if at_left and not read["lines_down"]:
+            read["lines_down"] = [round(down, 1), round(heading_down, 1)]
     read["rows"] = [row | quantity_and_unit(row["quantity"]) for row in read["rows"]]
+    read["table"] = [round(edge["left"], 1), round(edge["right"], 1)] if edge else None
     return read
 
 

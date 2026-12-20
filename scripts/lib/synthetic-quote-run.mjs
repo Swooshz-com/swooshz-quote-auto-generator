@@ -234,6 +234,13 @@ export class SyntheticQuoteRun {
     return Buffer.from(base64, "base64");
   }
 
+  // A company logo, remembered as the only picture the customer's files may hold.
+  async logoPicture(page, width, height) {
+    const picture = await this.png(page, width, height);
+    this.logo = { sha256: createHash("sha256").update(picture).digest("hex"), width, height };
+    return picture;
+  }
+
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
   // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
   // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
@@ -261,8 +268,7 @@ export class SyntheticQuoteRun {
       await page.locator("#loadPresetButton").click();
       await page.locator("#confirmProfileLoadButton").click();
     }
-    const logo = await this.png(page, 240, 96);
-    this.logo = createHash("sha256").update(logo).digest("hex"); // the only picture the customer's Excel may hold
+    const logo = await this.logoPicture(page, 240, 96);
     await page.locator("#headerLogoInput").setInputFiles({ name: this.name + "-logo.png", mimeType: "image/png", buffer: logo });
     const company = [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"],
       ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]];
