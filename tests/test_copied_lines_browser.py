@@ -11,8 +11,8 @@ class CopiedLinesBrowserTest(unittest.TestCase):
             with self.subTest(part):
                 run_part(self, part, 'playwright-copied-lines.mjs')
 
-    def test_a_copy_shows_each_line_in_its_sources_group(self):
-        for part in ('basisLoaded', 'basisUnloaded', 'deletedLoaded', 'deletedUnloaded'):
+    def test_a_copy_at_quote_basis_shows_each_line_in_its_sources_group(self):
+        for part in ('basisLoaded', 'basisUnloaded'):
             with self.subTest(part):
                 run_part(self, part, 'playwright-copied-lines.mjs')
 

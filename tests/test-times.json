@@ -65,7 +65,7 @@
   "tests/test_confirmed_quantities.py": 0.7,
   "tests/test_confirmed_quantities_browser.py": 44.7,
   "tests/test_copied_lines_browser.py": 200.0,
-  "tests/test_copied_lines_prices_browser.py": 110.0,
+  "tests/test_copied_lines_prices_browser.py": 180.0,
   "tests/test_copied_quote_state.py": 0.2,
   "tests/test_copy_live_objects_to_rehearsal.py": 0.6,
   "tests/test_count_undecided_confirmed_quotes.py": 6.0,
