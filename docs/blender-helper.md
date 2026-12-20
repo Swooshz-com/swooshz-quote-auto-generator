@@ -168,7 +168,7 @@ these flags. That is checked on rehearsal before any live OK.
 download.blender.org turns some of GitHub's machines away (HTTP 403 on every path), so the script then asks the
 public mirrors named in it (`MIRRORS`) for the same file. The hash decides: a file that does not match fails at once,
 wherever it came from, and so does an address that says the file does not exist.
-A plain `docker build blender_helper` downloads and checks them itself.
+A plain `docker build blender_helper` downloads and checks them itself, from the addresses in `dist.lock` only.
 
 ### Updating them
 
