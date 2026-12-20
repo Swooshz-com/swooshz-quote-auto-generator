@@ -14,7 +14,7 @@ const needed = [
   "numberOrNull", "normalizeUnit", "cleanCustomerQuoteLineText", "canonicalPricingAuthorityText",
   "bracketedCatalogReferenceParts", "isInformationalDimensionText", "basisLineIsInformationalDimension",
   "indexedBasisEntries", "originalBasisLineForPricing", "basisPricingRow", "basisAnalysisReferenceIsCurrentForPass",
-  "basisUnmatchedOffer", "basisPricingGroup", "pricingReferenceLineText", "outputCatalogDescription",
+  "basisUnmatchedOffer", "copiedCatalogueMatchHolds", "basisPricingGroup", "pricingReferenceLineText", "outputCatalogDescription",
 ];
 const missing = needed.filter((name) => !functions.has(name));
 if (missing.length) throw new Error(`app.js no longer defines: ${missing.join(", ")}`);

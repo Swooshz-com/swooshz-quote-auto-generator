@@ -426,7 +426,8 @@ class IncludedRowInAnOlderDraftTest(unittest.TestCase):
             ("price record for other words", stale, "RECOVERED", True),
             ("no price given yet", self.included_row("none"), "RECOVERED", True),
             ("Included and trusted", self.included_row("included"), "RECOVERED", False),
-            # The server checks price records only once the quote owns its commercial details, so this exports today.
+            # The server checks price records up front only once the quote owns its commercial details; before that the
+            # Excel stops at the row, and Output names it then (tests.test_copied_lines_prices_browser).
             ("reworded, in a quote that does not own its details yet", self.included_row("historical"), "NEW_UNINITIALISED", False),
         )
         named = "Row 2: Unit price is required. Choose Included again or enter a price."
