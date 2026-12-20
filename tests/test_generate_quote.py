@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import generate_quote as quote
 import build_pricing_catalog as pricing_catalog
+import quote_template
 
 
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -5101,6 +5102,30 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         items=quote.brief_rich_text_items(brief,"paymentTerms",["A stale fallback"])
         self.assertEqual(["".join(run.text for run in item) for item in items],["First","Continuation","Last"])
         self.assertEqual("".join(run.text for run in quote.brief_rich_text_items({},"paymentTerms",["First\nLast"])[0]),"First\nLast")
+
+    def test_empty_terms_and_notes_print_no_number_of_their_own(self):
+        # An editor left empty sends one empty line, and a blank line between two terms sends another.
+        empty = "<div><br></div>"
+        brief, lines = long_optional_text_pagination_case()
+        brief["payment_terms"], brief["rich_text"]["paymentTerms"] = [], empty
+        brief["standard_notes"] = ["First note", "Second note"]
+        brief["rich_text"]["standardNotes"] = f"<div><b>First</b> note</div>{empty}<div>Second note</div>{empty}"
+        writers = {
+            "bundled layout": lambda path: quote.write_quote_layout_xlsx(KONCEPT_LAYOUT, path, brief, lines),
+            "quote template": lambda path: quote.write_template_quote_xlsx(
+                quote_template.load_standard_quote_template(), path, brief, lines),
+        }
+        for name, write in writers.items():
+            with self.subTest(writer=name), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "quotation.xlsx"
+                write(path)
+                with zipfile.ZipFile(path) as archive:
+                    sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+                first = quote.parse_cell_ref(find_cell_ref(sheet, brief["terms_heading"]))[0]
+                last = quote.parse_cell_ref(find_cell_ref(sheet, brief["acceptance"]["text"]))[0]
+                written = [(cell_value(sheet, f"A{row}"), cell_value(sheet, f"B{row}")) for row in range(first, last)]
+                self.assertEqual([cells for cells in written if any(cells)], [
+                    (brief["terms_heading"], ""), (brief["notes_heading"], ""), ("1.00", "First note"), ("2.00", "Second note")])
 
     def test_quote_detail_rich_text_runs_are_written_to_layout_output(self):
         tmp = tempfile.TemporaryDirectory()

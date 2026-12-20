@@ -1,6 +1,6 @@
 {
  "schema": "sqag-test-times/v1",
- "source": "Slowest time of each file over 10 CI runs of main and its merge trains whose legs all passed: 50504674018 at ebbd313, 50500597597 at 720a33f, 50473519073 at 680ea03, 50471285031 at 5dc12f7, 50470859022 at 7416b66, 50466256360 at 4983a39, 50465063167 at 0245a9f, 50445457708 at cca1ac2, 50442109037 at 8f172da, 50439881075 at 29910ac. Files that PR 655 made faster, split or changed come from its own run, whose legs all passed: 50507604675 at ffc3e00. ubuntu-24.04, Python 3.12, one process per leg.",
+ "source": "Slowest time of each file over 10 CI runs of main and its merge trains whose legs all passed: 50504674018 at ebbd313, 50500597597 at 720a33f, 50473519073 at 680ea03, 50471285031 at 5dc12f7, 50470859022 at 7416b66, 50466256360 at 4983a39, 50465063167 at 0245a9f, 50445457708 at cca1ac2, 50442109037 at 8f172da, 50439881075 at 29910ac. Files that PR 655 made faster, split or changed come from its own run, whose legs all passed: 50507604675 at ffc3e00. The customer file check, which PR 660 gave more files to read, comes from run 50584906075 at 2b1bf09, whose leg with it passed. ubuntu-24.04, Python 3.12, one process per leg.",
  "leg_budget_seconds": 900,
  "file_budget_seconds": 300,
  "file_budgets": {
@@ -69,7 +69,7 @@
   "tests/test_count_undecided_confirmed_quotes.py": 6.0,
   "tests/test_current_workbook_receipt.py": 0.4,
   "tests/test_customer_checkpoint.py": 0.1,
-  "tests/test_customer_file_check.py": 3.5,
+  "tests/test_customer_file_check.py": 5.9,
   "tests/test_customer_summary.py": 8.0,
   "tests/test_database_backup_restore_verifier.py": 0.8,
   "tests/test_design_converter.py": 22.4,
