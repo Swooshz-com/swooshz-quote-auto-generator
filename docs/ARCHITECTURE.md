@@ -17,7 +17,15 @@ draft model's input (`OPENROUTER_DRAFT_INPUT_TOKENS` or
 `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`, less a reserve for the rest of
 the request, `webapp/draft_input_budget.py`) stops the draft before any AI call with a fixed staff message;
 rows are never left out to make it fit. The draft's forensic
-counts record `catalog_rows_sent` and `catalog_rows_omitted`.
+counts record `catalog_rows_sent` and `catalog_rows_omitted`; a row with no
+description cannot be sent, and staff are told how many were left out in the
+draft's `analysis_findings`.
+
+A draft reads the pricing reference once, as it starts (`PricingReferenceSnapshot`),
+and every later step takes its rows from that captured reference, worked out once
+(`PricingReferenceReadings`). Each step gets its own copy. The readings go with the
+draft, so nothing is shared between drafts, accounts or workspaces; the live
+reference is read again only at the end, to stop a draft whose reference changed.
 
 The draft prompt also carries the active industry trade know-how pack
 (`webapp/trade_know_how.py`, data in `templates/trade-know-how/`, schema in

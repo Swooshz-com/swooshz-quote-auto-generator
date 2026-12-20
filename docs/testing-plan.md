@@ -2138,6 +2138,32 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
 - `build_quote_draft_prompt` refuses a call with no prompt catalogue, and runs
   the same size stop itself when given one that is too large, so no caller can
   build a draft prompt that skipped it.
+- A row with no description cannot reach the prompt. When a draft leaves one or
+  more out, staff read how many, why and what to do as one text line in the
+  Quote Basis card's Analysis Findings list, beside any duplicate notes, also
+  after a Known details size is applied; with none left out there is no line.
+  Saving a reference in Settings already drops such a row, so only a reference
+  stored another way can show it, and it has no release checklist line.
+
+## One reading of the pricing reference per draft
+
+A draft works from the pricing reference captured as it starts
+(`PricingReferenceSnapshot` in `webapp/server.py`). Its rows, worked out
+catalogue and lookup are built once, the first time a step asks
+(`PricingReferenceReadings`), and go with that captured reference: nothing is
+kept for the next draft, another quote or another workspace. Each step gets its
+own copy, so one step changing a row never reaches the next. Run
+`python -m unittest tests.test_draft_reference_readings tests.test_pricing_reference_storage tests.test_pricing_catalog_prompt`
+after any change to the captured reference, its rows or the steps of a draft.
+
+- The builds in one draft are counted, never timed: a fixed number on saved
+  files and on a database, however many steps read the reference.
+- A change saved to the reference is in the next draft, and one saved while a
+  draft runs still stops that draft.
+- Two workspaces drafting at once on a reference with the same id each get
+  their own prices.
+- On 300 made-up references a reading equals the rows worked out afresh, in
+  value, order and type.
 
 ## Cost of matching a line against the pricing reference
 
@@ -2234,7 +2260,11 @@ refresh, reopening or Known details restores.
   page and the saved draft at each stage: one of the pair excluded, reopened in
   another browser, ticked back in, one quantity changed and then both alike,
   Reset, a refresh while the analysis runs, one of three excluded, and a Known
-  details size applied. It also shows the note under Analysis Findings and 50% on both
+  details size applied. Re changes one line's words, then both, then one line's
+  unit; a possible match is chosen on one line, then on both, with the words
+  unchanged; and a Known details size makes two carpets of different sizes alike,
+  so the note comes from the new draft. Re-analyse sends the notes as staff read
+  them, never bare line ids. It also shows the note under Analysis Findings and 50% on both
   duplicated lines, 90% on two lines that say where each stands, every row kept
   and the standard rows once each, after analysis, after reopening in another
   browser and after Re-analyse.

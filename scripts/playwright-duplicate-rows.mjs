@@ -3,9 +3,12 @@
 // shares the module but says where it stands is not flagged. The note survives reopening, a refresh while the
 // analysis runs and Re-analyse, each time once. It follows its lines: X, typed quantities, a size applied from Known
 // details and Reset Draft change, remove or bring back the note, and the saved draft never holds its wording.
-// A Re-analyse the AI fails leaves the note as it was, still following its lines (PR 631 G2 L3).
+// A Re-analyse the AI fails leaves the note as it was, still following its lines (PR 631 G2 L3). Re (words, then unit), a
+// chosen possible match and a size that makes two lines alike change the notes too, and Re-analyse sends their wording.
 // Synthetic data, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
 
 const run = new SyntheticQuoteRun("duplicate-rows");
 const CARPET = "synthetic-floors-synthetic-carpet-tile";
@@ -32,6 +35,16 @@ const SIZED_LINES = [
   { id: "dup-bench-b", text: "nos. curved synthetic bench, White", quantity: 2, unit: "nos", keyword: "", section: "Synthetic Furniture" },
 ];
 const STAFF_SIZE = { staff_booth_size: { booth_width: null, booth_depth: null, booth_area_sqm: 93, stated: "clear" } };
+
+// A third quote (PR 631 G2 L2): stools for Re, lanterns worded with the same words as a reference in another order, so it
+// is only offered as a possible match, and two carpets that only the Known details size makes alike.
+const LANTERN = { id: "synthetic-rentals-synthetic-lantern", section: "Synthetic Rentals", description: "nos. synthetic lantern, tall paper",
+  unit_hint: "nos", sale_unit_price: 14 };
+const FOLLOW_LINES = [
+  ...["dup-stool-a", "dup-stool-b"].map((id) => ({ id, text: "nos. woven synthetic stool", quantity: 2, unit: "nos", keyword: "", section: "Synthetic Furniture" })),
+  ...["dup-lantern-a", "dup-lantern-b"].map((id) => ({ id, text: "nos. tall paper synthetic lantern", quantity: 3, unit: "nos", keyword: "", section: "Synthetic Rentals" })),
+  ...[36, 93].map((quantity) => ({ ...LINES[0], id: "dup-floor-" + quantity, text: "sqm synthetic carpet tile", quantity })),
+];
 
 const notes = (page) => page.evaluate(() => [...document.querySelectorAll("#basisReviewSurface .analysis-findings-card li")]
   .map((item) => item.innerText.trim()));
@@ -88,8 +101,35 @@ const analyseAgain = async (page) => {
   await page.locator("#analyseAgainButton").click();
   const again = page.locator("#analysisConfirmStartButton");
   await again.waitFor({ state: "visible", timeout: 10000 });
+  const shown = await notes(page);
+  // Read in the page as it is sent: Playwright does not give a request body this large.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = (url, options) => {
+      if (String(url).endsWith("/api/jobs") && options?.method === "POST") {
+        window.sentFindings = JSON.parse(options.body).payload.analysis_findings;
+        window.fetch = send;
+      }
+      return send(url, options);
+    };
+  });
   await again.click();
+  // The analysis is asked again with the notes as staff read them, never bare line ids (PR 631 G2 L2).
+  const findings = await (await page.waitForFunction(() => window.sentFindings, null, { timeout: 30000 })).jsonValue();
+  assert(shown.length > 0 && JSON.stringify(findings.map((finding) => `${finding.text} (${finding.confidence_pct}%)`)) === JSON.stringify(shown),
+    "Re-analyse did not send the notes as shown", { shown, findings });
   await page.waitForFunction(() => appIsBusy(), null, { timeout: 20000 }).catch(() => {});
+};
+// Re on one line: the reply keeps whatever it leaves out, and staff apply it.
+const revise = async (page, lineId, message, replacement) => {
+  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, ...replacement }));
+  const [section, index] = await page.evaluate((id) => state.quoteBasisSections.flatMap((item) => (
+    (item.lines || []).flatMap((line, at) => (line.id === id ? [[item.id, at]] : []))))[0], lineId);
+  await page.locator(`#basisReviewSurface [data-revise-section="${section}"][data-revise-line-index="${index}"]`).first().click();
+  await page.locator("#basisChatPrompt").fill(message);
+  await page.locator("#basisChatSendButton").click();
+  await page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 30000 });
+  await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
 };
 const resetDraft = async (page) => {
   await page.locator("#resetQuoteBasisButton").click();
@@ -109,7 +149,7 @@ const reopenElsewhere = async (page) => {
 };
 
 try {
-  await run.start(scenarioOf(LINES));
+  await run.start({ ...scenarioOf(LINES), basis_chat_reply: true }, { catalogueItems: [LANTERN] });
   let page = await run.signedInPage();
   await run.buildToBasis(page);
   const analysed = await seen(page);
@@ -178,6 +218,50 @@ try {
   await run.tag(page, "dup-bench-a", "Exclude");
   await resetDraft(page);
   await follows(page, "reset after the size applied", [carpet(3, "93 sqm"), bench]);
+  await page.context().close();
+
+  // Re, a chosen match and an applied size (PR 631 G2 L2).
+  await run.setScenario({ ...scenarioOf(FOLLOW_LINES, STAFF_SIZE), basis_chat_reply: true });
+  page = await run.signedInPage();
+  await run.buildToBasis(page, { knownDetails: "Booth is 93 sqm" });
+  const stool = (words) => [2, words, "2 nos"];
+  const lantern = [2, "tall paper synthetic lantern", "3 nos"];
+  await follows(page, "carpets of two sizes", [stool("woven synthetic stool"), lantern]);
+  await revise(page, "dup-stool-a", "It is blue", { text: "nos. woven synthetic stool, blue" });
+  await follows(page, "Re changed one line's words", [lantern]);
+  await revise(page, "dup-stool-b", "It is blue", { text: "nos. woven synthetic stool, blue" });
+  await follows(page, "Re changed both lines' words alike", [stool("stool, blue"), lantern]);
+  await revise(page, "dup-stool-a", "Price it per set", { text: "nos. woven synthetic stool, blue", unit: "sets" });
+  await follows(page, "Re changed one line's unit", [lantern]);
+  const choose = async (lineId) => (await run.basisControl(page, lineId, "[data-basis-possible-match-index]")).click();
+  await choose("dup-lantern-a");
+  await follows(page, "a possible match chosen on one line", []);
+  await choose("dup-lantern-b");
+  const chosen = [2, "[ nos. synthetic lantern, tall paper ]", "3 nos"];
+  await follows(page, "the same match chosen on both", [chosen]);
+  // The size makes the two carpets alike: the note is the new draft's own, not one the first analysis made.
+  await page.locator('#basisReviewSurface [data-known-details-size="apply"]').click();
+  await follows(page, "a size made two lines alike", [carpet(2, "93 sqm"), chosen]);
+  await resetDraft(page);
+  await follows(page, "reset after a size made two lines alike", [carpet(2, "93 sqm"), stool("woven synthetic stool"), lantern]);
+
+  // The server's note on reference rows left out of the analysis is plain text beside the duplicate notes. The mock AI
+  // replaces the step that makes it (tests/test_pricing_catalog_prompt.py), so the finished job is given one here.
+  const leftOut = "2 rows of the pricing reference were left out of this analysis";
+  const withLeftOut = async (route) => {
+    const job = await (await route.fetch()).json();
+    job.result?.analysis_findings?.unshift({ id: "pricing-reference-rows-left-out", text: leftOut });
+    await route.fulfill({ json: job });
+  };
+  await page.route(jobStatus, withLeftOut);
+  await analyseAgain(page);
+  await run.basisReady(page);
+  await saved(page);
+  await page.unroute(jobStatus, withLeftOut);
+  page = await reopenElsewhere(page);
+  const beside = await notes(page);
+  assert(beside.length === 4 && beside[0] === leftOut && beside.slice(1).every((note) => note.startsWith("Possible duplicate: 2 lines")),
+    "the note on rows left out is not shown as plain text beside the duplicate notes after reopening", beside);
   run.finish({ note: analysed.findings[0], confidence: analysed.confidence, lifecycle });
 } catch (error) {
   run.fail(error);
