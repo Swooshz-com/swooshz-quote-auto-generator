@@ -422,9 +422,10 @@ def copies(name, scale):
     save(name)
 
 
-def floor_only():
+def floor_and_wall():
     scene = fresh()
     scene.collection.objects.link(box("comp__60__floor", (6.0, 3.0, 0.05), (0.0, 0.0, 0.025), 1.0))
+    scene.collection.objects.link(box("comp__66__wall", (6.0, 0.1, 2.5), (0.0, 1.45, 1.3), 1.0))
     return scene
 
 
@@ -464,7 +465,7 @@ def knobs(add, link):
 
 def kept():
     """A rail with three knobs, a row of three bollards that has no shape of its own, and a ball."""
-    scene = floor_only()
+    scene = floor_and_wall()
     scene.collection.objects.link(with_nodes(box("comp__61__rail", (0.2, 0.2, 0.2), (-2.0, 0.0, 0.5), 1.0), node_tree(knobs)))
     spare = bpy.data.collections.new("spare")
     scene.collection.children.link(spare)
@@ -482,7 +483,7 @@ def kept():
     row.location = (1.0, -1.0, 0.45)
     scene.collection.objects.link(with_nodes(row, node_tree(bollards)))
     ball = bpy.data.objects.new("comp__63__ball", bpy.data.metaballs.new("ball"))
-    ball.data.elements.new().radius = 0.5
+    ball.data.elements.new().radius = 1.0
     ball.location = (4.0, 0.0, 1.0)  # past the floor: leaving it out would change the overall size
     scene.collection.objects.link(ball)
     save("kept.blend")
@@ -546,7 +547,7 @@ MISSING = (hair, points, smoke, strands, nodes_in_a_copy, only_nodes_in_a_copy)
 
 def missing():
     for build in MISSING:
-        build(floor_only())
+        build(floor_and_wall())
         save(f"missing_{build.__name__}.blend")
 
 

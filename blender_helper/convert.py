@@ -204,7 +204,8 @@ class Drawn:
                 continue
             place = instance.matrix_world.copy()
             placed = [place @ corner for corner in corners[shape]]
-            box = (tuple(min(c[i] for c in placed) for i in range(3)), tuple(max(c[i] for c in placed) for i in range(3)))
+            box = (tuple(min(c[i] for c in placed) for i in range(3)),
+                   tuple(max(c[i] for c in placed) for i in range(3)))
             if not all(math.isfinite(v) for v in box[0] + box[1]):
                 continue
             self.box = union(self.box, box)
@@ -343,7 +344,7 @@ class ExportAsDrawn:
         if node.blender_type == node.INST_COLLECTION and thing.instance_collection:
             within = self._drawn_in(thing.instance_collection) if node.keep_tag else frozenset()
             node.keep_tag = bool(within)
-        copies_itself = thing if owner is None and node.blender_type == node.OBJECT and thing.instance_type != "NONE" else owner
+        repeats = owner is None and node.blender_type == node.OBJECT and thing.instance_type != "NONE"
         found_within = set()
         for child in list(node.children):
             if within is not None and tree.nodes[child].blender_type == node.COLLECTION:
@@ -352,7 +353,7 @@ class ExportAsDrawn:
             elif within is not None and node.children_type[child] == node.CHILDREN_IS_IN_COLLECTION:
                 self._mark(tree, child, placed_by, within, found_within)
             else:
-                self._mark(tree, child, copies_itself, inside, found)
+                self._mark(tree, child, thing if repeats else owner, inside, found)
         if within:
             self._add_parts_with_outside_parents(tree, key, placed_by, within, found_within)
         if owner is None and node.blender_type == node.OBJECT:

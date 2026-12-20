@@ -458,14 +458,15 @@ class BlenderHelperContainerTests(unittest.TestCase):
         facts = answer["facts"]
         self.assertEqual(facts["notes"], [])
         measured = {item["name"]: item["size"] for item in facts["objects"]}
-        self.assertEqual(set(measured), {"comp__60__floor", "comp__61__rail", "comp__62__row", "comp__63__ball"})
-        self.assertEqual({part.index for part in evidence.parts}, {60, 61, 62, 63})
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__61__rail", "comp__62__row", "comp__63__ball",
+                                         "comp__66__wall"})
+        self.assertEqual({part.index for part in evidence.parts}, {60, 61, 62, 63, 66})
         self.assert_sizes(measured["comp__61__rail"], (1.15, 0.2, 0.2))
         self.assert_sizes(measured["comp__62__row"], (1.2, 0.3, 0.8))
         for part in evidence.parts:
             self.assert_sizes((part.width, part.depth, part.height), measured[f"comp__{part.index}__{part.type}"], part.type)
         self.assertGreater(facts["size"][0], 7.0)  # the ball reaches past the 6 m floor
-        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 1 + 4 + 3 + 1)
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 4 + 3 + 1)
         read = app_reads("blend", self.fixture("kept.blend"), answer)
         self.assertEqual((read.booth, read.sizes_trusted), (evidence.booth, True))
 

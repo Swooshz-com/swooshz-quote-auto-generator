@@ -32,7 +32,13 @@ jobs:
       - if: matrix.which == 'old'
         run: git show 15d780c:blender_helper/convert.py > blender_helper/convert.py
       - run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:probe blender_helper
-      - env:
+      - if: matrix.which == 'new'
+        run: >-
+          docker run --rm --network none -e HOME=/tmp -v "$PWD:/repo:ro" --entrypoint /opt/blender/blender
+          sqag-blender-helper:probe -b -Y --factory-startup --offline-mode --python-exit-code 3
+          --python /repo/tests/blender_helper/probe_tmp.py | grep -E "PROBE|Error|File|Traceback"
+      - if: always()
+        env:
           SQAG_BLENDER_HELPER_IMAGE: sqag-blender-helper:probe
           SQAG_BLENDER_HELPER_REQUIRED: "1"
         run: python -m unittest -v tests.test_blender_helper_container -k placed_copies -k exporter_leaves_out -k cannot_be_added -k only_what

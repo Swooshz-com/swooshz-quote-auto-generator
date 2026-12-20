@@ -22,23 +22,33 @@ The type is checked from the file's first bytes against the type the caller decl
 Text `.fbx`, `.gltf` with outside files, `.dae`, `.max`, `.skp`, `.usd` and `.stl` are not taken.
 
 For every file the helper loads it into an empty Blender, moves its objects into a new scene of its own,
-scales the scene to metres where the unit is known, measures every drawn object (world-space size, Blender
-axes: x width, y depth, z up), exports a `.glb` (glTF's +Y up, modifiers applied, no cameras, lights,
-animation or extras), then renders four views (front, left and right three-quarter, top) framed to the
+measures every drawn object (world-space size, Blender axes: x width, y depth, z up), exports a `.glb` (glTF's
++Y up, modifiers applied, no cameras, lights, animation or extras), then renders four views (front, left and right three-quarter, top) framed to the
 model's bounds: Cycles on the CPU, 8 samples with the fast denoiser, 1600 x 1067 JPEG at quality 85.
+
+Where the file states its unit, the measurements and the `.glb` are in metres. The scene itself stays in the file's
+own unit, so copies placed from a collection, also inside another placed collection or with an offset of the
+collection's own, keep their size and place whatever the unit.
 
 Measurements, the `.glb` and the pictures all hold what the file's own scene renders: collections excluded from
 its active view layer stay out (nested ones too), and so do objects and collections switched off for rendering,
 even when they show in the viewport. Something hidden only in the viewport still renders, so it is measured and
 shown, and so are instances of a collection that is itself excluded (a common way to place one part many times).
 Inside such a placed copy the same holds: parts and collections switched off for rendering stay out, a placed copy
-of a switched-off collection stays out whole, and a shown part whose parent is switched off stays in. Blender's
-exporter does not check this itself, so `convert.py` does it through the exporter's own extension point, and the
-conversion fails if the exporter never calls it. Loose points, loose edges and lines without thickness are not
+of a switched-off collection stays out whole, and a shown part stays in when its parent is switched off or is not in
+the placed collection. Blender's exporter does not do this itself, so `convert.py` does it through the exporter's own
+extension point, and the conversion fails if the exporter never calls it. Loose points, loose edges and lines without thickness are not
 drawn, so they are not measured.
 
+Blender's exporter also leaves out metaballs and the copies that Geometry Nodes or particles place. The helper adds
+them to the `.glb` under the object they belong to, up to 10,000 of them. What it cannot add (hair, point clouds,
+volumes, particle strands, and the same copies and metaballs inside a placed collection) still shows in the pictures
+and counts in the measurements; the helper compares what the scene draws with what it exported, shape by shape, and
+notes `parts_missing` when anything is short.
+
 The app compares the overall size in the facts with the one it reads from the `.glb`: when a side differs by more
-than 1 cm and more than 1%, it refuses the answer (`converter_failed`, cause `answer_size`) instead of using either.
+than 1 cm and more than 1%, it refuses the answer (`model_incomplete`, cause `answer_size`) instead of using either,
+and tells staff to send a `.glb` export or the design package: the same file would fail again.
 
 ## Calling it
 
@@ -72,7 +82,8 @@ The answer is JSON:
 - `kind`, `blender` (the pinned version).
 - `facts`: `units` (`known`, `scale_to_metres`), `size` (overall, metres), `counts` (objects, triangles),
   `objects` (up to 500: name, type, size, up to 16 plain custom properties), `notes` (codes such as
-  `units_unknown`, `linked_file_missing`, `image_file_missing`, `text_file_missing`, `objects_truncated`).
+  `units_unknown`, `linked_file_missing`, `image_file_missing`, `text_file_missing`, `objects_truncated`,
+  `parts_missing`).
   At most 1 MiB: when a file's facts are larger (many objects with long non-ASCII names or properties),
   custom properties are left out first, from the end of the list, then objects from the end, and
   `objects_truncated` is noted; `counts.objects` stays the real count. Rebuilt by the service from what
