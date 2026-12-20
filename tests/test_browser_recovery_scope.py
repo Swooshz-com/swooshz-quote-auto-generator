@@ -74,7 +74,7 @@ class BrowserRecoveryScopeTest(unittest.TestCase):
     def test_client_logging_stops_after_recovery_scope_transition_begins_unload(self):
         app_js = Path(__file__).resolve().parents[1] / "webapp" / "static" / "app.js"
         source = app_js.read_text(encoding="utf-8")
-        body = source.split("function logClientEvent(event, details = {}) {", 1)[1].split(
+        body = source.split("function logClientEvent(", 1)[1].split(
             "async function initializeSession", 1
         )[0]
 
