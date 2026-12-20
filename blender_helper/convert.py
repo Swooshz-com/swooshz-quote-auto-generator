@@ -59,6 +59,8 @@ GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", 
 EXPORTED = {"MESH", "CURVE", "SURFACE", "FONT"}
 # Kinds Blender draws as a mesh it lists apart from the object, as one of the object's own copies.
 MESHED_LATER = OUTLINED | {"META"}
+# The copy number Blender gives that mesh: the first of the object's own, one level deep (object_dupli.cc).
+OWN_SHAPE = (0, 2**31 - 1)
 # Copies added to the .glb for the exporter; more (grass over a floor) would pass the app's own 20,000-node limit.
 MAX_ADDED = 10_000
 UNIT_SYSTEMS = {"METRIC", "IMPERIAL"}
@@ -191,7 +193,6 @@ class Drawn:
         depsgraph = bpy.context.evaluated_depsgraph_get()
         corners = {}  # each shape's corners in its own space, worked out once however often it is placed
         meshes = {}
-        main_meshes = {}
         room = MAX_ADDED
         for instance in depsgraph.object_instances:
             obj = instance.object
@@ -224,12 +225,8 @@ class Drawn:
             self.shapes[owner, drawn] += 1
             if obj.type != "MESH" or owner.is_instancer:
                 continue  # the exporter places the copies of an instancer itself
-            if drawn == owner and owner.type in EXPORTED:
-                if owner not in main_meshes:
-                    geometry = owner.evaluated_get(depsgraph).evaluated_geometry()  # holds the mesh while in use
-                    main_meshes[owner] = geometry.mesh.as_pointer() if geometry.mesh else None
-                if obj.data.as_pointer() == main_meshes[owner]:
-                    continue  # the object's own shape, which the exporter takes
+            if drawn == owner and owner.type in EXPORTED and tuple(instance.persistent_id[:2]) == OWN_SHAPE:
+                continue  # a curve or text's own shape, which the exporter takes
             if room:
                 if shape not in meshes:
                     meshes[shape] = as_mesh(obj, depsgraph)
