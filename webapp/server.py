@@ -140,7 +140,7 @@ from webapp.quote_api_auth import (
 from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
-from webapp import model_intake, trade_know_how
+from webapp import model_intake, picture_body, trade_know_how
 from webapp.draft_input_budget import (
     DRAFT_CHARS_PER_TOKEN,
     DRAFT_INPUT_RESERVE_TOKENS,
@@ -883,12 +883,13 @@ QUOTE_SESSION_FILESYSTEM_PROBE_PREFIX = ".sqag-case-equivalence-probe-"
 
 
 class RequestBodyError(ValueError):
-    """A refused request body; `limit_message` is set when a known reference limit is the reason."""
+    """A refused request body; `limit_message` is set when a known reference limit or an unreadable picture is the reason."""
 
-    def __init__(self, message: str, status: int = 400, *, limit_message: str = "") -> None:
+    def __init__(self, message: str, status: int = 400, *, limit_message: str = "", error_code: str = "") -> None:
         super().__init__(message)
         self.status = status
         self.limit_message = limit_message
+        self.error_code = error_code
 
 
 class PlatformLaunchError(RuntimeError):
@@ -943,8 +944,8 @@ def reference_media_request_fits_budget(
     """Allow only admitted reference PDF and image bytes to extend the standard JSON limit.
 
     Images get the cheap header check here; their single full decode happens
-    when the draft validates them. A file over a known limit raises
-    RequestBodyError with that limit's message, unless a quote save's
+    when the draft validates them. A file over a known limit, or a picture that
+    cannot be read, raises RequestBodyError with its message, unless a quote save's
     held_files (checksums) say the quote already holds it.
     """
     checkpoint = path == "/api/quote-sessions"
@@ -976,12 +977,14 @@ def reference_media_request_fits_budget(
         try:
             validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdf_wait=pdf_wait)
         except OpenAIAnalysisError as exc:
-            message = draft_failure_message(exc.diagnostics)
+            unreadable = unreadable_picture_message(entry, exc.diagnostics)
+            message = unreadable or draft_failure_message(exc.diagnostics)
             if not message:
                 return False
             over_bytes = exc.diagnostics.get("batch_failure_reason") == "pdf_byte_limit"
             if over_bytes or not checkpoint or draft_file_checksums([entry]) - held_files():
-                raise RequestBodyError(message, status=413, limit_message=message) from None
+                raise RequestBodyError(message, status=413, limit_message=message,
+                                       error_code="FILE_UNREADABLE" if unreadable else "") from None
         encoded_length = len(url) - len(prefix)
         source_bytes += encoded_length // 4 * 3 - (2 if url.endswith("==") else int(url.endswith("=")))
         media_wire_bytes += encoded_length
@@ -21122,7 +21125,6 @@ class ReferenceImageError(ValueError):
 JPEG_MARKER = re.compile(rb"\xff[\x01-\xfe]")
 # After the first scan header the restart markers (D0 to D7) belong to the picture data.
 JPEG_BODY_MARKER = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
-JPEG_HIDDEN_SEGMENT = re.compile(rb"\xff[\xe0-\xef\xfe]")
 # The segments that may reach the AI in an unchanged file, once each and at their fixed length, so no text fits.
 JPEG_PLAIN_SEGMENTS = {0xE0: (b"JFIF\0", 14), 0xEE: (b"Adobe", 12)}
 # The application segments the decoder gets: size, orientation, colour profile and colour transform. The list of a
@@ -21150,11 +21152,13 @@ class JpegLayout:
     held_whole: bool = True
     # Nothing before the picture data that drawing it does not need: no EXIF, colour profile, comment or stray byte.
     plain_header: bool = False
+    # Packed without loss (SOF3): the decoder must never be asked to shrink one, see ai_image_data_url_from_bytes.
+    lossless: bool = False
 
     @classmethod
     def read(cls, raw: bytes) -> "JpegLayout":
         channels = table_bytes = exif_bytes = 0
-        framed = progressive = False
+        framed = progressive = lossless = False
         plain_header = True
         position = 2
         parts = [raw[:2]]
@@ -21185,11 +21189,11 @@ class JpegLayout:
                     if exif_bytes > MAX_JPEG_EXIF_BYTES:
                         continue
             elif 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
-                if framed:
-                    break
+                if framed or code > 0xC8:
+                    break  # arithmetic coding (C9 on) is refused: rare, and a 1.5 KB file takes the decoder about 19 s
                 framed = True
-                progressive = code in (0xC2, 0xCA)
-                if code in (0xC0, 0xC1, 0xC2, 0xC9, 0xCA) and len(segment) > 5:
+                progressive, lossless = code == 0xC2, code == 0xC3
+                if code in (0xC0, 0xC1, 0xC2) and len(segment) > 5:
                     channels = segment[5]
             elif code != 0xDA:
                 table_bytes += length
@@ -21200,7 +21204,8 @@ class JpegLayout:
                 if not cls._body_is_bounded(raw, position):
                     break
                 held_whole = progressive or not channels or segment[:1] != bytes((channels,))
-                return cls(header=b"".join(parts), scan_start=position, held_whole=held_whole, plain_header=plain_header)
+                return cls(header=b"".join(parts), scan_start=position, held_whole=held_whole,
+                           plain_header=plain_header, lossless=lossless)
         return cls()
 
     @staticmethod
@@ -21286,28 +21291,45 @@ class SourcePicture:
             content = b"".join((self._layout.header, memoryview(self.raw)[self._layout.scan_start:]))
         return Image.open(io.BytesIO(content), formats=PROMPT_IMAGE_PIL_FORMATS)
 
+    def shrinks_while_decoding(self) -> bool:
+        return self._layout is not None and not self._layout.lossless
+
     def dimensions_are_allowed(self, size: Any, *, catalog: bool = False) -> bool:
         return prompt_image_dimensions_are_allowed(
             size, self.format, held_whole=bool(self._layout and self._layout.held_whole), catalog=catalog)
 
-    def holds_nothing_else(self) -> bool:
-        """True when the file holds only what drawing it needs, so it may go to the AI as it is."""
+    def with_nothing_else(self, image: Any) -> bytes:
+        """The file when it holds only what drawing it needs, so it may go to the AI without being redrawn, else b"".
+
+        image is this picture already loaded. A palette's unused colours are blanked; no pixel changes.
+        """
         if self._layout:
-            # Nothing hidden between scans, and the picture's end is the file's end.
-            start = self._layout.scan_start
-            return (self._layout.plain_header and JPEG_HIDDEN_SEGMENT.search(self.raw, start) is None
-                    and self.raw.find(b"\xff\xd9", start) == len(self.raw) - 2)
+            return self.raw if self._layout.plain_header and picture_body.jpeg_holds_only_the_picture(self.raw) else b""
         allowed = PNG_PICTURE_CHUNKS if self.format == "PNG" else WEBP_PICTURE_CHUNKS
         seen: set[bytes] = set()
         end = 0
         for kind, length, end in self._chunks():
             most = allowed.get(kind, -1)
             if most is not None and length > most or kind in seen and kind != b"IDAT":
-                return False
+                return b""
             seen.add(kind)
             if kind == b"IEND":
                 break
-        return end == len(self.raw)
+        if end != len(self.raw):
+            return b""
+        if self.format == "PNG":
+            return picture_body.png_with_only_the_picture(
+                self.raw, lambda: {number for number, pixels in enumerate(image.histogram()) if pixels})
+        pixels = image.tobytes()
+
+        def draws_the_same(content: bytes) -> bool:
+            try:
+                with SourcePicture(content).pillow_image() as other:
+                    return other.size == image.size and other.tobytes() == pixels
+            except Exception:
+                return False  # the decoder stopped: what was taken away belongs to the picture
+
+        return self.raw if picture_body.webp_holds_only_the_picture(self.raw, draws_the_same) else b""
 
 
 EXIF_ORIENTATION_TAG = 0x0112
@@ -21425,7 +21447,8 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
 
     The header is checked against the pixel guards before any decode. A file of
     at most MAX_AI_IMAGE_BYTES and AI_IMAGE_LONG_EDGE_PX that holds nothing but the
-    picture passes through unchanged; anything else is decoded once (JPEG in draft
+    picture passes through, every pixel unchanged (webapp/picture_body.py proves it);
+    anything else is decoded once (JPEG in draft
     mode near the target size) and re-encoded as sRGB JPEG, which drops EXIF, colour
     profiles, comments and every other extra the upload carries.
     verify=False skips Pillow's structural check (kept off for PDF-embedded
@@ -21452,13 +21475,18 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                 target = ai_image_target_size(size, AI_IMAGE_LONG_EDGE_PX)
                 if picture.format == "JPEG" and target != size:
                     image.draft(None, target)
+                    if image.size != size and not picture.shrinks_while_decoding():
+                        # The decoder cannot shrink a lossless JPEG safely, so one this large is refused as a
+                        # picture we cannot read (INT-SQAG-202612190001).
+                        raise ReferenceImageError("media_decode_failed")
                 # Decode before reading EXIF: PNG getexif() loads the pixels
                 # itself when no eXIf chunk precedes them, and a decode error
                 # swallowed there would leave a partly black image behind.
                 image.load()
-                if (len(raw) <= MAX_AI_IMAGE_BYTES and max(size) <= AI_IMAGE_LONG_EDGE_PX
-                        and picture.holds_nothing_else()):
-                    return f"data:{picture.mime_type};base64,{base64.b64encode(raw).decode('ascii')}"
+                if len(raw) <= MAX_AI_IMAGE_BYTES and max(size) <= AI_IMAGE_LONG_EDGE_PX:
+                    unchanged = picture.with_nothing_else(image)
+                    if unchanged:
+                        return f"data:{picture.mime_type};base64,{base64.b64encode(unchanged).decode('ascii')}"
                 data_url = prompt_image_data_url_from_pil(image, image_exif_orientation(image))
     except ReferenceImageError:
         raise
@@ -22837,6 +22865,14 @@ class OpenAIAnalysisError(RuntimeError):
     def __init__(self, message: str, diagnostics: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.diagnostics = diagnostics or {}
+
+
+class UnreadablePictureError(OpenAIAnalysisError):
+    """An uploaded picture the server cannot read. Its message names the file, so it goes to staff and never to a log."""
+
+    def __init__(self, staff_message: str, diagnostics: dict[str, Any]) -> None:
+        super().__init__("An uploaded picture could not be read.", diagnostics)
+        self.staff_message = staff_message
 
 
 class AIConfigurationError(OpenAIAnalysisError):
@@ -28871,6 +28907,9 @@ def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     raise DraftBatchError(diagnostics["batch_failure_reason"], source=source,
                                           diagnostics=diagnostics) from None
                 raise OpenAIAnalysisError(str(exc), diagnostics=diagnostics) from None
+            unreadable = unreadable_picture_message(entry, exc.diagnostics)
+            if unreadable:
+                raise UnreadablePictureError(unreadable, exc.diagnostics) from None
             raise
         encoded = entry["data_url"].partition(",")[2]
         total_bytes += len(encoded) // 4 * 3 - (2 if encoded.endswith("==") else int(encoded.endswith("=")))
@@ -29001,6 +29040,21 @@ REFERENCE_IMAGE_DIMENSION_MESSAGE = (
     "JPG that is progressive or saved in separate colour scans). "
     "Export a smaller copy and try again."
 )
+
+
+def unreadable_picture_message(entry: dict[str, Any], diagnostics: dict[str, Any]) -> str:
+    """What staff read when the server cannot read this uploaded picture; empty for a PDF or any other reason.
+
+    It names the picture, so it goes only into the answer to the person who uploaded it.
+    """
+    mime_type = reference_file_mime_type(entry)
+    if (diagnostics.get("request_validation_stage") != "reference_media"
+            or diagnostics.get("request_validation_reason") not in {"media_decode_failed", "invalid_media_format"}
+            or not mime_type.startswith("image/")):
+        return ""
+    other = "JPG" if mime_type == "image/png" else "PNG"
+    return (f"We could not read {safe_display_filename(entry.get('name'), 'one of the pictures')}. "
+            f"Save it in another format, such as {other}, and upload it again.")
 
 
 PRICING_REFERENCE_TOO_LARGE_MESSAGE = (
@@ -34328,7 +34382,8 @@ def generic_referenced_errors(error_reference: str = "") -> list[str]:
 
 def failed_result_payload(error_reference: str, *, exception: BaseException | None = None) -> dict[str, Any]:
     diagnostics = safe_ai_output_diagnostics(getattr(exception, "diagnostics", {}))
-    message = draft_failure_message(diagnostics)
+    unreadable = exception.staff_message if isinstance(exception, UnreadablePictureError) else ""
+    message = unreadable or draft_failure_message(diagnostics)
     payload = {
         "status": "failed",
         "errors": ([f"{message} Reference: {clean_text(error_reference)}."] if message
@@ -34336,8 +34391,10 @@ def failed_result_payload(error_reference: str, *, exception: BaseException | No
         "error_reference": clean_text(error_reference),
     }
     if message:
-        # One of the fixed reference-limit messages: the page shows it instead of the generic failure.
+        # A fixed reference-limit message or an unreadable picture's: the page shows it instead of the generic failure.
         payload["limit_message"] = message
+    if unreadable:
+        payload["error_code"] = "FILE_UNREADABLE"
     return payload
 
 
@@ -38328,7 +38385,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             payload = self.read_json()
         except RequestBodyError as exc:
             self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)]),
-                            **({"limit_message": exc.limit_message} if exc.limit_message else {})}, status=exc.status)
+                            **({"limit_message": exc.limit_message} if exc.limit_message else {}),
+                            **({"error_code": exc.error_code} if exc.error_code else {})}, status=exc.status)
             return
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)

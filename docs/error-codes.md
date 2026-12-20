@@ -71,6 +71,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Upload | Some of the chosen files were left out | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
 | Upload | A file could not be checked | Message only, small text in the step | FILE_UNREADABLE |
 | Start Analysis | No booth renders, or files with no booth in them | Message only | DESIGN_REQUIRED |
+| Start Analysis | A picture could not be read; the message names it and asks for another format | Message only | FILE_UNREADABLE |
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
