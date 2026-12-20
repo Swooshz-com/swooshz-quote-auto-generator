@@ -18,6 +18,7 @@ import time
 import unittest
 from unittest import mock
 
+from tests.quote_api_route_support import RouteCalls
 from webapp import quote_api_registry as registry
 from webapp.api_catalogue import CATALOGUE
 from webapp import quote_service as qs
@@ -771,24 +772,59 @@ class ServiceCases:
         self.assertEqual(self.job(self.last_job(queued)).error_code, "RESULT_EXPIRED")
 
     def test_expiry_sweep_passes_stored_designs_of_any_shape(self):
-        # PR 606 G2 L1: a staff create checks only for a non-empty list, so a design entry may be any JSON
-        # value; one that is not an object stopped the whole sweep and nothing expired.
-        named = dict(INPUTS["designs"][0])
-        odd = self.service.create(self.ctx("staff"), idempotency_key="odd-designs",
-                                  inputs={"designs": ["a-string", 7, None, ["a", "list"], named]}).request_id
-        reshaped = self.create("staff").request_id
-        with self.admin() as connection:  # a hand-edited row whose designs are no longer a list
-            connection.execute(self.dialect.sql("update public.sqag_quote_requests set inputs_json=? "
-                                                "where request_id=?"),
-                               (json.dumps({"designs": {"name": "hand-edited.png"}}), reshaped))
+        # PR 606 G2 L1 and G2d L1: a staff create checks only for a non-empty list and a row may be edited by
+        # hand, so a design may be any JSON value. None stops the sweep, and none outlives the request.
+        # Each field is kept only in its own shape, so no file name stays in one (PR 666 G2 L1).
+        kept = {"media_type": "image/png", "bytes": 1024, "sha256": "a" * 64}
+        named, stored = {**kept, "name": "render-1.png"}, {**kept, "version": "b" * 32}
+        fields = ("media_type", "bytes", "sha256", "version")
+        odd = self.service.create(self.ctx("staff"), idempotency_key="odd-designs", inputs={"designs": [
+            "a-string.png", 7, None, ["a-list.png"], named]}).request_id
+        edited = {
+            "designs is a number": ({"designs": 7}, []),
+            "designs is an object": ({"designs": {"name": "hand-edited.png"}}, []),
+            "designs is missing": ({"files": ["hand-edited.png"]}, []),
+            "the inputs are a list": (["hand-edited.png"], []),
+            "an entry keeps its name elsewhere": ({"designs": [
+                {**named, "filename": "hand-edited.png", "version": {"name": "hand-edited.png"}}]}, [kept]),
+            "every field in its shape": ({"designs": [{**stored, "media_type": "model/gltf-binary"}]},
+                                         [{**stored, "media_type": "model/gltf-binary"}]),
+            "a name in every field": ({"designs": [dict.fromkeys(fields, "hand-edited.png")]}, [{}]),
+            "text that cannot be stored": ({"designs": [dict.fromkeys(fields, "\ud800")]}, [{}]),
+            "almost the shape": ({"designs": [{"media_type": "Image/PNG", "bytes": -1, "sha256": "a" * 64 + "\n",
+                                               "version": "B" * 32}, {"bytes": True, "sha256": "a" * 63}]}, [{}, {}]),
+            "the private mark holds a name": ({"designs": [stored], "private_uploads": "hand-edited.png"}, [stored]),
+        }
+        rows = {name: self.create("staff").request_id for name in edited}
+        with self.admin() as connection:
+            for name, (inputs, _) in edited.items():
+                connection.execute(self.dialect.sql("update public.sqag_quote_requests set inputs_json=? "
+                                                    "where request_id=?"), (json.dumps(inputs), rows[name]))
         fine = self.create("staff").request_id
         self.now += qs.RESULT_SECONDS
-        self.assertEqual(self.service.expire_due(), 3)
-        for request_id in (odd, reshaped, fine):
-            self.assertEqual(self.request(request_id).state, "expired")
-        self.assertEqual(self.request(odd).json("inputs_json")["designs"],
-                         ["a-string", 7, None, ["a", "list"], {k: v for k, v in named.items() if k != "name"}])
-        self.assertNotIn("name", self.request(fine).json("inputs_json")["designs"][0])
+        self.assertEqual(self.service.expire_due(), len(edited) + 2)
+        for name, request_id, designs in (("odd entries", odd, [kept]), ("a real create", fine, [kept]),
+                                          *((name, rows[name], edited[name][1]) for name in edited)):
+            with self.subTest(stored=name):
+                record = self.request(request_id)
+                self.assertEqual((record.state, record.json("inputs_json")), ("expired", {"designs": designs}))
+
+    def test_expiry_sweep_clears_a_request_whose_inputs_cannot_be_read_and_goes_on(self):
+        # PR 666 G2 L3: one hand-edited row that is not JSON stopped the sweep for every client.
+        texts = ('{"designs": [{"name": "hand-edited.png"', "9" * 5000, "[" * 30000)
+        broken = [self.create("staff").request_id for _ in texts]
+        self.admin_sql([("update public.sqag_quote_requests set inputs_json=? where request_id=?", pair)
+                        for pair in zip(texts, broken)])
+        fine = self.create("staff").request_id
+        self.now += qs.RESULT_SECONDS
+        with mock.patch("webapp.server.write_local_log") as log:
+            self.assertEqual(self.service.expire_due(), len(texts) + 1)
+        self.assertEqual({rid: (self.request(rid).state, self.request(rid).json("inputs_json")) for rid in broken},
+                         dict.fromkeys(broken, ("expired", {"designs": []})))
+        self.assertEqual(self.request(fine).state, "expired")
+        self.assertEqual(sorted((call.args[0], call.args[1]["request_id"]) for call in log.call_args_list),
+                         sorted(("quote_service_inputs_unreadable", rid) for rid in broken))
+        self.assertNotIn("hand-edited", str(log.call_args_list))
 
     # Sandbox quotas and the running-job bound (#306 slice E3) --------------------------------
 
@@ -993,6 +1029,84 @@ class ServiceCases:
         again = self.service.draft(context, ready, idempotency_key="redraft")
         self.assertEqual((again.job_id, again.replayed), (redraft.job_id, True))
         self.assertEqual(self.quota_state(), before)
+
+    # The per-address limit (owner E3 Q4-A and E5 Q3-A, PR 510 G2 L6) ---------------------------
+
+    def test_replays_are_bounded_by_the_address_limit_and_served_calls_are_not(self):
+        rid = self.make("confirm", "awaiting_confirmation")
+        self.reset_quotas()
+        mine, route = CALLERS["confirm"][2], RouteCalls(self, limit=3)
+
+        def redraft(context):
+            return self.service.draft(context, rid, idempotency_key="same", notes="Change the floor")
+        answers = [route.call(mine, "draft", redraft)]
+        answers += [route.call(mine, "basis", lambda context: self.service.basis(context, rid)) for _ in range(6)]
+        self.assertEqual(answers, ["ok"] * 7, "a served call used up the address's limit")
+        self.assertEqual([route.call(mine, "draft", redraft) for _ in range(3)], ["replayed"] * 3)
+        with mock.patch.object(self.registry, "lookup", side_effect=AssertionError("key looked up")):
+            self.assertEqual([route.call(mine, "draft", redraft), route.call(mine, "basis", redraft)],
+                             ["admission 429"] * 2)
+
+    def test_what_counts_against_the_address_limit(self):
+        rid = self.make("confirm", "awaiting_confirmation")
+        self.reset_quotas()
+        route, revision = RouteCalls(self, limit=100), {"basis_revision": 1, "confirmed_basis_revision": 1}
+
+        def draft(context, key="draft", request_id=rid, notes=None):
+            return self.service.draft(context, request_id, idempotency_key=key, notes=notes)
+
+        def price(context, key="price"):
+            return self.service.price(context, idempotency_key=key, quote_request_id=rid, **revision)
+
+        def export(context):
+            return self.service.export(context, rid, idempotency_key="export", formats=["xlsx"], **revision)
+
+        def poll(context, job_id=None):
+            return self.service.poll(context, job_id or self.last_job(rid))
+
+        def unavailable(call):
+            def run(context):
+                with mock.patch.object(self.registry, "_audit", None):  # No event sink: 503.
+                    return call(context)
+            return run
+
+        def capped(context):
+            self.fill(reads=registry.POLLS_PER_MINUTE_PER_CALLER)
+            return poll(context)
+        free, counted = 0, 1
+        # Only what the caller's own quota charged or capped comes off: a 503 charged nothing (PR 666 G2 M1).
+        steps = (
+            ("price", unavailable(price), "CAPACITY_UNAVAILABLE", counted),
+            ("price", price, "ok", free), ("price", price, "replayed", counted),
+            ("price", lambda c: price(c, "again"), "STATE_CONFLICT", counted),
+            (None, self.runner.run_once, None, None),
+            ("export", unavailable(export), "CAPACITY_UNAVAILABLE", counted),
+            ("export", export, "ok", free), ("export", export, "replayed", counted),
+            ("draft", draft, "STATE_CONFLICT", counted),
+            (None, self.drain, None, None),
+            ("draft", unavailable(draft), "CAPACITY_UNAVAILABLE", counted),
+            ("draft", draft, "ok", free), ("draft", draft, "replayed", counted),
+            ("draft", lambda c: draft(c, notes="Other"), "IDEMPOTENCY_CONFLICT", counted),
+            ("draft", lambda c: draft(c, "new", "qr_missing"), "NOT_FOUND", counted),
+            # A read that found nothing was still charged to the caller's 120 a minute.
+            ("poll", poll, "ok", free), ("poll", lambda c: poll(c, "qj_missing"), "NOT_FOUND", free),
+            ("poll", lambda c: poll(c, "../x"), "NOT_FOUND", counted),
+            ("poll", unavailable(poll), "CAPACITY_UNAVAILABLE", counted),
+            ("poll", capped, "RATE_LIMITED", free),
+            (None, lambda: self.fill(daily=registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT), None, None),
+            (None, self.drain, None, None),
+            ("draft", lambda c: draft(c, "over"), "QUOTA_EXCEEDED", free),
+            (None, lambda: self.set_workspace("suspended"), None, None),
+            ("poll", poll, "AUTH_REQUIRED", counted), ("draft", draft, "AUTH_REQUIRED", counted),
+        )
+        for number, (operation, work, answer, change) in enumerate(steps):
+            if operation is None:
+                work()
+                continue
+            with self.subTest(step=number, operation=operation, answer=answer):
+                before = route.counted()
+                self.assertEqual(route.call(CALLERS["confirm"][2], operation, work), answer)
+                self.assertEqual(route.counted() - before, change)
 
     def test_reads_past_120_a_minute_are_rate_limited_for_that_caller_only(self):
         mine = self.make("confirm", "awaiting_confirmation")
