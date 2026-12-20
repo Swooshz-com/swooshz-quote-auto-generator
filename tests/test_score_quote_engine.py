@@ -1766,6 +1766,8 @@ class RefusalTests(ScoreCase):
         end = lines.index("   ]")
         labels_twice = [*lines[:end], "   ],", '   "labels": []', *lines[end + 1:]]
         named_twice = [*lines[:second + 1], *[f'     "{CANARY}": 1,'] * 2, *lines[second + 1:]]
+        # An empty { } or [ ] on the way to the second one, with and without space inside it (PR 612 G2 L4).
+        after_empty = {shown: [*lines[:size], f'     "{CANARY}": {shown},', *size_twice[size:]] for shown in ("{}", "[]", "{ }", "[ ]", "[[], {}]")}
         twice = "--labels file 1 holds one field twice in the same { } group, the second time at line"
         for name, content, said in (
             ("a missing comma", "\n".join(comma).encode(), f"--labels file 1 stops making sense as JSON at line {second + 2}, column"),
@@ -1773,6 +1775,8 @@ class RefusalTests(ScoreCase):
             ("a second labels list", "\n".join(labels_twice).encode(), f"{twice} {end + 2}, column 4: keep one of them"),
             ("a field nobody knows, typed twice", "\n".join(named_twice).encode(), f"{twice} {second + 3}, column 6: keep one of them"),
             ("a size typed twice in UTF-16", "\n".join(size_twice).encode("utf-16"), f"{twice} {size + 2}, column 6: keep one of them"),
+            *((f"a size typed twice after an empty {shown}", "\n".join(typed).encode(), f"{twice} {size + 3}, column 6: keep one of them")
+              for shown, typed in after_empty.items()),
             ("another encoding", "\n".join([*lines[:3], f'"{CANARY} caf\u00e9"']).encode("latin-1"), "--labels file 1 holds a character it cannot read at line 4"),
             ("no such file", None, "--labels file 1 cannot be opened"),
             ("a quantity of nothing", changed(quantity=0), "scope labels.jobs[0].labels[0].quantity must be a number above 0"),

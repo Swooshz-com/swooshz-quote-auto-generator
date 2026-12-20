@@ -34,6 +34,7 @@ class DuplicateRowsDraftTest(unittest.TestCase):
     def setUp(self):
         self.reply_lines = []
         self.reply_findings = []
+        self.reply_project = {}
         self.setUp_catalog()
 
     def reply(self, request, **_kwargs):
@@ -52,7 +53,7 @@ class DuplicateRowsDraftTest(unittest.TestCase):
             rows.append({"source_basis_line_id": spec["id"], "section": "Synthetic", "description": spec["text"],
                          "quantity": spec["quantity"], "unit": spec["unit"], "pricing_keyword": spec["keyword"]})
         return json_response(body["model"], {
-            "project": {"booth_width": 6, "booth_depth": 6},
+            "project": {"booth_width": 6, "booth_depth": 6, **self.reply_project},
             "quote_basis_sections": [{"id": "synthetic", "title": "Synthetic", "lines": lines}],
             "line_items": rows,
             **({"analysis_findings": self.reply_findings} if self.reply_findings else {}),
@@ -166,6 +167,19 @@ class DuplicateRowsDraftTest(unittest.TestCase):
                                 findings=[{"id": "ai-note", "text": "Synthetic AI observation."}])
         self.assertEqual([finding["id"] for draft in normalized for finding in draft["analysis_findings"]], ["ai-note"])
         self.assertEqual([finding["line_ids"] for finding in self.duplicate_findings(result)], [["view-a", "view-b"]])
+
+    def test_the_left_out_rows_note_stays_beside_the_duplicate_notes_when_a_size_is_applied(self):
+        # PR 514 G2 L4: applying the Known details size replaces the draft's notes, and the same rows were left out.
+        rows = catalog_prompt.synthetic_rows()
+        catalog_prompt.existing.write_test_pricing_reference(
+            webapp.pricing_references_root(), catalog_prompt.REFERENCE_ID, [{**rows[0], "description": ""}, *rows[1:]])
+        payload = self.payload()
+        payload["project"] = {**payload["project"], "known_details": "Booth is 93 sqm"}
+        self.reply_project = {"staff_booth_size": {"booth_width": None, "booth_depth": None, "booth_area_sqm": 93, "stated": "clear"}}
+        result = self.draft([line("view-a", 7, "reception counter"), line("view-b", 7, "reception counter")], payload)
+        for shown in (result, result["known_details_size_proposal"]["applied"]):
+            self.assertEqual([finding["id"] for finding in shown["analysis_findings"]],
+                             ["pricing-reference-rows-left-out", "duplicate-rows-1"])
 
     def test_prompts_ask_for_places_and_one_line_per_object(self):
         payload = self.payload()
