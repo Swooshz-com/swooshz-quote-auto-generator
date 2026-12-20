@@ -137,6 +137,25 @@ class PromptCatalogTest(unittest.TestCase):
         self.assertEqual(summary["pricing_draft_counts"]["catalog_rows_sent"], ROW_COUNT)
         self.assertEqual(summary["pricing_draft_counts"]["catalog_rows_omitted"], 0)
 
+    def test_rows_left_out_of_the_analysis_are_told_to_staff(self):
+        # PR 514 G2 L4: a save refuses a row with no description, so only an older saved reference can hold one.
+        incomplete = [{**row, "description": blank} for row, blank in zip(synthetic_rows(), ("", "  "))]
+        findings = {}
+        for left_out in (0, 1, 2):
+            existing.write_test_pricing_reference(
+                webapp.pricing_references_root(), REFERENCE_ID, incomplete[:left_out] + synthetic_rows()[left_out:])
+            result = webapp.draft_quote_basis(self.payload())
+            self.assertEqual(webapp.forensic_result_summary(result)["pricing_draft_counts"]["catalog_rows_omitted"], left_out)
+            self.assertEqual(len(prompt_catalog_ids(self.prompts[-1])), ROW_COUNT - left_out)
+            findings[left_out] = result.get("analysis_findings")
+        self.assertEqual(findings, {0: None, 1: [{"id": "pricing-reference-rows-left-out", "text": (
+            "1 row of the pricing reference was left out of this analysis because it has no description, so no line "
+            "could be matched to it. Ask an admin to add the description in Settings > Pricing Reference, then press "
+            "Re-Analyse.")}], 2: [{"id": "pricing-reference-rows-left-out", "text": (
+                "2 rows of the pricing reference were left out of this analysis because they have no description, so no "
+                "line could be matched to them. Ask an admin to add the descriptions in Settings > Pricing Reference, "
+                "then press Re-Analyse.")}]})
+
     def test_prompt_builder_never_builds_its_own_rows(self):
         # PR 514 G2 L5: a caller that passes no prompt catalogue cannot get a prompt that skipped the size stop.
         with self.assertRaises(TypeError):
