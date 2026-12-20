@@ -9,6 +9,7 @@ revisions or maintain an implementation digest registry.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import re
 import sys
@@ -1012,18 +1013,32 @@ def _validate_manifest_document(manifest: Mapping[str, Any]) -> None:
 
 
 
+SESSION_AUTHORITY_CALLEES = ("DatabaseSqagStorage", "postgres_storage_connection")
+
+
+@functools.lru_cache(maxsize=16)
+def _session_authority_facts(source: str, filename: str) -> tuple[dict[str, tuple[ast.Call, ...]], bool]:
+    """One parse of one source text: its session-authority call sites, and whether the storage role has no default.
+
+    Callers read the file again for every validation, and only the same text reuses the parse, so an edit is always seen.
+    """
+    tree = ast.parse(source, filename=filename)
+    calls: dict[str, list[ast.Call]] = {callee: [] for callee in SESSION_AUTHORITY_CALLEES}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            callee = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            if callee in calls:
+                calls[callee].append(node)
+    role_required = _constructor_default_is_required(tree, "__init__", "expected_session_role")
+    return {callee: tuple(found) for callee, found in calls.items()}, role_required
+
+
 def _ast_call_sites(source_path: Path, callee: str) -> tuple[list[ast.Call], list[str]]:
     try:
-        tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+        calls, _ = _session_authority_facts(source_path.read_text(encoding="utf-8"), str(source_path))
     except (OSError, SyntaxError) as exc:
         return [], [f"source_unreadable:{source_path.name}:{type(exc).__name__}"]
-    calls: list[ast.Call] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == callee:
-            calls.append(node)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == callee:
-            calls.append(node)
-    return calls, []
+    return list(calls[callee]), []
 
 
 def _fixed_keyword(call: ast.Call, keyword: str, expected_name: str) -> bool:
@@ -1050,7 +1065,7 @@ def _validate_production_postgres_caller(path: Path, spec: Mapping[str, Any]) ->
     errors: list[str] = []
     try:
         source = path.read_text(encoding="utf-8")
-        ast.parse(source, filename=str(path))
+        _session_authority_facts(source, str(path))
     except (OSError, SyntaxError) as exc:
         return [f"production_postgres_source_unreadable:{path.as_posix()}:{type(exc).__name__}"]
     storage_calls, storage_errors = _ast_call_sites(path, "DatabaseSqagStorage")
@@ -1103,12 +1118,12 @@ def validate_session_authority_source() -> list[str]:
         if not _fixed_keyword(call, "expected_session_role", "SQAG_MAINTENANCE_DATABASE_ROLE"):
             errors.append(f"maintenance_database_storage_call_site_unbound:{call.lineno}")
     try:
-        tree = ast.parse(server_path.read_text(encoding="utf-8"), filename=str(server_path))
+        _, role_required = _session_authority_facts(server_path.read_text(encoding="utf-8"), str(server_path))
     except (OSError, SyntaxError):
-        tree = None
-    if tree is None or not _constructor_default_is_required(tree, "__init__", "expected_session_role"):
+        role_required = None
+    if not role_required:
         errors.append("database_storage_constructor_role_default_not_fail_closed")
-    if tree is not None:
+    if role_required is not None:
         connection_calls, connection_errors = _ast_call_sites(server_path, "postgres_storage_connection")
         errors.extend(connection_errors)
         for call in connection_calls:

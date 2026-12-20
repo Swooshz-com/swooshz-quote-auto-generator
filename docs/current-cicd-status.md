@@ -1,6 +1,6 @@
 # Current CI/CD Status
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 Last CI check-up: 2026-12-13 (`secure-ci-cd` `ci-checkup.cjs`; see CI Check-up)
 
@@ -263,7 +263,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   apt does: `0`, `no`, `false`, `without`, `off` or `disable` turn a stanza off,
   and any word apt does not know is refused). It fails if any entry still uses
   the host afterwards. Ubuntu's own sources stay, so a real install failure still
-  fails the job; there is no retry. `tests/test_ci_apt_sources.py` runs the
+  fails the job. `tests/test_ci_apt_sources.py` runs the
   script on runner-shaped apt folders and fails when any workflow job (every
   `.yml` and `.yaml` file in `.github/workflows`) runs apt-get, `apt`,
   `add-apt-repository` (or `apt-add-repository`) or a Playwright
@@ -271,6 +271,15 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   the job. It reads only `run:` steps: a `uses:` action
   that installs apt packages is invisible to it and needs the drop step before
   it by review (no job uses one today).
+- Slow package servers: a package server that hangs cannot use up a job's 25
+  minutes. The LibreOffice step in the four `Validate app` work jobs fetches the
+  packages with `timeout` at 180 seconds (a kill 10 seconds later) and tries once
+  more, then installs from what it fetched with `--no-download`, so nothing is cut
+  off half installed. The whole step takes 16 to 34 seconds on a normal day. Each
+  `playwright install --with-deps` step, which asks the same server, has a
+  5-minute step limit and no second try. `tests/test_ci_apt_sources.py` fails when
+  a step that runs apt has no time limit of its own, and runs the LibreOffice
+  step's commands against a stand-in `apt-get` that hangs or fails.
 - Deployed Nixpacks uses the already-pinned Nixpkgs archive and Nix package
   attributes, rather than the Ubuntu Apt names used by CI:
 
@@ -328,9 +337,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     fails (not on cancel), its last step uploads `_logs/browser/` as the artifact
     `browser-flow-diagnostics`, kept 14 days (its own name: two jobs of one run
     cannot upload the same one).
-  - `Validate app: Python tests (N/6)` (`validate-python`): a matrix of six
+  - `Validate app: Python tests (N/7)` (`validate-python`): a matrix of seven
     legs (`fail-fast: false`). Each runs `python scripts/ci_test_shard.py --shard
-    N --of 6`, which discovers exactly as `python -m unittest discover -s tests`
+    N --of 7`, which discovers exactly as `python -m unittest discover -s tests`
     does, refuses when the discovered files differ from
     `git ls-files ':(glob)tests/test*.py'` or one fails to load, deals the files
     to legs by the measured times in `tests/test-times.json` (longest first into
@@ -338,14 +347,15 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     in one process. Each leg uploads a JSON report of every test id it started
     and the seconds per file (artifact `python-test-report-N`, kept 30 days).
   - `Validate app: rehearsal check` (`validate-rehearsal`): the runtime privilege
-    contract, then `npm run playwright:rehearsal-check`.
+    contract, then `npm run playwright:rehearsal-check`. Its three long walks run
+    two at a time, each on its own synthetic server.
   - `Validate app` (`validate`): a required check on `main` (see Required
     Checks below). It waits for the four work jobs with
     `if: ${{ always() }}`, so it runs even when one failed or was skipped or the
     run was cancelled (see Waiting checks below). Right after checkout its wait
     step runs `node repo/scripts/run-tests.cjs --verify-jobs validate` with
     `TEST_LEGS: ${{ toJSON(needs) }}`, which fails unless all four succeeded. It
-    then runs `python scripts/check_ci_test_shards.py --of 6`, which fails unless
+    then runs `python scripts/check_ci_test_shards.py --of 7`, which fails unless
     every leg reported, all legs ran this commit with the same discovered tests
     and the same plan, each leg ran exactly its planned files, the legs together
     started every discovered test exactly once (tests a class or module set-up
@@ -449,7 +459,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
 - Boundary A remains repository-only. It performs no live database, provider, credential, Coolify, deployment, or activation mutation.
 - Green CI does not authorise Boundary B or #160; those scopes require their own exact-head authority and verification.
 - Runs the whole `python -m unittest discover -s tests` set without
-  validation-scope overrides, split into the six Python test legs and proved
+  validation-scope overrides, split into the seven Python test legs and proved
   complete by the `Validate app` job, including fresh and saved
   Modify/restoration browser pricing checks.
 - Runs the actual generated-workbook -> LibreOffice -> PDF -> PDFium raster and
@@ -721,7 +731,7 @@ default-branch rulesets and in `.github/toolkit-programme.json`'s
 
 Last run 2026-12-14 on the waiting-check change (`ci-checkup.cjs --base main`, with `.github/ci-checkup.json`: 20-minute job budget, 10-minute unsharded test job limit, 20 concurrent jobs): 0 GAP, 1 CHECK. What stays open:
 
-- CHECK `speed.slots`: a run started 16 jobs (15 read from past runs, plus the click budget test job; 15 in all since the August incident replay job was removed), and 18 since 18 Dec 2026, when the quote flow browser tests got their own job and the Python tests a sixth leg, so two runs cannot run side by side under the 20-job cap. The jobs that wait start later, so fewer run at once; the concurrency group cancels an older run of the same pull request before the new one starts.
+- CHECK `speed.slots`: one CI run starts 19 jobs (18 until the seventh Python leg on 19 Dec 2026), but never 19 at once: 6 start first, 12 run together once the secret scan and the dependency audit pass (one of them is the Blender helper, still going from the first 6), and the two waiting checks take a runner only at the end. The same push starts up to 7 more: `personal-data`, `personal-data-push`, `plain-text`, the programme sweep gate and 3 code scanning jobs, most of them over before the 12 start. The limit is 20 jobs at once. Eleven pull request runs read on 19 Dec 2026, with six legs, peaked at 10 to 15 jobs, other workflows included, so seven legs should peak at 11 to 16. Two full runs side by side still share the 20 runners, and then some legs start later; the concurrency group cancels an older run of the same pull request before the new one starts.
 
 The findings the 2026-12-13 run still showed (GAP `speed.shards` from `main`'s old single-job runs, CHECK `speed.concurrency` on the Toolkit-managed `plain-text.yml` and `personal-data-guard.yml`, CHECK `hygiene.masked` on `toolkit-programme-sweep.yml`, CHECK `scripts.untested` on three manual operator browser scripts) no longer appear.
 

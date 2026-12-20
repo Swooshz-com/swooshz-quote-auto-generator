@@ -7,6 +7,11 @@ These tests run the real script on apt folders laid out as on the
 `ubuntu-24.04` runner image, and check that every workflow job that runs apt
 drops the source first, with the exact step.
 
+A package server can also be slow: each step that runs apt has a time limit of
+its own, so it fails in minutes, not at its job's limit. The LibreOffice install
+tries a second time; its tests run the workflow's own commands on a stand-in
+`apt-get`.
+
 The workflow check reads every `.yml` and `.yaml` workflow and sees only `run:`
 steps: a step that runs apt-get, apt, add-apt-repository (or apt-add-repository)
 or a Playwright system-dependency, Chrome or Edge install. It cannot see inside
@@ -17,10 +22,14 @@ before it by review.
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 
 from tests.test_ci_coverage_matrix import job_parts, split_workflow
@@ -36,6 +45,10 @@ DROP_STEP = ("      - name: Drop the runner's Microsoft apt source\n"
 # Playwright's system-dependency, Chrome or Edge install, which run apt-get update and install.
 RUNS_APT = re.compile(r'\bapt(?:-get)?\s|\b(?:add-apt|apt-add)-repository\b|'
                       r'playwright install(?:\s+\S+)*\s+(?:--with-deps|chrome|msedge)\b|playwright install-deps\b')
+
+
+# A time limit on the step itself, or `timeout` (which then kills what ignores it) around its apt-get.
+TIME_LIMIT = re.compile(r'^        timeout-minutes: [1-9]$|\bsudo timeout --kill-after=\d+ \d+ ', re.M)
 
 
 def runs_apt(block):
@@ -262,6 +275,14 @@ class WorkflowAptStepTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(jobs[name].count(DROP_STEP), 1)
 
+    def test_every_step_that_runs_apt_has_its_own_time_limit(self):
+        for name, workflow in self.workflows.items():
+            for job_name, job in split_workflow(workflow)[1].items():
+                for step, block in job_parts(job)[1].items():
+                    if runs_apt(block):
+                        with self.subTest(workflow=name, job=job_name, step=step):
+                            self.assertRegex(block, TIME_LIMIT)
+
     def test_a_missing_moved_or_changed_drop_step_is_caught(self):
         _, jobs = split_workflow(self.ci)
         for name in ('quote-basis-click-budget-test', 'validate-checks', 'validate-flows', 'validate-python', 'validate-rehearsal'):
@@ -306,6 +327,68 @@ class WorkflowAptStepTests(unittest.TestCase):
                 (folder / name).write_text('name: X\n\njobs:\n' + job, encoding='utf-8', newline='\n')
             found = {name: apt_steps_without_drop(text) for name, text in workflow_texts(folder).items()}
             self.assertEqual(found, {'a.yml': [('new-job', 'Install tools')], 'b.yaml': [('new-job', 'Install tools')]})
+
+
+# What apt-get does in the tests below: it logs its arguments; `update` hangs, or fails, the number of times asked for.
+FAKE_APT = """#!/bin/sh
+echo "$*" >> "$APT_LOG"
+[ "$1" = update ] || exit 0
+tries=$(grep -c '^update' "$APT_LOG")
+[ "$tries" -gt "$BAD_TRIES" ] && exit 0
+[ "$BAD_KIND" = fails ] && exit 100
+exec sleep 60
+"""
+PACKAGES = '--no-install-recommends -y'
+NAMES = 'libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito'
+
+
+@unittest.skipIf(os.name == 'nt', "the step's commands need a POSIX shell with coreutils timeout; CI runs them")
+class SlowPackageServerTests(unittest.TestCase):
+    """The LibreOffice install step's own commands, with its 180-second limit cut to one second."""
+
+    def provision(self, bad_tries, kind='hangs'):
+        _, jobs = split_workflow((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
+        block = job_parts(jobs['validate-python'])[1]['Provision hosted LibreOffice and fonts']
+        script = textwrap.dedent(block.split('        run: |\n')[1])
+        self.assertEqual(script.count('--kill-after=10 180 '), 1)
+        script = script.replace('--kill-after=10 180 ', '--kill-after=1 1 ')
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name, text in {'apt-get': FAKE_APT, 'sudo': '#!/bin/sh\nexec "$@"\n'}.items():
+                (folder / name).write_text(text, encoding='utf-8', newline='\n')
+                (folder / name).chmod(0o755)
+            log = folder / 'apt.log'
+            log.touch()
+            started = time.monotonic()
+            # GitHub runs a step with `bash -e`.
+            result = subprocess.run(
+                [shutil.which('bash'), '-e', '-c', script], capture_output=True, text=True, timeout=45,
+                env={**os.environ, 'PATH': f'{folder}{os.pathsep}{os.environ["PATH"]}', 'APT_LOG': str(log),
+                     'BAD_TRIES': str(bad_tries), 'BAD_KIND': kind})
+            return result, log.read_text(encoding='utf-8').splitlines(), time.monotonic() - started
+
+    def test_a_good_server_is_asked_once_and_the_install_needs_no_server(self):
+        result, calls, _ = self.provision(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ['update', f'install {PACKAGES} --download-only {NAMES}',
+                                 f'install {PACKAGES} --no-download {NAMES}'])
+        self.assertNotIn('Trying once more', result.stdout)
+
+    def test_a_server_that_hangs_or_fails_once_is_asked_once_more(self):
+        for kind in ('hangs', 'fails'):
+            with self.subTest(kind=kind):
+                result, calls, _ = self.provision(1, kind)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([call.split()[0] for call in calls], ['update', 'update', 'install', 'install'])
+                self.assertIn('Trying once more', result.stdout)
+
+    def test_a_server_that_keeps_hanging_or_failing_fails_the_step_and_installs_nothing(self):
+        for kind in ('hangs', 'fails'):
+            with self.subTest(kind=kind):
+                result, calls, seconds = self.provision(9, kind)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, ['update', 'update'])
+                self.assertLess(seconds, 30)
 
 
 if __name__ == '__main__':
