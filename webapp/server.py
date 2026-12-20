@@ -131,8 +131,9 @@ from webapp.pricing_response_contracts import PRICING_IMPORT, PRICING_METADATA
 from webapp.internal_password_auth import (
     INTERNAL_AUTH_MODE, INTERNAL_SESSION_COOKIE_MAX_AGE_SECONDS, LOGIN_NONCE_TTL_SECONDS,
     InternalAuthConfigError, InternalAuthPolicy, InternalAuthState,
-    InternalAuthStateError,
+    InternalAuthStateError, SIGN_IN_REFUSALS, read_sign_in_form,
 )
+from webapp.error_log_staff import StaffOnErrorLogs
 from webapp.quote_api_auth import (
     AdmissionError, QuoteApiAdmission, RETRY_AFTER_STATUSES, SERVICE_HEADER, SERVICE_FLAG, STAFF_FLAG,
     flag_enabled, quote_operation,
@@ -683,6 +684,7 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
             self.quote_api.close()
 
 AI_LOG_TRACKING_CONTEXT = threading.local()
+STAFF_ON_ERROR_LOGS = StaffOnErrorLogs()
 QUOTE_SPEND_CONTEXT = contextvars.ContextVar("quote_spend_operation", default=None)
 ALLOWED_LOG_EVENTS = {
     "abuse_signal",
@@ -724,6 +726,7 @@ ALLOWED_LOG_EVENTS = {
     "quote_publication_compensation_failed",
     "quote_publication_projection_failed",
     "quote_publication_read_failed",
+    "quote_service_inputs_unreadable",
     "quote_service_job_failed",
     "quote_service_render_failed",
     "quote_service_result_unavailable",
@@ -2047,6 +2050,8 @@ def write_local_log(event_type: str, details: dict[str, Any], log_root: Path | N
         if log_event_category(event) == "ai":
             record["simple"] = ai_log_simple_summary(event, safe_details if isinstance(safe_details, dict) else {}, context)
             record["summary"] = ai_log_human_summary(record)
+        # Beside the details, which never carry an email: only the server's own sign-in record can name the person.
+        record.update(STAFF_ON_ERROR_LOGS.fields(event, log_details))
         path = root / f"{now:%Y-%m-%d}.jsonl"
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=True) + "\n")
@@ -2807,7 +2812,8 @@ def cookies_from_header(cookie_header: str) -> dict[str, str]:
     return {key: morsel.value for key, morsel in cookie.items()}
 
 
-def session_from_cookie_header(cookie_header: str, *, auth_state: InternalAuthState | None = None) -> dict[str, Any] | None:
+def session_from_cookie_header(cookie_header: str, *, auth_state: InternalAuthState | None = None,
+                               counts_as_use: bool = True) -> dict[str, Any] | None:
     cookies = cookies_from_header(cookie_header)
     mode = configured_auth_mode()
     payload = verified_cookie_payload(cookies.get(SESSION_COOKIE_NAME, ""), allow_expired=mode == INTERNAL_AUTH_MODE)
@@ -2819,7 +2825,7 @@ def session_from_cookie_header(cookie_header: str, *, auth_state: InternalAuthSt
         try:
             return auth_state.validate_session(
                 payload, policy_fingerprint=InternalAuthPolicy.fingerprint_for_values(**internal_auth_policy_values()),
-                current_mode=mode,
+                current_mode=mode, counts_as_use=counts_as_use,
             )
         except (InternalAuthConfigError, InternalAuthStateError):
             return None
@@ -11187,6 +11193,31 @@ def is_rate_limited(client_id: str, path: str, now: float | None = None) -> bool
         )
         RATE_LIMIT_OVERFLOW_BUCKETS[limit_path] = bucket
         return limited
+
+
+class RateLimitAttempt:
+    """One attempt of a client on a rate-limited route, counted by limited() and taken off by uncount()."""
+
+    def __init__(self, client_id: str, path: str):
+        self._client_id, self._path = client_id, path
+        self._counted_at: float | None = None
+
+    def limited(self) -> bool:
+        now = time.time()
+        if is_rate_limited(self._client_id, self._path, now=now):
+            return True
+        self._counted_at = now
+        return False
+
+    def uncount(self) -> None:
+        limit_path = rate_limit_path_key(self._path)
+        with RATE_LIMIT_LOCK:
+            counted_at, self._counted_at = self._counted_at, None  # Once: another attempt may share the time.
+            for bucket in (RATE_LIMIT_BUCKETS.get((self._client_id or "unknown", limit_path)),
+                           RATE_LIMIT_OVERFLOW_BUCKETS.get(limit_path)):
+                if bucket and counted_at in bucket:
+                    bucket.remove(counted_at)
+                    return
 
 
 def safe_resource_id(value: Any, fallback: str = DEFAULT_PROFILE_ID) -> str:
@@ -34915,12 +34946,14 @@ def run_job_worker(
     ai_tracking_context: dict[str, Any] | None = None,
     auth_session: dict[str, Any] | None = None,
     quote_spend: QuoteSpendOperation | None = None,
+    staff_email: str = "",
 ) -> None:
     token = QUOTE_SPEND_CONTEXT.set(quote_spend)
     try:
         # Generation runs in request-sized stages; draft and chat workers wait on AI and open per block as before.
         stage = RequestWork.scope() if worker in {finish_generate_job, finish_generate_pdf_job} else contextlib.nullcontext()
-        with ai_log_tracking_scope(ai_tracking_context, auth_session=auth_session), stage:
+        with (STAFF_ON_ERROR_LOGS.person(lambda: staff_email),
+              ai_log_tracking_scope(ai_tracking_context, auth_session=auth_session), stage):
             if worker in {finish_generate_job, finish_generate_pdf_job, finish_draft_job, finish_basis_chat_job}:
                 worker(job_id, payload, auth_session=auth_session)
             else:
@@ -36737,7 +36770,8 @@ def create_job(
     }[normalized_type]
     thread = threading.Thread(
         target=run_job_worker,
-        args=(worker, job_id, payload, ai_tracking_context, safe_auth_session_for_async(auth_session), quote_spend),
+        args=(worker, job_id, payload, ai_tracking_context, safe_auth_session_for_async(auth_session), quote_spend,
+              STAFF_ON_ERROR_LOGS.email()),
         daemon=True,
     )
     set_job_state(job_id, status="running")
@@ -37895,7 +37929,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         try:
-            super().handle_one_request()
+            with STAFF_ON_ERROR_LOGS.person(self.signed_in_staff_email):
+                super().handle_one_request()
         except ValueError:
             target = getattr(self, "path", "")
             try:
@@ -39068,20 +39103,21 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 raise AdmissionError("CAPACITY_UNAVAILABLE")
             if not operation:
                 raise AdmissionError("AUTH_REQUIRED")
+            attempt = RateLimitAttempt(effective_rate_limit_client_id(
+                self.client_address[0], single_forwarded_for_header_value(self.headers)), "/api/v1/admission")
             self.server.quote_api_admission.admit(
                 operation=operation, headers=self.headers,
                 service_enabled=flag_enabled(os.environ.get(SERVICE_FLAG)),
                 staff_enabled=flag_enabled(os.environ.get(STAFF_FLAG)), reference=reference,
                 singleton_header=singleton_http_header,
-                rate_limited=lambda: is_rate_limited(effective_rate_limit_client_id(
-                    self.client_address[0], single_forwarded_for_header_value(self.headers)), "/api/v1/admission"),
+                rate_limited=attempt.limited, uncount=attempt.uncount,
                 staff_context=self.current_quote_staff_context,
                 staff_mutation_guard=self.quote_staff_mutation_valid,
             )
             if parsed.query or parsed.params or parsed.fragment or "?" in self.path or "#" in self.path:
                 raise AdmissionError("INVALID_REQUEST")
             # No body, repository, replay, artifact or job engine exists yet.
-            # Successful authentication must never imply accepted work.
+            # Successful authentication must never imply accepted work, so the attempt stays counted.
             raise AdmissionError("CAPACITY_UNAVAILABLE")
         except AdmissionError as exc:
             write_local_log("security_event", {
@@ -39287,6 +39323,16 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
             return
         self.send_json({"status": "saved", "quote_session": session})
+
+    def signed_in_staff_email(self) -> str:
+        """For the error log only. Reads the session without counting as use of it, so a logged failure keeps nobody signed in."""
+        if hasattr(self, "_validated_auth_session"):
+            session = self._validated_auth_session
+        else:
+            session = session_from_cookie_header(self.headers.get("Cookie", ""), auth_state=self.server.internal_auth,
+                                                 counts_as_use=False)
+        identity = self.current_staff_identity(session)
+        return identity["email"] if identity else ""
 
     def current_staff_identity(self, session: dict[str, Any] | None) -> dict[str, str] | None:
         policy = self.server.internal_policy
@@ -39967,12 +40013,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Invalid login request."}, status=400)
             return
         if is_rate_limited(effective_rate_limit_client_id(self.client_address[0], single_forwarded_for_header_value(self.headers)), "/login/nonce"):
-            self.send_password_failure(429, "login_rate_limit", "RATE_LIMITED")
+            self.send_password_failure("login_rate_limit")
             return
         try:
             nonce, binding = self.server.internal_auth.begin_login()
         except InternalAuthStateError:
-            self.send_password_failure(503, "login_capacity", "CAPACITY_UNAVAILABLE")
+            self.send_password_failure("login_capacity")
             return
         self.send_auth_page(
             "Staff sign in",
@@ -40004,21 +40050,22 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Not found"}, status=404)
             return
         if deploy_requires_trusted_proxy_guard() or deploy_requires_auth_guard() or not internal_password_config_complete():
-            self.send_password_failure(503, "login_configuration", "CAPACITY_UNAVAILABLE")
+            self.send_password_failure("login_configuration")
             return
         # Unlike authenticated POSTs, this entry uses an atomically consumed browser nonce.
         origin, single_origin = singleton_http_header(self.headers, "Origin")
         expected_origin = request_sqag_origin(self.headers.get("Host", ""))
         if not single_origin or not expected_origin or origin != expected_origin or urlparse(self.path).query:
-            self.send_password_failure(403, "login_origin", "CSRF_INVALID")
+            self.send_password_failure("login_origin")
             return
         referer = self.headers.get("Referer", "")
         if referer and not is_same_origin_request(referer, self.headers.get("Host", "")):
-            self.send_password_failure(403, "login_origin", "CSRF_INVALID")
+            self.send_password_failure("login_origin")
             return
         if is_rate_limited(effective_rate_limit_client_id(self.client_address[0], single_forwarded_for_header_value(self.headers)), "/login"):
-            self.send_password_failure(429, "login_rate_limit", "RATE_LIMITED")
+            self.send_password_failure("login_rate_limit")
             return
+        refusal = "login_form_incomplete"
         try:
             mime, mime_single = singleton_http_header(self.headers, "Content-Type")
             length_text, length_single = singleton_http_header(self.headers, "Content-Length")
@@ -40028,50 +40075,60 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 raise InternalAuthStateError("login_form_invalid")
             self.connection.settimeout(5)
             raw = self.rfile.read(int(length_text))
-            self._password_body_consumed = True
+            self._sign_in_body = raw
             if len(raw) != int(length_text):
                 raise InternalAuthStateError("login_form_invalid")
-            text = raw.decode("ascii")
-            if re.search(r"%(?![0-9a-fA-F]{2})", text):
-                raise InternalAuthStateError("login_form_invalid")
-            pairs = parse_qsl(text, keep_blank_values=True, strict_parsing=True, max_num_fields=3, encoding="utf-8", errors="strict")
-            values = dict(pairs)
-            if len(pairs) != 3 or set(values) != {"email", "password", "nonce"}:
-                raise InternalAuthStateError("login_form_invalid")
+            values = read_sign_in_form(raw)
+            refusal = "login_form_expired"
             self.server.internal_auth.consume_login(values["nonce"], cookies_from_header(self.headers.get("Cookie", "")).get("sqag_login_binding", ""))
+            refusal = "login_configuration"
             previous = verified_cookie_payload(cookies_from_header(self.headers.get("Cookie", "")).get(SESSION_COOKIE_NAME, ""), allow_expired=True) or {}
             policy = self.server.internal_policy
             fingerprint = InternalAuthPolicy.fingerprint_for_values(**internal_auth_policy_values())
             if policy is None or policy.fingerprint != fingerprint:
-                raise InternalAuthStateError("login_denied")
+                raise InternalAuthStateError("login_configuration")
             record = self.server.internal_auth.authenticate(email=values["email"], password=values["password"], policy=policy, previous_session_id=previous.get("session_id", ""))
-        except (InternalAuthConfigError, InternalAuthStateError, ValueError, UnicodeError, OSError):
-            self.send_password_failure(403, "login_denied")
+        except (InternalAuthConfigError, InternalAuthStateError, ValueError, UnicodeError, OSError) as exc:
+            wrong_details = isinstance(exc, InternalAuthStateError) and exc.reason == "login_denied"
+            self.send_password_failure("login_denied" if wrong_details else refusal)
             return
         self.send_redirect("/", extra_headers=[
             ("Set-Cookie", cookie_header_value(SESSION_COOKIE_NAME, signed_cookie_value(record, max_age_seconds=INTERNAL_SESSION_COOKIE_MAX_AGE_SECONDS), max_age=INTERNAL_SESSION_COOKIE_MAX_AGE_SECONDS)),
             ("Set-Cookie", clear_cookie_header_value("sqag_login_binding")),
         ])
 
-    def send_password_failure(self, status: int, reason: str, code: str = "AUTH_REQUIRED") -> None:
+    def send_password_failure(self, reason: str) -> None:
+        refusal = SIGN_IN_REFUSALS[reason]
         # Drain only an already bounded form body so a Windows TCP close cannot
         # discard the denial response; slow/incomplete input has a short bound.
         length = self.headers.get("Content-Length", "")
-        if not getattr(self, "_password_body_consumed", False) and re.fullmatch(r"[0-9]{1,5}", length) and 0 < int(length) <= 8192 and not self.headers.get("Transfer-Encoding"):
+        body = getattr(self, "_sign_in_body", None)
+        if body is None and re.fullmatch(r"[0-9]{1,5}", length) and 0 < int(length) <= 8192 and not self.headers.get("Transfer-Encoding"):
             try:
                 self.connection.settimeout(0.25)
-                self.rfile.read(int(length))
+                body = self.rfile.read(int(length))
             except OSError:
                 pass
         self.close_connection = True
         reference = new_error_reference()
-        write_local_log("security_event", {"reason":reason, "path":"/login", "status":status, "error_reference":reference})
+        with STAFF_ON_ERROR_LOGS.person(lambda: self.refused_sign_in_email(body)):
+            write_local_log("security_event", {"reason":reason, "path":"/login", "status":refusal.status, "error_reference":reference})
         self.send_auth_page(
             "Could not sign in",
-            f"Try again. If this keeps happening, contact support with reference {reference}. Code: {code}.",
-            action_label="Try again", status=status,
+            f"{refusal.message} If this keeps happening, contact support with reference {reference}. Code: {refusal.code}.",
+            action_label="Try again", status=refusal.status,
             extra_headers=[("Set-Cookie", clear_cookie_header_value("sqag_login_binding"))],
         )
+
+    def refused_sign_in_email(self, body: bytes | None) -> str:
+        """For the error log only: the typed email when it is an approved staff email. Anything else typed is never logged."""
+        policy = self.server.internal_policy
+        if policy is None or not body:
+            return ""
+        try:
+            return policy.approved_email(read_sign_in_form(body)["email"])
+        except ValueError:
+            return ""
 
     def handle_oidc_callback(self, query: str) -> None:
         if deploy_requires_trusted_proxy_guard() or deploy_requires_auth_guard():

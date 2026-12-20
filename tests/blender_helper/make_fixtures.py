@@ -13,7 +13,11 @@ the things a designer switches off or on: a collection excluded from the view la
 floor), an object switched off for rendering (a 30 m reference plane), a part switched off only in the
 viewport (it still renders, so it counts), a group with one visible part, a collection switched off for
 rendering (20 m) and a nested excluded one (25 m), and two planters drawn as instances of a source collection
-that is itself excluded (the instances count, the source does not). big_facts.blend is the booth plus 400 small parts with long
+that is itself excluded (the instances count, the source does not). The planter source also holds things switched
+off for rendering: a part (22 m), a collection (23 m), and a frame (24 m) with a shown leaf parented to it. There
+is a placed copy of a switched-off collection, a stand with a child collection placed twice (one copy switched
+off, 12 m away), a box with a loose 18 m edge, a 17 m line without thickness and a line with thickness. Every
+switched-off or excluded part glows magenta and the lamp glows green, so a picture shows which it holds. big_facts.blend is the booth plus 400 small parts with long
 non-ASCII names and 16 long non-ASCII text properties each: its facts are several times the helper's 1 MiB cap.
 
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
@@ -243,16 +247,42 @@ def hungry():
     save("hungry.blend")
 
 
+def glowing(obj, colour):
+    """One flat colour whatever the light, so a picture can be searched for it."""
+    mat = bpy.data.materials.new("glow")
+    nodes = mat.node_tree.nodes
+    nodes.clear()
+    light, output = nodes.new("ShaderNodeEmission"), nodes.new("ShaderNodeOutputMaterial")
+    light.inputs["Color"].default_value = colour + (1.0,)
+    mat.node_tree.links.new(light.outputs["Emission"], output.inputs["Surface"])
+    obj.data.materials.append(mat)
+    return obj
+
+
+def hidden_plate(name, side):
+    """A part the file does not render, larger than the booth: any leak changes the size and the pictures."""
+    return glowing(box(name, (side, side, 0.01), (0.0, 0.0, 0.0), 1.0), (1.0, 0.0, 1.0))
+
+
+def place(scene, name, source, location):
+    placed = bpy.data.objects.new(name, None)
+    placed.instance_type = "COLLECTION"
+    placed.instance_collection = source
+    placed.location = location
+    scene.collection.objects.link(placed)
+    return placed
+
+
 def visibility():
     scene = booth()
     alternate = bpy.data.collections.new("alternate_layout")
     scene.collection.children.link(alternate)
-    alternate.objects.link(box("comp__20__alternate", (40.0, 40.0, 0.1), (0.0, 0.0, 0.05), 1.0))
+    alternate.objects.link(hidden_plate("comp__20__alternate", 40.0))
     scene.view_layers[0].layer_collection.children["alternate_layout"].exclude = True
-    reference = box("comp__21__reference", (30.0, 30.0, 0.01), (0.0, 0.0, 0.0), 1.0)
+    reference = hidden_plate("comp__21__reference", 30.0)
     reference.hide_render = True
     scene.collection.objects.link(reference)
-    lamp = box("comp__22__lamp", (0.3, 0.3, 0.3), (0.0, 0.0, 2.0), 1.0)
+    lamp = glowing(box("comp__22__lamp", (0.3, 0.3, 0.3), (0.0, 0.0, 2.0), 1.0), (0.0, 1.0, 0.0))
     lamp.hide_viewport = True
     bpy.data.collections["booth"].objects.link(lamp)
 
@@ -262,23 +292,76 @@ def visibility():
     render_off = bpy.data.collections.new("options_render_off")
     group.children.link(render_off)
     render_off.hide_render = True
-    render_off.objects.link(box("comp__24__render_off", (20.0, 20.0, 0.01), (0.0, 0.0, 0.0), 1.0))
+    render_off.objects.link(hidden_plate("comp__24__render_off", 20.0))
     nested = bpy.data.collections.new("options_excluded")
     group.children.link(nested)
-    nested.objects.link(box("comp__25__nested_excluded", (25.0, 25.0, 0.01), (0.0, 0.0, 0.0), 1.0))
+    nested.objects.link(hidden_plate("comp__25__nested_excluded", 25.0))
     scene.view_layers[0].layer_collection.children["options"].children["options_excluded"].exclude = True
 
     source = bpy.data.collections.new("planter_source")
     scene.collection.children.link(source)
     source.objects.link(box("comp__26__planter_source", (0.3, 0.2, 0.6), (0.0, 0.0, 0.35), 1.0))
     scene.view_layers[0].layer_collection.children["planter_source"].exclude = True
-    for name, x in (("comp__27__planter", -1.0), ("comp__28__planter", 1.0)):
-        placed = bpy.data.objects.new(name, None)
-        placed.instance_type = "COLLECTION"
-        placed.instance_collection = source
-        placed.location = (x, -1.0, 0.0)
-        scene.collection.objects.link(placed)
+    place(scene, "comp__27__planter", source, (-1.0, -1.0, 0.0))
+    place(scene, "comp__28__planter", source, (1.0, -1.0, 0.0))
+    inside_copies(source)
+    other_copies(scene)
+    without_faces(scene)
     save("visibility.blend")
+
+
+def inside_copies(source):
+    """Things switched off for rendering inside the collection the planters place."""
+    spare = hidden_plate("comp__30__planter_spare", 22.0)
+    spare.hide_render = True
+    source.objects.link(spare)
+    off = bpy.data.collections.new("planter_options_off")
+    source.children.link(off)
+    off.hide_render = True
+    off.objects.link(hidden_plate("comp__31__planter_option", 23.0))
+    frame = hidden_plate("comp__32__planter_frame", 24.0)
+    frame.hide_render = True
+    source.objects.link(frame)
+    leaf = box("comp__33__planter_leaf", (0.1, 0.1, 0.1), (0.0, 0.0, 0.3), 1.0)
+    leaf.parent = frame  # the frame stays out, the leaf stays in
+    source.objects.link(leaf)
+
+
+def other_copies(scene):
+    retired = bpy.data.collections.new("retired")
+    scene.collection.children.link(retired)
+    retired.hide_render = True
+    retired.objects.link(box("comp__34__retired_part", (0.4, 0.4, 0.4), (0.0, 0.0, 0.3), 1.0))
+    place(scene, "comp__35__retired_copy", retired, (2.0, 1.0, 0.0))
+
+    stand = bpy.data.collections.new("stand")
+    scene.collection.children.link(stand)
+    stand.objects.link(box("comp__36__stand", (0.3, 0.3, 0.3), (2.0, 0.5, 0.2), 1.0))
+    top = bpy.data.collections.new("stand_top")
+    stand.children.link(top)
+    top.objects.link(box("comp__37__stand_top", (0.3, 0.3, 0.1), (2.0, 0.5, 0.4), 1.0))
+    place(scene, "comp__38__stand_copy", stand, (12.0, 0.0, 0.0)).hide_render = True
+    place(scene, "comp__39__stand_second", stand, (-4.0, -1.0, 0.0))
+
+
+def without_faces(scene):
+    """Edges and lines that no picture shows, reaching far out of the booth, and a line that has thickness."""
+    guide = bpy.data.meshes.new("comp__40__guide")
+    solid = box("solid", (0.2, 0.2, 0.2), (0.0, 0.0, 0.0), 1.0).data
+    corners = [tuple(vertex.co) for vertex in solid.vertices]
+    guide.from_pydata(corners + [(0.0, 0.0, 0.0), (18.0, 0.0, 0.0)], [(8, 9)],
+                      [tuple(face.vertices) for face in solid.polygons])
+    placed = bpy.data.objects.new("comp__40__guide", guide)
+    placed.location = (1.0, 1.0, 1.0)
+    scene.collection.objects.link(placed)
+    for name, end, thickness in (("path_guide", 17.0, 0.0), ("comp__42__sign", 1.0, 0.05)):
+        line = bpy.data.curves.new(name, "CURVE")
+        line.dimensions = "3D"
+        line.bevel_depth = thickness
+        points = line.splines.new("POLY").points
+        points.add(1)
+        points[0].co, points[1].co = (0.0, 0.0, 1.0, 1.0), (end, 0.0, 1.0, 1.0)
+        scene.collection.objects.link(bpy.data.objects.new(name, line))
 
 
 BIG_FACTS_PARTS = 400  # with the booth's own parts, under the 500-object list limit: only the 1 MiB cap trims

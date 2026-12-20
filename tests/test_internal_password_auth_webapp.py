@@ -337,7 +337,8 @@ class InternalPasswordAuthWebappTest(unittest.TestCase):
             changes = {key: "rotated-synthetic-password"}
             with self.subTest(key=key), mock.patch.dict(os.environ, changes):
                 self.assertEqual(self.http("GET", "/api/session", {"Cookie": cookie})[0], 401)
-                self.assertEqual(self.login(alias, changes[key])[0], 403)
+                # Until the server restarts with the new setting, nobody can sign in: a fault on our side, not wrong details.
+                self.assertEqual(self.login(alias, changes[key])[0], 503)
                 with self.fresh_server_if(changes):
                     self.assertEqual(self.login(alias)[0], 403)
                     self.assertEqual(self.login(alias, changes[key])[0], 302)

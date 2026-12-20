@@ -561,6 +561,22 @@ class ResultJourneyCases:
                                          "where caller_id='caller.registry'")
                 self.assertEqual(service._row(count, ("poll_minute_count",))["poll_minute_count"], 2)
 
+    def test_a_503_file_read_leaves_the_address_count_only_when_its_read_unit_was_charged(self):
+        # PR 666 G2 M1: what bounds a call is either the caller's own quota or its address's count, never neither.
+        with self.result_world() as h:
+            registry = h.use_registry()
+            rid = h.create().request_id
+            self.assertTrue(h.runner.run_once())
+            unstored = mock.patch.dict(h.provider.objects, {h.rows("files")[0]["storage_key"]: (b"x", {})})
+            no_database_answer = mock.patch.object(registry, "_audit", None)
+            for name, fault, units in (("the store fails after the charge", unstored, 1),
+                                       ("the charge itself fails", no_database_answer, 0)):
+                with self.subTest(case=name), fault, mock.patch.object(support.s, "write_local_log"):
+                    uncount, before = mock.Mock(), h.charges("artifact")
+                    context = dataclasses.replace(h.context, uncount=uncount)
+                    self.assert_code("CAPACITY_UNAVAILABLE", h.service.artifact, context, rid, "xlsx")
+                    self.assertEqual((h.charges("artifact") - before, uncount.called), (units, bool(units)))
+
     def test_artifact_verification_discards_in_flight_reads_and_reports_only_safe_errors(self):
         with self.result_world() as h:
             accepted = h.create()

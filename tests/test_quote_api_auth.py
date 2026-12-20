@@ -286,6 +286,42 @@ class QuoteApiHttpTest(unittest.TestCase):
                     self.assertEqual(self.request(method, path, [(auth.SERVICE_HEADER, TOKEN)])[0], 401)
         self.assertEqual(self.registry.lookups, [])
 
+    def test_ids_outside_the_path_grammar_are_refused_before_admission_on_all_four_reads(self):
+        # PR 510 G2 L5: the status (poll), basis, result and file (artifact) reads. No key lookup, and
+        # nothing reaches the quote service, so no read unit is charged either.
+        reads = {"poll": "/api/v1/jobs/{}", "basis": "/api/v1/quote-requests/{}",
+                 "result": "/api/v1/quote-requests/{}/result", "artifact": "/api/v1/quote-requests/{}/artifacts/xlsx"}
+        self.assertEqual(set(reads), auth.CATALOGUE.names(scope="quote.read"))
+        headers = [(auth.SERVICE_HEADER, TOKEN)]
+        for name, path in reads.items():
+            for bad in ("..", "%2e%2e", "_bad", "-bad", "a.b", "a%20b", "%71r-test", "a" * 129, ""):
+                with self.subTest(read=name, id=bad[:10]), mock.patch.object(
+                        self.httpd.quote_api_admission, "admit", side_effect=AssertionError("admitted")):
+                    status, _, raw = self.request("GET", path.format(bad), headers)
+                    self.assertEqual((status, json.loads(raw)["error"]["code"]), (401, "AUTH_REQUIRED"))
+            self.assertEqual(self.registry.lookups, [])
+            with self.subTest(read=name, id="in the grammar"):
+                self.assertEqual(self.request("GET", path.format("a" * 128), headers)[0], 503)
+                self.assertEqual(len(self.registry.lookups), 1)
+            self.registry.lookups.clear()
+
+    def test_a_call_taken_off_the_address_count_comes_off_once(self):
+        path, client = "/api/v1/admission", "192.0.2.9"
+        for full in (False, True):  # An ordinary bucket, then the shared one a saturated table falls back to.
+            with self.subTest(shared=full), mock.patch.object(
+                    server, "MAX_RATE_LIMIT_BUCKETS", 0 if full else 4096), mock.patch.object(
+                    server.time, "time", return_value=5000.0), mock.patch.dict(
+                    server.POST_RATE_LIMITS, {path: 2}):
+                server.RATE_LIMIT_BUCKETS.clear()
+                first, second, refused = (server.RateLimitAttempt(client, path) for _ in range(3))
+                self.assertEqual([first.limited(), second.limited(), refused.limited()], [False, False, True])
+                refused.uncount()  # It was never counted, so it frees nothing.
+                self.assertTrue(server.is_rate_limited(client, path))
+                first.uncount()
+                first.uncount()  # The second attempt has the same time and stays counted.
+                self.assertFalse(server.is_rate_limited(client, path))
+                self.assertTrue(server.is_rate_limited(client, path))
+
     def test_header_singleton_mixed_and_browser_closure_prevents_staff_fallback(self):
         invalid = (
             [(auth.SERVICE_HEADER, TOKEN), (auth.SERVICE_HEADER, TOKEN)],

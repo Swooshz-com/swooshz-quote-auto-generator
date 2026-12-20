@@ -10,6 +10,8 @@ There is no registration or password reset.
 Configure values only in the host secret manager, under separate live authority.
 Never put actual emails, identity bindings, passwords, verifier values, session
 secrets or API keys in source, fixtures, logs, GitHub, evidence or model prompts.
+The one exception is the staff email the app itself writes on an error log line
+(see Request and session behaviour).
 
 - `APP_MODE=deploy`, `AUTH_REQUIRED=true`, `SQAG_AUTH_MODE=internal_password`.
 - `SESSION_SECRET`: at least 32 characters; preserve the current signing and
@@ -72,8 +74,27 @@ The work factor follows [OWASP password guidance](https://cheatsheetseries.owasp
 the server derives configured verifiers once at startup. Each guarded login
 attempt derives one candidate. Readiness and protected requests run no PBKDF2.
 After changing authentication settings, restart the server before staff sign
-in again. Unknown aliases and wrong passwords receive the same generic failure
-and a support reference.
+in again.
+
+A refused sign-in opens the `Could not sign in` page. It says what happened and
+what to do, with a code and a support reference:
+
+| Refusal | Status and code | The page says |
+| --- | --- | --- |
+| Wrong email or password | 403 AUTH_REQUIRED | `The email or password is not right. Check both, then press Try again.` |
+| The form was open for over 10 minutes, or was already used | 403 AUTH_REQUIRED | `This sign-in form has expired, usually because it was left open too long.` |
+| The form arrived cut short | 403 AUTH_REQUIRED | `The sign-in form did not arrive complete.` |
+| Sent from another page | 403 CSRF_INVALID | `This sign-in did not come from this app's own sign-in page.` |
+| Too many tries | 429 RATE_LIMITED | `Too many sign-in tries in a short time. Wait one minute, then press Try again.` |
+| Settings changed without a restart, or no room for another form or session | 503 CAPACITY_UNAVAILABLE | `Sign-in is not working because of a fault on our side, not because of your details.` |
+
+An approved email and an unknown one get the same words, code and status, after
+the same single password check, and the page never shows what was typed. The
+security log line of a refusal records the typed email only when it is an
+approved staff email, so a password typed in the wrong box is never logged.
+Every other logged failure with a reference records the email of the person
+signed in ([privacy baseline](privacy-pdpa-gdpr-baseline.md)); writing that line
+does not count as use of the session.
 
 The HTTP server owns its nonce and session registries. A successful login rotates
 the prior session; the host-only cookie contains only the mode and opaque session

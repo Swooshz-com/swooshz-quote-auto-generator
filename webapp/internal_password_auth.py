@@ -12,6 +12,7 @@ import time
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import parse_qsl
 
 INTERNAL_AUTH_MODE = "internal_password"
 # A session ends only after this long without use; each validated request resets it.
@@ -35,6 +36,39 @@ USER_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{5,254}")
 EMAIL_PATTERN = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 OPAQUE_VALUE_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,256}")
 
+@dataclasses.dataclass(frozen=True)
+class SignInRefusal:
+    """What the sign-in page says for one kind of refusal. It never says whether an email is approved."""
+    status: int
+    code: str
+    message: str
+
+
+SIGN_IN_FAULT = SignInRefusal(
+    503, "CAPACITY_UNAVAILABLE",
+    "Sign-in is not working because of a fault on our side, not because of your details. "
+    "Wait a few minutes, then press Try again.")
+# By the reason the security log records.
+SIGN_IN_REFUSALS = MappingProxyType({
+    "login_denied": SignInRefusal(
+        403, "AUTH_REQUIRED", "The email or password is not right. Check both, then press Try again."),
+    "login_form_expired": SignInRefusal(
+        403, "AUTH_REQUIRED",
+        "This sign-in form has expired, usually because it was left open too long. "
+        "Press Try again to open a new form, then sign in."),
+    "login_form_incomplete": SignInRefusal(
+        403, "AUTH_REQUIRED",
+        "The sign-in form did not arrive complete. Press Try again to open a new form, then sign in."),
+    "login_origin": SignInRefusal(
+        403, "CSRF_INVALID",
+        "This sign-in did not come from this app's own sign-in page. Press Try again to open it, then sign in."),
+    "login_rate_limit": SignInRefusal(
+        429, "RATE_LIMITED", "Too many sign-in tries in a short time. Wait one minute, then press Try again."),
+    "login_capacity": SIGN_IN_FAULT,
+    "login_configuration": SIGN_IN_FAULT,
+})
+
+
 class InternalAuthConfigError(ValueError):
     """Invalid server-only access policy; messages never contain supplied values."""
 
@@ -51,6 +85,18 @@ def canonical_email(value: Any) -> str:
     if not candidate or "*" in candidate or any(ord(c) < 32 or ord(c) == 127 for c in value) or not EMAIL_PATTERN.fullmatch(candidate):
         raise InternalAuthConfigError("internal_email_invalid")
     return candidate
+
+
+def read_sign_in_form(raw: bytes) -> dict[str, str]:
+    """The three fields of a posted sign-in form; anything else is a ValueError."""
+    text = raw.decode("ascii")
+    if re.search(r"%(?![0-9a-fA-F]{2})", text):
+        raise ValueError("sign_in_form_invalid")
+    pairs = parse_qsl(text, keep_blank_values=True, strict_parsing=True, max_num_fields=3, encoding="utf-8", errors="strict")
+    values = dict(pairs)
+    if len(pairs) != 3 or set(values) != {"email", "password", "nonce"}:
+        raise ValueError("sign_in_form_invalid")
+    return values
 
 
 def strict_object(pairs):
@@ -213,6 +259,15 @@ class InternalAuthPolicy:
     def identity_for_subject(self, subject):
         return next((i for i in self.identities if i.user_id == subject), None)
 
+    def approved_email(self, typed):
+        """The approved staff email that was typed, or "" for anything else. Every identity is compared, whoever is typed."""
+        try:
+            canonical = canonical_email(typed)
+        except InternalAuthConfigError:
+            canonical = ""
+        matches = [i.email for i in self.identities if hmac.compare_digest(i.email, canonical)]
+        return matches[0] if matches else ""
+
 
 class InternalAuthState:
     """One server's atomic nonce and session registry; restart invalidates both.
@@ -287,7 +342,8 @@ class InternalAuthState:
     def cookie_payload(record):
         return {"auth_mode": INTERNAL_AUTH_MODE, "session_id": record["session_id"]}
 
-    def validate_session(self, session: Mapping[str, Any], *, policy_fingerprint, current_mode):
+    def validate_session(self, session: Mapping[str, Any], *, policy_fingerprint, current_mode, counts_as_use=True):
+        """The live session behind a cookie. With ``counts_as_use`` off it is only read: never renewed or removed."""
         sid = session.get("session_id")
         if not isinstance(sid, str) or not OPAQUE_VALUE_PATTERN.fullmatch(sid):
             raise InternalAuthStateError("session_invalid")
@@ -297,11 +353,13 @@ class InternalAuthState:
                 raise InternalAuthStateError("session_revoked_or_restarted")
             now = int(self._clock())
             if current_mode != INTERNAL_AUTH_MODE or session.get("auth_mode") != INTERNAL_AUTH_MODE or record["expires_at"] <= now or record["policy_fingerprint"] != policy_fingerprint:
-                self._sessions.pop(sid, None)
+                if counts_as_use:
+                    self._sessions.pop(sid, None)
                 raise InternalAuthStateError("session_revoked")
-            # Only a session that passed every check above counts as used.
-            record["last_used_at"] = now
-            record["expires_at"] = now + INTERNAL_SESSION_IDLE_SECONDS
+            if counts_as_use:
+                # Only a session that passed every check above counts as used.
+                record["last_used_at"] = now
+                record["expires_at"] = now + INTERNAL_SESSION_IDLE_SECONDS
             return {**record, "user": dict(record["user"])}
 
     def claim_cookie_renewal(self, sid) -> bool:
