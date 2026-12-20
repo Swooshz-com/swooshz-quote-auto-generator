@@ -120,9 +120,10 @@ class OwnerUatContractTest(unittest.TestCase):
         cells_by_ref = {cell.get('r'): cell for cell in sheet.findall('.//s:sheetData/s:row/s:c', ns)}
         values = {ref: cell_value(cell) for ref, cell in cells_by_ref.items()}
         self.assertEqual(values['E21'], 'AUD')
-        for row_number, label, amount in ((29, 'Total', 302), (30, 'GST 0%', 0), (31, 'Total including GST', 302)):
+        # The quote's tax is its selected reference's, not the 0% of the reference the page opened with.
+        for row_number, label, amount in ((29, 'Total', 302), (30, 'GST 9%', 27.18), (31, 'Total including GST', 329.18)):
             self.assertEqual(values[f'D{row_number}'], label)
-            self.assertEqual(float(values[f'E{row_number}']), amount)
+            self.assertAlmostEqual(float(values[f'E{row_number}']), amount, places=2)
             self.assertEqual(values[f'F{row_number}'], 'AUD')
             self.assertIsNotNone(cells_by_ref[f'E{row_number}'].find('s:f', ns))
         self.assertEqual(evidence['ui'], 'OWNER_ACCEPTED_S3')

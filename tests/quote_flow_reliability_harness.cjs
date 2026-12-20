@@ -143,6 +143,7 @@ async function generationOutputCases() {
       currentBrowserRecoveryScope:()=>scope,commitActiveOutputEditor:()=> 'none',appIsBusy:()=>false,
       safeQuoteSessionId:x=>x,newClientQuoteSessionId:()=> 'quote-target',
       saveDashboardOperation:op=>op,clearQuoteSessionDraftSaveTimer:noop,setDashboardLoadingState:noop,dashboardOperationLoadingOptions:()=>({}),
+      loadProfiles:async()=>true,takePricingReferenceTax:()=>false,
       loadQuoteSessionDetail:async()=>({session_id:'quote-original',draft_state:c.sourceDraft,draft_files:[]}),
       mergeDashboardDraftSummaryDetails:d=>d,hydrateDashboardDraftImagePayloads:d=>d,
       applyQuoteSessionSnapshot:async snapshot=>{Object.assign(st,snapshot);c.currentPricingReference=sourceReference;c.collectQuoteCurrency=()=> 'AUD';return true;},
@@ -396,6 +397,8 @@ async function lifecycleCases() {
     c.quoteHasDerivedResults = () => true;
     c.quoteSessionHasFreshOutputExports = () => false;
     c.ensureClientQuoteSessionId = () => "quote-test";
+    c.quoteHasRows = () => true;
+    c.takePricingReferenceTaxToGoOn = () => false;
     c.customerStepCheckpointForCurrent = () => ({ sessionId: "quote-test" });
     c.hasReferenceFilesForNavigation = () => true;
     c.markQuoteSessionDraftSaveStartedAfterCustomerStep = () => { state.quoteSessionDraftSaveStarted = true; };
