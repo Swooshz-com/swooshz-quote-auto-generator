@@ -38,8 +38,12 @@ try {
   await page.route("**/api/quote-sessions", route => route.fulfill({ json: { quote_sessions: quoteSummaries } }));
   await page.route("**/api/log", route => route.fulfill({status:204,body:""}));
   assert.equal((await context.request.get(base+"/api/session")).status(),401);
+  // The whole message: what happened, then the reference and code to quote to support.
+  const refusedWith = (words, code) => new RegExp("^" + words.replaceAll(".", "\\.")
+    + " If this keeps happening, contact support with reference ERR-[0-9A-F]{8}\\. Code: " + code + "\\.$");
   async function assertAuthLayout(title, action) {
     await page.getByRole("heading", { name: title, exact: true }).waitFor();
+    await page.waitForLoadState("load"); // The stylesheet: before it applies, the sizes below are not the page's own.
     await page.locator(".auth-brand").getByText("Swooshz Quote Generator").waitFor();
     assert.equal(await page.getByRole("link", { name: "Privacy Notice" }).getAttribute("href"), "/privacy");
     const panel = await page.locator(".auth-panel").boundingBox();
@@ -64,10 +68,21 @@ try {
     assert.equal((await failed).status(),403);
     const retry = page.getByRole("link", { name: "Try again", exact: true });
     await assertAuthLayout("Could not sign in", retry);
-    assert.match(await page.locator("#authPageMessage").innerText(), /support with reference ERR-[0-9A-F]{8}\. Code: AUTH_REQUIRED\./);
+    assert.match(await page.locator("#authPageMessage").innerText(), refusedWith(
+      "The email or password is not right. Check both, then press Try again.", "AUTH_REQUIRED"));
     assert.equal(await retry.getAttribute("href"), "/login");
     assert.equal((await context.request.get(base+"/api/session")).status(),401);
   }
+  // A form left open past its 10 minutes says so, and a new form signs in.
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto(base + "/login");
+  await advanceClock(10 * 60);
+  await page.getByLabel("Email",{exact:true}).fill("alpha-admin" + "@" + "example.test");
+  await page.getByLabel("Password",{exact:true}).fill("synthetic-browser-admin-password");
+  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await assertAuthLayout("Could not sign in", page.getByRole("link", { name: "Try again", exact: true }));
+  assert.match(await page.locator("#authPageMessage").innerText(), refusedWith(
+    "This sign-in form has expired, usually because it was left open too long. Press Try again to open a new form, then sign in.", "AUTH_REQUIRED"));
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page,base);
   const session=await (await context.request.get(base+"/api/session")).json();

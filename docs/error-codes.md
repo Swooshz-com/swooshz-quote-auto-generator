@@ -62,7 +62,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 
 | Where | Failure | Before | Codes now |
 | --- | --- | --- | --- |
-| Sign-in page | Wrong details, too many tries, not set up, opened outside the workspace | Message only | AUTH_REQUIRED, RATE_LIMITED, CAPACITY_UNAVAILABLE, CSRF_INVALID |
+| Sign-in page | Wrong email or password (never says which), form open too long or cut short, too many tries, a fault on our side, sent from another page, opened outside the workspace | Message only | AUTH_REQUIRED, RATE_LIMITED, CAPACITY_UNAVAILABLE, CSRF_INVALID |
 | Any page | Session ended while work is unsaved | Message only | AUTH_REQUIRED |
 | Logout | Logout refused or offline | Unmapped (nothing shown) | By answer, CONNECTION_LOST |
 | Any page | The server gave no answer, or its answer stopped part way | Message only (a cut answer showed INTERNAL_ERROR on most calls) | CONNECTION_LOST, on every call |

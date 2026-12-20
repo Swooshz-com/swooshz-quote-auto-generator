@@ -17,7 +17,7 @@ from webapp.object_storage import (
     ObjectArtifactMetadata, ObjectStorageBackend, ObjectStorageContractError,
     ObjectStorageIntegrityError, ObjectStorageNotFoundError, artifact_checksum, object_artifact_key,
 )
-from webapp.quote_service import ServiceError, UPLOAD_SECONDS, _Store, _Transactions, _row
+from webapp.quote_service import RENDER_TYPES, ServiceError, UPLOAD_SECONDS, _Store, _Transactions, _row
 
 
 STAGING_SECONDS = 900
@@ -34,7 +34,6 @@ _FILE_COLUMNS = (
     "workspace_id", "attempt_id", "slot", "version_id", "display_name", "media_type",
     "size_bytes", "checksum_sha256", "storage_key", "write_state",
 )
-_RENDER_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "application/pdf"})
 _MODEL_TYPES = {media: (kind, limit) for kind, (media, limit) in model_intake.DESIGN_FORMATS.items()}
 
 
@@ -173,7 +172,7 @@ def parse_upload_body(raw_body):
                 raise ServiceError("DESIGN_REQUIRED")
             prefix, encoded = url[:comma], url[comma + 1:]
             media = prefix.removeprefix("data:").removesuffix(";base64")
-            if prefix != f"data:{media};base64" or media not in _RENDER_TYPES:
+            if prefix != f"data:{media};base64" or media not in RENDER_TYPES:
                 raise ServiceError("DESIGN_REQUIRED")
             limit = _render_limit(media, server)
         if not _encoded_length_ok(encoded, min(limit, server.MAX_DRAFT_SOURCE_BYTES)):
