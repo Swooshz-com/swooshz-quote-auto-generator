@@ -897,7 +897,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
         self.assertNotIn("limit_message", server.failed_result_payload("ERR-PDF", exception=caught.exception))
 
     def test_a_large_lossless_jpeg_never_reaches_the_decoder(self):
-        # Asked to shrink one, libjpeg-turbo writes past the end of Pillow's buffer: the process can die, not only the request.
+        # The decoder cannot shrink one safely, so it must never be asked to.
         real_load, loaded = ImageFile.ImageFile.load, []
 
         def load(image):
