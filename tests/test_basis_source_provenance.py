@@ -111,6 +111,31 @@ class ProviderSourceIdentityTest(unittest.TestCase):
                 self.assertEqual(bool(matches), expected)
 
 
+class ReviewedLineWordsTest(unittest.TestCase):
+    """A quote duplicated before its first Confirm has rows that name no catalogue item; its lines still do (#445)."""
+
+    def confirmed(self, text):
+        line = {"id": "surface-row", "tag": "Include", "text": text, "quantity": 4, "unit": "sqm", "confidence": 95,
+                "pricing_keyword": "synthetic-surface", "catalog_description": "sqm Synthetic surface",
+                "pricing_reference_description": "sqm Synthetic surface"}
+        row = {"source_basis_line_id": "surface-row", "section": "Surfaces", "description": "sqm Synthetic surface",
+               "quantity": 4, "unit": "sqm", "pricing_keyword": "", "catalog_description": "", "status": "unmatched"}
+        sections = webapp.quote_basis_sections_with_catalog_exact_lines(
+            [{"id": "surfaces", "title": "Surfaces", "lines": [line]}], [row], CATALOG,
+            provider_result=True, reviewed_selection=True, source_units={})
+        lookup = {item["id"]: item for item in CATALOG}
+        rows = webapp.line_items_with_resolved_basis_catalog([row], sections, lookup, provider_result=True, reviewed_selection=True)
+        rows = webapp.line_items_aligned_to_quote_basis(rows, sections, lookup, approved_only=True, provider_result=True,
+                                                        exchange_rate=1, quote_currency="SGD")
+        return sections[0]["lines"][0], rows
+
+    def test_a_line_that_says_more_than_its_item_keeps_its_words_and_its_row(self):
+        text = "[ sqm Synthetic surface ] - White top"
+        line, rows = self.confirmed(text)
+        self.assertEqual((line["text"], line["tag"]), (text, "Include"))
+        self.assertEqual([row["source_basis_line_id"] for row in rows], ["surface-row"])
+
+
 class ProviderSourceSelectionTest(unittest.TestCase):
     def setUp(self):
         self.fixture = existing.WebappServerTest()
