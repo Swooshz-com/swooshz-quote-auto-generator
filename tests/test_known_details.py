@@ -1073,6 +1073,10 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 # Words in front of the size stay too.
                 ("Grey 72 sqm synthetic carpet tile, loop", "Grey 72 sqm, loop"),
                 ("Grey 72sqm synthetic carpet tile", "Grey 72sqm"),
+                # The name behind the size goes, also where the line says it twice; another measure is no booth size.
+                ("Grey synthetic carpet tile edge, 96 sqm synthetic carpet tile", "Grey synthetic carpet tile edge, 96 sqm"),
+                ("Width 2m + 96 sqm synthetic carpet tile", "Width 2m + 96 sqm"),
+                ("(8m x 12m x 4m) 96 sqm synthetic carpet tile", "(8m x 12m x 4m) 96 sqm"),
                 ("Ramp [72 sqm] \u2013 synthetic carpet tile", "Ramp [72 sqm]"), ("Ramp, 72 sqm & (synthetic carpet tile)", "Ramp, 72 sqm"),
                 # At the start of the line, a plural is the name and a longer word is not.
                 ("synthetic carpet tiles, grey", "grey"), ("sqm synthetic carpet tiles, grey", "grey"),

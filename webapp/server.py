@@ -5313,19 +5313,18 @@ def words_after_catalog_name(name_words: list[str], reference: str, detail: str)
 
 
 def words_around_catalog_name(reference: str, detail: str) -> str:
-    """The words around a catalogue name behind a size, "(72 sqm) grey" of "(72 sqm) synthetic carpet tile grey". The size
-    is no part of the name, also where the name starts with the unit its number counts. Only the name goes, as the words
-    left are read as evidence for or against the match. "" where they say no more than the size, or no size is there."""
+    """The words around the first catalogue name behind a size, "(72 sqm) grey" of "(72 sqm) synthetic carpet tile grey".
+    The size is no part of the name, also where the name starts with the unit its number counts. Only the name goes, as
+    the words left are read as evidence for or against the match. "" where they say no more than the size, or no size is there."""
     name_key = comparable_catalog_description_key_without_leading_unit(reference)
     unit = r"\W+".join(map(re.escape, comparable_catalog_description_key(reference).removesuffix(name_key).split()))
     own_unit = rf"(?:(?<!\d\s){unit}\W+)?" if unit else ""
-    found = re.search(rf"(?<!\w){own_unit}{catalog_name_pattern(name_key.split())}", detail, re.IGNORECASE) if name_key else None
-    if not found:
-        return ""
-    before, after = detail[:found.start()], detail[found.end():]
-    counted = unit and re.search(rf"\d\s*{unit}\W*$", before, re.IGNORECASE)
-    size_ends = [end for _start, end, _area in stated_booth_size_pairs(before)] + [area.end() for area in BOOTH_STATED_AREA_RE.finditer(before)]
-    if not counted and not states_only_a_size(before) and (not size_ends or re.search(r"\w", before[max(size_ends):])):
+    for found in re.finditer(rf"(?<!\w){own_unit}{catalog_name_pattern(name_key.split())}", detail, re.IGNORECASE) if name_key else ():
+        before, after = detail[:found.start()], detail[found.end():]
+        counted = unit and re.search(rf"\d\s*{unit}\W*$", before, re.IGNORECASE)
+        if counted or states_only_a_size(before) or re.search(r"\x00\W*$", with_sizes_replaced(before, "\x00")):
+            break
+    else:
         return ""
     before = re.sub(r"[^\w()\[\]{}\"'\u201d\u2019\u00b2+&]+$", "", before)
     if re.search(r"[+&(\[{]$", before):
@@ -5334,7 +5333,7 @@ def words_around_catalog_name(reference: str, detail: str) -> str:
     if not re.search(r"\w", after):
         left = re.sub(r"[^\w)\]}\"'\u201d\u2019\u00b2]+$", "", left)  # With no words after the name, a "+" in front of it joins nothing.
     only_the_count = re.fullmatch(rf"[\W\d]*(?:{unit})?\W*", left, re.IGNORECASE)
-    if only_the_count or states_only_a_size(left) and not re.search(r"\bh(?:eight|igh)?\b", left, re.IGNORECASE):
+    if only_the_count or states_only_a_size(left) and not re.search(r"\d", with_sizes_replaced(left, " ")):
         return ""
     return clean_customer_quote_line_text(left)
 
@@ -28195,13 +28194,17 @@ BOOTH_SIZE_WORDS = frozenset((
 ).split())
 
 
+def with_sizes_replaced(value: str, mark: str) -> str:
+    """value with every width x depth pair and every area in it replaced by mark."""
+    for start, end, _area in reversed(stated_booth_size_pairs(value)):
+        value = f"{value[:start]}{mark}{value[end:]}"
+    return BOOTH_STATED_AREA_RE.sub(mark, value)
+
+
 def states_only_a_size(value: str) -> bool:
-    pairs = stated_booth_size_pairs(value)
-    rest = value
-    for start, end, _area in reversed(pairs):
-        rest = f"{rest[:start]} {rest[end:]}"
+    rest = with_sizes_replaced(value, " ")
     words = re.findall(r"[^\W\d_]+", re.sub(r"x(?=\s*\d)", " ", rest.lower().replace("\u00b2", "2")))
-    return BOOTH_SIZE_WORDS.issuperset(words) and bool(pairs or BOOTH_STATED_AREA_RE.search(value))
+    return rest != value and BOOTH_SIZE_WORDS.issuperset(words)
 
 
 def with_stated_area_replaced(value: str, old_area: float, new_area: float) -> str:
