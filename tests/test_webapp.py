@@ -28431,6 +28431,11 @@ function pendingPricingReferenceSelection() {
   return { pricingReferenceId: intent.id || intent.pricingReferenceId || "", source: intent.source || "" };
 }
 function clearQuoteCommercialReview() { state.quoteCommercialReview = null; state.quoteCommercialRecoveryError = ""; }
+// The currency and tax a new reference brings are covered by the rendered customer summary test.
+function selectedPricingReferenceCurrency() { return "SGD"; }
+function quoteCommercialFieldIsTouched() { return false; }
+function setQuoteCurrencyControls() {}
+function takePricingReferenceTax() { return false; }
 function persistLastPricingReferenceSelection() {}
 function clearGeneratedQuoteState() {}
 function canStartAnalysis() { return false; }

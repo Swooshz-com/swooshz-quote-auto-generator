@@ -5,6 +5,7 @@
 // quote stays exactly as the other browser saved it. Synthetic data and the mock AI only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
+import fs from "node:fs/promises";
 import path from "node:path";
 
 const run = new SyntheticQuoteRun("stale-quote-saves");
@@ -272,9 +273,15 @@ try {
   await conflictShown(second, "Dashboard");
   assert(await second.evaluate(() => state.activeAppView) === "quote", "the second browser left its work for the Dashboard");
   assert(JSON.stringify(await run.record(quoteId)) === dashboardSave, "the Dashboard's save changed the first browser's quote");
+  // The reference's tax changed meanwhile: the new quote, like any copy, has the reference's tax as it is now.
+  const pack = await first.evaluate(() => state.pricingReferenceId);
+  const referenceFile = path.join(run.dirs.pricing, pack, "reference.json");
+  const reference = JSON.parse(await fs.readFile(referenceFile, "utf8"));
+  await fs.writeFile(referenceFile, JSON.stringify({ ...reference, tax: { ...reference.tax, rate: 0.1 } }));
   const dashboardCopy = await saveAsNew(second, quoteId);
-  const copiedTitle = (await run.record(dashboardCopy.session)).draft_state.quoteDetails?.signature?.company_title;
-  assert(copiedTitle === "Synthetic Dashboard Title", "the new quote does not hold the second browser's change", { copiedTitle });
+  const copiedDetails = (await run.record(dashboardCopy.session)).draft_state.quoteDetails;
+  assert(copiedDetails?.signature?.company_title === "Synthetic Dashboard Title", "the new quote does not hold the second browser's change", copiedDetails?.signature);
+  assert(copiedDetails.tax?.rate === 0.1, "the new quote keeps the reference's old tax", copiedDetails.tax);
   assert(JSON.stringify(await run.record(quoteId)) === dashboardSave, "saving as a new quote changed the first browser's quote");
   result.dashboard = { quote: quoteId, copy: dashboardCopy.session };
 

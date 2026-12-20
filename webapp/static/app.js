@@ -19705,9 +19705,6 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const sourceHasOutput = Array.isArray(draftState.outputRows) && draftState.outputRows.length > 0;
   const sourceConfirmed = draftState.basisConfirmed === true && sourceHasOutput;
   const source = draftState;
-  // A browser left open may hold the pricing references as they were: the copy is made with them as they are now.
-  await loadProfiles();
-  if (!isCurrent()) return null;
   draftState = {
     ...draftState,
     // The source's Excel and PDF stay the source's (publication proofs bind them to it); the copy generates its own.
@@ -19834,6 +19831,9 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
     }
     draftState = mergeDashboardDraftSummaryDetails(draftState, detailedSession || {});
     draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
+    if (!operationIsCurrent()) return false;
+    // A browser left open may hold the pricing references as they were: the copy is made with them as they are now.
+    await loadProfiles();
     if (!operationIsCurrent()) return false;
     const copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, operation.targetSessionId, operationIsCurrent);
     if (!copied) return false;
@@ -22786,6 +22786,10 @@ class QuoteSaveConflict {
         draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
         draftState = hydrateDashboardDraftImagePayloads(draftState, sourceSessionId);
         if (!isCurrent()) return false;
+        // The copy is made with the pricing references as they are now. With the sign-in ended it is still put on the page
+        // as the new quote, which the next save sends.
+        await loadProfiles();
+        if (!pageStays()) return false;
         copied = await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent);
       } else copied = { error: "" };
     } finally {
