@@ -366,6 +366,8 @@ const scenarios = {
       await flow.checkCard(laterId, later);
 
       // A tax staff typed stays when the reference's changes, in the quote and in its copy, and they are asked to check it.
+      // In a browser of its own: one sends at most 30 quote saves a minute.
+      await flow.openBrowser();
       const checkTax = () => flow.page.locator("#stepMessagePopupMessages").getByText("Check the quote's commercial details first.").waitFor();
       let asked;
       await build({ atCustomer: async () => {
