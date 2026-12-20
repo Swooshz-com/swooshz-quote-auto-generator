@@ -952,6 +952,9 @@ class EveryOrderTests(unittest.TestCase):
         for kept_out in (wall(60, "r2", excluded=True), wall(60, "", mapping="no_row", excluded=True), wall(60, "r1", mapping="derivation_only", excluded=True)):
             for found in self.every_order((wall(30), kept_out), (row(30), row(15))):
                 self.assertEqual(found, [(15, "r1", 2), (30, "r1", 2)], kept_out)
+        # It is asked about as well where the row only may be right for the wall they want, because that one is undecided.
+        for found in self.every_order((wall(30, mapping="uncertain"), wall(60, "r2", excluded=True)), (row(30), row(15))):
+            self.assertEqual(found, [(15, "r1", 2), (30, "r1", 2)])
         # Where the row says nothing against the kept-out wall it goes there still: a like wall, its own row, a wrong row or none.
         for kept_out, second, excluded in ((wall(60, excluded=True), row(15), 1), (wall(60, "r2", excluded=True), row(15, "r2"), 1),
                                            (wall(60, "r2", excluded=True), row(15, "r9"), 0), (wall(60, "r2", excluded=True), row(15, None), 0),
@@ -973,6 +976,8 @@ class EveryOrderTests(unittest.TestCase):
             ("an undecided wall beside one with a row", (unsure(6), wall(5)), (row(6, None), row(5), row(24))),
             ("two walls of 10 kept out, one undecided", (unsure(10, excluded=True), wall(10, excluded=True)), (row(10, None), row(10), row(7))),
             ("two walls of 13 kept out, one undecided", (unsure(13, excluded=True), wall(13, excluded=True)), (row(10), row(5), row(13, None))),
+            # No row is too many: only which wall has the one with a price decides it.
+            ("a row of a wrong size for each wall", (unsure(30, excluded=True), wall(15, excluded=True)), (row(8), row(24, None))),
         ):
             with self.subTest(name):
                 for found in self.every_order(labels, lines):

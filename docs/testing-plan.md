@@ -2527,14 +2527,15 @@ line fields.
   neither, the figures a gate reads are those of either wall, and only
   figures no gate reads, and the object `to_check` names, follow the
   scorer's pick. With an undecided wall in the list, no pick decides whether the
-  wrong matches are measured.
+  wrong matches are measured, only whether they are partly measured or not
+  measured at all. Neither answers a gate.
 - In every order, a line of a wall's size goes on a wall before one that fits
   nothing, and a line that fits nothing goes on a wall staff kept out before it
-  is a second charge, as the guide's list of picks says. Where its row is right
-  for a wall they want and not for that one, the scorer asks. It also asks where
-  lines that fit nothing are together exactly fewer walls than lines, so that a
-  wall left out never hides; a dozen walls all quoted in a wrong size are read at
-  once. Readings
+  is a second charge, as the guide's list of picks says. Where its row is right,
+  or may be, for a wall they want and not for that one, the scorer asks. It also
+  asks where lines that fit nothing are together exactly fewer walls than lines,
+  so that a wall left out never hides; a dozen walls all quoted in a wrong size
+  are read at once. Readings
   that only units, or a wall without a unit, tell apart each have a case too, so
   a planted change to the conditions behind them fails one.
 - A right quote scores as right with a line per object, with objects together in
