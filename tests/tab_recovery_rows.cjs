@@ -254,7 +254,7 @@ const cases = {
         const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
         const [renderFiles, renderHeaderLogoPreview, syncControlStates, saveSessionState, commitActiveOutputEditor, transitionGenerationContext,
           mergeDashboardQuoteSession, recordSavedExclusions] = Array(8).fill(() => {});
-        const quoteSessionDraftStateCanSave = () => true;
+        const quoteSessionDraftStateCanSave = () => true, quoteHasRows = () => true;
         const collectQuoteDetails = () => ({});
         const selectedPreset = () => null, currentPricingReference = () => null, currentProfile = () => null;
         const quoteSessionHasFreshOutputExports = () => false, generationProfileIdForPayload = () => "", dashboardCommercialsFromState = () => ({});

@@ -93,8 +93,8 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
-| Any step | Quote changed elsewhere ("Quote not saved") | Message only | BASIS_STALE, STATE_CONFLICT |
-| Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR |
+| Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
+| Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when the pricing references changed currency or could not be read |
 | Dashboard | Delete not done or not confirmed | Message only | By answer, NOT_FOUND, CONNECTION_LOST |
 | Any step | Back to Dashboard deletes an unfinished quote: refused, or its answer could not be read | Message only (an unread answer was called "not deleted") | By answer, NOT_FOUND; unread: CONNECTION_LOST or RESULT_NOT_READY |
 | Company profile | Save, delete or export failed | Message only | By answer, PROFILE_UNAVAILABLE, NOT_FOUND |
@@ -190,8 +190,10 @@ state beside a message that has its code, or a text whose code is added where it
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
+| `The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
+| `The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
 | `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | 1 | Its code is added where it is shown |
 | `The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The profile may have been saved, but the profile list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |

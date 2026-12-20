@@ -12876,11 +12876,9 @@ class LocalSqagStorage:
         ) else None
 
     def quote_session_export_metadata(self, session_id: str, kind: str, *, expected_projection_identity: tuple[Any, ...]) -> dict[str, Any] | None:
-        """Current local path/metadata projection; byte admission remains at delivery."""
+        """Local path/metadata projection of the named publication; byte admission remains at delivery."""
         metadata = read_quote_session_metadata(session_id)
         if quote_publication_projection_identity(metadata, self, kind) != expected_projection_identity:
-            return None
-        if not quote_session_has_current_v2_publication(metadata, storage=self):
             return None
         path = quote_session_recorded_export_path(session_id, kind, metadata)
         export = metadata["exports"][kind]
@@ -13901,7 +13899,44 @@ class DatabaseSqagStorage:
         detail["source"] = "company"
         return detail
 
-    def save_profile(self, profile: dict[str, Any], *, operation: str | None = None, revision=None) -> dict[str, Any]:
+    def save_profile(
+        self, profile: dict[str, Any], *, operation: str | None = None, revision=None, save_key: str = "",
+    ) -> dict[str, Any]:
+        """Save a profile. A save sent again, whichever of the two the server finishes first, is done once and answers
+        with the profile as stored: a create under the same save_key never makes a second profile, and an update of a
+        revision that is gone is no conflict when the profile holds exactly what it sent."""
+        new_id = ""
+        if save_key:
+            if operation != "create" or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", save_key):
+                raise ValueError("Invalid profile save key.")
+            identity = "\x1f".join((self.workspace_id, self.user_id, save_key)).encode("utf-8")
+            new_id = "profile-" + hashlib.sha256(identity).hexdigest()[:32]
+        try:
+            return self._write_profile(profile, operation=operation, revision=revision, new_id=new_id)
+        except SqagStorageAccessError as exc:
+            sent_again = {"profile_collision": new_id, "profile_revision_conflict": safe_resource_id(profile.get("id"), "")}.get(exc.reason)
+            saved = self._profile_saved_as(sent_again, profile) if sent_again else None
+            if saved is None:
+                raise
+            return saved
+
+    def _profile_saved_as(self, profile_id: str, profile: dict[str, Any]) -> dict[str, Any] | None:
+        """The stored profile when it still holds exactly what this save sent, else None."""
+        stored = self._read_payload("sqag_profiles", "profile_id", profile_id)
+        if stored is None or self._is_deleted_profile_payload(stored) or not self.profile_policy.can_update(stored):
+            return None
+        if any(stored.get(key) != profile.get(key) for key in ("label", "description", "defaults")):
+            return None
+        layout = self._prepare_profile_layout_artifact(profile)
+        if layout is not None and configured_artifact_storage_mode() in {"database", "object"}:
+            artifact = self.profile_layout_artifact(profile_id)
+            if artifact is None or artifact["content"] != layout.content:
+                return None
+        return self._public_access_profile(stored)
+
+    def _write_profile(
+        self, profile: dict[str, Any], *, operation: str | None, revision, new_id: str = "",
+    ) -> dict[str, Any]:
         if operation not in {None, "create", "update"}:
             raise ValueError("Invalid profile operation.")
         if operation == "update" and type(revision) is not int:
@@ -13910,7 +13945,7 @@ class DatabaseSqagStorage:
             raise ValueError("Profile access fields cannot be submitted.")
         if operation == "create":
             profile = copy.deepcopy(profile)
-            profile["id"] = "profile-" + secrets.token_hex(16)
+            profile["id"] = new_id or "profile-" + secrets.token_hex(16)
         profile_id = safe_resource_id(profile.get("id") or profile.get("label"), "")
         if not profile_id:
             raise ValueError("Profile id is required and may only contain letters, numbers, dashes, or underscores.")
@@ -19207,6 +19242,19 @@ def exact_pricing_reference_authority(
     return {**selection, "ok": True, "reason": "", "detail": detail}
 
 
+def pricing_reference_tax_changed(payload: dict[str, Any], detail: dict[str, Any]) -> bool:
+    """Whether the reference's tax is not the one the page saving a quote has for it (`pricing_reference_tax`).
+
+    The catalogue digest does not hold the tax. Only a save of a quote without rows names it: such a quote still
+    follows its reference, while one with rows keeps the tax it was made with.
+    """
+    page_tax = payload.get("pricing_reference_tax")
+    if not isinstance(page_tax, dict) or not isinstance(detail.get("tax"), dict):
+        return False
+    seen, saved = normalized_tax_config(page_tax), normalized_tax_config(detail["tax"])
+    return seen["label"] != saved["label"] or not math.isclose(seen["rate"], saved["rate"], abs_tol=1e-9)
+
+
 def pricing_reference_authority_review(
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
@@ -19234,7 +19282,11 @@ def pricing_reference_authority_review(
         detail = authority.get("detail") if isinstance(authority.get("detail"), dict) else {}
         current_digest = detail.get("digest_sha256") if isinstance(detail.get("digest_sha256"), str) else ""
         current_currency = normalize_currency_label(detail.get("currency"))
-        if basis.get("digest") != current_digest or basis.get("currency") != current_currency:
+        if (
+            basis.get("digest") != current_digest
+            or basis.get("currency") != current_currency
+            or pricing_reference_tax_changed(payload, detail)
+        ):
             reason_code = "pricing_reference_digest_mismatch"
         else:
             return None
@@ -33939,6 +33991,25 @@ class QuotePublicationReadView:
         self.job = job_snapshot
         self.facts: dict[str, dict[str, Any]] = {}
         self.resolved = False
+        self.publication_current: bool | None = None  # _publication_is_current's answer, once it was asked
+        # The quote and a stored file of it are as they were generated; only what Settings holds changed since. That is
+        # its pricing reference, as a rule. Its files are not offered, but it is still a finished quote (project_saved).
+        self.as_generated = False
+
+    def _publication_is_current(self) -> bool:
+        """Read once for all of the quote's files: the check reads its profile and pricing reference."""
+        if self.publication_current is None:
+            self.publication_current = quote_session_has_current_v2_publication(self.metadata or {}, storage=self.storage)
+        return self.publication_current
+
+    def _stored_file(self, kind: str, identity: tuple[Any, ...]) -> dict[str, Any] | None:
+        """The stored file's record, when it is the file the quote names. Delivery verifies the actual bytes."""
+        session_id, export = self.metadata["session_id"], self.metadata["exports"][kind]
+        if isinstance(self.storage, DatabaseSqagStorage):
+            stored = self.storage._quote_artifact_metadata(session_id, kind, expected_projection_identity=identity)
+        else:
+            stored = self.storage.quote_session_export_metadata(session_id, kind, expected_projection_identity=identity)
+        return stored if stored and all(stored.get(key) == export.get(key) for key in ("sha256", "size_bytes")) else None
 
     def _resolve(self) -> None:
         if self.resolved:
@@ -33965,24 +34036,18 @@ class QuotePublicationReadView:
             self.facts[kind] = fact
             if identity is None or (self.job is not None and (not isinstance(expected, dict) or expected.get(kind) != identity)):
                 continue
-            if kind == "pdf":
+            stored = artifact = None
+            if kind != "pdf":
+                stored = self._stored_file(kind, identity)
+                artifact = stored if stored and self._publication_is_current() else None
+            elif self.publication_current is not False:  # no file of a publication that is not current is offered
                 artifact = self.storage.quote_session_export_artifact(
                     metadata["session_id"], kind, require_current_proof=True,
                     expected_projection_identity=identity,
                 )
-            elif isinstance(self.storage, LocalSqagStorage):
-                artifact = self.storage.quote_session_export_metadata(metadata["session_id"], kind, expected_projection_identity=identity)
-            else:
-                # XLSX retains its metadata projection; delivery verifies the actual bytes.
-                artifact = self.storage._quote_artifact_metadata(metadata["session_id"], kind, expected_projection_identity=identity)
-                if artifact and (
-                    artifact.get("sha256") != raw.get("sha256")
-                    or artifact.get("size_bytes") != raw.get("size_bytes")
-                ):
-                    artifact = None
-                if artifact and not quote_session_has_current_v2_publication(metadata, storage=self.storage):
-                    artifact = None
             if artifact is None:
+                if self.job is None and not self.as_generated and not quote_session_export_is_stale(metadata, raw) and not self._publication_is_current():
+                    self.as_generated = bool(stored or (kind == "pdf" and self._stored_file(kind, identity)))
                 continue
             # Body bytes never enter the public facts.
             fact.update({
@@ -34039,7 +34104,7 @@ class QuotePublicationReadView:
             has_stale = has_stale or stale
             has_available = has_available or eligible
         public["status"]["draft_modified"] = bool(has_stale and not has_available)
-        public["status"]["quote_generated"] = has_available
+        public["status"]["quote_generated"] = has_available or self.as_generated
         return public
 
     def project_job(self) -> dict[str, Any]:
@@ -38516,6 +38581,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 revision = payload.get("revision")
                 if operation in {"update", "access"} and type(revision) is not int:
                     raise ValueError("Profile revision is required.")
+                save_key = payload.get("save_key", "")
+                if not isinstance(save_key, str):
+                    raise ValueError("Invalid profile save key.")
                 profile = normalize_profile_payload(payload)
                 if profile_payload_has_layout_artifact(profile):
                     try:
@@ -38532,7 +38600,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                         raise ValueError("Access changes require user-scoped storage.")
                     saved = storage.change_profile_access(profile["id"], payload.get("access"), revision=revision)
                 else:
-                    saved = storage.save_profile(profile, operation=operation, revision=revision)
+                    saved = storage.save_profile(profile, operation=operation, revision=revision, save_key=save_key)
                 append_runtime_telemetry(
                     auth_session,
                     "profile_change",

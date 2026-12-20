@@ -86,12 +86,13 @@ async function keptAnalysis() {
   }
 }
 
+const signInAgain = async (page, ...account) => {
+  await signIn(page, run.server.baseUrl, ...account);
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+};
+
 // The session ends while an analysis runs: staff sign in again in the same tab and its result arrives on the quote.
 async function signInDuringAnAnalysis() {
-  const signInAgain = async (page) => {
-    await signIn(page, run.server.baseUrl);
-    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
-  };
   const onQuote = (page) => page.evaluate(() => state.activeAppView);
   for (const [name, { refresh = false, finish, again = false }] of Object.entries({
     whileItRuns: {}, refreshedPage: { refresh: true }, failedMeanwhile: { finish: aiFailedJob("ERR-0000ABCD"), again: true } })) {
@@ -255,9 +256,62 @@ async function reMessages() {
     await lineOf(page, 1).click();
     const other = { popup: await popup(page), open: await page.locator("#basisChatOverlay.is-open").isVisible() };
     if (other.open) await page.locator("#basisChatCloseButton").click();
+    // Closed with its x, then pressed once more: it is said again.
+    if (other.popup) await page.locator("#stepMessagePopupClose").click();
+    const closed = !await popup(page);
+    await lineOf(page, 1).click();
+    const again = await popup(page);
+    if (again) await page.locator("#stepMessagePopupClose").click();
     await lineOf(page).click();
     const after = await answered(page);
-    return { ok: told(limit) && !other.open && /"\[ sqm synthetic carpet tile \]".+Press Re on that line first/.test(other.popup) && arrived(after), detail: { limit, other, after } };
+    const names = (text) => /"\[ sqm synthetic carpet tile \]".+Press Re on that line first/.test(text);
+    return { ok: told(limit) && !other.open && names(other.popup) && closed && names(again) && arrived(after), detail: { limit, other, closed, again, after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // The session ends while a Re message is answered. The same person signs in again in the tab and reads its reply; the
+  // message is never sent again, also when its start was what the ended session refused. Nobody else sees any of it.
+  const running = (page) => page.waitForFunction(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running"
+    && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+  const toSignIn = (page) => page.waitForURL((url) => url.pathname === "/login", { timeout: 30000 });
+  for (const refresh of [false, true]) {
+    await testCase(`signInKeepsTheReply:${refresh ? "refreshedPage" : "whileItIsAnswered"}`, async (page) => {
+      await openRe(page);
+      const release = await cases.holdStatus(page);
+      await page.locator("#basisChatSendButton").click();
+      await running(page);
+      await page.context().clearCookies();
+      if (refresh) {
+        await page.reload();
+        await page.getByText("Sign in required").waitFor({ timeout: 30000 });
+      } else await toSignIn(page);
+      await signInAgain(page);
+      const resumed = await chat(page);
+      release();
+      const after = await answered(page);
+      const open = await page.locator("#basisChatOverlay.is-open").isVisible();
+      return { ok: resumed.job === "basis_chat" && open && arrived(after) && after.text.includes("should be red"), detail: { resumed, after, open } };
+    }, { expectedStarts: 2, expectedCalls: 1 });
+  }
+  await testCase("signInKeepsTheReply:startRefused", async (page) => {
+    await openRe(page);
+    await page.context().clearCookies();
+    await page.locator("#basisChatSendButton").click();
+    await toSignIn(page);
+    await signInAgain(page);
+    const after = await answered(page);
+    return { ok: !after.job && !after.apply && after.text.includes("should be red") && /Code: [A-Z_]+\./.test(after.text) && await usable(page), detail: { after } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  await testCase("signInKeepsTheReply:anotherPerson", async (page) => {
+    await openRe(page);
+    await cases.holdStatus(page);
+    await page.locator("#basisChatSendButton").click();
+    await running(page);
+    await page.context().clearCookies();
+    await toSignIn(page);
+    await signInAgain(page, "alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password");
+    await settled(page);
+    const seen = await page.evaluate(() => ({ job: state.activeJob, line: state.basisChat.line, view: state.activeAppView, chat: elements.basisChatOverlay.hidden,
+      kept: Object.keys(localStorage).filter((key) => localStorage.getItem(key).includes("should be red")) }));
+    return { ok: !seen.job && !seen.line && seen.view === "dashboard" && seen.chat && !seen.kept.length, detail: { seen } };
   }, { expectedStarts: 2, expectedCalls: 1 });
   // No answer up to the limit: the chat says so and keeps the job, and a refresh reads the reply. Nothing is sent again.
   await testCase("reKeepsItsJob:atTheLimitThenRefresh", async (page) => {
