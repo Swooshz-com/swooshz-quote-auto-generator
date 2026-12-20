@@ -167,6 +167,12 @@ const RETURNED_LINES = [
   { id: "socket", section: "Synthetic Lighting And AV", text: "nos. synthetic socket point", quantity: 5, unit: "nos", remove: true,
     basis: { tag: ["Exclude", "Include"] }, now: { quantity: 5 } },
 ];
+// A line of the same quote that goes out twice: X'd and confirmed, ticked, `changed`, X'd and confirmed, ticked.
+const TWICE_OUT = { id: "counter", section: "Bespoke Works", text: "Curved reception counter", quantity: 2, unit: "nos",
+  typed: [["unit_price_override", "90"]], now: { quantity: 2, unit: "nos", price: 90 },
+  changed: { text: "Curved reception counter", unit: "sqm" },
+  after: { now: { description: "Curved reception counter", quantity: 2, unit: "sqm", price: null }, named: "Unit price" } };
+RETURNED_LINES.push(TWICE_OUT);
 for (const line of [...LINES, ...REOPENED_LINES, ...RETURNED_LINES]) {
   line.keyword = line.section === "Bespoke Works" ? "" : line.section.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-"
     + (line.item || line.text).replace(/^(?:sqm|nos\.) /, "").replace(/[^a-z0-9]+/g, "-");
@@ -245,17 +251,11 @@ async function basis() {
   const differs = copiedQuoteStateDifferences(waiting, copied).filter((difference) => difference.path.startsWith("draft_state.heldOutput"));
   assert(!differs.length, "the copy's waiting Output differs from its source's", differs);
   assert(!JSON.stringify(copied.draft_state.heldOutput).includes('"variant":"catalog"'), "the copy holds its source's catalogue prices");
-  const check = (stage, { output, notice }, { named = true, copy = false } = {}) => {
+  const check = (stage, { output, notice }, { named = true } = {}) => {
     const wrong = {};
     const note = (id, what) => { wrong[id] = what; };
     for (const line of LINES) {
-      const row = output[line.id];
-      // A line ticked back in and not confirmed yet stays X'd in a copy, which has no saved price to restore.
-      if (copy && line.excludedFirst) {
-        if (row) note(line.id, row);
-        continue;
-      }
-      const off = offFrom(line, row);
+      const off = offFrom(line, output[line.id]);
       if (off) note(line.id, off);
     }
     if (standard(output) !== standardTyped) note("standard services", { typed: standardTyped, now: standard(output) });
@@ -281,7 +281,7 @@ async function basis() {
   await run.restartServer();
   const other = await run.signedInPage();
   await run.openDashboardQuote(other, copyId);
-  check("Confirm on a duplicate made before it", await confirmAgain(other), { copy: true });
+  check("Confirm on a duplicate made before it", await confirmAgain(other));
   await priceOpenRows(other);
   await downloadExcel(other, "basis-changed.xlsx");
   result.basis = { source: sourceId, copy: copyId };
@@ -327,7 +327,7 @@ async function returned() {
   // Out of two Confirms, and kept in the saved quote: a reload and a duplicate have it too.
   for (const stage of ["Confirm with the lines X'd", "Confirm again with the lines X'd"]) {
     const { output, notice } = await confirmAgain(page);
-    const wrong = RETURNED_LINES.filter((line) => Boolean(output[line.id]) !== Boolean(line.aged)).map((line) => line.id);
+    const wrong = RETURNED_LINES.filter((line) => Boolean(output[line.id]) !== Boolean(line.aged || line === TWICE_OUT)).map((line) => line.id);
     assert(!wrong.length && !notice, stage + ": not only the rows X'd or deleted are out of Output", { wrong, notice });
   }
   const copyId = await duplicate(page, sourceId);
@@ -356,6 +356,16 @@ async function returned() {
   await reload(page);
   check("The lines ticked back in", await confirmAgain(page), RETURNED_LINES);
   check("Confirm again", await confirmAgain(page), RETURNED_LINES, false);
+  // Ticked back in, given another unit, then X'd again before Confirm: the price typed for the old unit is gone for good.
+  await run.openPanel(page, "basis");
+  await changeBasis(page, TWICE_OUT.id, { tag: "Exclude" });
+  await confirmAgain(page);
+  await run.openPanel(page, "basis");
+  for (const change of [{ tag: "Custom" }, TWICE_OUT.changed, { tag: "Exclude" }]) await changeBasis(page, TWICE_OUT.id, change);
+  assert(!(await confirmAgain(page)).output[TWICE_OUT.id], "a line X'd again before Confirm is in Output");
+  await run.openPanel(page, "basis");
+  await changeBasis(page, TWICE_OUT.id, { tag: "Custom" });
+  check("A line changed, then X'd again before Confirm", await confirmAgain(page), [{ ...TWICE_OUT, ...TWICE_OUT.after }]);
   // Output's own Reset Draft brings the deleted rows back.
   await page.locator("#resetOutputButton").click();
   await page.locator("#confirmResetDraftButton").click();
@@ -390,9 +400,7 @@ async function returned() {
   const other = await run.signedInPage();
   await run.openDashboardQuote(other, copyId);
   await tickBack(other);
-  // A copy holds no saved catalogue price to restore, so a catalogue row it ticks back in asks for one.
-  const copied = RETURNED_LINES.filter((line) => !line.basis).map((line) => (line.now?.variant === "catalog" ? { ...line, now: { quantity: line.now.quantity } } : line));
-  check("The lines ticked back in on a duplicate", await confirmAgain(other), copied);
+  check("The lines ticked back in on a duplicate", await confirmAgain(other), RETURNED_LINES.filter((line) => !line.basis));
   await priceOpenRows(other);
   await downloadExcel(other, "returned.xlsx");
   result.returned = { source: sourceId, copy: copyId };

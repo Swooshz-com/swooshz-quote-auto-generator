@@ -75,7 +75,7 @@ async function generationOutputCases() {
         commitActiveOutputEditor:()=> 'none',quoteCommercialReviewRequired:()=>false,outputRowsValid:()=>({valid:true,errors:[]}),
         missingDetailFields:()=>[],quoteSessionHasFreshOutputExports:()=>prior,normalizeActiveJob:x=>x,
         newClientJobId:()=> 'job-synthetic-output',saveSessionState:noop,setWorkflowStage:noop,
-        setResultStatus:label=>statuses.push(label),renderMessages:noop,clearPricingReviewMessages:noop,syncControlStates:noop,
+        setResultStatus:label=>statuses.push(label),renderMessages:noop,clearPricingReviewMessages:noop,renderOutputValidationMessages:noop,syncControlStates:noop,
         ensureQuoteSession:async()=>st.quoteSessionId,buildPayload:()=>({line_items:c.outputRowsToLineItems()}),startJob:async()=>{assert.equal(st.activeJob.outputRowsSchema,'swooshz.quote-output-rows.v1');return{ok:true,data:{job_id:'job-synthetic-output'}};},
         currentGenerationContext:()=>({session_id:st.quoteSessionId,run_id:''}),transitionGenerationContext:noop,
         pollJob:async()=>{polls++;return{ok:true,data:{status:terminal==='needs_confirmation'?'needs_review':terminal,result:c.resultData}};},
@@ -208,8 +208,8 @@ async function generationContractCases() {
       let effects=0,saves=0;
       const c=vm.createContext({SERVER_JOB_TYPES:new Set(['generate','generate_pdf','draft']),ACTIVE_JOB_CLOCK_SKEW_MS:60000,
         PRICING_AUTHORITY_VARIANTS:new Set(['manual','catalog','included','none','historical']),GENERIC_FAILURE_MESSAGE:'Synthetic generic failure',
-        currentBrowserRecoveryScope:()=> 'synthetic-scope',activeJobMaxAgeMs:()=>3600000,outputRowFromLineItem:row=>({...row})});
-      vm.runInContext(['isPlainObject','sameLineItemSourceIdentities','adoptGenerationOutputRows','normalizeActiveJob','ensureSavedServerJobStarted'].map(extract).join('\n'),c);
+        currentBrowserRecoveryScope:()=> 'synthetic-scope',activeJobMaxAgeMs:()=>3600000,PRICING_AUTHORITY_TRUSTED_VARIANTS:new Set(['manual','catalog','included']),outputRowFromLineItem:row=>({...row})});
+      vm.runInContext(['isPlainObject','sameLineItemSourceIdentities','copiedSourceRows','adoptGenerationOutputRows','normalizeActiveJob','ensureSavedServerJobStarted'].map(extract).join('\n'),c);
       vm.runInContext(`var state={quoteSessionId:'quote-synthetic',outputRows:[{description:'Synthetic current row',quantity:1,unit:'nos',
         source_basis_line_id:'same',price_mode:'Priced',pricing_authority:{variant:'manual'}}],lineItems:[{source_basis_line_id:'same'}]};
         var operation={id:'job-synthetic-contract',type:'generate',phase:'${route==='running'?'running':'starting'}',startedAt:new Date().toISOString(),browserRecoveryScope:'synthetic-scope'};`,c);
@@ -271,7 +271,7 @@ async function resumedPdfStatusCases() {
       setResultStatus: (label, tone) => calls.statuses.push({ label, tone }),
       renderMessages: (messages, tone) => calls.messages.push({ messages, tone }),
       withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
-      clearPricingReviewMessages() {}, renderPricingMatches() {}, renderMatchSummary() {},
+      clearPricingReviewMessages() {}, renderOutputValidationMessages() {}, outputRowsValid: () => ({ errors: [] }), renderPricingMatches() {}, renderMatchSummary() {},
       saveSessionState: () => { calls.localSave++; },
       saveQuoteSessionDraftState: async () => { calls.persistentSave++; },
       updateDownloadButton: () => { calls.updateDownload++; },

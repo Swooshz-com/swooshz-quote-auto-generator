@@ -271,8 +271,10 @@ try {
   await reopen(page, sessionId);
   expect("Modify", await tagsOf(page), ends);
   await toDashboard(page);
-  // A copy has no saved price to restore: none of these lines is ticked or waiting in it.
-  await expectSaved("duplicate", await duplicate(page, sessionId), Object.fromEntries(ids.map((id) => [id, "Exclude"])));
+  // A copy has no saved price to restore: each line has its last decision there, none waiting or priced until its Confirm.
+  const copied = await savedQuote(await duplicate(page, sessionId));
+  expect("duplicate (saved)", copied.tags, ends);
+  if (copied.waiting.length || copied.live.some((id) => id in ends)) broken.push(`duplicate (saved): waiting ${copied.waiting}, priced ${copied.live}`);
   await page.context().close();
   page = await onBasis(sessionId);
   expect("another browser", await tagsOf(page), ends);
@@ -423,7 +425,7 @@ try {
   await page.waitForFunction(() => state.activeSidePanel === "basis" && !appIsBusy(), null, { timeout: 20000 });
   await confirmToOutput(page);
   await expectConfirmed("Confirm after Output rebuilds", page, { carpet: "Include" });
-  // A price typed on the waiting line's own row waits for Confirm too, and a copy does not carry the tick.
+  // A price typed on the waiting line's own row waits for Confirm too; a copy holds the line as ticked, with that price.
   await run.openPanel(page, "basis");
   await run.tag(page, "carpet", "Exclude");
   await toDashboard(page);
@@ -436,7 +438,10 @@ try {
   await idle(page);
   await expectSaved("a price typed on the line's own row", sessionId, { carpet: "Include" });
   await toDashboard(page);
-  await expectSaved("duplicate of it", await duplicate(page, sessionId), { carpet: "Exclude" });
+  const copyOfIt = await duplicate(page, sessionId);
+  const copyHolds = await savedQuote(copyOfIt);
+  expect("duplicate of it (saved)", copyHolds.tags, { carpet: "Include" });
+  if (copyHolds.waiting.length || copyHolds.live.includes("carpet")) broken.push("duplicate of it (saved): " + JSON.stringify(copyHolds));
   await page.context().close();
   page = await onBasis(sessionId);
   expect("a price typed on the line's own row, another browser", await tagsOf(page), { carpet: "Include" });
@@ -445,8 +450,15 @@ try {
   await expectSaved("a price typed on the line's own row, saved again", sessionId, { carpet: "Include" });
   await reopen(page, sessionId);
   await confirmToOutput(page);
-  const typed = (await outputRows(page)).carpet;
-  if (typed?.variant !== "manual" || typed.price !== 5) broken.push("Confirm: the typed price is " + JSON.stringify(typed || null));
+  const checkTyped = async (where) => {
+    const typed = (await outputRows(page)).carpet;
+    if (typed?.variant !== "manual" || typed.price !== 5) broken.push(where + ": the typed price is " + JSON.stringify(typed || null));
+  };
+  await checkTyped("Confirm");
+  await page.context().close();
+  page = await onBasis(copyOfIt);
+  await confirmToOutput(page);
+  await checkTyped("Confirm on the duplicate of it");
   await page.context().close();
   await run.restartServer();
 

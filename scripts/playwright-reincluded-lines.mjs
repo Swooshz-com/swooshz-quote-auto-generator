@@ -91,13 +91,14 @@ try {
   await toDashboard(page);
   result.exportHeld = "PASS";
 
-  // A duplicate carries no saved price to restore, so its line stays excluded and the copy saves as usual.
+  // A duplicate carries no saved price to restore, so its line is an ordinary ticked one there: Confirm prices it afresh.
   await page.locator(`#dashboardSessionsList [data-quote-session-id="${sessionId}"]`).click();
   await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
   await page.waitForFunction((id) => !appIsBusy() && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, sessionId, { timeout: 30000 });
   const copy = (await run.record(await page.evaluate(() => state.dashboardActiveSessionId))).draft_state;
-  assert(copy.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === "re-graphic").tag === "Exclude"
-    && !copy.lineItems.some((row) => row.reincluded_catalog_selection), "the duplicate kept a tick it cannot price");
+  assert(copy.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === "re-graphic").tag === "Include"
+    && copy.lineItems.filter((row) => row.source_basis_line_id === "re-graphic").every((row) => row.pricing_authority?.variant !== "catalog" && !row.reincluded_catalog_selection)
+    && copy.lineItems.some((row) => row.source_basis_line_id === "re-graphic"), "the duplicate does not hold the line waiting for Confirm as ticked and not priced");
 
   // A newer save elsewhere, first met by a background autosave: every Next says so instead of doing nothing.
   await run.openDashboardQuote(page, sessionId);
@@ -218,6 +219,27 @@ try {
   assert((await outputRow(page, "re-carpet"))?.price === 14.4, "a line Output still held lost its price", await outputRow(page, "re-carpet"));
   assert(!(await page.evaluate(() => outputRowsValid().valid)) && await page.locator("#sideDownloadButton").getAttribute("aria-disabled") === "true", "a line without a price can be exported");
   result.refusedRowBlocksExport = true;
+
+  // The same when the older Output still shows the refused line with its price.
+  await run.openPanel(page, "basis");
+  await run.tag(page, "re-vinyl", "Exclude");
+  await toDashboard(page);
+  await page.context().close();
+  record = await run.record(sessionId);
+  record.pricing_ledger.rows["re-vinyl"].grant.catalog_digest = "sha256:" + "0".repeat(64);
+  await fs.writeFile(run.recordPath(sessionId), JSON.stringify(record, null, 2));
+  await run.restartServer();
+  page = await onBasis(sessionId);
+  await run.tag(page, "re-vinyl", "Include");
+  await run.confirm(page);
+  await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 30000 });
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+  await toDashboard(page);
+  await run.openDashboardQuote(page, sessionId);
+  await run.openPanel(page, "basis");
+  await confirmToOutput(page);
+  const refusedInOutput = await outputRow(page, "re-vinyl");
+  assert(refusedInOutput && refusedInOutput.variant !== "catalog" && refusedInOutput.price === null, "a refused line the older Output showed came back with a price", refusedInOutput);
 
   // 6. A save the server does not take is told where staff are, and the quote stays open.
   await run.openPanel(page, "basis");

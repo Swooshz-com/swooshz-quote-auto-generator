@@ -13028,15 +13028,17 @@ function outputPricingIsDeferred(row) {
 }
 
 // An Included row the server refuses to export: its Included was given for other words, or before rows kept a price
-// record (an older draft), so it shows "???" (#569). The server checks this only once the quote owns its commercial
-// details: before that the same row still exports. A quote opened to read makes no file, so nothing is asked there.
-function includedRowIsRefused(row) {
-  return row.price_mode === "Included" && quoteCommercialStateIsOwned() && !state.quoteViewOnly
+// record (an older draft), so it shows "???" (#569). The server checks this before it starts only once the quote owns its
+// commercial details; before that the Excel itself stops at the row (`stopped`: it just did, #445). A quote opened to
+// read makes no file, so nothing is asked there.
+function includedRowIsRefused(row, stopped = false) {
+  return row.price_mode === "Included" && (stopped || quoteCommercialStateIsOwned()) && !state.quoteViewOnly
     && pricingAuthorityPrice(outputPriceAuthority(row)) === null;
 }
 
 // `newFile`: false when the rows are read for a file already made, which opens without the server checking them again.
-function outputRowsValid(rows = state.outputRows, { newFile = true } = {}) {
+// `stopped`: true when the server just made no Excel of these rows, so each row it did not take is named.
+function outputRowsValid(rows = state.outputRows, { newFile = true, stopped = false } = {}) {
   const ownedCommercial = typeof quoteCommercialStateIsOwned === "function" && quoteCommercialStateIsOwned();
   const errors = [];
   rows.forEach((row, index) => {
@@ -13048,7 +13050,7 @@ function outputRowsValid(rows = state.outputRows, { newFile = true } = {}) {
       errors.push(`${label}: Quantity must be greater than 0.`);
     }
     if (row.price_mode === "Included") {
-      if (newFile && includedRowIsRefused(row)) errors.push(`${label}: Unit price is required. Choose Included again or enter a price.`);
+      if (newFile && includedRowIsRefused(row, stopped)) errors.push(`${label}: Unit price is required. Choose Included again or enter a price.`);
     } else if (!outputPricingIsDeferred(row)) {
       // A row the server priced holds its price in its authority, which is what Output shows; its cached
       // catalogue price is display only, so a row showing "???" always needs a price here too.
@@ -14008,6 +14010,42 @@ function basisUnmatchedOffer(line, row, section) {
     && normalizeUnit(original.unit) === unit ? receipt : "";
 }
 
+// The lines of a quote that hold their catalogue price, noted for its copy (which has no price until its own Confirm)
+// with the words, unit and price they hold it for. A copy of a copy keeps the notes its source still goes by (#445).
+function copiedCatalogueMatches(draftState) {
+  const [output, lineItems] = [draftState.outputRows, draftState.lineItems].map(copiedSourceRows);
+  const matches = { ...draftState.originalAnalysisSnapshot?.copied_matches };
+  (draftState.quoteBasisSections || []).forEach((section) => (section.lines || []).forEach((line) => {
+    const row = [line.id, line.source_line_item_id].filter(Boolean).map((id) => ({ source_basis_line_id: id }))
+      .map((own) => output(own) || lineItems(own)).find(Boolean);
+    const own = row?.pricing_authority;
+    if (line.id && own?.variant === "catalog" && own.catalog_item_id === line.pricing_keyword) matches[line.id] = copiedMatchKey(line, own.price);
+  }));
+  return matches;
+}
+
+function copiedMatchKey(line, price) {
+  return shortTextKey([line.text, normalizeUnit(line.unit || ""), line.pricing_keyword, price].join("\u001f"));
+}
+
+// Whether the line reads as its source's did, and the catalogue still has its item at that price. It only says where
+// Quote Basis shows the line: the row has no price until the server gives one at Confirm.
+function copiedCatalogueMatchHolds(line) {
+  const matches = state.originalAnalysisSnapshot?.copied_matches;
+  if (!matches || !line.pricing_keyword || !Object.hasOwn(matches, line.id)) return false;
+  const item = pricingReferenceCatalogItem(currentPricingReference(), line.pricing_keyword);
+  return Boolean(item) && matches[line.id] === copiedMatchKey(line, pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price));
+}
+
+// Confirm answers for every included line itself: what its source held says nothing more about it.
+function forgetConfirmedCopiedMatches() {
+  const snapshot = state.originalAnalysisSnapshot;
+  if (!snapshot?.copied_matches) return;
+  const confirmed = includedBasisLines();
+  state.originalAnalysisSnapshot = { ...snapshot,
+    copied_matches: Object.fromEntries(Object.entries(snapshot.copied_matches).filter(([id]) => !confirmed.has(id))) };
+}
+
 const BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"]);
 
 function basisPricingGroup(line, section) {
@@ -14015,7 +14053,8 @@ function basisPricingGroup(line, section) {
   const quantity = numberOrNull(line.quantity ?? row?.quantity);
   const unit = normalizeUnit(line.unit || row?.unit || "");
   const variant = row?.pricing_authority?.variant;
-  if (variant === "included" || (quantity > 0 && unit && ["catalog", "manual"].includes(variant))) return "Matched";
+  if (variant === "included" || (quantity > 0 && unit && (["catalog", "manual"].includes(variant)
+    || (variant === "historical" && copiedCatalogueMatchHolds(line))))) return "Matched";
   return basisUnmatchedOffer(line, row, section) ? "Unmatched" : "Review";
 }
 
@@ -16761,7 +16800,35 @@ function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
 
 // copiedPrices is a Duplicate's own request: it says which rows ask for their catalogue price, and the server answers
 // with the rows as sent (keep_rows_as_sent) instead of rebuilding a new quote's rows from Quote Basis.
+// One request does not always price every catalogue row: it asks for up to 100, and a row Reset Draft put back from the
+// last Confirm is sent as priced and comes back without its price, which the server ended when staff changed the row.
+// Output would ask staff for prices the next press of Confirm fills in, so those rows are asked for here, each once,
+// until none is left (#445). A line ticked back in whose old price is refused, or whose row staff changed or deleted,
+// still asks for one.
 async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null } = {}) {
+  const wanted = copiedPrices || (() => true);
+  const idOf = (row) => String(row?.source_basis_line_id || "");
+  const atLastConfirm = new Set(state.originalOutputRows.filter((row) => row.pricing_authority?.variant === "catalog").map(idOf));
+  const sent = new Set(state.lineItems.filter((row) => !row.reincluded_catalog_selection
+    && (row.pricing_authority?.variant === "catalog" ? atLastConfirm.has(idOf(row)) : !["manual", "included"].includes(row.pricing_authority?.variant))).map(idOf));
+  const asked = new Set();
+  const request = { keepRowsAsSent: Boolean(copiedPrices), asked };
+  const { outputRows, outputErrors } = state;
+  let result = await requestLineItemPrices({ ...request, waitForPaint, asks: wanted });
+  let issues = state.pricingIssues;
+  const asks = (row) => wanted(row) && sent.has(idOf(row)) && !asked.has(idOf(row));
+  while (result.ok && !state.lineItems.some((row) => row.reincluded_catalog_selection)
+    && pendingPricingSelections(asks).some((entry) => !entry.reinclude)) {
+    // The draft each request saves, and a request that fails, keep Output as it was.
+    Object.assign(state, { outputRows, outputErrors });
+    result = await requestLineItemPrices({ ...request, asks });
+    if (result.ok) state.pricingIssues = issues = [...issues, ...state.pricingIssues];
+  }
+  return result;
+}
+
+// One request of the above. `asks` says which rows may ask for a catalogue price; those sent are added to `asked`.
+async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked }) {
   const conflict = (requestSuperseded = false) => ({
     ok: false,
     data: { status: "conflict", ...(requestSuperseded ? { request_superseded: true } : {}) },
@@ -16775,8 +16842,8 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
     reinclusionRowsAtLineQuantity();
     dropUnusableReinclusions();
   }
-  const keepRows = copiedPrices ? { keep_rows_as_sent: true } : {};
-  let selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(copiedPrices) : [];
+  const keepRows = keepRowsAsSent ? { keep_rows_as_sent: true } : {};
+  let selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(asks) : [];
   const reinclusions = state.lineItems.filter((row) => row.reincluded_catalog_selection).length;
   const reinclusionsReady = () => selections.filter((entry) => entry.reinclude).length === reinclusions;
   const requireReopen = () => {
@@ -16801,7 +16868,7 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
         status: "failed", page_unloading: saveFailure.failure?.page_unloading === true, quote_session_save_failure: saveFailure.failure || null,
       } };
     }
-    selections = pendingPricingSelections(copiedPrices);
+    selections = pendingPricingSelections(asks);
     if (!reinclusionsReady()) return requireReopen();
   }
   // Selection checks revisions before saving its draft. Let it carry any queued draft,
@@ -16818,7 +16885,7 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
       while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
       if (!isCurrent()) return conflict(true);
       if (state.pricingDraftVersion === false) return conflict();
-      selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(copiedPrices) : [];
+      selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(asks) : [];
       if (!reinclusionsReady()) return requireReopen();
       if (selections.length) {
         const expectedVersion = state.pricingDraftVersion;
@@ -16830,6 +16897,7 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
         const selectionDraft = payload.quote_session?.draft_state;
         const draftKey = selectionDraft ? quoteSessionDraftComparisonKey(selectionDraft) : "";
         if (selectionDraft) recordSavedExclusions(sessionId, selectionDraft.quoteBasisSections);
+        selections.forEach((entry) => asked.add(entry.source_basis_line_id));
         result = await postJson("/api/quote-sessions/pricing-selections", {
           ...payload,
           pricing_selections: selections,
@@ -16856,6 +16924,10 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
             state.pricingDraftVersion = expectedVersion;
             const ids = new Set(refused.map((entry) => entry.source_basis_line_id));
             state.lineItems = state.lineItems.map((row) => (ids.has(row.source_basis_line_id) ? withoutReincludedSelection(row) : row));
+            // An older Output may still hold the line: the price the server refused is not one to put back or ask for.
+            const ended = (row) => (ids.has(row.source_basis_line_id) && row.pricing_authority?.variant === "catalog"
+              ? normalizeOutputRow({ ...row, pricing_authority: buildPricingAuthority("historical", row) }) : row);
+            Object.assign(state, { outputRows: state.outputRows.map(ended), originalOutputRows: state.originalOutputRows.map(ended) });
             state.pricingIssues = refused;
             saveSessionState();
             return { ...result, data: { ...result.data, refused_reinclusions: refused } };
@@ -16910,8 +16982,9 @@ function captureOriginalAnalysisSnapshot(data = {}, lineItems = state.lineItems)
 }
 
 
-// Explicit catalogue selections from Possible Match or from re-including a retained priced row.
-function pendingPricingSelections(copiedPrices = null) {
+// Explicit catalogue selections from Possible Match or from re-including a retained priced row. `asks` leaves out the
+// rows that may not ask for a price.
+function pendingPricingSelections(asks = null) {
   const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const revisions = isPlainObject(state.pricingLedgerRevisions?.[sessionId]) ? state.pricingLedgerRevisions[sessionId] : {};
   const rows = new Map();
@@ -16926,7 +16999,7 @@ function pendingPricingSelections(copiedPrices = null) {
     const rowId = [line.id, line.source_line_item_id].map((value) => String(value || "")).find((value) => rows.get(value));
     const row = rowId ? rows.get(rowId) : null;
     // A row marked Included asks for no catalogue price, also when the record of it is gone (an earlier release's quote).
-    if (!row || (copiedPrices && !copiedPrices(row)) || row.price_mode === "Included" || row.pricing_authority?.variant === "manual" || selections.has(rowId)) return;
+    if (!row || (asks && !asks(row)) || row.price_mode === "Included" || row.pricing_authority?.variant === "manual" || selections.has(rowId)) return;
     const revision = revisions[rowId];
     const reinclude = Boolean(row.reincluded_catalog_selection) || row.pricing_authority?.variant === "catalog";
     if (reinclude && (!row.reincluded_catalog_selection || (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0))
@@ -19438,6 +19511,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
     });
   }
   state.outputRows = copiedRows;
+  forgetConfirmedCopiedMatches();
   // Reset Output on the copy still goes back to its source's first Output, without the source's prices.
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   state.basisConfirmed = true;
@@ -19519,7 +19593,7 @@ function copiedOutputRow(source, answer) {
 }
 
 function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
-  // The copy has no saved price to restore, so a line still waiting for Confirm stays excluded in it.
+  // The copy has no saved price to restore, so a line still waiting for Confirm is an ordinary ticked line in it.
   const row = withoutReincludedSelection(sourceRow);
   if (row.pricing_authority?.variant !== "catalog") {
     const copied = { ...row };
@@ -19532,6 +19606,13 @@ function copiedQuotePricingRow(sourceRow, normalizer = normalizeLineItem) {
   // Reuse legacy recovery's price demotion. Source prices are evidence only;
   // this quote's explicit confirmation must obtain its own server grants.
   return normalizeRestoredPricingRow(unbound, normalizer);
+}
+
+// A copy's Quote Basis: its source's, with each line still waiting for Confirm ticked.
+function copiedQuoteBasis(draftState) {
+  const quoteBasisSections = pendingReinclusionTagged(draftState.quoteBasisSections, draftState.lineItems, "Exclude", "Include");
+  return quoteBasisSections === draftState.quoteBasisSections ? {}
+    : { quoteBasis: canonicalQuoteBasis(quoteBasisFromSections(quoteBasisSections)), quoteBasisSections };
 }
 
 const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
@@ -19559,6 +19640,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const source = draftState;
   draftState = {
     ...draftState,
+    // A line ticked back in and not confirmed yet is saved as excluded, with its tick on its row. The copy's rows hold no
+    // tick, so its line is the ticked one: its next Confirm prices it and puts it in Output (#445).
+    ...copiedQuoteBasis(draftState),
     ...(draftState.heldOutput ? { heldOutput: HeldOutput.copied(draftState.heldOutput) } : {}),
     // The source's Excel and PDF stay the source's (publication proofs bind them to it); the copy generates its own.
     downloadFile: null, pdfFile: null, downloadFileRevision: -1, pdfFileRevision: -1,
@@ -19567,6 +19651,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
     originalOutputRows: Array.isArray(draftState.originalOutputRows) ? draftState.originalOutputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)) : draftState.originalOutputRows,
     originalAnalysisSnapshot: isPlainObject(draftState.originalAnalysisSnapshot)
       ? { ...draftState.originalAnalysisSnapshot, pricing_analysis_seal: null, pricing_reference: analysisPricingReference(draftState.originalAnalysisSnapshot),
+        copied_matches: copiedCatalogueMatches(draftState),
         ...(Array.isArray(draftState.originalAnalysisSnapshot.line_items)
           ? { line_items: draftState.originalAnalysisSnapshot.line_items.map((row) => copiedQuotePricingRow(row)) } : {}) } : null,
   };
@@ -19580,12 +19665,19 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   restampCopiedCustomerStepCheckpoint();
-  // A source with Output rows: the copy's rows are its Output's, sent in their order. A source without (a re-analysed
-  // quote awaiting its new Confirm saves none) keeps its own rows, at the step it saved, though the restored page may
-  // show an earlier Output.
-  const sourceRows = sourceHasOutput ? source.outputRows : source.lineItems;
-  if (sourceHasOutput) state.lineItems = outputRowsToLineItems(sourceRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow)));
-  else if (draftState.workflowStage === "basis_review") setWorkflowStage("basis_review");
+  // A source with Output rows: the copy's rows are its Output's, sent in their order, then those of the Quote Basis lines
+  // Output does not show (X'd, or ticked in and waiting for Confirm). A source without (a re-analysed quote awaiting its
+  // new Confirm saves none) keeps its own rows, at the step it saved, though the restored page may show an earlier Output.
+  const idOf = (row) => String(row?.source_basis_line_id || "");
+  const notShownIds = new Set((source.quoteBasisSections || []).flatMap((section) => section.lines || [])
+    .flatMap((line) => [line.id, line.source_line_item_id]).filter(Boolean));
+  if (sourceHasOutput) source.outputRows.forEach((row) => notShownIds.delete(idOf(row)));
+  const notShown = (row) => notShownIds.has(idOf(row));
+  const sourceRows = sourceHasOutput ? [...source.outputRows, ...(source.lineItems || []).filter(notShown)] : source.lineItems;
+  if (sourceHasOutput) {
+    state.lineItems = [...outputRowsToLineItems(source.outputRows.map((row) => copiedQuotePricingRow(row, normalizeOutputRow))),
+      ...state.lineItems.filter(notShown)];
+  } else if (draftState.workflowStage === "basis_review") setWorkflowStage("basis_review");
   // The server keeps each row as sent, in order (keep_rows_as_sent): a copy's rows are never rebuilt from or dropped
   // against Quote Basis, which once lost a row of a re-analysed quote and every copy's Output wording (#445).
   const normalizePayload = { ...buildLineItemNormalizePayload(), keep_rows_as_sent: true,
@@ -19612,7 +19704,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   // is saved with its source's Output and Reset rows, catalogue rows without the source's prices (rows deleted in
   // Output stay deleted); a copy of a confirmed quote is then priced in place for itself.
   const copiedRows = sourceHasOutput
-    ? withCopiedPricingOffers(sourceRows.map((row, index) => copiedOutputRow(row, state.lineItems[index])), sourceRows, offers) : [];
+    ? withCopiedPricingOffers(source.outputRows.map((row, index) => copiedOutputRow(row, state.lineItems[index])), source.outputRows, offers) : [];
   state.outputRows = copiedRows;
   state.quoteSessionDraftSaveStarted = true;
   state.quoteSessionRestoredSessionId = "";
@@ -19620,7 +19712,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true });
   if (!session) return { error: state.quoteSessionLoadError };
   if (sourceConfirmed) {
-    session = await priceDuplicatedOutput(session, isCurrent, targetSessionId, sourceRows, copiedRows);
+    session = await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows);
     if (!session) return isCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId ? { error: state.quoteSessionLoadError } : null;
   }
   return { session };
@@ -21405,6 +21497,7 @@ async function confirmBasis(options = {}) {
       return;
     }
     state.basisConfirmed = true;
+    forgetConfirmedCopiedMatches();
     refreshOutputRowsFromLineItems();
     const kept = typed.keptIn(state.outputRows);
     state.outputRows = sortOutputRows(kept.rows);
@@ -21514,7 +21607,15 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
   // job validates correspondence but keeps that representation; rewriting its
   // statuses/formatting here would stale the just-committed workbook on save.
   if (data.status === "completed") return data;
-  state.outputRows = rows.map(outputRowFromLineItem);
+  // A row the server still prices keeps its own words and price record for the same reason: the answer's record names the
+  // words in the customer's format, which the next try would be refused for (#445).
+  const ownRow = copiedSourceRows(existingRows);
+  state.outputRows = rows.map((row) => {
+    const own = ownRow(row);
+    const variant = row.pricing_authority.variant;
+    return own && PRICING_AUTHORITY_TRUSTED_VARIANTS.has(variant) && own.pricing_authority?.variant === variant
+      ? { ...own, status: row.status || own.status } : outputRowFromLineItem(row);
+  });
   return data;
 }
 
@@ -21659,7 +21760,7 @@ async function handleGenerate(options = {}) {
     setWorkflowStage("completed");
     setResultStatus("Needs pricing review", "is-warn");
     renderMessages([]);
-    clearPricingReviewMessages();
+    renderOutputValidationMessages(outputRowsValid(state.outputRows, { stopped: true }).errors);
     setSidePanel("output", { force: true });
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
@@ -21947,7 +22048,7 @@ async function resumeSavedJob() {
       setWorkflowStage("completed");
       setResultStatus("Needs pricing review", "is-warn");
       renderMessages([]);
-      clearPricingReviewMessages();
+      renderOutputValidationMessages(outputRowsValid(state.outputRows, { stopped: true }).errors);
       setSidePanel("output", { force: true });
     } else {
       setWorkflowStage("completed");
