@@ -622,6 +622,8 @@ const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail(
 const commitActiveOutputEditor = () => "idle";
 const recordSavedExclusions = () => {};
 const withoutReincludedSelection = ({ reincluded_catalog_selection, ...row }) => row;
+const normalizeOutputRow = normalizeLineItem;
+const buildPricingAuthority = (variant) => ({variant});
 let draftSaves, draftSaveAnswer;
 const saveQuoteSessionDraftState = async ({ saveFailure }) => {
   draftSaves += 1;
@@ -631,7 +633,7 @@ const saveQuoteSessionDraftState = async ({ saveFailure }) => {
 const postJson = async (path, payload) => {
   assert.equal(path, "/api/quote-sessions/pricing-selections");
   calls.push(payload);
-  return response;
+  return typeof response === "function" ? response(payload) : response;
 };
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
 function rememberRecoveryAcknowledgedDraft() {}
@@ -656,7 +658,7 @@ function setup(count, ordinary = 0, version = baseline) {
   response = {ok: true, data: {status: "normalized", line_items, selections,
     quote_session: {session_id: sessionId, draft_version: acknowledged, pricing_ledger}}};
   state = {quoteSessionId: sessionId, pricingDraftVersion: version, pricingLedgerRevisions: {[sessionId]: {}},
-    lineItems: line_items.map((row, index) => index < ordinary
+    outputRows: [], originalOutputRows: [], lineItems: line_items.map((row, index) => index < ordinary
       ? {...row, pricing_authority: {variant: "none"}} : {...row, reincluded_catalog_selection: row.source_basis_line_id}),
     quoteBasisSections: [{lines: ids.map((id) => ({id, tag: "Include", pricing_keyword: "synthetic-item"}))}]};
   calls = [];
@@ -684,6 +686,51 @@ function setup(count, ordinary = 0, version = baseline) {
     state.lineItems.slice(101).map((row) => row.source_basis_line_id));
   setup(101, 101);
   assert.equal(pendingPricingSelections().length, 100);
+  // One Confirm asks for every catalogue price, up to 100 a request (#445). The server here prices what it was asked
+  // for so far; `held` rows come back without the price the page sent them with until they are asked for.
+  const answering = ({ held = [], refused = [], failAt = 0 } = {}) => {
+    const granted = new Set(state.lineItems.filter((row) => row.pricing_authority.variant === "catalog" && !held.includes(row.source_basis_line_id))
+      .map((row) => row.source_basis_line_id));
+    const rows = {};
+    response = (payload) => {
+      if (failAt && calls.length === failAt) return {ok: false, data: {fetch_failed: true}};
+      const selections = payload.pricing_selections.map(({source_basis_line_id}) => ({source_basis_line_id,
+        ...(refused.includes(source_basis_line_id) ? {status: "refused", reason: "unit_review_required"} : {status: "selected"})}));
+      selections.filter((entry) => entry.status === "selected").forEach((entry) => granted.add(entry.source_basis_line_id));
+      state.lineItems.forEach((row) => { rows[row.source_basis_line_id] = calls.length + 4; });
+      return {ok: true, data: {status: "normalized", selections,
+        line_items: payload.line_items.map((row) => ({source_basis_line_id: row.source_basis_line_id, pricing_authority: granted.has(row.source_basis_line_id)
+          ? {variant: "catalog", catalog_item_id: "synthetic-item", price: 12} : {variant: "historical"}})),
+        quote_session: {session_id: sessionId, draft_version: String(calls.length).repeat(64), pricing_ledger: {revision: 8 + calls.length, rows: {...rows}}}}};
+    };
+  };
+  const asked = () => calls.map((call) => call.pricing_selections.length);
+  const unpriced = () => state.lineItems.filter((row) => row.pricing_authority.variant !== "catalog").map((row) => row.source_basis_line_id);
+  setup(230, 230);
+  answering({ refused: ["synthetic-row-3", "synthetic-row-120"] });
+  assert((await refreshLineItemsFromServer()).ok);
+  assert.deepEqual(asked(), [100, 100, 30]);
+  assert.deepEqual(calls.map((call) => call.expected_draft_version), [baseline, "1".repeat(64), "2".repeat(64)]);
+  assert.deepEqual(unpriced(), ["synthetic-row-3", "synthetic-row-120"]);
+  assert.deepEqual(state.pricingIssues.map((issue) => issue.source_basis_line_id), ["synthetic-row-3", "synthetic-row-120"]);
+  // A row Reset Draft put back from the last Confirm, whose price the quote no longer holds, is asked for, once. A row
+  // the last Confirm did not price (its line was ticked back in and refused), and one staff priced, are not.
+  setup(5, 1);
+  state.lineItems = state.lineItems.map(withoutReincludedSelection);
+  state.lineItems[4].pricing_authority = {variant: "manual", price: 5};
+  state.originalOutputRows = state.lineItems.filter((row) => row.source_basis_line_id !== "synthetic-row-2");
+  answering({ held: ["synthetic-row-1", "synthetic-row-2"] });
+  assert((await refreshLineItemsFromServer()).ok);
+  assert.deepEqual(calls.map((call) => call.pricing_selections.map((entry) => entry.source_basis_line_id)), [["synthetic-row-0"], ["synthetic-row-1"]]);
+  assert.deepEqual(unpriced(), ["synthetic-row-2", "synthetic-row-4"]);
+  // A later request that fails is a Confirm that failed: Output and what was typed there stay.
+  setup(150, 150);
+  state.outputRows = [{source_basis_line_id: "synthetic-row-0"}];
+  answering({ failAt: 2 });
+  assert(!(await refreshLineItemsFromServer()).ok);
+  assert.deepEqual(asked(), [100, 50]);
+  assert.equal(state.pricingDraftVersion, false);
+  assert.deepEqual(state.outputRows, [{source_basis_line_id: "synthetic-row-0"}]);
   setup(2, 1);
   Object.assign(response.data.selections[0], {status: "refused", reason: "unit_review_required"});
   response.data.line_items[0].pricing_authority = {variant: "none"};
@@ -729,7 +776,9 @@ function setup(count, ordinary = 0, version = baseline) {
     if (failure === "invalid-batch") assert.equal(calls[0].pricing_selections.length, 201);
   }
   // Refused before anything was saved: the version and every line stay, only the refused row loses its selection.
+  // An older Output that still holds them keeps the others' prices only.
   setup(3, 1);
+  state.outputRows = state.originalOutputRows = response.data.line_items;
   response = {ok: false, status: 409, data: {status: "conflict", selections: [
     {source_basis_line_id: "synthetic-row-2", status: "refused", reason: "reference_changed"}]}};
   const refused = await refreshLineItemsFromServer();
@@ -737,6 +786,7 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.equal(state.pricingDraftVersion, baseline);
   assert.deepEqual(state.pricingIssues, refused.data.refused_reinclusions);
   assert.deepEqual(state.lineItems.map((row) => Boolean(row.reincluded_catalog_selection)), [false, true, false]);
+  [state.outputRows, state.originalOutputRows].forEach((held) => assert.deepEqual(held.map((row) => row.pricing_authority.variant), ["catalog", "catalog", "historical"]));
   assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline);
   // The server found a line undecided and saved nothing: the quote stays open at its version with every line, and the
   // edits the request was to carry are saved after it.
