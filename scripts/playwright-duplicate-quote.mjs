@@ -261,6 +261,14 @@ const cases = {
     const reBasisCopy = await quoteOnScreen(page);
     assert(reBasisCopy.step === reBasis.step && JSON.stringify(reBasisCopy.tags) === JSON.stringify(reBasis.tags),
       "the copy of a re-analysed quote did not open where its source was, with the same lines", { copy: reBasisCopy, source: reBasis });
+    // Its Output still shows the rows of before the new analysis, without their source's catalogue prices: neither a row nor
+    // the subtotal holds one until the copy's own Confirm.
+    const copied = await page.evaluate(() => ({
+      prices: state.outputRows.filter((row) => row.price_mode === "Priced").map((row) => [row.source_basis_line_id, row.amount, row.pricing_authority?.variant]),
+      subtotal: [...document.querySelectorAll("#matchSummary .stat-card")].find((item) => item.querySelector(".stat-card-label").textContent === "Subtotal")
+        .querySelector(".stat-card-value").textContent }));
+    assert(copied.prices.length && copied.prices.every(([, amount]) => !Number(amount)) && copied.subtotal === "SGD 0.00 + ???",
+      "the copy of a re-analysed quote adds up its source's prices", copied);
     // After its new Confirm, a typed price on the new Custom line, new wording and an Excel: the copy is the finished quote.
     await toDashboard(page);
     await run.openDashboardQuote(page, reId);

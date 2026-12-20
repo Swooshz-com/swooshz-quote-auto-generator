@@ -197,6 +197,9 @@ class RouteBudget:
         # version check and saves it as "save draft" does, with the same database work.
         "save tick or X lines": (200, 2, 3, 20, 13, 1),
         "list that fails after reading": (500, 1, 2, 67, 51, 4),
+        # An admin changed the pricing reference of 3 exported quotes: still finished quotes, whose files are not offered
+        # (#209). Each is checked against its reference once and one of its files' records is read once, less than to offer them.
+        "list, 3 exported and 2 drafts, reference changed": (200, 1, 2, 27, 21, 0),
         # The staff release notes come from a repository file (#198): no database or object read.
         "what's new": (200, 0, 0, 0, 0, 0),
     }
@@ -349,6 +352,23 @@ class RouteBudget:
                     "draft": {"basisConfirmed": False, "outputRevision": 1}}
             self.measure(meter, "save tick or X lines",
                          lambda: self.call(fixture, "POST", "/api/quote-sessions/line-decisions", tick)[0])
+
+            selection = s.explicit_pricing_reference_selection(s.quote_session_authority_payload(fixture.storage._read_quote_session_metadata(first)[0]))
+            reference = copy.deepcopy(fixture.storage.pricing_reference_detail(selection["id"], source=selection["source"]))
+            for derived in ("digest_sha256", "source"):
+                reference.pop(derived)
+            reference["items"][0]["description"] += " changed"
+            fixture.storage.save_pricing_reference(reference)
+            meter.settled()
+            listed = []
+
+            def list_again():
+                status, body = self.call(fixture, "GET", "/api/quote-sessions")
+                listed.extend(json.loads(body)["quote_sessions"])
+                return status
+            self.measure(meter, "list, 3 exported and 2 drafts, reference changed", list_again)
+            self.assertEqual(sorted((quote["status"]["quote_generated"], quote["exports"]["xlsx"]["url"]) for quote in listed),
+                             [(False, None)] * 2 + [(True, None)] * 3)
 
         for name, expected in self.EXPECTED.items():
             with self.subTest(route=name):

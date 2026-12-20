@@ -27,6 +27,10 @@ class CustomerSummaryTest(unittest.TestCase):
         self.assertEqual(result["passed"], [
             "fresh-local", "fresh-workspace", "repeated-entry",
             "saved-authority", "recovered-authority", "pending-selection",
+            "applied-selection", "applied-selection-back", "applied-selection-typed",
+            "reselected-reference", "reselected-reference-typed",
+            "reselected-currency", "reselected-currency-typed", "reselected-currency-rate-typed",
+            "applied-selection-after-change", "reopened-draft-new-tax", "reopened-draft-typed-tax",
             "out-of-order-profiles",
             "stale-visible-negative-controls",
         ])

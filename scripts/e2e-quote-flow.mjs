@@ -237,13 +237,15 @@ const scenarios = {
 
   // A copy has its own files with its source's prices, and its source still has its own: reopened, it holds the same saved
   // prices and gives both its files again. An admin then changes a price in the pricing reference: the
-  // finished quote keeps the prices it was sent with, and a new quote in a newly opened browser takes the new price.
-  // Not checked, because today neither works: a copy made after the change, and a new quote in a browser left open.
+  // finished quote keeps the prices it was sent with, and a new quote in the browser left open takes the price as it is by
+  // the time it is priced, also changed again while its Customer step is filled in. A copy made after the change holds the
+  // finished quote's rows without its catalogue prices, and Confirm gives them the new ones. With the reference in another
+  // currency a copy is refused, and leaves nothing behind.
   "duplicate-and-changed-reference": {
     draft: cannedDraft([carpet(36), counter(2), banner(6), spotlight(5)]),
     async steps(flow) {
-      const build = async (details) => {
-        await flow.run.buildToBasis(flow.page, { details });
+      const build = async (details, atCustomer) => {
+        await flow.run.buildToBasis(flow.page, { details, atCustomer });
         await flow.decideLine("counter", "Include");
         await flow.run.tickOpenLines(flow.page);
         await flow.confirmPricing();
@@ -257,7 +259,7 @@ const scenarios = {
         MANAGEMENT, WASTE,
       ];
       const before = { rows: rows("14.40", "518.40"), subtotal: "1,619.50", tax: "145.76", total: "1,765.26", details: DETAILS, pages: 2 };
-      const after = { rows: rows("18.00", "648.00"), subtotal: "1,749.10", tax: "157.42", total: "1,906.52", details: OTHER_DETAILS, pages: 2 };
+      const after = { rows: rows("19.20", "691.20"), subtotal: "1,792.30", tax: "161.31", total: "1,953.61", details: OTHER_DETAILS, pages: 2 };
       await build(DETAILS);
       await flow.checkQuote(before);
       const sourceId = await flow.quoteId();
@@ -280,9 +282,180 @@ const scenarios = {
       await flow.checkOutput(before);
       await flow.toDashboard();
       await flow.checkCard(sourceId, before);
-      await flow.openBrowser();
-      await build(OTHER_DETAILS);
+      await build(OTHER_DETAILS, () => flow.changeReferenceCost("sqm synthetic carpet tile", "16"));
       await flow.checkQuote(after);
+      await flow.toDashboard();
+
+      const laterCopyId = await flow.duplicate(sourceId);
+      // The finished quotes still count as generated. Their files are not offered while the reference differs.
+      await flow.checkCounts([4, 3, 1], "the copy made after the change, or its source, is counted wrongly");
+      await flow.run.openDashboardQuote(flow.page, laterCopyId);
+      const copied = await flow.page.evaluate(() => state.outputRows.map((row) => [row.description, row.effective_unit_price ?? ""]));
+      assert(JSON.stringify(copied) === JSON.stringify(before.rows.map(([, words]) => [words, words.startsWith("Reception") ? 450 : ""])),
+        "the copy does not hold its source's rows without its catalogue prices", copied);
+      await flow.nextToOutput();
+      await flow.checkQuote({ ...after, details: DETAILS });
+      await flow.toDashboard();
+      await flow.checkCard(sourceId, before);
+
+      await flow.changeReference({ currency: "USD" });
+      await flow.duplicateRefused(sourceId);
+      await flow.checkCounts([4, 4, 0], "a refused duplicate changed the Dashboard's counts");
+    },
+  },
+
+  // The tax of a quote that takes a changed pricing reference is the reference's as it is then, also when the tax is all
+  // that changed, in a browser left open, with Customer filled in and for a copy: the customer's Excel adds up with it. A
+  // tax staff typed stays, and the page asks to check it. With the references not read, no copy is made.
+  "changed-reference-tax": {
+    draft: cannedDraft([carpet(36)]),
+    async steps(flow) {
+      const build = async ({ beforeAnalysis, ...options } = {}) => {
+        await flow.run.buildToBasis(flow.page, { details: DETAILS, startAnalysis: !beforeAnalysis, ...options });
+        if (beforeAnalysis) {
+          await beforeAnalysis();
+          await flow.page.locator("#analysisConfirmStartButton").click();
+          await flow.run.basisReady(flow.page);
+        }
+        await flow.run.tickOpenLines(flow.page);
+        await flow.confirmPricing();
+      };
+      const quote = (rate, price, subtotal, tax, total) => ({
+        rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", price, subtotal], MANAGEMENT, WASTE],
+        subtotal, tax, total, taxName: `GST ${rate}%`, details: DETAILS, pages: 2 });
+      const taxOnPage = async (expected, message) => {
+        const shown = await flow.page.locator("#quoteTaxRate").inputValue();
+        assert(shown === expected, message, { shown, expected });
+      };
+      const copyOf = async (quoteId) => {
+        const copyId = await flow.duplicate(quoteId);
+        await flow.run.openDashboardQuote(flow.page, copyId);
+        await flow.nextToOutput();
+      };
+
+      const finished = quote(9, "14.40", "518.40", "46.66", "565.06");
+      await build();
+      await flow.checkQuote(finished, ["xlsx"]);
+      const finishedId = await flow.quoteId();
+      await flow.toDashboard();
+
+      // New Quote in the browser left open, then the tax alone changes with Customer filled in, and again before the analysis.
+      await flow.openBrowser();
+      await flow.changeReference({ taxRate: 0.1, cost: 16 });
+      await build({ atCustomer: async () => {
+        await flow.idle();
+        await taxOnPage("10", "a new quote in an open browser keeps the old tax");
+        await flow.changeReference({ taxRate: 0.105 });
+      }, beforeAnalysis: async () => {
+        await flow.idle();
+        await taxOnPage("10.5", "a quote keeps the tax of before its Customer step was saved");
+        await flow.changeReference({ taxRate: 0.11 });
+      } });
+      const later = quote(11, "19.20", "691.20", "76.03", "767.23");
+      await flow.checkQuote(later, ["xlsx"]);
+      const laterId = await flow.quoteId();
+      await flow.toDashboard();
+
+      // A copy of the first quote, whose prices changed too, and one of the second, where only the tax did.
+      await copyOf(finishedId);
+      await flow.checkQuote(later, ["xlsx"]);
+      await flow.toDashboard();
+      await flow.changeReference({ taxRate: 0.12 });
+      // With the pricing references not read the copy would keep the old tax: none is made, and Duplicate works once they are.
+      await flow.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
+      await flow.duplicateRefused(laterId, { beforeRefresh: () => flow.page.unroute("**/api/profiles") });
+      await copyOf(laterId);
+      await flow.checkQuote(quote(12, "19.20", "691.20", "82.94", "774.14"), ["xlsx"]);
+      await flow.toDashboard();
+      await flow.checkCard(finishedId, finished);
+      await flow.checkCard(laterId, later);
+
+      // A tax staff typed stays when the reference's changes, in the quote and in its copy, and they are asked to check it.
+      // In a browser of its own: one sends at most 30 quote saves a minute.
+      await flow.openBrowser();
+      const checkTax = () => flow.page.locator("#stepMessagePopupMessages").getByText("Check the quote's commercial details first.").waitFor();
+      let asked;
+      await build({ atCustomer: async () => {
+        await flow.idle();
+        await flow.page.locator("#quoteTaxRate").fill("8");
+        await flow.page.locator("#quoteTaxRate").press("Tab");
+        await flow.idle();
+        await flow.changeReference({ taxRate: 0.13 });
+        asked = checkTax();
+      } });
+      await asked;
+      const typed = quote(8, "19.20", "691.20", "55.30", "746.50");
+      await flow.checkQuote(typed, ["xlsx"]);
+      const typedId = await flow.quoteId();
+      await flow.toDashboard();
+      await Promise.all([checkTax(), copyOf(typedId)]);
+      await flow.checkOutput(typed);
+      await flow.toDashboard();
+
+      // Also when the page was refreshed before the analysis.
+      await flow.openBrowser();
+      await build({ atCustomer: async () => {
+        await flow.idle();
+        await flow.page.locator("#quoteTaxRate").fill("8");
+        await flow.page.locator("#quoteTaxRate").press("Tab");
+      }, beforeAnalysis: async () => {
+        await flow.idle();
+        await flow.changeReference({ taxRate: 0.14 });
+        await flow.page.reload();
+        await flow.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+        asked = checkTax();
+      } });
+      await asked;
+      await flow.checkOutput(typed);
+    },
+  },
+
+  // The pricing reference is replaced with one in another currency while a quote is open: the quote asks for a review, and
+  // once staff choose the reference again its new prices are in the new currency, on screen and in the customer's Excel. A
+  // currency or exchange rate staff typed stays, and the page asks to check it.
+  "changed-reference-currency": {
+    draft: cannedDraft([carpet(36)]),
+    async steps(flow) {
+      const start = () => flow.page.locator("#analysisConfirmStartButton").click();
+      const toOutput = async () => {
+        await flow.run.basisReady(flow.page);
+        await flow.run.tickOpenLines(flow.page);
+        await flow.confirmPricing();
+      };
+      const quote = { rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "19.20", "691.20"], MANAGEMENT, WASTE],
+        subtotal: "691.20", tax: "62.21", total: "753.41", details: DETAILS, pages: 2 };
+
+      // From SGD to USD, with a company profile loaded and the analysis about to start.
+      await flow.run.buildToBasis(flow.page, { details: DETAILS, startAnalysis: false });
+      await flow.idle();
+      await flow.changeReference({ currency: "USD", cost: 16 });
+      await start();
+      await flow.chooseReferenceAgain();
+      await flow.page.locator("#sideNextButton").click();
+      await start();
+      await toOutput();
+      await flow.checkQuote({ ...quote, currency: "USD" }, ["xlsx"]);
+      const dollarId = await flow.quoteId();
+      await flow.toDashboard();
+      await flow.checkCard(dollarId, { ...quote, currency: "USD" });
+
+      // From USD to EUR while Customer is filled in, with no company profile loaded.
+      await flow.openBrowser();
+      let chosenAgain;
+      await flow.run.buildToBasis(flow.page, { details: DETAILS, loadCompany: false, atCustomer: async () => {
+        await flow.idle();
+        await flow.changeReference({ currency: "EUR" });
+        await flow.page.locator("#sideNextButton").click();
+        await flow.chooseReferenceAgain();
+        await flow.run.openPanel(flow.page, "customer");
+        chosenAgain = await flow.page.locator("#quoteCurrency").inputValue();
+      } });
+      assert(chosenAgain === "EUR", "the quote keeps the old currency beside the new prices", chosenAgain);
+      await toOutput();
+      await flow.checkOutput({ ...quote, currency: "EUR" });
+      const { totals } = await flow.readFile("xlsx", await flow.excel());
+      const currencies = totals.map((row) => row.currency);
+      assert(JSON.stringify(currencies) === JSON.stringify(["EUR", "EUR", "EUR"]), "the Excel file is not in the reference's currency", totals);
     },
   },
 

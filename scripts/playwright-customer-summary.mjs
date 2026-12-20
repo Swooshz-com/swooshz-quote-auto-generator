@@ -29,6 +29,8 @@ function profiles(defaultIndex = 0) {
   };
 }
 
+const CHECK_TYPED = "Check the quote's commercial details first.";
+
 const args = process.argv.slice(2);
 const portIndex = args.indexOf("--port");
 const port = Number(portIndex < 0 ? 18820 : args[portIndex + 1]);
@@ -183,6 +185,58 @@ class CustomerFixture {
     await this.page.locator("#quoteTaxRate").press("Tab");
   }
 
+  async fillCustomer() {
+    for (const [selector, text] of [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"],
+      ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Project"],
+      ["#showName", "Synthetic Show"], ["#projectNumberEditor", "SQ-SUMMARY"]]) await this.page.locator(selector).fill(text);
+  }
+
+  async next() {
+    await this.page.locator("#sideNextButton").click();
+    await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company");
+  }
+
+  async applySelection(referenceIndex) {
+    await this.fillCustomer();
+    await this.page.locator("#profileSelect").selectOption(`${references[referenceIndex].source}::${references[referenceIndex].id}`);
+    await this.next();
+  }
+
+  // The server refuses the quote because its reference changed: the page reads it again and asks for a review.
+  async referenceChanged(referenceIndex, change) {
+    Object.assign(this.profileData.pricing_references[referenceIndex], change);
+    await this.page.evaluate(async () => {
+      await loadProfiles();
+      setQuoteCommercialReview("pricing_reference_digest_mismatch", state.pricingReferenceId, state.pricingReferenceSource);
+      renderQuoteCommercialReviewState();
+      renderProfileOptions();
+      syncControlStates();
+    });
+  }
+
+  async reopenCustomer() {
+    await this.page.reload();
+    await this.page.waitForFunction(() => state.isBooting === false);
+    await this.page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible" });
+  }
+
+  async type(selector, value) {
+    await this.page.locator(selector).fill(value);
+    await this.page.locator(selector).press("Tab");
+  }
+
+  // What the page says in its message, "" for none.
+  async assertAsks(expected) {
+    const asks = this.page.locator("#stepMessagePopupMessages");
+    assert.equal(await asks.isVisible() ? await asks.innerText() : "", expected ? CHECK_TYPED : "");
+  }
+
+  async assertCommercials({ currency, tax, exchangeRate = 1, basis = currency }) {
+    const shown = await this.page.evaluate(() => ({ ...collectTaxDetails(), currency: collectQuoteCurrency(), exchangeRate: collectQuoteExchangeRate(),
+      saved: state.quoteCommercialSnapshot.pricing_basis.currency }));
+    assert.deepEqual(shown, { label: tax.label, rate: tax.rate, currency, exchangeRate, saved: basis });
+  }
+
   async assertOverrides() {
     assert.equal(await this.page.locator("#quoteCurrency").inputValue(), "GBP");
     assert.equal(await this.page.locator("#quoteTaxRate").inputValue(), "7");
@@ -237,6 +291,79 @@ const cases = [
     await fixture.assertOverrides();
     assert.equal(await fixture.page.evaluate(() => state.pricingReferenceId), references[0].id);
     assert.equal(await fixture.page.evaluate(() => JSON.stringify(state.quoteCommercialSnapshot)), before);
+  }],
+  // Another reference taken with Next: the quote's currency, tax and rate are its own, except what staff typed.
+  ...[["applied-selection", 0, 1], ["applied-selection-back", 1, 0]].map(([name, from, to]) => [name, from, async (fixture) => {
+    await fixture.applySelection(to);
+    await fixture.assertCommercials(references[to]);
+  }]),
+  ["applied-selection-typed", 0, async (fixture) => {
+    await fixture.overrides();
+    await fixture.applySelection(1);
+    await fixture.assertOverrides();
+    await fixture.assertAsks(true);
+  }],
+  // The same reference chosen again to settle a review of it.
+  ...[["reselected-reference", false], ["reselected-reference-typed", true]].map(([name, typed]) => [name, 1, async (fixture) => {
+    if (typed) await fixture.type("#quoteTaxRate", "7");
+    await fixture.referenceChanged(1, { tax: { label: "VAT", rate: 0.115 } });
+    await fixture.applySelection(1);
+    await fixture.assertCommercials({ ...references[1], tax: typed ? { label: references[1].tax.label, rate: 0.07 } : { label: "VAT", rate: 0.115 } });
+    await fixture.assertAsks(typed);
+  }]),
+  // The same, now in another currency: the quote's currency goes with its prices, at rate 1, except what staff typed.
+  ...[["reselected-currency", null, { currency: "EUR" }], ["reselected-currency-typed", "#quoteCurrency", { currency: "GBP", basis: "EUR" }],
+    ["reselected-currency-rate-typed", "#quoteExchangeRate", { currency: "EUR", exchangeRate: 1.5 }]].map(([name, typed, expected]) => [name, 1, async (fixture) => {
+    if (typed === "#quoteCurrency") await fixture.page.locator(typed).selectOption("GBP");
+    else if (typed) await fixture.type(typed, "1.5");
+    await fixture.referenceChanged(1, { currency: "EUR" });
+    await fixture.applySelection(1);
+    await fixture.assertCommercials({ tax: references[1].tax, ...expected });
+    await fixture.assertAsks(Boolean(typed));
+  }]),
+  // The quote was in USD and its reference is now in EUR, as is the other one staff choose instead: the rate they typed was for USD.
+  ["applied-selection-after-change", 1, async (fixture) => {
+    await fixture.type("#quoteExchangeRate", "1.5");
+    await fixture.referenceChanged(1, { currency: "EUR" });
+    await fixture.applySelection(0);
+    await fixture.assertCommercials({ ...references[0], exchangeRate: 1.5 });
+    await fixture.assertAsks(true);
+  }],
+  // A draft saved before its reference's tax changed, opened again: its tax is the reference's once staff go on with it.
+  ["reopened-draft-new-tax", 1, async (fixture) => {
+    await fixture.fillCustomer();
+    await fixture.next();
+    await fixture.page.locator("#sideBackButton").click();
+    fixture.profileData.pricing_references[1].tax = { label: "VAT", rate: 0.115 };
+    await fixture.reopenCustomer();
+    await fixture.next();
+    await fixture.assertCommercials({ ...references[1], tax: { label: "VAT", rate: 0.115 } });
+    await fixture.assertAsks(false);
+  }],
+  // The same with a tax staff typed: it stays, and they are asked to check it, once, and not while it was just typed.
+  ["reopened-draft-typed-tax", 1, async (fixture) => {
+    const typed = { ...references[1], tax: { label: references[1].tax.label, rate: 0.07 } };
+    await fixture.fillCustomer();
+    await fixture.type("#quoteTaxRate", "7");
+    await fixture.next();
+    await fixture.assertAsks(false);
+    await fixture.page.locator("#sideBackButton").click();
+    fixture.profileData.pricing_references[1].tax = { label: "VAT", rate: 0.115 };
+    await fixture.reopenCustomer();
+    // An error still on screen is not replaced by the question, which then comes with the next Next.
+    await fixture.page.evaluate(() => renderMessages(["Synthetic error"], "error", { source: "export" }));
+    await fixture.next();
+    assert.match(await fixture.page.locator("#stepMessagePopupMessages").innerText(), /^Synthetic error/);
+    await fixture.page.locator("#stepMessagePopupClose").click();
+    await fixture.page.locator("#sideBackButton").click();
+    await fixture.next();
+    await fixture.assertCommercials(typed);
+    await fixture.assertAsks(true);
+    await fixture.page.locator("#stepMessagePopupClose").click();
+    await fixture.page.locator("#sideBackButton").click();
+    await fixture.next();
+    await fixture.assertCommercials(typed);
+    await fixture.assertAsks(false);
   }],
   ["out-of-order-profiles", 0, async (fixture) => {
     fixture.holdProfiles = true;

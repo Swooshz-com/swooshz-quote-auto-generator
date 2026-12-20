@@ -29,8 +29,8 @@ export const fingerprint = (bytes) => [bytes.length, createHash("sha256").update
 const allNear = (actual, expected, by) => actual.length === expected.length && actual.every((value, index) => Math.abs(value - expected[index]) <= by[index]);
 // Everything else in a quote's files but its header, project number, payment terms and prices. A file that holds anything
 // more, an internal cost or a note say, fails. Each page of the price table repeats the currency.
-const restOfFile = (kind, tablePages) => [
-  "Synthetic Quote Company | Singapore", ...Array(tablePages).fill("SGD"),
+const restOfFile = (kind, tablePages, currency) => [
+  "Synthetic Quote Company | Singapore", ...Array(tablePages).fill(currency),
   ...(kind === "xlsx" ? ["Swooshz Quote Generator", "Swooshz Quote Generator"] : []), // the workbook's own properties
 ];
 // The words of one list that the other does not have. Files are compared by word, as PDF writers break lines differently.
@@ -198,12 +198,12 @@ export class QuoteFlow {
   }
 
   // expected: { rows: [[section, description, quantity, unit price, amount]], subtotal, tax, total, later }; later is the
-  // number of lines to be priced later.
-  async checkOutput({ rows, subtotal, total, later = 0 }, status = "Ready") {
+  // number of lines to be priced later. A quote is in SGD unless expected.currency says another one, here and below.
+  async checkOutput({ rows, subtotal, total, later = 0, currency = "SGD" }, status = "Ready") {
     const shown = await this.output();
     same(shown.rows, rows, "Output does not show the expected rows");
     const totalLabel = later ? `Total excl. ${later} line${later === 1 ? "" : "s"}` : "Total";
-    same([shown.cards.Subtotal, shown.cards[totalLabel], shown.status], ["SGD " + subtotal, "SGD " + total, status], "Output does not show the expected totals");
+    same([shown.cards.Subtotal, shown.cards[totalLabel], shown.status], [`${currency} ${subtotal}`, `${currency} ${total}`, status], "Output does not show the expected totals");
   }
 
   // The quote as the server saved it: its rows with their prices, its totals, and the file it keeps is the one staff just
@@ -252,18 +252,19 @@ export class QuoteFlow {
 
   // The whole quote: the screen, the saved quote, then the Excel and PDF made from it, hold the same rows, amounts and totals.
   // expected also has details (what was typed for the customer, see buildToBasis), pages (the printed pages), tablePages
-  // (those the price table runs over, 1 if left out) and logo (its place in the quote template, Standard's if left out).
-  async checkQuote(expected) {
+  // (those the price table runs over, 1 if left out), taxName (the tax line's words, GST 9% if left out) and logo (its place
+  // in the quote template, Standard's if left out).
+  async checkQuote(expected, kinds = ["xlsx", "pdf"]) {
     await this.checkOutput(expected);
-    for (const [kind, open] of [["xlsx", () => this.excel()], ["pdf", () => this.pdf()]]) {
-      const bytes = await open();
+    for (const kind of kinds) {
+      const bytes = await (kind === "xlsx" ? this.excel() : this.pdf());
       await this.checkSaved(expected, kind, bytes);
       this.checkFile(kind, await this.readFile(kind, bytes), expected);
     }
   }
 
   // One file as the customer reads it, each cell on its own: a position never runs into the quantity beside it.
-  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1, logo = STANDARD_LOGO }) {
+  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1, taxName = "GST 9%", currency = "SGD", logo = STANDARD_LOGO }) {
     const name = kind === "xlsx" ? "Excel" : "PDF";
     same(read.unexpected, [], `the ${name} file holds something the app never puts there`);
     const amount = (value) => {
@@ -278,11 +279,11 @@ export class QuoteFlow {
       `the ${name} file does not hold the expected section headings`);
     same(read.rows.map((row, index) => [row.position, row.quantity, row.unit, unwrapped(row.description, rows[index]?.[1]), amount(row.amount)]),
       rows.map(([, words, quantity, , value], index) => [positions[index], ...quantity.split(/ (.*)/, 2), words, value]), `the ${name} file does not hold the expected rows`);
-    const totals = [["Total", subtotal], ["GST 9%", tax], ["Total including GST", total]];
-    same(read.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, "SGD"]), `the ${name} file does not hold the expected totals`);
+    const totals = [["Total", subtotal], [taxName, tax], ["Total including GST", total]];
+    same(read.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, currency]), `the ${name} file does not hold the expected totals`);
     if (kind === "xlsx") {
       same(read.logos, [this.run.logo.sha256], "the Excel file does not hold the company's logo alone");
-      same(read.totals.map((row) => row.covers), [positions, ["Total"], ["Total", "GST 9%"]], "an Excel total's formula does not cover every row");
+      same(read.totals.map((row) => row.covers), [positions, ["Total"], ["Total", taxName]], "an Excel total's formula does not cover every row");
       same(read.totals.map((row) => amount(row.recalculated)), [subtotal, tax, total], "an Excel total's formula gives another amount");
     }
     same(read.header.map((value) => typeof value === "number" ? excelDate(value) : value),
@@ -297,7 +298,7 @@ export class QuoteFlow {
     this.checkLogo(kind, read, logo);
     same(unwrapped(read.closing, closingWords(details)), closingWords(details), `the ${name} file does not hold the exclusions, notes and names in their places`);
     const found = read.other.map(String);
-    const rest = restOfFile(kind, tablePages);
+    const rest = restOfFile(kind, tablePages, currency);
     same({ extra: missingFrom(found, rest), missing: missingFrom(rest, found) }, { extra: [], missing: [] }, `the ${name} file holds what a customer should not see, or misses something`);
   }
 
@@ -339,6 +340,19 @@ export class QuoteFlow {
     await admin.context().close();
   }
 
+  // An admin saves the pricing reference with these changed: its currency, its tax, or the cost of every item.
+  async changeReference({ currency, taxRate, cost }) {
+    const route = "/api/settings/pricing-references";
+    const { body } = await this.run.api(this.page, "GET", `${route}/synthetic-reference?source=company`);
+    const reference = body.pricing_reference;
+    const items = cost === undefined ? reference.items
+      : reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: cost }));
+    const saved = await this.run.api(this.page, "POST", route, { id: reference.id, source: "company", label: reference.label, items,
+      tax: taxRate === undefined ? reference.tax : { ...reference.tax, rate: taxRate }, currency: currency ?? reference.currency,
+      update_existing: true, editing_reference_id: reference.id });
+    assert(saved.status === 200, "the pricing reference was not saved", saved);
+  }
+
   // Does this, and returns what each save it made sent and got: "200 with 2 files".
   async savesOf(action) {
     const saves = [];
@@ -363,6 +377,41 @@ export class QuoteFlow {
     return this.page.evaluate(() => state.dashboardActiveSessionId);
   }
 
+  // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.
+  async duplicateRefused(quoteId, { beforeRefresh = async () => {} } = {}) {
+    const before = await this.page.locator("#dashboardTotalSessions").innerText();
+    await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
+    await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+    await this.page.locator("#dashboardSelectedSessionPanel").getByText("Code: PRICING_REFERENCE_UNAVAILABLE.").waitFor({ timeout: 60000 });
+    await beforeRefresh();
+    await this.page.reload();
+    await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.activeAppView === "dashboard", null, { timeout: 60000 });
+    same(await this.page.locator("#dashboardTotalSessions").innerText(), before, "a refused duplicate left a quote behind");
+  }
+
+  // The server refused a step because the pricing reference is now in another currency. Staff go back to Customer, choose
+  // the same reference again and press Next. The message about the refusal may still be on screen.
+  async chooseReferenceAgain() {
+    await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
+    await this.idle();
+    if (await this.page.locator("#excelGeneratingModal").isVisible()) await this.page.locator("#excelGeneratingCloseButton").click();
+    await this.run.openPanel(this.page, "customer");
+    await this.page.locator("#profileSelect").selectOption("company::synthetic-reference");
+    await this.page.locator("#sideNextButton").click();
+    await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+    await this.idle();
+  }
+
+  // Next, from the step a quote opens on, as far as Output.
+  async nextToOutput() {
+    while (await this.page.evaluate(() => state.activeSidePanel) !== "output") {
+      const step = await this.page.evaluate(() => state.activeSidePanel);
+      await this.page.locator("#sideNextButton").click();
+      await this.page.waitForFunction((from) => state.activeSidePanel !== from && !appIsBusy(), step, { timeout: 60000 });
+      await this.idle();
+    }
+  }
+
   async toDashboard() {
     await this.idle();
     await this.page.locator("#backToDashboardButton").click();
@@ -375,10 +424,10 @@ export class QuoteFlow {
       .map((selector) => Number(document.querySelector(selector).innerText))), expected, message);
   }
 
-  async checkCard(quoteId, { subtotal, total }) {
+  async checkCard(quoteId, { subtotal, total, currency = "SGD" }) {
     const card = this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`);
     same([await card.locator(".dashboard-session-subtotal").innerText(), await card.locator(".dashboard-session-total").innerText()],
-      ["SGD " + subtotal, "SGD " + total], "the Dashboard does not show the quote's totals");
+      [`${currency} ${subtotal}`, `${currency} ${total}`], "the Dashboard does not show the quote's totals");
   }
 
   // The files the server keeps with the quote: [name, length and SHA-256 of the bytes it stored], not the size the browser gave it.
