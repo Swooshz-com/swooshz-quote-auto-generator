@@ -130,8 +130,8 @@ if (input.mode==='reopen') {
       isPlainObject: value => Boolean(value && typeof value === 'object'),
       normalizeLineItem: row => row, retainExcludedBasisPricingRows: rows => rows,
       pricingAuthorityPrice: authority => authority?.price ?? null,
-      pendingPricingSelections: () => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
-        expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }],
+      pendingPricingSelections: (asks = () => true) => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
+        expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }].filter(asks),
       buildLineItemNormalizePayload: () => ({ draft: c.state.value, line_items: [{ source_basis_line_id: 'row' }] }),
       saveCurrentQuoteSession: async options => {
         writes.push({ draft: options.draftState.value, generated: options.quoteGenerated });
