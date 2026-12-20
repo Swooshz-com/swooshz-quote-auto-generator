@@ -222,12 +222,15 @@ class Drawn:
                     self.shapes[owner, drawn] += 1
                 continue
             self.shapes[owner, drawn] += 1
-            if owner not in main_meshes:
-                main = owner.evaluated_get(depsgraph).evaluated_geometry().mesh
-                main_meshes[owner] = None if main is None else main.as_pointer()
-            own_shape = drawn == owner and obj.type == "MESH" and obj.data.as_pointer() == main_meshes[owner]
-            exported = owner.is_instancer or own_shape and owner.type in EXPORTED
-            if obj.type == "MESH" and not exported and room:
+            if obj.type != "MESH" or owner.is_instancer:
+                continue  # the exporter places the copies of an instancer itself
+            if drawn == owner and owner.type in EXPORTED:
+                if owner not in main_meshes:
+                    geometry = owner.evaluated_get(depsgraph).evaluated_geometry()  # holds the mesh while in use
+                    main_meshes[owner] = geometry.mesh.as_pointer() if geometry.mesh else None
+                if obj.data.as_pointer() == main_meshes[owner]:
+                    continue  # the object's own shape, which the exporter takes
+            if room:
                 if shape not in meshes:
                     meshes[shape] = as_mesh(obj, depsgraph)
                 self.added.setdefault(owner, []).append((drawn, meshes[shape], place))
