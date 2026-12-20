@@ -5281,6 +5281,20 @@ def detect_currency_from_rows(headers: list[str], rows: list[dict[str, Any]]) ->
     return detected_currency_label(" ".join(parts))
 
 
+# What parts a catalogue name from the words after it, or closes a bracket the name opened: spaces and any mark ("/", a
+# dash, a bullet, an arrow) but one that says something. "+" and "&" add a second thing, a bracket or quote opens one,
+# and a sign belongs to its number ("#3", "\u00b15mm", "@ 12 sqm").
+SIGN_OF_A_NUMBER = r"[#~\u2248\u2264\u2265$\u20ac\u00a3]\s*\d"
+AFTER_NAME_SEPARATORS = rf"(?:(?![+&(\[{{]|[\"'\u201c\u2018\u2019]\w|{SIGN_OF_A_NUMBER}|[\u00d7@\u00b1]\s*\d)[^\w])*"
+
+
+def words_after_catalog_name(name_words: list[str], reference: str, detail: str) -> str:
+    """detail without the catalogue name it starts with, whatever marks either has between and right after its words."""
+    own_marks = re.escape(re.search(r"[^\w\s]*$", reference).group())
+    name = r"\W*".join(re.escape(word) for word in name_words)
+    return re.sub(rf"^\s*{name}(?:{own_marks})?{AFTER_NAME_SEPARATORS}", "", detail, flags=re.IGNORECASE).strip(" -:;,.")
+
+
 def catalog_usage_detail(reference: str, detail: str) -> str:
     reference = clean_customer_quote_line_text(reference)
     detail = clean_customer_quote_line_text(detail)
@@ -5304,7 +5318,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
     lowered_reference = reference.lower()
     lowered_detail = detail.lower()
     if lowered_detail.startswith(lowered_reference):
-        suffix = clean_customer_quote_line_text(detail[len(reference):].strip(" -:;,."))
+        suffix = clean_customer_quote_line_text(re.sub(rf"^{AFTER_NAME_SEPARATORS}", "", detail[len(reference):]).strip(" -:;,."))
         if suffix:
             return suffix
     if reference_key and detail_key.startswith(reference_key):
@@ -5312,8 +5326,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         detail_words = detail_key.split()
         suffix_words = detail_words[len(reference_words):]
         if suffix_words:
-            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"[^\w(\[{]*"
-            suffix = re.sub(suffix_pattern, "", detail, flags=re.IGNORECASE).strip(" -:;,.")
+            suffix = words_after_catalog_name(reference_words, reference, detail)
             if suffix:
                 return clean_customer_quote_line_text(suffix)
     reference_key_without_unit = comparable_catalog_description_key_without_leading_unit(reference)
@@ -5322,8 +5335,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         detail_words = detail_key.split()
         suffix_words = detail_words[len(reference_words):]
         if suffix_words:
-            suffix_pattern = r"^\s*" + r"\W*".join(re.escape(word) for word in reference_words) + r"[^\w(\[{]*"
-            suffix = re.sub(suffix_pattern, "", detail, flags=re.IGNORECASE).strip(" -:;,.")
+            suffix = words_after_catalog_name(reference_words, reference, detail)
             if suffix:
                 return clean_customer_quote_line_text(suffix)
         return ""
@@ -5362,8 +5374,10 @@ BOOTH_SIZE_NUMBER = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
 # "m" is a unit unless a letter, digit, "²" or "^" follows; "8mx9m" still reads 8m by 9m.
 BOOTH_SIZE_LENGTH_UNIT = r"(mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|m(?!(?!x\s*\d)[a-z0-9²^])|met(?:re|er)s?)"
 # A square-metre unit in each form the readers know: "sqm", "sq m", "sq. metres", "sqmetres", "m2", "m²", "m^2",
-# "square metres". The one pattern for reading an area and for rewriting one.
-BOOTH_AREA_UNIT = r"(?:sq\.?\s*m(?:et(?:re|er)s?)?\b|sqm\b|m\s*(?:2|\^2|²)(?!\d)|square\s+met(?:re|er)s?\b)"
+# "square metres". The one pattern for reading an area and for rewriting one. A "2" that stands apart from the "m" is the
+# unit's only at the end of its phrase: "4m 2 open sides" and "4m 2.5m" are a length and then another number.
+BOOTH_AREA_UNIT = (r"(?:sq\.?\s*m(?:et(?:re|er)s?)?\b|sqm\b|m(?:2|\s*\^2|\s*²|\s+2(?![\w./:\-]*\w|\s+\w))(?!\d)"
+                   r"|square\s+met(?:re|er)s?\b)")
 BOOTH_SIZE_PAIR_RE = re.compile(
     # Each unit owns the spaces before it, so no two whitespace runs can trade
     # characters (keeps matching linear on long runs of spaces).
@@ -5373,7 +5387,16 @@ BOOTH_SIZE_PAIR_RE = re.compile(
     rf"(?:\s*(?:x|×|\*|by)\s*{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?)?(?!\d|\.\d)",
     flags=re.IGNORECASE,
 )
-BOOTH_SIZE_AREA_RE = re.compile(rf"(?<![\d.]){BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT}", flags=re.IGNORECASE)
+# A number is read from its first digit: not from the middle of "1.200", "1'200" or a "1 200" held by a fixed space.
+BOOTH_SIZE_NUMBER_START = r"(?<![\d.])(?<!\d['\u2019\u00a0\u2009\u202f])"
+BOOTH_SIZE_AREA_RE = re.compile(rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT}", flags=re.IGNORECASE)
+# The same, also where the unit's "2" stands apart from it before other words ("72 m 2 carpet", "height 4 m 2 open sides"),
+# which the customer text cleaner reads as sqm too. Only the number can tell an area from a length and a count there, so a
+# reader compares it with the booth's area first.
+BOOTH_STATED_AREA_RE = re.compile(
+    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_AREA_UNIT}|(?P<apart>\s+m\s+2)(?!\w))", flags=re.IGNORECASE)
+# In a size field that gives no other size, also "72 m 2 booth" and "72m 2 booth": a "2" that is a word of its own.
+BOOTH_SPACED_AREA_RE = re.compile(rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*m\s+2(?![\w./:\-]*\w)", flags=re.IGNORECASE)
 KNOWN_DETAILS_NUMBER_RE = re.compile(rf"(?<![\d.,]){BOOTH_SIZE_NUMBER}")
 
 
@@ -5414,7 +5437,8 @@ def parse_booth_size_from_text(value: Any) -> dict[str, Any] | None:
     """Read a booth size label such as "10m x 9m", "8000 x 9000 mm" or "93 sqm".
 
     For size fields only: free text with several sizes (Known details) is read by the AI,
-    never here. The first in-range W x D wins, else the first in-range area.
+    never here. The first in-range W x D wins, else the first in-range area, else the first
+    in-range area whose unit stands apart ("72 m 2 booth").
     """
     text = clean_text(value)[:KNOWN_DETAILS_MAX_CHARS]
     if not text:
@@ -5429,7 +5453,7 @@ def parse_booth_size_from_text(value: Any) -> dict[str, Any] | None:
         depth = booth_length_in_metres(match.group(3), match.group(4) or shared_unit)
         if width is not None and depth is not None and booth_size_in_range(width, depth, None):
             return {"booth_width": width, "booth_depth": depth, "booth_area_sqm": round(width * depth, 2)}
-    for match in BOOTH_SIZE_AREA_RE.finditer(text):
+    for match in (*BOOTH_SIZE_AREA_RE.finditer(text), *BOOTH_SPACED_AREA_RE.finditer(text)):
         if any(start <= match.start() < end for start, end in pair_spans):
             continue
         area = parse_float_or_none(match.group(1))
@@ -28043,6 +28067,34 @@ def footprint_quantity_matches(value: Any, area: float) -> bool:
     return quantity is not None and area > 0 and abs(quantity - area) <= BOOTH_FOOTPRINT_MATCH_TOLERANCE * area
 
 
+# The words of a size: a bracket that holds no other word holds a size, not the name of a catalogue item.
+BOOTH_SIZE_WORDS = frozenset((
+    "x by m mm cm metre metres meter meters millimetre millimetres centimetre centimetres sqm sq square "
+    "w d l h wide width deep depth long length high height"
+).split())
+
+
+def states_only_a_size(value: str) -> bool:
+    words = re.findall(r"[^\W\d_]+", re.sub(r"x(?=\s*\d)", " ", value.lower().replace("\u00b2", "2")))
+    return BOOTH_SIZE_WORDS.issuperset(words) and bool(stated_booth_size_pairs(value) or BOOTH_STATED_AREA_RE.search(value))
+
+
+def with_stated_area_replaced(value: str, old_area: float, new_area: float) -> str:
+    """value with each area that is old_area written as new_area in sqm (customer text never says m2). The whole number
+    counts, so "1,200 sqm" is never 200 sqm; "1,72m2" is a "1," and then 72 sqm, and the new area stands apart from it."""
+    pieces: list[str] = []
+    position = 0
+    for match in BOOTH_STATED_AREA_RE.finditer(value):
+        number = match.group(1).replace(",", "")
+        if re.match(r"0\d", number) or format_dimension(float(number)) != format_dimension(old_area):
+            continue
+        before, after = value[position:match.start()], value[match.end():match.end() + 1]
+        pieces.extend((before, " " if re.search(r"\d,$", before) else "", f"{format_dimension(new_area)} sqm",
+                       " " if after.isalnum() else ""))
+        position = match.end()
+    return "".join((*pieces, value[position:]))
+
+
 def rescaled_footprint_text(
     value: Any, old_area: float, new_area: float, new_size: str, height_separator: str, names: tuple[str, ...] = (),
 ) -> Any:
@@ -28050,24 +28102,71 @@ def rescaled_footprint_text(
     new_size; a bracketed catalogue reference stays, and so does a width x depth inside the row's catalogue names."""
     if not isinstance(value, str):
         return value
+
     reference = bracketed_catalog_reference_parts(value)
-    if reference:
+    if reference and not ("]" in reference[0] and states_only_a_size(reference[0])):  # "[8m x 9m] [72 sqm]" names nothing.
         name, detail = reference
-        if not detail:
+        sizes = (old_area, new_area, new_size, height_separator, names)
+        if states_only_a_size(name) and name not in names:
+            # "[8m x 9m] - grey carpet" opens with a size. It keeps its square brackets, so it is matched as it was drafted.
+            name = rescaled_footprint_text(name, *sizes)
+            if not detail and name == f"{format_dimension(new_area)} sqm":
+                name = f"({name})"  # Taken as the count, the bracket's only words would leave "sqm".
+        elif not detail:
             return value
-        return f"[ {name} ] - {rescaled_footprint_text(detail, old_area, new_area, new_size, height_separator, names)}"
+        return f"[ {name} ] - {rescaled_footprint_text(detail, *sizes)}" if detail else f"[ {name} ]"
     prefix = leading_quantity_prefix(value)
     prefix = prefix if prefix and footprint_quantity_matches(prefix["quantity"], old_area) else None
     lead = f"{format_dimension(new_area)} {prefix['unit']}" if prefix else ""
-    applied = f"{format_dimension(new_area)} sqm"
-    # A stated area of the old size takes the new one, written in sqm (customer text never says m2), apart from a "1,".
-    pattern = rf"(\d,)?(?<![\d.]){re.escape(format_dimension(old_area))}(?:\.0+)?\s*{BOOTH_AREA_UNIT}"
-    text = re.sub(pattern, lambda match: f"{match.group(1)} {applied}" if match.group(1) else applied,
-                  prefix["text"] if prefix else value, flags=re.IGNORECASE)
+    text = with_stated_area_replaced(prefix["text"] if prefix else value, old_area, new_area)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
     words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
         footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))
-    return booth_size_said_once(f"{lead} {words}".strip() if prefix else words, new_size, new_area)
+    # Did the words open with a size the server does not read as a count: "8m x 9m", "(8m x 9m)" or "72m2"?
+    opened = words.lstrip(" ([{")
+    size_led = opened.startswith(WRITTEN_SIZE_MARK) or not prefix and text != value and opened.startswith(f"{format_dimension(new_area)} sqm")
+    said = booth_size_said_once(f"{lead} {words}".strip() if prefix else words, new_size, new_area)
+    return booth_size_start_without_a_loose_joiner(said, new_size, new_area, size_led=size_led)
+
+
+# What joins a size to the words after it. The server takes a count off the start of a line with the marks in COUNT_MARKS
+# and an "of" (`leading_quantity_prefix`); any other joiner would be left in front, joining nothing. An article or the
+# sign of a number ("#3 finish") is no joiner: it belongs to the words after it.
+COUNT_MARKS = r"[\s:;,\-.]*"
+SIZE_JOINERS = (rf"(?:\s*(?:(?:(?!{SIGN_OF_A_NUMBER})[^\w\s(\[{{)\]}}\"'\u201c\u2018])+"
+                r"|(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b))+\s*")
+# Joiners that only part two wordings of one size ("8m x 9m / 72 sqm"), or a size from its line ("8m x 9m \u2013 carpet").
+REPEATED_SIZE_JOINERS = r"(?:[\s:;,\-.=/|@*\u00d7\u2012-\u2015\u2212]|x\b|by\b)+"
+SIZE_SEPARATORS = r"[\s:;,\-.=|\u2012-\u2015\u2212]+"
+
+
+def booth_size_start_without_a_loose_joiner(text: str, size: str, area: float, *, size_led: bool) -> str:
+    """text so that its start never reads "/ carpet" or "for carpet" once the server takes the new area off as the count.
+
+    "96 sqm / 96 sqm carpet" says the area once and "96 sqm & 8m x 12m carpet" loses the "&". Where the words themselves
+    opened with a width x depth (size_led), a joiner that says something keeps its size: "(96 sqm) + ramp", not "+ ramp".
+    """
+    written = rf"{re.escape(format_dimension(area))} sqm"
+    opens = re.compile(rf"({written})({SIZE_JOINERS})", re.IGNORECASE)
+    repeats = re.compile(rf"(?:({written})|{re.escape(size)})(?!\w)", re.IGNORECASE)
+    start = 0
+    while True:
+        opening = opens.match(text, start)
+        if not opening or re.fullmatch(COUNT_MARKS, opening.group(2)):
+            return text[start:]
+        joiner = opening.group(2)
+        again = repeats.match(text, opening.end())
+        if not again or size_led and not re.fullmatch(REPEATED_SIZE_JOINERS, joiner, re.IGNORECASE):
+            break
+        if not again.group(1):
+            return f"{opening.group(1)} {text[opening.end():]}"
+        start = opening.end()  # The area is said again: the line starts at the second one.
+    text, rest = text[start:], text[opening.end():]
+    if not size_led or not re.search(r"\w", rest):
+        return text
+    if re.fullmatch(SIZE_SEPARATORS, joiner) and not rest[:1].isdigit():
+        return f"{opening.group(1)} {rest}"
+    return f"({opening.group(1)}){text[len(opening.group(1)):]}"
 
 
 def row_text_measurement(value: Any) -> dict[str, Any] | None:
@@ -28076,10 +28175,19 @@ def row_text_measurement(value: Any) -> dict[str, Any] | None:
     return leading_quantity_prefix((reference[1] or reference[0]) if reference else value)
 
 
+BOOTH_SIZE_TIMES = r"(?:x|\u00d7|\*|by)"
+BOOTH_SIDE_NAME = r"(?:w|d|l|wide|width|deep|depth|long|length)\b"
 BOOTH_STATED_PAIR_RE = re.compile(
-    rf"(?:\b[wdl]\s*)?(?<![\d.]){BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?(?:\s*\(?(?:w|d|l|wide|width|deep|depth|long|length)\b\)?)?"
-    rf"\s*(?:x|\u00d7|\*|by)\s*(?:[wdl]\s*)?"
-    rf"{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?(?:\s*\(?(?:w|d|l|wide|width|deep|depth|long|length)\b\)?)?(?!\d|\.\d)",
+    rf"(?:\b[wdl]\s*)?{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
+    # What a side is called goes with the size, in both its brackets or in none: "(8m W x 9m D)" keeps its own ")".
+    rf"(?P<named>\s*(?:\(\s*{BOOTH_SIDE_NAME}\s*\)|{BOOTH_SIDE_NAME}))?"
+    rf"\s*{BOOTH_SIZE_TIMES}\s*(?:[wdl]\s*)?"
+    rf"{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
+    rf"(?:\s*(?:\(\s*{BOOTH_SIDE_NAME}(?:\s*{BOOTH_SIZE_TIMES}\s*{BOOTH_SIDE_NAME})?\s*\)"
+    # "8m x 9m L-shaped": the second side has a name only where the first one does, or where no other word joins it.
+    rf"|{BOOTH_SIDE_NAME}(?:\s*{BOOTH_SIZE_TIMES}\s*{BOOTH_SIDE_NAME}(?!-\w|\s*\d))?(?(named)|(?!-\w))))?"
+    # The size ends with its last number or word: "8 x 9kg", "8 x 9%" and "8m x 9.5" are read whole or not at all.
+    rf"(?!\d|\.\d|\s*%)(?=\s*{BOOTH_AREA_UNIT}|x\s*\d|[\W_]|$)",
     flags=re.IGNORECASE,
 )
 # "booth footprint of 6m x 6m" and "6m x 6m booth" state the booth's size; "6m x 6m truss" states the truss.
@@ -28094,9 +28202,10 @@ def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
     for match in BOOTH_STATED_PAIR_RE.finditer(value):
         if booth_size_pair_continues_earlier(value, match.start()):
             continue
-        unit = match.group(4) or match.group(2) or ""
-        width = booth_length_in_metres(match.group(1), match.group(2) or unit)
-        depth = booth_length_in_metres(match.group(3), match.group(4) or unit)
+        width_number, width_unit, _named, depth_number, depth_unit = match.groups()
+        unit = depth_unit or width_unit or ""
+        width = booth_length_in_metres(width_number, width_unit or unit)
+        depth = booth_length_in_metres(depth_number, depth_unit or unit)
         if width is not None and depth is not None:
             pairs.append((match.start(), match.end(), width * depth))
     return pairs
@@ -28160,6 +28269,8 @@ def with_booth_size_pairs_replaced(
         pieces.extend((value[position:start].replace(WRITTEN_SIZE_MARK, ""), WRITTEN_SIZE_MARK, size))
         unit = BOOTH_PAIR_AREA_UNIT_RE.match(value, end)
         position = unit.end() if unit else end
+        if unit and value[position:position + 1].isalnum():
+            pieces.append(" ")  # "8m x 9m\u00b2carpet"
         height = BOOTH_PAIR_HEIGHT_RE.match(value, position)
         if height:
             pieces.append(height_separator)
@@ -28198,8 +28309,10 @@ def applied_booth_profile_text(value: Any, staff: dict[str, Any], ai_area: float
     sides = stated_booth_size_pairs(text)
     pieces: list[str] = []
     position = 0
-    for match in BOOTH_SIZE_AREA_RE.finditer(text):
+    for match in BOOTH_STATED_AREA_RE.finditer(text):
         stated = parse_float_or_none(match.group(1).replace(",", ""))
+        if match.group("apart") and not (ai_area and footprint_quantity_matches(stated, ai_area)):
+            continue  # "height 4 m 2 open sides"
         wrong = contradicts(stated, text, match.start(), match.end())
         if not wrong and any(start <= match.start() < end for start, end, _area in sides):
             continue  # "2m x 1m2" states another object's sides, not an area.
@@ -28363,6 +28476,59 @@ def staff_booth_rescale_note(rescale: Any, staff_kept: int = 0) -> str:
     )
 
 
+# An area unit the customer text cleaner does not read: right after its number ("72m2", "72sq m"), or "m\u00b2" anywhere.
+UNREAD_AREA_UNIT_RE = re.compile(
+    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?P<space>\s*)(?P<unit>m(?:2|\s*\^2|\s*\u00b2)|sq\.?\s*m)(?!\w)", re.IGNORECASE)
+
+
+def with_areas_in_sqm(parsed: dict[str, Any], catalog_lookup: Mapping[str, dict[str, Any]], ai_area: float | None) -> dict[str, Any]:
+    """An AI draft whose lines and rows state their areas in sqm: "Raised floor (72m2)" reads "Raised floor (72sqm)".
+
+    Only the unit is written anew. The number, the spaces and so the words the server matches and counts stay as the AI
+    wrote them, and so does an area written that way in the pricing reference, where it can be part of an item's name.
+    In a booth profile line "height 4 m 2 open sides" becomes "4m 2 open sides", which the cleaner does not read as 4 sqm.
+    """
+    def units(text: str) -> set[str]:
+        return {re.sub(r"\s", "", match.group()).casefold() for match in UNREAD_AREA_UNIT_RE.finditer(text)}
+
+    def texts(value: Any) -> Iterable[str]:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, (list, tuple)):
+            for entry in value:
+                yield from texts(entry)
+
+    entries = [(entry, key) for entry in (
+        *(line for section in parsed.get("quote_basis_sections") or [] if isinstance(section, dict)
+          for line in section.get("lines") or []), *(parsed.get("line_items") or []))
+        if isinstance(entry, dict) and entry.get("note") is not True  # A note keeps its words: no quote shows it.
+        for key in ("text", "line", "description") if isinstance(entry.get(key), str)]
+    stated = set().union(*(units(entry[key]) for entry, key in entries))
+    named = {unit for item in catalog_lookup.values() for text in texts(list(item.values())) for unit in units(text)} if stated else set()
+
+    def in_sqm(text: str) -> str:
+        pairs = stated_booth_size_pairs(text)
+
+        def written(match: re.Match[str]) -> str:
+            own = re.sub(r"\s", "", match.group()).casefold()
+            if own in named or any(start <= match.start() < end for start, end, _area in pairs):
+                return match.group()  # "2m x 1m2" states two sides.
+            return f"{match.group(1)}{match.group('space')}sqm"
+
+        return UNREAD_AREA_UNIT_RE.sub(written, text)
+
+    def length_and_count(match: re.Match[str]) -> str:
+        if not match.group("apart") or ai_area and footprint_quantity_matches(match.group(1), ai_area):
+            return match.group()
+        return f"{match.group(1)}m 2"
+
+    for entry, key in entries:
+        entry[key] = in_sqm(entry[key])
+        if entry.get("booth_profile") is True:
+            entry[key] = BOOTH_STATED_AREA_RE.sub(length_and_count, entry[key])
+    return parsed
+
+
 def quote_basis_sections_with_dimension_notes(sections: list[dict[str, Any]], notes: list[str]) -> list[dict[str, Any]]:
     """Add booth-size Confirm reminders without touching any existing row."""
     notes = [note for note in dict.fromkeys(clean_text(note) for note in notes) if note]
@@ -28420,6 +28586,7 @@ def normalize_ai_draft(
         if has_payload_context
         else {}
     )
+    parsed = with_areas_in_sqm(parsed, catalog_lookup, parse_float_or_none(dimensions.get("booth_area_sqm")))
     if has_payload_context:
         staff_dimensions, staff_problem, staff_proposal = staff_booth_dimensions(parsed, payload)
         if staff_proposal:

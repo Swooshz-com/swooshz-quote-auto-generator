@@ -207,6 +207,8 @@ class AppliedBoothSizeTextTest(unittest.TestCase):
         self.assertEqual(restated("Booth 6m x 6m, 36 m2"), "Booth 8m x 9m, 72 sqm")
         self.assertEqual(restated("Booth 72m2, 2 open sides"), "Booth 72 sqm, 2 open sides")
         self.assertEqual(restated("Corner booth with a 2m x 1m2 counter"), "Corner booth with a 2m x 1m2 counter")
+        # PR 641 G2 L3: a count after a length is not an area.
+        self.assertEqual(restated("Booth 6m x 6m, height 4 m 2 open sides"), "Booth 8m x 9m, height 4 m 2 open sides")
 
     def test_an_area_only_staff_size_is_said_once_and_in_sqm(self):
         # PR 622 G2 L3: "Booth 6m x 6m, 36 m2" read "Booth 93 sqm, 93 m2".
@@ -220,6 +222,22 @@ class AppliedBoothSizeTextTest(unittest.TestCase):
             "-6m x 6m booth footprint, 36 m2": "- 93 sqm booth footprint, 93 sqm",
             # Words between the two keep both.
             "Booth footprint 6m x 6m, totalling 36 m2": "Booth footprint 93 sqm, totalling 93 sqm",
+        }
+        shown, rows = self.applied(*texts)
+        self.assertEqual(shown, list(texts.values()))
+        self.assertFalse([row_id for row_id in rows if row_id.startswith("extra-")], "a booth profile line became a quote row")
+
+    def test_a_count_after_a_length_is_not_an_area(self):
+        # PR 641 G2 L3: "height 4m 2 open sides" read "height 93 sqm open sides".
+        texts = {
+            "Booth size 6m x 6m, height 4m 2 open sides": "Booth size 93 sqm, height 4m 2 open sides",
+            "Booth size 6m x 6m, height 4 m 2 open sides": "Booth size 93 sqm, height 4m 2 open sides",
+            "Booth footprint 6m x 6m, height 4m 2-side corner": "Booth footprint 93 sqm, height 4m 2-side corner",
+            "Booth footprint 36 m2, height 4m 2.5m deep": "Booth footprint 93 sqm, height 4m 2.5m deep",
+            # The booth's own area, and a "2" that ends its phrase, are still areas.
+            "Booth size 36 m 2 corner": "Booth size 93 sqm corner",
+            "Booth size (6m W x 6m D), area 36m 2": "Booth size (93 sqm), area 93 sqm",
+            "Booth footprint 1,036 sqm, corner": "Booth footprint 93 sqm, corner",
         }
         shown, rows = self.applied(*texts)
         self.assertEqual(shown, list(texts.values()))

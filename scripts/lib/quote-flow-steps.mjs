@@ -3,6 +3,7 @@
 // them with the screen and with what a customer reads in the two files.
 import { assert } from "./synthetic-quote-run.mjs";
 import { spawnCollect } from "./artifact-checks.mjs";
+import { signIn } from "../internal-password-browser-test.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -12,16 +13,24 @@ const python = process.env.PYTHON || (process.platform === "win32" ? "python" : 
 const reader = fileURLToPath(new URL("../read_quote_files.py", import.meta.url));
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const money = (value) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
-// Everything in a quote's files but its header, project number, payment terms and prices. A file that holds anything else,
-// an internal cost or a note say, fails. Each page of the price table repeats the currency.
-const restOfFile = (kind, { notes }, tablePages) => [
+export const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
+// What stands below the totals and payment terms, in the order it is read: from left to right, then down.
+const closingWords = ({ notes }) => [
+  "The above quote excludes:", "Organiser Admin Fees", "Power sockets which can be directly ordered with connection fees with the organiser",
+  "Connection fees for electrical fittings", "Note:", ...notes.map((note, index) => `${index + 1}.00 ${note}`),
+  "Synthetic Quote Company", "We accept the quotation amount and the terms", "_".repeat(29), "_".repeat(37),
+  "Synthetic Signatory", "Person in charge", "Synthetic Title", "Company name & stamp", "Date:", "Date:",
+].join(" ");
+// Where the Standard quote template puts the logo on every page: from the corner of row 2 of column 9, its shape kept, as
+// large as a box of 47.8 by 18.1 mm holds it. Here in points.
+const STANDARD_LOGO = { column: 9, row: 2, box: [135.5, 51.3] };
+// A file's own bytes: their number and SHA-256.
+export const fingerprint = (bytes) => [bytes.length, createHash("sha256").update(bytes).digest("hex")];
+const allNear = (actual, expected, by) => actual.length === expected.length && actual.every((value, index) => Math.abs(value - expected[index]) <= by[index]);
+// Everything else in a quote's files but its header, project number, payment terms and prices. A file that holds anything
+// more, an internal cost or a note say, fails. Each page of the price table repeats the currency.
+const restOfFile = (kind, tablePages) => [
   "Synthetic Quote Company | Singapore", ...Array(tablePages).fill("SGD"),
-  "The above quote excludes:", "Organiser Admin Fees", "Connection fees for electrical fittings",
-  "Power sockets which can be directly ordered with connection fees with the organiser",
-  "Note:", ...notes.map((note, index) => `${index + 1}.00 ${note}`),
-  "Synthetic Quote Company", "_".repeat(29), "Synthetic Signatory", "Synthetic Title", "Date:",
-  "We accept the quotation amount and the terms", "_".repeat(37), "Person in charge", "Company name & stamp", "Date:",
   ...(kind === "xlsx" ? ["Swooshz Quote Generator", "Swooshz Quote Generator"] : []), // the workbook's own properties
 ];
 // The words of one list that the other does not have. Files are compared by word, as PDF writers break lines differently.
@@ -59,10 +68,11 @@ export class QuoteFlow {
     this.files = 0;
   }
 
-  // Carry on in a newly opened browser.
+  // Carry on in a newly opened browser, at an address of its own: the server takes 30 quote saves a minute from each.
   async openBrowser() {
     await this.page.context().close();
-    this.page = await this.run.signedInPage();
+    this.browsers = (this.browsers || 0) + 1;
+    this.page = await this.run.signedInPage({ address: `198.51.100.${this.browsers}` });
   }
 
   async idle() {
@@ -241,8 +251,8 @@ export class QuoteFlow {
   }
 
   // The whole quote: the screen, the saved quote, then the Excel and PDF made from it, hold the same rows, amounts and totals.
-  // expected also has details (what was typed for the customer, see buildToBasis), pages (the printed pages) and tablePages
-  // (those the price table runs over, 1 if left out).
+  // expected also has details (what was typed for the customer, see buildToBasis), pages (the printed pages), tablePages
+  // (those the price table runs over, 1 if left out) and logo (its place in the quote template, Standard's if left out).
   async checkQuote(expected) {
     await this.checkOutput(expected);
     for (const [kind, open] of [["xlsx", () => this.excel()], ["pdf", () => this.pdf()]]) {
@@ -253,7 +263,7 @@ export class QuoteFlow {
   }
 
   // One file as the customer reads it, each cell on its own: a position never runs into the quantity beside it.
-  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1 }) {
+  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1, logo = STANDARD_LOGO }) {
     const name = kind === "xlsx" ? "Excel" : "PDF";
     same(read.unexpected, [], `the ${name} file holds something the app never puts there`);
     const amount = (value) => {
@@ -271,7 +281,7 @@ export class QuoteFlow {
     const totals = [["Total", subtotal], ["GST 9%", tax], ["Total including GST", total]];
     same(read.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, "SGD"]), `the ${name} file does not hold the expected totals`);
     if (kind === "xlsx") {
-      same(read.logos, [this.run.logo], "the Excel file does not hold the company's logo alone");
+      same(read.logos, [this.run.logo.sha256], "the Excel file does not hold the company's logo alone");
       same(read.totals.map((row) => row.covers), [positions, ["Total"], ["Total", "GST 9%"]], "an Excel total's formula does not cover every row");
       same(read.totals.map((row) => amount(row.recalculated)), [subtotal, tax, total], "an Excel total's formula gives another amount");
     }
@@ -282,9 +292,33 @@ export class QuoteFlow {
     same(read.terms.map(([number, lines], index) => [number, unwrapped(lines, details.terms[index])]),
       details.terms.map((term, index) => [`${index + 1}.00`, term]), `the ${name} file does not hold the payment terms`);
     same(read.pages, pages, `the ${name} file does not have the expected pages`);
+    // Excel prints a PDF on this computer's own paper; LibreOffice, live's printer, keeps the workbook's.
+    if (read.printer !== "Excel") same(read.paper, "A4 portrait", `the ${name} file is not on A4 paper`);
+    this.checkLogo(kind, read, logo);
+    same(unwrapped(read.closing, closingWords(details)), closingWords(details), `the ${name} file does not hold the exclusions, notes and names in their places`);
     const found = read.other.map(String);
-    const rest = restOfFile(kind, details, tablePages);
+    const rest = restOfFile(kind, tablePages);
     same({ extra: missingFrom(found, rest), missing: missingFrom(rest, found) }, { extra: [], missing: [] }, `the ${name} file holds what a customer should not see, or misses something`);
+  }
+
+  // Every page shows the logo once, where the quote template puts it, and as large.
+  checkLogo(kind, read, { column, row, box }) {
+    const { width, height } = this.run.logo;
+    const scale = Math.min(box[0] / width, box[1] / height);
+    const size = [width * scale, height * scale];
+    const pages = read.logo_places.map((place) => place.page);
+    const places = read.logo_places.map((place) => kind === "xlsx" ? [place.column, place.row, ...place.shift, ...place.size] : place.box);
+    let wanted = [column, row, 0, 0, ...size], by = [0, 0, 0, 0, 0.2, 0.2];
+    if (kind === "pdf") {
+      // The PDF is the sheet made smaller to fit the paper. The customer's name in row 6 and the table's headings in row 20 tell
+      // how much; the logo's column starts 1.084 table widths from the table's left edge. Excel prints pictures a little smaller.
+      const [customer, headings] = read.lines_down, [left, right] = read.table;
+      const rowHeight = (headings - customer) / 14, shrunk = rowHeight / 18.7;
+      wanted = [left + 1.084 * (right - left), headings - (20.5 - row) * rowHeight, ...size.map((side) => side * shrunk)];
+      by = [8, 8, 0.1 * wanted[2], 0.1 * wanted[3]];
+    }
+    assert(pages.length === read.pages && pages.every((page, index) => page === index + 1) && places.every((place) => allNear(place, wanted, by)),
+      `the ${kind === "xlsx" ? "Excel" : "PDF"} file does not show the logo where the quote template puts it, on every page`, { pages, places, wanted });
   }
 
   // An admin, in a browser of their own, changes one cost in Settings, Pricing Reference, Manage.
@@ -345,5 +379,53 @@ export class QuoteFlow {
     const card = this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`);
     same([await card.locator(".dashboard-session-subtotal").innerText(), await card.locator(".dashboard-session-total").innerText()],
       ["SGD " + subtotal, "SGD " + total], "the Dashboard does not show the quote's totals");
+  }
+
+  // The files the server keeps with the quote: [name, length and SHA-256 of the bytes it stored], not the size the browser gave it.
+  async savedFiles() {
+    const response = await this.page.request.get(`${this.run.server.baseUrl}/api/quote-sessions/${await this.quoteId()}`);
+    return (await response.json()).quote_session.draft_files.map((file) => [file.name, ...fingerprint(Buffer.from(file.data_url.split(",")[1], "base64"))]);
+  }
+
+  async loaded() {
+    await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+  }
+
+  async refresh() {
+    await this.page.reload();
+    await this.loaded();
+  }
+
+  async signInAgain() {
+    await signIn(this.page, this.run.server.baseUrl);
+    await this.loaded();
+  }
+
+  // The same quote in a second browser, as another computer sees it, while this one stays open.
+  async secondBrowser(quoteId) {
+    const other = new QuoteFlow(this.run, await this.run.signedInPage({ address: "203.0.113.2" }));
+    await this.run.openDashboardQuote(other.page, quoteId);
+    await this.run.openPanel(other.page, "output");
+    return other;
+  }
+
+  // Download Excel or View PDF on a quote that another browser has changed since: no file, and the message that says so.
+  async fileRefused(button) {
+    const files = [];
+    const note = (download) => files.push(download.suggestedFilename());
+    this.page.on("download", note);
+    await this.page.locator(button).click();
+    await this.page.locator("#reopenQuoteButton").waitFor({ state: "visible", timeout: 60000 });
+    this.page.off("download", note);
+    same([await this.page.locator("#excelGeneratingTitle").innerText(), await this.page.locator("#sideViewPdfButton").getAttribute("href"), files],
+      ["Quote not saved", "#", []], "a quote changed in another browser still gives its files");
+  }
+
+  // An admin saves a quote template and makes it the one every quote uses.
+  async useTemplate(definition) {
+    const route = "/api/settings/quote-templates";
+    const saved = await this.run.api(this.page, "POST", route, { definition });
+    const chosen = await this.run.api(this.page, "POST", route + "/default", { template_id: saved.body.template?.id });
+    same([saved.status, chosen.status], [200, 200], "the quote template was not saved as the default");
   }
 }
