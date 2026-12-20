@@ -90,6 +90,12 @@ function dashboardCommercialsFromState() {return {};}
 function collectTaxDetails() {return {rate: 0};}
 function selectedPricingReferenceTax() {return {rate: 0};}
 function selectedPricingReferenceCurrency() {return "SGD";}
+function setQuoteCurrencyControls() {}
+function quoteCommercialFieldIsTouched() {return false;}
+// Taking a changed reference's currency and tax is covered by the rendered customer summary test; here they never change.
+function takePricingReferenceTax() {return false;}
+function takePricingReferenceTaxToGoOn() {return false;}
+function takePricingReferenceCurrency() {return false;}
 function collectQuoteCurrency() {return "SGD";}
 function collectQuoteExchangeRate() {return 1;}
 function collectRichTextDetails() {return {};}
@@ -180,7 +186,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "currentPricingReference", "pricingReferenceSelectionFromValue", "pricingReferenceFromSelectionValue",
   "pricingReferenceSelectValue", "pendingPricingReferenceSelection", "pendingPricingReferenceSelectionChanged",
   "applyPendingPricingReferenceSelection", "resetPendingPricingReferenceSelection", "handleProfileSelectionChange",
-  "quoteCommercialReviewRequired", "clearQuoteCommercialReview", "clearGeneratedQuoteState", "setDownloadFiles",
+  "quoteCommercialReviewRequired", "quoteCommercialSnapshotPricingBasis", "clearQuoteCommercialReview", "clearGeneratedQuoteState", "setDownloadFiles",
   "quoteDraftHasAiAnalysis", "quoteDraftHasOutputState", "quoteHasDerivedResults", "quoteDependencyChangesForNext",
   "quoteDependencyChangeCopy", "hideQuoteDependencyConfirmModal", "cancelQuoteDependencyChange", "requestQuoteDependencyChangeConfirmation",
   "confirmQuoteDependencyChange", "missingCustomerFields", "customerDetailsBlockReason",
@@ -189,7 +195,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "quoteSessionDraftIsConfirmed", "saveCurrentQuoteSession",
   "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
   "validQuoteDraftVersion", "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen",
-  "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
+  "quoteHasRows", "saveQuoteSessionDraftState", "quoteSessionDraftStateCanSave", "quoteSessionSaveFailureFrom",
   "markQuoteSessionDraftSaveStartedAfterCustomerStep", "quoteSessionDraftReachedCustomerStep",
   "quoteCommercialStrictDataEqual", "customerStepCheckpointForCurrent", "customerStepCheckpointWithAddedFieldDefaults",
   "customerStepCheckpointIsCurrent",
