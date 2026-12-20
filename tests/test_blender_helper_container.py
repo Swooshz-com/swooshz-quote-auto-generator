@@ -432,7 +432,8 @@ class BlenderHelperContainerTests(unittest.TestCase):
         measured = {"comp__50__floor": (6.0, 3.0, 0.05), "comp__51__seat": (0.4, 0.6, 0.1),
                     "comp__52__back": (0.4, 0.1, 0.5), "comp__53__turned": (0.6, 0.4, 0.6), "comp__55__nested": chair,
                     "comp__56__tag": (0.2, 0.2, 0.2)}
-        parts = {50: (6.0, 3.0, 0.05), 51: chair, 53: (0.6, 0.4, 0.6), 55: chair, 56: (0.2, 0.2, 0.2)}
+        # The app reads the tag as part of the copy it hangs from, 2 m away: x 4.7 to 5.3, y -0.2 to 2.1, z 0 to 1.
+        parts = {50: (6.0, 3.0, 0.05), 51: chair, 53: (0.6, 2.3, 1.0), 55: chair}
         green = {}
         for name, scale in (("copies.blend", 1.0), ("copies_cm.blend", 0.01)):
             with self.subTest(name):
