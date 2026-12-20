@@ -5283,16 +5283,54 @@ def detect_currency_from_rows(headers: list[str], rows: list[dict[str, Any]]) ->
 
 # What parts a catalogue name from the words after it, or closes a bracket the name opened: spaces and any mark ("/", a
 # dash, a bullet, an arrow) but one that says something. "+" and "&" add a second thing, a bracket or quote opens one,
-# and a sign belongs to its number ("#3", "\u00b15mm", "@ 12 sqm").
+# and a sign belongs to its number ("#3", "\u00b15mm", "@ 12 sqm"), as does a "<" or ">" that is no end of an arrow ("<5mm", not
+# "-> 12 sqm").
 SIGN_OF_A_NUMBER = r"[#~\u2248\u2264\u2265$\u20ac\u00a3]\s*\d"
-AFTER_NAME_SEPARATORS = rf"(?:(?![+&(\[{{]|[\"'\u201c\u2018\u2019]\w|{SIGN_OF_A_NUMBER}|[\u00d7@\u00b1]\s*\d)[^\w])*"
+COMPARED_NUMBER = r"(?:<|(?<![-=<>~\u2010-\u2015\u2212])>)=?\s*[#~\u2248$\u20ac\u00a3]?\s*\.?\d"
+AFTER_NAME_SEPARATORS = (rf"(?:(?![+&(\[{{]|[\"'\u201c\u2018\u2019]\w|{SIGN_OF_A_NUMBER}|{COMPARED_NUMBER}"
+                         r"|[\u00d7@\u00b1]\s*\d)[^\w])*")
+
+
+def catalog_name_pattern(name_words: list[str]) -> str:
+    """The name in a line, whatever marks stand between its words, with a plural "s" of its own. A longer last word is not
+    the name's, so it stays whole: "carpet tilework" leaves "tilework", not "work"."""
+    *words, last = map(re.escape, name_words)
+    start = "".join(rf"{word}\W*" for word in words)
+    return rf"{start}(?:{last}s?(?!\w)|(?={last}\w))"
 
 
 def words_after_catalog_name(name_words: list[str], reference: str, detail: str) -> str:
     """detail without the catalogue name it starts with, whatever marks either has between and right after its words."""
     own_marks = re.escape(re.search(r"[^\w\s]*$", reference).group())
-    name = r"\W*".join(re.escape(word) for word in name_words)
-    return re.sub(rf"^\s*{name}(?:{own_marks})?{AFTER_NAME_SEPARATORS}", "", detail, flags=re.IGNORECASE).strip(" -:;,.")
+    name = rf"^\s*{catalog_name_pattern(name_words)}(?:{own_marks})?{AFTER_NAME_SEPARATORS}"
+    return re.sub(name, "", detail, flags=re.IGNORECASE).strip(" -:;,.")
+
+
+def words_around_catalog_name(reference: str, detail: str) -> str:
+    """The words around a catalogue name behind a size, "(72 sqm) grey" of "(72 sqm) synthetic carpet tile grey". The size
+    is no part of the name, also where the name starts with the unit its number counts. Only the name goes, as the words
+    left are read as evidence for or against the match. "" where they say no more than the size, or no size is there."""
+    name_key = comparable_catalog_description_key_without_leading_unit(reference)
+    unit = r"\W+".join(map(re.escape, comparable_catalog_description_key(reference).removesuffix(name_key).split()))
+    own_unit = rf"(?:(?<!\d\s){unit}\W+)?" if unit else ""
+    found = re.search(rf"(?<!\w){own_unit}{catalog_name_pattern(name_key.split())}", detail, re.IGNORECASE) if name_key else None
+    if not found:
+        return ""
+    before, after = detail[:found.start()], detail[found.end():]
+    counted = unit and re.search(rf"\d\s*{unit}\W*$", before, re.IGNORECASE)
+    size_ends = [end for _start, end, _area in stated_booth_size_pairs(before)] + [area.end() for area in BOOTH_STATED_AREA_RE.finditer(before)]
+    if not counted and not states_only_a_size(before) and (not size_ends or re.search(r"\w", before[max(size_ends):])):
+        return ""
+    before = re.sub(r"[^\w()\[\]{}\"'\u201d\u2019\u00b2+&]+$", "", before)
+    if re.search(r"[+&(\[{]$", before):
+        after = re.sub(r"^[\s:;,.\-/]+", "", after)
+    left = re.sub(r"\(\s*\)|\[\s*\]|\{\s*\}", "", f"{before}{'' if re.match(r'[)\]},;:.]', after) else ' '}{after}").strip(" -:;,.")
+    if not re.search(r"\w", after):
+        left = re.sub(r"[^\w)\]}\"'\u201d\u2019\u00b2]+$", "", left)  # With no words after the name, a "+" in front of it joins nothing.
+    only_the_count = re.fullmatch(rf"[\W\d]*(?:{unit})?\W*", left, re.IGNORECASE)
+    if only_the_count or states_only_a_size(left) and not re.search(r"\bh(?:eight|igh)?\b", left, re.IGNORECASE):
+        return ""
+    return clean_customer_quote_line_text(left)
 
 
 def catalog_usage_detail(reference: str, detail: str) -> str:
@@ -5317,7 +5355,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         return detail
     lowered_reference = reference.lower()
     lowered_detail = detail.lower()
-    if lowered_detail.startswith(lowered_reference):
+    if lowered_detail.startswith(lowered_reference) and not re.match(r"\w\w", detail[len(reference) - 1:]):
         suffix = clean_customer_quote_line_text(re.sub(rf"^{AFTER_NAME_SEPARATORS}", "", detail[len(reference):]).strip(" -:;,."))
         if suffix:
             return suffix
@@ -5340,7 +5378,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
                 return clean_customer_quote_line_text(suffix)
         return ""
     if reference_key and reference_key in detail_key:
-        return ""
+        return words_around_catalog_name(reference, detail)
     return detail
 
 
@@ -28127,8 +28165,12 @@ BOOTH_SIZE_WORDS = frozenset((
 
 
 def states_only_a_size(value: str) -> bool:
-    words = re.findall(r"[^\W\d_]+", re.sub(r"x(?=\s*\d)", " ", value.lower().replace("\u00b2", "2")))
-    return BOOTH_SIZE_WORDS.issuperset(words) and bool(stated_booth_size_pairs(value) or BOOTH_STATED_AREA_RE.search(value))
+    pairs = stated_booth_size_pairs(value)
+    rest = value
+    for start, end, _area in reversed(pairs):
+        rest = f"{rest[:start]} {rest[end:]}"
+    words = re.findall(r"[^\W\d_]+", re.sub(r"x(?=\s*\d)", " ", rest.lower().replace("\u00b2", "2")))
+    return BOOTH_SIZE_WORDS.issuperset(words) and bool(pairs or BOOTH_STATED_AREA_RE.search(value))
 
 
 def with_stated_area_replaced(value: str, old_area: float, new_area: float) -> str:
@@ -28183,10 +28225,12 @@ def rescaled_footprint_text(
 
 # What joins a size to the words after it. The server takes a count off the start of a line with the marks in COUNT_MARKS
 # and an "of" (`leading_quantity_prefix`); any other joiner would be left in front, joining nothing. An article or the
-# sign of a number ("#3 finish") is no joiner: it belongs to the words after it.
+# sign of a number ("#3 finish") is no joiner: it belongs to the words after it. Nor is the start of a hyphenated word
+# ("In-fill", "X-stand").
 COUNT_MARKS = r"[\s:;,\-.]*"
+HYPHENATED = r"[-\u2010\u2011]\w"
 SIZE_JOINERS = (rf"(?:\s*(?:(?:(?!{SIGN_OF_A_NUMBER})[^\w\s(\[{{)\]}}\"'\u201c\u2018])+"
-                r"|(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b))+\s*")
+                r"|(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b(?!" + HYPHENATED + r")))+\s*")
 # Joiners that only part two wordings of one size ("8m x 9m / 72 sqm"), or a size from its line ("8m x 9m \u2013 carpet").
 REPEATED_SIZE_JOINERS = r"(?:[\s:;,\-.=/|@*\u00d7\u2012-\u2015\u2212]|x\b|by\b)+"
 SIZE_SEPARATORS = r"[\s:;,\-.=|\u2012-\u2015\u2212]+"
@@ -28229,32 +28273,62 @@ def row_text_measurement(value: Any) -> dict[str, Any] | None:
 
 BOOTH_SIZE_TIMES = r"(?:x|\u00d7|\*|by)"
 BOOTH_SIDE_NAME = r"(?:w|d|l|wide|width|deep|depth|long|length)\b"
+BOOTH_SIDE_NAMES = rf"(?:[wdl](?=x)|{BOOTH_SIDE_NAME})\s*{BOOTH_SIZE_TIMES}\s*{BOOTH_SIDE_NAME}"  # "W x D", "WxD"
 BOOTH_STATED_PAIR_RE = re.compile(
     rf"(?:\b[wdl]\s*)?{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
     # What a side is called goes with the size, in both its brackets or in none: "(8m W x 9m D)" keeps its own ")".
     rf"(?P<named>\s*(?:\(\s*{BOOTH_SIDE_NAME}\s*\)|{BOOTH_SIDE_NAME}))?"
     rf"\s*{BOOTH_SIZE_TIMES}\s*(?:[wdl]\s*)?"
     rf"{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
-    rf"(?:\s*(?:\(\s*{BOOTH_SIDE_NAME}(?:\s*{BOOTH_SIZE_TIMES}\s*{BOOTH_SIDE_NAME})?\s*\)"
-    # "8m x 9m L-shaped": the second side has a name only where the first one does, or where no other word joins it.
-    rf"|{BOOTH_SIDE_NAME}(?:\s*{BOOTH_SIZE_TIMES}\s*{BOOTH_SIDE_NAME}(?!-\w|\s*\d))?(?(named)|(?!-\w))))?"
+    rf"(?:\s*(?:\(\s*(?:{BOOTH_SIDE_NAMES}|{BOOTH_SIDE_NAME})\s*\)|\[\s*{BOOTH_SIDE_NAMES}\s*\]"
+    # "8m x 9m L-shaped", "8m x 9m wide plank": the second side has a name only where the first one does, or where no other
+    # word joins it; a whole word then ends its phrase.
+    rf"|(?:{BOOTH_SIDE_NAMES}(?!-\w|\s*\d)|{BOOTH_SIDE_NAME})(?(named)|(?!-\w)(?:(?<![a-z]{{4}})|(?=\s*(?:[^\w\s]|$))))))?"
     # The size ends with its last number or word: "8 x 9kg", "8 x 9%" and "8m x 9.5" are read whole or not at all.
     rf"(?!\d|\.\d|\s*%)(?=\s*{BOOTH_AREA_UNIT}|x\s*\d|[\W_]|$)",
     flags=re.IGNORECASE,
 )
+# A side with its name before its number ("width 8m", "W: 8m") or after it, in brackets of its own or not ("8mW", "8m [W]").
+BOOTH_NAMED_SIDE = (
+    rf"(?:(?<![\w\-])(?:width|depth|length|[wdl])(?:\s*[:=])?\s*{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
+    rf"|{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT}|\s*m(?=[wdl]\b|[wdl]x\s*\d))?"
+    rf"\s*(?:[wdl](?=x\s*\d)|{BOOTH_SIDE_NAME}(?!{HYPHENATED})"
+    rf"|\(\s*{BOOTH_SIDE_NAME}\s*\)|\[\s*{BOOTH_SIDE_NAME}\s*\]|\{{\s*{BOOTH_SIDE_NAME}\s*\}}))")
+BOOTH_NAMED_PAIR_RE = re.compile(
+    rf"(?P<first>{BOOTH_NAMED_SIDE})\s*{BOOTH_SIZE_TIMES}\s*(?P<second>{BOOTH_NAMED_SIDE})"
+    rf"(?!\d|\.\d|\s*%)(?=\s*{BOOTH_AREA_UNIT}|x\s*\d|[\W_]|$)", flags=re.IGNORECASE)
 # "booth footprint of 6m x 6m" and "6m x 6m booth" state the booth's size; "6m x 6m truss" states the truss.
 BOOTH_SIZE_STATED_BEFORE_RE = re.compile(
     r"(?:\bfootprint|\b(?:booth|stand|space|floor)(?:\s+(?:size|area|dimensions?|footprint|space))?)(?:\s+(?:of|is|at))?\W*$")
 BOOTH_SIZE_STATED_AFTER_RE = re.compile(r"^\W*(?:booth|stand|space|footprint)\b")
 
 
+def named_booth_side(text: str) -> tuple[str, str, str]:
+    """The number, the unit and the first letter of the name in a BOOTH_NAMED_SIDE; no name has an "m" or "c" in it."""
+    letters = re.sub(r"[^a-z]", "", text.lower())
+    unit = re.search(r"[mc][a-z]*", letters)
+    name = letters[0] if letters[0] in "wdl" else re.search(r"(?:w(?:ide|idth)?|d(?:eep|epth)?|l(?:ong|ength)?)$", letters).group()[0]
+    return re.search(BOOTH_SIZE_NUMBER, text).group(), unit.group() if unit else "", name
+
+
 def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
-    """Each width x depth pair stated in value, as (start, end, area in sqm); "3x3x2.5m" is read once."""
-    pairs = []
+    """Each width x depth pair stated in value, as (start, end, area in sqm); "3x3x2.5m" is read once.
+
+    "8mW" alone can be milliwatts, so a name that touches its unit counts only where both sides have one, and two sides
+    of one name ("8mL x 9mL") are no floor.
+    """
+    found = []
+    for match in BOOTH_NAMED_PAIR_RE.finditer(value):
+        (width_number, width_unit, first), (depth_number, depth_unit, second) = map(named_booth_side, match.group("first", "second"))
+        if first != second:
+            found.append((match, width_number, width_unit, depth_number, depth_unit))
     for match in BOOTH_STATED_PAIR_RE.finditer(value):
-        if booth_size_pair_continues_earlier(value, match.start()):
-            continue
         width_number, width_unit, _named, depth_number, depth_unit = match.groups()
+        found.append((match, width_number, width_unit, depth_number, depth_unit))
+    pairs: list[tuple[int, int, float]] = []
+    for match, width_number, width_unit, depth_number, depth_unit in sorted(found, key=lambda entry: entry[0].start()):
+        if pairs and match.start() < pairs[-1][1] or booth_size_pair_continues_earlier(value, match.start()):
+            continue
         unit = depth_unit or width_unit or ""
         width = booth_length_in_metres(width_number, width_unit or unit)
         depth = booth_length_in_metres(depth_number, depth_unit or unit)
@@ -28265,9 +28339,11 @@ def stated_booth_size_pairs(value: str) -> list[tuple[int, int, float]]:
 
 # An area unit right after a pair ("8m x 9m2", "8 x 9 m2", "8m x 9m sqm") belongs to that pair.
 BOOTH_PAIR_AREA_UNIT_RE = re.compile(rf"\s*{BOOTH_AREA_UNIT}", re.IGNORECASE)
-# What joins a pair to a third measure after it ("6m x 6m x 4m H"); an area there is not one ("6m x 6m * 36 sqm").
+# What joins a pair to a third measure after it ("6m x 6m x 4m H"); an area there is not one ("6m x 6m * 36 sqm"), nor is
+# a count of something ("x2 coats").
 BOOTH_PAIR_HEIGHT_RE = re.compile(
-    rf"\s*(?:x|\u00d7|\*|by)\s*(?=\d)(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})", re.IGNORECASE)
+    rf"\s*(?:x|\u00d7|\*|by)\s*(?=(?:(?:h|height|high)(?:\s*[:=])?\s*)?\d)(?!{BOOTH_SIZE_NUMBER}\s*{BOOTH_AREA_UNIT})"
+    rf"(?!{BOOTH_SIZE_NUMBER}(?![\d.,]*\d)(?!\s*(?:{BOOTH_SIZE_LENGTH_UNIT}|m?h(?:eight|igh)?\b))\s*[a-z])", re.IGNORECASE)
 # Put before a size written over a width x depth, until booth_size_said_once has looked at what stands beside it.
 WRITTEN_SIZE_MARK = "\x00"
 # Marks that can stand between a size and the same size said again. Not "+" or "&": they add a second thing.

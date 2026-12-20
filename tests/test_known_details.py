@@ -922,6 +922,13 @@ class KnownDetailsDraftTest(unittest.TestCase):
             ("Deck [8m wide by 9m deep] in oak", 72): ("Deck [96 sqm] in oak", "Deck [8m x 12m] in oak"),
             ("Deck (size 8m (W) x 9m (D)) in oak", 72): ("Deck (size 96 sqm) in oak", "Deck (size 8m x 12m) in oak"),
             ("Deck 8m x 9m L-shaped", 72): ("Deck 96 sqm L-shaped", "Deck 8m x 12m L-shaped"),
+            # A word that starts the next words is no side of the size; one that ends its phrase is.
+            ("8m x 9m wide plank deck", 72): ("96 sqm wide plank deck", "8m x 12m wide plank deck"),
+            ("Deck 8m x 9m deep pile carpet", 72): ("Deck 96 sqm deep pile carpet", "Deck 8m x 12m deep pile carpet"),
+            ("Deck 8m x 9m, depth 2m store", 72): ("Deck 96 sqm, depth 2m store", "Deck 8m x 12m, depth 2m store"),
+            ("Deck 8m x 9m length 4m ramp", 72): ("Deck 96 sqm length 4m ramp", "Deck 8m x 12m length 4m ramp"),
+            ("Deck 8m x 9m deep, oak", 72): ("Deck 96 sqm, oak", "Deck 8m x 12m, oak"),
+            ("Deck 8m wide x 9m deep pile", 72): ("Deck 96 sqm pile", "Deck 8m x 12m pile"),
             # A unit is read whole, and a word it touches stays apart from the new one.
             ("Carpet (8m W) x 9m, 72 sqm", 72): ("Carpet (8m W) x 9m, 96 sqm",) * 2,
             ("Lamps 8 x 9kg, 72 sqm", 72): ("Lamps 8 x 9kg, 96 sqm",) * 2,
@@ -966,6 +973,145 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertEqual(webapp.rescaled_footprint_text("[8m x 9m] - deck", 72, 96, "96 sqm", ", ", ("8m x 9m",)), "[ 8m x 9m ] - deck")
         self.assertEqual(webapp.rescaled_footprint_text("[72 sqm] - deck", 72, 96, "96 sqm", ", ", ("72 sqm",)), "[ 72 sqm ] - deck")
 
+    def test_a_size_with_a_name_on_each_side_is_read_whole(self):
+        # PR 657 G2 L4: "(8mW x 9mD)" and the like kept the old size beside the new quantity.
+        sides = ("8mW x 9mD", "8mWx9mD", "8mW by 9mD", "8m W x 9mD", "8.0mW \u00d7 9.0mD", "8mL x 9mW", "width 8m x depth 9m", "Width: 8m x Depth: 9m",
+                 "W: 8m x D: 9m", "W:8m x D:9m", "W=8m x D=9m", "length 8m by width 9m", "W: 8m x 9mD", "8m [W] x 9m [D]", "8m[W]x9m[D]",
+                 "8m {W} x 9m (D)", "8m x 9m (WxD)", "8m x 9m [W x D]", "8m x 9m WxD", "width 8000 x depth 9000 mm")
+        for side in sides:
+            for text, area_said, pair_said in (
+                    (f"Carpet ({side}) grey", "Carpet (96 sqm) grey", "Carpet (8m x 12m) grey"),
+                    (f"Carpet {side}, grey", "Carpet 96 sqm, grey", "Carpet 8m x 12m, grey"),
+                    # A side in square brackets closes the line's own "[" early, so nothing there reads as a name.
+                    (f"[{side}] - grey carpet", *(("(96 sqm) - grey carpet", "[8m x 12m] - grey carpet") if "[" in side else
+                                                  ("[ 96 sqm ] - grey carpet", "[ 8m x 12m ] - grey carpet"))),
+                    (f"Carpet ({side}), 72 sqm", "Carpet 96 sqm", "Carpet (8m x 12m), 96 sqm"),
+                    (f"{side} grey carpet", "96 sqm grey carpet", "8m x 12m grey carpet")):
+                for size, separator, said in (("96 sqm", ", ", area_said), ("8m x 12m", " x ", pair_said)):
+                    with self.subTest(text=text, size=size):
+                        self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), said)
+        # The height that follows keeps its own name.
+        for text, area_said, pair_said in (
+                ("Deck (8mW x 9mD x 4mH)", "Deck (96 sqm, 4mH)", "Deck (8m x 12m x 4mH)"),
+                ("Deck (W: 8m x D: 9m x H: 4m)", "Deck (96 sqm, H: 4m)", "Deck (8m x 12m x H: 4m)"),
+                ("Deck (width 8m x depth 9m x height 4m)", "Deck (96 sqm, height 4m)", "Deck (8m x 12m x height 4m)")):
+            for size, separator, said in (("96 sqm", ", ", area_said), ("8m x 12m", " x ", pair_said)):
+                with self.subTest(text=text, size=size):
+                    self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), said)
+        # A count of something after the size is no height.
+        for side in ("8mW x 9mD", "8m x 9m", "W: 8m x D: 9m"):
+            for count in ("x2 coats", "x 2 layers of underlay", "x 1.5 coats"):
+                for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                    with self.subTest(side=side, count=count, size=size):
+                        self.assertEqual(webapp.rescaled_footprint_text(f"Deck {side} {count}", 72, 96, size, separator), f"Deck {size} {count}")
+        # Not two named sides of a floor, or not the booth's: the words stay.
+        for text in ("Lamp 8mW x 9m cable", "Lamp 8mW x 9 nos", "Gel 8mL x 9mL", "Laser 8mW x 9mW", "Frame 8mW x 4mH", "Deck (8mW x 9mD-shaped)",
+                     "Deck (8mW) x (9mD)", "Counter (3mW x 4mD)", "Deck width 8m x 9kg", "Deck (W: 8m) x (D: 9m)", "Wall width 8m, depth 9m"):
+            for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                with self.subTest(text=text, size=size):
+                    self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), text)
+        # A booth profile line reads the same forms.
+        self.assertEqual(webapp.applied_booth_profile_text("Booth size (8mW x 9mD)", {"booth_area_sqm": 96}, 72), "Booth size (96 sqm)")
+
+    def test_a_hyphenated_word_is_no_joiner(self):
+        # PR 657 G2 L7: "8m x 9m In-fill floor board" became "(96 sqm) In-fill floor board".
+        for word in ("In-fill floor board", "on-site carpet", "over-size board", "by-others deck", "X-stand", "for-hire deck", "to-be-confirmed deck",
+                     "plus-size mat", "in\u2011fill board", "at\u2010grade deck"):
+            for opening in ("8m x 9m", "(8m x 9m)", "72m2", "8m x 9m,"):
+                text = f"{opening} {word}"
+                with self.subTest(text=text):
+                    said = webapp.rescaled_footprint_text(text, 72, 96, "96 sqm", ", ")
+                    self.assertEqual(said, re.sub(r"8m x 9m|72m2", "96 sqm", text))
+                    if not opening.startswith("("):
+                        self.assertEqual(webapp.normalized_line_text_quantity_parts(said, 96, "sqm")["text"], word)
+        # The same word on its own still joins, and keeps its size.
+        for word in ("in oak", "on battens", "for hire", "x L-shaped ramp", "by others"):
+            with self.subTest(word=word):
+                self.assertEqual(webapp.rescaled_footprint_text(f"8m x 9m {word}", 72, 96, "96 sqm", ", "), f"(96 sqm) {word}")
+
+    def test_a_comparison_sign_after_a_catalogue_name_stays_with_its_number(self):
+        # PR 657 G2 L8: "sqm synthetic carpet tile <5mm pile" showed "5mm pile".
+        reference = "sqm synthetic carpet tile"
+        for name in ("synthetic carpet tile", "Synthetic Carpet-Tile", reference):
+            for words in ("<5mm pile", ">2mm pile", "< 5mm pile", "> 2 mm pile", "<=5mm pile", ">=2mm pile", "<$5 a tile", "<.5mm pile"):
+                for text in (f"{name} {words}", f"{name}{words}", f"{name}, {words}", f"{name} / {words}", f"{name} -> {words}"):
+                    with self.subTest(text=text):
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+            for arrow in ("->", "-->", "=>", "==>", "<->", "<=>", ">>", "~>", "\u2013>", "<-", "\u2192"):
+                for text in (f"{name} {arrow} 12 sqm", f"{name}{arrow}12 sqm"):
+                    with self.subTest(text=text):
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text), "12 sqm")
+            for mark in (">", "<"):
+                with self.subTest(name=name, mark=mark):
+                    self.assertEqual(webapp.catalog_usage_detail(reference, f"{name} {mark} grey loop"), "grey loop")
+
+    def test_a_size_in_front_of_a_catalogue_name_takes_no_words_with_it(self):
+        # PR 657 G2 L6: the "sqm" of "(72 sqm) synthetic carpet tile, grey loop" read as the name's own, and "grey loop" went.
+        for reference in ("sqm synthetic carpet tile", "m2 synthetic carpet tile", "synthetic carpet tile"):
+            for text, words in (
+                    ("8m x 9m (72sqm) synthetic carpet tile, grey loop", "8m x 9m (72sqm), grey loop"),
+                    ("(96 sqm) synthetic carpet tile, grey loop", "(96 sqm), grey loop"),
+                    ("(96 sqm) / synthetic carpet tile - grey loop", "(96 sqm) - grey loop"),
+                    ("(96 sqm) + synthetic carpet tile, grey loop", "(96 sqm) + grey loop"),
+                    ("96sqm Synthetic Carpet-Tile (grey)", "96sqm (grey)"),
+                    ("(96 sqm) synthetic carpet tiles, grey loop", "(96 sqm), grey loop"),
+                    ("(96 sqm) synthetic carpet tilework, grey", "(96 sqm) tilework, grey"),
+                    ("(96 sqm) (synthetic carpet tile), grey loop", "(96 sqm), grey loop"),
+                    ("(96 sqm) synthetic carpet tile <5mm pile", "(96 sqm) <5mm pile"),
+                    ("(3m x 4m, 12 sqm) synthetic carpet tile, grey", "(3m x 4m, 12 sqm), grey"),
+                    ("(96 sqm synthetic carpet tile, grey) loop", "(96 sqm, grey) loop"),
+                    ("(96 sqm synthetic carpet tile) loop", "(96 sqm) loop"),
+                    ("[height 4m] 96sqm synthetic carpet tile", "[height 4m] 96sqm"),
+                    # A line that says the size and the name only has nothing to add.
+                    ("(96 sqm) synthetic carpet tile", ""), ("(96 sqm synthetic carpet tile)", ""), ("96sqm synthetic carpet tiles", ""),
+                    ("8m x 9m (72sqm) synthetic carpet tile.", "")):
+                with self.subTest(reference=reference, text=text):
+                    self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+        reference = "sqm synthetic carpet tile"
+        for text, words in (
+                ("(96 sqm) sqm synthetic carpet tile, grey loop", "(96 sqm), grey loop"),
+                # Words in front of the size stay too.
+                ("Grey 72 sqm synthetic carpet tile, loop", "Grey 72 sqm, loop"),
+                ("Grey 72sqm synthetic carpet tile", "Grey 72sqm"),
+                ("Ramp [72 sqm] \u2013 synthetic carpet tile", "Ramp [72 sqm]"), ("Ramp, 72 sqm & (synthetic carpet tile)", "Ramp, 72 sqm"),
+                # At the start of the line, a plural is the name and a longer word is not.
+                ("synthetic carpet tiles, grey", "grey"), ("sqm synthetic carpet tiles, grey", "grey"),
+                ("synthetic carpet tilework, grey", "tilework, grey"), ("sqm synthetic carpet tilework, grey", "tilework, grey")):
+            with self.subTest(text=text):
+                self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+        for text, words in (
+                ("Grey 8m x 12m synthetic carpet tile, loop", "Grey 8m x 12m, loop"), ("Grey, 96 sqm synthetic carpet tile, loop", "Grey, 96 sqm, loop"),
+                # With no size right in front of the name the line shows the name only, as before.
+                ("Supply of synthetic carpet tile, loop", ""), ("Size 8m x 12m of synthetic carpet tile, loop", "")):
+            with self.subTest(text=text):
+                self.assertEqual(webapp.catalog_usage_detail("synthetic carpet tile", text), words)
+        self.assertEqual(webapp.catalog_usage_detail("nos bar stool", "12nos bar stool"), "")
+        self.assertEqual(webapp.catalog_usage_detail("nos bar stool", "12nos bar stool, white"), "12nos, white")
+
+    def test_words_kept_beside_a_catalogue_name_never_change_the_match(self):
+        # The words left of a line are read as evidence for its match: the name itself among them can point at another item.
+        catalogue = webapp.pricing_references_root() / "synthetic-exhibition-fixture-pricing" / "pricing-catalog.json"
+        data = json.loads(catalogue.read_text(encoding="utf-8"))
+        carpet = next(item for item in data["items"] if item["id"] == CARPET)
+        name = "synthetic vinyl floor"
+        data["items"].append({**carpet, "id": "vinyl", "description": name, "aliases": [name], "match_terms": [], "object_families": [],
+                              "remarks": [], "visual_references": [], "item_order": 90})
+        catalogue.write_text(json.dumps(data), encoding="utf-8")
+        for text, before, after in (
+                ("(8m x 9m x 4m H), [72m2], synthetic vinyl floor", "(8m x 9m x 4m H), [72sqm]", "(96 sqm, 4m H), [96 sqm]"),
+                ("(72m2) + synthetic vinyl floor, matt", "(72sqm) + matt", "(96 sqm) + matt"),
+                ("(72m2 synthetic vinyl floor, matt) finish", "(72sqm, matt) finish", "(96 sqm, matt) finish")):
+            with self.subTest(text=text):
+                reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+                reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword="vinyl")
+                reply["line_items"][0].update(description=text, pricing_keyword="vinyl")
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
+                for draft, quantity, words in ((result, 72, before), (result["known_details_size_proposal"]["applied"], 96, after)):
+                    line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
+                    row = self.row(draft, "vinyl")
+                    self.assertEqual((line["text"], row["quantity"], row["status"], row["catalog_unit_price"]),
+                                     (f"[ {name} ] - {words}", quantity, "matched", 14.40))
+
     def test_only_the_size_changes_in_random_floor_lines(self):
         # Lines put together at random from sizes of the booth, joiners and things that are not its size. Apply may change
         # the sizes only: each thing is still there, whole and in order, with its "+" or "&", brackets still pair up, and
@@ -975,9 +1121,11 @@ class KnownDetailsDraftTest(unittest.TestCase):
 
         pick = random.Random(385)
         things = ("grey carpet", "ramp (oak)", "hall 1,{a:03d}sqm", "hall 12,{a:03d} sqm", "level 2", "96.5 sqm mat", "2m x 1m2 desk", "L-shaped deck",
-                  "height 4m 2 open sides", "lamps 1.5kg/m", "450mm2 cable", "[type A-4]", "\u00b15mm", "3m x 1m counter", "10% off", "A-frame wall", "the platform")
+                  "height 4m 2 open sides", "lamps 1.5kg/m", "450mm2 cable", "[type A-4]", "\u00b15mm", "3m x 1m counter", "10% off", "A-frame wall", "the platform",
+                  "in-fill board", "X-stand", "lamp 8mW", "<5mm pile")
         sides = ("{w}m x {d}m", "{w}mx{d}m", "{w} x {d}", "{w}m W x {d}m D", "{w}m (W) x {d}m (D)", "{w}m x {d}m (W x D)",
-                 "{w}m x {d}m W x D", "{w}m \u00d7 {d}m\u00b2", "{w} x {d} m2", "{w}m wide by {d}m deep")
+                 "{w}m x {d}m W x D", "{w}m \u00d7 {d}m\u00b2", "{w} x {d} m2", "{w}m wide by {d}m deep",
+                 "{w}mW x {d}mD", "width {w}m x depth {d}m", "W: {w}m x D: {d}m", "{w}m [W] x {d}m [D]", "{w}m x {d}m (WxD)")
         areas = ("{a} sqm", "{a}m2", "{a}.0 m\u00b2", "{a} sq. m", "{a} square metres")
         joiners = (" ", ", ", " - ", " / ", " + ", " & ", " = ", " for ", " \u2013 ", "; ", " x ", " of ")
         loose = re.compile(r"\s*(?:[/+&=\u2013]|x\b|for\b)")
@@ -1078,6 +1226,17 @@ class KnownDetailsDraftTest(unittest.TestCase):
             ("8m x 9m A-frame signage wall", False, eight_by_nine,
              ("8m x 9m A-frame signage wall", "A-frame signage wall", "8m x 12m A-frame signage wall")),
             ("synthetic carpet tile / grey loop", True, eight_by_nine, (f"{name}Grey loop",) * 3),
+            # The last four rows of PR 657's review, through the page's own text.
+            ("8m x 9m (72m2) synthetic carpet tile, grey loop", True, eight_by_nine,
+             (f"{name}8m x 9m (72sqm), grey loop", f"{name}(96 sqm), grey loop", f"{name}8m x 12m (96 sqm), grey loop")),
+            ("8m x 9m / synthetic carpet tile, grey loop", True, eight_by_nine,
+             (f"{name}8m x 9m / synthetic carpet tile, grey loop", f"{name}(96 sqm), grey loop",
+              f"{name}8m x 12m / synthetic carpet tile, grey loop")),
+            ("8m x 9m In-fill floor board", False, eight_by_nine,
+             ("8m x 9m In-fill floor board", "In-fill floor board", "8m x 12m In-fill floor board")),
+            ("sqm synthetic carpet tile <5mm pile", True, eight_by_nine, (f"{name}<5mm pile",) * 3),
+            ("Raised floor (8mW x 9mD)", False, eight_by_nine,
+             ("Raised floor (8mW x 9mD)", "Raised floor (96 sqm)", "Raised floor (8m x 12m)")),
             ("synthetic carpet tile -> grey, 72 sqm", True, eight_by_nine,
              (f"{name}Grey, 72 sqm", f"{name}Grey, 96 sqm", f"{name}Grey, 96 sqm")),
         )
