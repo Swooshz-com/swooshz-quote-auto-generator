@@ -15,7 +15,8 @@ takes that catalogue and the draft route's input size as required arguments
 and runs its size stop itself: a reference whose rows are too large for the
 draft model's input (`OPENROUTER_DRAFT_INPUT_TOKENS` or
 `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`, less a reserve for the rest of
-the request, `webapp/draft_input_budget.py`) stops the draft before any AI call with a fixed staff message;
+the request, `webapp/draft_input_budget.py`, and less what a long quote's own text takes
+beyond that reserve) stops the draft before any AI call with a fixed staff message;
 rows are never left out to make it fit. The draft's forensic
 counts record `catalog_rows_sent` and `catalog_rows_omitted`; a row with no
 description cannot be sent, and staff are told how many were left out in the
