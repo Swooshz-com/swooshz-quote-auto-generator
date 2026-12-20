@@ -16,13 +16,14 @@ from botocore.exceptions import ReadTimeoutError
 from urllib3.response import HTTPResponse
 
 from tests import quote_steps_support as support, test_quote_service as fixture
+from tests.quote_api_route_support import RouteCalls
 from tests.test_model_intake import booth_glb_document, full_package, glb, package, png
 from tests.test_pdf_reference_limits import padded_pdf
 from tests.test_s3_client_retry_config import isolated_aws_environment, server_backend, synthetic_env
 from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
 from webapp.object_storage import S3CompatibleObjectStorageBackend
 from webapp.quote_steps import FeatureCores, FeatureSteps
-from webapp.quote_uploads import PrivateUploadCleanup, PrivateUploads, STAGING_SECONDS
+from webapp.quote_uploads import PrivateUploadCleanup, PrivateUploads, STAGING_SECONDS, UploadEnvelope
 
 
 def wire(data):
@@ -344,11 +345,29 @@ class UploadCases:
         self.assert_error("DESIGN_REQUIRED", self.create, raw=json.dumps(broken).encode(), key="fresh")
         self.assertEqual(self.counts(), (1, 1, 1))
 
+    def test_create_replays_are_bounded_by_the_address_limit_and_accepted_creates_are_not(self):
+        # PR 510 G2 L6, owner E5 Q3-A: through the real route, each replay and each reuse of a key with
+        # another body counts against the address; an accepted create and a capped one do not.
+        route, credential = RouteCalls(self, limit=3), fixture.CALLERS["confirm"][2]
+
+        def create(key, raw=None):
+            return route.call(credential, "create", lambda context: self.service.create_from_uploads(
+                context, idempotency_key=key, raw_body=raw or create_body()))
+        self.assertEqual([create("one"), create("two"), create("three"), create("four")],
+                         ["ok", "ok", "QUOTA_EXCEEDED", "QUOTA_EXCEEDED"])
+        self.assertEqual([create("one"), create("one", create_body(notes="Other.")), create("two")],
+                         ["replayed", "IDEMPOTENCY_CONFLICT", "replayed"])
+        with mock.patch.object(self.registry, "lookup", side_effect=AssertionError("key looked up")):
+            self.assertEqual(create("one"), "admission 429")
+        self.assertEqual(self.counts(), (2, 2, 2))
+
     def test_a_capped_tenant_is_refused_before_any_reservation_or_put(self):
         first = self.create(key="one")
         self.create(key="two")
         before = (list(self.provider.calls), list(self.stored_files()), self.counts())
-        self.assert_error("QUOTA_EXCEEDED", self.create, key="three")  # Two active jobs: the cap.
+        # Two active jobs: the cap. Nothing is decoded, since a capped call leaves the address's count.
+        with mock.patch.object(UploadEnvelope, "decode", side_effect=AssertionError("a capped create was decoded")):
+            self.assert_error("QUOTA_EXCEEDED", self.create, key="three")
         self.assertEqual(self.create(key="one"), replace(first, replayed=True))  # A replay is not charged.
         self.assertEqual((list(self.provider.calls), list(self.stored_files()), self.counts()), before)
         while self.runner.run_once():

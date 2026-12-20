@@ -507,7 +507,8 @@ the owner-approved CI lane.
   RECOVERY_REQUIRED and is never called again, even on its last claim, unless it
   is a service job with no spend attempt: see "Quotation API service spend"); unpaid
   reruns capped at three claims, each after its wait; late workers after a reclaim or after expiry;
-  the expiry sweep, which passes stored designs of any shape; and the tenant's captured tax reaching the exporter, blank
+  the expiry sweep, which takes stored designs of any shape and keeps only how each file was
+  checked and stored; and the tenant's captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
   an explicit `"tax": {"blank": true}` and keeps them otherwise. Nothing in the
   app calls the service yet, so browser and owner UAT are not required.
@@ -1949,6 +1950,13 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
 - Malformed ids on reads: an id outside the path grammar on status, basis, result or file
   download, and an unpublished file kind, is `NOT_FOUND` before the fence and
   costs no read unit.
+  `tests.test_quote_api_auth` proves the same over HTTP: on all four reads such an id is refused
+  before admission, with no key lookup.
+- Per-address limit (owner E3 Q4-A, E5 Q3-A): through the real route and admission, accepted commands,
+  charged reads and the service's 429 and 503 answers leave the address's count; replays and commands
+  refused for another reason stay in it, and at the limit the next call is refused before the key lookup
+  (`tests.test_quote_service`, `tests.test_quote_upload_storage`; the calls run behind the route through
+  `tests/quote_api_route_support.py`, which stands in for the v1 adapter). A capped create decodes nothing.
 - Create replay without decoding: a create replay answers from its receipt with no base64 decode
   and no media check (a spy counts zero); a changed encoded file, or invalid
   base64 under a used key, is `IDEMPOTENCY_CONFLICT`, also with no decode. A new

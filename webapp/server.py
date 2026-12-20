@@ -11162,6 +11162,31 @@ def is_rate_limited(client_id: str, path: str, now: float | None = None) -> bool
         return limited
 
 
+class RateLimitAttempt:
+    """One attempt of a client on a rate-limited route, counted by limited() and taken off by uncount()."""
+
+    def __init__(self, client_id: str, path: str):
+        self._client_id, self._path = client_id, path
+        self._counted_at: float | None = None
+
+    def limited(self) -> bool:
+        now = time.time()
+        if is_rate_limited(self._client_id, self._path, now=now):
+            return True
+        self._counted_at = now
+        return False
+
+    def uncount(self) -> None:
+        limit_path = rate_limit_path_key(self._path)
+        with RATE_LIMIT_LOCK:
+            counted_at, self._counted_at = self._counted_at, None  # Once: another attempt may share the time.
+            for bucket in (RATE_LIMIT_BUCKETS.get((self._client_id or "unknown", limit_path)),
+                           RATE_LIMIT_OVERFLOW_BUCKETS.get(limit_path)):
+                if bucket and counted_at in bucket:
+                    bucket.remove(counted_at)
+                    return
+
+
 def safe_resource_id(value: Any, fallback: str = DEFAULT_PROFILE_ID) -> str:
     resource_id = clean_text(value) or fallback
     if not PROFILE_ID_RE.fullmatch(resource_id):
@@ -38814,20 +38839,21 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 raise AdmissionError("CAPACITY_UNAVAILABLE")
             if not operation:
                 raise AdmissionError("AUTH_REQUIRED")
+            attempt = RateLimitAttempt(effective_rate_limit_client_id(
+                self.client_address[0], single_forwarded_for_header_value(self.headers)), "/api/v1/admission")
             self.server.quote_api_admission.admit(
                 operation=operation, headers=self.headers,
                 service_enabled=flag_enabled(os.environ.get(SERVICE_FLAG)),
                 staff_enabled=flag_enabled(os.environ.get(STAFF_FLAG)), reference=reference,
                 singleton_header=singleton_http_header,
-                rate_limited=lambda: is_rate_limited(effective_rate_limit_client_id(
-                    self.client_address[0], single_forwarded_for_header_value(self.headers)), "/api/v1/admission"),
+                rate_limited=attempt.limited, uncount=attempt.uncount,
                 staff_context=self.current_quote_staff_context,
                 staff_mutation_guard=self.quote_staff_mutation_valid,
             )
             if parsed.query or parsed.params or parsed.fragment or "?" in self.path or "#" in self.path:
                 raise AdmissionError("INVALID_REQUEST")
             # No body, repository, replay, artifact or job engine exists yet.
-            # Successful authentication must never imply accepted work.
+            # Successful authentication must never imply accepted work, so the attempt stays counted.
             raise AdmissionError("CAPACITY_UNAVAILABLE")
         except AdmissionError as exc:
             write_local_log("security_event", {
