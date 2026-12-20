@@ -90,9 +90,19 @@ class BoothSizeLabelReaderTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(size(text), {"booth_width": None, "booth_depth": None, "booth_area_sqm": 93})
 
+    def test_a_spaced_square_metre_is_an_area_where_nothing_else_is_a_size(self):
+        # PR 657 G2 L3: "72 m 2 booth" gave no size, so the booth fell back to 6m x 6m.
+        for text, area in (("72 m 2 booth", 72), ("72m 2 booth", 72), ("72 m 2 island booth", 72), ("Booth 1,072 m 2 corner", 1072),
+                           ("72 m 2", 72), ("10 m 2 sides, 72 sqm", 72), ("10m 2 sides, 72 m2", 72)):
+            with self.subTest(text=text):
+                self.assertEqual(size(text), {"booth_width": None, "booth_depth": None, "booth_area_sqm": area})
+        self.assertEqual(size("10 m 2 sides, 8m x 9m"), {"booth_width": 8, "booth_depth": 9, "booth_area_sqm": 72})
+
     def test_text_without_a_usable_size(self):
         for text in ("", "4 m high", "Hall 5", "300 sqft", "93 sq ft", "m2 93",
-                     "0.5 x 0.5", "300 x 2", "20000 sqm", "0.5 sqm"):
+                     "0.5 x 0.5", "300 x 2", "20000 sqm", "0.5 sqm",
+                     # The "2" is part of another number or word.
+                     "height 4m 2.5m", "4 m 2nd floor", "4 m 2-side corner"):
             with self.subTest(text=text):
                 self.assertIsNone(size(text))
 
@@ -930,6 +940,23 @@ class KnownDetailsDraftTest(unittest.TestCase):
             ("72 sqm / 8m x 9m carpet", 72): ("96 sqm carpet", "96 sqm 8m x 12m carpet"),
             ("72 sqm & 8m x 9m carpet", 72): ("96 sqm carpet", "96 sqm 8m x 12m carpet"),
             ("72 sqm (8m x 9m) + ramp", 72): ("(96 sqm) + ramp", "96 sqm (8m x 12m) + ramp"),
+            # PR 657 G2 L1: the server takes an "of" off with the count, and an article belongs to the words, so neither
+            # needs the size kept in front of it.
+            ("8m x 9m of grey carpet", 72): ("96 sqm of grey carpet", "8m x 12m of grey carpet"),
+            ("8m x 9m, of grey carpet", 72): ("96 sqm, of grey carpet", "8m x 12m, of grey carpet"),
+            ("72sqm of grey carpet", 72): ("96 sqm of grey carpet",) * 2,
+            ("72m2 of the hall", 72): ("96 sqm of the hall",) * 2,
+            ("72 square metres of grey carpet", 72): ("96 sqm of grey carpet",) * 2,
+            ("8m x 9m A-frame signage wall", 72): ("96 sqm A-frame signage wall", "8m x 12m A-frame signage wall"),
+            ("8m x 9m an oak deck", 72): ("96 sqm an oak deck", "8m x 12m an oak deck"),
+            ("8m x 9m the platform", 72): ("96 sqm the platform", "8m x 12m the platform"),
+            ("8m x 9m \u2013 the platform", 72): ("96 sqm the platform", "8m x 12m \u2013 the platform"),
+            ("8m x 9m for the stage", 72): ("(96 sqm) for the stage", "8m x 12m for the stage"),
+            # A sign that belongs to its number joins nothing either; a tolerance is the size's own.
+            ("8m x 9m #3 finish carpet", 72): ("96 sqm #3 finish carpet", "8m x 12m #3 finish carpet"),
+            ("72m2 ~5mm thick carpet", 72): ("96 sqm ~5mm thick carpet",) * 2,
+            ("72m2 \u00b15% carpet", 72): ("(96 sqm) \u00b15% carpet",) * 2,
+            ("8m x 9m + a ramp", 72): ("(96 sqm) + a ramp", "8m x 12m + a ramp"),
         }
         for (text, area), expected in cases.items():
             for size, separator, said in (("96 sqm", ", ", expected[0]), ("8m x 12m", " x ", expected[1])):
@@ -942,16 +969,17 @@ class KnownDetailsDraftTest(unittest.TestCase):
     def test_only_the_size_changes_in_random_floor_lines(self):
         # Lines put together at random from sizes of the booth, joiners and things that are not its size. Apply may change
         # the sizes only: each thing is still there, whole and in order, with its "+" or "&", brackets still pair up, and
-        # what the server leaves of the line once it takes the count off opens with no joiner Apply left there.
+        # what the server leaves of the line once it takes the count off opens with no joiner Apply left there, and with no
+        # size the line did not open with, unless a joiner needs it.
         import random
 
         pick = random.Random(385)
         things = ("grey carpet", "ramp (oak)", "hall 1,{a:03d}sqm", "hall 12,{a:03d} sqm", "level 2", "96.5 sqm mat", "2m x 1m2 desk", "L-shaped deck",
-                  "height 4m 2 open sides", "lamps 1.5kg/m", "450mm2 cable", "[type A-4]", "\u00b15mm", "3m x 1m counter", "10% off")
+                  "height 4m 2 open sides", "lamps 1.5kg/m", "450mm2 cable", "[type A-4]", "\u00b15mm", "3m x 1m counter", "10% off", "A-frame wall", "the platform")
         sides = ("{w}m x {d}m", "{w}mx{d}m", "{w} x {d}", "{w}m W x {d}m D", "{w}m (W) x {d}m (D)", "{w}m x {d}m (W x D)",
                  "{w}m x {d}m W x D", "{w}m \u00d7 {d}m\u00b2", "{w} x {d} m2", "{w}m wide by {d}m deep")
         areas = ("{a} sqm", "{a}m2", "{a}.0 m\u00b2", "{a} sq. m", "{a} square metres")
-        joiners = (" ", ", ", " - ", " / ", " + ", " & ", " = ", " for ", " \u2013 ", "; ", " x ")
+        joiners = (" ", ", ", " - ", " / ", " + ", " & ", " = ", " for ", " \u2013 ", "; ", " x ", " of ")
         loose = re.compile(r"\s*(?:[/+&=\u2013]|x\b|for\b)")
 
         def unpaired(text):
@@ -1000,7 +1028,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 marks = [mark for mark in "+&" if said.count(mark) < text.count(mark)]
                 if marks and not loose.match(counted or ""):
                     whole = False  # Only a joiner the count had left in front already may go.
-                if not whole or unpaired(said) or after is None or (loose.match(after) and not loose.match(drafted)):
+                kept = re.match(r"\(96 sqm\)\s*(?=[\w(\[])(?!x\b|for\b)", said) and not any(part[0] in "([" for part, _thing in parts)
+                if not whole or kept or unpaired(said) or after is None or (loose.match(after) and not loose.match(drafted)):
                     self.fail(f"{text!r} reads {said!r}, shown as {after!r}")
         self.assertGreater(checked, 2000)
 
@@ -1044,6 +1073,13 @@ class KnownDetailsDraftTest(unittest.TestCase):
             ("8m wide x 9m deep x L-shaped ramp", False, eight_by_nine,
              ("8m wide x 9m deep x L-shaped ramp", "(96 sqm) x L-shaped ramp", "8m x 12m x L-shaped ramp")),
             ("8m x 9m + ramp", False, eight_by_nine, ("8m x 9m + ramp", "(96 sqm) + ramp", "8m x 12m + ramp")),
+            ("8m x 9m of raised floor", False, eight_by_nine, ("8m x 9m of raised floor", "raised floor", "8m x 12m of raised floor")),
+            ("72sqm of raised floor", False, eight_by_nine, ("sqm of raised floor", "raised floor", "raised floor")),
+            ("8m x 9m A-frame signage wall", False, eight_by_nine,
+             ("8m x 9m A-frame signage wall", "A-frame signage wall", "8m x 12m A-frame signage wall")),
+            ("synthetic carpet tile / grey loop", True, eight_by_nine, (f"{name}Grey loop",) * 3),
+            ("synthetic carpet tile -> grey, 72 sqm", True, eight_by_nine,
+             (f"{name}Grey, 72 sqm", f"{name}Grey, 96 sqm", f"{name}Grey, 96 sqm")),
         )
         for text, matched, project, expected in cases:
             keyword = CARPET if matched else ""
@@ -1061,6 +1097,31 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 before, applied = (facts(draft) for draft in drafted(text, 72, eight_by_nine, staff_reply(area=96)))
                 self.assertEqual(before, (f"{name}{text}", (72, "sqm", 72, "matched", 14.40)))
                 self.assertEqual(applied, (name[:-3], (96, "sqm", 96, "matched", 14.40)))
+
+    def test_only_a_mark_that_says_something_stays_after_a_catalogue_name(self):
+        # PR 657 G2 L2: "synthetic carpet tile / grey" showed as "[ sqm synthetic carpet tile ] - / grey".
+        reference = "sqm synthetic carpet tile"
+        for name in ("synthetic carpet tile", "Synthetic Carpet-Tile", reference):
+            for mark in ("/", "|", "\\", "\u2022", "\u00b7", "\u25aa", "*", "\u2192", "->", "=>", "-->", "\u00bb", "-", "\u2013", "\u2014", ":", ",", "=", "~", "@"):
+                for text in (f"{name} {mark} grey loop", f"{name}{mark}grey loop", f"{name} {mark} {mark} grey loop"):
+                    with self.subTest(text=text):
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text), "grey loop")
+            # "+" and "&" add a second thing, a bracket or quote opens one, and a sign belongs to its number.
+            for words in ("+ underlay", "& underlay", "(grey)", "[grey]", '"oak" finish', "\u201coak\u201d finish", "\u00d7 2 layers",
+                          "#3 finish", "\u00b15mm", "~5mm thick", "@ 12 sqm"):
+                for text in (f"{name} {words}", f"{name} / {words}", f"{name} \u2192 {words}"):
+                    with self.subTest(text=text):
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+
+    def test_a_size_field_with_a_spaced_square_metre_sizes_the_booth(self):
+        # PR 657 G2 L3, on the real draft path: the reply gives the booth's size in that one field only.
+        for text in ("72 m 2 booth", "10 m 2 sides, 72 sqm"):
+            with self.subTest(text=text):
+                reply = self.fake_ai({"booth_size": text, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm, 2 open sides"), reply)
+                self.assertEqual(result["project"]["booth_area_sqm"], 72)
+                row = self.row(result["known_details_size_proposal"]["applied"], CARPET)
+                self.assertEqual((float(row["quantity"]), row["catalog_unit_price"], row["pricing_basis_amount"]), (96, 14.40, 1382.40))
 
     def test_an_area_in_a_catalogue_name_stays_as_the_catalogue_writes_it(self):
         parsed = {"quote_basis_sections": [{"lines": [{"text": "Stage kit 12m2 with 72m2 carpet"}, {"text": "72m2 assumed", "note": True}]}],

@@ -5281,9 +5281,11 @@ def detect_currency_from_rows(headers: list[str], rows: list[dict[str, Any]]) ->
     return detected_currency_label(" ".join(parts))
 
 
-# What parts a catalogue name from the words after it, or closes a bracket the name opened. A mark that adds something
-# ("+", "&", "/") or opens something (a bracket, a quote) belongs to the words.
-AFTER_NAME_SEPARATORS = r"[\s\-\u2012-\u2015\u2212:;,.|=)\]}]*"
+# What parts a catalogue name from the words after it, or closes a bracket the name opened: spaces and any mark ("/", a
+# dash, a bullet, an arrow) but one that says something. "+" and "&" add a second thing, a bracket or quote opens one,
+# and a sign belongs to its number ("#3", "\u00b15mm", "@ 12 sqm").
+SIGN_OF_A_NUMBER = r"[#~\u2248\u2264\u2265$\u20ac\u00a3]\s*\d"
+AFTER_NAME_SEPARATORS = rf"(?:(?![+&(\[{{]|[\"'\u201c\u2018\u2019]\w|{SIGN_OF_A_NUMBER}|[\u00d7@\u00b1]\s*\d)[^\w])*"
 
 
 def words_after_catalog_name(name_words: list[str], reference: str, detail: str) -> str:
@@ -5316,7 +5318,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
     lowered_reference = reference.lower()
     lowered_detail = detail.lower()
     if lowered_detail.startswith(lowered_reference):
-        suffix = clean_customer_quote_line_text(detail[len(reference):].strip(" -:;,."))
+        suffix = clean_customer_quote_line_text(re.sub(rf"^{AFTER_NAME_SEPARATORS}", "", detail[len(reference):]).strip(" -:;,."))
         if suffix:
             return suffix
     if reference_key and detail_key.startswith(reference_key):
@@ -5393,6 +5395,8 @@ BOOTH_SIZE_AREA_RE = re.compile(rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\
 # reader compares it with the booth's area first.
 BOOTH_STATED_AREA_RE = re.compile(
     rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_AREA_UNIT}|(?P<apart>\s+m\s+2)(?!\w))", flags=re.IGNORECASE)
+# In a size field that gives no other size, also "72 m 2 booth" and "72m 2 booth": a "2" that is a word of its own.
+BOOTH_SPACED_AREA_RE = re.compile(rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}\s*m\s+2(?![\w./:\-]*\w)", flags=re.IGNORECASE)
 KNOWN_DETAILS_NUMBER_RE = re.compile(rf"(?<![\d.,]){BOOTH_SIZE_NUMBER}")
 
 
@@ -5433,7 +5437,8 @@ def parse_booth_size_from_text(value: Any) -> dict[str, Any] | None:
     """Read a booth size label such as "10m x 9m", "8000 x 9000 mm" or "93 sqm".
 
     For size fields only: free text with several sizes (Known details) is read by the AI,
-    never here. The first in-range W x D wins, else the first in-range area.
+    never here. The first in-range W x D wins, else the first in-range area, else the first
+    in-range area whose unit stands apart ("72 m 2 booth").
     """
     text = clean_text(value)[:KNOWN_DETAILS_MAX_CHARS]
     if not text:
@@ -5448,7 +5453,7 @@ def parse_booth_size_from_text(value: Any) -> dict[str, Any] | None:
         depth = booth_length_in_metres(match.group(3), match.group(4) or shared_unit)
         if width is not None and depth is not None and booth_size_in_range(width, depth, None):
             return {"booth_width": width, "booth_depth": depth, "booth_area_sqm": round(width * depth, 2)}
-    for match in BOOTH_SIZE_AREA_RE.finditer(text):
+    for match in (*BOOTH_SIZE_AREA_RE.finditer(text), *BOOTH_SPACED_AREA_RE.finditer(text)):
         if any(start <= match.start() < end for start, end in pair_spans):
             continue
         area = parse_float_or_none(match.group(1))
@@ -28041,10 +28046,11 @@ def rescaled_footprint_text(
 
 
 # What joins a size to the words after it. The server takes a count off the start of a line with the marks in COUNT_MARKS
-# (`leading_quantity_prefix`); any other joiner would be left in front, joining nothing.
+# and an "of" (`leading_quantity_prefix`); any other joiner would be left in front, joining nothing. An article or the
+# sign of a number ("#3 finish") is no joiner: it belongs to the words after it.
 COUNT_MARKS = r"[\s:;,\-.]*"
-SIZE_JOINERS = (r"(?:\s*(?:[^\w\s(\[{)\]}\"'\u201c\u2018]+"
-                r"|(?:x|by|for|and|or|at|of|in|on|is|to|per|with|plus|over|the|an?)\b))+\s*")
+SIZE_JOINERS = (rf"(?:\s*(?:(?:(?!{SIGN_OF_A_NUMBER})[^\w\s(\[{{)\]}}\"'\u201c\u2018])+"
+                r"|(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b))+\s*")
 # Joiners that only part two wordings of one size ("8m x 9m / 72 sqm"), or a size from its line ("8m x 9m \u2013 carpet").
 REPEATED_SIZE_JOINERS = r"(?:[\s:;,\-.=/|@*\u00d7\u2012-\u2015\u2212]|x\b|by\b)+"
 SIZE_SEPARATORS = r"[\s:;,\-.=|\u2012-\u2015\u2212]+"
