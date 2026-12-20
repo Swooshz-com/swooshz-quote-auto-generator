@@ -1,8 +1,8 @@
 """Saved quote templates on real SQLite and, in CI, a disposable PostgreSQL 17 database."""
-import contextlib
 import copy
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -28,7 +28,7 @@ def base_env(url):
 
 
 class QuoteTemplateStoreContract:
-    """Behaviour every database backend must show; subclasses provide `storage()`."""
+    """Behaviour every database backend must show; subclasses provide `storage()` and `lock_taken_at_once()`."""
 
     def store(self, workspace=WORKSPACE, limit=None):
         return s.QuoteTemplateStore(self.storage(workspace), limit)
@@ -81,37 +81,51 @@ class QuoteTemplateStoreContract:
                 self.assert_storage_error(503, "quote_template_limit_invalid", lambda: store.create(definition("X")))
 
     def test_concurrent_creates_at_the_last_free_slot_store_exactly_one(self):
-        # Force the race: each create waits, after counting and before comparing with the limit, until
-        # the other one has counted too. Without the workspace lock both see a free slot and both save;
-        # with it the second create cannot count until the first has finished, so the meeting times out.
+        # The second save starts while the first is between counting and saving. Without the workspace lock it counts too,
+        # sees the same free slot, and both save. With the lock it is turned away at once, waits for the first to end, then
+        # asks again and counts afresh. Each waits for the other's step, never for a time, so a slow machine changes nothing.
         limit = 3
         store = self.store(limit=limit)
         for index in range(limit - 1):
             store.create(definition(f"Kept {index}"))
-        meeting = threading.Barrier(2, timeout=2)
+        second_tried, first_ended = threading.Event(), threading.Event()
+        lock_taken_at_once, outcomes = self.lock_taken_at_once, {}
 
-        class MeetingStore(s.QuoteTemplateStore):
+        def save(name, store_class, ended):
+            try:
+                store_class(self.storage(), limit).create(definition(name))
+                outcomes[name] = "saved"
+            except s.SqagStorageAccessError as exc:
+                outcomes[name] = exc.reason
+            finally:
+                ended.set()
+
+        class FirstSave(s.QuoteTemplateStore):
+            @property
+            def limit(self):  # read right after counting
+                if second.ident is None:
+                    second.start()
+                    second_tried.wait()
+                return limit
+
+        class SecondSave(s.QuoteTemplateStore):
+            def _lock_workspace(self, connection):
+                lock = super()._lock_workspace
+                if not lock_taken_at_once(connection, lock):
+                    second_tried.set()
+                    first_ended.wait()
+                    lock(connection)
+
             @property
             def limit(self):
-                with contextlib.suppress(threading.BrokenBarrierError):
-                    meeting.wait()
-                return s.QuoteTemplateStore.limit.fget(self)
+                second_tried.set()
+                first_ended.wait()
+                return limit
 
-        outcomes = []
-
-        def create(index):
-            try:
-                MeetingStore(self.storage(), limit).create(definition(f"Racer {index}"))
-                outcomes.append("saved")
-            except s.SqagStorageAccessError as exc:
-                outcomes.append(exc.reason)
-
-        threads = [threading.Thread(target=create, args=(index,)) for index in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(30)
-        self.assertEqual(sorted(outcomes), ["saved", "template_limit_reached"])
+        second = threading.Thread(target=save, args=("Second", SecondSave, second_tried))
+        save("First", FirstSave, first_ended)
+        second.join()
+        self.assertEqual(outcomes, {"First": "saved", "Second": "template_limit_reached"})
         self.assertEqual(len(store.list()), limit)
 
     def test_stale_save_number_never_overwrites_and_concurrent_updates_keep_one(self):
@@ -243,6 +257,21 @@ class SqliteQuoteTemplateStoreTest(QuoteTemplateStoreContract, unittest.TestCase
     def storage(self, workspace=WORKSPACE):
         return s.DatabaseSqagStorage(self.url, workspace, "admin", "admin-user")
 
+    @staticmethod
+    def lock_taken_at_once(connection, lock):
+        """Ask for the workspace lock without waiting: False when another save holds it."""
+        wait = connection.execute("pragma busy_timeout").fetchone()[0]
+        connection.execute("pragma busy_timeout = 0")
+        try:
+            lock(connection)
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
+            return False
+        finally:
+            connection.execute(f"pragma busy_timeout = {wait}")
+        return True
+
     # SQLite only: this writes a pack row straight into the table to set up the count.
     def test_pack_counts_stay_in_their_workspace(self):
         mine, theirs = self.store(), self.store("workspace-other")
@@ -319,6 +348,17 @@ class PostgresQuoteTemplateStoreTest(QuoteTemplateStoreContract, unittest.TestCa
 
     def storage(self, workspace=WORKSPACE):
         return s.DatabaseSqagStorage(self.url, workspace, "admin", "admin-user", expected_session_role="sqag_runtime")
+
+    def lock_taken_at_once(self, connection, lock):
+        """Ask for the workspace lock without waiting: False when another save holds it."""
+        connection.execute("savepoint before_lock")
+        connection.execute("set local lock_timeout = '1ms'")  # a free lock is given at once, however slow the machine
+        try:
+            lock(connection)
+        except self.psycopg.errors.LockNotAvailable:
+            connection.execute("rollback to savepoint before_lock")
+            return False
+        return True
 
     def test_runtime_role_cannot_change_the_table_shape(self):
         with self.storage().connection() as connection:

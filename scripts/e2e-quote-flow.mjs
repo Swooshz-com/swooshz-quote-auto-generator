@@ -9,7 +9,9 @@
 //
 // usage: node scripts/e2e-quote-flow.mjs [--only <scenario>]
 import { SyntheticQuoteRun, assert, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
-import { QuoteFlow, cannedDraft } from "./lib/quote-flow-steps.mjs";
+import { QuoteFlow, cannedDraft, fingerprint, same } from "./lib/quote-flow-steps.mjs";
+import { AnalysisCases } from "./lib/analysis-cases.mjs";
+import fs from "node:fs/promises";
 
 const FLOORS = "Synthetic Floors", RENTALS = "Synthetic Rentals", GRAPHICS = "Synthetic Graphics",
   LIGHTING = "Synthetic Lighting And AV", STRUCTURES = "Synthetic Structures";
@@ -31,8 +33,8 @@ const SERVICES = (pill) => ({
   "Matched:standard-project-management-fee": { "standard-project-management-fee": [pill, "1 nos."] },
   "Matched:standard-waste-disposal": { "standard-waste-disposal": [pill, "1 nos."] },
 });
-// What staff type for the customer, as both files must repeat it. Payment terms and notes are always typed: left empty, they
-// still print a number with no words beside it.
+// What staff type for the customer, as both files must repeat it. Payment terms and notes are typed in every
+// scenario but the interrupted analysis, which leaves them empty.
 const DETAILS = { customer: "Synthetic Customer", project: "Synthetic Project", projectNumber: "SQ-E2E-1", date: "2026-03-02", printedDate: "02 March 2026",
   terms: ["50% synthetic deposit on confirmation", "Balance before handover"], notes: ["Prices hold for 30 days"] };
 // A project number and a payment term that run over more than one line.
@@ -536,6 +538,157 @@ const scenarios = {
       await expectSaved("duplicate", saves, 4, copyId, (now) => now.files.includes("older.pdf") && now.files.length === 4);
     },
   },
+
+  // Two photos of 10 MB, together more than a request other than a quote's own may hold (24 MB as sent), and a floor area in
+  // Known details that differs from the AI's. Apply to all sizes the carpet and keeps a quantity already typed, and a refresh keeps it all.
+  "large-photos-and-known-details": {
+    draft: cannedDraft([carpet(36), counter(2), spotlight(5)], { project: { booth_width: 6, booth_depth: 6,
+      staff_booth_size: { booth_width: null, booth_depth: null, booth_area_sqm: 48, stated: "clear" } } }),
+    async steps(flow) {
+      const photos = [];
+      for (const name of ["front.png", "side.png"]) photos.push({ name, mimeType: "image/png", buffer: await flow.run.png(flow.page, 3500, name === "front.png" ? 2900 : 2880) });
+      await flow.run.buildToBasis(flow.page, { details: DETAILS, references: photos, knownDetails: "Booth is 48 sqm" });
+      await flow.typeQuantity("spotlight", "7");
+      await flow.page.locator('#basisReviewSurface [data-known-details-size="apply"]').click();
+      await flow.idle();
+      await flow.decideLine("counter", "Include");
+      await flow.run.tickOpenLines(flow.page);
+      await flow.refresh();
+      await flow.idle();
+      await flow.checkBasis({
+        "Matched:synthetic-floors": { carpet: ["Include", "48 sqm"] },
+        "Matched:synthetic-lighting-and-av": { spotlight: ["Include", "7 nos."] },
+        "Unmatched:synthetic-structures": { counter: ["AI Proposal", "2 nos."] },
+        ...SERVICES("Included"),
+      }, "Quote Basis does not keep the applied size and the typed quantity");
+      await flow.confirmPricing();
+      await flow.checkQuote({
+        rows: [
+          [FLOORS, "sqm synthetic carpet tile", "48 sqm", "14.40", "691.20"],
+          [STRUCTURES, "Reception counter with timber top", "2 nos", "-", "Price to be discussed"],
+          [LIGHTING, "nos. synthetic spotlight 6 inch", "7 nos", "14.30", "100.10"],
+          MANAGEMENT, WASTE,
+        ],
+        subtotal: "791.30", tax: "71.22", total: "862.52", later: 1, details: DETAILS, pages: 2,
+      });
+      same((await flow.savedFiles()).filter(([name]) => photos.some((photo) => photo.name === name)), photos.map(({ name, buffer }) => [name, ...fingerprint(buffer)]), "the saved quote does not hold the photos as they were sent");
+    },
+  },
+
+  // A logo almost as large as the app takes, printed by the Standard template. An admin then makes another template the
+  // default, with a smaller logo; the quote reopened elsewhere prints the same logo and figures by it.
+  "large-logo-and-changed-template": {
+    draft: cannedDraft([carpet(36), counter(2)]),
+    async steps(flow) {
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      await flow.decideLine("counter", "Include");
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      await flow.run.openPanel(flow.page, "quote_company");
+      await flow.page.locator("#headerLogoInput").setInputFiles({ name: "large-logo.png", mimeType: "image/png", buffer: await flow.run.logoPicture(flow.page, 2100, 840) });
+      await flow.idle();
+      await flow.run.openPanel(flow.page, "output");
+      const quote = {
+        rows: [
+          [FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"],
+          [STRUCTURES, "Reception counter with timber top", "2 nos", "-", "Price to be discussed"],
+          MANAGEMENT, WASTE,
+        ],
+        subtotal: "518.40", tax: "46.66", total: "565.06", later: 1, details: DETAILS, pages: 2,
+      };
+      await flow.checkQuote(quote);
+      const id = await flow.quoteId();
+      const standard = JSON.parse(await fs.readFile(new URL("../templates/quote-template/standard.json", import.meta.url), "utf8"));
+      const blocks = standard.blocks.map((block) => block.type === "logo"
+        ? { ...block, logo: { ...block.logo, width_mm: 30, height_mm: 12 } } : block);
+      await flow.useTemplate({ ...standard, name: "Synthetic Smaller Logo", blocks });
+      // 30 by 12 mm, in points.
+      await (await flow.secondBrowser(id)).checkQuote({ ...quote, logo: { column: 9, row: 2, box: [85, 34] } });
+    },
+  },
+
+  // One quote open in two browsers. The first changes a price; the second, still showing the old price, gets neither file,
+  // and once it reopens the quote it shows the new price and both files hold it.
+  "two-browsers-on-one-quote": {
+    draft: cannedDraft([carpet(36), spotlight(5)]),
+    async steps(flow) {
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      const quote = (...carpetPrice) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", ...carpetPrice], [LIGHTING, "nos. synthetic spotlight 6 inch", "5 nos", "14.30", "71.50"], MANAGEMENT, WASTE],
+        details: DETAILS, pages: 2 });
+      const before = { ...quote("14.40", "518.40"), subtotal: "589.90", tax: "53.09", total: "642.99" };
+      const after = { ...quote("20.00", "720.00"), subtotal: "791.50", tax: "71.24", total: "862.74" };
+      const second = await flow.secondBrowser(await flow.quoteId());
+      await second.checkOutput(before);
+      await flow.typePrice("sqm synthetic carpet tile", "20");
+      await second.fileRefused("#sideDownloadButton");
+      await second.page.locator("#excelGeneratingCloseButton").click();
+      await second.fileRefused("#sideViewPdfButton");
+      await second.page.locator("#reopenQuoteButton").click();
+      await second.page.waitForFunction(() => !state.isBooting && !state.quoteSessionRestoreBusy && document.querySelector("#excelGeneratingModal").hidden, null, { timeout: 60000 });
+      await second.idle();
+      await second.run.openPanel(second.page, "output");
+      await second.checkQuote(after);
+    },
+  },
+
+  // A refresh while Re-Analyse runs, then the session ends. Signed in again, staff get its answer on the same quote, with
+  // their typed price kept and the AI asked once, and the quote is whole after a logout too. It has no payment terms and no
+  // notes: neither file prints a number for them.
+  "interrupted-analysis-and-sign-in": {
+    draft: cannedDraft([carpet(36), counter(2)]),
+    async steps(flow) {
+      const { page, run } = flow;
+      const details = { ...DETAILS, terms: [], notes: [] };
+      const cases = new AnalysisCases(run);
+      await run.buildToBasis(page, { details });
+      await flow.decideLine("counter", "Include");
+      await run.tickOpenLines(page);
+      await flow.confirmPricing();
+      await flow.typePrice("Reception counter with timber top", "450");
+      const id = await flow.quoteId();
+      const running = () => page.waitForFunction(() => state.isAnalysisRunning && state.activeJob?.phase === "running", null, { timeout: 30000 });
+      const finish = await cases.holdStatus(page);
+      await run.setScenario(cannedDraft([carpet(42), counter(2)]));
+      await run.openPanel(page, "basis");
+      await cases.reAnalyse(page);
+      await running();
+      await flow.refresh();
+      await running();
+      await page.context().clearCookies();
+      await page.waitForURL((url) => url.pathname === "/login", { timeout: 30000 });
+      await flow.signInAgain();
+      await running();
+      finish();
+      await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+      await run.basisReady(page);
+      await flow.idle();
+      same([await flow.quoteId(), await cases.aiCalls()], [id, 2], "the interrupted analysis did not come back to its quote from one AI call");
+      await flow.checkBasis({
+        "Matched:synthetic-floors": { carpet: ["Confirm", "42 sqm"] },
+        "Matched:synthetic-structures": { counter: ["Manual price", "2 nos."] },
+        ...SERVICES("Confirm"),
+      }, "Quote Basis does not hold the interrupted analysis");
+      await flow.decideLine("counter", "Include");
+      await run.tickOpenLines(page);
+      await flow.confirmPricing();
+      const quote = {
+        rows: [
+          [FLOORS, "sqm synthetic carpet tile", "42 sqm", "14.40", "604.80"],
+          [STRUCTURES, "Reception counter with timber top", "2 nos", "450.00", "900.00"],
+          MANAGEMENT, WASTE,
+        ],
+        subtotal: "1,504.80", tax: "135.43", total: "1,640.23", details, pages: 2,
+      };
+      await flow.checkQuote(quote);
+      await page.locator("#topbarLogoutLink").click();
+      await page.waitForURL((url) => url.pathname === "/signed-out", { timeout: 30000 });
+      await flow.signInAgain();
+      await run.openDashboardQuote(page, id);
+      await flow.checkOutput(quote);
+    },
+  },
 };
 
 const only = process.argv.indexOf("--only") > 0 ? process.argv[process.argv.indexOf("--only") + 1] : "";
@@ -555,7 +708,8 @@ for (const [name, { draft, catalogueItems, steps }] of Object.entries(scenarios)
     await run.seedDatabase();
     flow = new QuoteFlow(run, await run.signedInPage());
     await steps(flow);
-    run.finish({ scenario: name, storage, seconds: Math.round((Date.now() - started) / 1000) });
+    // saves: the most one browser sent to one address; the app allows 30 a minute.
+    run.finish({ scenario: name, storage, saves: run.saves.most(), seconds: Math.round((Date.now() - started) / 1000) });
   } catch (error) {
     console.error("FAIL " + name);
     run.fail(error);
