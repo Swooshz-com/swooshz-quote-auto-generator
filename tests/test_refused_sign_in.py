@@ -366,7 +366,7 @@ const answer = (url, options) => {
   return Promise.resolve({ ok: false, status: input.status, json: async () => structuredClone(input.answer), headers: { get: () => "" } });
 };
 const names = [...HELPERS, "logClientEvent", "postJson", "getJson", "fetchFile", "quoteSessionSaveFailureFrom", "quoteSessionSaveFailureCode",
-  "safeQuoteSessionErrorReference", "quoteSessionDraftSynchronizationFailureMessage", ...(source.includes("function errorsForLog(") ? ["errorsForLog"] : [])];
+  "safeQuoteSessionErrorReference", "quoteSessionDraftSynchronizationFailureMessage"];
 const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE"], names, {
   state: {}, fetch: answer, fetchPostJsonResponse: answer, jsonFromResponse: (response) => response.json(), QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(),
   adoptServerQuoteCommercialReview: async () => {}, serverQuoteCommercialReviewFromResponse: () => null, recoverFromAuthenticationResponse: async () => false,

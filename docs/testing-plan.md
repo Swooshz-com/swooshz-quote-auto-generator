@@ -847,7 +847,7 @@ the owner-approved CI lane.
   an approved email and an unknown one must give the same page, and the email
   must stay out of pages, API answers, ordinary lines and AI usage records. The same
   suite proves that no log line holds an uploaded picture's name, the lines the page
-  sends included (`errorsForLog` in `app.js`). Retired local login/callback
+  sends included (`logClientEvent` in `app.js`). Retired local login/callback
   tests must prove safe refusal and no provider calls even with former settings.
   A staff quote delete writes its `quote_session_delete_attempt` record before the
   reply on every outcome, the untrusted-host and quote-API refusals made before any

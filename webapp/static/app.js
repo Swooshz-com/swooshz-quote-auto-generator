@@ -1725,12 +1725,6 @@ function errorCodeFrom(data = {}, fallback = "INTERNAL_ERROR") {
   return [data.error_code, data.result?.error_code].find((code) => ERROR_CODES.has(code)) || fallback;
 }
 
-// What the server log gets of a failed answer's texts. The text of an unreadable file names it, so only its code is logged.
-function errorsForLog(data = {}, messages = data?.errors) {
-  const unreadable = [data?.error_code, data?.result?.error_code].includes("FILE_UNREADABLE");
-  return unreadable ? ["FILE_UNREADABLE"] : messages || [];
-}
-
 // A failure's message with its code at the end, once.
 function withErrorCode(message = "", code = "INTERNAL_ERROR") {
   const text = String(message || "").trim();
@@ -8157,8 +8151,8 @@ async function fetchFile(url, fallbackName) {
       url,
       status: response.status,
       error_reference: errorReferenceFrom(data),
-      errors: errorsForLog(data),
-    });
+      errors: data.errors || [],
+    }, data);
     return { ok: false, data, status: response.status };
   }
   let blob;
@@ -17861,9 +17855,9 @@ async function postJson(url, payload, options = {}) {
       url,
       status: response.status,
       ...(failure
-        ? { error_reference: failure.error_reference, errors: errorsForLog(failure, [quoteSessionDraftSynchronizationFailureMessage(failure)]) }
-        : { errors: errorsForLog(data) }),
-    });
+        ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
+        : { errors: data?.errors || [] }),
+    }, data);
   }
   return { ok: response.ok, data, status: response.status };
 }
@@ -17901,9 +17895,9 @@ async function getJson(url, options = {}) {
       url,
       status: response.status,
       ...(failure
-        ? { error_reference: failure.error_reference, errors: errorsForLog(failure, [quoteSessionDraftSynchronizationFailureMessage(failure)]) }
-        : { error_reference: errorReferenceFrom(data), errors: errorsForLog(data) }),
-    });
+        ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
+        : { error_reference: errorReferenceFrom(data), errors: data?.errors || [] }),
+    }, data);
   }
   return { ok: response.ok, data, status: response.status };
 }
@@ -18211,7 +18205,7 @@ function refuseQuoteSessionSave(result, url, saveFailure = null) {
     if (!state.isPageUnloading) logClientEvent("server_error", {
       url, status: failure.status,
       error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)],
-    });
+    }, failure);
   }
   if (saveFailure) saveFailure.failure = failure;
   state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
@@ -18438,7 +18432,7 @@ function quoteSessionSaveFailureFrom(result = {}) {
     basis_undecided: data.basis_undecided === true,
     exchange_rate_invalid: data.reason_code === "exchange_rate_invalid",
     // The server's own words on a file limit (PDF pages, picture size) or on a picture it cannot read, shown as they are.
-    // The last one names staff's file, so it is never logged (errorsForLog).
+    // The last one names staff's file, so it is never logged (logClientEvent).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
   };
 }
@@ -20950,8 +20944,10 @@ function showQuoteBeforeAnalysis(emptyStage = "") {
   }
 }
 
-function logClientEvent(event, details = {}) {
+// answer: the failed answer whose texts are in details. An unreadable file's text names it, so only its code is logged.
+function logClientEvent(event, details = {}, answer = null) {
   if (state.isPageUnloading) return;
+  const unreadableFile = [answer?.error_code, answer?.result?.error_code].includes("FILE_UNREADABLE");
   const allowedEvents = new Set(["client_error", "server_error", "security_event", "abuse_signal"]);
   if (!allowedEvents.has(event)) return;
   const headers = { "Content-Type": "application/json" };
@@ -20959,7 +20955,7 @@ function logClientEvent(event, details = {}) {
   fetch("/api/log", {
     method: "POST",
     headers,
-    body: JSON.stringify({ event, details }),
+    body: JSON.stringify({ event, details: unreadableFile ? { ...details, errors: ["FILE_UNREADABLE"] } : details }),
   }).catch(() => {});
 }
 
