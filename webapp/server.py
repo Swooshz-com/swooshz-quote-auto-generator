@@ -10885,7 +10885,6 @@ def pricing_reference_import_preview(payload: dict[str, Any]) -> dict[str, Any]:
             "server_pricing_reference_import_timing",
             {
                 "source": "pricing_reference_import",
-                "filename": filename,
                 "extension": extension,
                 "route": route,
                 "used_ai": used_ai,
@@ -29136,7 +29135,10 @@ def unreadable_picture_message(entry: dict[str, Any], diagnostics: dict[str, Any
             or not mime_type.startswith("image/")):
         return ""
     other = "JPG" if mime_type == "image/png" else "PNG"
-    return (f"We could not read {safe_display_filename(entry.get('name'), 'one of the pictures')}. "
+    # Direction marks and other unseen characters can turn the rest of the sentence around or hide part of the name.
+    name = "".join(character for character in clean_text(entry.get("name"))
+                   if unicodedata.category(character) not in {"Cc", "Cf", "Cs"})
+    return (f"We could not read {safe_display_filename(name, 'one of the pictures')}. "
             f"Save it in another format, such as {other}, and upload it again.")
 
 

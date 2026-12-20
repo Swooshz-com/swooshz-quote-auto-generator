@@ -324,7 +324,10 @@ def png_with_only_the_picture(raw: bytes, used_colours: Callable[[], set[int]]) 
     expected = sum(rows * (1 + (columns * row_bits + 7) // 8) for columns, rows in sizes if columns > 0 and rows > 0)
     packed = b"".join(payload for kind, payload in chunks if kind == b"IDAT")
     unpacker = zlib.decompressobj()
-    rows = len(unpacker.decompress(packed, expected + 1))
+    try:
+        rows = len(unpacker.decompress(packed, expected + 1))
+    except zlib.error:
+        return b""  # damaged past the last pixel the decoder needed
     if rows != expected or not unpacker.eof or unpacker.unused_data:
         return b""
     if palette is None:

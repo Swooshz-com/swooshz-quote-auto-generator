@@ -932,6 +932,48 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             self.assertGreater(len(json.dumps(save)), 1024)
             self.assertEqual(self.read_json("/api/quote-sessions", save, held), save)
 
+    def test_the_name_in_the_message_is_plain_text_that_cannot_turn_the_sentence_around(self):
+        def said(name):
+            message = server.unreadable_picture_message(
+                {"name": name, "data_url": "data:image/jpeg;base64,AAAA"},
+                {"request_validation_stage": "reference_media", "request_validation_reason": "media_decode_failed"})
+            before, after = "We could not read ", ". Save it in another format, such as PNG, and upload it again."
+            self.assertTrue(message.startswith(before) and message.endswith(after), message)
+            return message[len(before):-len(after)]
+
+        for name, shown in (
+            ("booth front (2).jpg", "booth front (2).jpg"),
+            ("\u5c55\u4f4d-\u00e9t\u00e9 \U0001f3aa.jpg", "\u5c55\u4f4d-\u00e9t\u00e9 \U0001f3aa.jpg"),
+            ("booth\u202egpj.exe", "boothgpj.exe"),
+            ("\u2066a\u2069\u200f\u200eb\u061c\u200b\ufeff\u00ad.jpg", "ab.jpg"),
+            ("one\u2028two\u2029.jpg", "one two .jpg"),
+            ("bo\0o\x07th\x7f\x9b.jpg", "booth.jpg"),
+            ("lone\ud800.jpg", "lone.jpg"),
+            ("C:\\Customers\\Acme\\booth.jpg", "booth.jpg"),
+            ("/home/acme/booth.jpg", "booth.jpg"),
+            ("<b>booth<b>.jpg", "<b>booth<b>.jpg"),
+            ("b" * 400 + ".jpg", "b" * 180),
+            *((empty, "one of the pictures") for empty in ("", None, "..", "\u202e\u200b", " \u202e ", "\u202e..")),
+        ):
+            with self.subTest(name=ascii(name)):
+                self.assertEqual(said(name), shown)
+
+    def test_a_png_whose_packed_data_is_damaged_past_the_picture_is_redrawn_not_refused(self):
+        picture = gradient_image(200, 160)
+        raw = png_bytes(picture)
+        start = raw.index(b"IDAT") + 4
+        length = int.from_bytes(raw[start - 8:start - 4], "big")
+        packed = raw[start:start + length]
+        # The pixels' own checksum is wrong and sits in a part of its own: the decoder has every pixel before it gets there.
+        damaged = (raw[:start - 8] + png_chunk(b"IDAT", packed[:-4]) + png_chunk(b"IDAT", packed[-4:-1] + bytes([packed[-1] ^ 1]))
+                   + raw[start + length + 4:])
+        with Image.open(io.BytesIO(damaged)) as image:
+            image.load()
+        copy = decode_data_url(server.ai_image_data_url_from_bytes(damaged))
+        self.assertNotEqual(copy, damaged)
+        with Image.open(io.BytesIO(copy)) as image:
+            self.assertEqual((image.format, image.size), ("JPEG", picture.size))
+
     def test_transparent_png_is_flattened_onto_white(self):
         image = Image.new("RGBA", (2400, 30), (0, 0, 0, 0))
         image.paste((200, 0, 0, 255), (0, 0, 100, 30))

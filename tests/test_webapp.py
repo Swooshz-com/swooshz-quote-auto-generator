@@ -11244,6 +11244,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(server_log["route"], "ai_normalization")
         self.assertTrue(server_log["used_ai"])
         self.assertEqual(server_log["layout"], "ai-normalized-pricing-reference")
+        self.assertEqual(server_log["extension"], "csv")
+        self.assertNotIn("messy", json.dumps(server_log))
         self.assertEqual(server_log["row_count"], 1)
         for key in ("template_validation", "decode_upload", "ai_context_extract", "ai_normalization_total", "total"):
             self.assertIsInstance(server_log["timings_ms"][key], int)

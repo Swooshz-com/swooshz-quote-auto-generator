@@ -1725,6 +1725,12 @@ function errorCodeFrom(data = {}, fallback = "INTERNAL_ERROR") {
   return [data.error_code, data.result?.error_code].find((code) => ERROR_CODES.has(code)) || fallback;
 }
 
+// What the server log gets of a failed answer's texts. The text of an unreadable file names it, so only its code is logged.
+function errorsForLog(data = {}, messages = data?.errors) {
+  const unreadable = [data?.error_code, data?.result?.error_code].includes("FILE_UNREADABLE");
+  return unreadable ? ["FILE_UNREADABLE"] : messages || [];
+}
+
 // A failure's message with its code at the end, once.
 function withErrorCode(message = "", code = "INTERNAL_ERROR") {
   const text = String(message || "").trim();
@@ -8151,7 +8157,7 @@ async function fetchFile(url, fallbackName) {
       url,
       status: response.status,
       error_reference: errorReferenceFrom(data),
-      errors: data.errors || [],
+      errors: errorsForLog(data),
     });
     return { ok: false, data, status: response.status };
   }
@@ -17855,8 +17861,8 @@ async function postJson(url, payload, options = {}) {
       url,
       status: response.status,
       ...(failure
-        ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
-        : { errors: data?.errors || [] }),
+        ? { error_reference: failure.error_reference, errors: errorsForLog(failure, [quoteSessionDraftSynchronizationFailureMessage(failure)]) }
+        : { errors: errorsForLog(data) }),
     });
   }
   return { ok: response.ok, data, status: response.status };
@@ -17895,8 +17901,8 @@ async function getJson(url, options = {}) {
       url,
       status: response.status,
       ...(failure
-        ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
-        : { error_reference: errorReferenceFrom(data), errors: data?.errors || [] }),
+        ? { error_reference: failure.error_reference, errors: errorsForLog(failure, [quoteSessionDraftSynchronizationFailureMessage(failure)]) }
+        : { error_reference: errorReferenceFrom(data), errors: errorsForLog(data) }),
     });
   }
   return { ok: response.ok, data, status: response.status };
@@ -18431,7 +18437,8 @@ function quoteSessionSaveFailureFrom(result = {}) {
     draft_stale: data.status === "conflict" && data.reason_code === "quote_draft_stale" && data.basis_undecided !== true,
     basis_undecided: data.basis_undecided === true,
     exchange_rate_invalid: data.reason_code === "exchange_rate_invalid",
-    // One of the server's fixed file-limit messages (PDF pages, picture size): shown as it is.
+    // The server's own words on a file limit (PDF pages, picture size) or on a picture it cannot read, shown as they are.
+    // The last one names staff's file, so it is never logged (errorsForLog).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
   };
 }
