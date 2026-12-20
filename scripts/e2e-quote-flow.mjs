@@ -478,8 +478,8 @@ const scenarios = {
   },
 
   // A quote saved before half a cent rounded up: 40.5 at 2,946.45 is 119,331.225 and 8.7 at 40.25 is 350.175, and both were
-  // saved a cent low. Opened today it keeps both amounts, also in its files. A price typed today rounds up beside one that
-  // was saved, and so does the tax: 9% of 119,705.50 is 10,773.495.
+  // saved a cent low. Opened today it keeps both amounts, also in its files, after Confirm on Quote Basis and in a duplicate.
+  // A price typed today rounds up beside one that was saved, and so does the tax: 9% of 119,705.50 is 10,773.495.
   "half-cents": {
     draft: cannedDraft([carpet(40.5), partition(8.7), sign(1)]),
     async steps(flow) {
@@ -507,9 +507,26 @@ const scenarios = {
       await flow.run.openDashboardQuote(flow.page, id);
       await flow.run.openPanel(flow.page, "output");
       await flow.checkQuote(saved);
+      // Confirm again with nothing changed, and a duplicate: every saved amount stays.
+      await flow.run.openPanel(flow.page, "basis");
+      await flow.confirmPricing();
+      await flow.checkQuote(saved);
+      await flow.toDashboard();
+      const copyId = await flow.duplicate(id);
+      await flow.run.openDashboardQuote(flow.page, copyId);
+      await flow.checkQuote(saved);
       await flow.typePrice("sqm synthetic carpet tile", "2946.46");
       await flow.typePrice("sqm synthetic carpet tile", "2946.45");
       await flow.checkQuote({ ...saved, rows: rows("119,331.23"), subtotal: "119,705.50", tax: "10,773.50", total: "130,479.00" });
+      // Another line's quantity changed and confirmed: only that line is worked out anew.
+      await flow.toDashboard();
+      await flow.run.openDashboardQuote(flow.page, id);
+      await flow.run.openPanel(flow.page, "basis");
+      await flow.typeQuantity("partition", "9");
+      await flow.confirmPricing();
+      const changed = rows("119,331.22");
+      changed[1] = [STRUCTURES, "m length synthetic double side partition", "9 m length", "40.25", "362.25"];
+      await flow.checkQuote({ ...saved, rows: changed, subtotal: "119,717.57", tax: "10,774.58", total: "130,492.15" });
     },
   },
 

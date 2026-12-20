@@ -19769,6 +19769,8 @@ function copiedOutputRow(source, answer) {
   if (priced) {
     ["pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"]
       .forEach((field) => { if (answer[field] && (source[field] || given.variant === "catalog")) row[field] = answer[field]; });
+    // A saved quote's amounts stay where they are the old sum of the same quantity and price (roundCommercialCents).
+    ["pricing_basis_amount", "approved_quote_amount"].forEach((field) => { if (source[field] != null) row[field] = source[field]; });
     // The grant is for the line and its catalogue item; the words it was first given for are its source's.
     const own = source.pricing_authority;
     row.pricing_authority = given.variant === "catalog" && own?.variant === "catalog" && own.catalog_item_id === given.catalog_item_id
