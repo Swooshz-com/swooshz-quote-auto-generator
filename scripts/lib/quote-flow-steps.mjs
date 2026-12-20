@@ -24,6 +24,8 @@ const closingWords = ({ notes }) => [
 // Where the Standard quote template puts the logo on every page: from the corner of row 2 of column 9, its shape kept, as
 // large as a box of 47.8 by 18.1 mm holds it. Here in points.
 const STANDARD_LOGO = { column: 9, row: 2, box: [135.5, 51.3] };
+// A file's own bytes: their number and SHA-256.
+export const fingerprint = (bytes) => [bytes.length, createHash("sha256").update(bytes).digest("hex")];
 const allNear = (actual, expected, by) => actual.length === expected.length && actual.every((value, index) => Math.abs(value - expected[index]) <= by[index]);
 // Everything else in a quote's files but its header, project number, payment terms and prices. A file that holds anything
 // more, an internal cost or a note say, fails. Each page of the price table repeats the currency.
@@ -298,15 +300,15 @@ export class QuoteFlow {
     same({ extra: missingFrom(found, rest), missing: missingFrom(rest, found) }, { extra: [], missing: [] }, `the ${name} file holds what a customer should not see, or misses something`);
   }
 
-  // Every page shows the logo where the quote template puts it, and as large.
+  // Every page shows the logo once, where the quote template puts it, and as large.
   checkLogo(kind, read, { column, row, box }) {
     const { width, height } = this.run.logo;
     const scale = Math.min(box[0] / width, box[1] / height);
     const size = [width * scale, height * scale];
-    let places = read.logo_places, wanted = [column, row, 0, 0, ...size], by = [0, 0, 0, 0, 0.2, 0.2];
-    if (kind === "xlsx") {
-      places = places.map((place) => [place.column, place.row, ...place.shift, ...place.size]);
-    } else {
+    const pages = read.logo_places.map((place) => place.page);
+    const places = read.logo_places.map((place) => kind === "xlsx" ? [place.column, place.row, ...place.shift, ...place.size] : place.box);
+    let wanted = [column, row, 0, 0, ...size], by = [0, 0, 0, 0, 0.2, 0.2];
+    if (kind === "pdf") {
       // The PDF is the sheet made smaller to fit the paper. The customer's name in row 6 and the table's headings in row 20 tell
       // how much; the logo's column starts 1.084 table widths from the table's left edge. Excel prints pictures a little smaller.
       const [customer, headings] = read.lines_down, [left, right] = read.table;
@@ -314,8 +316,8 @@ export class QuoteFlow {
       wanted = [left + 1.084 * (right - left), headings - (20.5 - row) * rowHeight, ...size.map((side) => side * shrunk)];
       by = [8, 8, 0.1 * wanted[2], 0.1 * wanted[3]];
     }
-    assert(places.length === read.pages && places.every((place) => allNear(place, wanted, by)),
-      `the ${kind === "xlsx" ? "Excel" : "PDF"} file does not show the logo where the quote template puts it, on every page`, { places, wanted });
+    assert(pages.length === read.pages && pages.every((page, index) => page === index + 1) && places.every((place) => allNear(place, wanted, by)),
+      `the ${kind === "xlsx" ? "Excel" : "PDF"} file does not show the logo where the quote template puts it, on every page`, { pages, places, wanted });
   }
 
   // An admin, in a browser of their own, changes one cost in Settings, Pricing Reference, Manage.
@@ -378,10 +380,10 @@ export class QuoteFlow {
       ["SGD " + subtotal, "SGD " + total], "the Dashboard does not show the quote's totals");
   }
 
-  // The files the server keeps with the quote: [name, size in bytes].
+  // The files the server keeps with the quote: [name, length and SHA-256 of the bytes it stored], not the size the browser gave it.
   async savedFiles() {
     const response = await this.page.request.get(`${this.run.server.baseUrl}/api/quote-sessions/${await this.quoteId()}`);
-    return (await response.json()).quote_session.draft_files.map((file) => [file.name, file.size]);
+    return (await response.json()).quote_session.draft_files.map((file) => [file.name, ...fingerprint(Buffer.from(file.data_url.split(",")[1], "base64"))]);
   }
 
   async loaded() {

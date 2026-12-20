@@ -178,6 +178,7 @@ WORKBOOK_FAULTS = {
     "a logo of another size than its own": (change(DRAWING, '(<a:ext cx=")[0-9]+', r"\g<1>1"), "a logo of [1, "),
     "a logo that no page shows": (change(DRAWING, "<xdr:oneCellAnchor>.*</xdr:oneCellAnchor>", ""), "Excel" + NO_LOGO),
     "the logo over the price table": (change(DRAWING, "<xdr:row>1</xdr:row>", "<xdr:row>24</xdr:row>"), "Excel" + NO_LOGO),
+    "every page's logo on page 1": (change(DRAWING, "(<xdr:oneCellAnchor>.*?<xdr:row>)[0-9]+", r"\g<1>1"), "Excel" + NO_LOGO),
     "larger paper": (change(SHEET, 'paperSize="9"', 'paperSize="8"'), "Excel file is not on A4 paper"),
 }
 # The same, planted in the file that holds the parts: what to do to it, and what the check must say.
@@ -190,6 +191,7 @@ ARCHIVE_FAULTS = {
 PRINTED_FAULTS = {
     "the signature names in each other's place": "PDF" + OUT_OF_PLACE,
     "the logo over the price table": "PDF" + NO_LOGO,
+    "every page's logo on page 1": "PDF" + NO_LOGO,
     "larger paper": "PDF file is not on A4 paper",
 }
 

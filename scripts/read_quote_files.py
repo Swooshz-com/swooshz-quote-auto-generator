@@ -21,7 +21,8 @@ totals its formula reads, and "recalculated", what the formula gives; "logos" ha
 corner) and "size"}, the last two [across, down] in points.
 The PDF also has "lines", the words of each printed line, for a file made with any other template, "printer", the program that
 printed it, "table", the price table's [left, right] edges, "lines_down", how far down page 1 the customer's name and the
-table's headings stand, and "logo_places", [left, top, width, height] on each page, all in points on the paper.
+table's headings stand, and "logo_places", where each page shows the logo: {"page", "box": [left, top, width, height]}, all in points
+on the paper.
 xlsx-cells, for an Excel made with any quote template: {"columns": {"A": [each cell's words or number, top to bottom]},
 "formulas": [{"formula", "value"}]}.
 """
@@ -381,14 +382,15 @@ def read_pdf(path: str) -> dict:
     above = []  # the pieces above the table, each with its left edge and how far down the page it stands
     heading_down = 0.0  # how far down page 1 the table's headings stand
     number_line = None  # where the project number's last line stands: its left edge and height on the page
-    for page in document:
+    for page_number, page in enumerate(document, 1):
         width, height = page.get_size()
         paper = "A4 portrait" if abs(width - A4[0]) < 1 and abs(height - A4[1]) < 1 else f"{width:.0f} x {height:.0f} points"
         read["paper"] = paper if read["paper"] in {"", paper} else f"{read['paper']}, then {paper}"
         for picture in page.get_objects():
             if isinstance(picture, pdfium.PdfImage):
                 left, bottom, right, top = picture.get_bounds()
-                read["logo_places"].append([round(value, 1) for value in (left, height - top, right - left, top - bottom)])
+                box = [round(value, 1) for value in (left, height - top, right - left, top - bottom)]
+                read["logo_places"].append({"page": page_number, "box": box})
         table = False  # on this page, below the table's headings
         for line in printed_lines(page):
             fields = line.fields()

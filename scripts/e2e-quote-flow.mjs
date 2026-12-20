@@ -9,7 +9,7 @@
 //
 // usage: node scripts/e2e-quote-flow.mjs [--only <scenario>]
 import { SyntheticQuoteRun, assert, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
-import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
+import { QuoteFlow, cannedDraft, fingerprint, same } from "./lib/quote-flow-steps.mjs";
 import { AnalysisCases } from "./lib/analysis-cases.mjs";
 import fs from "node:fs/promises";
 
@@ -396,7 +396,7 @@ const scenarios = {
         ],
         subtotal: "791.30", tax: "71.22", total: "862.52", later: 1, details: DETAILS, pages: 2,
       });
-      same((await flow.savedFiles()).filter(([name]) => photos.some((photo) => photo.name === name)), photos.map(({ name, buffer }) => [name, buffer.length]), "the saved quote does not hold the photos");
+      same((await flow.savedFiles()).filter(([name]) => photos.some((photo) => photo.name === name)), photos.map(({ name, buffer }) => [name, ...fingerprint(buffer)]), "the saved quote does not hold the photos as they were sent");
     },
   },
 
