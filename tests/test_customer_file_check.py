@@ -278,8 +278,9 @@ class CustomerFileCheckTest(unittest.TestCase):
 
     @NEEDS_LIBREOFFICE
     def test_a_logo_in_a_templates_first_row_leaves_nothing_on_the_page_before(self):
-        # Excel's own print draws the top edge of page 2's logo at the foot of page 1. LibreOffice, live's printer, must not.
+        # A logo right at the top of page 2 prints its first line of dots at the foot of page 1, in LibreOffice and in Excel.
         import pypdfium2
+        from PIL import ImageChops
 
         pages = {}
         for repeat in (True, False):
@@ -290,10 +291,10 @@ class CustomerFileCheckTest(unittest.TestCase):
             self.assertEqual(quote.export_layout_pdf(workbook, printed := workbook.with_suffix(".pdf")), "libreoffice_exported")
             document = pypdfium2.PdfDocument(printed)
             self.addCleanup(document.close)
-            pages[repeat] = [page.render(scale=4).to_pil().tobytes() for page in document]
-        self.assertEqual([len(pages[True]), len(pages[False])], [2, 2])
-        self.assertFalse(pages[True][1] == pages[False][1], "page 2 does not show the logo")
-        self.assertTrue(pages[True][0] == pages[False][0], "page 2's logo left a mark on page 1")
+            pages[repeat] = [page.render(scale=4).to_pil().convert("RGB") for page in document]
+        marks = [ImageChops.difference(*both).getbbox() for both in zip(pages[True], pages[False], strict=True)]
+        self.assertIsNone(marks[0], f"page 2's logo left a mark on page 1, which is {pages[True][0].size}")
+        self.assertIsNotNone(marks[1], "page 2 does not show the logo")
 
     def test_a_pdf_holds_nothing_outside_its_printed_words(self):
         import pypdfium2

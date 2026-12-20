@@ -4593,7 +4593,9 @@ class TemplateQuoteRenderer:
         rows = [block["row"]] + ([start + block["row"] - 1 for start in page_starts] if logo["repeat"] else [])
         for number, row in enumerate(rows, start=1):
             anchor = ET.Element(f"{NS_DRAWING}oneCellAnchor")
-            self._anchor_marker(anchor, "from", block["col"], x, row, y)
+            # Right at the top of a later page, a logo also prints its first line of dots at the foot of the page before.
+            down = max(y, 4 * EMU_PER_POINT) if number > 1 and block["row"] == 1 else y
+            self._anchor_marker(anchor, "from", block["col"], x, row, down)
             ET.SubElement(anchor, f"{NS_DRAWING}ext", {"cx": str(width), "cy": str(height)})
             pic = ET.SubElement(anchor, f"{NS_DRAWING}pic")
             nv = ET.SubElement(pic, f"{NS_DRAWING}nvPicPr")
