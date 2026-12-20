@@ -2,11 +2,14 @@
 // waiting: lines X'd, confirmed out and ticked back in, not confirmed yet, are in a copy made then, in its Output and its
 //   Excel; a line ticked in on a copy made while it was X'd is priced at its first Confirm; a Confirm on each copy gives
 //   the Output its source's own Confirm gives.
-// basis: a copy made at Quote Basis shows each line in the group its source does, until a decision or a Confirm changes it.
+// basis: a copy made at Quote Basis shows each line in the group its source does, until a decision or a Confirm changes it,
+//   whatever the ids the AI gave its lines.
+// deleted: so does a copy of a quote whose row was deleted in Output, at Output, at Quote Basis and after its Confirm.
 // reset: after Reset Draft on Output, the next Confirm gives each row its catalogue price again.
 // included: an Included row saved without its price record stops the Excel of a quote made without Load; Output names the
 //   row and says what to choose, and choosing it makes the Excel.
-// many: a copy of a quote with more catalogue lines than one request may price has them all priced.
+// many: a copy of a quote with more catalogue lines than one request may price shows them all in their source's group and
+//   has them all priced.
 // With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
@@ -15,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
-const PARTS = ["waitingLoaded", "waitingUnloaded", "basisLoaded", "basisUnloaded", "resetLoaded", "resetUnloaded", "includedUnloaded", "manyLoaded", "manyUnloaded"];
+const PARTS = ["waitingLoaded", "waitingUnloaded", "basisLoaded", "basisUnloaded", "deletedLoaded", "deletedUnloaded", "resetLoaded", "resetUnloaded", "includedUnloaded", "manyLoaded", "manyUnloaded"];
 const part = process.argv[2];
 assert(PARTS.includes(part), "name a part: " + PARTS.join(", "), part);
 const loadCompany = part.endsWith("Loaded");
@@ -25,6 +28,7 @@ const { downloadExcel, duplicate, idle, quoteOnScreen, toOutput, typeInOutput } 
 const result = {};
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+const withKeyword = (line) => ({ ...line, keyword: line.custom ? "" : slug(line.section) + "-" + slug(line.text.replace(/^(?:sqm|nos\.|lot) /, "")) });
 const LINES = [
   { id: "carpet", section: "Synthetic Floors", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm" },
   { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 4, unit: "nos" },
@@ -34,7 +38,14 @@ const LINES = [
   { id: "spotlight", section: "Synthetic Lighting And AV", text: "nos. synthetic spotlight 6 inch", quantity: 8, unit: "nos" },
   { id: "mural", section: "Bespoke Works", text: "Hand painted mural", quantity: 2, unit: "nos", custom: true },
   { id: "arch", section: "Bespoke Works", text: "Scented hedge arch", quantity: 3, unit: "nos", custom: true },
-].map((line) => ({ ...line, keyword: line.custom ? "" : slug(line.section) + "-" + slug(line.text.replace(/^(?:sqm|nos\.|lot) /, "")) }));
+].map(withKeyword);
+// The AI names its lines, and nothing limits the names: one reads like a secret, two are alike in their first 80 characters.
+const LONG_NAME = "booth-front-graphics-panel-for-the-reception-counter-facing-the-main-entrance-aisle-of-the-hall";
+const NAMED_LINES = [
+  { id: "reception-secretary-desk", section: "Synthetic Graphics", text: "nos. synthetic counter decal", quantity: 6, unit: "nos" },
+  { id: LONG_NAME + "-left", section: "Synthetic Graphics", text: "sqm synthetic hanging banner", quantity: 6, unit: "sqm" },
+  { id: LONG_NAME + "-right", section: "Synthetic Lighting And AV", text: "nos. synthetic socket point", quantity: 5, unit: "nos" },
+].map(withKeyword);
 const PRICED_LINES = LINES.filter((line) => line.quantity);
 const scenario = (lines) => ({ raw: {
   analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
@@ -131,12 +142,13 @@ async function waiting() {
 }
 
 async function basis() {
-  const { page, sourceId } = await build(LINES);
+  const { page, sourceId } = await build([...LINES, ...NAMED_LINES]);
   await run.tag(page, "spotlight", "Exclude");
   await run.tag(page, "chair", "Include");
   await idle(page);
   const shown = await groups(page);
-  assert(shown.chair === "Matched" && shown.table === "Matched" && shown.spotlight === "Matched" && shown.plant === "Review" && shown.mural === "Unmatched",
+  assert(shown.chair === "Matched" && shown.table === "Matched" && shown.spotlight === "Matched" && shown.plant === "Review" && shown.mural === "Unmatched"
+    && NAMED_LINES.every(({ id }) => shown[id] === "Matched"),
     "the quote does not show its lines under Matched, Review and Unmatched", shown);
   const copyId = await duplicate(page, sourceId);
   const copy = await onQuote(copyId);
@@ -151,6 +163,35 @@ async function basis() {
   await run.openPanel(again, "basis");
   same(await groups(again), shown, "Confirm moved lines to other groups than their source's");
   result.basis = shown;
+}
+
+async function deleted() {
+  const { page, sourceId } = await build(PRICED_LINES);
+  await toOutput(page);
+  await page.locator(`[data-output-delete-row="${await staff.outputIndex(page, "chair")}"]`).click();
+  await page.locator("#confirmOutputDeleteButton").click();
+  await idle(page);
+  const basisGroups = async (on) => {
+    await run.openPanel(on, "basis");
+    return groups(on);
+  };
+  const finished = await basisGroups(page);
+  assert(finished.chair === "Matched", "the line of a row deleted in Output is not under Matched", finished);
+  const copyOfFinished = await onQuote(await duplicate(page, sourceId));
+  same(await basisGroups(copyOfFinished), finished, "a copy of a finished quote shows the line of a deleted row in another group than its source");
+  await copyOfFinished.context().close();
+  await run.openDashboardQuote(page, sourceId);
+  await tagAll(page, ["table"], "Exclude");
+  const shown = await groups(page);
+  const copyId = await duplicate(page, sourceId);
+  const copy = await onQuote(copyId);
+  same(await basisGroups(copy), shown, "a copy shows the line of a deleted row in another group than its source");
+  await run.openDashboardQuote(page, sourceId);
+  const own = await confirmAgain(page);
+  assert(!own.rows.chair && !own.rows.table, "a row deleted in Output or a line X'd is back in Output", Object.keys(own.rows));
+  same(await confirmAgain(copy), own, "Confirm on the copy does not give what it gives on its source");
+  same(await basisGroups(copy), await basisGroups(page), "Confirm moved the line of a deleted row to another group than its source's");
+  result.deleted = shown;
 }
 
 async function reset() {
@@ -203,6 +244,8 @@ async function many() {
       category_order: 90, item_order: index + 1, default_quote_amount: 10 + index })) });
   await page.locator('#basisReviewSurface [data-basis-section="synthetic-fittings"][data-basis-section-action="Include"]').first().click();
   await idle(page);
+  const shown = await groups(page);
+  assert(MANY.every(({ id }) => shown[id] === "Matched"), "the quote does not show its catalogue lines under Matched", shown);
   const unconfirmedId = await duplicate(page, sourceId);
   await run.openDashboardQuote(page, sourceId);
   await toOutput(page);
@@ -215,6 +258,8 @@ async function many() {
   assert(priced(opened.output) === MANY.length && opened.step === "output", "a copy asks for prices the catalogue has", { priced: priced(opened.output), of: MANY.length, step: opened.step });
   assert(!/not ready/.test(staff.copyNotices.at(-1)), "the copy is said not to be ready", staff.copyNotices.at(-1));
   const unconfirmed = await onQuote(unconfirmedId);
+  const moved = Object.entries(await groups(unconfirmed)).filter(([id, group]) => group !== shown[id]);
+  assert(!moved.length, "a copy shows lines in other groups than its source", moved);
   await toOutput(unconfirmed);
   const confirmed = (await quoteOnScreen(unconfirmed)).output;
   assert(priced(confirmed) === MANY.length, "the first Confirm on a copy asks for prices the catalogue has", priced(confirmed));
@@ -222,7 +267,7 @@ async function many() {
 }
 
 try {
-  await ({ waiting, basis, reset, included, many })[part.replace(/(?:Unl|L)oaded$/, "")]();
+  await ({ waiting, basis, deleted, reset, included, many })[part.replace(/(?:Unl|L)oaded$/, "")]();
   run.finish(result);
 } catch (error) {
   run.fail(error);

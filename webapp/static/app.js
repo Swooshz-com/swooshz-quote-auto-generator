@@ -13969,7 +13969,8 @@ function basisPricingRow(line, section) {
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
     || numberOrNull(row.quantity) !== numberOrNull(line.quantity)
     || normalizeUnit(row.unit) !== normalizeUnit(line.unit)
-    || (row.pricing_keyword || "") !== (original.pricing_keyword || "")
+    // A copy's analysis row names no item (copiedQuotePricingRow); the copy's note says which line held one.
+    || ((row.pricing_keyword || "") !== (original.pricing_keyword || "") && (row.pricing_keyword || !copiedCatalogueMatchHolds(line)))
     || (row.description !== basisDescription && row.description !== outputCatalogDescription(original))) return null;
   // The original analysis can recover a classification and offer, never a deferral decision.
   delete row.deferred_pricing;
@@ -14011,17 +14012,21 @@ function basisUnmatchedOffer(line, row, section) {
 }
 
 // The lines of a quote that hold their catalogue price, noted for its copy (which has no price until its own Confirm)
-// with the words, unit and price they hold it for. A copy of a copy keeps the notes its source still goes by (#445).
+// with the words, unit and price they hold it for. A line without a row (deleted in Output) goes by its analysis' row, as
+// in basisPricingRow. A copy of a copy keeps the notes its source still goes by (#445). A list, as rows are: the server
+// keeps a saved record's fields by their names, which a line's id, the AI's own words, must never be.
 function copiedCatalogueMatches(draftState) {
-  const [output, lineItems] = [draftState.outputRows, draftState.lineItems].map(copiedSourceRows);
-  const matches = { ...draftState.originalAnalysisSnapshot?.copied_matches };
+  const snapshot = draftState.originalAnalysisSnapshot;
+  const [output, lineItems, analysed] = [draftState.outputRows, draftState.lineItems, snapshot?.line_items].map(copiedSourceRows);
+  const matches = new Map((snapshot?.copied_matches || []).map((note) => [note.source_basis_line_id, note]));
   (draftState.quoteBasisSections || []).forEach((section) => (section.lines || []).forEach((line) => {
-    const row = [line.id, line.source_line_item_id].filter(Boolean).map((id) => ({ source_basis_line_id: id }))
-      .map((own) => output(own) || lineItems(own)).find(Boolean);
-    const own = row?.pricing_authority;
-    if (line.id && own?.variant === "catalog" && own.catalog_item_id === line.pricing_keyword) matches[line.id] = copiedMatchKey(line, own.price);
+    const ids = [line.id, line.source_line_item_id].filter(Boolean).map((id) => ({ source_basis_line_id: id }));
+    const own = (ids.map((id) => output(id) || lineItems(id)).find(Boolean) || ids.map(analysed).find(Boolean))?.pricing_authority;
+    if (line.id && own?.variant === "catalog" && own.catalog_item_id === line.pricing_keyword) {
+      matches.set(line.id, { source_basis_line_id: line.id, match: copiedMatchKey(line, own.price) });
+    }
   }));
-  return matches;
+  return [...matches.values()];
 }
 
 function copiedMatchKey(line, price) {
@@ -14031,19 +14036,21 @@ function copiedMatchKey(line, price) {
 // Whether the line reads as its source's did, and the catalogue still has its item at that price. It only says where
 // Quote Basis shows the line: the row has no price until the server gives one at Confirm.
 function copiedCatalogueMatchHolds(line) {
-  const matches = state.originalAnalysisSnapshot?.copied_matches;
-  if (!matches || !line.pricing_keyword || !Object.hasOwn(matches, line.id)) return false;
+  const note = line.pricing_keyword && state.originalAnalysisSnapshot?.copied_matches?.find((entry) => entry.source_basis_line_id === line.id);
+  if (!note) return false;
   const item = pricingReferenceCatalogItem(currentPricingReference(), line.pricing_keyword);
-  return Boolean(item) && matches[line.id] === copiedMatchKey(line, pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price));
+  return Boolean(item) && note.match === copiedMatchKey(line, pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price));
 }
 
-// Confirm answers for every included line itself: what its source held says nothing more about it.
+// Confirm answers for every included line that has a row: what its source held says nothing more about it. A line whose
+// row staff deleted in Output still goes by its analysis.
 function forgetConfirmedCopiedMatches() {
   const snapshot = state.originalAnalysisSnapshot;
   if (!snapshot?.copied_matches) return;
-  const confirmed = includedBasisLines();
+  const [included, rows] = [includedBasisLines(), copiedSourceRows(state.outputRows)];
+  const answered = (id) => included.has(id) && [id, included.get(id)?.source_line_item_id].some((own) => rows({ source_basis_line_id: own }));
   state.originalAnalysisSnapshot = { ...snapshot,
-    copied_matches: Object.fromEntries(Object.entries(snapshot.copied_matches).filter(([id]) => !confirmed.has(id))) };
+    copied_matches: snapshot.copied_matches.filter((note) => !answered(note.source_basis_line_id)) };
 }
 
 const BASIS_PRICING_GROUPS = Object.freeze(["Matched", "Review", "Unmatched"]);
@@ -21451,7 +21458,7 @@ async function confirmBasis(options = {}) {
   // A quote changed elsewhere is said in the "Quote not saved" dialog once Preparing Output closes, not as an
   // "AI analysis blocked." banner (#209).
   let saveConflict = false;
-  const { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues } = state;
+  const { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, originalAnalysisSnapshot } = state;
   HeldOutput.hold();
   const { heldOutput } = state;
   const typed = new HeldOutput(heldOutput);
@@ -21497,20 +21504,20 @@ async function confirmBasis(options = {}) {
       return;
     }
     state.basisConfirmed = true;
-    forgetConfirmedCopiedMatches();
     refreshOutputRowsFromLineItems();
     const kept = typed.keptIn(state.outputRows);
     state.outputRows = sortOutputRows(kept.rows);
     state.originalOutputRows = snapshotOutputRows(kept.confirmedRows);
     state.heldOutput = typed.stillOut();
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+    forgetConfirmedCopiedMatches();
     setWorkflowStage("completed");
     const saveFailure = {};
     await saveQuoteSessionDraftState({ quoteGenerated: true, saveFailure });
     clearActiveJob();
     if (saveFailure.failure?.basis_undecided) {
       // The server found a line undecided: the quote goes back to its rows from before this Confirm.
-      Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, heldOutput, basisConfirmed: false });
+      Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, originalAnalysisSnapshot, heldOutput, basisConfirmed: false });
       setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
       showBlockedBasisAction(() => UNRESOLVED_BASIS_LINES_MESSAGE);
