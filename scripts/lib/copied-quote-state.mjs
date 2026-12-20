@@ -6,12 +6,12 @@
 //   checkpoint names the service of whoever made the copy.
 // - Files (owner answer B3, INT-SQAG-202611270008): the copy has no Excel or PDF until Generate.
 // - Prices are granted by the server for the copy itself (PR 454): its ledger is its own, and only rows in its
-//   Output are priced. Its Reset rows and the rows Output was first built from keep their rows and wording without
-//   the source's prices. The source keeps a line item for each line X'd in Quote Basis; the copy keeps none, so
-//   un-X'ing that line on the copy asks for a price (INT-SQAG-202612020003). A copy of a quote that never reached
-//   Output has no prices until its own Confirm. A row's status says how its price was set
-//   and is compared everywhere, with one change the copy is meant to have: a row without its source's catalogue price
-//   reads "unmatched" (as Duplicate marks it).
+//   Output are priced. Its Reset rows, the rows Output was first built from and the Output that waits for the next
+//   Confirm (heldOutput) keep their rows and wording without the source's prices. The source keeps a line item for each
+//   line X'd in Quote Basis; the copy keeps none, so un-X'ing that line on the copy asks for a price
+//   (INT-SQAG-202612020003). A copy of a quote that never reached Output has no prices until its own Confirm. A row's
+//   status says how its price was set and is compared everywhere, with one change the copy is meant to have: a row
+//   without its source's catalogue price reads "unmatched" (as Duplicate marks it).
 // - The server's receipts for a row with no catalogue match (deferred_pricing, unmatched_pricing_offer) are signed for
 //   the quote they were issued to: the copy holds one of its own wherever its source does, and never its source's.
 // - The analysis' seal stays with the source; the copy notes the pricing reference that seal names.
@@ -35,6 +35,7 @@ const SKIPPED = new Set([
 ]);
 // Rows that keep their rows and wording in the copy, without the source's prices.
 const UNPRICED_ROWS = new Set(["draft_state.originalOutputRows", "draft_state.pricingMatches",
+  "draft_state.heldOutput.rows", "draft_state.heldOutput.confirmedRows",
   "draft_state.originalAnalysisSnapshot.line_items"]);
 const PRICE_FIELDS = ["pricing_authority", "catalog_description", "catalog_unit_price", "pricing_keyword",
   "pricing_reference_description", "unit_price_override", "amount", "approved_quote_amount", "effective_unit_price",
@@ -46,7 +47,7 @@ const INCLUDED_LEFTOVERS = new Set(["catalog_unit_price", "effective_unit_price"
 // What a row whose price has ended may still hold in the source only (see above): its numbers, and what they were in.
 const ENDED_PRICE_NUMBERS = ["unit_price_override", "effective_unit_price", "pricing_basis_amount", "approved_quote_amount"];
 const ENDED_PRICE_FIELDS = new Set([...ENDED_PRICE_NUMBERS, "pricing_basis_currency", "pricing_basis_digest", "pricing_reference_id", "pricing_reference_source"]);
-const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricingMatches|originalAnalysisSnapshot\.line_items)\[\d+\]$/;
+const ROW_LISTS = /^draft_state\.(lineItems|outputRows|originalOutputRows|pricingMatches|heldOutput\.(?:rows|confirmedRows)|originalAnalysisSnapshot\.line_items)\[\d+\]$/;
 
 const outputIds = (record) => new Set((record?.draft_state?.outputRows || []).map((row) => String(row?.source_basis_line_id || "")));
 const plain = (value) => value && typeof value === "object" && !Array.isArray(value);

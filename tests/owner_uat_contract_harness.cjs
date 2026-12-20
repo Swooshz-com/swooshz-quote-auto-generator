@@ -16,7 +16,8 @@ function extract(name) {
   }
   throw new Error('Unclosed production function ' + name);
 }
-const state = { outputRows: [], lineItems: [], quoteBasisSections: [], quoteCommercialLifecycle:'EXISTING', dashboardSearch:'restored-hidden-search',quoteSessions:[{}],dashboardStatusFilter:'all',dashboardDateFilter:'all' };
+const HeldOutput = eval('(' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ')');
+const state = { outputRows: [], originalOutputRows: [], lineItems: [], quoteBasisSections: [], quoteCommercialLifecycle:'EXISTING', dashboardSearch:'restored-hidden-search',quoteSessions:[{}],dashboardStatusFilter:'all',dashboardDateFilter:'all' };
 let activeOutputEditor=null;
 let blockedOutputDraftSaveOptions=null;
 const outputRowIdentities=new WeakMap();
