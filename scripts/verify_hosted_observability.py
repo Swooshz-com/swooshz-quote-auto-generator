@@ -29,6 +29,7 @@ POLICY_PATH = ROOT / "docs" / "hosted-observability-policy.json"
 REQUIRED_POLICY_KEYS = {
     "allowed_event_categories",
     "forbidden_content",
+    "permitted_exceptions",
     "minimum_metadata",
     "support_traceability",
     "health_readiness",
@@ -48,6 +49,9 @@ SENSITIVE_SYNTHETIC_VALUES = (
     "synthetic-private-artifact-bytes",
     "raw provider response text",
 )
+# The person signed in while the synthetic lines are written: allowed only where the policy's one exception says.
+SYNTHETIC_SIGNED_IN_EMAIL = "signed.in.staff@example.test"
+STAFF_EMAIL_EXCEPTION = ("staff_emails", "staff_email", "logged_failures_with_an_error_reference")
 
 
 def load_policy(path: Path = POLICY_PATH) -> dict[str, Any]:
@@ -57,6 +61,9 @@ def load_policy(path: Path = POLICY_PATH) -> dict[str, Any]:
         raise ValueError("Hosted observability policy is incomplete.")
     if not policy.get("synthetic_verifier_only"):
         raise ValueError("Hosted observability policy must be synthetic-verifier-only.")
+    exceptions = [(item.get("content"), item.get("field"), item.get("permitted_on")) for item in policy["permitted_exceptions"]]
+    if exceptions != [STAFF_EMAIL_EXCEPTION] or "staff_emails" not in policy["forbidden_content"]:
+        raise ValueError("Hosted observability policy must permit a staff email only on failures with an error reference.")
     return policy
 
 
@@ -73,11 +80,28 @@ def contains_sensitive_value(text: str) -> bool:
     return any(value in text for value in SENSITIVE_SYNTHETIC_VALUES)
 
 
+def staff_email_only_on_referenced_failures(log_root: Path, records: list[dict[str, Any]]) -> bool:
+    """The signed-in person's email is on every failure with a reference, in its own field, and nowhere else."""
+    for record in records:
+        failure = bool(record["details"].get("error_reference")) and record["event"] != "ai_call_attempt"
+        rest = {key: value for key, value in record.items() if key != "staff_email"}
+        if record.get("staff_email") != (SYNTHETIC_SIGNED_IN_EMAIL if failure else None):
+            return False
+        if SYNTHETIC_SIGNED_IN_EMAIL in json.dumps(rest):
+            return False
+    return not any(SYNTHETIC_SIGNED_IN_EMAIL in path.read_text(encoding="utf-8") for path in log_root.rglob("*.summary.md"))
+
+
 def category_names(root: Path) -> list[str]:
     return sorted(path.name for path in root.iterdir() if path.is_dir())
 
 
 def run_verification(*, work_dir: Path | None = None) -> dict[str, Any]:
+    with webapp.STAFF_ON_ERROR_LOGS.person(lambda: SYNTHETIC_SIGNED_IN_EMAIL):
+        return verification_report(work_dir=work_dir)
+
+
+def verification_report(*, work_dir: Path | None = None) -> dict[str, Any]:
     policy = load_policy()
     parent = work_dir or (ROOT / "_tmp" / "hosted-observability")
     run_root = parent / f"run-{time.time_ns()}"
@@ -138,6 +162,7 @@ def run_verification(*, work_dir: Path | None = None) -> dict[str, Any]:
         {"reason": "invalid_csrf", "error_reference": error_reference, "token": "swooshz_private_session_cookie"},
         log_root=log_root,
     )
+    ordinary_logged = webapp.write_local_log("security_event", {"reason": "invalid_csrf", "status": 403}, log_root=log_root)
 
     records = jsonl_records(log_root)
     serialized_records = json.dumps(records, sort_keys=True)
@@ -177,12 +202,14 @@ def run_verification(*, work_dir: Path | None = None) -> dict[str, Any]:
         and "scripts/generate_quote.py" not in health_text
     )
 
+    staff_email_on_failures_only = staff_email_only_on_referenced_failures(log_root, records)
     sensitive_values_omitted = not contains_sensitive_value(serialized_records)
     allowed_events_enforced = (
         ignored is False
         and client_logged
         and ai_logged
         and security_logged
+        and ordinary_logged
         and observed_categories <= allowed_categories
     )
     status = "passed" if all(
@@ -191,6 +218,7 @@ def run_verification(*, work_dir: Path | None = None) -> dict[str, Any]:
             all_records_have_minimum_metadata,
             error_reference_present,
             sensitive_values_omitted,
+            staff_email_on_failures_only,
             allowed_events_enforced,
             health_safe,
         )
@@ -213,6 +241,7 @@ def run_verification(*, work_dir: Path | None = None) -> dict[str, Any]:
             "allowed_events_enforced": bool(allowed_events_enforced),
             "minimum_metadata_present": bool(all_records_have_minimum_metadata),
             "sensitive_values_omitted": bool(sensitive_values_omitted),
+            "staff_email_on_referenced_failures_only": bool(staff_email_on_failures_only),
         },
         "support_traceability": {
             "error_reference_present": bool(error_reference_present),
@@ -229,7 +258,7 @@ def run_verification(*, work_dir: Path | None = None) -> dict[str, Any]:
             "artifact_bytes": "omitted",
             "payloads": "omitted",
             "provider_responses": "omitted",
-            "staff_emails": "omitted",
+            "staff_emails": "omitted except the signed-in person's on a failure with an error reference",
             "tokens": "omitted",
         },
         "internal_alpha_ready": False,

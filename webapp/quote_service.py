@@ -18,6 +18,11 @@ gone: PRICING_REFERENCE_UNAVAILABLE) -> quota charge (service callers: QUOTA_EXC
 RATE_LIMITED with a retry delay) -> compare-and-swap on state_revision, with the quota counters,
 job and receipt written in the same transaction. A replay charges nothing.
 
+Per-address count (owner E3 Q4-A and E5 Q3-A): admission counts every service call against its
+address. A call comes off again (QuoteContext.uncount) only when the caller's own quota bounds it:
+a command whose charge committed, a read whose unit did, and a 429 from a quota. Any other answer (a
+replay, a 503, every other refusal) charged nothing, so it stays counted and the address limit bounds it.
+
 Admission order for a read: catalogue scope -> id grammar and file kind (NOT_FOUND, not charged)
 -> workspace -> authority fence (AUTH_REQUIRED) ->
 one unit of the caller's read quota (RATE_LIMITED) -> owner, expiry and payload. A NOT_FOUND,
@@ -51,6 +56,7 @@ under an unexpired lease, across every runner.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import wraps
 import hashlib
 import json
 import re
@@ -60,6 +66,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from webapp import model_intake
 from webapp.api_catalogue import CATALOGUE, PATH_ID, API_LIMITS
 from webapp.quote_api_auth import ERROR_STATUS
 from webapp.quote_api_registry import (JOB_OPERATIONS, JobBinding, RegistryDenied, RegistryError, RegistryLimited,
@@ -90,6 +97,16 @@ _ID = re.compile(PATH_ID, re.ASCII)
 # Codes a step may report (each a published v1 code). The runner alone sets RECOVERY_REQUIRED,
 # RESULT_EXPIRED, CAPACITY_UNAVAILABLE (claims used up) and STATE_CONFLICT (inconsistent row).
 STEP_ERROR_CODES = frozenset({"NEEDS_INPUT", "PRICING_REFERENCE_UNAVAILABLE", "DESIGN_REQUIRED", "ANALYSIS_FAILED"})
+
+RENDER_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "application/pdf"})
+_DESIGN_TYPES = RENDER_TYPES | {media for media, _ in model_intake.DESIGN_FORMATS.values()}
+# What an expired request keeps of each design file, each only in its own shape, so no word stays in one.
+_DESIGN_RECORD: dict[str, Callable[[Any], bool]] = {
+    "media_type": lambda value: type(value) is str and value in _DESIGN_TYPES,
+    "bytes": lambda value: type(value) is int and value >= 0,
+    "sha256": lambda value: type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None,
+    "version": lambda value: type(value) is str and re.fullmatch("[0-9a-f]{32}", value) is not None,
+}
 
 REQUEST_COLUMNS = (
     "workspace_id", "request_id", "auth_mode", "tenant_id", "owner_subject", "caller_id", "caller_policy",
@@ -143,6 +160,32 @@ _CHARGED_READ_REFUSALS = frozenset({"NOT_FOUND", "RESULT_EXPIRED", "RESULT_NOT_R
 @dataclass(frozen=True)
 class _Refused:
     error: ServiceError
+
+
+def _uncount(context: QuoteContext) -> None:
+    if context.uncount is not None:
+        context.uncount()
+
+
+def _refused_by_quota(error: ServiceError) -> bool:
+    """The caller's own quota refused the call. A 503 charged nothing and no quota bounds its repeats."""
+    return error.status == 429
+
+
+def _address_counted(command):
+    """A service command: it comes off its address's count when the caller's quota charged or capped it."""
+    @wraps(command)
+    def run(self, context, *args, **kwargs):
+        try:
+            accepted = command(self, context, *args, **kwargs)
+        except ServiceError as error:
+            if _refused_by_quota(error):
+                _uncount(context)
+            raise
+        if not accepted.replayed:
+            _uncount(context)
+        return accepted
+    return run
 
 
 @dataclass(frozen=True)
@@ -541,18 +584,32 @@ class _Store:
             # Retention: the expired request keeps metadata only, never its quote content or a word the
             # client wrote: the details, their own reference and the names they gave their files.
             changes.update(basis_json=None, priced_json=None, result_json=None, notes=None,
-                           confirmed_basis_revision=None, priced_basis_revision=None, client_reference=None)
-            inputs = record.json("inputs_json")
-            if isinstance(inputs, dict):
-                inputs.pop("quote_details", None)
-                # A staff create checks only for a non-empty list, so an entry may be any JSON value;
-                # one odd entry must not stop the sweep.
-                designs = inputs.get("designs")
-                for design in designs if isinstance(designs, list) else ():
-                    if isinstance(design, dict):
-                        design.pop("name", None)
-                changes["inputs_json"] = _dump(inputs)
+                           confirmed_basis_revision=None, priced_basis_revision=None, client_reference=None,
+                           inputs_json=_dump(_expired_inputs(record)))
         self.update_request(connection, record, now, **changes)
+
+
+def _expired_inputs(record: RequestRecord) -> dict[str, Any]:
+    """What an expired request keeps of its inputs: how each design file was checked and stored.
+
+    A staff create checks only for a non-empty list and a stored row may be edited by hand, so anything
+    else (text that is not JSON, an entry that is not an object, a list that is not one, any other field or
+    shape) goes: it may hold a word the client wrote, and it must not stop the sweep."""
+    try:
+        inputs = record.json("inputs_json")
+    except (ValueError, RecursionError):
+        from webapp.server import write_local_log
+
+        write_local_log("quote_service_inputs_unreadable", {"request_id": record.request_id})
+        inputs = None
+    inputs = inputs if isinstance(inputs, dict) else {}
+    designs = inputs.get("designs")
+    kept: dict[str, Any] = {"designs": [
+        {name: design[name] for name, shaped in _DESIGN_RECORD.items() if shaped(design.get(name))}
+        for design in (designs if isinstance(designs, list) else ()) if isinstance(design, dict)]}
+    if inputs.get("private_uploads") is True:
+        kept["private_uploads"] = True
+    return kept
 
 
 def job_reference(workspace_id: str, job_id: str) -> str:
@@ -872,6 +929,7 @@ class QuoteService:
 
         return self._mutate(context, "create", None, idempotency_key, body, apply)
 
+    @_address_counted
     def create_from_uploads(self, context, *, idempotency_key, raw_body) -> Accepted:
         """Dormant service entry point for the bounded v1 create body with original bytes.
 
@@ -898,8 +956,15 @@ class QuoteService:
             self._authorise(connection, context, "create")
             return self._existing_receipt(connection, scope, digest, "create", self._now())
 
+        def lookup(connection):
+            receipt = readback(connection)
+            if receipt is None:
+                # A capped tenant's files are not decoded. reserve() checks again: a cap may be reached between.
+                self._authority.charge(connection, context, "create", check_only=True)
+            return receipt
+
         try:
-            receipt = self._tx.run(readback)
+            receipt = self._tx.run(lookup)
         except ServiceError:
             raise
         except Exception:
@@ -987,6 +1052,7 @@ class QuoteService:
                                "xlsx" if straight else None, now)
         return request_id, job_id
 
+    @_address_counted
     def draft(self, context, request_id, *, idempotency_key, notes=None) -> Accepted:
         """Queue a new basis revision (new notes for a changed design)."""
         self._admit(context, "draft")
@@ -1018,6 +1084,7 @@ class QuoteService:
 
         return self._mutate(context, "draft", request_id, idempotency_key, {"notes": notes}, apply)
 
+    @_address_counted
     def price(self, context, *, idempotency_key, quote_request_id, basis_revision, confirmed_basis_revision):
         """Confirm the current basis revision and queue pricing. Like create and redraft, it
         recaptures the tenant's current pricing reference, profile and tax in its locked admission,
@@ -1048,6 +1115,7 @@ class QuoteService:
         return self._mutate(context, "price", quote_request_id, idempotency_key, body, apply,
                             path_has_id=False)
 
+    @_address_counted
     def export(self, context, request_id, *, idempotency_key, basis_revision, confirmed_basis_revision, formats):
         """Queue the estimate files for the priced, confirmed revision. It recaptures the current
         profile and tax as price does (owner E5 Q2 B). The line prices are the price job's, so an
@@ -1205,7 +1273,14 @@ class QuoteService:
                     return _Refused(error)
                 raise
 
-        outcome = self._tx.run(run)
+        try:
+            outcome = self._tx.run(run)
+        except ServiceError as error:
+            if _refused_by_quota(error):
+                _uncount(context)
+            raise
+        if charge:
+            _uncount(context)
         if isinstance(outcome, _Refused):
             raise outcome.error
         return outcome
