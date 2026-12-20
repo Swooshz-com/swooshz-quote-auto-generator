@@ -83,6 +83,8 @@ CHECKS = (
     'profileNotOverwrittenThenOnePress',
     'profileStillSaving:firstSendDoneFirst',
     'profileStillSaving:firstSendDoneLast',
+    'profileStillReplacing:firstSendDoneFirst',
+    'profileStillReplacing:firstSendDoneLast',
     'profileStillSaving:detailsChanged',
     'profileNotThisSave:unchangedRevision',
     'profileNotThisSave:knownBefore',

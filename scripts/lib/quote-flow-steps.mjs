@@ -243,18 +243,18 @@ export class QuoteFlow {
 
   // The whole quote: the screen, the saved quote, then the Excel and PDF made from it, hold the same rows, amounts and totals.
   // expected also has details (what was typed for the customer, see buildToBasis), pages (the printed pages) and tablePages
-  // (those the price table runs over, 1 if left out).
-  async checkQuote(expected) {
+  // (those the price table runs over, 1 if left out), and taxName (the tax line's words, GST 9% if left out).
+  async checkQuote(expected, kinds = ["xlsx", "pdf"]) {
     await this.checkOutput(expected);
-    for (const [kind, open] of [["xlsx", () => this.excel()], ["pdf", () => this.pdf()]]) {
-      const bytes = await open();
+    for (const kind of kinds) {
+      const bytes = await (kind === "xlsx" ? this.excel() : this.pdf());
       await this.checkSaved(expected, kind, bytes);
       this.checkFile(kind, await this.readFile(kind, bytes), expected);
     }
   }
 
   // One file as the customer reads it, each cell on its own: a position never runs into the quantity beside it.
-  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1 }) {
+  checkFile(kind, read, { rows, subtotal, tax, total, details, pages, tablePages = 1, taxName = "GST 9%" }) {
     const name = kind === "xlsx" ? "Excel" : "PDF";
     same(read.unexpected, [], `the ${name} file holds something the app never puts there`);
     const amount = (value) => {
@@ -269,11 +269,11 @@ export class QuoteFlow {
       `the ${name} file does not hold the expected section headings`);
     same(read.rows.map((row, index) => [row.position, row.quantity, row.unit, unwrapped(row.description, rows[index]?.[1]), amount(row.amount)]),
       rows.map(([, words, quantity, , value], index) => [positions[index], ...quantity.split(/ (.*)/, 2), words, value]), `the ${name} file does not hold the expected rows`);
-    const totals = [["Total", subtotal], ["GST 9%", tax], ["Total including GST", total]];
+    const totals = [["Total", subtotal], [taxName, tax], ["Total including GST", total]];
     same(read.totals.map((row) => [row.label, amount(row.amount), row.currency]), totals.map((row) => [...row, "SGD"]), `the ${name} file does not hold the expected totals`);
     if (kind === "xlsx") {
       same(read.logos, [this.run.logo], "the Excel file does not hold the company's logo alone");
-      same(read.totals.map((row) => row.covers), [positions, ["Total"], ["Total", "GST 9%"]], "an Excel total's formula does not cover every row");
+      same(read.totals.map((row) => row.covers), [positions, ["Total"], ["Total", taxName]], "an Excel total's formula does not cover every row");
       same(read.totals.map((row) => amount(row.recalculated)), [subtotal, tax, total], "an Excel total's formula gives another amount");
     }
     same(read.header.map((value) => typeof value === "number" ? excelDate(value) : value),
@@ -306,12 +306,16 @@ export class QuoteFlow {
     await admin.context().close();
   }
 
-  // An admin saves the pricing reference in another currency, its items as they were.
-  async changeReferenceCurrency(currency) {
+  // An admin saves the pricing reference with these changed: its currency, its tax, or the cost of every item.
+  async changeReference({ currency, taxRate, cost }) {
     const route = "/api/settings/pricing-references";
     const { body } = await this.run.api(this.page, "GET", `${route}/synthetic-reference?source=company`);
-    const { id, label, tax, items } = body.pricing_reference;
-    const saved = await this.run.api(this.page, "POST", route, { id, source: "company", label, tax, items, currency, update_existing: true, editing_reference_id: id });
+    const reference = body.pricing_reference;
+    const items = cost === undefined ? reference.items
+      : reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: cost }));
+    const saved = await this.run.api(this.page, "POST", route, { id: reference.id, source: "company", label: reference.label, items,
+      tax: taxRate === undefined ? reference.tax : { ...reference.tax, rate: taxRate }, currency: currency ?? reference.currency,
+      update_existing: true, editing_reference_id: reference.id });
     assert(saved.status === 200, "the pricing reference was not saved", saved);
   }
 

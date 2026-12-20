@@ -29324,6 +29324,7 @@ const clearDashboardOperation = () => { state.dashboardOperation = null; };
 const renderQuoteDashboard = () => {};
 const scrollDashboardSessionIntoView = () => {};
 const loadProfiles = async () => true; // Duplicate reads the profiles and pricing references again: here they have not changed.
+const takePricingReferenceTax = () => false;
 // The step message popup is a screen effect (its own browser test covers it).
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
@@ -34906,6 +34907,16 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
                     },
                 }
                 self.assertIsNone(webapp.pricing_reference_authority_review(payload))
+
+                # The digest does not hold the tax, so a page that names the one it has is told when it changed (#209).
+                current_tax = authority_a["tax"]
+                for page_tax, changed in (
+                    (current_tax, False), ({**current_tax, "rate": current_tax["rate"] + 0.01}, True),
+                    ({**current_tax, "label": "VAT"}, True), (None, False), ("9%", False),
+                ):
+                    with self.subTest(page_tax=page_tax):
+                        tax_review = webapp.pricing_reference_authority_review({**payload, "pricing_reference_tax": page_tax})
+                        self.assertEqual((tax_review or {}).get("reason_code"), "pricing_reference_digest_mismatch" if changed else None)
 
                 write_test_pricing_reference(pricing_root, reference_id, [with_required_pricing_metadata({
                     "id": "repair-row",

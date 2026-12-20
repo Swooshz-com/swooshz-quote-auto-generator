@@ -183,6 +183,29 @@ class CustomerFixture {
     await this.page.locator("#quoteTaxRate").press("Tab");
   }
 
+  async fillCustomer() {
+    for (const [selector, text] of [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"],
+      ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Project"],
+      ["#showName", "Synthetic Show"], ["#projectNumberEditor", "SQ-SUMMARY"]]) await this.page.locator(selector).fill(text);
+  }
+
+  async next() {
+    await this.page.locator("#sideNextButton").click();
+    await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company");
+  }
+
+  async applySelection(referenceIndex) {
+    await this.fillCustomer();
+    await this.page.locator("#profileSelect").selectOption(`${references[referenceIndex].source}::${references[referenceIndex].id}`);
+    await this.next();
+  }
+
+  async assertCommercials({ currency, tax }) {
+    const shown = await this.page.evaluate(() => ({ ...collectTaxDetails(), currency: collectQuoteCurrency(), exchangeRate: collectQuoteExchangeRate(),
+      saved: state.quoteCommercialSnapshot.pricing_basis.currency }));
+    assert.deepEqual(shown, { label: tax.label, rate: tax.rate, currency, exchangeRate: 1, saved: currency });
+  }
+
   async assertOverrides() {
     assert.equal(await this.page.locator("#quoteCurrency").inputValue(), "GBP");
     assert.equal(await this.page.locator("#quoteTaxRate").inputValue(), "7");
@@ -237,6 +260,47 @@ const cases = [
     await fixture.assertOverrides();
     assert.equal(await fixture.page.evaluate(() => state.pricingReferenceId), references[0].id);
     assert.equal(await fixture.page.evaluate(() => JSON.stringify(state.quoteCommercialSnapshot)), before);
+  }],
+  // Another reference taken with Next: the quote's currency, tax and rate are its own, except what staff typed.
+  ...[["applied-selection", 0, 1], ["applied-selection-back", 1, 0]].map(([name, from, to]) => [name, from, async (fixture) => {
+    await fixture.applySelection(to);
+    await fixture.assertCommercials(references[to]);
+  }]),
+  ["applied-selection-typed", 0, async (fixture) => {
+    await fixture.overrides();
+    await fixture.applySelection(1);
+    await fixture.assertOverrides();
+    assert.equal(await fixture.page.locator("#stepMessagePopupMessages").innerText(), "Check the quote's commercial details first.");
+  }],
+  // The same reference chosen again to settle a review of it.
+  ...[["reselected-reference", false], ["reselected-reference-typed", true]].map(([name, typed]) => [name, 1, async (fixture) => {
+    if (typed) {
+      await fixture.page.locator("#quoteTaxRate").fill("7");
+      await fixture.page.locator("#quoteTaxRate").press("Tab");
+    }
+    fixture.profileData.pricing_references[1].tax = { label: "VAT", rate: 0.115 };
+    await fixture.page.evaluate(async () => {
+      await loadProfiles();
+      setQuoteCommercialReview("pricing_reference_digest_mismatch", state.pricingReferenceId, state.pricingReferenceSource);
+      renderProfileOptions();
+      syncControlStates();
+    });
+    await fixture.applySelection(1);
+    await fixture.assertCommercials({ ...references[1], tax: typed ? { label: references[1].tax.label, rate: 0.07 } : { label: "VAT", rate: 0.115 } });
+    const asks = fixture.page.locator("#stepMessagePopupMessages");
+    assert.equal(await asks.isVisible() ? await asks.innerText() : "", typed ? "Check the quote's commercial details first." : "");
+  }]),
+  // A draft saved before its reference's tax changed, opened again: its tax is the reference's once staff go on with it.
+  ["reopened-draft-new-tax", 1, async (fixture) => {
+    await fixture.fillCustomer();
+    await fixture.next();
+    await fixture.page.locator("#sideBackButton").click();
+    fixture.profileData.pricing_references[1].tax = { label: "VAT", rate: 0.115 };
+    await fixture.page.reload();
+    await fixture.page.waitForFunction(() => state.isBooting === false);
+    await fixture.page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible" });
+    await fixture.next();
+    await fixture.assertCommercials({ ...references[1], tax: { label: "VAT", rate: 0.115 } });
   }],
   ["out-of-order-profiles", 0, async (fixture) => {
     fixture.holdProfiles = true;

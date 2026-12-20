@@ -522,6 +522,21 @@ async function settingsSaves() {
           && await named(label) === 1 && await shows(label) === 1, { unsure, first: first.status, after, stored: await named(label) });
       });
     }
+    // Saving over a profile while its first send is still on its way: whichever is done first, it was saved as sent.
+    for (const [name, order] of [["firstSendDoneFirst", "before"], ["firstSendDoneLast", "after"]]) {
+      await scenarioStep(`profileStillReplacing:${name}`, async () => {
+        const first = heldSave();
+        const revision = await storedRevision(UNSURE);
+        await askSave(UNSURE);
+        await answering(PROFILES, "POST", first.hold, pressOverwrite);
+        const unsure = await saveForm();
+        if (order === "before") await answering(PROFILES, "POST", async (route) => { await first.finish(); return route.continue(); }, pressSave);
+        else { await pressSave(); await first.finish(); }
+        const after = await saveForm();
+        check(`profileStillReplacing:${name}`, unsure.open && first.status === 200 && !after.open && after.status.startsWith(`Saved "${UNSURE}".`)
+          && await storedRevision(UNSURE) === revision + 1 && await named(UNSURE) === 1, { unsure, first: first.status, after, revision, now: await storedRevision(UNSURE) });
+      });
+    }
     // The same, but staff changed the details before the second press: still one profile, and Save asks before it replaces it.
     await scenarioStep("profileStillSaving:detailsChanged", async () => {
       const label = "Synthetic still saving changed";
