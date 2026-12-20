@@ -1,8 +1,8 @@
 """Print what a customer reads in a quote's Excel or PDF file, as JSON, for the end-to-end quote check.
 
-usage: read_quote_files.py xlsx|pdf PATH
+usage: read_quote_files.py xlsx|xlsx-cells|pdf PATH
 
-Both kinds give the same fields, read from the Standard quote template's columns (Pos., Quantity, Service, Estimate):
+xlsx and pdf give the same fields, read from the Standard quote template's columns (Pos., Quantity, Service, Estimate):
 header          the lines at the left above the table, in order: customer, "Attention:" and names, date, project
 project_number  after "Project No:", one piece for each line it runs over
 terms           [[number, pieces]] under "Terms & Conditions:"
@@ -16,6 +16,8 @@ unexpected      whatever else the file holds that the app never puts there, so t
 In the Excel an amount is the cell's own number, or its words ("Included"), and each total also has "covers", the rows and
 totals its formula reads, and "recalculated", what the formula gives; "logos" has the fingerprint of each picture.
 The PDF also has "lines", the words of each printed line, for a file made with any other template.
+xlsx-cells, for an Excel made with any quote template: {"columns": {"A": [each cell's words or number, top to bottom]},
+"formulas": [{"formula", "value"}]}.
 """
 from __future__ import annotations
 
@@ -260,6 +262,19 @@ def read_xlsx(path: str) -> dict:
     }
 
 
+def read_xlsx_cells(path: str) -> dict:
+    with zipfile.ZipFile(path) as archive:
+        if archive.testzip():
+            raise SystemExit("the workbook is damaged")
+    columns: dict[str, list] = {}
+    formulas = []
+    for (column, _row), cell in sorted(xlsx_cells(path).items(), key=lambda item: item[0][1]):
+        columns.setdefault(column, []).append(str(cell["value"]))
+        if cell["formula"]:
+            formulas.append({"formula": cell["formula"], "value": cell["value"]})
+    return {"columns": columns, "formulas": formulas}
+
+
 class PrintedLine:
     """One printed line of a PDF page: its characters with their left and right edges, in points."""
 
@@ -391,4 +406,4 @@ def read_pdf(path: str) -> dict:
 
 if __name__ == "__main__":
     kind, file_path = sys.argv[1:3]
-    print(json.dumps({"xlsx": read_xlsx, "pdf": read_pdf}[kind](file_path)))
+    print(json.dumps({"xlsx": read_xlsx, "xlsx-cells": read_xlsx_cells, "pdf": read_pdf}[kind](file_path)))
