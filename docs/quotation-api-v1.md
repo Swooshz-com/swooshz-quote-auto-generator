@@ -134,14 +134,14 @@ verification. One bounded effective-client admission budget of 30 attempts per
 429 includes Retry-After. This process-local abuse budget is not the
 shared tenant/caller work quota and does not qualify service enablement.
 
-Every admitted service call is counted when it arrives, so the budget also bounds
-calls in flight. The quote service takes a call off again when the caller's own
-quotas bound it: an accepted command, a read charged to the caller (found or not),
-and any 429 or 503 the service answers. What stays counted: every admission refusal,
-every replay, and a command refused for another reason (such as
-IDEMPOTENCY_CONFLICT or STATE_CONFLICT), since none of these charged a quota. Today
-no HTTP operation reaches the quote service, so every attempt stays counted. Staff
-transport counts every attempt.
+Every admitted service call is counted when it arrives and leaves the count 60 seconds
+later, whether or not it has been answered. The quote service takes a call off sooner
+only when the caller's own quota bounds it: an accepted command, a read whose unit was
+charged (whatever it then answers), and a 429 from a quota. What stays counted: every
+admission refusal, every replay, and every other refusal, 503 included, since none of
+these charged a quota. A client that waits the Retry-After of a 503 stays far below the
+budget. Today no HTTP operation reaches the quote service, so every attempt stays
+counted. Staff transport counts every attempt.
 
 `QuoteContext` is an immutable server-derived value: auth mode, exact owner
 subject, tenant/workspace, stable caller, credential/session revision, operations,
@@ -650,7 +650,7 @@ The quote service enforces them for service callers (the HTTP adapter is still o
 - A refusal changes nothing. Replays charge nothing; the per-address budget bounds
   them. A read refused for a missing, expired or unfinished resource after the
   authority check is still charged.
-- A create at a cap is refused before any of its files is decoded.
+- A create whose tenant is already at a cap is refused before any of its files is decoded.
 - 429 `RATE_LIMITED` (a minute bucket) or `QUOTA_EXCEEDED` (the day or the active-job
   cap) carries Retry-After: seconds to the next minute or UTC day by the database
   clock, or 60 for the active-job cap. Lost or stale authority stays 401; an audit,

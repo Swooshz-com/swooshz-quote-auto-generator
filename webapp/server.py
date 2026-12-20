@@ -721,6 +721,7 @@ ALLOWED_LOG_EVENTS = {
     "quote_publication_compensation_failed",
     "quote_publication_projection_failed",
     "quote_publication_read_failed",
+    "quote_service_inputs_unreadable",
     "quote_service_job_failed",
     "quote_service_render_failed",
     "quote_service_result_unavailable",

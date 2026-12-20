@@ -774,8 +774,10 @@ class ServiceCases:
     def test_expiry_sweep_passes_stored_designs_of_any_shape(self):
         # PR 606 G2 L1 and G2d L1: a staff create checks only for a non-empty list and a row may be edited by
         # hand, so a design may be any JSON value. None stops the sweep, and none outlives the request.
+        # Each field is kept only in its own shape, so no file name stays in one (PR 666 G2 L1).
         kept = {"media_type": "image/png", "bytes": 1024, "sha256": "a" * 64}
-        named = {**kept, "name": "render-1.png"}
+        named, stored = {**kept, "name": "render-1.png"}, {**kept, "version": "b" * 32}
+        fields = ("media_type", "bytes", "sha256", "version")
         odd = self.service.create(self.ctx("staff"), idempotency_key="odd-designs", inputs={"designs": [
             "a-string.png", 7, None, ["a-list.png"], named]}).request_id
         edited = {
@@ -785,6 +787,13 @@ class ServiceCases:
             "the inputs are a list": (["hand-edited.png"], []),
             "an entry keeps its name elsewhere": ({"designs": [
                 {**named, "filename": "hand-edited.png", "version": {"name": "hand-edited.png"}}]}, [kept]),
+            "every field in its shape": ({"designs": [{**stored, "media_type": "model/gltf-binary"}]},
+                                         [{**stored, "media_type": "model/gltf-binary"}]),
+            "a name in every field": ({"designs": [dict.fromkeys(fields, "hand-edited.png")]}, [{}]),
+            "text that cannot be stored": ({"designs": [dict.fromkeys(fields, "\ud800")]}, [{}]),
+            "almost the shape": ({"designs": [{"media_type": "Image/PNG", "bytes": -1, "sha256": "a" * 64 + "\n",
+                                               "version": "B" * 32}, {"bytes": True, "sha256": "a" * 63}]}, [{}, {}]),
+            "the private mark holds a name": ({"designs": [stored], "private_uploads": "hand-edited.png"}, [stored]),
         }
         rows = {name: self.create("staff").request_id for name in edited}
         with self.admin() as connection:
@@ -799,6 +808,23 @@ class ServiceCases:
             with self.subTest(stored=name):
                 record = self.request(request_id)
                 self.assertEqual((record.state, record.json("inputs_json")), ("expired", {"designs": designs}))
+
+    def test_expiry_sweep_clears_a_request_whose_inputs_cannot_be_read_and_goes_on(self):
+        # PR 666 G2 L3: one hand-edited row that is not JSON stopped the sweep for every client.
+        texts = ('{"designs": [{"name": "hand-edited.png"', "9" * 5000, "[" * 30000)
+        broken = [self.create("staff").request_id for _ in texts]
+        self.admin_sql([("update public.sqag_quote_requests set inputs_json=? where request_id=?", pair)
+                        for pair in zip(texts, broken)])
+        fine = self.create("staff").request_id
+        self.now += qs.RESULT_SECONDS
+        with mock.patch("webapp.server.write_local_log") as log:
+            self.assertEqual(self.service.expire_due(), len(texts) + 1)
+        self.assertEqual({rid: (self.request(rid).state, self.request(rid).json("inputs_json")) for rid in broken},
+                         dict.fromkeys(broken, ("expired", {"designs": []})))
+        self.assertEqual(self.request(fine).state, "expired")
+        self.assertEqual(sorted((call.args[0], call.args[1]["request_id"]) for call in log.call_args_list),
+                         sorted(("quote_service_inputs_unreadable", rid) for rid in broken))
+        self.assertNotIn("hand-edited", str(log.call_args_list))
 
     # Sandbox quotas and the running-job bound (#306 slice E3) --------------------------------
 
@@ -1048,21 +1074,24 @@ class ServiceCases:
             self.fill(reads=registry.POLLS_PER_MINUTE_PER_CALLER)
             return poll(context)
         free, counted = 0, 1
+        # Only what the caller's own quota charged or capped comes off: a 503 charged nothing (PR 666 G2 M1).
         steps = (
+            ("price", unavailable(price), "CAPACITY_UNAVAILABLE", counted),
             ("price", price, "ok", free), ("price", price, "replayed", counted),
             ("price", lambda c: price(c, "again"), "STATE_CONFLICT", counted),
             (None, self.runner.run_once, None, None),
+            ("export", unavailable(export), "CAPACITY_UNAVAILABLE", counted),
             ("export", export, "ok", free), ("export", export, "replayed", counted),
             ("draft", draft, "STATE_CONFLICT", counted),
             (None, self.drain, None, None),
-            ("draft", unavailable(draft), "CAPACITY_UNAVAILABLE", free),
+            ("draft", unavailable(draft), "CAPACITY_UNAVAILABLE", counted),
             ("draft", draft, "ok", free), ("draft", draft, "replayed", counted),
             ("draft", lambda c: draft(c, notes="Other"), "IDEMPOTENCY_CONFLICT", counted),
             ("draft", lambda c: draft(c, "new", "qr_missing"), "NOT_FOUND", counted),
             # A read that found nothing was still charged to the caller's 120 a minute.
             ("poll", poll, "ok", free), ("poll", lambda c: poll(c, "qj_missing"), "NOT_FOUND", free),
             ("poll", lambda c: poll(c, "../x"), "NOT_FOUND", counted),
-            ("poll", unavailable(poll), "CAPACITY_UNAVAILABLE", free),
+            ("poll", unavailable(poll), "CAPACITY_UNAVAILABLE", counted),
             ("poll", capped, "RATE_LIMITED", free),
             (None, lambda: self.fill(daily=registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT), None, None),
             (None, self.drain, None, None),

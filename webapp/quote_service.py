@@ -19,9 +19,9 @@ RATE_LIMITED with a retry delay) -> compare-and-swap on state_revision, with the
 job and receipt written in the same transaction. A replay charges nothing.
 
 Per-address count (owner E3 Q4-A and E5 Q3-A): admission counts every service call against its
-address. A call the caller's own quota bounds comes off again (QuoteContext.uncount): a command
-whose charge committed, a read whose unit did, and any 429 or 503. A replay, and a command refused
-for any other reason, charged nothing, so it stays counted and the address limit bounds it.
+address. A call comes off again (QuoteContext.uncount) only when the caller's own quota bounds it:
+a command whose charge committed, a read whose unit did, and a 429 from a quota. Any other answer (a
+replay, a 503, every other refusal) charged nothing, so it stays counted and the address limit bounds it.
 
 Admission order for a read: catalogue scope -> id grammar and file kind (NOT_FOUND, not charged)
 -> workspace -> authority fence (AUTH_REQUIRED) ->
@@ -66,8 +66,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from webapp import model_intake
 from webapp.api_catalogue import CATALOGUE, PATH_ID, API_LIMITS
-from webapp.quote_api_auth import ERROR_STATUS, RETRY_AFTER_STATUSES
+from webapp.quote_api_auth import ERROR_STATUS
 from webapp.quote_api_registry import (JOB_OPERATIONS, JobBinding, RegistryDenied, RegistryError, RegistryLimited,
                                        validate_policy)
 from webapp.quote_context import QuoteContext
@@ -97,8 +98,15 @@ _ID = re.compile(PATH_ID, re.ASCII)
 # RESULT_EXPIRED, CAPACITY_UNAVAILABLE (claims used up) and STATE_CONFLICT (inconsistent row).
 STEP_ERROR_CODES = frozenset({"NEEDS_INPUT", "PRICING_REFERENCE_UNAVAILABLE", "DESIGN_REQUIRED", "ANALYSIS_FAILED"})
 
-# What an expired request keeps of each design file.
-_DESIGN_RECORD = ("media_type", "bytes", "sha256", "version")
+RENDER_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "application/pdf"})
+_DESIGN_TYPES = RENDER_TYPES | {media for media, _ in model_intake.DESIGN_FORMATS.values()}
+# What an expired request keeps of each design file, each only in its own shape, so no word stays in one.
+_DESIGN_RECORD: dict[str, Callable[[Any], bool]] = {
+    "media_type": lambda value: type(value) is str and value in _DESIGN_TYPES,
+    "bytes": lambda value: type(value) is int and value >= 0,
+    "sha256": lambda value: type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None,
+    "version": lambda value: type(value) is str and re.fullmatch("[0-9a-f]{32}", value) is not None,
+}
 
 REQUEST_COLUMNS = (
     "workspace_id", "request_id", "auth_mode", "tenant_id", "owner_subject", "caller_id", "caller_policy",
@@ -159,15 +167,19 @@ def _uncount(context: QuoteContext) -> None:
         context.uncount()
 
 
+def _refused_by_quota(error: ServiceError) -> bool:
+    """The caller's own quota refused the call. A 503 charged nothing and no quota bounds its repeats."""
+    return error.status == 429
+
+
 def _address_counted(command):
-    """A service command: it comes off its address's count unless it was a replay or a refusal that
-    charged nothing (an unexpected error stays counted too)."""
+    """A service command: it comes off its address's count when the caller's quota charged or capped it."""
     @wraps(command)
     def run(self, context, *args, **kwargs):
         try:
             accepted = command(self, context, *args, **kwargs)
         except ServiceError as error:
-            if error.status in RETRY_AFTER_STATUSES:
+            if _refused_by_quota(error):
                 _uncount(context)
             raise
         if not accepted.replayed:
@@ -573,20 +585,27 @@ class _Store:
             # client wrote: the details, their own reference and the names they gave their files.
             changes.update(basis_json=None, priced_json=None, result_json=None, notes=None,
                            confirmed_basis_revision=None, priced_basis_revision=None, client_reference=None,
-                           inputs_json=_dump(_expired_inputs(record.json("inputs_json"))))
+                           inputs_json=_dump(_expired_inputs(record)))
         self.update_request(connection, record, now, **changes)
 
 
-def _expired_inputs(inputs: Any) -> dict[str, Any]:
+def _expired_inputs(record: RequestRecord) -> dict[str, Any]:
     """What an expired request keeps of its inputs: how each design file was checked and stored.
 
     A staff create checks only for a non-empty list and a stored row may be edited by hand, so anything
-    else (an entry that is not an object, a list that is not one, any other field) goes: it may hold a
-    word the client wrote, and it must not stop the sweep."""
+    else (text that is not JSON, an entry that is not an object, a list that is not one, any other field or
+    shape) goes: it may hold a word the client wrote, and it must not stop the sweep."""
+    try:
+        inputs = record.json("inputs_json")
+    except (ValueError, RecursionError):
+        from webapp.server import write_local_log
+
+        write_local_log("quote_service_inputs_unreadable", {"request_id": record.request_id})
+        inputs = None
     inputs = inputs if isinstance(inputs, dict) else {}
     designs = inputs.get("designs")
     kept: dict[str, Any] = {"designs": [
-        {name: design[name] for name in _DESIGN_RECORD if type(design.get(name)) in (str, int)}
+        {name: design[name] for name, shaped in _DESIGN_RECORD.items() if shaped(design.get(name))}
         for design in (designs if isinstance(designs, list) else ()) if isinstance(design, dict)]}
     if inputs.get("private_uploads") is True:
         kept["private_uploads"] = True
@@ -1257,7 +1276,7 @@ class QuoteService:
         try:
             outcome = self._tx.run(run)
         except ServiceError as error:
-            if error.status in RETRY_AFTER_STATUSES:
+            if _refused_by_quota(error):
                 _uncount(context)
             raise
         if charge:
