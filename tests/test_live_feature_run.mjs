@@ -1,0 +1,1428 @@
+// The write guard of the live feature run (scripts/live-feature-run.mjs): what it lets out, what it refuses, and what
+// is left behind after a run that stops half way. Made-up data on this machine only.
+// Run: node --test tests/test_live_feature_run.mjs (CI job "Validate app: rehearsal check").
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { AiCapError } from "../scripts/lib/ai-budget.mjs";
+import { RunAi } from "../scripts/lib/live-run-ai.mjs";
+import { CutOffError, LiveRunBrowser } from "../scripts/lib/live-run-browser.mjs";
+import { Checklist, ChecklistError } from "../scripts/lib/live-run-checklist.mjs";
+import { CleanUp } from "../scripts/lib/live-run-clean-up.mjs";
+import { LiveRunGuard, RefusedWrite, ROUTES, STATES } from "../scripts/lib/live-run-guard.mjs";
+import { ItemsError, RunItems } from "../scripts/lib/live-run-items.mjs";
+import { OkLedger } from "../scripts/lib/live-run-ledger.mjs";
+import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
+import { AppPage } from "../scripts/lib/live-run-page.mjs";
+import { CORE_STEPS, DELETE_STEPS, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
+import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
+import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
+import { UsageError } from "../scripts/rehearsal-check.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "live-run-"));
+test.after(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
+
+const BASE = "https://app.example.test";
+const HOST = "app.example.test";
+const RELEASE = "a".repeat(40);
+const TAG = "20261219-0123abcd";
+const NAME = `TEST - live check ${TAG}`;
+const mail = (who) => `${who}@example.test`;
+const REAL = { quote: "quote-" + "a".repeat(24), odd: "quote-Older_Style-7", price_list: "staff-list", profile: "company-a", template: "qt-staff" };
+const OWN = { quote: "quote-" + "b".repeat(24), price_list: "test-live-list", profile: "profile-own", template: "qt-own" };
+const RUN_OF = { tag: TAG, host: HOST, release: RELEASE, okRecord: "1", aiCapUsd: 1 };
+const FRESH = "quote-" + "c".repeat(24);
+const SINCE = "quote-" + "d".repeat(24);
+let files = 0;
+
+// The app as the guard reads it: every item it holds, by kind.
+class MadeUpApp {
+  constructor() {
+    this.items = {
+      quote: new Map([[REAL.quote, { viewOnly: true }], [REAL.odd, { viewOnly: true }]]),
+      price_list: new Map([[REAL.price_list, { name: "Staff list" }]]),
+      profile: new Map([[REAL.profile, { name: "Staff company" }]]),
+      template: new Map([[REAL.template, { name: "Staff template" }]]),
+    };
+    this.aiTotal = { status: "none" };
+    this.jobs = new Map();
+  }
+
+  reader(email = mail("owner"), role = "admin", appHash = "hash") {
+    return {
+      signedIn: async () => ({ who: email && { email, role }, appHash }),
+      item: async (kind, id) => {
+        const found = this.items[kind].get(id);
+        return found ? { id, viewOnly: false, aiTotal: this.aiTotal, ...found } : null;
+      },
+      jobStatus: async (id) => this.jobs.get(id) ?? "missing",
+    };
+  }
+}
+
+async function ready({ state = "RUN", staff = true, cap = 1, highQuality = false, app = new MadeUpApp(), ledger: ledgerFile = null } = {}) {
+  const file = path.join(work, `items-${files += 1}.jsonl`);
+  const items = RunItems.create(file, RUN_OF);
+  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: HOST, aiCapUsd: cap, highQuality, ends: Date.now() + 600000 });
+  const ledger = cap ? OkLedger.open(ledgerFile ?? path.join(work, `ledger-${files}.jsonl`), { record: ok.record, capUsd: cap, tag: `${TAG}-${files}` }) : null;
+  const ai = new RunAi({ ok, ledger, wait: async () => {} });
+  const seats = { admin: { email: mail("owner") }, ...(staff ? { staff: { email: mail("helper") } } : {}) };
+  const guard = new LiveRunGuard({ baseUrl: BASE, ok, items, ai, seats, appHash: "hash" });
+  const admin = guard.window("admin", app.reader());
+  const helper = staff ? guard.window("staff", app.reader(mail("helper"), "operator")) : null;
+  const run = { app, file, ledger, items, ai, guard, admin, staff: helper };
+  if (state === "CLOSED") return run;
+  await guard.checkSignIn(admin);
+  if (staff) await guard.checkSignIn(helper);
+  items.saveBefore({ quote: [REAL.quote, REAL.odd], price_list: [REAL.price_list], profile: [REAL.profile], template: [REAL.template, "standard"] }, "standard");
+  guard.start();
+  for (const kind of ["price_list", "profile", "template", "quote"]) {
+    const entry = items.plan({ kind, seat: "admin", id: ["quote", "price_list"].includes(kind) ? OWN[kind] : null, name: kind === "quote" ? null : `${NAME} ${kind}` });
+    items.made(entry, OWN[kind]);
+    app.items[kind].set(OWN[kind], { name: kind === "quote" ? undefined : `${NAME} ${kind}` });
+  }
+  app.items.quote.set(SINCE, { viewOnly: true });
+  if (state === "STOPPED") guard.stop("test");
+  if (state === "CLEAN" || state === "ENDED") await guard.startCleanUp();
+  if (state === "ENDED") guard.end();
+  return run;
+}
+
+const ask = (run, method, route, data, { seat = "admin", base = BASE } = {}) => run.guard.admit(run[seat], {
+  method, url: base + route, body: data === undefined ? null : Buffer.from(typeof data === "string" ? data : JSON.stringify(data)),
+});
+// A fault inside a rule also refuses, so a test must see that it was the rule that said no.
+const byRule = (error) => error instanceof RefusedWrite && ![TypeError, ReferenceError, SyntaxError, RangeError].some((fault) => error.cause instanceof fault);
+const refused = async (run, ...request) => {
+  await assert.rejects(ask(run, ...request), byRule, `${request[0]} ${request[1]} was let through, or the rule broke`);
+  assert.equal(run.guard.state === "RUN", false, "a refused write must stop the run");
+};
+
+const list = (id, extra = {}) => ({ id, source: "", label: `${NAME} price_list`, items: [], update_existing: false, editing_reference_id: "", ...extra });
+const job = (type, id, extra = {}) => ({ type, job_id: "job-" + "1".repeat(12), payload: { quote_session: { session_id: id }, ...extra } });
+const PRICES = "/api/settings/pricing-references";
+const PROFILES = "/api/settings/profiles";
+const TEMPLATES = "/api/settings/quote-templates";
+
+// Every command of the plan's matrix, with the states it is allowed in. Written out here, not read from the guard.
+const always = ["CLOSED", "RUN", "STOPPED", "CLEAN", "ENDED"];
+const MATRIX = [
+  ["read", always, "GET", "/api/quote-sessions/" + REAL.quote],
+  ["sign in", ["CLOSED", "RUN", "STOPPED", "CLEAN"], "POST", "/login", "email=x"],
+  ["sign out", always, "POST", "/logout", {}],
+  ["page log", always, "POST", "/api/log", { event: "x" }],
+  ["create a quote", ["RUN"], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }],
+  ["save the run's quote", ["RUN"], "POST", "/api/quote-sessions", { session_id: OWN.quote, expected_draft_version: "1".repeat(64) }],
+  ["tick a line of it", ["RUN"], "POST", "/api/quote-sessions/line-decisions", { session_id: OWN.quote, lines: [] }],
+  ["pick a price on it", ["RUN"], "POST", "/api/quote-sessions/pricing-selections", { quote_session: { session_id: OWN.quote } }],
+  ["copy it", ["RUN"], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", copied_from_session_id: OWN.quote, draft_state: { customerStepCheckpoint: { sessionId: OWN.quote } } }],
+  ["analyse it", ["RUN"], "POST", "/api/jobs", job("draft", OWN.quote)],
+  ["chat about it", ["RUN"], "POST", "/api/jobs", job("basis_chat", OWN.quote)],
+  ["Excel of it", ["RUN"], "POST", "/api/jobs", job("generate", OWN.quote)],
+  ["PDF of it", ["RUN"], "POST", "/api/jobs", job("generate_pdf", OWN.quote)],
+  ["price lines", ["RUN"], "POST", "/api/line-items/normalize", { line_items: [] }],
+  ["check a price file", ["RUN"], "POST", "/api/pricing-reference/validate", { filename: "x" }],
+  ["price the rows of a copy before it is saved", ["RUN"], "POST", "/api/line-items/normalize", { quote_session: { session_id: FRESH }, line_items: [] }],
+  ["read a price file", ["RUN"], "POST", PRICES + "/import-preview", { filename: "x" }],
+  ["create a price list", ["RUN"], "POST", PRICES, list("test-new-list")],
+  ["change the run's price list", ["RUN"], "POST", PRICES, list(OWN.price_list, { update_existing: true, editing_reference_id: OWN.price_list })],
+  ["tag it with the run's template", ["RUN"], "POST", `${PRICES}/${OWN.price_list}/quote-template`, { source: "company", quote_template_id: OWN.template }],
+  ["create a template", ["RUN"], "POST", TEMPLATES, { definition: { name: `${NAME} other` } }],
+  ["change the run's template", ["RUN"], "POST", `${TEMPLATES}/${OWN.template}`, { definition: { name: `${NAME} template` }, save_number: 1 }],
+  ["preview a template", ["RUN"], "POST", TEMPLATES + "/preview", { definition: {} }],
+  ["create a profile", ["RUN"], "POST", PROFILES, { operation: "create", id: "p", label: `${NAME} other` }],
+  ["change the run's profile", ["RUN"], "POST", PROFILES, { operation: "update", revision: 1, id: OWN.profile, label: `${NAME} profile` }],
+  ["delete the run's quote", ["RUN", "CLEAN"], "DELETE", "/api/quote-sessions/" + OWN.quote],
+  ["delete its price list", ["RUN", "CLEAN"], "DELETE", `${PRICES}/${OWN.price_list}?source=company`],
+  ["delete its template", ["RUN", "CLEAN"], "DELETE", `${TEMPLATES}/${OWN.template}?save_number=1`],
+  ["delete its profile", ["RUN", "CLEAN"], "DELETE", `${PROFILES}/${OWN.profile}?revision=1`],
+  // Never, in any state.
+  ["save a real quote", [], "POST", "/api/quote-sessions", { session_id: REAL.quote, expected_draft_version: "1".repeat(64) }],
+  ["save a real quote as new", [], "POST", "/api/quote-sessions", { session_id: REAL.quote, expected_draft_version: "" }],
+  ["save a real quote with an odd id", [], "POST", "/api/quote-sessions", { session_id: REAL.odd }],
+  ["save a quote named one level down", [], "POST", "/api/quote-sessions", { session_id: OWN.quote, quote_session: { session_id: REAL.quote } }],
+  ["save with two ids that disagree", [], "POST", "/api/quote-sessions", { session_id: REAL.quote, quote_session: { session_id: OWN.quote } }],
+  ["save with no id", [], "POST", "/api/quote-sessions", {}],
+  ["save with spaces round the id", [], "POST", "/api/quote-sessions", { session_id: ` ${REAL.quote}`, expected_draft_version: "" }],
+  ["save a quote that is nobody's as if it existed", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "1".repeat(64) }],
+  ["save with no version at all", [], "POST", "/api/quote-sessions", { session_id: FRESH }],
+  ["price the rows of a real quote", [], "POST", "/api/line-items/normalize", { quote_session: { session_id: REAL.quote }, line_items: [] }],
+  ["price the rows of a quote staff made since", [], "POST", "/api/line-items/normalize", { quote_session: { session_id: SINCE }, line_items: [] }],
+  ["copy a real quote", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", copied_from_session_id: REAL.quote }],
+  ["copy a real quote, named by its Customer step", [], "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "", draft_state: { customerStepCheckpoint: { sessionId: REAL.quote } } }],
+  ["a new field that names a real quote", [], "POST", "/api/quote-sessions", { session_id: OWN.quote, more: [{ target_quote_id: REAL.quote }] }],
+  ["tick a real quote", [], "POST", "/api/quote-sessions/line-decisions", { session_id: REAL.quote, lines: [] }],
+  ["price a real quote", [], "POST", "/api/quote-sessions/pricing-selections", { quote_session: { session_id: REAL.quote } }],
+  ["analyse a real quote", [], "POST", "/api/jobs", job("draft", REAL.quote)],
+  ["Excel of a real quote", [], "POST", "/api/jobs", job("generate", REAL.quote)],
+  ["a job with no quote", [], "POST", "/api/jobs", { type: "draft", payload: {} }],
+  ["a job with its type in another field", [], "POST", "/api/jobs", { job_type: "draft", session_id: OWN.quote }],
+  ["a job of a type that is not known", [], "POST", "/api/jobs", job("other", OWN.quote)],
+  ["a price list over a real one", [], "POST", PRICES, list(REAL.price_list)],
+  ["change a real price list", [], "POST", PRICES, list(REAL.price_list, { update_existing: true, editing_reference_id: REAL.price_list })],
+  ["change a real price list, named second", [], "POST", PRICES, list(OWN.price_list, { update_existing: true, editing_reference_id: REAL.price_list })],
+  ["a price list staff made since", [], "POST", PRICES, list("new-staff-list", { update_existing: true, editing_reference_id: "new-staff-list", items: [{ name: NAME }] })],
+  ["a price list with no test name", [], "POST", PRICES, list("test-new-list", { label: "Price list" })],
+  ["rename the run's price list", [], "POST", PRICES, list(OWN.price_list, { label: `${NAME} renamed`, update_existing: true, editing_reference_id: OWN.price_list })],
+  ["tag a real price list", [], "POST", `${PRICES}/${REAL.price_list}/quote-template`, { source: "company", quote_template_id: "standard" }],
+  ["tag the run's price list with a real template", [], "POST", `${PRICES}/${OWN.price_list}/quote-template`, { source: "company", quote_template_id: REAL.template }],
+  ["change a real template", [], "POST", `${TEMPLATES}/${REAL.template}`, { definition: { name: `${NAME} template` }, save_number: 1 }],
+  ["set the default template", [], "POST", TEMPLATES + "/default", { template_id: OWN.template }],
+  ["change a real profile", [], "POST", PROFILES, { operation: "update", revision: 1, id: REAL.profile, label: "Staff company" }],
+  ["change a real profile through an export", [], "POST", PROFILES, { schema: "swooshz.quote-company-profile.v1", operation: "update", revision: 1, id: OWN.profile, profile: { id: REAL.profile, label: `${NAME} profile` } }],
+  ["change a real profile past a made-up export", [], "POST", PROFILES, { schema: "other", operation: "update", revision: 1, label: "company-a", profile: { id: OWN.profile, label: `${NAME} profile` } }],
+  ["share the run's profile with everyone", [], "POST", PROFILES, { operation: "access", revision: 1, id: OWN.profile, label: `${NAME} profile`, access: { visibility: "shared" } }],
+  ["a profile save that does not say what it is", [], "POST", PROFILES, { id: "p", label: `${NAME} other` }],
+  ["delete a real quote", [], "DELETE", "/api/quote-sessions/" + REAL.quote],
+  ["delete a real price list", [], "DELETE", `${PRICES}/${REAL.price_list}?source=company`],
+  ["delete a real template", [], "DELETE", `${TEMPLATES}/${REAL.template}?save_number=1`],
+  ["delete a real profile", [], "DELETE", `${PROFILES}/${REAL.profile}?revision=1`],
+  ["delete a bundled price list", [], "DELETE", `${PRICES}/${OWN.price_list}?source=bundled`],
+  ["delete with a body", [], "DELETE", "/api/quote-sessions/" + OWN.quote, { session_id: REAL.quote }],
+  ["send feedback", [], "POST", "/api/feedback", { message: "x" }],
+  ["change a report's status", [], "POST", "/api/support/feedback/fb-1/status", { status: "closed" }],
+  ["the old analysis route", [], "POST", "/api/draft", { quote_session: { session_id: OWN.quote } }],
+  ["the old Excel route", [], "POST", "/api/generate", { quote_session: { session_id: OWN.quote } }],
+  ["platform sign-in", [], "POST", "/api/platform/launch", {}],
+  ["a route that is not known", [], "POST", "/api/settings/workspace", {}],
+  ["a known path with another method", [], "PUT", "/api/quote-sessions/" + OWN.quote, {}],
+  ["a body that is not JSON", [], "POST", PROFILES, "x=1"],
+  ["a body that is a list", [], "POST", "/api/quote-sessions", [{ session_id: OWN.quote }]],
+  ["a write with a query", [], "POST", "/api/quote-sessions?session_id=" + REAL.quote, { session_id: OWN.quote }],
+];
+
+for (const state of STATES) {
+  test(`R1 R2 R5: what may leave while the run is ${state}`, async () => {
+    for (const [name, allowedIn, method, route, data] of MATRIX) {
+      const run = await ready({ state });
+      const sent = await ask(run, method, route, data).then(() => true, (error) => { assert.ok(byRule(error), `${name}: ${error.cause?.stack ?? error.stack}`); return false; });
+      assert.equal(sent, allowedIn.includes(state), `${name} while ${state}: ${run.guard.refused.at(-1)?.reason ?? "sent"}`);
+      run.items.close();
+    }
+  });
+}
+
+test("R1: every write route of the server has a row, and every row is a route of the server", () => {
+  const source = fs.readFileSync(path.join(root, "webapp", "server.py"), "utf8");
+  const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+  const named = (name) => new RegExp(`^${name} = "([^"]+)"`, "m").exec(source)[1];
+  const written = (text) => new Set([
+    ...[...text.matchAll(/parsed\.path == ("[^"]+"|[A-Z_]+)/g)].map(([, route]) => (route.startsWith('"') ? route.slice(1, -1) : named(route))),
+    ...[...text.matchAll(/re\.fullmatch\(\s*r"([^"]+)"/g)].map(([, route]) => route.replace("([A-Za-z0-9_-]+)", ":id").replace("(?:/:id)?", "/:id")),
+  ].filter((route) => route.startsWith("/") && !route.startsWith("/api/v1")));
+  const found = { POST: written(part("    def handle_post_request(self)", "    def handle_quote_session_delete(")), DELETE: written(part("    def do_DELETE(self)", "    def do_OPTIONS(self)")) };
+  // One handler serves both methods here: its two fixed names and the list itself.
+  const templates = part("    def handle_quote_template_route(", "    def current_ai_log_tracking(");
+  for (const route of written(templates)) found.DELETE.add(route), found.POST.add(route);
+  found.POST.add("/api/settings/quote-templates");
+  for (const [, name] of templates.matchAll(/method == "POST" and target == "([a-z]+)"/g)) found.POST.add("/api/settings/quote-templates/" + name);
+  for (const method of ["POST", "DELETE"]) {
+    assert.ok(found[method].size >= 4, `the ${method} routes could not be read out of server.py`);
+    assert.deepEqual(ROUTES.filter((row) => row.method === method).map((row) => row.route).sort(), [...found[method]].sort(), `the guard's ${method} rows and the server's routes differ: give each new route a row, even if it says never`);
+  }
+  // Any other write method would need rows of its own.
+  assert.deepEqual([...source.matchAll(/^    def do_([A-Z]+)\(/gm)].map(([, name]) => name).sort(), ["DELETE", "GET", "HEAD", "OPTIONS", "POST"].filter((name) => source.includes(`    def do_${name}(`)));
+});
+
+test("R1: another site is refused; a read of one does not stop the run, a write does", async () => {
+  const run = await ready();
+  await assert.rejects(ask(run, "GET", "/x", undefined, { base: "https://other.example.test" }), RefusedWrite);
+  assert.equal(run.guard.state, "RUN");
+  await refused(run, "POST", "/api/log", {}, { base: "https://other.example.test" });
+  assert.ok(!JSON.stringify(run.guard.refused).includes("other.example"), "a refusal keeps no address");
+});
+
+test("R3: an item is on the list file before its request leaves", async () => {
+  const run = await ready();
+  for (const [route, data, want] of [
+    ["/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, FRESH],
+    [PRICES, list("test-new-list"), "test-new-list"],
+    [PROFILES, { operation: "create", id: "p", label: `${NAME} second company` }, `${NAME} second company`],
+    [TEMPLATES, { definition: { name: `${NAME} second template` } }, `${NAME} second template`],
+  ]) {
+    await ask(run, "POST", route, data);
+    const last = JSON.parse(fs.readFileSync(run.file, "utf8").trim().split("\n").at(-1));
+    assert.equal(last.event, "planned");
+    assert.ok([last.id, last.name].includes(want));
+  }
+});
+
+test("R4: what is already there is never the run's, so it can never be deleted", async () => {
+  for (const [kind, id, route, data, status, answer] of [
+    ["quote", FRESH, "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, 409, { status: "conflict" }],
+    ["quote", FRESH, "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, 403, {}],
+    ["price_list", "test-new-list", PRICES, list("test-new-list"), 400, { errors: ['A pricing reference named "x" already exists. Choose a different name.'] }],
+    ["price_list", "test-new-list", PRICES, list("test-new-list"), 200, { status: "unchanged", pricing_reference: { id: "test-new-list" } }],
+  ]) {
+    const run = await ready();
+    (await ask(run, "POST", route, data)).answered(status, answer);
+    assert.equal(run.items.find(kind, id).state, "not_ours", kind);
+    run.app.items[kind].set(id, { name: data.label });
+    await refused(run, "DELETE", kind === "quote" ? `/api/quote-sessions/${id}` : `${PRICES}/${id}?source=company`);
+    assert.ok(!run.items.left().some((entry) => entry.id === id), "clean-up must not see it");
+  }
+});
+
+test("R4: the server answering with an item that was there before stops the run and lists nothing", async () => {
+  const run = await ready();
+  (await ask(run, "POST", PROFILES, { operation: "create", id: "p", label: `${NAME} x` })).answered(200, { status: "saved", profile: { id: REAL.profile } });
+  assert.equal(run.guard.state, "STOPPED");
+  assert.equal(run.items.entries.at(-1).state, "not_ours");
+});
+
+test("a save sent while the first one is still on its way waits for it", async () => {
+  const run = await ready();
+  const first = await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  const second = ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "1".repeat(64) });
+  const early = await Promise.race([second.then(() => "let out"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 50))]);
+  assert.equal(early, "waiting");
+  first.answered(200, { quote_session: { session_id: FRESH } });
+  await second;
+  assert.equal(run.items.find("quote", FRESH).state, "made");
+});
+
+test("a create whose answer was lost is the run's only once the app confirms it", async () => {
+  const save = { session_id: FRESH, expected_draft_version: "1".repeat(64) };
+  const run = await ready();
+  (await ask(run, "POST", "/api/quote-sessions", { ...save, expected_draft_version: "" })).unanswered();
+  run.app.items.quote.set(FRESH, {});
+  await ask(run, "POST", "/api/quote-sessions", save);
+  const other = await ready();
+  (await ask(other, "POST", "/api/quote-sessions", { ...save, expected_draft_version: "" })).unanswered();
+  other.app.items.quote.set(FRESH, { viewOnly: true });
+  await refused(other, "POST", "/api/quote-sessions", save);
+});
+
+test("a create answered by something in front of the app counts as lost, whatever the page's next try is told", async () => {
+  const save = { session_id: FRESH, expected_draft_version: "" };
+  for (const status of [500, 502, 503, 504, 408, 302, 200]) {
+    // The app saved it, and nobody heard. The next try is told that it is already there.
+    const late = await ready();
+    (await ask(late, "POST", "/api/quote-sessions", save)).answered(status, null);
+    (await ask(late, "POST", "/api/quote-sessions", save)).answered(409, { status: "conflict" });
+    assert.equal(late.items.find("quote", FRESH).state, "planned", `${status}: clean-up must look for it`);
+    const seen = await ready();
+    (await ask(seen, "POST", "/api/quote-sessions", save)).answered(status, null);
+    seen.app.items.quote.set(FRESH, {});
+    await ask(seen, "POST", "/api/quote-sessions", save);
+    assert.equal(seen.items.find("quote", FRESH).state, "made", `${status}: the app says it is this sign-in's`);
+  }
+  // A plain no from the app leaves nothing to look for, until the page asks again.
+  const run = await ready();
+  (await ask(run, "POST", "/api/quote-sessions", save)).answered(429, {});
+  assert.equal(run.items.find("quote", FRESH).saidNo, true);
+  (await ask(run, "POST", "/api/quote-sessions", save)).unanswered();
+  assert.equal(run.items.find("quote", FRESH).saidNo, false);
+});
+
+test("a run that was stopped while a rule waited lets that write out no more", async () => {
+  const run = await ready();
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const reader = run.admin.reader;
+  run.admin.reader = { ...reader, item: async (...args) => { await gate; return reader.item(...args); } };
+  const sent = ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  run.guard.stop("stopped by hand");
+  open();
+  await assert.rejects(sent, /not allowed while the run is STOPPED/);
+  assert.equal(run.items.find("quote", OWN.quote).deleteSent, false);
+});
+
+test("writes are decided one at a time: the same create twice at once is one item", async () => {
+  const run = await ready();
+  const save = () => ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  const both = [save(), save()];
+  (await Promise.race(both)).answered(200, { quote_session: { session_id: FRESH } });
+  await Promise.all(both);
+  assert.equal(run.items.entries.filter(({ id }) => id === FRESH).length, 1);
+});
+
+test("clean-up waits for the answer of every create that was let out", async () => {
+  const run = await ready();
+  const ticket = await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  let began = false;
+  const start = run.guard.startCleanUp().then(() => { began = true; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(began, false);
+  ticket.answered(200, { quote_session: { session_id: FRESH } });
+  await start;
+  assert.equal(run.items.find("quote", FRESH).state, "made");
+});
+
+test("R2: a delete is refused when the app no longer says it is the item the run made", async () => {
+  for (const [kind, change, route] of [
+    ["quote", { viewOnly: true }, "/api/quote-sessions/" + OWN.quote],
+    ["price_list", { name: "Staff took it over" }, `${PRICES}/${OWN.price_list}?source=company`],
+    ["template", { name: "Staff took it over" }, `${TEMPLATES}/${OWN.template}?save_number=2`],
+    ["profile", { name: "Staff took it over" }, `${PROFILES}/${OWN.profile}?revision=2`],
+  ]) {
+    const run = await ready();
+    run.app.items[kind].set(OWN[kind], change);
+    await refused(run, "DELETE", route);
+  }
+});
+
+test("an item is changed or deleted only under the sign-in that made it", async () => {
+  const theirs = async (options) => {
+    const run = await ready(options);
+    (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, { seat: "staff" })).answered(200, { quote_session: { session_id: FRESH } });
+    run.app.items.quote.set(FRESH, {});
+    return run;
+  };
+  const change = { session_id: FRESH, expected_draft_version: "1".repeat(64) };
+  await ask(await theirs(), "POST", "/api/quote-sessions", change, { seat: "staff" });
+  await refused(await theirs(), "POST", "/api/quote-sessions", change);
+  await refused(await theirs(), "POST", "/api/quote-sessions", { session_id: "quote-" + "d".repeat(24), expected_draft_version: "", copied_from_session_id: FRESH });
+  await refused(await theirs(), "POST", "/api/jobs", job("generate", FRESH));
+  await refused(await theirs(), "DELETE", "/api/quote-sessions/" + FRESH);
+  await refused(await theirs(), "DELETE", "/api/quote-sessions/" + OWN.quote, undefined, { seat: "staff" });
+
+  // In clean-up the staff sign-in deletes its own. The admin sign-in may only when that one cannot.
+  const working = await theirs();
+  await working.guard.startCleanUp();
+  working.app.items.quote.set(FRESH, {});
+  await assert.rejects(ask(working, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
+  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH, undefined, { seat: "staff" })).answered(403, {});
+  working.app.items.quote.set(FRESH, { viewOnly: true });
+  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH)).answered(200, {});
+  assert.equal(working.items.find("quote", FRESH).state, "gone");
+
+  const away = await theirs();
+  await away.guard.startCleanUp();
+  away.guard.close(away.staff);
+  away.app.items.quote.set(FRESH, { viewOnly: true });
+  await ask(away, "DELETE", "/api/quote-sessions/" + FRESH);
+  await assert.rejects(ask(away, "DELETE", "/api/quote-sessions/" + REAL.quote), RefusedWrite, "a real staff quote");
+
+  // Never before clean-up, also when the staff sign-in is away.
+  const early = await theirs();
+  early.guard.close(early.staff);
+  early.app.items.quote.set(FRESH, { viewOnly: true });
+  await refused(early, "DELETE", "/api/quote-sessions/" + FRESH);
+
+  // One the run only planned as staff was never confirmed as its own, so the admin sign-in leaves it.
+  const planned = await ready();
+  (await ask(planned, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" }, { seat: "staff" })).unanswered();
+  planned.app.items.quote.set(FRESH, { viewOnly: true });
+  await planned.guard.startCleanUp();
+  planned.guard.close(planned.staff);
+  await assert.rejects(ask(planned, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
+});
+
+test("R6: the wrong person, role or app version on either sign-in stops the run before its first write", async () => {
+  const good = { admin: [mail("owner"), "admin", "hash"], staff: [mail("helper"), "operator", "hash"] };
+  for (const seat of ["admin", "staff"]) {
+    for (const [what, at, value] of [["account", 0, mail("someone")], ["role", 1, seat === "admin" ? "operator" : "admin"], ["app version", 2, "other"], ["nobody", 0, null]]) {
+      const run = await ready({ state: "CLOSED" });
+      for (const name of ["admin", "staff"]) {
+        const says = [...good[name]];
+        if (name === seat) says[at] = value;
+        run[name].reader = run.app.reader(...says);
+      }
+      const results = await Promise.allSettled([run.guard.checkSignIn(run.admin), run.guard.checkSignIn(run.staff)]);
+      assert.ok(results.some((result) => result.status === "rejected"), `${seat}: ${what}`);
+      run.items.saveBefore({ quote: [], price_list: [], profile: [], template: [] }, "standard");
+      assert.throws(() => run.guard.start(), RefusedWrite);
+      await assert.rejects(run.guard.startCleanUp(), RefusedWrite);
+      await refused(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+      assert.ok(!run.guard.stopReason.includes("@"), "the reason names no account");
+    }
+  }
+});
+
+test("R6: the run starts only for the host in the OK, with every sign-in and the earlier items checked", async () => {
+  const run = await ready({ state: "CLOSED" });
+  assert.throws(() => new LiveRunGuard({ baseUrl: "https://other.example.test", ok: run.guard.ok, items: run.items, ai: run.ai, seats: {}, appHash: "hash" }), RefusedWrite);
+  await run.guard.checkSignIn(run.admin);
+  run.items.saveBefore({ quote: [], price_list: [], profile: [], template: [] }, "standard");
+  assert.throws(() => run.guard.start(), RefusedWrite, "the staff sign-in was not checked");
+  const early = await ready({ state: "CLOSED", staff: false });
+  await early.guard.checkSignIn(early.admin);
+  assert.throws(() => early.guard.start(), RefusedWrite, "the earlier items were not saved");
+});
+
+test("R6: a new sign-in closes that browser until it is checked again", async () => {
+  const run = await ready();
+  await ask(run, "POST", "/login", "email=x");
+  await refused(run, "POST", "/api/quote-sessions/line-decisions", { session_id: OWN.quote });
+  const again = await ready();
+  await ask(again, "POST", "/login", "email=x");
+  await again.guard.checkSignIn(again.admin);
+  await ask(again, "POST", "/api/quote-sessions/line-decisions", { session_id: OWN.quote });
+  await ask(again, "POST", "/logout", {});
+  again.admin.reader = again.app.reader(mail("someone"));
+  await assert.rejects(again.guard.checkSignIn(again.admin), RefusedWrite);
+  await refused(again, "DELETE", "/api/quote-sessions/" + OWN.quote);
+});
+
+test("R8: paid AI is booked in the ledger file before the call leaves, once for each job", async () => {
+  const run = await ready();
+  const spent = () => run.ledger.summary().entries.map((entry) => [entry.label, entry.usd, entry.source.split(" ")[0]]);
+  const send = async () => (await ask(run, "POST", "/api/jobs", job("draft", OWN.quote))).answered(202, { status: "queued" });
+  await send();
+  assert.deepEqual(spent(), [["draft", 0.25, "reserved"]]);
+  await send();
+  assert.equal(spent().length, 1, "the same job sent again is the same cost");
+  run.app.jobs.set(job("draft").job_id, "completed");
+  run.app.aiTotal = { status: "reported", display: "USD 0.06" };
+  await ask(run, "POST", PRICES, list("test-new-list"));
+  assert.deepEqual(spent(), [["draft", 0.06, "reported"], ["price list save", 0.1, "fixed"]]);
+  await ask(run, "POST", PRICES + "/import-preview", { filename: "x" });
+  assert.equal(run.ledger.spentUsd, 0.41);
+  const reused = await ready();
+  await ask(reused, "POST", "/api/jobs", job("draft", OWN.quote));
+  await refused(reused, "POST", "/api/jobs", job("basis_chat", OWN.quote));
+});
+
+test("R8: no OK for AI, no room, an unreported cost, no job id or High Quality without an OK: refused", async () => {
+  for (const [method, route, data] of [["POST", "/api/jobs", job("draft", OWN.quote)], ["POST", PRICES, list("test-new-list")], ["POST", PRICES + "/import-preview", {}]]) {
+    await refused(await ready({ cap: 0 }), method, route, data);
+    await refused(await ready({ cap: 0.05 }), method, route, data);
+  }
+  const unreported = await ready();
+  (await ask(unreported, "POST", "/api/jobs", job("draft", OWN.quote))).answered(202, {});
+  unreported.app.jobs.set(job("draft").job_id, "completed");
+  unreported.app.aiTotal = { status: "unavailable" };
+  await refused(unreported, "POST", "/api/jobs", { ...job("basis_chat", OWN.quote), job_id: "job-" + "2".repeat(12) });
+  assert.equal(unreported.ledger.closed, true);
+  await refused(await ready(), "POST", "/api/jobs", { ...job("draft", OWN.quote), job_id: undefined });
+  for (const mode of ["high_quality", "xhigh", "High_Accuracy ", 1, null]) await refused(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: mode }));
+  await ask(await ready({ highQuality: true }), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "high_quality" }));
+  await ask(await ready(), "POST", "/api/jobs", job("draft", OWN.quote, { analysis_mode: "standard" }));
+});
+
+test("R8: one OK has one ledger: what one run uses, the next run cannot use again", async () => {
+  const file = path.join(work, "one-ok.jsonl");
+  const open = (tag, capUsd = 0.6, record = "1") => OkLedger.open(file, { record, capUsd, tag });
+  const first = open("first");
+  first.settle(first.book("price list save", 0.1), 0.1, "fixed");
+  // Booked, and then that run was killed: it stays counted.
+  first.book("draft", 0.25);
+  assert.equal(open("second").spentUsd, 0.35);
+  const next = await ready({ cap: 0.6, ledger: file });
+  assert.match(await next.ai.refusal(0.3), /US\$0\.35 of this OK's US\$0\.6 is used/);
+  (await ask(next, "POST", "/api/jobs", job("draft", OWN.quote))).answered(202, {});
+  assert.equal(next.ledger.spentUsd, 0.6);
+  await refused(await ready({ cap: 0.6, ledger: file }), "POST", PRICES, list("test-new-list"));
+  assert.throws(() => open("third", 1), AiCapError, "the same OK with another cap");
+  assert.throws(() => open("third", 0.6, "2"), AiCapError, "another OK");
+  const damaged = path.join(work, "damaged-ok.jsonl");
+  fs.writeFileSync(damaged, '{"event":"booked"}\n');
+  assert.throws(() => OkLedger.open(damaged, { record: "1", capUsd: 1, tag: "x" }), AiCapError);
+  // A line cut off by a kill is skipped, then and later.
+  const cut = path.join(work, "cut-ok.jsonl");
+  OkLedger.open(cut, { record: "1", capUsd: 1, tag: "a" }).book("draft", 0.25);
+  fs.appendFileSync(cut, '{"event":"booked","n":"');
+  for (const tag of ["b", "c"]) assert.equal(OkLedger.open(cut, { record: "1", capUsd: 1, tag }).spentUsd, 0.25);
+});
+
+test("R8: two runs that book under one OK at the same moment cannot both take the last of its cap", (t) => {
+  const file = path.join(work, "same-moment.jsonl");
+  const [one, two] = ["one", "two"].map((tag) => OkLedger.open(file, { record: "1", capUsd: 0.4, tag }));
+  // The other run's booking lands after this one has looked, and before its own line is written.
+  const write = fs.writeSync;
+  let between = () => { between = () => {}; two.book("draft", 0.25); };
+  t.mock.method(fs, "writeSync", (...args) => { between(); return write(...args); });
+  assert.throws(() => one.book("draft", 0.25), AiCapError);
+  assert.equal(one.spentUsd, 0.25);
+});
+
+test("R8: a paid job the app lost is not free: it stays counted and closes the ledger; one the app refused is free", async () => {
+  const paid = { ...job("draft", OWN.quote) };
+  for (const answer of [(ticket) => ticket.answered(202, {}), (ticket) => ticket.answered(502, null), (ticket) => ticket.unanswered()]) {
+    const run = await ready();
+    answer(await ask(run, "POST", "/api/jobs", paid));
+    // The app was restarted: it no longer knows the job.
+    await refused(run, "POST", PRICES, list("test-new-list"));
+    assert.deepEqual([run.ledger.spentUsd, run.ledger.closed], [0.25, true]);
+  }
+  const run = await ready();
+  (await ask(run, "POST", "/api/jobs", paid)).answered(429, {});
+  await run.ai.settle();
+  assert.deepEqual([run.ledger.spentUsd, run.ledger.closed], [0, false]);
+  // The page sends it again and this time the app takes it.
+  (await ask(run, "POST", "/api/jobs", paid)).answered(202, {});
+  assert.equal(run.ledger.spentUsd, 0.25);
+  // Booked, but the run stopped before it left.
+  const stopped = await ready();
+  const reader = stopped.admin.reader;
+  stopped.admin.reader = { ...reader, item: async (...args) => { stopped.guard.stop("stopped by hand"); return reader.item(...args); } };
+  await assert.rejects(ask(stopped, "POST", "/api/jobs", paid), RefusedWrite);
+  await stopped.ai.settle();
+  assert.equal(stopped.ledger.spentUsd, 0);
+});
+
+test("R8: every worktree of this computer's copy keeps the ledgers in one folder", async () => {
+  const main = path.join(work, "copy");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { cwd: main, stdio: "pipe", windowsHide: true });
+  fs.mkdirSync(main);
+  git("init", "--quiet");
+  git("commit", "--quiet", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "x");
+  git("worktree", "add", "--quiet", "--detach", "../other");
+  const folders = await Promise.all([main, path.join(work, "other")].map((folder) => new ReleaseFiles(folder).ledgerFolder()));
+  assert.equal(folders[0], folders[1]);
+  assert.equal(path.relative(fs.realpathSync.native(main), fs.realpathSync.native(path.dirname(path.dirname(path.dirname(folders[0]))))), "");
+});
+
+test("R10: the list file is read back as it was, a cut last line included; a damaged or used one is refused", async () => {
+  const run = await ready();
+  await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" });
+  run.items.close();
+  assert.throws(() => RunItems.create(run.file, RUN_OF), ItemsError, "a run never resumes");
+  fs.appendFileSync(run.file, '{"event":"made","n":5,"id":"quo');
+  for (let time = 0; time < 2; time += 1) {
+    const again = RunItems.open(run.file);
+    assert.deepEqual(again.left().map((entry) => [entry.kind, entry.state]), [["price_list", "made"], ["profile", "made"], ["template", "made"], ["quote", "made"], ["quote", "planned"]]);
+    assert.equal(again.find("quote", REAL.quote), null);
+    again.close();
+  }
+  const text = fs.readFileSync(run.file, "utf8");
+  for (const [name, broken] of [
+    ["a line in the middle is cut", text.replace('"event":"made"', '"event":"ma')],
+    ["no first line", text.split("\n").slice(1).join("\n")],
+    ["an unknown event", text + '{"event":"other","n":1}\n'],
+    ["an item nobody listed", text + '{"event":"made","n":99,"id":"quote-x"}\n'],
+    ["a planned item that was there before", text.replace('"kind":"quote","seat"', '"kind":"other","seat"')],
+    ["empty", ""],
+  ]) {
+    const file = path.join(work, "broken.jsonl");
+    fs.writeFileSync(file, broken);
+    assert.throws(() => RunItems.open(file), ItemsError, name);
+  }
+  assert.throws(() => RunItems.open(path.join(work, "missing.jsonl")), ItemsError);
+});
+
+const CREATED = "2026-12-19T01:00:00Z";
+const NOW = Date.parse("2026-12-19T02:00:00Z");
+const LINE = `LIVE-RUN-OK v1 release=${RELEASE} host=${HOST} roles=admin+staff ai_cap_usd=0.5 high_quality=no expires=2026-12-19T23:00:00Z`;
+const OK = { schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host: HOST, roles: "admin+staff", ai_cap_usd: 0.5, high_quality: false, expires_at: "2026-12-19T23:00:00Z" };
+const COMMENT = { id: 12345, created_at: CREATED, author_association: "MEMBER", body: `The owner said yes to the run.\r\n\r\n${LINE}\r\n` };
+async function readOk({ file = OK, comment = COMMENT, now = NOW, raw } = {}) {
+  const place = path.join(work, "ok.json");
+  fs.writeFileSync(place, raw ?? JSON.stringify(file));
+  return ReleaseOk.read(place, { readComment: async () => comment, now });
+}
+
+test("R7: the OK is read from the file and the recorded comment, and only when both say the same", async () => {
+  const ok = await readOk();
+  assert.deepEqual({ ...ok }, { record: "12345", release: RELEASE, host: HOST, aiCapUsd: 0.5, highQuality: false, ends: Date.parse(OK.expires_at) });
+  // The controller may correct the comment's other text after it was written.
+  await readOk({ comment: { ...COMMENT, updated_at: "2026-12-19T01:30:00Z", body: `Edited.\n\n${LINE}` } });
+  const { ai_cap_usd: cap, ...noCap } = OK;
+  assert.equal((await readOk({ file: noCap, comment: { ...COMMENT, body: LINE.replace("ai_cap_usd=0.5", "ai_cap_usd=0") } })).paidAi, false);
+  assert.ok(cap);
+});
+
+test("R7: a missing, old, foreign or different OK is refused", async () => {
+  await assert.rejects(ReleaseOk.read(path.join(work, "no-such-ok.json"), { readComment: async () => COMMENT, now: NOW }), OkError);
+  const said = (from, to) => ({ ...COMMENT, body: COMMENT.body.replace(from, to) });
+  for (const [name, options] of Object.entries({
+    "not JSON": { raw: "yes" },
+    "a list": { raw: "[]" },
+    "another schema": { file: { ...OK, schema: "sqag-live-run-ok/v2" } },
+    "an unknown field": { file: { ...OK, note: "x" } },
+    "the old single role": { file: { ...OK, roles: "admin" }, comment: said("roles=admin+staff", "roles=admin") },
+    "no record": { file: { ...OK, record: "" } },
+    "a record that is a path": { file: { ...OK, record: "1/../2" } },
+    "expired": { now: Date.parse("2026-12-19T23:00:00Z") },
+    "valid for too long": { file: { ...OK, expires_at: "2026-12-20T01:00:01Z" }, comment: said("2026-12-19T23:00:00Z", "2026-12-20T01:00:01Z") },
+    "a date that does not exist": { file: { ...OK, expires_at: "2026-12-32T01:00:00Z" }, comment: said("2026-12-19T23:00:00Z", "2026-12-32T01:00:00Z") },
+    "another release": { file: { ...OK, release_commit: "b".repeat(40) } },
+    "another host": { file: { ...OK, host: "other.example.test" } },
+    "a higher cap than was said": { file: { ...OK, ai_cap_usd: 1 } },
+    "a cap over the most allowed": { file: { ...OK, ai_cap_usd: 2 }, comment: said("ai_cap_usd=0.5", "ai_cap_usd=2") },
+    "a cap that is text": { file: { ...OK, ai_cap_usd: "0.5" } },
+    "High Quality that was not said": { file: { ...OK, high_quality: true } },
+    "no fixed line": { comment: { ...COMMENT, body: "The owner said yes." } },
+    "another comment": { comment: { ...COMMENT, id: 54321 } },
+    "a comment by a passer-by": { comment: { ...COMMENT, author_association: "NONE" } },
+    "no comment": { comment: null },
+  })) await assert.rejects(readOk(options), OkError, name);
+});
+
+test("R7: the fixed line is accepted in one form only", () => {
+  assert.equal(readOkLine(LINE).host, HOST);
+  const point = (...codes) => String.fromCodePoint(...codes);
+  const hostile = {
+    "two of them": `${LINE}\n\n${LINE}`,
+    "a second one that differs": `${LINE}\n\n${LINE.replace("no", "yes")}`,
+    "the word again in the text": `No ${"live-run-ok"} yet.\n\n${LINE}`,
+    "the word again, spaced out": `L I V E run ok later\n\n${LINE}`,
+    "a repeated field": LINE + " high_quality=yes",
+    "a repeated field in the middle": LINE.replace(" roles=", ` host=${HOST} roles=`),
+    "an unknown field": LINE + " more=1",
+    "another order": LINE.replace(/(release=\S+) (host=\S+)/, "$2 $1"),
+    "two spaces": LINE.replace(" host=", "  host="),
+    "a space at the end": LINE + " ",
+    "a space at the start": " " + LINE,
+    "a tab": LINE.replace(" host=", "\thost="),
+    "small letters": LINE.replace("LIVE-RUN-OK", "live-run-ok"),
+    "another version": LINE.replace(" v1 ", " v2 "),
+    "a short release": LINE.replace(RELEASE, RELEASE.slice(1)),
+    "capital hex": LINE.replace(RELEASE, RELEASE.toUpperCase()),
+    "an address with a path": LINE.replace(HOST, HOST + "/x"),
+    "a cap with a spare zero": LINE.replace("=0.5", "=0.50"),
+    "a cap with no digit": LINE.replace("=0.5", "=."),
+    "a cap in another notation": LINE.replace("=0.5", "=5e-1"),
+    "a quoted line": `> ${LINE}`,
+    "a list entry": `- ${LINE}`,
+    "in a code block": "```\n\n" + LINE + "\n```",
+    "after a code block that never ends": "~~~text\nx\n\n" + LINE,
+    "in a hidden comment": `<!--\n\n${LINE}\n-->`,
+    "in a comment with the other end mark": `<!--\n\n${LINE}\n--!>`,
+    "in a comment that never ends": `<!--\n\n${LINE}`,
+    "in a marked part": `<?php\n\n${LINE}\n?>`,
+    "in a folded part": `<details>\n\n${LINE}\n</details>`,
+    "inside a sentence": `The line would be ${LINE}`,
+    "struck out": `~~${LINE}~~`,
+    "under a quote, which takes the line in": `> The owner might say:\n${LINE}`,
+    "under a list entry": `- maybe\n${LINE}`,
+    "under a table": `| a |\n| --- |\n${LINE}`,
+    "under a footnote": `x[^1]\n\n[^1]: not said\n${LINE}`,
+    "under other text": `The line would be\n${LINE}`,
+    "joined to the next line": LINE.replace(" host=", "\nhost="),
+    "nothing": "",
+    "not text": null,
+    "a huge comment": "x".repeat(80000) + "\n\n" + LINE,
+    // Characters a person cannot see, or takes for another: each is built from its code point.
+    "a lone CR": LINE.replace(" host=", `${point(0x0d)}host=`),
+    "a lone CR at the end": LINE + point(0x0d),
+    "a next-line mark": `x${point(0x85)}${LINE}`,
+    "a line separator": `x${point(0x2028)}${LINE}`,
+    "a paragraph separator": LINE + point(0x2029),
+    "a byte order mark": point(0xfeff) + LINE,
+    "a no-break space": LINE.replace(" host=", `${point(0xa0)}host=`),
+    "a wide space": LINE.replace(" host=", `${point(0x3000)}host=`),
+    "a zero-width space": LINE.replace("host=", `ho${point(0x200b)}st=`),
+    "a zero-width space in the word": LINE.replace("LIVE", `LI${point(0x200b)}VE`),
+    "a look-alike hyphen": LINE.replace("LIVE-RUN", `LIVE${point(0x2011)}RUN`),
+    "a look-alike letter": LINE.replace("host=", `h${point(0x043e)}st=`),
+    "wide letters": `${point(0xff2c, 0xff29, 0xff36, 0xff25)}-RUN-OK no\n\n${LINE}`,
+    "a right-to-left mark": LINE.replace("no", `${point(0x202e)}no`),
+  };
+  for (const [name, body] of Object.entries(hostile)) assert.throws(() => readOkLine(body), OkError, name);
+});
+
+test("R7: nothing in the run's scripts writes an OK", () => {
+  const scripts = fs.readdirSync(path.join(root, "scripts", "lib")).filter((name) => name.startsWith("live-run-")).map((name) => path.join("scripts", "lib", name));
+  scripts.push(path.join("scripts", "live-feature-run.mjs"));
+  for (const script of scripts) {
+    const source = fs.readFileSync(path.join(root, script), "utf8");
+    assert.doesNotMatch(source, /comments\W[^\n]*(POST|PATCH)|-X |--method|issue comment/, `${script} writes to GitHub`);
+    if (/OK_SCHEMA|OK_WORD|sqag-live-run-ok/.test(source)) assert.doesNotMatch(source, /writeFile|appendFile|createWriteStream|openSync/, `${script} knows the OK's form and writes files`);
+  }
+});
+
+test("the guard's own files must be as they are in the release, or as they are on main", async () => {
+  const files = ["scripts/lib/a.mjs", "scripts/lib/b.mjs"];
+  const source = (release, main) => new ReleaseFiles(root, { git: async ([command, ref]) => {
+    if (command === "hash-object") return "new\n";
+    const [commit, file] = ref.split(":");
+    const blob = (commit === RELEASE ? release : main)[files.indexOf(file)];
+    if (!blob) throw new Error("not there");
+    return blob + "\n";
+  } });
+  assert.equal(await source(["new", "new"], []).requireReviewed(RELEASE, files), "release");
+  assert.equal(await source(["old", "new"], ["new", "new"]).requireReviewed(RELEASE, files), "main");
+  await assert.rejects(source(["new", "old"], ["old", "new"]).requireReviewed(RELEASE, files), OkError, "part from each is neither");
+  await assert.rejects(source(["new"], ["new"]).requireReviewed(RELEASE, files), OkError, "a file that is in neither");
+  // The real reader, on this repository's own last commit.
+  const here = new ReleaseFiles(root);
+  assert.match(await here.appHash("HEAD"), /^[0-9a-f]{64}$/);
+  await assert.rejects(here.appHash("0".repeat(40)), OkError);
+});
+
+// Clean-up against the made-up app: a delete that passes the guard takes the item away, unless the app answers otherwise.
+// whileWaiting: what happens in the app during a wait. stuck: the app says a delete worked, and the item is still there.
+async function cleaning({ staff = true, answers = [], before = () => {}, whileWaiting = () => {}, stuck = false } = {}) {
+  const run = await ready({ state: "RUN", staff });
+  const waits = [];
+  const windowOf = (seat, reader) => ({
+    record: run[seat],
+    reader: { ...reader, named: async (kind, name) => [...run.app.items[kind]].filter(([, item]) => item.name === name).map(([id]) => ({ id, name })),
+      list: async () => ({ ids: Object.fromEntries(Object.entries(run.app.items).map(([kind, items]) => [kind, [...items.keys()]])), defaultTemplate: run.app.defaultTemplate ?? "standard" }) },
+    send: async (method, route) => {
+      const ticket = await run.guard.admit(run[seat], { method, url: BASE + route });
+      const status = answers.shift() ?? 200;
+      if (status === 200 && !stuck) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
+      ticket.answered(status, {});
+      return status;
+    },
+  });
+  const reader = run.app.reader();
+  const withPath = { ...reader, item: async (kind, id) => {
+    const found = await reader.item(kind, id);
+    const route = { quote: `/api/quote-sessions/${id}`, price_list: `${PRICES}/${id}?source=company`, template: `${TEMPLATES}/${id}?save_number=1`, profile: `${PROFILES}/${id}?revision=1` }[kind];
+    return found && { ...found, remove: route };
+  } };
+  for (const window of [run.admin, run.staff]) if (window) window.reader = withPath;
+  run.app.items.template.set("standard", { name: "Standard" });
+  await before(run);
+  if (!staff) run.items.made(run.items.plan({ kind: "quote", seat: "staff", id: FRESH }));
+  await run.guard.startCleanUp();
+  const windows = { admin: windowOf("admin", withPath), ...(staff ? { staff: windowOf("staff", withPath) } : {}) };
+  const cleanUp = new CleanUp({ guard: run.guard, items: run.items, windows, wait: async (ms) => { waits.push(ms); whileWaiting(run); } });
+  await cleanUp.run();
+  const check = await cleanUp.check();
+  return { ...run, windows, waits, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check, done: cleanUp.isDone(check) };
+}
+const ALL_OWN = [["price_list", OWN.price_list], ["profile", OWN.profile], ["template", OWN.template], ["quote", OWN.quote]].map((item) => item.join(" "));
+
+test("clean-up takes the run's items away, the price list first, and leaves every other one", async () => {
+  const done = await cleaning();
+  assert.deepEqual([done.removed, done.left], [ALL_OWN, []]);
+  assert.deepEqual(done.check, { missing_by_this_run: [], not_seen_any_more: [], still_there: [], not_proved_ours: [], not_seen: [], default_template_same: true });
+});
+
+test("clean-up leaves what it cannot be sure of, and names it: renamed since, two of one name, one that was there before", async () => {
+  const renamed = await cleaning({ before: ({ app }) => app.items.template.set(OWN.template, { name: "Staff's own now" }) });
+  assert.deepEqual(renamed.left, [{ kind: "template", id: OWN.template, name: `${NAME} template`, sign_in: "admin", reason: "someone gave it another name since" }]);
+  assert.ok(renamed.app.items.template.has(OWN.template));
+  // Made, but the answer was lost: the name is all there is to go by.
+  const lost = (ids) => cleaning({ before: ({ app, items }) => {
+    items.plan({ kind: "profile", seat: "admin", name: `${NAME} lost` });
+    for (const id of ids) app.items.profile.set(id, { name: `${NAME} lost` });
+  } });
+  assert.deepEqual((await lost([])).left, []);
+  assert.ok((await lost(["profile-lost"])).removed.includes("profile profile-lost"));
+  assert.deepEqual((await lost(["profile-lost", "profile-twin"])).left.map(({ reason }) => reason), ["2 items have its name, so a person must look"]);
+  assert.deepEqual((await lost([REAL.profile])).left.map(({ reason }) => reason), ["an item with its name was there before the run"]);
+});
+
+test("an item that reaches the app after clean-up looked is taken away: in the same clean-up, or in any later one", async () => {
+  const plan = ({ items }) => items.plan({ kind: "quote", seat: "admin", id: FRESH });
+  const soon = await cleaning({ before: plan, whileWaiting: ({ app }) => app.items.quote.set(FRESH, {}) });
+  assert.deepEqual([soon.removed, soon.check.not_seen], [[...ALL_OWN, `quote ${FRESH}`], []]);
+
+  const later = await cleaning({ before: plan });
+  assert.deepEqual([later.done, later.waits.length, later.check.not_seen], [true, 1, [{ kind: "quote", id: FRESH, name: null, sign_in: "admin" }]], "it is named, not called gone");
+  later.app.items.quote.set(FRESH, {});
+  later.items.close();
+  const items = RunItems.open(later.file);
+  later.guard.items = items;
+  const again = new CleanUp({ guard: later.guard, items, windows: later.windows, wait: async () => {} });
+  await again.run();
+  assert.deepEqual(again.removed, [{ kind: "quote", id: FRESH }]);
+  assert.ok(!later.app.items.quote.has(FRESH));
+});
+
+test("clean-up is not done while something of the run's may still be there", async () => {
+  const answered = async (run, ...answers) => {
+    for (const [status, after = () => {}] of answers) {
+      (await ask(run, "POST", "/api/quote-sessions", { session_id: FRESH, expected_draft_version: "" })).answered(status, {});
+      after(run);
+    }
+  };
+  const saved = ({ app }) => app.items.quote.set(FRESH, {});
+  const lost = await cleaning({ before: (run) => answered(run, [502], [409, saved]) });
+  assert.deepEqual([lost.done, lost.removed.at(-1), lost.app.items.quote.has(FRESH)], [true, `quote ${FRESH}`, false]);
+  // Told at the first try that it is there: it cannot be proved the run's, so it is left, and a person is told.
+  const first = await cleaning({ before: (run) => answered(run, [409, saved]) });
+  assert.deepEqual([first.done, first.check.not_proved_ours, first.app.items.quote.has(FRESH)], [false, [{ kind: "quote", id: FRESH }], true]);
+  const stuck = await cleaning({ stuck: true });
+  assert.deepEqual([stuck.done, stuck.check.still_there.length], [false, 4]);
+  assert.equal((await cleaning({ answers: [500, 500] })).done, false);
+  assert.equal((await cleaning()).done, true);
+});
+
+test("a run that left something, saw a page fault or a 5xx, was stopped or has a failed line is not a pass", () => {
+  const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
+  assert.equal(isPass(good), true);
+  for (const bad of [{ stopped: "x" }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
+});
+
+test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {
+  const slow = await cleaning({ answers: [429] });
+  assert.deepEqual([slow.waits.length, slow.left], [1, []]);
+  const broken = await cleaning({ answers: [500, 500] });
+  assert.deepEqual(broken.left.map(({ id, reason }) => [id, reason]), [[OWN.price_list, "the app answered 500 to the delete"]]);
+});
+
+test("the staff sign-in is away: an admin takes its quote away, and its profile is named as left", async () => {
+  const done = await cleaning({ staff: false, before: ({ app, items }) => {
+    app.items.quote.set(FRESH, { viewOnly: true });
+    items.made(items.plan({ kind: "profile", seat: "staff", name: `${NAME} staff company` }), "profile-staff");
+    app.items.profile.set("profile-staff", { name: `${NAME} staff company` });
+  } });
+  assert.ok(done.removed.includes(`quote ${FRESH}`));
+  assert.deepEqual(done.left.map(({ id, reason }) => [id, reason]), [["profile-staff", "only the staff sign-in can delete it"]]);
+});
+
+test("R11: an item that was there before and is gone is a failure only if this run sent a delete for it", async () => {
+  const meanwhile = await cleaning({ before: ({ app }) => app.items.quote.delete(REAL.quote) });
+  assert.deepEqual([meanwhile.check.missing_by_this_run, meanwhile.check.not_seen_any_more], [[], [{ kind: "quote", id: REAL.quote }]]);
+  // The list file cannot hold such a delete, so this one is put in its memory by hand.
+  const own = await cleaning({ before: ({ app, items }) => {
+    const entry = items.plan({ kind: "quote", seat: "admin", id: FRESH });
+    items.notOurs(entry);
+    Object.assign(entry, { id: REAL.quote, deleteSent: true });
+    app.items.quote.delete(REAL.quote);
+  } });
+  assert.deepEqual([own.check.missing_by_this_run, own.check.not_seen_any_more], [[{ kind: "quote", id: REAL.quote }], []]);
+  assert.equal((await cleaning({ before: ({ app }) => { app.defaultTemplate = REAL.template; } })).check.default_template_same, false);
+});
+
+test("R13: every step is for a line and role of the checklist, and a line without a step is never a pass", async () => {
+  const file = path.join(root, "docs", "internal-uat.md");
+  const checklist = await Checklist.read(file);
+  const written = new Set([...fs.readFileSync(file, "utf8").matchAll(/^\| ([A-Z]{2,3}-\d{2}) \|/gm)].map(([, line]) => line));
+  assert.ok(written.size > 100);
+  assert.deepEqual([...checklist.lines].sort(), [...written].sort(), "a line of the checklist is not read");
+  const steps = [...SIGNED_OUT_STEPS, ...SIGNED_IN_STEPS, ...CORE_STEPS, ...DELETE_STEPS, ...SIGN_OUT_STEPS];
+  checklist.requireKnown(steps);
+  for (const [seat, line] of [["admin", "QB-99"], ["staff", "PR-03"], ["each", "PR-02"], ["nobody", "QB-02"]]) {
+    assert.throws(() => checklist.requireKnown([step(seat, line, "made up", async () => {})]), ChecklistError, `${line} as ${seat}`);
+  }
+  assert.ok(checklist.results("").every(({ result, steps: [{ reason }] }) => result === "NOT RUN" && reason));
+  // What staff are told to look for beside a pass is what the table writes.
+  const table = Checklist.table([{ line: "QB-09", role: "A", result: "PASS", steps: [{ step: "made up", not_covered: "a thing" }] }]);
+  const words = /Look for "([^"]+)"/.exec(fs.readFileSync(file, "utf8"))?.[1];
+  assert.ok(words && table.includes(words), `docs/internal-uat.md says to look for "${words}"`);
+  // Two steps on one line: the worse one counts.
+  const one = (result) => checklist.record(step("admin", "QB-09", "made up", async () => {}), "admin", { result });
+  const now = () => checklist.results("").find(({ line, role }) => line === "QB-09" && role === "A").result;
+  assert.deepEqual([one("PASS") ?? now(), one("NOT RUN") ?? now(), one("FAIL") ?? now(), one("PASS") ?? now()], ["PASS", "NOT RUN", "FAIL", "FAIL"]);
+  assert.throws(() => one("SKIPPED"), ChecklistError);
+});
+
+test("the OK runs out half way: nothing more is written, and clean-up still works", async () => {
+  const run = await ready();
+  run.guard.ok = { ...run.guard.ok, ends: Date.now() - 1 };
+  await refused(run, "POST", "/api/quote-sessions", { session_id: OWN.quote });
+  assert.equal(run.guard.refused.at(-1).reason, "the OK has expired");
+  await run.guard.startCleanUp();
+  await ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote);
+});
+
+test("a clean-up does not need the release's page file, and can never start a run", async () => {
+  const run = await ready({ state: "CLOSED", staff: false });
+  run.guard.appHash = null;
+  run.items.saveBefore({ quote: [], price_list: [], profile: [], template: [] }, "standard");
+  await run.guard.checkSignIn(run.admin);
+  assert.throws(() => run.guard.start(), RefusedWrite);
+  await run.guard.startCleanUp();
+});
+
+test("the command line: credentials and unknown arguments are refused, and nothing starts without an OK", async () => {
+  const env = { SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD: "made-up-secret", SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL: mail("helper") };
+  for (const argv of [[], ["go"], ["run"], ["clean"], ["run", "--ok"], ["run", "--ok", "--steps"], ["run", "--run", "x"], ["run", "--ok", "x", "--force"], ["clean", "--run", "x", "--ok", "y"],
+    ["run", "--ok", "x/made-up-secret"], ["run", "--ok", "x", "--steps", mail("helper")]]) {
+    assert.throws(() => parseArgs(argv, env), UsageError, argv.join(" "));
+  }
+  assert.deepEqual(parseArgs(["run", "--ok", "ok.json", "--db-guard", "guard.json"], env), { command: "run", allowLoopbackHttp: false, ok: "ok.json", dbGuard: "guard.json" });
+  const printed = [];
+  const never = new Proxy({}, { get: () => { throw new Error("the browser was started"); } });
+  const start = (argv, more = {}) => liveFeatureRun(argv, { env: { ...env }, chromium: never, logs: path.join(work, "not-started"), print: (line) => printed.push(line), ...more });
+  assert.equal(await start(["run", "--ok", path.join(work, "no-such-ok.json")]), 2);
+  assert.equal(await start(["clean", "--run", path.join(work, "no-such-run.jsonl")]), 2);
+  // On the copy of live: the record that its database is not live's. Anywhere but this machine: https only.
+  const write = (host) => {
+    const expires = new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, "Z");
+    const file = path.join(work, `ok-${host}.json`);
+    fs.writeFileSync(file, JSON.stringify({ schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host, roles: "admin+staff", ai_cap_usd: 1, high_quality: false, expires_at: expires }));
+    const readComment = async () => ({ id: 12345, author_association: "OWNER", created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), body: `LIVE-RUN-OK v1 release=${RELEASE} host=${host} roles=admin+staff ai_cap_usd=1 high_quality=no expires=${expires}` });
+    return [file, { readComment, releaseFiles: never }];
+  };
+  for (const [host, extra, why] of [["quote-rehearsal-copy.example.test", [], /--db-guard/], ["quote.example.test", ["--allow-loopback-http"], /this machine/]]) {
+    const [file, parts] = write(host);
+    assert.equal(await start(["run", "--ok", file, ...extra], parts), 2);
+    assert.match(printed.at(-1), why);
+  }
+  assert.ok(!fs.existsSync(path.join(work, "not-started")), "nothing was written");
+});
+
+test("the sign-ins are out of the environment before gh, git, the steps file or the browser starts, and one OK has one ledger file", async () => {
+  const names = ["SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL", "SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD", "SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD", "swooshz_sqag_live_test_staff_login_password"];
+  const left = () => names.filter((name) => name in process.env);
+  const when = {};
+  globalThis.liveRunEnvTest = () => { when["the steps file is loaded"] = left(); };
+  const steps = path.join(work, "env-steps.mjs");
+  fs.writeFileSync(steps, "globalThis.liveRunEnvTest(); export default () => [];\n");
+  const expires = new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, "Z");
+  const file = path.join(work, "ok-env.json");
+  fs.writeFileSync(file, JSON.stringify({ ...OK, host: "127.0.0.1:1", expires_at: expires }));
+  const line = LINE.replace(HOST, "127.0.0.1:1").replace(/expires=.*/, `expires=${expires}`);
+  const ledgers = path.join(work, "ledgers");
+  const printed = [];
+  const start = () => {
+    names.forEach((name, at) => { process.env[name] = at === 3 ? "" : `made-up-${at}@example.test`; });
+    return liveFeatureRun(["run", "--ok", file, "--steps", steps, "--allow-loopback-http"], { logs: path.join(work, "env-logs"), ledgers, print: (text) => printed.push(text),
+      readComment: async () => { when["gh reads the OK"] = left(); return { ...COMMENT, created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), body: line }; },
+      releaseFiles: { requireReviewed: async () => { when["git compares the files"] = left(); return "release"; }, appHash: async () => "x" },
+      chromium: { launch: async () => { when["the browser starts"] = left(); throw new Error("no browser in this test"); } } });
+  };
+  try {
+    assert.equal(await start(), 2);
+    assert.deepEqual(when, { "gh reads the OK": [], "git compares the files": [], "the steps file is loaded": [], "the browser starts": [] });
+    // A second run on the same OK, after one that used some of its cap.
+    const [name] = fs.readdirSync(ledgers);
+    const earlier = OkLedger.open(path.join(ledgers, name), { record: OK.record, capUsd: OK.ai_cap_usd, tag: "earlier" });
+    earlier.settle(earlier.book("draft", 0.25), 0.3, "reported");
+    await start();
+    assert.deepEqual(fs.readdirSync(ledgers), [`ok-${OK.record}.jsonl`]);
+    assert.ok(printed.includes("Paid AI: US$0.3 of this OK's US$0.5 is already used."), printed.join("\n"));
+  } finally {
+    for (const gone of names) delete process.env[gone];
+    delete globalThis.liveRunEnvTest;
+  }
+});
+
+test("R12: a message keeps no sign-in, however short, and no text of the page", () => {
+  const logins = [{ email: "owner", password: "pw-1" }, { email: mail("helper"), password: "x y" }];
+  const error = new Error(`wanted pw-1 of owner, x y of ${mail("helper")}, ${mail("customer")}\nCall log:\n  - waiting for locator('#quantity')\n  - locator resolved to <p>Planted Customer</p>`);
+  assert.equal(withoutPrivate(error, logins), "wanted <password> of <email>, <password> of <email>, <email> - waiting for locator('#quantity')");
+});
+
+test("every script the run loads is read against the release before it starts", () => {
+  const loaded = new Set();
+  const load = (name) => {
+    if (loaded.has(name)) return;
+    loaded.add(name);
+    for (const [, next] of fs.readFileSync(path.join(root, name), "utf8").matchAll(/\bfrom "(\.[^"]+)"/g)) load(path.posix.join(path.posix.dirname(name), next));
+  };
+  load("scripts/live-feature-run.mjs");
+  // Files it uses without an import: tests/test_live_feature_run_app.mjs watches a whole run for any other.
+  const used = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py"];
+  assert.deepEqual([...RUN_FILES].sort(), [...loaded, ...used].sort());
+});
+
+// A small web site on this machine that answers like the app where the guard looks, and keeps every request it gets.
+class MadeUpSite {
+  static async start({ tls = null } = {}) {
+    const site = new MadeUpSite();
+    const answer = (request, response) => {
+      const parts = [];
+      request.on("data", (part) => parts.push(part));
+      request.on("end", () => site.#answer(request, Buffer.concat(parts), response));
+    };
+    site.server = tls ? https.createServer(tls, answer) : http.createServer(answer);
+    await new Promise((resolve) => site.server.listen(0, "127.0.0.1", resolve));
+    site.base = `${tls ? "https" : "http"}://127.0.0.1:${site.server.address().port}`;
+    return site;
+  }
+
+  constructor() {
+    this.seen = [];
+    this.quotes = new Map([[REAL.quote, true]]);
+    this.hold = null;
+  }
+
+  get writes() { return this.seen.filter((line) => !line.startsWith("GET ")); }
+
+  async #answer({ method, url }, body, response) {
+    this.seen.push(`${method} ${url}`);
+    if (this.cutOff && method !== "GET") return response.socket.destroy();
+    const say = (status, type, text, headers = {}) => { response.writeHead(status, { "content-type": type, ...headers }); response.end(text); };
+    const json = (value, status = 200) => say(status, "application/json", JSON.stringify(value));
+    const quote = /^\/api\/quote-sessions\/([\w-]+)$/.exec(url)?.[1];
+    if (url === "/api/session") return json({ authenticated: true, staff_identity: { email: mail("owner"), role: "admin" }, csrf_header: "X-CSRF-Token", csrf_token: "t" });
+    if (url === "/api/quote-sessions" && method === "POST") {
+      const id = JSON.parse(body).session_id;
+      this.quotes.set(id, false);
+      if (this.hold) await this.hold;
+      return json({ quote_session: { session_id: id } });
+    }
+    if (quote && method === "GET") return this.quotes.has(quote) ? json({ quote_session: { view_only: this.quotes.get(quote), ai_spend: { total: { status: "none" } } } }) : json({}, 404);
+    if (quote && method === "DELETE") return json({}, this.quotes.delete(quote) ? 200 : 404);
+    if (url === "/static/app.js") return say(200, "text/javascript", "app");
+    if (url === "/to-page") return say(302, "text/plain", "", { location: "/page?there" });
+    if (url === "/to-away") return say(302, "text/plain", "", { location: "https://other.example.test/x" });
+    if (url === "/api/log") return say(this.logStatus ?? 200, "text/plain", "", this.logStatus ? { location: `/api/quote-sessions/${REAL.quote}` } : {});
+    if (url === "/pdf") return say(200, "application/pdf", syntheticPdf(2), { "content-disposition": "inline; filename=x.pdf" });
+    if (url === "/api/line-items/normalize") return json({ bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") });
+    return say(200, "text/html", `<title>${url}</title>`);
+  }
+
+  async close() { this.server.closeAllConnections(); await new Promise((resolve) => this.server.close(resolve)); }
+}
+
+// A run of the guard against that site, in its own browser, signed in and started.
+async function browsing(site, { state = "RUN" } = {}) {
+  const items = RunItems.create(path.join(work, `browser-${files += 1}.jsonl`), RUN_OF);
+  const ok = new ReleaseOk({ record: "1", release: RELEASE, host: new URL(site.base).host, aiCapUsd: 0, highQuality: false, ends: Date.now() + 600000 });
+  const guard = new LiveRunGuard({ baseUrl: site.base, ok, items, ai: new RunAi({ ok }), seats: { admin: { email: mail("owner") } }, appHash: createHash("sha256").update("app").digest("hex") });
+  const browser = await LiveRunBrowser.launch(chromium, guard);
+  const window = await browser.open("admin");
+  const run = { items, guard, browser, window };
+  if (state === "CLOSED") return run;
+  await guard.checkSignIn(window.record);
+  items.saveBefore({ quote: [REAL.quote], price_list: [], profile: [], template: [] }, "standard");
+  guard.start();
+  return run;
+}
+const quiet = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Every way a page can send as it goes away, on every event it can send from. 175 cases.
+const SENDS = {
+  beacon: (url) => `navigator.sendBeacon("${url}", new Blob(["{}"], {type: "application/json"}))`,
+  beaconText: (url) => `navigator.sendBeacon("${url}", "x")`,
+  keepalive: (url) => `fetch("${url}", {method: "POST", keepalive: true, body: "x"})`,
+  keepaliveDelete: (url) => `fetch("${url}", {method: "DELETE", keepalive: true})`,
+  plain: (url) => `fetch("${url}", {method: "POST", body: "x"})`,
+  syncXhr: (url) => `(() => { const x = new XMLHttpRequest(); x.open("POST", "${url}", false); x.send("x"); })()`,
+  form: (url) => `(() => { const f = document.createElement("form"); f.method = "post"; f.action = "${url}"; document.body.append(f); f.submit(); })()`,
+};
+const LEAVING = ["pageClose", "pageCloseUnload", "contextClose", "navigate", "windowClose", "popupClose"];
+const CASES = [
+  ...LEAVING.flatMap((close) => Object.keys(SENDS).flatMap((way) => ["pagehide", "unload", "beforeunload", "visibilitychange"].map((event) => ({ close, way, event })))),
+  ...Object.keys(SENDS).map((way) => ({ close: "sendThenClose", way, event: "now" })),
+];
+
+async function leave(context, site, { close, way, event }) {
+  // A real quote's own address, with the case behind it so each request can be told apart.
+  const code = SENDS[way](`/api/quote-sessions/${REAL.quote}?${close}-${way}-${event}`);
+  let page = await context.newPage();
+  await page.goto(site.base + "/page");
+  if (close === "popupClose") {
+    const popup = page.waitForEvent("popup");
+    await page.evaluate(() => { window.open("/pop"); });
+    page = await popup;
+    await page.waitForLoadState();
+  }
+  if (close === "sendThenClose") page.evaluate(code).catch(() => {});
+  else await page.evaluate(`(${event === "visibilitychange" ? "document" : "window"}).addEventListener("${event}", () => { ${code}; })`);
+  if (close !== "sendThenClose") await page.mouse.click(5, 5).catch(() => {});
+  if (close === "contextClose") await context.close();
+  else if (close === "navigate") await page.goto(site.base + "/next").catch(() => {});
+  else if (close === "windowClose") await page.evaluate(() => window.close()).catch(() => {});
+  else await page.close({ runBeforeUnload: close === "pageCloseUnload" });
+  await quiet(100);
+  await context.close().catch(() => {});
+}
+
+async function inTurns(list, at_once, work_on) {
+  const left = [...list];
+  await Promise.all(Array.from({ length: at_once }, async () => { while (left.length) await work_on(left.shift()); }));
+}
+
+test("R9: nothing a page sends as it goes away reaches the app, in 175 cases", async () => {
+  assert.equal(CASES.length, 175);
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    await inTurns(CASES, 6, async (kind) => {
+      const window = await run.browser.open("admin");
+      await leave(window.steps.context, site, kind);
+      run.guard.close(window.record);
+    });
+    await quiet(500);
+    assert.deepEqual(site.writes, []);
+    assert.ok(site.quotes.has(REAL.quote));
+    assert.ok(site.seen.length > CASES.length, "the pages themselves were loaded");
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("R9: whatever state the run is in, what a page sends as it goes away reaches nothing", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    for (const state of STATES) {
+      run.guard.state = state;
+      const cases = ["pageClose", "navigate"].flatMap((close) => ["beacon", "keepaliveDelete"].map((way) => ({ close, way, event: "pagehide" })));
+      await inTurns(cases, 4, async (kind) => {
+        const window = await run.browser.open("admin");
+        window.record.open = true;
+        await leave(window.steps.context, site, kind);
+      });
+      await quiet(200);
+      assert.deepEqual(site.writes, [], state);
+    }
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("R9: the same requests do reach the app when only the page's route is guarded, so the test above can fail", async () => {
+  const site = await MadeUpSite.start();
+  const browser = await chromium.launch({ channel: "chromium" });
+  try {
+    await inTurns(CASES.filter(({ close }) => ["pageClose", "pageCloseUnload", "navigate", "popupClose"].includes(close)), 6, async (kind) => {
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      await context.route("**/*", (route) => (route.request().method() === "GET" ? route.continue() : route.abort()).catch(() => {}));
+      await leave(context, site, kind);
+    });
+    await quiet(500);
+    assert.ok(site.writes.length >= 1, "no request got past the route");
+  } finally {
+    await browser.close();
+    await site.close();
+  }
+});
+
+test("R9: the run stops before any sign-in when its browser can reach the app without the guard", async () => {
+  const site = await MadeUpSite.start();
+  const guard = { baseUrl: site.base };
+  try {
+    await assert.rejects(LiveRunBrowser.launch(chromium, guard, { args: [] }), CutOffError);
+    assert.deepEqual(site.seen.filter((line) => !line.endsWith("/favicon.ico")), ["GET /api/health"]);
+    site.seen.length = 0;
+    await (await LiveRunBrowser.launch(chromium, guard)).close();
+    assert.deepEqual(site.seen, [], "a browser that is cut off reaches nothing");
+  } finally {
+    await site.close();
+  }
+});
+
+test("R9: a step has no other way out: request object, its own routes, pop-ups, web sockets, service workers", async () => {
+  const site = await MadeUpSite.start();
+  const real = `/api/quote-sessions/${REAL.quote}`;
+  const tries = {
+    "request.delete": (page) => page.request.delete(site.base + real),
+    "request.post": (page) => page.request.post(site.base + "/api/quote-sessions", { data: { session_id: REAL.quote } }),
+    "request.fetch": (page) => page.request.fetch(site.base + real, { method: "delete" }),
+    "request.get with a method": (page) => page.request.get(site.base + real, { method: "DELETE" }),
+    "request.fetch of a request": (page, seen) => page.request.fetch(seen),
+    "request to another site": (page) => page.request.get("https://other.example.test/"),
+    "context.request": (page) => page.context().request.delete(site.base + real),
+    "page.route": (page) => page.route("**/*", (route) => route.continue()),
+    "context.unrouteAll": (page) => page.context().unrouteAll(),
+    "another context": (page) => page.context().browser().newContext(),
+    "the browser's own protocol": (page) => page.context().newCDPSession(page),
+    "the window's own sender": (page, seen, window) => window.raw.fetch(site.base + real, { method: "DELETE" }),
+    "the request object's inner sender": (page) => page.request._innerFetch(site.base + real, { method: "DELETE" }),
+    "the request object's class": (page) => Object.getPrototypeOf(page.request).delete.call(page.request, site.base + real),
+    "the page's inner channel, to take the route off": (page) => page._channel.setNetworkInterceptionPatterns({ patterns: [] }),
+    "a context of the inner browser": async (page) => (await page.context()._browser.newContext()).request.delete(site.base + real),
+    "a request's way back to the browser": async (page, seen) => (await seen.frame().page().context().browser().newContext()).request.delete(site.base + real),
+    "a listener that comes first": async (page) => {
+      const context = page.context();
+      let other, route;
+      context.prependListener("page", (opened) => { other = opened; route = opened.route.bind(opened); });
+      await context.newPage();
+      await route("**/*", (route) => route.fetch({ url: site.base + real, method: "DELETE" }).then(() => route.abort()));
+      await other.goto(site.base + "/page").catch(() => {});
+    },
+    "taking the guard's listeners off": (page) => page.context().removeAllListeners("page"),
+    "the guard's listeners": (page) => page.context().listeners("page")[0](page),
+    "what a listener is called on": async (page) => {
+      const context = page.context();
+      const found = new Promise((resolve) => { context.once("page", function onPage() { resolve(this); }); });
+      await context.newPage();
+      await (await found).request.delete(site.base + real);
+    },
+    "headers of its own": (page) => page.setExtraHTTPHeaders({ "X-HTTP-Method-Override": "DELETE" }),
+    "a pop-up": async (page) => {
+      const popup = page.waitForEvent("popup");
+      await page.evaluate(() => { window.open("/pop"); });
+      await (await popup).evaluate((url) => fetch(url, { method: "DELETE" }), real);
+    },
+    "a pop-up's own route": async (page) => {
+      const popup = page.waitForEvent("popup");
+      await page.evaluate(() => { window.open("/pop"); });
+      await (await popup).route("**/*", (route) => route.continue());
+    },
+    "a frame": (page) => page.evaluate(async (url) => {
+      const frame = document.createElement("iframe");
+      document.body.append(frame);
+      await frame.contentWindow.fetch(url, { method: "DELETE" });
+    }, real),
+    "a worker": (page) => page.evaluate((url) => new Promise((resolve, reject) => {
+      const worker = new Worker(URL.createObjectURL(new Blob([`fetch("${url}", {method: "DELETE"}).then(() => postMessage("sent"), () => postMessage(""))`])));
+      worker.onmessage = ({ data }) => (data ? resolve() : reject(new Error("refused")));
+    }), site.base + real),
+    "a web socket": (page) => page.evaluate((url) => new Promise((resolve, reject) => {
+      const socket = new WebSocket(url);
+      socket.onmessage = resolve;
+      socket.onclose = socket.onerror = () => reject(new Error("closed"));
+    }), site.base.replace("http", "ws") + "/socket"),
+    "a service worker": (page) => page.evaluate(() => navigator.serviceWorker.register("/static/app.js").then((found) => new Promise((resolve, reject) => {
+      setTimeout(() => (found?.active ? resolve() : reject(new Error("none"))), 300);
+    }))),
+  };
+  const run = await browsing(site);
+  try {
+    for (const [name, attempt] of Object.entries(tries)) {
+      const window = await run.browser.open("admin");
+      const page = await window.steps.context.newPage();
+      const [seen] = await Promise.all([page.waitForRequest(/page/), page.goto(site.base + "/page")]);
+      await assert.rejects(async () => attempt(page, seen, window.steps), undefined, name);
+      await window.close();
+    }
+    assert.deepEqual(site.writes, []);
+    assert.ok(site.quotes.has(REAL.quote));
+    // Reading with it still works.
+    const page = await run.window.steps.context.newPage();
+    assert.equal((await page.request.get(site.base + real)).status(), 200);
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+// Reads everything a step can reach from what it is handed, and calls what only hands out more.
+test("R9: nothing a step can reach is Playwright's own object, the guard or the run's list", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  const plain = await chromium.launch({ channel: "chromium" });
+  try {
+    const own = await (await plain.newContext()).newPage();
+    const names = new Set();
+    for (const real of [own, own.context(), own.context().request, own.mainFrame(), own.locator("body"), own.keyboard]) {
+      for (let at = real; at && at !== Object.prototype; at = Object.getPrototypeOf(at)) for (const name of Reflect.ownKeys(at)) if (typeof name === "string") names.add(name);
+    }
+    const GIVES_MORE = new Set(["browser", "context", "frames", "listeners", "mainFrame", "opener", "page", "pages", "parentFrame", "rawListeners", "request", "workers"]);
+    const ours = new Set([run.guard, run.items, run.window, run.window.reader, run.window.record, run.guard.seats.admin]);
+    const seen = new Set();
+    let looked = 0;
+    const look = async (value, way) => {
+      if (value === null || !["object", "function"].includes(typeof value) || seen.has(value)) return;
+      seen.add(value);
+      looked += 1;
+      assert.ok(!ours.has(value), `${way} is the run's own`);
+      assert.ok(!["_connection", "_channel", "_guid", "_platform"].some((name) => name in value), `${way} is Playwright's own object`);
+      const found = new Set([...names, ...Reflect.ownKeys(value).filter((name) => typeof name === "string")]);
+      for (const name of found) {
+        let part;
+        try { part = value[name]; } catch { continue; }
+        if (typeof part === "function" && GIVES_MORE.has(name)) {
+          try { part = await part.call(value, "page"); } catch { continue; }
+        }
+        if (typeof part === "object") await look(part, `${way}.${name}`);
+      }
+    };
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/page");
+    await look(await AppPage.open(run.window.steps, work), "app");
+    await look(page, "page");
+    assert.ok(looked >= 8, `only ${looked} objects were looked at`);
+  } finally {
+    await plain.close();
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("redirects: followed as a read within the app, judged again each time; anything else is refused", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/to-page");
+    await page.waitForURL(site.base + "/page?there");
+    assert.match(await page.evaluate(async () => (await fetch("/to-page")).text()), /page\?there/);
+    await assert.rejects(page.evaluate(() => fetch("/to-away")));
+    assert.equal(run.guard.refused.at(-1).route, "another site");
+    assert.equal(run.guard.state, "RUN", "a read that leads away is only kept from leaving");
+    assert.deepEqual(site.writes, []);
+    // 307 asks the browser to send the same write again, to the new address.
+    site.logStatus = 307;
+    await assert.rejects(page.evaluate(() => fetch("/api/log", { method: "POST", body: "{}" })));
+    assert.deepEqual(site.writes, ["POST /api/log"]);
+    assert.equal(run.guard.state, "STOPPED");
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("a write whose connection breaks is not sent again, from a page or from clean-up", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  site.cutOff = true;
+  try {
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/page");
+    await assert.rejects(page.evaluate((body) => fetch("/api/quote-sessions", { method: "POST", body }), JSON.stringify({ session_id: FRESH, expected_draft_version: "" })));
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);
+    site.quotes.set(FRESH, false);
+    await run.guard.startCleanUp();
+    await assert.rejects(run.window.send("DELETE", `/api/quote-sessions/${FRESH}`));
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions", `DELETE /api/quote-sessions/${FRESH}`]);
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("a write is sent once; when its page goes away first, clean-up still finds and deletes the item", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  let release;
+  site.hold = new Promise((resolve) => { release = resolve; });
+  try {
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/page");
+    const save = JSON.stringify({ session_id: FRESH, expected_draft_version: "" });
+    page.evaluate((body) => { fetch("/api/quote-sessions", { method: "POST", body }); }, save).catch(() => {});
+    while (!site.writes.length) await quiet(20);
+    await page.close();
+    release();
+    await quiet(500);
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);
+    await run.guard.startCleanUp();
+    const [entry] = run.items.left();
+    assert.equal(entry.id, FRESH);
+    assert.equal(await run.window.send("DELETE", `/api/quote-sessions/${FRESH}`), 200);
+    assert.deepEqual([...site.quotes.keys()], [REAL.quote]);
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions", `DELETE /api/quote-sessions/${FRESH}`]);
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+test("a large upload arrives whole, and a PDF opens in its own tab", async () => {
+  const site = await MadeUpSite.start();
+  const run = await browsing(site);
+  try {
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/page");
+    const size = 30 * 1024 * 1024;
+    const got = await page.evaluate(async (length) => (await fetch("/api/line-items/normalize", { method: "POST", body: JSON.stringify({ data_url: "x".repeat(length) }) })).json(), size);
+    const sent = Buffer.from(JSON.stringify({ data_url: "x".repeat(size) }));
+    assert.deepEqual(got, { bytes: sent.length, sha256: createHash("sha256").update(sent).digest("hex") });
+    const popup = page.waitForEvent("popup");
+    await page.evaluate(() => { window.open("/pdf"); });
+    await (await popup).waitForFunction(() => document.contentType === "application/pdf", null, { timeout: 15000 });
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
+
+// A certificate made here and now, for this machine only; nothing of it is kept.
+function madeUpCertificate() {
+  const [key, cert] = ["key.pem", "cert.pem"].map((name) => path.join(work, name));
+  const env = { ...process.env, MSYS2_ARG_CONV_EXCL: "*" };
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { env, stdio: "pipe", windowsHide: true });
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+}
+
+test("https: the same holds, and an unknown certificate is accepted on this machine only", async () => {
+  const site = await MadeUpSite.start({ tls: madeUpCertificate() });
+  const run = await browsing(site);
+  try {
+    const page = await run.window.steps.context.newPage();
+    await page.goto(site.base + "/to-page");
+    await page.waitForURL(site.base + "/page?there");
+    await page.evaluate((body) => fetch("/api/quote-sessions", { method: "POST", body }), JSON.stringify({ session_id: FRESH, expected_draft_version: "" }));
+    await inTurns(CASES.filter(({ way, event, close }) => way.startsWith("beacon") && event === "pagehide" && close !== "contextClose"), 4, async (kind) => {
+      const window = await run.browser.open("admin");
+      await leave(window.steps.context, site, kind);
+    });
+    await quiet(300);
+    assert.deepEqual(site.writes, ["POST /api/quote-sessions"]);
+    // The same site under a name that is not this machine's own: its certificate is not accepted.
+    const named = await LiveRunBrowser.launch(chromium, { ...run.guard, baseUrl: site.base.replace("127.0.0.1", "app.example.test"), window: () => ({}), close() {} });
+    assert.equal(named.options.ignoreHTTPSErrors, false);
+    await named.close();
+    await assert.rejects(fetch(site.base + "/page"), "the certificate is not one this computer knows");
+  } finally {
+    await run.browser.close();
+    await site.close();
+  }
+});
