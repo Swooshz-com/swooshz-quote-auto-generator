@@ -28,7 +28,6 @@ import subprocess
 import textwrap
 import unicodedata
 import zipfile
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -38,25 +37,13 @@ from xml.etree import ElementTree as ET
 
 if __package__:
     from . import quote_template
+    from .commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
 else:
     import quote_template
+    from commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-
-
-def round_commercial_cents(value: Any) -> float | None:
-    """Round commercial amounts with explicit decimal half-up semantics."""
-    if value in (None, "") or isinstance(value, bool):
-        return None
-    try:
-        number = Decimal(str(value).replace(",", "").strip())
-        if not number.is_finite():
-            return None
-        rounded = number.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    except (InvalidOperation, ValueError):
-        return None
-    return float(rounded) if rounded else 0.0
 
 
 DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "_output"
@@ -237,6 +224,8 @@ class QuoteLine:
     pricing_authority: dict[str, Any] | None = None
     diagnostic_row_id: str = ""
     source_basis_line_id: str = ""
+    # The amount in the quote's currency that the quote was saved with, see round_commercial_cents.
+    saved_quote_amount: float | None = None
 
 
 # Printed in red on every new quotation, below the totals and before Terms & Conditions (#363).
@@ -981,6 +970,7 @@ def prepare_lines(
         quantity = item.get("quantity")
         quantity_num = as_float(quantity, 0.0) if quantity not in (None, "") else None
         normalized_unit = normalize_unit(item.get("unit"))
+        saved_amount = quote_amount_number(item.get("pricing_basis_amount"))
         amount: float | None = None
         match: PriceRow | None = None
         candidates: list[PriceRow] = []
@@ -1020,7 +1010,7 @@ def prepare_lines(
                 status = "manual-price"
                 unit_price_override_num = pricing_authority_number(authority.get("price"))
                 amount = (
-                    round_commercial_cents((quantity_num or 0.0) * unit_price_override_num)
+                    round_commercial_cents(quantity_num or 0.0, unit_price_override_num, saved_amount)
                     if unit_price_override_num is not None
                     else None
                 )
@@ -1039,7 +1029,7 @@ def prepare_lines(
                 else:
                     status = "matched"
                     candidates = [match]
-                    amount = round_commercial_cents((quantity_num or 0.0) * match.sale_unit_price)
+                    amount = round_commercial_cents(quantity_num or 0.0, match.sale_unit_price, saved_amount)
         else:
             status, match, candidates = find_price_match(
                 query,
@@ -1056,7 +1046,7 @@ def prepare_lines(
             elif unit_price_override_num is not None and strict_manual_price is not None:
                 status = "manual-price"
                 unit_price_override_num = strict_manual_price
-                amount = round_commercial_cents((quantity_num or 0.0) * strict_manual_price)
+                amount = round_commercial_cents(quantity_num or 0.0, strict_manual_price, saved_amount)
                 match = None
             elif unit_price_override_num is not None:
                 status = "unmatched"
@@ -1074,7 +1064,7 @@ def prepare_lines(
                 match = None
                 amount = None
             elif status == "matched" or (status == "ambiguous" and allow_ambiguous):
-                amount = round_commercial_cents((quantity_num or 0.0) * (match.sale_unit_price if match else 0.0))
+                amount = round_commercial_cents(quantity_num or 0.0, match.sale_unit_price if match else 0.0, saved_amount)
                 if status == "ambiguous" and allow_ambiguous:
                     status = "matched-from-ambiguous"
         prepared.append(
@@ -1094,6 +1084,7 @@ def prepare_lines(
                 pricing_authority=authority,
                 diagnostic_row_id=str(item.get("diagnostic_row_id") or ""),
                 source_basis_line_id=str(item.get("source_basis_line_id") or ""),
+                saved_quote_amount=quote_amount_number(item.get("approved_quote_amount")),
             )
         )
     return prepared
@@ -1473,11 +1464,8 @@ def quote_amount_number(value: Any) -> float | None:
         return None
 
 
-def quote_amount(value: Any, exchange_rate: float = 1.0) -> float | None:
-    amount = quote_amount_number(value)
-    if amount is None:
-        return None
-    return round_commercial_cents(amount * exchange_rate)
+def quote_amount(value: Any, exchange_rate: float = 1.0, saved: float | None = None) -> float | None:
+    return round_commercial_cents(quote_amount_number(value), exchange_rate, saved)
 
 
 def quote_subtotal(entries: list[dict[str, Any]]) -> float:
@@ -1534,7 +1522,7 @@ def build_quote_rows(brief: dict[str, Any], lines: list[QuoteLine]) -> list[list
     discount = round_commercial_cents(as_float(brief.get("discount"), 0.0)) or 0.0
     subtotal = round_commercial_cents(max(quote_subtotal(entries) - discount, 0.0)) or 0.0
     tax_rate = quote_tax_rate(brief)
-    tax_amount = round_commercial_cents(subtotal * tax_rate) or 0.0
+    tax_amount = tax_cents(subtotal, tax_rate)
     final_total = round_commercial_cents(subtotal + tax_amount) or 0.0
     rows.extend([[], ["", "", "Total", money(subtotal), currency]])
     if discount:
@@ -2920,7 +2908,7 @@ def amount_value(line: QuoteLine, exchange_rate: float = 1.0) -> str | float | N
     if line.display_price:
         display_amount = quote_amount(line.display_price, exchange_rate)
         return display_amount if display_amount is not None else line.display_price
-    return quote_amount(line.amount, exchange_rate)
+    return quote_amount(line.amount, exchange_rate, line.saved_quote_amount)
 
 
 def line_amount_value(line: QuoteLine, exchange_rate: float = 1.0) -> float | None:
@@ -2928,7 +2916,7 @@ def line_amount_value(line: QuoteLine, exchange_rate: float = 1.0) -> float | No
     if line.price_mode == "Included":
         return 0.0
     if line.amount is not None:
-        return quote_amount(line.amount, exchange_rate)
+        return quote_amount(line.amount, exchange_rate, line.saved_quote_amount)
     if line.display_price:
         return quote_amount(line.display_price, exchange_rate)
     return None
@@ -3882,7 +3870,7 @@ def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, 
     grand_row = total_row + 2
     tax_rate = quote_tax_rate(brief)
     cached_total = round_commercial_cents(sum(formula_cache_amount(entry.get("amount")) for entry in entries)) or 0.0
-    cached_tax = round_commercial_cents(cached_total * tax_rate) or 0.0
+    cached_tax = tax_cents(cached_total, tax_rate)
     cached_grand = round_commercial_cents(cached_total + cached_tax) or 0.0
     set_ooxml_cell(root, total_row, 4, "Total", layout_styles["total_label"])
     set_ooxml_formula(
@@ -3900,7 +3888,7 @@ def write_quote_layout_xlsx(layout_template: Path, path: Path, brief: dict[str, 
             root,
             gst_row,
             5,
-            f"ROUND(E{total_row}*{tax_rate:.6f},2)",
+            f"ROUND(E{total_row}*{tax_rate_text(tax_rate)},2)",
             layout_styles["gst_amount"],
             cached_tax,
         )
@@ -4465,12 +4453,12 @@ class TemplateQuoteRenderer:
         sum_end = total_row - 1 if self.previous_band == "item_table" else table_end
         tax_rate = quote_tax_rate(self.brief)
         cached_total = round_commercial_cents(sum(formula_cache_amount(entry.get("amount")) for entry in self.entries)) or 0.0
-        cached_tax = round_commercial_cents(cached_total * tax_rate) or 0.0
+        cached_tax = tax_cents(cached_total, tax_rate)
         cached_grand = round_commercial_cents(cached_total + cached_tax) or 0.0
         currency = self.brief.get("currency", "SGD")
         rows = (
             (self.template["labels"]["total"], f"SUM({letter}{first_body_row}:{letter}{max(first_body_row, sum_end)})", cached_total, ("thin", None)),
-            (quote_tax_label(self.brief), f"ROUND({letter}{total_row}*{tax_rate:.6f},2)", cached_tax, (None, None)),
+            (quote_tax_label(self.brief), f"ROUND({letter}{total_row}*{tax_rate_text(tax_rate)},2)", cached_tax, (None, None)),
             (quote_total_including_tax_label(self.brief), f"SUM({letter}{total_row}:{letter}{total_row + 1})", cached_grand, ("thin", "double")),
         )
         if quote_tax_blank(self.brief):
@@ -5174,7 +5162,7 @@ def build_pdf_cell_map(brief: dict[str, Any], lines: list[QuoteLine]) -> dict[tu
 
     subtotal = quote_subtotal(entries)
     tax_rate = quote_tax_rate(brief)
-    tax_amount = round_commercial_cents(subtotal * tax_rate) or 0.0
+    tax_amount = tax_cents(subtotal, tax_rate)
     cells[(92, 5)] = subtotal
     if quote_tax_blank(brief):
         for key in ((93, 4), (94, 4), (94, 6)):

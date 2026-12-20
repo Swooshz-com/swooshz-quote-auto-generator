@@ -137,9 +137,13 @@ def serve(storage: str) -> int:
 
     # While this file is beside the scenario, quotes are saved as before the PDF page limit: for quotes that hold more.
     page_limit, before_page_limit = webapp.MAX_DRAFT_PDF_PAGES, scenario_path.parent / 'before-pdf-page-limit'
+    # And while this one is, amounts are multiplied as binary numbers, as in quotes saved before scripts/commercial_amounts.py.
+    exact_cents, before_exact_cents = {name: getattr(webapp, name) for name in ('row_basis_amount', 'row_quote_amount', 'tax_cents')}, scenario_path.parent / 'before-exact-cents'
+    binary_cents = {name: lambda value, multiplier, _saved=None: webapp.round_commercial_cents(value * multiplier) for name in exact_cents}
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
+            vars(webapp).update(binary_cents if before_exact_cents.exists() else exact_cents)
             super().do_POST()
 
     clock = HarnessClock()
