@@ -11,7 +11,8 @@ here; the container holds nothing else to find (docs/blender-helper.md).
 
 Only what the file's own scene renders is measured, exported and pictured: collections the designer
 excluded from its view layer stay excluded, and objects or collections switched off for rendering stay out,
-even when they show in the viewport (and the other way round).
+even when they show in the viewport (and the other way round). The same holds inside placed copies of a
+collection. Loose points, loose edges and lines without thickness are not drawn, so they are not measured.
 
 Writes into OUT: facts.json (at most FACTS_LIMIT bytes, trimmed to fit), model.glb and view-<name>.jpg for
 each view in VIEWS.
@@ -44,6 +45,8 @@ JPEG_QUALITY = 85
 MAX_OBJECTS = 500
 MAX_PROPERTIES = 16
 TEXT_LIMIT = 120
+# Shapes whose faces Blender works out from their outline; the rest of GEOMETRY is measured by its stated bounds.
+OUTLINED = {"CURVE", "SURFACE", "FONT"}
 GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME"}
 UNIT_SYSTEMS = {"METRIC", "IMPERIAL"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -174,12 +177,18 @@ def measure(scene):
     depsgraph = bpy.context.evaluated_depsgraph_get()
     total = None
     per_object = {}
+    local = {}  # each shape's corners in its own space, worked out once however often it is placed
     triangles = 0
     for instance in depsgraph.object_instances:
         obj = instance.object
         if obj.type not in GEOMETRY:
             continue
-        corners = [instance.matrix_world @ Vector(corner) for corner in obj.bound_box]
+        shape = (obj.data if obj.type == "MESH" else obj.original).as_pointer()
+        if shape not in local:
+            local[shape] = drawn_corners(obj, depsgraph)
+        if not local[shape]:
+            continue
+        corners = [instance.matrix_world @ corner for corner in local[shape]]
         box = (tuple(min(c[i] for c in corners) for i in range(3)), tuple(max(c[i] for c in corners) for i in range(3)))
         if not all(math.isfinite(v) for v in box[0] + box[1]):
             continue
@@ -200,6 +209,34 @@ def measure(scene):
             "properties": properties(obj),
         })
     return total, objects, triangles
+
+
+def drawn_corners(obj, depsgraph):
+    """Corners, in its own space, of the box around what an evaluated object draws; none when it has no faces."""
+    if obj.type == "MESH":
+        return face_corners(obj.data)
+    if obj.type in OUTLINED:
+        outlined = obj.original.evaluated_get(depsgraph)
+        mesh = outlined.to_mesh()
+        corners = face_corners(mesh) if mesh else []
+        outlined.to_mesh_clear()
+        return corners
+    return [Vector(corner) for corner in obj.bound_box]
+
+
+def face_corners(mesh):
+    if not len(mesh.polygons):
+        return []
+    import numpy  # Blender's own copy; the tests that load this file outside Blender have none
+    corners = numpy.empty(len(mesh.loops), dtype=numpy.int32)
+    mesh.loops.foreach_get("vertex_index", corners)
+    used = numpy.zeros(len(mesh.vertices), dtype=bool)
+    used[corners] = True
+    points = numpy.empty(3 * len(mesh.vertices), dtype=numpy.float32)
+    mesh.vertices.foreach_get("co", points)
+    points = points.reshape(-1, 3)[used]
+    low, high = points.min(axis=0).tolist(), points.max(axis=0).tolist()
+    return [Vector((x, y, z)) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
 
 
 def union(box, other):
@@ -225,13 +262,66 @@ def properties(obj):
     return found
 
 
+class PlacedCopiesAsRendered:
+    """Keeps out of the .glb what Blender leaves out of a placed copy of a collection.
+
+    The exporter checks the render switches of the scene's own objects, but takes everything inside a placed
+    collection along. This is its own extension point (glTF2ExportUserExtension): the hook runs once every node
+    is marked to be kept or left out, before the left-out ones are removed; a kept part whose parent goes moves
+    up to the next kept one."""
+    is_critical = True  # an error in here stops the export; the exporter only logs it otherwise
+    ran = False
+
+    def __init__(self):
+        self._drawn = {}
+
+    def gather_tree_filter_tag_hook(self, tree, export_settings):
+        for root in tree.roots:
+            self._mark(tree, root, None)
+        PlacedCopiesAsRendered.ran = True
+
+    def _mark(self, tree, key, drawn):
+        """drawn: what the placed collection around this node draws; None for the scene's own objects, which the
+        exporter has marked itself."""
+        node = tree.nodes[key]
+        if drawn is not None:
+            thing = node.blender_object if node.blender_object is not None else node.original_object
+            node.keep_tag = node.keep_tag and thing in drawn
+        inside = None
+        if node.blender_type == node.INST_COLLECTION and node.blender_object.instance_collection:
+            inside = self._drawn_in(node.blender_object.instance_collection) if node.keep_tag else frozenset()
+            node.keep_tag = bool(inside)
+        for child in node.children:
+            around = drawn
+            if inside is not None and tree.nodes[child].blender_type == node.COLLECTION:
+                around = frozenset()  # a child collection, listed again after its objects: a second copy of them
+            elif inside is not None and node.children_type[child] == node.CHILDREN_IS_IN_COLLECTION:
+                around = inside
+            self._mark(tree, child, around)
+
+    def _drawn_in(self, collection):
+        key = collection.as_pointer()
+        if key not in self._drawn:
+            found = set()
+            if not collection.hide_render:
+                found.update(obj for obj in collection.objects if not obj.hide_render)
+                for child in collection.children:
+                    found |= self._drawn_in(child)
+            self._drawn[key] = found
+        return self._drawn[key]
+
+
 def export_glb(out):
     # use_visible drops objects in collections the view layer excludes; the exporter walks every object in
     # the scene, and use_renderable alone checks only the objects' and collections' own render switches.
+    # The exporter looks for extensions on each enabled add-on's module; its own is always one of them.
+    sys.modules["io_scene_gltf2"].glTF2ExportUserExtension = PlacedCopiesAsRendered
     bpy.ops.export_scene.gltf(
         filepath=os.path.join(out, "model.glb"), export_format="GLB", use_active_scene=True,
         use_renderable=True, use_visible=True, export_cameras=False, export_lights=False, export_extras=False,
         export_yup=True, export_apply=True, export_animations=False, will_save_settings=False)
+    if not PlacedCopiesAsRendered.ran:
+        raise RuntimeError("the exporter did not check the placed copies")
 
 
 def render_views(scene, box, out, threads):

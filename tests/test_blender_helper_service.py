@@ -210,6 +210,32 @@ class SignatureAndAdmissionTests(unittest.TestCase):
         self.service.check_headers("obj", stamp, NONCE, signed, "10")
         self.assertRefused("unauthorised", self.service.verify, "obj", stamp, NONCE, signed, digest)
 
+    def test_a_request_stamped_ahead_is_remembered_for_its_whole_window(self):
+        # A caller whose clock is 118 s ahead: its signature stays valid until 238 s from now, and so does its record.
+        stamp, digest = str(self.clock.now + 118), "e" * 64
+        signed = service.signature(KEY, stamp, NONCE, "obj", digest)
+        self.service.verify("obj", stamp, NONCE, signed, digest)
+        for later in (121, 117):  # 121 s on, past an ordinary window; then 238 s on, the last valid moment
+            self.clock.now += later
+            self.service.check_headers("obj", stamp, NONCE, signed, "10")  # control: the time still passes
+            with self.assertRaises(service.Refused) as caught:
+                self.service.verify("obj", stamp, NONCE, signed, digest)
+            self.assertEqual(caught.exception.cause, "replay")
+
+    def test_used_signatures_are_dropped_after_their_window(self):
+        digest = "f" * 64
+
+        def use(number):
+            stamp, nonce = str(self.clock.now), f"{number:032x}"
+            self.service.verify("obj", stamp, nonce, service.signature(KEY, stamp, nonce, "obj", digest), digest)
+
+        for number in range(50):
+            use(number)
+        self.assertEqual(len(self.service._seen), 50)  # control: all kept while their window is open
+        self.clock.now += 121
+        use(50)
+        self.assertEqual(len(self.service._seen), 1)
+
     def test_the_body_may_take_only_what_is_left_of_the_window(self):
         stamp = str(self.clock.now)
         self.assertEqual(self.service.receive_seconds(stamp), 120)
@@ -224,14 +250,12 @@ class SignatureAndAdmissionTests(unittest.TestCase):
         self.assertIn("max_input_bytes", shown)  # control: the rest is still shown
 
     def test_one_runs_and_two_wait_then_busy(self):
-        with contextlib.ExitStack() as stack:
-            for _ in range(3):
-                stack.enter_context(self.service.admitted())
-            self.assertRefused("busy", self.service.admitted().__enter__)
-            self.assertRefused("busy", self.service.check_room)
-        with self.service.admitted():
-            pass
-        self.service.check_room()  # control: free again once the three left
+        for _ in range(3):
+            self.service.take_place()
+        self.assertRefused("busy", self.service.take_place)
+        self.service.leave_place()
+        self.service.take_place()  # control: one left, so one more may come, and no further
+        self.assertRefused("busy", self.service.take_place)
 
     def test_file_type_comes_from_first_bytes(self):
         samples = {
@@ -381,11 +405,26 @@ class _Runner:
         self.runs = 0
         self.exit_code = 0
         self.error = None
+        self.seconds = 0.0
+        self._lock = threading.Lock()
+        self.running = 0
+        self.most_at_once = 0
 
     def run(self, kind, input_path, job):
-        self.runs += 1
+        with self._lock:
+            self.runs += 1
+            self.running += 1
+            self.most_at_once = max(self.most_at_once, self.running)
         self.entered.set()
-        self.release.wait(10)
+        try:
+            time.sleep(self.seconds)
+            self.release.wait(10)
+            return self.outcome(kind, input_path, job)
+        finally:
+            with self._lock:
+                self.running -= 1
+
+    def outcome(self, kind, input_path, job):
         if self.error:
             raise self.error
         if self.exit_code:
@@ -394,7 +433,8 @@ class _Runner:
         out.mkdir()
         for name in service.VIEW_NAMES:
             (out / f"view-{name}.jpg").write_bytes(b"\xff\xd8\xff0")
-        (out / "model.glb").write_bytes(b"glTF0")
+        # The model names the file it came from, so a test can tell whose answer it got.
+        (out / "model.glb").write_bytes(b"glTF" + hashlib.sha256(Path(input_path).read_bytes()).digest())
         facts = dict(GOOD_FACTS, kind=kind)
         (out / "facts.json").write_text(json.dumps(facts), encoding="ascii")
         return service.Outcome(0, False, 0.1, 0.1, 1024)
@@ -413,6 +453,7 @@ class HttpTests(unittest.TestCase):
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        self.service = server.service
         self.url = f"http://127.0.0.1:{server.server_address[1]}"
         self.port = server.server_address[1]
         self.scratch = scratch
@@ -499,6 +540,47 @@ class HttpTests(unittest.TestCase):
         self.runner.release.set()
         thread.join(10)
         self.assertEqual(first["reply"][0], 200)
+
+    def convert_together(self, files):
+        """Each file from its own caller at the same moment; their (status, answer) in order."""
+        replies = [None] * len(files)
+
+        def one(index, data):
+            replies[index] = client.convert(self.url, KEY, "glb", data, timeout=30.0)
+
+        threads = [threading.Thread(target=one, args=item, daemon=True) for item in enumerate(files)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(40)
+        return replies
+
+    def test_files_sent_together_convert_one_at_a_time(self):
+        self.start()
+        self.runner.seconds = 0.3
+        replies = self.convert_together([b"glTF" + mark for mark in (b"A", b"B", b"C")])
+        self.assertEqual([status for status, _ in replies], [200, 200, 200])
+        self.assertEqual(self.runner.runs, 3)
+        self.assertEqual(self.runner.most_at_once, 1)
+
+    def test_each_caller_gets_its_own_files_answer(self):
+        # All three answers are ready before any is sent (each waits at its log line), so an answer that passes
+        # through anything the requests share reaches the wrong caller.
+        self.start()
+        files = [b"glTF" + mark * 8 for mark in (b"A", b"B", b"C")]
+        ready = threading.Barrier(len(files))
+        note = service.Handler._note
+
+        def wait_for_all(handler, status, *args):
+            if status == 200:
+                ready.wait(20)
+            return note(handler, status, *args)
+
+        with unittest.mock.patch.object(service.Handler, "_note", wait_for_all):
+            replies = self.convert_together(files)
+        for data, (status, answer) in zip(files, replies):
+            self.assertEqual(status, 200, answer)
+            self.assertEqual(base64.b64decode(answer["glb"]), b"glTF" + hashlib.sha256(data).digest())
 
     def test_log_lines_carry_no_file_content(self):
         self.start()
@@ -597,6 +679,61 @@ class HttpTests(unittest.TestCase):
         connection = self.send_head(headers)
         status_line = connection.makefile("rb").readline()
         self.assertTrue(status_line.startswith(b"HTTP/1.1 503 "), status_line)  # not "100 Continue"
+
+    def ask(self, data):
+        """Sends only the headers, asking first as the client does; (connection, its reader, the status line)."""
+        connection = self.send_head(dict(self.signed("glb", data), Expect="100-continue"))
+        reader = connection.makefile("rb")
+        return connection, reader, reader.readline()
+
+    def test_a_file_told_to_go_on_has_its_place(self):
+        # Four large files at once: the last was told to go on, found the places gone and was cut off while it
+        # was being sent, so its caller saw a broken connection instead of "busy". The go-on now takes the place.
+        self.start(max_waiting=0)
+        start_body, do_post = threading.Event(), service.Handler.do_POST
+        self.addCleanup(start_body.set)
+
+        def held(handler):  # the moment between the go-on and the body, made long enough to ask in
+            start_body.wait(10)
+            return do_post(handler)
+
+        data = b"glTF" + b"6" * 8
+        with unittest.mock.patch.object(service.Handler, "do_POST", held):
+            connection, reader, line = self.ask(data)
+            self.assertTrue(line.startswith(b"HTTP/1.1 100 "), line)
+            _, _, line = self.ask(b"glTF7")
+            self.assertTrue(line.startswith(b"HTTP/1.1 503 "), line)  # told before it sends anything
+            self.assertError(client.convert(self.url, KEY, "glb", b"glTF7"), "busy")
+            self.assertEqual(self.runner.runs, 0)
+            start_body.set()
+            connection.sendall(data)
+            self.assertEqual(reader.readline(), b"\r\n")  # the end of "100 Continue"
+            self.assertTrue(reader.readline().startswith(b"HTTP/1.1 200 "))
+        for data in (b"glTF8", b"glTF9"):  # its place was given back, and only once
+            self.assertEqual(client.convert(self.url, KEY, "glb", data)[0], 200)
+        self.assertEqual(self.service._admitted, 0)
+
+    def test_a_caller_gone_after_the_go_on_gives_its_place_back(self):
+        self.start(max_waiting=0)
+        for _ in range(3):
+            connection, reader, line = self.ask(b"glTF9")
+            self.assertTrue(line.startswith(b"HTTP/1.1 100 "), line)
+            reader.close()
+            connection.close()
+            until = time.monotonic() + 10
+            status = None
+            while status != 200 and time.monotonic() < until:
+                status, _ = client.convert(self.url, KEY, "glb", b"glTF0")
+            self.assertEqual(status, 200)
+
+    def test_a_go_on_that_cannot_be_sent_gives_its_place_back(self):
+        self.start(max_waiting=0)
+        with unittest.mock.patch.object(service.http.server.BaseHTTPRequestHandler, "handle_expect_100",
+                                        side_effect=BrokenPipeError), \
+                unittest.mock.patch.object(service.http.server.ThreadingHTTPServer, "handle_error"):
+            _, _, line = self.ask(b"glTF9")
+            self.assertEqual(line, b"")  # the connection ended without an answer
+        self.assertEqual(client.convert(self.url, KEY, "glb", b"glTF0")[0], 200)
 
 
 @unittest.skipUnless(os.name == "posix", "The helper service runs only in its Linux container")
