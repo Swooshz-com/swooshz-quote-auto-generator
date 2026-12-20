@@ -175,12 +175,12 @@ const expectPriced = async (page, table) => {
     sizes: Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || [])
       .filter((line) => wanted.includes(line.id)).map((line) => [line.id, Number(line.quantity)])),
   }), table.map((entry) => entry.id));
-  for (const { route, id, ends } of table) {
+  for (const { route, id, ends, typedSize = sizes[id] } of table) {
     const row = rows[id];
-    const kept = ends === "price"
-      ? row?.variant === "catalog" && row.price === priceList[id] && row.quantity === sizes[id]
+    const kept = ends === "out" ? !row : ends === "price"
+      ? row?.variant === "catalog" && row.price === priceList[id] && row.quantity === typedSize
       : Boolean(row) && !["catalog", "manual", "included"].includes(row.variant) && row.price === null;
-    if (!kept) broken.push(`${route}: ${id} should end with ${ends === "price" ? `its old price ${priceList[id]} at ${sizes[id]}` : "no price"}, Output holds ${JSON.stringify(row || null)}`);
+    if (!kept) broken.push(`${route}: ${id} should end with ${ends === "price" ? `its old price ${priceList[id]} at ${typedSize}` : ends === "out" ? "no row" : "no price"}, Output holds ${JSON.stringify(row || null)}`);
   }
 };
 
@@ -451,14 +451,15 @@ try {
   await run.restartServer();
 
   // 5. The older Output out of step with the line. The tick marks the line's own row, and Confirm prices every
-  // line at its Quote Basis size, so a size changed on one side only still gets the old price back ("price").
-  // A row whose price staff took away in Output (deleted or retyped) keeps the tick, waits as excluded, and
-  // comes back at Confirm without a price for Output to ask for, as any line whose row was deleted ("asks").
+  // line at its Quote Basis size, so a size changed on one side only still gets the old price back ("price"); a size
+  // typed in Output stays (#445).
+  // A row whose price staff took away in Output by retyping it keeps the tick, waits as excluded, and comes back at
+  // Confirm without a price for Output to ask for ("asks"). A row they deleted there stays out ("out", #445).
   const OUT_OF_STEP = [
     { route: "size typed on Quote Basis, then X", id: "carpet", basis: "9", ends: "price" },
-    { route: "size typed in Output, then X", id: "deck", before: ["quantity", "3"], ends: "price" },
-    { route: "size typed in Output after the tick", id: "graphic", after: ["quantity", "3"], ends: "price" },
-    { route: "own row deleted in Output after the tick", id: "banner", after: ["delete"], ends: "asks" },
+    { route: "size typed in Output, then X", id: "deck", before: ["quantity", "3"], ends: "price", typedSize: 3 },
+    { route: "size typed in Output after the tick", id: "graphic", after: ["quantity", "3"], ends: "price", typedSize: 3 },
+    { route: "own row deleted in Output after the tick", id: "banner", after: ["delete"], ends: "out" },
     { route: "own row retyped in Output after the tick", id: "spotlight6", after: ["description", "retyped words"], ends: "asks" },
   ];
   const stepIds = OUT_OF_STEP.map((entry) => entry.id);
@@ -623,7 +624,15 @@ try {
   await idle(page);
   await run.openPanel(page, "basis");
   await confirmOnce("edited size, row deleted", page);
-  await expectPriced(page, [{ route: "edited size, row deleted", id: "chair", ends: "asks" }]);
+  await expectPriced(page, [{ route: "edited size, row deleted", id: "chair", ends: "out" }]);
+  // A new size on its line brings the deleted row back, without its price.
+  await run.openPanel(page, "basis");
+  const newSize = await sizeBox("chair");
+  await newSize.fill("6");
+  await newSize.press("Enter");
+  await idle(page);
+  await confirmOnce("row deleted, then a new size", page);
+  await expectPriced(page, [{ route: "row deleted, then a new size", id: "chair", ends: "asks" }]);
   const asked = await outputMessages();
   const chairRow = `Row ${(await rowAt("chair")) + 1}: `;
   if (!asked.some((text) => text.startsWith(chairRow))) broken.push("edited size, row deleted: Output shows no price but asks nothing: " + asked.join(" | "));

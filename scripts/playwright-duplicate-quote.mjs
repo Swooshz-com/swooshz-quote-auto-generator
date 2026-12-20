@@ -7,6 +7,7 @@
 // (copiedQuoteStateDifferences says what a copy may differ in). Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
+import { OUTPUT_EDITS, OutputStaff, editedLines, editedRows } from "./lib/output-row-edits.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -62,48 +63,6 @@ const withLaterLine = { raw: {
     { source_basis_line_id: "edging", section: "Synthetic Floors", description: "Curved lounge edging with inlay", quantity: 4, unit: "nos", pricing_keyword: "" },
   ],
 } };
-// Every kind of Output row by every field staff can change there. Each line gets one of these edits, typed in order.
-const OUTPUT_EDITS = {
-  untouched: [],
-  words: [["description", "Warm white finish, by the front counter"]],
-  countedWords: [["description", "12 nos. warm white finish, 300mm high"]],
-  unit: [["unit", "days"]],
-  quantity: [["quantity", "7"]],
-  price: [["unit_price_override", "41.5"]],
-  section: [["section", "Front Counter"]],
-  included: [["unit_price_override", "Included"]],
-  wordsPriced: [["description", "Matt black finish, along the fascia"], ["unit_price_override", "41.5"]],
-  wordsIncluded: [["description", "Matt black finish, behind the stage"], ["unit_price_override", "Included"]],
-  quantityPriced: [["quantity", "9"], ["unit_price_override", "41.5"]],
-  everything: [["section", "Front Counter"], ["description", "Brushed steel finish"], ["unit", "days"], ["quantity", "11"], ["unit_price_override", "41.5"]],
-};
-// "hand" is a Custom line staff priced by hand before the edit, "later" one the catalogue does not have whose price is
-// left for later. The first catalogue line says more than its catalogue item, as an analysis may write it.
-const CATALOGUE_ITEMS = [["Synthetic Rentals", "nos. synthetic round table"], ["Synthetic Rentals", "nos. synthetic cafe chair"],
-  ["Synthetic Rentals", "nos. synthetic storage cabinet"], ["Synthetic Rentals", "lot synthetic plant set"],
-  ["Synthetic Structures", "nos. synthetic rigging point"], ["Synthetic Structures", "m length synthetic wall rail"],
-  ["Synthetic Graphics", "sqm synthetic hanging banner"], ["Synthetic Graphics", "nos. synthetic counter decal"],
-  ["Synthetic Lighting And AV", "nos. synthetic spotlight 6 inch"], ["Synthetic Lighting And AV", "nos. synthetic socket point"],
-  ["Synthetic Floors", "sqm synthetic carpet tile"], ["Synthetic Floors", "sqm synthetic raised deck panel"]];
-const OWN_WORDS = ["Curved lounge edging", "Hand painted mural", "Scented hedge arch", "Woven rope ceiling", "Cork message wall", "Mirrored plinth",
-  "Velvet backdrop drape", "Bamboo archway", "Neon slogan", "Pebble garden", "Origami mobile", "Copper rain curtain"];
-const editedLines = Object.keys(OUTPUT_EDITS).flatMap((edit, index) => {
-  const [section, text] = CATALOGUE_ITEMS[index];
-  const [, unit, item] = text.match(/^(sqm|nos\.|lot|m length) (.+)$/);
-  return [
-    { id: "catalogue-" + edit, edit, section, text: index ? text : text + ", white top", quantity: 4 + index, unit: unit.replace(".", ""), keyword: slug(section) + "-" + slug(item) },
-    ...["hand", "later"].map((kind, at) => ({ id: kind + "-" + edit, edit, hand: kind === "hand", section: "Bespoke Works",
-      text: OWN_WORDS[index] + (at ? " with inlay" : " with trim"), quantity: 3 + index, unit: "nos", keyword: "" })),
-  ];
-});
-const editedRows = { raw: {
-  ...scenario.raw,
-  quote_basis_sections: [...new Set(editedLines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
-    lines: editedLines.filter((line) => line.section === title).map(({ id, text, quantity, unit, keyword }) => (
-      { id, tag: "Include", text, quantity, unit, confidence_pct: keyword ? 95 : 90, pricing_keyword: keyword })) })),
-  line_items: editedLines.map(({ id, section, text, quantity, unit, keyword }) => (
-    { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
-} };
 // The two standard service rows, in rounds: each round's edits come on top of the one before.
 const STANDARD_EDITS = [
   [],
@@ -115,99 +74,7 @@ const result = {};
 const COPIED_WITHOUT_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: open it and press Download Excel or View PDF to make them.";
 const COPIED_NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: open it, do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
-const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
-const toDashboard = async (page) => {
-  await idle(page);
-  await page.locator("#backToDashboardButton").click();
-  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
-};
-// What staff see of a quote: the step it opens at, its customer and company, its Quote Basis decisions and its Output.
-const quoteOnScreen = (page) => page.evaluate(() => {
-  syncRichTextSources();
-  return {
-    step: state.activeSidePanel,
-    customer: elements.clientName.value,
-    project: elements.projectTitle.value,
-    company: elements.quoteCompanyName.value,
-    tags: Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || [])
-      .map((line) => [line.id, [normalizeBasisTag(line.tag), Number(line.quantity)]])),
-    output: Object.fromEntries(state.outputRows.map((row) => [row.source_basis_line_id || row.description,
-      [row.price_mode, row.pricing_authority?.variant || "", effectiveOutputUnitPrice(row), Number(row.quantity), row.description,
-        row.unit, row.section, outputCatalogueBaseline(row), outputPricingIsDeferred(row)]])),
-    files: [state.downloadFile?.url || "", state.pdfFile?.url || ""],
-    outputErrors: state.outputErrors.length,
-  };
-});
-const duplicate = async (page, sourceId) => {
-  await toDashboard(page);
-  const card = page.locator(`#dashboardSessionsList [data-quote-session-id="${sourceId}"]`);
-  await card.waitFor({ state: "visible", timeout: 20000 });
-  await card.click();
-  await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]`).click();
-  await page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && (state.quoteSessionRestoreError
-    || (state.activeAppView === "dashboard" && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id)), sourceId, { timeout: 90000 });
-  const done = await page.evaluate(() => ({ id: state.dashboardActiveSessionId, error: state.quoteSessionRestoreError,
-    notice: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }));
-  assert(!done.error, "Duplicate failed", done.error);
-  copyNotices.push(done.notice);
-  return done.id;
-};
-const copyNotices = [];
-// Every line still waiting for a decision gets its tick (Include, or Custom for a line with no catalogue match).
-const decideAll = async (page) => {
-  const ticks = "#basisReviewSurface .basis-line-tag-button:is([data-basis-tag='Include'], [data-basis-tag='Custom'])";
-  for (let round = 0; round < 40 && (await page.evaluate(() => unresolvedConfirmLines().length)) > 0; round += 1) {
-    const index = await page.evaluate((selector) => [...document.querySelectorAll(selector)].findIndex((button) => {
-      const line = state.quoteBasisSections.find((section) => section.id === button.dataset.basisSection)?.lines?.[Number(button.dataset.basisLineIndex)];
-      return line && (normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line));
-    }), ticks);
-    assert(index >= 0, "a line waiting for a decision has no tick");
-    await page.locator(ticks).nth(index).click();
-    await idle(page);
-  }
-};
-const toOutput = async (page) => {
-  await decideAll(page);
-  await run.confirm(page);
-  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
-  await idle(page);
-};
-const outputIndex = (page, lineId) => page.evaluate((id) => state.outputRows.findIndex((row) => row.source_basis_line_id === id), lineId);
-// Staff type in an Output cell; leaving the cell keeps what they typed. saved false goes on before the quote is saved, as
-// staff do, so a run of edits is one save.
-const typeInOutput = async (page, lineId, field, value, { saved = true } = {}) => {
-  const index = await outputIndex(page, lineId);
-  assert(index >= 0, "Output has no row for " + lineId);
-  await page.locator(`#pricingMatchesBody tr[data-output-row="${index}"] [data-output-edit-field="${field}"]`).first().click();
-  const editor = page.locator("#pricingMatchesBody [data-output-editor-field]").first();
-  await editor.waitFor({ state: "visible", timeout: 15000 });
-  await editor.fill(value);
-  await editor.press(field === "description" ? "Tab" : "Enter");
-  await page.waitForFunction(() => !document.querySelector("#pricingMatchesBody [data-output-editor-field]"), null, { timeout: 15000 });
-  if (saved) await idle(page);
-};
-// Each row still without a price gets one typed in, as Output asks.
-const priceOpenRows = async (page) => {
-  for (let round = 0; round < 20; round += 1) {
-    const open = await page.evaluate(() => state.outputRows.find((row) => row.price_mode !== "Included" && !outputPricingIsDeferred(row)
-      && effectiveOutputUnitPrice(row) === null)?.source_basis_line_id || "");
-    if (!open) return;
-    await typeInOutput(page, open, "unit_price_override", "10");
-  }
-  assert(false, "Output still asks for prices");
-};
-const downloadExcel = async (page, name) => {
-  const download = page.waitForEvent("download", { timeout: 90000 });
-  await page.locator("#sideDownloadButton").click();
-  try { await (await download).saveAs(path.join(run.runRoot, name)); }
-  catch (error) {
-    await page.screenshot({ path: path.join(run.runRoot, name + ".png") });
-    console.error("Excel was not downloaded:", JSON.stringify(await page.evaluate(() => ({ editor: Boolean(document.querySelector("[data-output-editor-field]")), popup: stepMessagePopup.text, errors: state.outputErrors, busy: appIsBusy(),
-      box: document.querySelector("#excelGeneratingModal")?.innerText.trim(), file: state.downloadFile?.name || "", stage: state.workflowStage, button: document.querySelector("#sideDownloadButton").title }))));
-    throw error;
-  }
-  await idle(page);
-};
+const { copyNotices, decideAll, downloadExcel, duplicate, idle, priceOpenRows, quoteOnScreen, toDashboard, toOutput, typeInOutput } = new OutputStaff(run);
 const savedFiles = async (sessionId) => {
   const record = await run.record(sessionId);
   return Object.fromEntries(Object.entries(record.exports || {}).map(([kind, file]) => [kind, Boolean(file?.filename)]));
