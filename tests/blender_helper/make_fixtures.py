@@ -402,7 +402,7 @@ def big_facts():
 
 
 def copies(name, scale):
-    """Overall 9.0 x 3.0 x 1.0 m; a chair is 0.4 x 0.6 x 0.6 m. Its back glows green."""
+    """Overall 9.0 x 3.6 x 1.0 m; a chair is 0.4 x 0.6 x 0.6 m. Its back glows green."""
     scene = fresh()
     scene.unit_settings.scale_length = scale
     scene.collection.objects.link(box("comp__50__floor", (6.0, 3.0, 0.05), (0.0, 0.0, 0.025), scale))
@@ -414,7 +414,12 @@ def copies(name, scale):
     back.parent = seat
     chair.objects.link(seat)
     chair.objects.link(back)
-    place(scene, "comp__53__turned", chair, (5.0 / scale, 0.0, 0.0)).rotation_euler = (0.0, 0.0, math.radians(90))
+    turned = place(scene, "comp__53__turned", chair, (5.0 / scale, 0.0, 0.0))
+    turned.rotation_euler = (0.0, 0.0, math.radians(90))
+    tag = box("comp__56__tag", (0.2, 0.2, 0.2), (0.0, 0.0, 0.0), scale)  # the copy's own child, at (5, 2, 0.1)
+    tag.parent = turned
+    tag.location = (2.0 / scale, 0.0, 0.1 / scale)
+    scene.collection.objects.link(tag)
     group = bpy.data.collections.new("group")
     group.instance_offset = (0.5 / scale, 0.0, 0.0)
     group.objects.link(empty_placing("comp__54__inner", chair, (1.0 / scale, 0.0, 0.0)))
@@ -464,7 +469,8 @@ def knobs(add, link):
 
 
 def kept():
-    """A rail with three knobs, a row of three bollards that has no shape of its own, and a ball."""
+    """A rail with three knobs, a row of three bollards that has no shape of its own, a ball, a label and a
+    plant that sprouts three leaves."""
     scene = floor_and_wall()
     scene.collection.objects.link(with_nodes(box("comp__61__rail", (0.2, 0.2, 0.2), (-2.0, 0.0, 0.5), 1.0), node_tree(knobs)))
     spare = bpy.data.collections.new("spare")
@@ -486,6 +492,16 @@ def kept():
     ball.data.elements.new().radius = 1.0
     ball.location = (4.0, 0.0, 1.0)  # past the floor: leaving it out would change the overall size
     scene.collection.objects.link(ball)
+    label = bpy.data.objects.new("comp__67__label", bpy.data.curves.new("label", "FONT"))
+    label.data.body, label.data.extrude, label.location = "SQAG", 0.02, (-2.5, 1.0, 1.5)
+    scene.collection.objects.link(label)
+    plant = box("comp__68__plant", (0.3, 0.3, 0.3), (2.0, 0.5, 0.2), 1.0)
+    scene.collection.objects.link(plant)
+    leaf = box("comp__69__leaf", (0.05, 0.05, 0.05), (2.0, 0.5, 0.6), 1.0)
+    scene.collection.objects.link(leaf)
+    plant.modifiers.new("leaves", "PARTICLE_SYSTEM")
+    settings = plant.particle_systems[0].settings
+    settings.type, settings.count, settings.render_type, settings.instance_object = "HAIR", 3, "OBJECT", leaf
     save("kept.blend")
 
 

@@ -425,12 +425,14 @@ class BlenderHelperContainerTests(unittest.TestCase):
             self.assertAlmostEqual(side, other, delta=0.002, msg=label)
 
     def test_placed_copies_are_the_same_size_whatever_unit_the_file_is_drawn_in(self):
-        # One scene in metres and in centimetres: a turned copy, and a copy inside a placed collection, of a
-        # collection that is shown too; both collections have an offset, and the copies reach past the floor.
+        # One scene in metres and in centimetres: a turned copy with a child of its own, and a copy inside a placed
+        # collection, of a collection that is shown too; both collections have an offset, and the copies and the
+        # child reach past the floor.
         chair = (0.4, 0.6, 0.6)
         measured = {"comp__50__floor": (6.0, 3.0, 0.05), "comp__51__seat": (0.4, 0.6, 0.1),
-                    "comp__52__back": (0.4, 0.1, 0.5), "comp__53__turned": (0.6, 0.4, 0.6), "comp__55__nested": chair}
-        parts = {50: (6.0, 3.0, 0.05), 51: chair, 53: (0.6, 0.4, 0.6), 55: chair}
+                    "comp__52__back": (0.4, 0.1, 0.5), "comp__53__turned": (0.6, 0.4, 0.6), "comp__55__nested": chair,
+                    "comp__56__tag": (0.2, 0.2, 0.2)}
+        parts = {50: (6.0, 3.0, 0.05), 51: chair, 53: (0.6, 0.4, 0.6), 55: chair, 56: (0.2, 0.2, 0.2)}
         green = {}
         for name, scale in (("copies.blend", 1.0), ("copies_cm.blend", 0.01)):
             with self.subTest(name):
@@ -440,8 +442,8 @@ class BlenderHelperContainerTests(unittest.TestCase):
                 self.assertEqual({item["name"] for item in facts["objects"]}, set(measured))
                 for item in facts["objects"]:
                     self.assert_sizes(item["size"], measured[item["name"]], item["name"])
-                self.assert_sizes(facts["size"], (9.0, 3.0, 1.0))
-                self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), (9.0, 3.0, 1.0))
+                self.assert_sizes(facts["size"], (9.0, 3.6, 1.0))
+                self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), (9.0, 3.6, 1.0))
                 self.assertEqual(sorted(part.index for part in evidence.parts), sorted(parts))
                 for part in evidence.parts:
                     self.assert_sizes((part.width, part.depth, part.height), parts[part.index], part.type)
@@ -453,20 +455,21 @@ class BlenderHelperContainerTests(unittest.TestCase):
             self.assertAlmostEqual(green["copies_cm.blend"][view], share, delta=0.1 * share, msg=view)
 
     def test_shapes_the_exporter_leaves_out_are_added_to_the_glb(self):
-        # Copies made by Geometry Nodes (beside the object's own shape, and on their own) and a metaball.
+        # Copies made by Geometry Nodes (beside the object's own shape, and on their own) and a metaball, each
+        # added once; a text and particle copies, which the exporter makes itself, are not added again.
         answer, evidence = self.quick("kept.blend")
         facts = answer["facts"]
         self.assertEqual(facts["notes"], [])
         measured = {item["name"]: item["size"] for item in facts["objects"]}
         self.assertEqual(set(measured), {"comp__60__floor", "comp__61__rail", "comp__62__row", "comp__63__ball",
-                                         "comp__66__wall"})
-        self.assertEqual({part.index for part in evidence.parts}, {60, 61, 62, 63, 66})
+                                         "comp__66__wall", "comp__67__label", "comp__68__plant", "comp__69__leaf"})
+        self.assertEqual({part.index for part in evidence.parts}, {60, 61, 62, 63, 66, 67, 68, 69})
         self.assert_sizes(measured["comp__61__rail"], (1.15, 0.2, 0.2))
         self.assert_sizes(measured["comp__62__row"], (1.2, 0.3, 0.8))
         for part in evidence.parts:
             self.assert_sizes((part.width, part.depth, part.height), measured[f"comp__{part.index}__{part.type}"], part.type)
         self.assertGreater(facts["size"][0], 7.0)  # the ball reaches past the 6 m floor
-        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 4 + 3 + 1)
+        self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 4 + 3 + 1 + 1 + 1 + 3 + 1)
         read = app_reads("blend", self.fixture("kept.blend"), answer)
         self.assertEqual((read.booth, read.sizes_trusted), (evidence.booth, True))
 

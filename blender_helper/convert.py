@@ -57,6 +57,8 @@ GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", 
 # What Blender's exporter makes a mesh of by itself. It leaves out the other shapes, and copies placed by Geometry
 # Nodes or particles.
 EXPORTED = {"MESH", "CURVE", "SURFACE", "FONT"}
+# Kinds Blender draws as a mesh it lists apart from the object, as one of the object's own copies.
+MESHED_LATER = OUTLINED | {"META"}
 # Copies added to the .glb for the exporter; more (grass over a floor) would pass the app's own 20,000-node limit.
 MAX_ADDED = 10_000
 UNIT_SYSTEMS = {"METRIC", "IMPERIAL"}
@@ -189,12 +191,15 @@ class Drawn:
         depsgraph = bpy.context.evaluated_depsgraph_get()
         corners = {}  # each shape's corners in its own space, worked out once however often it is placed
         meshes = {}
+        main_meshes = {}
         room = MAX_ADDED
         for instance in depsgraph.object_instances:
             obj = instance.object
             if obj.type not in GEOMETRY:
                 continue
             drawn = obj.original
+            if not instance.is_instance and drawn.parent and drawn.parent.instance_type in {"VERTS", "FACES"}:
+                continue  # drawn only as the copies its parent places; the viewport alone shows it too
             owner = (instance.parent if instance.is_instance and instance.parent else obj).original
             shape = (obj.data if obj.type == "MESH" else drawn).as_pointer()
             if shape not in corners:
@@ -210,16 +215,23 @@ class Drawn:
                 continue
             self.box = union(self.box, box)
             self.boxes[owner.name] = union(self.boxes.get(owner.name), box)
-            self.shapes[owner, drawn] += 1
             if obj.type == "MESH":
                 self.triangles += len(obj.data.loop_triangles)
-            by_nodes_or_particles = instance.is_instance and owner.instance_type == "NONE"
-            if (by_nodes_or_particles or not instance.is_instance and drawn.type not in EXPORTED) and room:
+            if not instance.is_instance:
+                if obj.type not in MESHED_LATER:
+                    self.shapes[owner, drawn] += 1
+                continue
+            self.shapes[owner, drawn] += 1
+            if owner not in main_meshes:
+                main = owner.evaluated_get(depsgraph).evaluated_geometry().mesh
+                main_meshes[owner] = None if main is None else main.as_pointer()
+            own_shape = drawn == owner and obj.type == "MESH" and obj.data.as_pointer() == main_meshes[owner]
+            exported = owner.is_instancer or own_shape and owner.type in EXPORTED
+            if obj.type == "MESH" and not exported and room:
                 if shape not in meshes:
                     meshes[shape] = as_mesh(obj, depsgraph)
-                if meshes[shape] is not None:
-                    self.added.setdefault(owner, []).append((drawn, meshes[shape], place))
-                    room -= 1
+                self.added.setdefault(owner, []).append((drawn, meshes[shape], place))
+                room -= 1
 
     def size(self, metres):
         return box_size(self.box, metres)
@@ -240,12 +252,8 @@ def has_strands(obj):
 
 
 def as_mesh(obj, depsgraph):
-    """A mesh of our own of what an evaluated object draws, or None for a kind Blender makes no mesh of."""
-    if obj.type == "MESH":
-        return bpy.data.meshes.new_from_object(obj)
-    if obj.type in OUTLINED or obj.type == "META":
-        return bpy.data.meshes.new_from_object(obj.original.evaluated_get(depsgraph))
-    return None
+    """A mesh of our own of what an evaluated mesh object draws."""
+    return bpy.data.meshes.new_from_object(obj)
 
 
 def drawn_corners(obj, depsgraph):
@@ -303,8 +311,8 @@ class ExportAsDrawn:
     """Makes Blender's exporter write what the scene draws, in metres.
 
     The exporter checks the render switches of the scene's own objects, but takes everything inside a placed
-    collection along, loses a part there whose parent is outside that collection, and leaves out the shapes in
-    Drawn.added. This is its own extension point (glTF2ExportUserExtension): the hook runs once every node is
+    collection along, loses a part there whose parent is outside that collection, moves the copy's own children by
+    the collection's offset, and leaves out the shapes in Drawn.added. This is its own extension point (glTF2ExportUserExtension): the hook runs once every node is
     marked to be kept or left out, before the left-out ones are removed; a kept part whose parent goes moves up to
     the next kept one."""
     is_critical = True  # an error in here stops the export; the exporter only logs it otherwise
@@ -328,36 +336,43 @@ class ExportAsDrawn:
             node.matrix_world = self._to_metres @ node.matrix_world
         self.ran = True
 
-    def _mark(self, tree, key, owner=None, inside=None, found=None):
+    def _mark(self, tree, key, owner=None, inside=None, found=None, shift=None):
         """owner: the scene's object that places this node; None for the scene's own objects, which the exporter
         has marked itself. inside: what the placed collection around this node draws; found collects which of
-        that the exporter's tree holds."""
+        that the exporter's tree holds. shift: what moves this node and the ones below it to their place."""
         node = tree.nodes[key]
         thing = node.blender_object
+        if shift is not None:
+            node.matrix_world = shift @ node.matrix_world
         if inside is not None:
             node.keep_tag = node.keep_tag and thing in inside
             found.add(thing)
         placed_by = owner or thing
         if node.keep_tag and node.blender_type == node.OBJECT and not node.force_as_empty and has_own_faces(thing):
             self._exported[placed_by, thing] += 1
-        within = None
+        within, moved = None, shift
         if node.blender_type == node.INST_COLLECTION and thing.instance_collection:
             within = self._drawn_in(thing.instance_collection) if node.keep_tag else frozenset()
             node.keep_tag = bool(within)
-        repeats = owner is None and node.blender_type == node.OBJECT and thing.instance_type != "NONE"
+            # The exporter moves the copy by its collection's offset, and with it the copy's own children.
+            here = node.matrix_world
+            back = here @ Matrix.Translation(thing.instance_collection.instance_offset) @ here.inverted_safe()
+            moved = back if shift is None else back @ shift
+        repeats = owner is None and node.blender_type == node.OBJECT and thing.is_instancer
         found_within = set()
         for child in list(node.children):
             if within is not None and tree.nodes[child].blender_type == node.COLLECTION:
                 # A child collection, listed again after its objects: a second copy of them.
-                self._mark(tree, child, placed_by, frozenset(), set())
+                self._mark(tree, child, placed_by, frozenset(), set(), shift)
             elif within is not None and node.children_type[child] == node.CHILDREN_IS_IN_COLLECTION:
-                self._mark(tree, child, placed_by, within, found_within)
+                self._mark(tree, child, placed_by, within, found_within, shift)
             else:
-                self._mark(tree, child, thing if repeats else owner, inside, found)
+                self._mark(tree, child, thing if repeats else owner, inside, found, moved)
         if within:
             self._add_parts_with_outside_parents(tree, key, placed_by, within, found_within)
         if owner is None and node.blender_type == node.OBJECT:
             for drawn, mesh, place in self._drawn.added.get(thing, ()):
+                place = place if shift is None else shift @ place
                 tree.recursive_node_traverse(None, None, key, None, False, None, dupli_world_matrix=place, data=mesh,
                                              original_object=drawn, is_children_in_collection=True)
                 tree.nodes[node.children[-1]].keep_tag = True
