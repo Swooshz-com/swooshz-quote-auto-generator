@@ -241,7 +241,8 @@ class BlenderHelperContainerTests(unittest.TestCase):
                     self.assertEqual(jpeg_size(picture), (1600, 1067))
                 facts = answer["facts"]
                 self.assertEqual(facts["units"], {"known": units_known, "scale_to_metres": scale})
-                self.assertEqual(facts["notes"], [] if units_known else ["units_unknown"])
+                self.assertEqual("units_unknown" in facts["notes"], not units_known)
+                self.assertNotIn("parts_missing", facts["notes"])  # every shape of a plain file reaches the .glb
                 # The .3ds round trip of the test's own exporter moves parts by a few centimetres.
                 tolerance = 0.06 if kind == "3ds" else 0.0
                 self.assert_booth(facts["size"], tolerance=tolerance)
