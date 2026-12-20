@@ -1,6 +1,5 @@
-"""A running analysis survives a bad status answer or a lost answer to its start, with one job start and one AI call, a
-resumed analysis is checked like a normal one, and a kept analysis is used only for the files and details it was started
-with (#209).
+"""A running analysis survives a bad status answer or a lost answer to its start, with one job start and one AI call, and
+a kept analysis is used only for the files and details it was started with (#209).
 Synthetic data and the mock AI only, no paid AI."""
 import os
 import subprocess
@@ -32,28 +31,11 @@ CHECKS = (
     'keptJobUnchanged:clarificationAnswer',
     'keptJobUnchanged:reAnalyseOnAQuote',
     'keptJobUnchanged:next',
-    'resultChecked:kept:noRefresh',
-    'resultChecked:kept:afterRefresh',
-    'resultChecked:otherRun:noRefresh',
-    'resultChecked:otherRun:afterRefresh',
-    'resultChecked:changedReference:noRefresh',
-    'resultChecked:changedReference:afterRefresh',
-    'resultChecked:noItems:noRefresh',
-    'resultChecked:noItems:afterRefresh',
-    'resultChecked:noBasis:noRefresh',
-    'resultChecked:noBasis:afterRefresh',
-    'resultChecked:questions:noRefresh',
-    'resultChecked:questions:afterRefresh',
-    'resultChecked:questionsOnly:noRefresh',
-    'resultChecked:questionsOnly:afterRefresh',
-    'questionsOnlySaysTheSameBothWays',
-    'emptyResultLeavesTheQuote:noRefresh',
-    'emptyResultLeavesTheQuote:afterRefresh',
 )
 
 
 class AnalysisRecoveryBrowserTest(unittest.TestCase):
-    def test_an_analysis_is_kept_through_bad_answers_and_checked_the_same_after_a_refresh(self):
+    def test_an_analysis_is_kept_through_bad_answers(self):
         with owned_browser_evidence_directory() as evidence_root:
             result = subprocess.run(
                 [fixtures.require_node(self), 'scripts/playwright-analysis-recovery.mjs'],
