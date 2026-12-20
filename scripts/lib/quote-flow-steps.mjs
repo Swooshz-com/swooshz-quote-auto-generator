@@ -68,10 +68,11 @@ export class QuoteFlow {
     this.files = 0;
   }
 
-  // Carry on in a newly opened browser.
+  // Carry on in a newly opened browser, at an address of its own: the server takes 30 quote saves a minute from each.
   async openBrowser() {
     await this.page.context().close();
-    this.page = await this.run.signedInPage();
+    this.browsers = (this.browsers || 0) + 1;
+    this.page = await this.run.signedInPage({ address: `198.51.100.${this.browsers}` });
   }
 
   async idle() {

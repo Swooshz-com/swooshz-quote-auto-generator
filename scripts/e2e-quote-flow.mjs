@@ -273,6 +273,8 @@ const scenarios = {
       await flow.toDashboard();
       await flow.checkCounts([2, 2, 2], "reopening the source changed the Dashboard's counts");
 
+      // This browser stays open from here on, through every change of the pricing reference.
+      await flow.openBrowser();
       await flow.changeReferenceCost("sqm synthetic carpet tile", "15");
       await flow.run.openDashboardQuote(flow.page, sourceId);
       await flow.checkOutput(before);
