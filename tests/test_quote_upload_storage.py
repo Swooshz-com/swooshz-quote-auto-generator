@@ -16,13 +16,14 @@ from botocore.exceptions import ReadTimeoutError
 from urllib3.response import HTTPResponse
 
 from tests import quote_steps_support as support, test_quote_service as fixture
+from tests.quote_api_route_support import RouteCalls
 from tests.test_model_intake import booth_glb_document, full_package, glb, package, png
 from tests.test_pdf_reference_limits import padded_pdf
 from tests.test_s3_client_retry_config import isolated_aws_environment, server_backend, synthetic_env
 from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
 from webapp.object_storage import S3CompatibleObjectStorageBackend
 from webapp.quote_steps import FeatureCores, FeatureSteps
-from webapp.quote_uploads import PrivateUploadCleanup, PrivateUploads, STAGING_SECONDS
+from webapp.quote_uploads import PrivateUploadCleanup, PrivateUploads, STAGING_SECONDS, UploadEnvelope
 
 
 def wire(data):
@@ -344,11 +345,93 @@ class UploadCases:
         self.assert_error("DESIGN_REQUIRED", self.create, raw=json.dumps(broken).encode(), key="fresh")
         self.assertEqual(self.counts(), (1, 1, 1))
 
+    def test_create_replays_are_bounded_by_the_address_limit_and_accepted_creates_are_not(self):
+        # PR 510 G2 L6, owner E5 Q3-A: through the real route, each replay and each reuse of a key with
+        # another body counts against the address; an accepted create and a capped one do not.
+        route, credential = RouteCalls(self, limit=3), fixture.CALLERS["confirm"][2]
+
+        def create(key, raw=None):
+            return route.call(credential, "create", lambda context: self.service.create_from_uploads(
+                context, idempotency_key=key, raw_body=raw or create_body()))
+        self.assertEqual([create("one"), create("two"), create("three"), create("four")],
+                         ["ok", "ok", "QUOTA_EXCEEDED", "QUOTA_EXCEEDED"])
+        self.assertEqual([create("one"), create("one", create_body(notes="Other.")), create("two")],
+                         ["replayed", "IDEMPOTENCY_CONFLICT", "replayed"])
+        with mock.patch.object(self.registry, "lookup", side_effect=AssertionError("key looked up")):
+            self.assertEqual(create("one"), "admission 429")
+        self.assertEqual(self.counts(), (2, 2, 2))
+
+    def decodes(self):
+        """Counts the create bodies whose files were decoded."""
+        decode = mock.patch.object(UploadEnvelope, "decode", autospec=True, side_effect=UploadEnvelope.decode)
+        self.addCleanup(decode.stop)
+        return decode.start()
+
+    def route_create(self, route, key):
+        return route.call(fixture.CALLERS["confirm"][2], "create", lambda context: self.service.create_from_uploads(
+            context, idempotency_key=key, raw_body=create_body()))
+
+    def leave_stored_without_a_receipt(self, route, key):
+        """A create that reached a cap after its files were stored; the cap is gone again."""
+        self.steady()
+        self.provider.hooks["PUT"] = lambda _: self.fill(
+            daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        self.assertEqual(self.route_create(route, key), "QUOTA_EXCEEDED")
+        self.provider.hooks.clear()
+        self.reset_quotas()
+
+    def test_repeats_of_a_create_without_a_receipt_stop_at_the_address_limit(self):
+        # PR 666 G2 M1: each repeat decodes every file, then finds the first attempt's lease. No quota is charged.
+        route, decoded = RouteCalls(self, limit=3), self.decodes()
+        self.leave_stored_without_a_receipt(route, "raced")
+        self.assertEqual([self.route_create(route, "raced") for _ in range(6)],
+                         ["CAPACITY_UNAVAILABLE"] * 3 + ["admission 429"] * 3)
+        self.assertEqual(decoded.call_count, 1 + 3)
+        self.assertEqual(self.counts(), (0, 0, 0))
+
+    def test_repeats_of_a_create_during_a_storage_outage_stop_at_the_address_limit(self):
+        # PR 666 G2 M1: each try decodes every file and writes upload rows before the store fails.
+        route, decoded = RouteCalls(self, limit=3), self.decodes()
+        self.provider.hooks["PUT"] = mock.Mock(side_effect=TimeoutError("synthetic outage"))
+        self.assertEqual([self.route_create(route, "outage") for _ in range(6)],
+                         ["CAPACITY_UNAVAILABLE"] * 3 + ["admission 429"] * 3)
+        self.assertEqual((decoded.call_count, len(self.stored_files())), (3, 3))
+
+    def test_a_client_that_waits_before_each_retry_never_meets_the_address_limit(self):
+        # A 503 asks for 60 seconds. Through the whole lease the retries are answered, another call from the
+        # same address is served beside each, and the create is accepted as soon as the lease ends.
+        route, clock = RouteCalls(self, limit=2), mock.Mock(return_value=5000.0)
+        self.leave_stored_without_a_receipt(route, "raced")
+        answers = []
+        with mock.patch.object(server.time, "time", clock):
+            for _ in range(STAGING_SECONDS // 60):
+                clock.return_value += 60
+                self.now += 60
+                answers.append((self.route_create(route, "raced"), route.call(
+                    fixture.CALLERS["readonly"][2], "poll", lambda context: self.service.poll(context, "qj_missing"))))
+        self.assertEqual(answers, [("CAPACITY_UNAVAILABLE", "NOT_FOUND")] * (len(answers) - 1) + [("ok", "NOT_FOUND")])
+
+    def test_one_create_costs_one_unit_of_each_create_quota(self):
+        # PR 666 G2 L5: the two checks before the files are stored only look; the admission alone charges.
+        def charged():
+            with self.admin() as connection:
+                row = connection.execute("select create_minute_count, create_day_count from sqag_quote_api_tenants "
+                                         "where tenant_id='tenant.a'").fetchone()
+            return row["create_minute_count"], row["create_day_count"]
+        self.steady()
+        self.create(key="one")
+        self.assertEqual(charged(), (1, 1))
+        self.assertTrue(self.create(key="one").replayed)
+        self.create(key="two")
+        self.assertEqual(charged(), (2, 2))
+
     def test_a_capped_tenant_is_refused_before_any_reservation_or_put(self):
         first = self.create(key="one")
         self.create(key="two")
         before = (list(self.provider.calls), list(self.stored_files()), self.counts())
-        self.assert_error("QUOTA_EXCEEDED", self.create, key="three")  # Two active jobs: the cap.
+        # Two active jobs: the cap. Nothing is decoded, since a capped call leaves the address's count.
+        with mock.patch.object(UploadEnvelope, "decode", side_effect=AssertionError("a capped create was decoded")):
+            self.assert_error("QUOTA_EXCEEDED", self.create, key="three")
         self.assertEqual(self.create(key="one"), replace(first, replayed=True))  # A replay is not charged.
         self.assertEqual((list(self.provider.calls), list(self.stored_files()), self.counts()), before)
         while self.runner.run_once():

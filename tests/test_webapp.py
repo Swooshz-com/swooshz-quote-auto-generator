@@ -21329,7 +21329,7 @@ assert.strictEqual(
         self.assertIn('renderOutputPriceCells(row, index)', table_body)
         self.assertIn("catalog_unit_price", js)
         self.assertIn("effectiveOutputUnitPrice", js)
-        self.assertIn("quoteAmountValue(row.amount, outputRowFxMultiplier(row))", js)
+        self.assertIn("quoteAmountValue(row.amount, outputRowFxMultiplier(row), row.approved_quote_amount)", js)
         self.assertIn("outputPriceAuthority(row)", js)
         self.assertIn("Unit price must be a number or Included.", js)
         self.assertNotIn('renderOutputEditCell(row, index, "price_mode")', table_body)
@@ -47911,12 +47911,12 @@ function normalizeUnit(value = "") {
   return text;
 }
 function normalizeCurrencyLabel(value = "") { return String(value || "").trim().toUpperCase(); }
-function roundCommercialCents(value) { return Math.round(Number(value) * 100) / 100; }
 function numberOrNull(value) { const number = Number(value); return Number.isFinite(number) ? number : null; }
 function quoteAmountValue(value) { return roundCommercialCents(value); }
 function quoteFxMultiplier() { return 1; }
 function collectQuoteCurrency() { return "SGD"; }
 eval([
+  "roundCommercialCents",
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",
@@ -48120,10 +48120,10 @@ function normalizeUnit(value = "") {
   return text;
 }
 function normalizeCurrencyLabel(value = "") { return String(value || "").trim().toUpperCase(); }
-function roundCommercialCents(value) { return Math.round(Number(value) * 100) / 100; }
 function numberOrNull(value) { const number = Number(value); return Number.isFinite(number) ? number : null; }
 function quoteCommercialStateIsOwned() { return false; }
 eval([
+  "roundCommercialCents",
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",

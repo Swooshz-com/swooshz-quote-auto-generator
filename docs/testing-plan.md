@@ -507,7 +507,9 @@ the owner-approved CI lane.
   RECOVERY_REQUIRED and is never called again, even on its last claim, unless it
   is a service job with no spend attempt: see "Quotation API service spend"); unpaid
   reruns capped at three claims, each after its wait; late workers after a reclaim or after expiry;
-  the expiry sweep, which passes stored designs of any shape; and the tenant's captured tax reaching the exporter, blank
+  the expiry sweep, which takes stored inputs of any shape (text that is not JSON is logged by request
+  id) and keeps only a known media type, size, SHA-256 and version id of each design; and the tenant's
+  captured tax reaching the exporter, blank
   as None. The generator test checks every render path drops the tax rows for
   an explicit `"tax": {"blank": true}` and keeps them otherwise. Nothing in the
   app calls the service yet, so browser and owner UAT are not required.
@@ -838,7 +840,12 @@ the owner-approved CI lane.
   a cookie, and browser positive/negative flows. Session lifetime changes must
   move time through the injectable `InternalAuthState(clock=...)` (unit, HTTP and
   the browser harness clock), never by patching `time`, and cover idle expiry,
-  cookie renewal flags, the ended-session sign-in note and 401 recovery. Retired local login/callback
+  cookie renewal flags, the ended-session sign-in note and 401 recovery. What a
+  refused sign-in says, and whose email an error log line carries
+  (`webapp/error_log_staff.py`), also run `tests.test_refused_sign_in`,
+  `tests.test_hosted_observability_verifier` and `npm run playwright:internal-auth`:
+  an approved email and an unknown one must give the same page, and the email
+  must stay out of pages, API answers, ordinary lines and AI usage records. Retired local login/callback
   tests must prove safe refusal and no provider calls even with former settings.
   A staff quote delete writes its `quote_session_delete_attempt` record before the
   reply on every outcome, the untrusted-host and quote-API refusals made before any
@@ -1953,6 +1960,16 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
 - Malformed ids on reads: an id outside the path grammar on status, basis, result or file
   download, and an unpublished file kind, is `NOT_FOUND` before the fence and
   costs no read unit.
+  `tests.test_quote_api_auth` proves the same over HTTP: on all four reads such an id is refused
+  before admission, with no key lookup.
+- Per-address limit (owner E3 Q4-A, E5 Q3-A): through the real route and admission, accepted commands,
+  charged reads and quota 429s leave the address's count; replays, every 503 that charged nothing and
+  every other refusal stay in it, and at the limit the next call is refused before the key lookup
+  (`tests.test_quote_service`, `tests.test_quote_upload_storage`, `tests.test_quote_result_storage`; the calls
+  run behind the route through `tests/quote_api_route_support.py`, which stands in for the v1 adapter).
+  Repeats of a create with no receipt, and creates in a storage outage, stop at the limit; a client that
+  waits 60 seconds before each retry never meets it. A capped create decodes nothing, and one create
+  costs one unit of each create quota.
 - Create replay without decoding: a create replay answers from its receipt with no base64 decode
   and no media check (a spy counts zero); a changed encoded file, or invalid
   base64 under a used key, is `IDEMPOTENCY_CONFLICT`, also with no decode. A new
