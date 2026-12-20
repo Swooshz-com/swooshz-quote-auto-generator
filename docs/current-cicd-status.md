@@ -476,7 +476,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `npm run playwright:e2e-quote-flow` (`scripts/e2e-quote-flow.mjs`) makes whole quotes in the real app on the same
   database-mode storage, one fresh server and database per scenario, with a canned AI reply, and compares quantities,
   prices and totals on screen with the saved quote, the Excel file and the PDF, and each file's customer, project
-  number, payment terms, pages and total formulas with what was typed; anything else in a file fails. Under `CI=true` it fails without the
+  number, payment terms, notes, names, logo, paper, pages and total formulas with what was typed; anything else in a file fails. Under `CI=true` it fails without the
   PostgreSQL service, and a scenario fails if its server does not drop its database and stop cleanly.
 - The default app smoke covers reload, saved reopen and generation recovery,
   then runs the isolated mocked-provider pricing/current-XLSX checks. The separate

@@ -3,6 +3,7 @@
 // them with the screen and with what a customer reads in the two files.
 import { assert } from "./synthetic-quote-run.mjs";
 import { spawnCollect } from "./artifact-checks.mjs";
+import { signIn } from "../internal-password-browser-test.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -12,7 +13,7 @@ const python = process.env.PYTHON || (process.platform === "win32" ? "python" : 
 const reader = fileURLToPath(new URL("../read_quote_files.py", import.meta.url));
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const money = (value) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
+export const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
 // What stands below the totals and payment terms, in the order it is read: from left to right, then down.
 const closingWords = ({ notes }) => [
   "The above quote excludes:", "Organiser Admin Fees", "Power sockets which can be directly ordered with connection fees with the organiser",
@@ -375,5 +376,53 @@ export class QuoteFlow {
     const card = this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`);
     same([await card.locator(".dashboard-session-subtotal").innerText(), await card.locator(".dashboard-session-total").innerText()],
       ["SGD " + subtotal, "SGD " + total], "the Dashboard does not show the quote's totals");
+  }
+
+  // The files the server keeps with the quote: [name, size in bytes].
+  async savedFiles() {
+    const response = await this.page.request.get(`${this.run.server.baseUrl}/api/quote-sessions/${await this.quoteId()}`);
+    return (await response.json()).quote_session.draft_files.map((file) => [file.name, file.size]);
+  }
+
+  async loaded() {
+    await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+  }
+
+  async refresh() {
+    await this.page.reload();
+    await this.loaded();
+  }
+
+  async signInAgain() {
+    await signIn(this.page, this.run.server.baseUrl);
+    await this.loaded();
+  }
+
+  // The same quote in a second browser, as another computer sees it, while this one stays open.
+  async secondBrowser(quoteId) {
+    const other = new QuoteFlow(this.run, await this.run.signedInPage({ address: "203.0.113.2" }));
+    await this.run.openDashboardQuote(other.page, quoteId);
+    await this.run.openPanel(other.page, "output");
+    return other;
+  }
+
+  // Download Excel or View PDF on a quote that another browser has changed since: no file, and the message that says so.
+  async fileRefused(button) {
+    const files = [];
+    const note = (download) => files.push(download.suggestedFilename());
+    this.page.on("download", note);
+    await this.page.locator(button).click();
+    await this.page.locator("#reopenQuoteButton").waitFor({ state: "visible", timeout: 60000 });
+    this.page.off("download", note);
+    same([await this.page.locator("#excelGeneratingTitle").innerText(), await this.page.locator("#sideViewPdfButton").getAttribute("href"), files],
+      ["Quote not saved", "#", []], "a quote changed in another browser still gives its files");
+  }
+
+  // An admin saves a quote template and makes it the one every quote uses.
+  async useTemplate(definition) {
+    const route = "/api/settings/quote-templates";
+    const saved = await this.run.api(this.page, "POST", route, { definition });
+    const chosen = await this.run.api(this.page, "POST", route + "/default", { template_id: saved.body.template?.id });
+    same([saved.status, chosen.status], [200, 200], "the quote template was not saved as the default");
   }
 }
