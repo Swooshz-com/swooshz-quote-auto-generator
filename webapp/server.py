@@ -9555,11 +9555,16 @@ def pricing_reference_catalog_digest(reference: dict[str, Any], *, exact_order: 
     return projected_catalog_digest(pricing_reference_catalog_payload(reference, exact_order=exact_order))
 
 
-def pricing_reference_authority_items(
+def pricing_reference_proof_fields(
     reference: dict[str, Any], *, exact_order: bool | None = None,
-) -> list[dict[str, Any]]:
-    """Return the minimum trusted catalog projection needed for browser authority proof."""
+) -> dict[str, Any]:
+    """The digest and the authority rows of one reference, from one projection."""
     catalog = pricing_reference_catalog_payload(reference, exact_order=exact_order)
+    return {"digest_sha256": projected_catalog_digest(catalog), "authority_items": projected_catalog_authority_items(catalog)}
+
+
+def projected_catalog_authority_items(catalog: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the minimum trusted catalog projection needed for browser authority proof."""
     sort_orders = pricing_reference_appended_sort_orders(catalog["items"])
     authority_items: list[dict[str, Any]] = []
     for item in catalog.get("items", []):
@@ -18798,6 +18803,30 @@ def pricing_reference_id_from_payload(payload: dict[str, Any]) -> str:
     return selection["id"] if selection["ok"] else ""
 
 
+class PricingReferenceReadings:
+    """What one captured pricing reference works out to, each reading built once (#446).
+
+    It belongs to one `PricingReferenceSnapshot` and goes with it, so nothing is kept between drafts,
+    workspaces or versions of a reference. A caller gets a copy of its own: one that changes its rows
+    changes no other reading.
+    """
+
+    def __init__(self):
+        self._lock = threading.RLock()  # A reading may be built from another one.
+        self._built: dict[str, str] = {}
+
+    def __deepcopy__(self, _memo: dict[int, Any]) -> PricingReferenceReadings:
+        # A copied payload holds the same captured rows, so it keeps the readings already made of them.
+        return self
+
+    def read(self, name: str, build: Callable[[], Any]) -> Any:
+        with self._lock:
+            if name not in self._built:
+                self._built[name] = json.dumps(build(), ensure_ascii=True, separators=(",", ":"))
+            text = self._built[name]
+        return json.loads(text)
+
+
 @dataclass(frozen=True)
 class PricingReferenceSnapshot:
     source: str
@@ -18809,10 +18838,21 @@ class PricingReferenceSnapshot:
     # Set by the quote service only: price-later receipts are checked against these rows too, not the
     # live ones. A staff job never pins, so an edit still drops a staff receipt.
     pinned: bool = False
+    readings: PricingReferenceReadings = field(
+        default_factory=PricingReferenceReadings, init=False, repr=False, compare=False)
 
     def detail(self) -> dict[str, Any]:
         value = json.loads(self.detail_json)
         return value if isinstance(value, dict) else {}
+
+    def holds_reference(self) -> bool:
+        return self.readings.read("holds reference", lambda: bool(self.detail()))
+
+    def catalog(self) -> dict[str, Any]:
+        return self.readings.read("catalog", lambda: pricing_reference_catalog_payload(self.detail()))
+
+    def lookup(self) -> dict[str, dict[str, Any]]:
+        return self.readings.read("lookup", lambda: pricing_catalog_runtime_lookup(self.catalog()))
 
     def visual_images(self) -> list[dict[str, Any]]:
         value = json.loads(self.visual_images_json)
@@ -18824,6 +18864,17 @@ def pricing_reference_snapshot_for_payload(
 ) -> PricingReferenceSnapshot | None:
     snapshot = payload.get("_pricing_reference_snapshot")
     return snapshot if isinstance(snapshot, PricingReferenceSnapshot) else None
+
+
+def selected_pricing_reference_snapshot(payload: dict[str, Any]) -> PricingReferenceSnapshot | None:
+    """The payload's captured reference when it is the one the payload selects and holds one."""
+    snapshot = pricing_reference_snapshot_for_payload(payload)
+    if snapshot is None:
+        return None
+    selection = explicit_pricing_reference_selection(payload)
+    if not selection["ok"] or (snapshot.reference_id, snapshot.source) != (selection["id"], selection["source"]):
+        return None
+    return snapshot if snapshot.holds_reference() else None
 
 
 def pricing_reference_snapshot_basis(
@@ -19862,7 +19913,11 @@ def runtime_pricing_reference_visual_base_dir(
 ) -> Path | None:
     if pricing_reference_source_from_payload(payload) != "company":
         return None
-    if configured_storage_mode() == "database" and not database_pricing_reference_detail_for_payload(payload, auth_session=auth_session):
+    if (
+        configured_storage_mode() == "database"
+        and selected_pricing_reference_snapshot(payload) is None
+        and not database_pricing_reference_detail_for_payload(payload, auth_session=auth_session)
+    ):
         return None
     return company_config_store().company_dir(pricing_reference_company_id_from_payload(payload))
 
@@ -20268,8 +20323,7 @@ class PricingReferencePack:
             "currency": normalize_currency_label(self.config.get("currency")),
             "item_count": len(items),
             "source": self.source,
-            "digest_sha256": pricing_reference_catalog_digest(catalog, exact_order=pricing_reference_has_exact_order(self.config)),
-            "authority_items": pricing_reference_authority_items(catalog, exact_order=pricing_reference_has_exact_order(self.config)),
+            **pricing_reference_proof_fields(catalog, exact_order=pricing_reference_has_exact_order(self.config)),
         }
 
     def public_detail(self, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -20454,8 +20508,7 @@ def public_company_pricing_reference(reference: dict[str, Any]) -> dict[str, Any
         "currency": normalize_currency_label(reference.get("currency")),
         "item_count": len(items),
         "source": "company",
-        "digest_sha256": pricing_reference_catalog_digest(reference),
-        "authority_items": pricing_reference_authority_items(reference),
+        **pricing_reference_proof_fields(reference),
     }
 
 
@@ -23166,11 +23219,26 @@ def local_pricing_reference_items(
     include_unpriced: bool = False,
     reference: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """The rows of the payload's own reference. `reference` is that reference, from a caller that has read it."""
+    snapshot = selected_pricing_reference_snapshot(payload)
+    if snapshot is not None:
+        return snapshot.readings.read("rows, unpriced too" if include_unpriced else "priced rows", lambda: pricing_reference_rows(
+            snapshot.detail(), include_unpriced=include_unpriced,
+            visual_base_dir=runtime_pricing_reference_visual_base_dir(payload, auth_session=auth_session),
+        ))
     if reference is None:
         reference = runtime_pricing_reference_from_payload(payload, auth_session=auth_session)
     if not reference:
         return []
-    visual_base_dir = runtime_pricing_reference_visual_base_dir(payload, auth_session=auth_session)
+    return pricing_reference_rows(
+        reference, include_unpriced=include_unpriced,
+        visual_base_dir=runtime_pricing_reference_visual_base_dir(payload, auth_session=auth_session),
+    )
+
+
+def pricing_reference_rows(
+    reference: dict[str, Any], *, include_unpriced: bool, visual_base_dir: Path | None,
+) -> list[dict[str, Any]]:
     raw_items = reference.get("items") if isinstance(reference.get("items"), list) else []
     items: list[dict[str, Any]] = []
     for raw in raw_items:
@@ -23245,6 +23313,19 @@ class PromptCatalog:
 
     def forensic_counts(self) -> dict[str, int]:
         return {"catalog_rows_sent": len(self.rows), "catalog_rows_omitted": self.omitted}
+
+    def left_out_findings(self) -> list[dict[str, str]]:
+        """The note staff see when rows were left out. Every draft reads a captured reference, unpriced rows
+        included, so a row it leaves out is one with no description."""
+        if not self.omitted:
+            return []
+        one = self.omitted == 1
+        return [{"id": "pricing-reference-rows-left-out", "text": (
+            f"{self.omitted} {'row' if one else 'rows'} of the pricing reference {'was' if one else 'were'} left out of "
+            f"this analysis because {'it has' if one else 'they have'} no description, so no line could be matched to "
+            f"{'it' if one else 'them'}. Ask an admin to add the {'description' if one else 'descriptions'} in "
+            "Settings > Pricing Reference, then press Re-Analyse."
+        )}]
 
     def require_fits(self, input_tokens: int) -> None:
         """Stop the draft before any AI call when the rows cannot fit the draft route's input; never drop rows."""
@@ -23389,6 +23470,9 @@ def pricing_catalog_runtime_lookup_for_payload(
     profile_id: str | None = None,
     auth_session: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
+    snapshot = selected_pricing_reference_snapshot(payload)
+    if snapshot is not None:
+        return snapshot.lookup()
     payload_json = runtime_pricing_catalog_payload_for_payload(payload, auth_session=auth_session)
     if payload_json is None:
         try:
@@ -29672,6 +29756,7 @@ def request_openai_quote_basis(
         counts = result.get("_forensic_pricing_counts")
         result["_forensic_pricing_counts"] = {**(counts if isinstance(counts, dict) else {}),
                                               **prompt_catalog.forensic_counts(), **pack.evidence()}
+        result["_left_out_row_findings"] = prompt_catalog.left_out_findings()
     return result
 
 
@@ -30005,6 +30090,7 @@ def finalized_remote_draft_result(
         f"{source}_draft_completed",
         diagnostic_details,
     )
+    notes = [note for key in ("_left_out_row_findings", "_duplicate_row_findings") for note in ai_basis.get(key) or []]
     return {
         "status": "drafted",
         "source": source,
@@ -30015,10 +30101,9 @@ def finalized_remote_draft_result(
         "project": project,
         "_unmatched_source_measurements": ai_basis.get("_unmatched_source_measurements", {}),
         **({"pricing_analysis_seal": seal} if seal is not None else {}),
-        # #446 S3: likely duplicate rows, as notes in the Quote Basis card's existing Analysis Findings list.
-        **({"analysis_findings": copy.deepcopy(ai_basis["_duplicate_row_findings"])}
-           if isinstance(ai_basis.get("_duplicate_row_findings"), list) and ai_basis["_duplicate_row_findings"]
-           else {}),
+        # #446: the server's own notes, in the Quote Basis card's existing Analysis Findings list: pricing
+        # reference rows the AI never saw, then likely duplicate rows.
+        **({"analysis_findings": copy.deepcopy(notes)} if notes else {}),
         **(
             {"_forensic_pricing_counts": copy.deepcopy(ai_basis["_forensic_pricing_counts"])}
             if isinstance(ai_basis.get("_forensic_pricing_counts"), dict)
@@ -30065,6 +30150,8 @@ def with_known_details_size_proposal(
     }
     applied_basis = normalize_ai_draft(
         proposal["parsed"], applied_payload, require_confidence=True, auth_session=auth_session)
+    # The same AI reply, so the same rows were left out of what the AI saw.
+    applied_basis["_left_out_row_findings"] = ai_basis.get("_left_out_row_findings") or []
     applied = finalized_remote_draft_result(
         applied_payload, applied_basis, "openai", "OpenAI",
         booth_dimensions_from_payload(applied_payload), fallback_line_items, auth_session=auth_session,
@@ -30240,9 +30327,7 @@ def completed_draft_with_pricing_reference_snapshot(
     if isinstance(completed.get("line_items"), list):
         completed["line_items"] = line_items_without_foreign_pricing_ids(
             completed["line_items"],
-            pricing_reference_canonical_ids(
-                pricing_catalog_runtime_lookup(pricing_reference_catalog_payload(snapshot.detail()))
-            ),
+            pricing_reference_canonical_ids(snapshot.lookup()),
         )
     if completed.get("source") != "local" and completed.get("line_items"):
         completed["line_items"] = project_deferred_pricing(
