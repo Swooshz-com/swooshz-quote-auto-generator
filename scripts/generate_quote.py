@@ -1365,10 +1365,17 @@ def brief_rich_text_lines(
     return parsed if parsed else plain_rich_text_lines(fallback_lines, bold=fallback_bold)
 
 
+def written_lines(lines: list[list[RichTextRun]]) -> list[list[RichTextRun]]:
+    return [runs for runs in lines if clean_text("".join(run.text for run in runs))]
+
+
 def brief_rich_text_items(
     brief: dict[str, Any], key: str, fallback_items: list[Any],
 ) -> list[list[RichTextRun]]:
-    """Keep explicit lines within their supplied numbered item, without truncating rich text."""
+    """Keep explicit lines within their supplied numbered item, without truncating rich text.
+
+    A blank line of the editor, such as the one it holds when left empty, is no item and gets no number.
+    """
     rich_text = brief.get("rich_text") if isinstance(brief.get("rich_text"), dict) else {}
     parsed = parse_rich_text_html(rich_text.get(key))
     if not parsed:
@@ -1383,7 +1390,7 @@ def brief_rich_text_items(
             for runs, text in zip(lines, parts)
         ):
             # Rich text remains authoritative; preserve every parsed line if grouping cannot be proved.
-            return parsed
+            return written_lines(parsed)
         runs: list[RichTextRun] = []
         for index, line in enumerate(lines):
             if index:
@@ -1391,7 +1398,7 @@ def brief_rich_text_items(
             runs.extend(line)
         grouped.append(runs)
         cursor += len(parts)
-    return grouped + parsed[cursor:]
+    return grouped + written_lines(parsed[cursor:])
 
 
 def brief_rich_text_cell_runs(
