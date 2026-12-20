@@ -1229,6 +1229,32 @@ class StructuralSessionAuthorityTest(unittest.TestCase):
             errors = contract._validate_production_postgres_caller(path, spec)
         self.assertTrue(any("storage_call_site_unbound" in item for item in errors))
 
+    def test_validating_again_parses_each_unchanged_source_once_and_sees_every_edit(self):
+        """Each validation parsed webapp/server.py three times, most of this file's 570 s on CI (#575)."""
+        contract._session_authority_facts.cache_clear()
+        with mock.patch.object(contract.ast, "parse", wraps=contract.ast.parse) as parsed:
+            self.assertEqual(contract.validate_session_authority_source(), [])
+            names = [call.kwargs["filename"] for call in parsed.call_args_list]
+            self.assertEqual(len(names), len(set(names)), names)
+            self.assertEqual(contract.validate_session_authority_source(), [])
+            self.assertEqual(len(parsed.call_args_list), len(names))
+        bound = "webapp.DatabaseSqagStorage(url, 'workspace', expected_session_role=webapp.SQAG_RUNTIME_DATABASE_ROLE)\n"
+        spec = {"storage_roles": ("SQAG_RUNTIME_DATABASE_ROLE",)}
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "caller.py"
+            for source, expected in (
+                (bound, []),
+                (bound + "webapp.DatabaseSqagStorage(url, 'workspace')\n", ["production_postgres_storage_call_site_unbound"]),
+                (bound + "webapp.postgres_storage_connection(url)\n", ["production_postgres_connection_call_sites_unexpected",
+                                                                         "production_postgres_connection_call_site_unbound"]),
+                ("def broken(:\n", ["production_postgres_source_unreadable"]),
+                (bound, []),
+            ):
+                with self.subTest(source=source):
+                    path.write_text(source, encoding="utf-8")
+                    found = contract._validate_production_postgres_caller(path, spec)
+                    self.assertEqual([item.partition(":")[0] for item in found], expected)
+
     def test_omitted_postgres_expected_role_cannot_open_a_storage_connection(self):
         storage = webapp.DatabaseSqagStorage(self.DATABASE_URL, "workspace-omitted-role")
         with self.assertRaises(webapp.SqagStorageAccessError) as raised:

@@ -5,7 +5,6 @@ import unittest
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import copy
-import faulthandler
 import hashlib
 import html
 import http.client
@@ -57,6 +56,7 @@ import verify_internal_uat_deploy_template as deploy_template
 from webapp import quote_engine
 from webapp import server as webapp
 from webapp import forensics as forensic_module
+from tests.local_answer_times import SLOW_ANSWERS
 from tests.test_openai_draft_request_contract import synthetic_image, synthetic_pdf
 
 
@@ -1031,7 +1031,7 @@ class LocalRunnerServer:
                 side_effect=lambda _host: webapp.configured_sqag_public_base_url() or self.base_url,
             )
             self.origin_patcher.start()
-        self.server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), webapp.QuoteRunnerHandler)
+        self.server = webapp.ThreadingHTTPServer(("127.0.0.1", 0), SLOW_ANSWERS.timed(webapp.QuoteRunnerHandler))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         host, port = self.server.server_address
@@ -1202,10 +1202,8 @@ class _PricingLedgerTimeoutProbe:
 
 # A local request that saves something can wait for the CI runner: the same download took 0.03 s,
 # then 4.7 s and 7.1 s when a runner stalled (#575), so the limit sits well above that. A server
-# that never answers still fails its test after this long.
+# that never answers still fails its test after this long. SLOW_ANSWERS reports every slow answer.
 LOCAL_READ_LIMIT_SECONDS = 20
-# An answer slower than this is reported with every thread's stack, so a slow app still shows.
-LOCAL_READ_SLOW_SECONDS = 3
 
 
 def local_http_get_json(runner: LocalRunnerServer, path: str) -> tuple[int, dict]:
@@ -1223,19 +1221,12 @@ def local_http_get_bytes(
         runner.server.server_address[1],
         timeout=LOCAL_READ_LIMIT_SECONDS,
     )
-    started = time.perf_counter()
-    faulthandler.dump_traceback_later(LOCAL_READ_SLOW_SECONDS, file=sys.__stderr__)
     try:
         connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
         return response.status, response.read()
     finally:
-        faulthandler.cancel_dump_traceback_later()
         connection.close()
-        seconds = time.perf_counter() - started
-        if seconds > LOCAL_READ_SLOW_SECONDS:
-            print(f"Waited {seconds:.1f} s for the local test server to answer {path.partition('?')[0]}; "
-                  "the stacks above show what it was doing.", file=sys.__stderr__, flush=True)
 
 
 class JsonResponseMock:
@@ -45875,7 +45866,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         completion = completion[:completion.index("\n}\n")]
         self.assertIn("if (await askBlockingClarifications(data, quoteCommercialSnapshot, ", completion)
         self.assertIn("applyAnalysedDraft(data);", completion)
-        # A result with no usable basis leaves the questions on screen; tests.test_analysis_recovery_browser walks it.
+        # A result with no usable basis leaves the questions on screen; tests.test_analysis_results_browser walks it.
         self.assertIn("if (aiFailed || !usable) {\n    showQuoteBeforeAnalysis();", js)
         self.assertIn("if ((state.blockingClarificationQuestions || []).length) {\n    setWorkflowStage(\"basis_review\");\n    renderClarificationQuestions();", js)
         self.assertIn("const hasClarificationQuestions = (state.blockingClarificationQuestions || []).length > 0;", js)

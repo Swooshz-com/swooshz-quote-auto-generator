@@ -212,10 +212,10 @@ export class QuoteFlow {
     same([saved.exports[kind].sha256, saved.exports[kind].stale], [createHash("sha256").update(bytes).digest("hex"), false], `the saved ${kind} file is not the one opened`);
   }
 
-  async readFile(name, bytes) {
+  async readFile(name, bytes, how = name) {
     const file = path.join(this.run.runRoot, `${name}-${++this.files}.${name}`);
     await fs.writeFile(file, bytes);
-    const read = await spawnCollect(python, [reader, name, file]);
+    const read = await spawnCollect(python, [reader, how, file]);
     assert(read.code === 0, `the ${name} file cannot be read`, read.stderr.slice(-400));
     return JSON.parse(read.stdout);
   }
