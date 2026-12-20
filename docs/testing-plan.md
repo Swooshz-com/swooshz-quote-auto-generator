@@ -840,7 +840,12 @@ the owner-approved CI lane.
   a cookie, and browser positive/negative flows. Session lifetime changes must
   move time through the injectable `InternalAuthState(clock=...)` (unit, HTTP and
   the browser harness clock), never by patching `time`, and cover idle expiry,
-  cookie renewal flags, the ended-session sign-in note and 401 recovery. Retired local login/callback
+  cookie renewal flags, the ended-session sign-in note and 401 recovery. What a
+  refused sign-in says, and whose email an error log line carries
+  (`webapp/error_log_staff.py`), also run `tests.test_refused_sign_in`,
+  `tests.test_hosted_observability_verifier` and `npm run playwright:internal-auth`:
+  an approved email and an unknown one must give the same page, and the email
+  must stay out of pages, API answers, ordinary lines and AI usage records. Retired local login/callback
   tests must prove safe refusal and no provider calls even with former settings.
   A staff quote delete writes its `quote_session_delete_attempt` record before the
   reply on every outcome, the untrusted-host and quote-API refusals made before any
