@@ -22,6 +22,8 @@ from tests.gateway_test_support import json_response
 from webapp import ai_response_contracts as contracts
 
 webapp = existing.webapp
+# Words kept beside a catalogue name whatever they say: the draft passes the real check (`keeps_catalog_match`).
+ANY_MATCH = lambda _text: True  # noqa: E731
 CARPET = "synthetic-floors-synthetic-carpet-tile"
 GRAPHIC = "synthetic-graphics-synthetic-printed-wall-graphic"
 
@@ -1036,14 +1038,14 @@ class KnownDetailsDraftTest(unittest.TestCase):
             for words in ("<5mm pile", ">2mm pile", "< 5mm pile", "> 2 mm pile", "<=5mm pile", ">=2mm pile", "<$5 a tile", "<.5mm pile"):
                 for text in (f"{name} {words}", f"{name}{words}", f"{name}, {words}", f"{name} / {words}", f"{name} -> {words}"):
                     with self.subTest(text=text):
-                        self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), words)
             for arrow in ("->", "-->", "=>", "==>", "<->", "<=>", ">>", "~>", "\u2013>", "<-", "\u2192"):
                 for text in (f"{name} {arrow} 12 sqm", f"{name}{arrow}12 sqm"):
                     with self.subTest(text=text):
-                        self.assertEqual(webapp.catalog_usage_detail(reference, text), "12 sqm")
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), "12 sqm")
             for mark in (">", "<"):
                 with self.subTest(name=name, mark=mark):
-                    self.assertEqual(webapp.catalog_usage_detail(reference, f"{name} {mark} grey loop"), "grey loop")
+                    self.assertEqual(webapp.catalog_usage_detail(reference, f"{name} {mark} grey loop", keeps_match=ANY_MATCH), "grey loop")
 
     def test_a_size_in_front_of_a_catalogue_name_takes_no_words_with_it(self):
         # PR 657 G2 L6: the "sqm" of "(72 sqm) synthetic carpet tile, grey loop" read as the name's own, and "grey loop" went.
@@ -1066,7 +1068,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     ("(96 sqm) synthetic carpet tile", ""), ("(96 sqm synthetic carpet tile)", ""), ("96sqm synthetic carpet tiles", ""),
                     ("8m x 9m (72sqm) synthetic carpet tile.", "")):
                 with self.subTest(reference=reference, text=text):
-                    self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+                    self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), words)
         reference = "sqm synthetic carpet tile"
         for text, words in (
                 ("(96 sqm) sqm synthetic carpet tile, grey loop", "(96 sqm), grey loop"),
@@ -1082,15 +1084,15 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("synthetic carpet tiles, grey", "grey"), ("sqm synthetic carpet tiles, grey", "grey"),
                 ("synthetic carpet tilework, grey", "tilework, grey"), ("sqm synthetic carpet tilework, grey", "tilework, grey")):
             with self.subTest(text=text):
-                self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+                self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), words)
         for text, words in (
                 ("Grey 8m x 12m synthetic carpet tile, loop", "Grey 8m x 12m, loop"), ("Grey, 96 sqm synthetic carpet tile, loop", "Grey, 96 sqm, loop"),
                 # With no size right in front of the name the line shows the name only, as before.
                 ("Supply of synthetic carpet tile, loop", ""), ("Size 8m x 12m of synthetic carpet tile, loop", "")):
             with self.subTest(text=text):
-                self.assertEqual(webapp.catalog_usage_detail("synthetic carpet tile", text), words)
-        self.assertEqual(webapp.catalog_usage_detail("nos bar stool", "12nos bar stool"), "")
-        self.assertEqual(webapp.catalog_usage_detail("nos bar stool", "12nos bar stool, white"), "12nos, white")
+                self.assertEqual(webapp.catalog_usage_detail("synthetic carpet tile", text, keeps_match=ANY_MATCH), words)
+        self.assertEqual(webapp.catalog_usage_detail("nos bar stool", "12nos bar stool", keeps_match=ANY_MATCH), "")
+        self.assertEqual(webapp.catalog_usage_detail("nos bar stool", "12nos bar stool, white", keeps_match=ANY_MATCH), "12nos, white")
 
     def test_words_kept_beside_a_catalogue_name_never_change_the_match(self):
         # The words left of a line are read as evidence for its match: the name itself among them can point at another item.
@@ -1115,6 +1117,108 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     row = self.row(draft, "vinyl")
                     self.assertEqual((line["text"], row["quantity"], row["status"], row["catalog_unit_price"]),
                                      (f"[ {name} ] - {words}", quantity, "matched", 14.40))
+
+    def test_kept_words_never_cost_a_match_the_name_alone_makes(self):
+        # PR 678 G2 M1: words kept beside a name behind a size are read again as evidence. Where they name another item they
+        # would refuse a match the name alone makes, so the line shows only the name, as before. A refused match keeps the name.
+        catalogue = webapp.pricing_references_root() / "synthetic-exhibition-fixture-pricing" / "pricing-catalog.json"
+        data = json.loads(catalogue.read_text(encoding="utf-8"))
+        carpet = next(item for item in data["items"] if item["id"] == CARPET)
+        for order, (key, name, family, terms) in enumerate((("npc", "needle punch carpet", "needle_punch_carpet", ["needle punch carpet", "carpet"]),
+                                                             ("platform", "raised platform", "raised_platform", ["platform"]))):
+            data["items"].append({**carpet, "id": key, "description": name, "aliases": [name], "match_terms": terms,
+                                  "object_families": [family], "remarks": [], "visual_references": [], "item_order": 90 + order})
+        catalogue.write_text(json.dumps(data), encoding="utf-8")
+        deck, cover = "synthetic-floors-synthetic-raised-deck-panel", "synthetic-floors-synthetic-reusable-floor-cover"
+        for text, keyword, row_text, name, before, after, price in (
+                ("(72 sqm) needle punch carpet on raised platform", "npc", "needle punch carpet", "needle punch carpet", "", "", 14.40),
+                ("Full floor 8m x 9m needle punch carpet on raised platform, grey", "npc", "needle punch carpet", "needle punch carpet", "", "", 14.40),
+                ("Booth floor 72 sqm needle punch carpet, raised platform below", "npc", "needle punch carpet", "needle punch carpet", "", "", 14.40),
+                ("(72 sqm) synthetic raised deck panel + vinyl border", deck, "synthetic raised deck panel", "sqm synthetic raised deck panel", "", "", 25.0),
+                ("(72 sqm) synthetic reusable floor cover with ramp at 2 sides", cover, "synthetic reusable floor cover",
+                 "sqm synthetic reusable floor cover", "", "", 9.0),
+                # Words that say nothing against the item stay.
+                ("(72 sqm) needle punch carpet, grey loop", "npc", "needle punch carpet", "needle punch carpet",
+                 " - (72 sqm), grey loop", " - (96 sqm), grey loop", 14.40)):
+            with self.subTest(text=text):
+                reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+                reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword=keyword)
+                reply["line_items"][0].update(description=row_text, pricing_keyword=keyword)
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm"), reply)
+                for draft, quantity, words in ((result, 72, before), (result["known_details_size_proposal"]["applied"], 96, after)):
+                    line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
+                    row = self.row(draft, keyword)
+                    self.assertEqual((line["text"], row["quantity"], row["status"], row["catalog_unit_price"]),
+                                     (f"[ {name} ]{words}", quantity, "matched", price))
+        # Words that refuse the match on their own still do, as before, and the line keeps the name it was refused: main
+        # showed only "On raised platform". A line that never named the item gets no name (the draft-path tests above).
+        for text, row_text, before, after in (
+                ("needle punch carpet on raised platform, 8m x 9m", None, "needle punch carpet on raised platform, 8m x 9m",
+                 "needle punch carpet on raised platform, 96 sqm"),
+                ("needle punch carpet on raised platform, 8m x 9m", "needle punch carpet",
+                 "Needle punch carpet on raised platform, 8m x 9m", "Needle punch carpet on raised platform, 96 sqm"),
+                ("8m x 9m needle punch carpet on raised platform", "needle punch carpet", "[ needle punch carpet ]",
+                 "Needle punch carpet on raised platform")):
+            with self.subTest(text=text, row_text=row_text):
+                reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+                reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword="npc")
+                reply["line_items"][0].update(description=row_text or text, pricing_keyword="npc")
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm"), reply)
+                for draft, words in ((result, before), (result["known_details_size_proposal"]["applied"], after)):
+                    line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
+                    self.assertEqual(line["text"], words)
+        self.assertEqual(webapp.catalog_usage_detail("needle punch carpet", "(72 sqm) needle punch carpet, grey"), "")
+        self.assertEqual(webapp.catalog_usage_detail("needle punch carpet", "(72 sqm) needle punch carpet, grey", keeps_match=lambda _text: False), "")
+
+    def test_a_side_word_after_a_size_goes_with_it_before_a_joiner_or_the_item(self):
+        # PR 678 G2 M2: "8m x 9m deep needle punch carpet" left "deep" in front of the item after Apply, so the words after the
+        # item went, or the match. The side word belongs to the size where a joiner or the row's catalogue name follows it.
+        for text, size, names, written in (
+                ("8m x 9m deep needle punch carpet, grey loop", "96 sqm", ("needle punch carpet",), "96 sqm needle punch carpet, grey loop"),
+                ("8m x 9m wide needle punch carpets", "96 sqm", ("needle punch carpet",), "96 sqm needle punch carpets"),
+                ("8m x 9m deep synthetic vinyl floor finish", "8m x 12m", ("sqm synthetic vinyl floor finish",), "8m x 12m synthetic vinyl floor finish"),
+                ("Raised platform 8m x 9m deep x 100mm high", "96 sqm", (), "Raised platform 96 sqm, 100mm high"),
+                ("Raised platform 8m x 9m deep with skirting", "96 sqm", (), "Raised platform 96 sqm with skirting"),
+                ("Raised platform 8m x 9m wide of oak", "96 sqm", (), "Raised platform 96 sqm of oak"),
+                # A side word before other words is theirs.
+                ("8m x 9m wide plank", "96 sqm", ("needle punch carpet",), "96 sqm wide plank"),
+                ("8m x 9m deep pile needle punch carpet", "96 sqm", ("needle punch carpet",), "96 sqm deep pile needle punch carpet"),
+                ("8m x 9m deep in-fill board", "96 sqm", (), "96 sqm deep in-fill board")):
+            with self.subTest(text=text):
+                separator = " x " if " x " in size else ", "
+                self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator, names), written)
+        catalogue = webapp.pricing_references_root() / "synthetic-exhibition-fixture-pricing" / "pricing-catalog.json"
+        data = json.loads(catalogue.read_text(encoding="utf-8"))
+        carpet = next(item for item in data["items"] if item["id"] == CARPET)
+        data["items"].append({**carpet, "id": "npc", "description": "needle punch carpet", "aliases": ["needle punch carpet"],
+                              "match_terms": ["needle punch carpet", "carpet"], "object_families": ["needle_punch_carpet"],
+                              "remarks": [], "visual_references": [], "item_order": 90})
+        catalogue.write_text(json.dumps(data), encoding="utf-8")
+        vinyl = "synthetic-floors-synthetic-vinyl-floor-finish"
+        for text, keyword, name, price in (
+                ("8m x 9m deep needle punch carpet, grey loop", "npc", "needle punch carpet", 14.40),
+                ("8m x 9m deep synthetic vinyl floor finish, grey loop", vinyl, "sqm synthetic vinyl floor finish", 10.40)):
+            with self.subTest(text=text):
+                reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff_reply(area=96)}, carpet_quantity=72)
+                reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword=keyword)
+                reply["line_items"][0].update(description=text, pricing_keyword=keyword)
+                result, _prompt = self.run_draft(self.payload("Booth is 96 sqm"), reply)
+                applied = result["known_details_size_proposal"]["applied"]
+                line = next(line for line in self.basis_lines(applied) if line.get("id") == "carpet")
+                row = self.row(applied, keyword)
+                self.assertEqual((line["text"], row["quantity"], row["status"], row["catalog_unit_price"]),
+                                 (f"[ {name} ] - Grey loop", 96, "matched", price))
+
+    def test_a_catalogue_name_takes_its_own_closing_marks(self):
+        # PR 678 G2 L1: a name that ends in a bracket, quote or full stop left that mark behind ("8m x 9m) with underlay").
+        for reference, text, words in (
+                ("woven runner (grey)", "8m x 9m woven runner (grey) with underlay", "8m x 9m with underlay"),
+                ("skirting [100mm]", "8m x 9m skirting [100mm], white", "8m x 9m, white"),
+                ('plank "oak"', '8m x 9m plank "oak" finish', "8m x 9m finish"),
+                ("kerb ht.", "8m x 9m kerb ht. 100mm", "8m x 9m 100mm"),
+                ("tile (500x500mm)", "72 sqm tile (500x500mm), grey", "72 sqm, grey")):
+            with self.subTest(text=text):
+                self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), words)
 
     def test_only_the_size_changes_in_random_floor_lines(self):
         # Lines put together at random from sizes of the booth, joiners and things that are not its size. Apply may change
@@ -1268,13 +1372,13 @@ class KnownDetailsDraftTest(unittest.TestCase):
             for mark in ("/", "|", "\\", "\u2022", "\u00b7", "\u25aa", "*", "\u2192", "->", "=>", "-->", "\u00bb", "-", "\u2013", "\u2014", ":", ",", "=", "~", "@"):
                 for text in (f"{name} {mark} grey loop", f"{name}{mark}grey loop", f"{name} {mark} {mark} grey loop"):
                     with self.subTest(text=text):
-                        self.assertEqual(webapp.catalog_usage_detail(reference, text), "grey loop")
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), "grey loop")
             # "+" and "&" add a second thing, a bracket or quote opens one, and a sign belongs to its number.
             for words in ("+ underlay", "& underlay", "(grey)", "[grey]", '"oak" finish', "\u201coak\u201d finish", "\u00d7 2 layers",
                           "#3 finish", "\u00b15mm", "~5mm thick", "@ 12 sqm"):
                 for text in (f"{name} {words}", f"{name} / {words}", f"{name} \u2192 {words}"):
                     with self.subTest(text=text):
-                        self.assertEqual(webapp.catalog_usage_detail(reference, text), words)
+                        self.assertEqual(webapp.catalog_usage_detail(reference, text, keeps_match=ANY_MATCH), words)
 
     def test_a_size_field_with_a_spaced_square_metre_sizes_the_booth(self):
         # PR 657 G2 L3, on the real draft path: the reply gives the booth's size in that one field only.

@@ -5317,9 +5317,11 @@ def words_around_catalog_name(reference: str, detail: str) -> str:
     The size is no part of the name, also where the name starts with the unit its number counts. Only the name goes, as
     the words left are read as evidence for or against the match. "" where they say no more than the size, or no size is there."""
     name_key = comparable_catalog_description_key_without_leading_unit(reference)
+    own_marks = re.escape(re.search(r"[^\w\s]*$", reference).group())  # "(grey)", "ht."
     unit = r"\W+".join(map(re.escape, comparable_catalog_description_key(reference).removesuffix(name_key).split()))
     own_unit = rf"(?:(?<!\d\s){unit}\W+)?" if unit else ""
-    for found in re.finditer(rf"(?<!\w){own_unit}{catalog_name_pattern(name_key.split())}", detail, re.IGNORECASE) if name_key else ():
+    name = rf"(?<!\w){own_unit}{catalog_name_pattern(name_key.split())}(?:{own_marks})?"
+    for found in re.finditer(name, detail, re.IGNORECASE) if name_key else ():
         before, after = detail[:found.start()], detail[found.end():]
         counted = unit and re.search(rf"\d\s*{unit}\W*$", before, re.IGNORECASE)
         if counted or states_only_a_size(before) or re.search(r"\x00\W*$", with_sizes_replaced(before, "\x00")):
@@ -5338,32 +5340,47 @@ def words_around_catalog_name(reference: str, detail: str) -> str:
     return clean_customer_quote_line_text(left)
 
 
-def catalog_usage_detail(reference: str, detail: str) -> str:
+def catalog_usage_detail(reference: str, detail: str, keeps_match: Callable[[str], bool] | None = None) -> str:
+    """The words of detail that are not the catalogue name reference, shown after it. They are read again as evidence for
+    the match, which keeps_match judges. Words found around a name behind a size are kept only where they keep the match
+    the name alone makes. Where words cut after the name refuse it, the name stays in them: a refused line still says
+    what it is."""
+    words, cut = catalog_words_beside_name(reference, detail)
+    if not cut or not keeps_match or not words:
+        return "" if cut == "around" and not keeps_match else words
+    if keeps_match(f"[ {clean_customer_quote_line_text(reference)} ] - {sentence_case_usage_detail(words)}"):
+        return words
+    return "" if cut == "around" else clean_customer_quote_line_text(detail)
+
+
+def catalog_words_beside_name(reference: str, detail: str) -> tuple[str, str]:
+    """The words of detail that are not the name reference, and how the name was cut from them: "" (not cut), "after"
+    (the name opens the words) or "around" (words on each side of a name behind a size)."""
     reference = clean_customer_quote_line_text(reference)
     detail = clean_customer_quote_line_text(detail)
     if not reference or not detail:
-        return ""
+        return "", ""
     bracketed = bracketed_catalog_reference_parts(detail)
     if bracketed:
         detail_reference, detail_suffix = bracketed
         if comparable_catalog_description_key(detail_reference) == comparable_catalog_description_key(reference):
-            return detail_suffix
+            return detail_suffix, ""
     reference_key = comparable_catalog_description_key(reference)
     detail_key = comparable_catalog_description_key(detail)
     if not detail_key or detail_key == reference_key or detail_key in reference_key:
-        return ""
+        return "", ""
     # Keep independently supplied primary wording when removing the selected
     # name would leave only spatial context. The bracketed display name alone
     # is never added to that evidence.
     spatial = catalog_spatial_context_parts(detail)
     if spatial and comparable_catalog_description_key_without_leading_unit(spatial[0]) == comparable_catalog_description_key_without_leading_unit(reference):
-        return detail
+        return detail, ""
     lowered_reference = reference.lower()
     lowered_detail = detail.lower()
     if lowered_detail.startswith(lowered_reference) and not re.match(r"\w\w", detail[len(reference) - 1:]):
         suffix = clean_customer_quote_line_text(re.sub(rf"^{AFTER_NAME_SEPARATORS}", "", detail[len(reference):]).strip(" -:;,."))
         if suffix:
-            return suffix
+            return suffix, "after"
     if reference_key and detail_key.startswith(reference_key):
         reference_words = reference_key.split()
         detail_words = detail_key.split()
@@ -5371,7 +5388,7 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         if suffix_words:
             suffix = words_after_catalog_name(reference_words, reference, detail)
             if suffix:
-                return clean_customer_quote_line_text(suffix)
+                return clean_customer_quote_line_text(suffix), "after"
     reference_key_without_unit = comparable_catalog_description_key_without_leading_unit(reference)
     if reference_key_without_unit and detail_key.startswith(reference_key_without_unit):
         reference_words = reference_key_without_unit.split()
@@ -5380,11 +5397,11 @@ def catalog_usage_detail(reference: str, detail: str) -> str:
         if suffix_words:
             suffix = words_after_catalog_name(reference_words, reference, detail)
             if suffix:
-                return clean_customer_quote_line_text(suffix)
-        return ""
+                return clean_customer_quote_line_text(suffix), "after"
+        return "", ""
     if reference_key and reference_key in detail_key:
-        return words_around_catalog_name(reference, detail)
-    return detail
+        return words_around_catalog_name(reference, detail), "around"
+    return detail, ""
 
 
 def sentence_case_usage_detail(value: Any) -> str:
@@ -5396,15 +5413,24 @@ def sentence_case_usage_detail(value: Any) -> str:
     return detail
 
 
-def display_description_from_catalog_reference(reference_text: Any, ai_text: Any) -> str:
+def display_description_from_catalog_reference(
+    reference_text: Any, ai_text: Any, keeps_match: Callable[[str], bool] | None = None,
+) -> str:
     reference = clean_customer_quote_line_text(reference_text)
     detail = clean_customer_quote_line_text(ai_text)
     if not reference:
         return detail
-    usage = sentence_case_usage_detail(catalog_usage_detail(reference, detail))
+    usage = sentence_case_usage_detail(catalog_usage_detail(reference, detail, keeps_match))
     if not usage:
         return f"[ {reference} ]"
     return f"[ {reference} ] - {usage}"
+
+
+def keeps_catalog_match(catalog_item: dict[str, Any] | None, catalog_items: Any) -> Callable[[str], bool] | None:
+    """Whether a line's words, read again as evidence, leave catalog_item its match."""
+    if not catalog_item:
+        return None
+    return lambda text: not catalog_line_contradicts_item(text, catalog_item, catalog_items=catalog_items)
 
 
 def format_dimension(value: float) -> str:
@@ -22384,7 +22410,9 @@ def normalize_line_items(
         catalog_reference_description = clean_text(catalog_item.get("pricing_reference_description")) if catalog_item else ""
         catalog_description = clean_customer_quote_line_text(catalog_item.get("description")) if catalog_item else ""
         description = (
-            display_description_from_catalog_reference(catalog_reference_description or catalog_description, raw_description or catalog_description)
+            display_description_from_catalog_reference(
+                catalog_reference_description or catalog_description, raw_description or catalog_description,
+                keeps_catalog_match(catalog_item, catalog_evidence))
             if catalog_item
             else raw_description
         )
@@ -24879,7 +24907,8 @@ def quote_basis_sections_with_catalog_exact_lines(
             if order_value is not None:
                 line[order_key] = order_value
         display_detail_source = display_detail_source_for_catalog_line(line, catalog_description, item.get("description"))
-        display_description = display_description_from_catalog_reference(catalog_description, display_detail_source)
+        display_description = display_description_from_catalog_reference(
+            catalog_description, display_detail_source, keeps_catalog_match(catalog_item_for_pricing_keyword(catalog_id), catalog_evidence))
         # On Confirm the line already names its catalogue item. A row that names none (a Duplicate's, before its own
         # Confirm) must not take that name out of the line's words: the line would then contradict its own row (#445).
         if reviewed_selection and not has_catalog_reference and clean_text(line.get("pricing_keyword")):
@@ -25370,7 +25399,8 @@ def line_items_with_resolved_basis_catalog(
         next_item["pricing_keyword"] = clean_text(catalog_item.get("id"))
         if catalog_description:
             next_item["catalog_description"] = catalog_description
-            next_item["description"] = display_description_from_catalog_reference(catalog_description, detail or catalog_description)
+            next_item["description"] = display_description_from_catalog_reference(
+                catalog_description, detail or catalog_description, keeps_catalog_match(catalog_item, catalog_evidence))
         if catalog_reference_description:
             next_item["pricing_reference_description"] = catalog_reference_description
         section = normalize_catalog_section(catalog_item.get("section"))
@@ -28249,7 +28279,7 @@ def rescaled_footprint_text(
     text = with_stated_area_replaced(prefix["text"] if prefix else value, old_area, new_area)
     named = [match.span() for name in names for match in re.finditer(re.escape(name), text, re.IGNORECASE)]
     words = with_booth_size_pairs_replaced(text, new_size, height_separator, lambda area, start, end: (
-        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)))
+        footprint_quantity_matches(area, old_area) and not any(first <= start and end <= last for first, last in named)), names)
     # Did the words open with a size the server does not read as a count: "8m x 9m", "(8m x 9m)" or "72m2"?
     opened = words.lstrip(" ([{")
     size_led = opened.startswith(WRITTEN_SIZE_MARK) or not prefix and text != value and opened.startswith(f"{format_dimension(new_area)} sqm")
@@ -28263,8 +28293,8 @@ def rescaled_footprint_text(
 # ("In-fill", "X-stand").
 COUNT_MARKS = r"[\s:;,\-.]*"
 HYPHENATED = r"[-\u2010\u2011]\w"
-SIZE_JOINERS = (rf"(?:\s*(?:(?:(?!{SIGN_OF_A_NUMBER})[^\w\s(\[{{)\]}}\"'\u201c\u2018])+"
-                r"|(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b(?!" + HYPHENATED + r")))+\s*")
+JOINER_WORDS = rf"(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b(?!{HYPHENATED})"
+SIZE_JOINERS = rf"(?:\s*(?:(?:(?!{SIGN_OF_A_NUMBER})[^\w\s(\[{{)\]}}\"'\u201c\u2018])+|{JOINER_WORDS}))+\s*"
 # Joiners that only part two wordings of one size ("8m x 9m / 72 sqm"), or a size from its line ("8m x 9m \u2013 carpet").
 REPEATED_SIZE_JOINERS = r"(?:[\s:;,\-.=/|@*\u00d7\u2012-\u2015\u2212]|x\b|by\b)+"
 SIZE_SEPARATORS = r"[\s:;,\-.=|\u2012-\u2015\u2212]+"
@@ -28316,8 +28346,9 @@ BOOTH_STATED_PAIR_RE = re.compile(
     rf"{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
     rf"(?:\s*(?:\(\s*(?:{BOOTH_SIDE_NAMES}|{BOOTH_SIDE_NAME})\s*\)|\[\s*{BOOTH_SIDE_NAMES}\s*\]"
     # "8m x 9m L-shaped", "8m x 9m wide plank": the second side has a name only where the first one does, or where no other
-    # word joins it; a whole word then ends its phrase.
-    rf"|(?:{BOOTH_SIDE_NAMES}(?!-\w|\s*\d)|{BOOTH_SIDE_NAME})(?(named)|(?!-\w)(?:(?<![a-z]{{4}})|(?=\s*(?:[^\w\s]|$))))))?"
+    # word joins it; a whole word then ends its phrase, or a joiner follows it ("8m x 9m deep x 100mm high").
+    rf"|(?:{BOOTH_SIDE_NAMES}(?!-\w|\s*\d)|{BOOTH_SIDE_NAME})(?(named)|(?!-\w)(?:(?<![a-z]{{4}})"
+    rf"|(?=\s*(?:[^\w\s]|(?:of\b(?!{HYPHENATED})|{JOINER_WORDS})|$))))))?"
     # The size ends with its last number or word: "8 x 9kg", "8 x 9%" and "8m x 9.5" are read whole or not at all.
     rf"(?!\d|\.\d|\s*%)(?=\s*{BOOTH_AREA_UNIT}|x\s*\d|[\W_]|$)",
     flags=re.IGNORECASE,
@@ -28419,10 +28450,14 @@ def booth_size_said_once(text: str, size: str, area: float) -> str:
 
 
 def with_booth_size_pairs_replaced(
-    value: str, size: str, height_separator: str, replace: Callable[[float, int, int], bool],
+    value: str, size: str, height_separator: str, replace: Callable[[float, int, int], bool], names: tuple[str, ...] = (),
 ) -> str:
     """value with each stated pair that replace(area, start, end) picks written as size, with any area unit after it;
-    "6m x 6m x 4m H" keeps its height. Each written size is marked for booth_size_said_once, which takes the mark out."""
+    "6m x 6m x 4m H" keeps its height. A side word between the pair and one of the row's catalogue names is the size's
+    ("8m x 9m deep needle punch carpet"). Each written size is marked for booth_size_said_once, which takes the mark out."""
+    own = "|".join(r"\W+".join(map(re.escape, key.split()))
+                   for key in map(comparable_catalog_description_key_without_leading_unit, names) if key)
+    side_before_name = re.compile(rf"\s*{BOOTH_SIDE_NAME}(?=\W+(?:{own})s?(?!\w))", re.IGNORECASE) if own else None
     pieces: list[str] = []
     position = 0
     for start, end, area in stated_booth_size_pairs(value):
@@ -28431,6 +28466,8 @@ def with_booth_size_pairs_replaced(
         pieces.extend((value[position:start].replace(WRITTEN_SIZE_MARK, ""), WRITTEN_SIZE_MARK, size))
         unit = BOOTH_PAIR_AREA_UNIT_RE.match(value, end)
         position = unit.end() if unit else end
+        side = side_before_name and side_before_name.match(value, position)
+        position = side.end() if side else position
         if unit and value[position:position + 1].isalnum():
             pieces.append(" ")  # "8m x 9m\u00b2carpet"
         height = BOOTH_PAIR_HEIGHT_RE.match(value, position)
