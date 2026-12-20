@@ -229,7 +229,7 @@ class Drawn:
                 continue  # a curve or text's own shape, which the exporter takes
             if room:
                 if shape not in meshes:
-                    meshes[shape] = as_mesh(obj, depsgraph)
+                    meshes[shape] = bpy.data.meshes.new_from_object(obj)  # a copy of our own, kept while exporting
                 self.added.setdefault(owner, []).append((drawn, meshes[shape], place))
                 room -= 1
 
@@ -249,11 +249,6 @@ def box_size(box, metres):
 def has_strands(obj):
     return any(system.settings.type == "HAIR" and system.settings.render_type == "PATH"
                for system in obj.particle_systems)
-
-
-def as_mesh(obj, depsgraph):
-    """A mesh of our own of what an evaluated mesh object draws."""
-    return bpy.data.meshes.new_from_object(obj)
 
 
 def drawn_corners(obj, depsgraph):
@@ -312,9 +307,9 @@ class ExportAsDrawn:
 
     The exporter checks the render switches of the scene's own objects, but takes everything inside a placed
     collection along, loses a part there whose parent is outside that collection, moves the copy's own children by
-    the collection's offset, and leaves out the shapes in Drawn.added. This is its own extension point (glTF2ExportUserExtension): the hook runs once every node is
-    marked to be kept or left out, before the left-out ones are removed; a kept part whose parent goes moves up to
-    the next kept one."""
+    the collection's offset, and leaves out the shapes in Drawn.added. This is its own extension point
+    (glTF2ExportUserExtension): the hook runs once every node is marked to be kept or left out, before the left-out
+    ones are removed; a kept part whose parent goes moves up to the next kept one."""
     is_critical = True  # an error in here stops the export; the exporter only logs it otherwise
 
     def __init__(self, drawn, metres):

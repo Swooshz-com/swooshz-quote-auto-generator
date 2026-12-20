@@ -28,7 +28,7 @@ model's bounds: Cycles on the CPU, 8 samples with the fast denoiser, 1600 x 1067
 
 Where the file states its unit, the measurements and the `.glb` are in metres. The scene itself stays in the file's
 own unit, so copies placed from a collection, also inside another placed collection or with an offset of the
-collection's own, keep their size and place whatever the unit.
+collection's own, keep their size and place whatever the unit, and so do objects hung from such a copy.
 
 Measurements, the `.glb` and the pictures all hold what the file's own scene renders: collections excluded from
 its active view layer stay out (nested ones too), and so do objects and collections switched off for rendering,
