@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import cached_property
 import math
 import re
@@ -16,6 +15,7 @@ from typing import Any
 import unicodedata
 
 from scripts import pricing_reference_cleanup, pricing_reference_enrichment
+from scripts.commercial_amounts import round_commercial_cents
 
 
 @dataclass(frozen=True)
@@ -65,26 +65,14 @@ def parse_float_or_none(value: Any) -> float | None:
         return None
 
 
-def round_commercial_cents(value: Any) -> float | None:
-    """Round commercial values to cents with explicit decimal half-up semantics."""
-    number = parse_float_or_none(value)
-    if number is None or not math.isfinite(number):
-        return None
-    try:
-        rounded = Decimal(str(number)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    except (InvalidOperation, ValueError):
-        return None
-    return float(rounded) if rounded else 0.0
+def row_basis_amount(quantity: float, unit_price: float, saved: float | None = None) -> float | None:
+    """Multiply the admitted quantity and unit price, then round the line; `saved` is the amount the quote holds for it."""
+    return round_commercial_cents(quantity, unit_price, saved)
 
 
-def row_basis_amount(quantity: float, unit_price: float) -> float | None:
-    """Multiply the admitted quantity and unit price, then round the line."""
-    return round_commercial_cents(quantity * unit_price)
-
-
-def row_quote_amount(basis_amount: float, exchange_rate: float) -> float | None:
-    """Convert an already rounded line using the caller's validated rate."""
-    return round_commercial_cents(basis_amount * exchange_rate)
+def row_quote_amount(basis_amount: float, exchange_rate: float, saved: float | None = None) -> float | None:
+    """Convert an already rounded line using the caller's validated rate; `saved` as for `row_basis_amount`."""
+    return round_commercial_cents(basis_amount, exchange_rate, saved)
 
 
 def quote_commercial_historical_effective_unit_price(

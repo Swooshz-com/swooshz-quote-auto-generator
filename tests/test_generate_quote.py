@@ -2993,6 +2993,39 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         included_row = quote.parse_cell_ref(find_cell_ref(sheet, "Saved included item"))[0]
         self.assertEqual(cell_value(sheet, f"E{included_row}"), "Included")
 
+    def test_a_saved_converted_amount_stays_in_the_new_files(self):
+        # Saved before half a cent rounded up (#390): 17 x 40.25 = 684.25, at 0.74 that is 506.345, saved as 506.34.
+        # A new Excel and PDF show 506.34, as the screen does; a saved amount the old sum never gave is worked out anew.
+        for saved, amount, total in ((506.34, 506.34, 551.91), (506.33, 506.35, 551.92)):
+            with self.subTest(saved=saved):
+                brief = commercial_test_brief({
+                    "exchange_rate": 0.74,
+                    "line_items": [{
+                        "section": "Structures",
+                        "quantity": 17,
+                        "unit": "m length",
+                        "description": "Saved converted partition",
+                        "pricing_keyword": "",
+                        "unit_price_override": 40.25,
+                        "price_mode": "Priced",
+                        "pricing_basis_amount": 684.25,
+                        "approved_quote_amount": saved,
+                    }],
+                })
+                [line] = quote.prepare_lines(brief, [], allow_ambiguous=True)
+                self.assertEqual(quote.line_amount_value(line, 0.74), amount)
+                pdf_cells = quote.build_pdf_cell_map(brief, [line])
+                self.assertAlmostEqual(pdf_cells[(94, 5)], total)
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "quotation.xlsx"
+                    quote.write_quote_layout_xlsx(KONCEPT_LAYOUT, path, brief, [line])
+                    with zipfile.ZipFile(path) as zf:
+                        sheet = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+                line_row = quote.parse_cell_ref(find_cell_ref(sheet, "Saved converted partition"))[0]
+                grand_row = quote.parse_cell_ref(find_cell_ref(sheet, "Total including GST"))[0]
+                self.assertAlmostEqual(float(cell_value(sheet, f"E{line_row}")), amount)
+                self.assertAlmostEqual(float(cell_value(sheet, f"E{grand_row}")), total)
+
     def test_recovered_explicit_price_edit_reaches_xlsx_and_pdf_everywhere(self):
         brief = commercial_test_brief({
             "line_items": [{
