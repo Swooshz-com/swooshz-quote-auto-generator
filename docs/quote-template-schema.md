@@ -179,7 +179,7 @@ in half-point steps, `bold`, `italic`, `color`, `align`: `left`, `center` or
 
 | Type | Area | Extra keys | Count |
 | --- | --- | --- | --- |
-| `logo` | header | `logo`: `width_mm` 5 to 120 and no wider than the block, `height_mm` 5 to 80 (the picture's box, which may extend below the block's rows), `align`, `valign` (`top`, `middle`, `bottom`: place the box inside the block's cells), `keep_aspect`, `repeat` (also show it at the same place on every later page) | at most 1 |
+| `logo` | header | `logo`: `width_mm` 5 to 120 and no wider than the block, `height_mm` 5 to 80 (the picture's box, which may extend below the block's rows), `align`, `valign` (`top`, `middle`, `bottom`: place the box inside the block's cells), `keep_aspect`, `repeat` (also show it at the same place on every later page; a logo in the first row stands 4 points lower there, so that it leaves no mark on the page before) | at most 1 |
 | `company_details` | header | `fields` from `header_lines`, `project_number`, `blank` | at most 1 |
 | `client_details` | header | `fields` from `client_name`, `client_address`, `attention`, `client_title`, `blank`; `address_rows` 1 to 6; `indent_cols` 0 to span-1 | at most 1 |
 | `quote_details` | header | `fields` from `quote_date`, `project_title`, `project_number`, `blank`; each field in at most one `quote_details` block, so the date and the title can be separate blocks | at most 3 |
