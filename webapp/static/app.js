@@ -335,6 +335,8 @@ const state = {
   outputSortMode: "pricing_reference",
   analysisFindings: [],
   blockingClarificationQuestions: [],
+  // The reference files the open clarification questions were asked about, while no analysis result exists yet.
+  clarificationFileSignature: "",
   boothDimensions: { ...DEFAULT_BOOTH_DIMENSIONS },
   // Known details booth size the AI read: a proposal staff Apply or Discard, and their last decision.
   knownDetailsSize: { proposal: null, decision: null },
@@ -2055,6 +2057,13 @@ async function ensureContentFingerprint(entry = {}) {
   if (existing) return { ...entry, content_fingerprint: existing };
   const fingerprint = await contentFingerprintFromDataUrl(entry.data_url || "");
   return { ...entry, content_fingerprint: fingerprint };
+}
+
+// The server's answer lists a quote's files without a fingerprint of their content. Each gets one from its own content
+// before it is matched with the files the draft names, so another file of the same name, type and size never takes its
+// content (PR 568 G2 L4).
+function fingerprintedServerFiles(files = []) {
+  return Promise.all(files.map(ensureContentFingerprint));
 }
 
 function referenceFileDependencyKey(image = {}) {
@@ -4322,6 +4331,14 @@ function syncRichTextSources() {
   elements.richTextEditors.forEach(syncRichTextSource);
 }
 
+// Staff's own edit of a formatted box (typing, or bold, italic and underline) goes on as a plain box's does: its hidden
+// box says it changed, so the change is marked and the quote is saved to the server soon after (#209).
+function richTextEditorEdited(editor) {
+  syncRichTextSource(editor);
+  syncControlStates();
+  qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
+}
+
 function syncRichTextEditor(input, richHtml = "") {
   const editor = richTextEditorFor(input);
   if (!editor || document.activeElement === editor) return;
@@ -4382,17 +4399,13 @@ function runRichTextCommand(editor, command) {
   } else {
     document.execCommand("underline", false, null);
   }
-  syncRichTextSource(editor);
-  syncControlStates();
+  richTextEditorEdited(editor);
 }
 
 function wireRichTextEditors() {
   elements.richTextEditors.forEach((editor) => {
     syncRichTextEditor(qs(`#${editor.dataset.richTextSource}`));
-    editor.addEventListener("input", () => {
-      syncRichTextSource(editor);
-      syncControlStates();
-    });
+    editor.addEventListener("input", () => richTextEditorEdited(editor));
     editor.addEventListener("keydown", (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
@@ -5404,11 +5417,13 @@ function sessionFileRecordsFromDraft() {
 // save sends, so while one it may still hold is not loaded here, a save sends no list and the server keeps what it has.
 class DraftFileContents {
   // A save waits saveWaitMs for the server's files, then goes on without them. One read may take readLimitMs, so a large
-  // quote on a slow connection still gets its files after the save that asked for them.
+  // quote on a slow connection still gets its files after the save that asked for them. Each read stopped at its limit
+  // gives the next one twice as long, up to eight times, so a server slower than the limit still answers one (PR 568 G2 L6).
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
   constructor({ saveWaitMs = 8000, readLimitMs = 60000, onLateAnswer = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
+    this.slowReads = 0;
     this.onLateAnswer = onLateAnswer;
     // The file list the server holds for a quote: the one record of what is saved. Whether a change is still owed is
     // always the page's files compared with it, whatever answered first. files: without their content, or null when this
@@ -5589,8 +5604,10 @@ class DraftFileContents {
 
   async askServer(sessionId) {
     const known = this.server;
+    const signal = AbortSignal.timeout(this.readLimitMs * 2 ** Math.min(this.slowReads, 3));
     const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
-      { persistSession: false, sessionId, expectedStatus: 404, signal: AbortSignal.timeout(this.readLimitMs) });
+      { persistSession: false, sessionId, expectedStatus: 404, signal });
+    this.slowReads = signal.aborted ? this.slowReads + 1 : 0;
     // Another quote was opened, or this one's files were saved or read again meanwhile: the answer is out of date.
     if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || this.server !== known) return false;
     // Only the app's own "Not found" says the server has no such quote; a web proxy's 404 says nothing about it. Neither
@@ -5844,6 +5861,7 @@ function buildSessionSnapshot() {
     outputSortMode: state.outputSortMode,
     analysisFindings: state.analysisFindings,
     blockingClarificationQuestions: state.blockingClarificationQuestions,
+    clarificationFileSignature: state.clarificationFileSignature,
     boothDimensions: state.boothDimensions,
     knownDetailsSize: state.knownDetailsSize,
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
@@ -6464,7 +6482,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     && !options.sessionId
     && savedState.browserRecoveryScope === currentBrowserRecoveryScope();
   const canRestoreBrowserTransientAuthority = isOwnedBrowserSnapshot && options.suppressAutomaticOperations !== true;
-  const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot && restoredState.activeJob?.type === "basis_chat");
+  const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot
+    && (restoredState.activeJob?.type === "basis_chat" || basisChatProposalKept(restoredState.basisChat, restoredState.activeJob)));
   invalidateAuthorityProfileRequests();
   let rejectedRestoredActiveJob = false;
   state.profileId = typeof restoredState.profileId === "string" ? restoredState.profileId : "";
@@ -6622,6 +6641,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.outputSortMode = "pricing_reference";
   state.analysisFindings = Array.isArray(restoredState.analysisFindings) ? restoredState.analysisFindings : [];
   state.blockingClarificationQuestions = Array.isArray(restoredState.blockingClarificationQuestions) ? restoredState.blockingClarificationQuestions : [];
+  state.clarificationFileSignature = typeof restoredState.clarificationFileSignature === "string" ? restoredState.clarificationFileSignature : "";
   state.boothDimensions = normalizeBoothDimensions(restoredState.boothDimensions || savedQuoteDetails.project || {});
   state.knownDetailsSize = normalizeKnownDetailsSize(restoredState.knownDetailsSize);
   state.originalAnalysisSnapshot = restoredState.originalAnalysisSnapshot || null;
@@ -11246,8 +11266,12 @@ function quoteHasDerivedResults() {
   return quoteDraftHasAiAnalysis() || quoteDraftHasOutputState();
 }
 
+// The files the quote's results were made from: the analysis', or with only questions so far, those they were asked about.
 function analyzedReferenceFileSignature() {
-  return String(state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
+  if (state.originalAnalysisSnapshot || !state.blockingClarificationQuestions.length) {
+    return String(state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
+  }
+  return String(state.clarificationFileSignature || "").trim();
 }
 
 function referenceFilesChangedSinceAnalysis() {
@@ -11333,6 +11357,7 @@ async function confirmQuoteDependencyChange() {
     hideQuoteDependencyConfirmModal();
     let generatedStateCleared = false;
     if (changes.includes("pricing_reference")) {
+      await readPricingReferencesBeforeChoice();
       generatedStateCleared = applyPendingPricingReferenceSelection();
     }
     if (changes.includes("reference_files") && !generatedStateCleared) {
@@ -11430,6 +11455,13 @@ function pendingPricingReferenceSelection() {
     pricingReferenceId: typeof intent.id === "string" ? intent.id : "",
     source: typeof intent.source === "string" ? intent.source : "",
   };
+}
+
+// A pricing reference chosen while the quote's pricing review stands is taken as the server has it now: the page reads the
+// list again first, as it may still hold the reference from before an admin changed it (PR 656 G2 L6).
+async function readPricingReferencesBeforeChoice() {
+  if (!pendingPricingReferenceSelection().pricingReferenceId || !quoteCommercialReviewRequired()) return;
+  await loadProfiles();
 }
 
 function applyPendingPricingReferenceSelection() {
@@ -17226,6 +17258,7 @@ function refusedReinclusions(result, selections) {
 function openBlockingClarifications(questions = [], findings = [], project = {}) {
   state.analysisFindings = Array.isArray(findings) ? findings : [];
   state.blockingClarificationQuestions = Array.isArray(questions) ? questions : [];
+  state.clarificationFileSignature = referenceFilesDependencySignature();
   state.quoteBasis = { ...EMPTY_BASIS };
   state.quoteBasisSections = [];
   state.lineItems = [];
@@ -17759,16 +17792,21 @@ function jobKeptForSignIn(activeJob) {
   return activeJob?.type === "draft" ? { ...activeJob, phase: "running" } : null;
 }
 
-// The Re chat stays open over the sign-in only with its own message still waiting.
-function overlayKeptForSignIn(overlay, activeJob) {
-  return overlay === "basis_chat" && activeJob?.type === "basis_chat" ? overlay : "";
+// A Re reply that has arrived and waits for Apply, with nothing running: it is kept over the sign-in like one still on its way.
+function basisChatProposalKept(basisChat, activeJob) {
+  return !activeJob && basisChat?.authorityOwner?.status === "proposal" && Boolean(basisChat.proposal);
+}
+
+// The Re chat stays open over the sign-in only with its own message still waiting or its reply not applied yet.
+function overlayKeptForSignIn(overlay, activeJob, basisChat = null) {
+  return overlay === "basis_chat" && (activeJob?.type === "basis_chat" || basisChatProposalKept(basisChat, activeJob)) ? overlay : "";
 }
 
 function authenticationRecoveryDraftSnapshot() {
   const snapshot = buildSessionSnapshot();
   snapshot.activeJob = jobKeptForSignIn(snapshot.activeJob);
-  if (snapshot.activeJob?.type !== "basis_chat") snapshot.basisChat = null;
-  snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob);
+  if (snapshot.activeJob?.type !== "basis_chat" && !basisChatProposalKept(snapshot.basisChat, snapshot.activeJob)) snapshot.basisChat = null;
+  snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob, snapshot.basisChat);
   snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
   return snapshot;
 }
@@ -17779,9 +17817,10 @@ function finishAuthenticationRecovery() {
     const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
     const keptRe = saved?.activeJob?.type === "basis_chat";
+    const keptReply = basisChatProposalKept(saved?.basisChat, saved?.activeJob);
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
       || (saved.activeJob && !keptRe && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running"))
-      || (saved.basisChat?.authorityOwner && !keptRe) || saved.basisChat?.proposal)) return;
+      || (saved.basisChat?.authorityOwner && !keptRe && !keptReply) || (saved.basisChat?.proposal && !keptReply))) return;
     if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
@@ -18139,6 +18178,7 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     outputSortMode: snapshot.outputSortMode,
     analysisFindings: snapshot.analysisFindings,
     blockingClarificationQuestions: snapshot.blockingClarificationQuestions,
+    clarificationFileSignature: snapshot.clarificationFileSignature,
     boothDimensions: snapshot.boothDimensions,
     originalAnalysisSnapshot: snapshot.originalAnalysisSnapshot,
     ...(snapshot.standardServiceRows ? { standardServiceRows: snapshot.standardServiceRows } : {}),
@@ -19636,7 +19676,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
   if (!Object.keys(draftState).length) return "no_draft";
   // An answer without its file list does not say the quote has no files: they stay unknown, so no save leaves them out.
   const filesKnown = Array.isArray(detailedSession?.draft_files);
-  const draftFiles = filesKnown ? detailedSession.draft_files.filter(isPlainObject) : [];
+  const draftFiles = filesKnown ? await fingerprintedServerFiles(detailedSession.draft_files.filter(isPlainObject)) : [];
   if (draftFiles.length) {
     await persistSessionFiles(draftFiles).catch(() => {});
     draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -19968,7 +20008,8 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       dashboardRestoreError("The duplicated quote could not be saved.", "INTERNAL_ERROR");
       return false;
     }
-    const draftFiles = Array.isArray(detailedSession.draft_files) ? detailedSession.draft_files : [];
+    const draftFiles = Array.isArray(detailedSession.draft_files) ? await fingerprintedServerFiles(detailedSession.draft_files) : [];
+    if (!operationIsCurrent()) return false;
     if (draftFiles.length) {
       await persistSessionFiles(draftFiles).catch(() => {});
       draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -23375,6 +23416,7 @@ async function goToNextSidePanel(options = {}) {
   if (state.activeSidePanel === "output") return;
   return await withQuoteStepLoading(async (saveFailure) => {
     if (state.activeSidePanel === "customer") {
+      await readPricingReferencesBeforeChoice();
       applyPendingPricingReferenceSelection();
       return await advanceCustomerStep(saveFailure);
     }
@@ -24135,7 +24177,10 @@ async function boot() {
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
     if (recoveringAuthentication || newSignIn) {
       clearDashboardOperation();
-      if (workspaceView) workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, safeSessionJson()?.activeJob) };
+      if (workspaceView) {
+        const kept = safeSessionJson();
+        workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, kept?.activeJob, kept?.basisChat) };
+      }
     } else dashboardOperation = restoredDashboardOperation();
     if (dashboardOperation) setDashboardLoadingState(true, dashboardOperationLoadingOptions(dashboardOperation));
     try {
@@ -24170,8 +24215,9 @@ async function boot() {
   }
   finishAuthenticationRecovery();
   if (state.activeJob) setDashboardLoadingState(false);
-  // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows (#209).
-  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type);
+  // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows, and
+  // so do staff whose Re reply had arrived and waits for Apply (#209).
+  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type) || basisChatProposalKept(state.basisChat, state.activeJob);
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);

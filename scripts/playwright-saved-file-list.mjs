@@ -9,6 +9,7 @@ import { signIn } from "./internal-password-browser-test.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import zlib from "node:zlib";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("saved-file-list");
@@ -433,7 +434,7 @@ try {
     page.on("request", (request) => { if (request.method() === "GET" && request.url().endsWith("/api/quote-sessions/" + quote)) reads.count += 1; });
     return reads;
   };
-  // A change of words only. Leaving Customer does not save it, the next step tab does.
+  // A change of words only, saved soon after it is typed and by the next step tab at the latest.
   const saveTitle = async (page, title) => {
     if (await page.evaluate(() => state.activeSidePanel) !== "customer") await stepTab(page, "customer");
     await page.locator("#projectTitleEditor").fill(title);
@@ -658,6 +659,65 @@ try {
     out.server = await serverFiles(page);
     check("aLateAnswerIsStillUsed", out.leaving === "Quote not saved" && same(out.serverMidway, original) && out.readsWhileWaiting === 1 && out.leavingAgain === "dashboard"
       && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
+  // PR 568 G2 L6: every read of the quote takes longer than the read's first limit. A later read still gets the files and
+  // the change is saved, with no refresh; Back to Dashboard says "Quote not saved" until then. Both limits are shortened here.
+  await scenarioStep("aReadSlowerThanItsLimitStillSaves", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => { draftFileContents.readLimitMs = 1000; draftFileContents.saveWaitMs = 400; });
+    await page.route(oneQuote, async (route) => {
+      if (route.request().method() === "GET") await new Promise((resolve) => setTimeout(resolve, 1600));
+      return route.fallback().catch(() => {});
+    });
+    await addFile(page, "new-render", 41);
+    await stepTab(page, "customer");
+    const out = result.slowerThanTheLimit = { leaving: [] };
+    for (let press = 0; press < 5 && out.leaving.at(-1) !== "dashboard"; press += 1) {
+      out.leaving.push(await pressBack(page));
+      await page.waitForFunction(() => !draftFileContents.listIsOwed() && !appIsBusy(), null, { timeout: 6000 }).catch(() => {});
+    }
+    out.server = await serverFiles(page);
+    check("aReadSlowerThanItsLimitStillSaves", out.leaving.at(-1) === "dashboard"
+      && same(out.server, [...original, "new-render.png=new-render"]), out);
+  }));
+
+  // PR 568 G2 L4: a file replaced by another of the same name, type and byte size while the change is owed. Another
+  // computer that opens the quote meanwhile never shows or saves the old file's content under it.
+  const sameSizeAs = (target, file, name) => {
+    // A text chunk after the picture's header brings it to the target's size; the picture itself is unchanged.
+    const data = Buffer.alloc(target.buffer.length - file.buffer.length - 12, 0x20);
+    data.write("Comment\0", 0, "latin1");
+    const type = Buffer.from("tEXt", "latin1");
+    const length = Buffer.alloc(4); length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(Buffer.concat([type, data])));
+    const buffer = Buffer.concat([file.buffer.subarray(0, 33), length, type, data, crc, file.buffer.subarray(33)]);
+    labels.set(contentOf("," + buffer.toString("base64")), name);
+    return { ...file, name: target.name, buffer };
+  };
+  await scenarioStep("aSameSizeReplacementIsNotShownElsewhere", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost });
+    const replacement = sameSizeAs(await picture(page, "a-first", 11), await picture(page, "replacement", 51, 280, 180), "replacement");
+    await removeFile(page, "a-first.png");
+    await page.locator("#imageInput").setInputFiles(replacement);
+    await page.waitForFunction(() => state.images.length === 2 && !appIsBusy(), null, { timeout: 30000 });
+    await stepTab(page, "customer");
+    const key = await page.evaluate(() => state.images.find((image) => image.name === "a-first.png").session_file_key);
+    const other = await run.signedInPage();
+    await idle(other);
+    await run.openDashboardQuote(other, quote);
+    // The server's file stays listed under its own name and key, as when the names differ; the new file has no content here.
+    const out = result.sameSizeReplacement = { size: replacement.buffer.length, opened: await view(other),
+      newFile: label(await other.evaluate((key) => state.images.find((image) => image.session_file_key === key)?.data_url || "", key)) };
+    await stepTab(other, "images");
+    await stepTab(other, "customer");
+    out.leaving = await pressBack(other);
+    // What the server holds under the new file's own key: nothing yet, or its own content, never the old file's.
+    const saved = ((await serverQuote(other)).draft_files || []).find((file) => file.session_file_key === key);
+    out.underNewKey = saved ? label(saved.data_url) : "nothing";
+    await other.context().close();
+    check("aSameSizeReplacementIsNotShownElsewhere", same([...out.opened.files].sort(), ["a-first.png=a-first", "a-first.png=none", "a-second.png=a-second"])
+      && out.newFile === "none" && out.leaving === "dashboard" && ["nothing", "replacement"].includes(out.underNewKey), out);
   }));
 
   // The app's own "Not found" does mean the server has no files: the quote was deleted on another computer, and "Save as

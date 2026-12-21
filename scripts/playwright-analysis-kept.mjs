@@ -84,6 +84,43 @@ async function keptAnalysis() {
         && after.lines.includes(line.id) && after.items > 0 && !after.job && !FILES_CHANGED.test(after.popup), detail: { digest, resumed, after } };
     });
   }
+
+  // Only questions so far: Next from Customer and from Quote Company moves on and keeps them, also after a refresh, as
+  // no file changed. A file added since is asked about first.
+  const nextFrom = async (page, panel) => {
+    await run.openPanel(page, panel);
+    await page.locator("#sideNextButton").click();
+    await page.waitForFunction((from) => !elements.quoteDependencyConfirmModal.hidden || !elements.analysisConfirmModal.hidden
+      || (state.activeSidePanel !== from && !appIsBusy()), panel, { timeout: 30000 });
+    const seen = await page.evaluate(() => ({ asked: elements.quoteDependencyConfirmModal.hidden ? "" : elements.quoteDependencyConfirmTitle.textContent.trim(),
+      panel: state.activeSidePanel, questions: state.blockingClarificationQuestions.length }));
+    if (seen.asked) await page.keyboard.press("Escape");
+    if (!await page.locator("#analysisConfirmModal").isHidden()) await page.keyboard.press("Escape");
+    return seen;
+  };
+  for (const refresh of [false, true]) {
+    await testCase(`questionsOnlyNextAsksNothing:${refresh ? "refreshed" : "sameTab"}`, async (page) => {
+      await cases.askQuestions(page);
+      if (refresh) {
+        await page.reload();
+        await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.blockingClarificationQuestions.length, null, { timeout: 60000 });
+        await settled(page);
+      }
+      const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
+      await settled(page);
+      const after = await outcome(page);
+      return { ok: steps.every((step) => !step.asked && step.questions === 1) && after.questions.length === 1, detail: { steps, after } };
+    });
+  }
+  await testCase("questionsOnlyNextAsksNothing:fileAddedIsAsked", async (page) => {
+    await cases.askQuestions(page);
+    await run.openPanel(page, "images");
+    await page.locator("#imageInput").setInputFiles({ name: "added-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+    await page.locator("#fileList .file-item").nth(1).waitFor({ state: "visible" });
+    await settled(page);
+    const step = await nextFrom(page, "customer");
+    return { ok: step.asked === "Apply changed reference files?" && step.questions === 1, detail: { step } };
+  });
 }
 
 const signInAgain = async (page, ...account) => {
@@ -291,6 +328,43 @@ async function reMessages() {
       return { ok: resumed.job === "basis_chat" && open && arrived(after) && after.text.includes("should be red"), detail: { resumed, after, open } };
     }, { expectedStarts: 2, expectedCalls: 1 });
   }
+  // The reply has arrived and waits for Apply, the chat closed, when the session ends at the next step. The same person
+  // signs in again in the tab, finds the reply on its line and applies it. Nothing is sent again.
+  const replyArrivedThenSessionEnds = async (page) => {
+    await openRe(page);
+    await page.locator("#basisChatSendButton").click();
+    const arrivedFirst = arrived(await answered(page));
+    await page.locator("#basisChatCloseButton").click();
+    await settled(page);
+    await page.context().clearCookies();
+    await page.locator('button[data-side-panel="customer"]').first().click();
+    await toSignIn(page);
+    return arrivedFirst;
+  };
+  await testCase("signInKeepsTheReply:arrivedNotApplied", async (page) => {
+    const arrivedFirst = await replyArrivedThenSessionEnds(page);
+    await signInAgain(page);
+    await settled(page);
+    const view = await page.evaluate(() => state.activeAppView);
+    if (view === "quote") await run.openPanel(page, "basis");
+    if (view === "quote") await lineOf(page).click();
+    const after = await answered(page);
+    // What staff see of the reply: its card, with the line it would write.
+    const shown = await page.evaluate(() => (elements.basisChatProposal.hidden ? "" : elements.basisChatProposal.innerText.replace(/\s+/g, " ").trim()));
+    if (after.apply) await page.locator("#basisChatApplyButton").click();
+    await settled(page);
+    const applied = await page.evaluate(() => state.quoteBasisSections.flatMap((section) => section.lines || []).map((row) => row.text));
+    return { ok: arrivedFirst && view === "quote" && after.apply && shown.includes(replacement.text) && applied.includes(replacement.text),
+      detail: { view, after, shown, applied } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  await testCase("signInKeepsTheReply:arrivedAnotherPerson", async (page) => {
+    const arrivedFirst = await replyArrivedThenSessionEnds(page);
+    await signInAgain(page, "alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password");
+    await settled(page);
+    const seen = await page.evaluate(() => ({ proposal: state.basisChat.proposal, line: state.basisChat.line, view: state.activeAppView,
+      kept: Object.keys(localStorage).filter((key) => localStorage.getItem(key).includes("synthetic carpet tile - red")) }));
+    return { ok: arrivedFirst && !seen.proposal && !seen.line && seen.view === "dashboard" && !seen.kept.length, detail: { seen } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
   await testCase("signInKeepsTheReply:startRefused", async (page) => {
     await openRe(page);
     await page.context().clearCookies();

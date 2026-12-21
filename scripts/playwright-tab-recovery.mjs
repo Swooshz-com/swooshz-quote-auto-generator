@@ -431,6 +431,52 @@ const saveLineChange = async (page, lineId, tag) => {
     }
   });
 
+  // Text typed in a formatted box (Customer's client name; Quote Company's payment terms, then made bold) is saved to the
+  // server soon after with nothing else pressed, as a plain box's is. The tab is closed and the quote opened anew.
+  await scenarioStep("formattedBoxTextIsSaved", async () => {
+    const tab = await run.signedInPage();
+    const out = result.formattedBox = {};
+    try {
+      await run.buildToBasis(tab, { knownDetails: "Formatted box quote" });
+      await idle(tab);
+      const quote = (await view(tab)).quote;
+      const savedWith = (test) => tab.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/quote-sessions"
+        && test(request.postDataJSON()?.draft_state?.quoteDetails || {}), { timeout: 10000 }).then(() => true, () => false);
+      const typeInto = async (selector, text) => {
+        await tab.locator(selector).click();
+        await tab.keyboard.press("Control+A");
+        await tab.keyboard.type(text);
+      };
+      await run.openPanel(tab, "quote_company");
+      let saved = savedWith((details) => (details.quote_text?.payment_terms || []).join("|") === "Synthetic typed terms");
+      await typeInto("#paymentTermsEditor", "Synthetic typed terms");
+      out.paymentTerms = await saved;
+      saved = savedWith((details) => /<(b|strong)>Synthetic typed terms<\/(b|strong)>/.test(details.rich_text?.paymentTerms || ""));
+      await tab.locator("#paymentTermsEditor").click();
+      await tab.keyboard.press("Control+A");
+      await tab.keyboard.press("Control+B");
+      out.bold = await saved;
+      await run.openPanel(tab, "customer");
+      saved = savedWith((details) => details.client?.name === "Synthetic Typed Customer");
+      await typeInto("#clientNameEditor", "Synthetic Typed Customer");
+      out.clientName = await saved;
+      await idle(tab);
+      await tab.context().close();
+      const reopened = await run.signedInPage();
+      try {
+        await run.openDashboardQuote(reopened, quote);
+        out.reopened = await reopened.evaluate(() => ({ client: elements.clientName.value, terms: elements.paymentTerms.value,
+          bold: /<(b|strong)>/.test(document.querySelector("#paymentTermsEditor").innerHTML) }));
+      } finally {
+        await reopened.context().close();
+      }
+    } finally {
+      await tab.context().close().catch(() => {});
+    }
+    check("formattedBoxTextIsSaved", out.clientName && out.paymentTerms && out.bold && out.reopened?.client === "Synthetic Typed Customer"
+      && out.reopened.terms === "Synthetic typed terms" && out.reopened.bold, out);
+  });
+
   result.failed = failed;
   if (failed.length) throw new Error("tab recovery checks failed: " + JSON.stringify(failed));
   run.finish(result);

@@ -29,6 +29,7 @@ CHECKS = (
     'earlierBuildFilesWithoutCopyRemoved',
     'earlierBuildOtherSignInFilesPurge',
     'bootReadsNoStoredFile',
+    'formattedBoxTextIsSaved',
 )
 
 

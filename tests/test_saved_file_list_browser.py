@@ -38,6 +38,8 @@ CHECKS = {
         'aFileAddedAgainGetsItsContentBack',
         'aReadThatNeverEndsDoesNotHoldTheSave',
         'aLateAnswerIsStillUsed',
+        'aReadSlowerThanItsLimitStillSaves',
+        'aSameSizeReplacementIsNotShownElsewhere',
     ),
 }
 
