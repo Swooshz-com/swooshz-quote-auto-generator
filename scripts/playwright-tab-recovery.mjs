@@ -431,7 +431,7 @@ const saveLineChange = async (page, lineId, tag) => {
     }
   });
 
-  // Text typed in a formatted box (Customer's client name; Quote Company's payment terms, then made bold) is saved to the
+  // Text typed in a formatted box (Customer's client name; Quote Company's payment terms, then made italic) is saved to the
   // server soon after with nothing else pressed, as a plain box's is. The tab is closed and the quote opened anew.
   await scenarioStep("formattedBoxTextIsSaved", async () => {
     const tab = await run.signedInPage();
@@ -451,11 +451,11 @@ const saveLineChange = async (page, lineId, tag) => {
       let saved = savedWith((details) => (details.quote_text?.payment_terms || []).join("|") === "Synthetic typed terms");
       await typeInto("#paymentTermsEditor", "Synthetic typed terms");
       out.paymentTerms = await saved;
-      saved = savedWith((details) => /<(b|strong)>Synthetic typed terms<\/(b|strong)>/.test(details.rich_text?.paymentTerms || ""));
+      saved = savedWith((details) => /<(i|em)>Synthetic typed terms<\/(i|em)>/.test(details.rich_text?.paymentTerms || ""));
       await tab.locator("#paymentTermsEditor").click();
       await tab.keyboard.press("Control+A");
-      await tab.keyboard.press("Control+B");
-      out.bold = await saved;
+      await tab.keyboard.press("Control+I");
+      out.italic = await saved;
       await run.openPanel(tab, "customer");
       saved = savedWith((details) => details.client?.name === "Synthetic Typed Customer");
       await typeInto("#clientNameEditor", "Synthetic Typed Customer");
@@ -466,15 +466,15 @@ const saveLineChange = async (page, lineId, tag) => {
       try {
         await run.openDashboardQuote(reopened, quote);
         out.reopened = await reopened.evaluate(() => ({ client: elements.clientName.value, terms: elements.paymentTerms.value,
-          bold: /<(b|strong)>/.test(document.querySelector("#paymentTermsEditor").innerHTML) }));
+          italic: /<(i|em)>/.test(document.querySelector("#paymentTermsEditor").innerHTML) }));
       } finally {
         await reopened.context().close();
       }
     } finally {
       await tab.context().close().catch(() => {});
     }
-    check("formattedBoxTextIsSaved", out.clientName && out.paymentTerms && out.bold && out.reopened?.client === "Synthetic Typed Customer"
-      && out.reopened.terms === "Synthetic typed terms" && out.reopened.bold, out);
+    check("formattedBoxTextIsSaved", out.clientName && out.paymentTerms && out.italic && out.reopened?.client === "Synthetic Typed Customer"
+      && out.reopened.terms === "Synthetic typed terms" && out.reopened.italic, out);
   });
 
   result.failed = failed;
