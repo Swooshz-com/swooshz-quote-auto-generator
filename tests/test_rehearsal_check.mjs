@@ -136,16 +136,28 @@ test("live-readonly API contexts refuse every write before it is sent", async ()
 // A logging reverse proxy in front of the harness: what the server actually received.
 // With failReadbacks set it answers each quote readback as a fresh copy of live
 // did before its files were copied (#390 run 2, hold 3), without reaching the app.
-// With secondCopy set it serves app.js with a fault: every browser copy of the quote is
-// serialised twice (#390 hold 8).
+// With addedCode set it serves app.js with that code at its end.
+// Every browser copy of the quote is serialised twice (#390 hold 8).
 const SECOND_COPY_FAULT = `
 ;(() => { const real = saveSessionState; saveSessionState = function (...values) { real.apply(this, values); JSON.stringify(buildSessionSnapshot()); }; })();
+`;
+// A slow browser: the save due 650 ms after a new logo goes out when only the last field is left, whose words are the
+// app's own. It holds the whole quote, so going to the Dashboard has nothing more to send.
+const AUTOSAVE_WHILE_TYPING = `
+;document.querySelector("#stampLabelEditor").addEventListener("input", async () => {
+  const last = document.querySelector("#dateLabelEditor");
+  last.style.visibility = "hidden";
+  while (!state.headerLogo) await new Promise((resolve) => setTimeout(resolve, 20));
+  clearQuoteSessionDraftSaveTimer();
+  await saveQuoteSessionDraftState();
+  last.style.visibility = "";
+});
 `;
 const QUOTE_READBACK = /^\/api\/quote-sessions\/quote-[0-9a-f]{24}$/;
 async function loggingProxy(upstream) {
   const target = new URL(upstream);
   const log = [];
-  const state = { failReadbacks: false, secondCopy: false };
+  const state = { failReadbacks: false, addedCode: "" };
   const proxy = http.createServer((request, response) => {
     const route = request.url.split("?")[0];
     log.push(`${request.method} ${route}`);
@@ -154,7 +166,7 @@ async function loggingProxy(upstream) {
       response.end(JSON.stringify({ status: "error", errors: ["object_artifact_storage_unavailable"] }));
       return;
     }
-    const faulty = state.secondCopy && route.endsWith("/app.js");
+    const faulty = state.addedCode && route.endsWith("/app.js");
     const headers = faulty ? { ...request.headers, "accept-encoding": "identity", "if-none-match": "" } : request.headers;
     const forward = http.request({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers }, (reply) => {
       if (!faulty) {
@@ -165,7 +177,7 @@ async function loggingProxy(upstream) {
       const parts = [];
       reply.on("data", (part) => { parts.push(part); });
       reply.on("end", () => {
-        const body = Buffer.concat([...parts, Buffer.from(SECOND_COPY_FAULT)]);
+        const body = Buffer.concat([...parts, Buffer.from(state.addedCode)]);
         response.writeHead(reply.statusCode, { ...reply.headers, "content-length": String(body.length) });
         response.end(body);
       });
@@ -316,7 +328,9 @@ async function runAllProfiles(t, storage) {
     assert.deepEqual(live.parsed.write_requests, [{ method: "POST", path: "/login" }]);
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "live-readonly sent a write to the server");
     front.log.length = 0;
+    if (storage === "file") front.state.addedCode = AUTOSAVE_WHILE_TYPING;
     const seed = await result("seed", aiFlags);
+    front.state.addedCode = "";
     assert.ok(front.log.some((line) => line === "POST /api/settings/pricing-references"), "seed did not save the pricing reference");
     // The new pricing reference's AI enrichment is counted against the run's US$1 cap.
     assert.deepEqual(seed.parsed.ai_budget, { cap_usd: 1, spent_usd: 0.1, within_cap: true, entries: [{ label: "pricing reference enrichment", usd: 0.1, source: "fixed amount, cost not reported per quote" }] });
@@ -490,11 +504,11 @@ async function runAllProfiles(t, storage) {
       cases: [{ id: changed, reasons: ["generated"] }, { id: seed.parsed.seed.published_session_id, reasons: ["generated"] }],
     }));
     front.log.length = 0;
-    front.state.secondCopy = true;
+    front.state.addedCode = SECOND_COPY_FAULT;
     await harnessSessionSecret(harness.origin, true);
     const lockedA = await result("live-readonly", ["--manifest", manifestFile, "--download-files", "--click-budget"], "pass-a-changed-customer", { code: 1 });
     await harnessSessionSecret(harness.origin, false);
-    front.state.secondCopy = false;
+    front.state.addedCode = "";
     assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "the failed probe sent a write to the server");
     const failedSteps = lockedA.parsed.steps.filter((entry) => /^click budget on quote [0-9]+$/.test(entry.name));
     assert.deepEqual(failedSteps.map((entry) => entry.status), ["fail", "fail"], "both quotes are probed and fail");

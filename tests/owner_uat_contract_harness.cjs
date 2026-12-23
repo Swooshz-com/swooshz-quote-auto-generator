@@ -100,7 +100,7 @@ if (input.mode==='reopen') {
   const vm = require('node:vm');
   const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
-    'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'refreshLineItemsFromServer', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
+    'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'refreshLineItemsFromServer', 'requestLineItemPrices', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
     'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'mergedQuoteSessionSaveOptions',
     'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
     + '\n' + RECOVERY_ACK_STUB;
@@ -116,7 +116,7 @@ if (input.mode==='reopen') {
     }
     const c = {
       state: { quoteSessionId: 'synthetic-quote', pricingLedgerRevisions: { 'synthetic-quote': { row: 4 } },
-        pricingDraftVersion: 'a'.repeat(64), lineItems: [{ price: null }], value: 1, outputRows: [] },
+        pricingDraftVersion: 'a'.repeat(64), lineItems: [{ price: null }], value: 1, outputRows: [], originalOutputRows: [] },
       quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
       browserRecoveryEpoch: 0,
       blockedOutputDraftSaveOptions: null, blocked: false, quoteSaveConflict,
@@ -130,8 +130,8 @@ if (input.mode==='reopen') {
       isPlainObject: value => Boolean(value && typeof value === 'object'),
       normalizeLineItem: row => row, retainExcludedBasisPricingRows: rows => rows,
       pricingAuthorityPrice: authority => authority?.price ?? null,
-      pendingPricingSelections: () => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
-        expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }],
+      pendingPricingSelections: (asks = () => true) => [{ source_basis_line_id: 'row', catalog_item_id: 'item',
+        expected_revision: c.state.pricingLedgerRevisions['synthetic-quote'].row }].filter(asks),
       buildLineItemNormalizePayload: () => ({ draft: c.state.value, line_items: [{ source_basis_line_id: 'row' }] }),
       saveCurrentQuoteSession: async options => {
         writes.push({ draft: options.draftState.value, generated: options.quoteGenerated });
@@ -393,8 +393,8 @@ if (input.mode==='reopen') {
   assert.strictEqual(admittedOutputPrice('0'),0);
   assert.strictEqual(admittedOutputPrice('10000000000000000000000'),1e22);
   assert.strictEqual(admittedOutputPrice('0.10000000000000000000'),.1);
-  assert.strictEqual(quoteAmountValue(roundCommercialCents(3*1.01),1.37),4.15);
-  assert.strictEqual(roundCommercialCents(.1*1.15),.11);
+  assert.strictEqual(quoteAmountValue(roundCommercialCents(3,1.01),1.37),4.15);
+  assert.strictEqual(roundCommercialCents(.1,1.15),.12);
   console.log(JSON.stringify(state.outputRows[0]));
 } else if (input.mode==='alignment') {
   const sectionTitleKey=(value)=>String(value||'').toLowerCase();

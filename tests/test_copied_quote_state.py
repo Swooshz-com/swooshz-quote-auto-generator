@@ -117,6 +117,17 @@ class CopiedQuoteStateTest(unittest.TestCase):
             "included": [output("q-source", "included", **included), output("q-copy", "", **included)],
         }), {"typed price": status, "included": status})
 
+    def test_the_row_kept_for_a_line_out_of_output_is_compared_without_its_price(self):
+        # #445: a copy dropped these rows, so a line X'd and ticked back in was gone from it without a word.
+        shown = {"source_basis_line_id": "line-1", "status": "matched"}
+        kept = {"source_basis_line_id": "line-2", "description": "Synthetic chair", "status": "matched",
+                "catalog_unit_price": 6, "pricing_authority": {"variant": "catalog"}}
+        bare = {"source_basis_line_id": "line-2", "description": "Synthetic chair", "status": "unmatched"}
+        copied = lambda *rows: [quote("q-source", outputRows=[shown], lineItems=[shown, kept]),
+                                quote("q-copy", outputRows=[shown], lineItems=[shown, *rows])]
+        found = self.differences({"kept": copied(bare), "dropped": copied(), "reworded": copied({**bare, "description": "Chair"})})
+        self.assertEqual(found, {"kept": [], "dropped": ["draft_state.lineItems"], "reworded": ["draft_state.lineItems[1].description"]})
+
     def test_copy_names_the_pricing_reference_its_source_was_analysed_against(self):
         source = quote("q-source", originalAnalysisSnapshot={"pricing_analysis_seal": {"reference": {"id": "ref-1"}}})
         found = self.differences({

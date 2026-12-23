@@ -109,6 +109,7 @@ const CUSTOMER = "Rehearsal Synthetic Customer";
 const PROJECT = "Rehearsal Synthetic Exhibition";
 const COMPANY = "Rehearsal Synthetic Fabrication";
 const SIGNATORY = "Rehearsal Signatory";
+const STAMP_LABEL = "Company stamp";
 // The app limits quote saves per client over a rolling window (the server's
 // RATE_LIMIT_WINDOW_SECONDS, sent back as Retry-After). One quote's whole flow
 // fits in a window, so a run starts another quote only once its own earlier
@@ -634,6 +635,7 @@ async function createQuoteDraft(run, images, projectNumber) {
   }
   await freshPage(run);
   const page = run.page;
+  const start = run.trace.sequence;
   await openDashboard(run);
   await page.locator("#newQuoteButton").click();
   await page.locator("#imageIntake").waitFor({ state: "visible", timeout: 15000 });
@@ -665,14 +667,16 @@ async function createQuoteDraft(run, images, projectNumber) {
     ["#headerDetailsEditor", "Rehearsal Synthetic | Singapore"], ["#quoteCompanyNameEditor", COMPANY],
     ["#acceptanceTextEditor", "Synthetic approval for testing"], ["#companySignatoryEditor", SIGNATORY],
     ["#companyTitleEditor", "Project Manager"], ["#companyDateLabelEditor", "Date:"],
-    ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"],
+    ["#personLabelEditor", "Name:"], ["#stampLabelEditor", STAMP_LABEL], ["#dateLabelEditor", "Date:"],
   ]) await page.locator(selector).fill(value);
   const before = run.trace.sequence;
   await page.locator("#topbarBrandButton").click();
   await page.locator("#quoteDashboardPanel.is-active").waitFor({ state: "visible", timeout: 20000 }).catch(async (error) => {
     throw new Error(`${error.message.split("\n")[0]} ${await dashboardBlockReason(run, before)}`);
   });
-  const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > before && item.status === 200
+  // The page opens the dashboard only once the whole quote is saved. On a slow browser the save that follows the logo may have
+  // sent it all before the click, which then sends nothing: any save of this quote counts, and the server says what it holds.
+  const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > start && item.status === 200
     && item.body?.quote_session?.session_id
     && item.payload?.draft_state?.quoteDetails?.company?.name === COMPANY
     && item.payload?.draft_state?.quoteDetails?.signature?.company_signatory === SIGNATORY
@@ -680,6 +684,9 @@ async function createQuoteDraft(run, images, projectNumber) {
   const sessionId = saved.body.quote_session.session_id;
   const readback = await quoteSession(run, sessionId);
   assert(readback.customer_summary?.customer_name === CUSTOMER, "The new quote lost its customer details.");
+  const { company = {}, signature = {}, quote_text: words = {} } = readback.draft_state?.quoteDetails || {};
+  assert(company.name === COMPANY && signature.company_signatory === SIGNATORY && words.stamp_label === STAMP_LABEL,
+    "The new quote lost its company details.");
   return sessionId;
 }
 

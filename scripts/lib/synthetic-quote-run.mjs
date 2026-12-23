@@ -199,8 +199,21 @@ export class SyntheticQuoteRun {
   }
 
   // While true, the server saves quotes as it did before PDFs had a page limit.
-  async beforePdfPageLimit(on) {
-    const flag = path.join(this.runRoot, "before-pdf-page-limit");
+  beforePdfPageLimit(on) {
+    return this.asBefore("pdf-page-limit", on);
+  }
+
+  // Quotes as they were saved before half a cent rounded up, for as long as this is true and in this page for good.
+  async beforeExactCents(on, page) {
+    await this.asBefore("exact-cents", on);
+    await page?.evaluate(() => {
+      const exact = roundCommercialCents;
+      roundCommercialCents = (value, multiplier = 1) => exact(Number(value) * Number(multiplier));
+    });
+  }
+
+  async asBefore(change, on) {
+    const flag = path.join(this.runRoot, "before-" + change);
     await (on ? fs.writeFile(flag, "") : fs.rm(flag));
   }
 

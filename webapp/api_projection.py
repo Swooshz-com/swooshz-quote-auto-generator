@@ -14,11 +14,12 @@ Standard library only.
 from __future__ import annotations
 
 import copy
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 import re
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
+from scripts.commercial_amounts import half_up_cents
 from webapp.ai_response_contracts import DRAFT_SYNTHESIS, Field, ResponseContract
 from webapp.api_catalogue import AUDIENCES, FORBIDDEN_FIELDS
 from webapp.quote_outcome import BUCKETS, PRICE_STATUSES, caller_line_view
@@ -256,9 +257,8 @@ VIEWS = views()
 # Money (#334 Gap A): the caller's estimate money, read from the #334 quote outcome. Decimal only.
 UNRESOLVED_DISPLAY = "price to be discussed"
 KNOWN_SUBTOTAL_LABEL = "Known-priced subtotal; excludes unresolved items and tax"
-# The generator rounds every amount to cents (`round_commercial_cents`); the estimate says the same.
+# Amounts are rounded as everywhere in the app, to the cent.
 MONEY_PLACES = 2
-_QUANTUM = Decimal(1).scaleb(-MONEY_PLACES)
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _TAX_RATE = re.compile(r"(0(\.[0-9]+)?|1(\.0+)?)")
 
@@ -272,7 +272,7 @@ def _decimal(value) -> Decimal | None:
 
 
 def _money(value: Decimal) -> str:
-    return str(value.quantize(_QUANTUM, rounding=ROUND_HALF_UP))
+    return str(half_up_cents(value))
 
 
 def _unresolved() -> dict:
@@ -304,11 +304,11 @@ def _line_money(entry: dict | None, row: dict, currency_ok: bool) -> tuple[dict,
                                              or quantity != _decimal(entry["quantity"])):
         status = "unresolved"
     unit_price = Decimal(0) if status == "included" else _decimal(entry["unit_price"])
-    if status == "priced" and (not currency_ok or unit_price is None or unit_price != unit_price.quantize(_QUANTUM)):
+    if status == "priced" and (not currency_ok or unit_price is None or unit_price != half_up_cents(unit_price)):
         status = "unresolved"
     if status not in ("priced", "included"):
         return {**line, "price_status": status, "price": _unresolved()}, None
-    amount = (quantity * unit_price).quantize(_QUANTUM, rounding=ROUND_HALF_UP)
+    amount = half_up_cents(quantity * unit_price)
     return {**line, "price": {"status": "priced", "unit_price": _money(unit_price), "amount": _money(amount)}}, amount
 
 
@@ -343,7 +343,7 @@ def estimate_money(outcome: dict, rows: list, *, currency: str, tax: dict | None
     complete = not unresolved
     tax_amount = None
     if complete and tax is not None:
-        tax_amount = (known * Decimal(tax["rate"])).quantize(_QUANTUM, rounding=ROUND_HALF_UP)
+        tax_amount = half_up_cents(known * Decimal(tax["rate"]))
     return {
         "currency": currency,
         "currency_decimal_places": MONEY_PLACES,

@@ -7,14 +7,15 @@
 // - Files (owner answer B3, INT-SQAG-202611270008): the copy has no Excel or PDF until Generate.
 // - Prices are granted by the server for the copy itself (PR 454): its ledger is its own, and only rows in its
 //   Output are priced. Its Reset rows, the rows Output was first built from and the Output that waits for the next
-//   Confirm (heldOutput) keep their rows and wording without the source's prices. The source keeps a line item for each
-//   line X'd in Quote Basis; the copy keeps none, so un-X'ing that line on the copy asks for a price
-//   (INT-SQAG-202612020003). A copy of a quote that never reached Output has no prices until its own Confirm. A row's
+//   Confirm (heldOutput) keep their rows and wording without the source's prices, and so does the line item kept for each
+//   line X'd in Quote Basis (INT-SQAG-202612020003): ticked on the copy, its next Confirm prices the line afresh. A
+//   copy of a quote that never reached Output has no prices until its own Confirm. A row's
 //   status says how its price was set and is compared everywhere, with one change the copy is meant to have: a row
 //   without its source's catalogue price reads "unmatched" (as Duplicate marks it).
 // - The server's receipts for a row with no catalogue match (deferred_pricing, unmatched_pricing_offer) are signed for
 //   the quote they were issued to: the copy holds one of its own wherever its source does, and never its source's.
-// - The analysis' seal stays with the source; the copy notes the pricing reference that seal names.
+// - The analysis' seal stays with the source; the copy notes the pricing reference that seal names, and which lines its
+//   source held at their catalogue price, so Quote Basis shows them in the same group until its Confirm.
 // - A row set to Included has no price: its price mode is compared, and the numbers and label the page leaves on it until
 //   the quote is reopened are not.
 // - A row staff re-worded and have not priced again keeps the numbers of its ended price in the source's record, where
@@ -31,7 +32,7 @@ const SKIPPED = new Set([
   "status.draft_modified", "draft_state.downloadFile", "draft_state.pdfFile", "draft_state.downloadFileRevision",
   "draft_state.pdfFileRevision",
   "pricing_ledger", "draft_state.originalAnalysisSnapshot.pricing_analysis_seal",
-  "draft_state.originalAnalysisSnapshot.pricing_reference",
+  "draft_state.originalAnalysisSnapshot.pricing_reference", "draft_state.originalAnalysisSnapshot.copied_matches",
 ]);
 // Rows that keep their rows and wording in the copy, without the source's prices.
 const UNPRICED_ROWS = new Set(["draft_state.originalOutputRows", "draft_state.pricingMatches",
@@ -81,9 +82,11 @@ export function copiedQuoteStateDifferences(source, copy) {
       a = withoutPrices(a);
       b = withoutPrices(b);
     } else if (path === "draft_state.lineItems" && sourceOutput.size) {
-      // The kept rows of lines X'd in Quote Basis hold the source's prices; the copy's line items are its Output rows.
-      a = Array.isArray(a) ? a.filter((row) => sourceOutput.has(String(row?.source_basis_line_id || ""))) : a;
-      b = Array.isArray(b) ? b.filter((row) => copyOutput.has(String(row?.source_basis_line_id || ""))) : b;
+      // The kept rows of lines X'd in Quote Basis hold the source's prices, and the copy's hold none.
+      const kept = (rows, output) => (Array.isArray(rows)
+        ? rows.map((row) => (output.has(String(row?.source_basis_line_id || "")) ? row : withoutPrices([row])[0])) : rows);
+      a = kept(a, sourceOutput);
+      b = kept(b, copyOutput);
     } else if (path === "draft_state.lineItems") {
       // Before Output nothing in the copy is priced yet: Confirm prices it.
       a = withoutPrices(a);

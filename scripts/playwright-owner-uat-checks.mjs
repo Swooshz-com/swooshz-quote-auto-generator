@@ -143,9 +143,9 @@ export async function verifyOwnerUatChecks(page, sessionId, outputDir) {
     } finally {state.pricingReferenceId=prior.id;state.pricingReferenceSource=prior.source;state.pricingReferences=prior.references;setQuoteCurrencyControls(prior.currency);elements.quoteExchangeRate.value=prior.fx;}
   },predecessor);
   assert.equal(legacy.mode,'reference');assert.equal(legacy.tag,undefined);assert.equal(legacy.price,1);assert.equal(legacy.amount,'4.00');
-  // R08 uses actual production math; no unit-first or arbitrary-decimal rewrite.
-  const math=await page.evaluate(()=>({line:quoteAmountValue(roundCommercialCents(3*1.01),1.37),unit:quoteAmountValue(1.01,1.37),edge:roundCommercialCents(.1*1.15)}));
-  assert.deepEqual(math,{line:4.15,unit:1.38,edge:.11});
+  // R08 uses actual production math, line first; 0.1 x 1.15 is exactly half a cent and rounds up.
+  const math=await page.evaluate(()=>({line:quoteAmountValue(roundCommercialCents(3,1.01),1.37),unit:quoteAmountValue(1.01,1.37),edge:roundCommercialCents(.1,1.15)}));
+  assert.deepEqual(math,{line:4.15,unit:1.38,edge:.12});
   const headings=await page.locator('.output-match-table thead th').allTextContents();
   assert.equal(headings[4],'Reference price SGD');assert.equal(headings[5],'FX AUD per SGD');assert.equal(headings[6],'Quoted unit price AUD');
   // R09 actual text bounds must remain inside every desktop heading cell.
