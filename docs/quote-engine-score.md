@@ -63,8 +63,8 @@ through each job, and only their yes turns its `owner_confirmed` to `true`. Then
 
     python ../../../scripts/score_quote_engine.py --reference pricing-reference.json --labels scope.json mapped.json confirmed.json
 
-If it prints a line that starts `Still open` or `Nobody could size these`, go through
-[those places](#objects-nobody-can-size-or-settle) before step 5.
+If it prints a line that starts `Still open`, `Nobody could size these` or `No object to be quoted has a row`, go
+through [those places](#objects-nobody-can-size-or-settle) before step 5.
 
 **5. Post the digest, then run the engines.** Post the `confirmed labels` digest the last command showed as a
 comment on this repository's GitHub issue "Better price-reference matching in the AI analysis, with exhibition trade know-how (curved from straight)",
@@ -132,7 +132,14 @@ prices from it: when no row fits, the answer is `no_row`, not `uncertain`. If it
 yet. Ask the owner how that object is to be read, and write down the answer with the digest. The scorer does not
 choose.
 
-An object staff kept out (`"excluded": true`) needs neither, unless one line could be for it and a like object to be
+**No row for anything in a job.** A line that starts `No object to be quoted has a row of its own` names the jobs where
+every object is listed and settled, and none of them is `direct` or `alternatives`. Such a job adds nothing to
+`covered_matched`, `missed`, `left_out_with_match` and `unpriced_with_match`, for either engine: they stay `measured`
+over the other jobs, and `quotes` beside each says how many those are. The same holds for `abstained` without a `no_row`
+object, and for `derivation_unpriced` without a `derivation_only` one. The job still counts in the figures about every
+object, such as `left_out` and the sizes. With none in any job the figure is `not_measured`.
+
+An object staff kept out (`"excluded": true`) needs no size and no settled row, unless one line could be for it and a like object to be
 quoted: then give both a size.
 
 ## The label files
@@ -200,8 +207,9 @@ those figures read `partly_measured` and prove no target.
 
 Each figure has a `status`, a `count` out of `of`, and a percentage rounded down.
 
-- `measured`: every label the figure rests on is settled, and every job is in it. For `quantity_agrees` and
-  `unit_agrees` that is every job with a size to compare.
+- `measured`: every label the figure rests on is settled, and every job is in it that has something to count: for
+  `quantity_agrees` and `unit_agrees` a size to compare, and for `covered_matched` and the other figures about one kind
+  of label such a label ([which jobs are not in them](#objects-nobody-can-size-or-settle)).
 - `partly_measured`: some labels are undecided or unlisted, some jobs are not in it, or there are no links. It
   proves no target.
 - `not_measured`: unknown. It holds nulls, never zero.
@@ -271,40 +279,51 @@ several objects. For example:
   24 could be one wall in two lines, or two walls read short;
 - 16 and 8 for a wall of 24 and a like one kept out could be either;
 - 36 and 5 for walls of 24 and 12: both walls and a line too many, or a wrong size for each;
+- 8, 20 and 8 for walls of 24, 12 and 30: three walls of a wrong size, or exactly the 24 and the 12 in three lines, with
+  the 30 left out;
+- 30 and 15 for a wall of 30 and one of 60 kept out, where the row of the 15 is right for the 30, or may be because the
+  30 is `uncertain`, and not for the 60: the 30 charged twice, or the 60 quoted with a wrong row;
 - objects with different rows that nobody sized could have their rows the wrong way round.
 
 A line left over that has the size of an object it names, in that object's unit, is on top of that object: 12, 12, 10 and
 10 for walls of 12 and 10 charge both walls twice. Any other line left over could be on top of every object it names, so
-the scorer asks unless the same number of sizes, and of units, is right whichever it is: with 13 instead of the second 10,
-one wall is charged three times or both twice. Where it is the same, the line goes on the first of those objects in an order
+the scorer asks unless the same number of sizes, and of units, is right whichever it is, and unless it is the same whether
+the list then holds a row on an `uncertain` object, which nobody can judge: with 13 instead of the second 10, one wall is
+charged three times or both twice. Where it is the same, the line goes on the first of those objects in an order
 of the scorer's own, never the order you listed them in. Which one can move `duplicated_lines`, `unpriced_with_match`,
 `excluded_scope_matches`, `abstained`, `derivation_unpriced` and `unjudged_matches`, and which object, and which of its
-lines, a `to_check` entry such as `wrong_size` names. No gate figure's count depends on it, but where one of those objects
-is `uncertain` it can decide whether `wrong_matches` is measured or only partly measured. For a wall of 10 and one nobody sized, quoted 10 with its right row and 13 and 12 with wrong
-ones, the line too many is a duplicate on the wall of 10 and only a `possible_duplicate` on the other. Name its object to
-settle it. A 12 lot has no wall's size, so beside 10 sqm and 13 lot for walls of 12 and
+lines, a `to_check` entry such as `wrong_size` names. It never changes a gate figure that is `measured`, or whether one is.
+Where one of those objects is `uncertain` and `wrong_matches` is not `measured`, it can decide whether that is partly measured
+or not measured, and how many rows it is out of; neither answers a gate. For a wall of 10 and one nobody sized, quoted 10
+with its right row and 13 and 12 with wrong ones, the line too many is a duplicate on the wall of 10 and only a
+`possible_duplicate` on the other. Name its object to settle it. A 12 lot has no wall's size, so beside 10 sqm and 13 lot for walls of 12 and
 10 sqm it is asked about too. It also asks where a line beside it that names other objects too could take its place. And it refuses a list
 that holds too many different sizes to try them all. About twelve that all differ and fit take a few seconds; round
 numbers that also add up to each other reach the limit sooner.
 
 Where each line names one object, the scorer takes your word for it, apart from a line that quotes enough for a like
 object too (step 6). Naming one object per line, with `only_these` where a line is for several, always works.
-The scorer picks without asking in seven places only:
+The scorer picks without asking in eight places only:
 
 - a like object staff want goes before one they kept out;
 - of two lines of an object's size, the one with a right row goes first;
 - a line left over that has an object's size, in its unit, is on top of that object, even when it could be another one read wrong;
 - a line of an object's size goes on an object of that size before a line that fits nothing: 5, 5 and 6 for two walls of 5
   are both walls with the 6 on top of one, not one wall charged twice and the other quoted as 6;
-- a line that fits nothing goes on a like object staff kept out that has no line, not on top of one they want: 30 and 15 for
-  a wall of 30 and one of 60 kept out are the 30 right and the 60 quoted as 15, not the 30 charged twice. Such a line
-  changes no figure of the wall staff want; with a right row it counts in `excluded_scope_matches`, so where that is above
-  0, look at those lines in the quote;
+- a line that fits nothing goes on an object staff kept out that has no line, not on top of one they want, unless its row is
+  right for one they want, or may be because that one is `uncertain`, and not for that object (then the scorer asks). 30
+  and 15 for a wall of 30 and a like one of 60 kept out are the 30 right and the 60 quoted as 15, not the 30 charged twice.
+  Such a line changes no figure of the wall staff want; with a right row it counts in `excluded_scope_matches`, so where that
+  is above 0, look at those lines in the quote;
+- lines that fit nothing but together are exactly some of their objects, not all, and no fewer objects than lines, keep a
+  wrong size each: 20, 16 and 9 for walls of 24, 12 and 30 are three wrong sizes, although the 20 and the 16 are the 24 and
+  the 12 in total. Read as that total, the quote would leave no more objects out, and sizes that add up by chance are
+  common in a long list;
 - a line left over that could be on top of several objects, where no size or unit depends on which, goes on the first of
   them in the scorer's own order: `duplicated_lines`, `unpriced_with_match`, `excluded_scope_matches`, `abstained`,
   `derivation_unpriced` and `unjudged_matches` can depend on that, and so can which object, and which of its lines, a
-  `to_check` entry names; no gate figure's count does, but with an `uncertain` object it can decide whether
-  `wrong_matches` is measured;
+  `to_check` entry names; a gate figure that is `measured` does not, nor whether one is. With an `uncertain` object it can
+  decide whether a `wrong_matches` that is not `measured` is partly measured or not measured, and how many rows it is out of;
 - without links the rows are compared as a set, which never counts for a gate.
 
 **Sizes.** A size is right when the lines that are right for the object hold exactly it; when none is right, when all
