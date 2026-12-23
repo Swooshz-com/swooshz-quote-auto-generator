@@ -25210,6 +25210,7 @@ function extractFunction(name) {
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
+const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
@@ -29113,7 +29114,7 @@ const constantSource = constantNames.map(name => {
 const window = { clearTimeout, setTimeout, crypto: { getRandomValues: bytes => bytes.fill(17) } };
 let browserRecoveryEpoch = 0;
 // This page's tab id (#209): its recovery records and stored files carry it.
-const browserTabRecovery = { id: "b".repeat(32), key: name => `${name}:${"b".repeat(32)}` };
+const browserTabRecovery = { id: "b".repeat(32), touch: () => {}, key: name => `${name}:${"b".repeat(32)}` };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;

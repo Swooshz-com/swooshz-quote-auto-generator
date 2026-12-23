@@ -29,7 +29,6 @@ const typeCustomer = async (page, name) => {
 const savedQuote = async (id) => (await run.record(id)).draft_state;
 const quoteId = (page) => page.evaluate(() => state.quoteSessionId);
 const onlyPosts = (handler) => (route) => (route.request().method() === "POST" ? handler(route) : route.fallback());
-const booted = (page) => page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
 // A quote with its lines ticked and saved: the ticks go to the server with the step staff leave.
 const savedQuoteReady = async (page) => {
   await cases.quoteReady(page);
@@ -37,14 +36,7 @@ const savedQuoteReady = async (page) => {
   await settled(page);
   await run.openPanel(page, "basis");
 };
-// Another tab of the same browser.
-const otherTab = async (page) => {
-  const tab = await page.context().newPage();
-  tab.on("pageerror", (error) => run.pageErrors.push(error.message));
-  await tab.goto(run.server.baseUrl);
-  await booted(tab);
-  return tab;
-};
+const otherTab = (page) => LogoutPage.otherWindow(run, page);
 
 async function saving() {
   await testCase("nothingUnsavedAsksNothing", async (page) => {
@@ -201,6 +193,34 @@ async function aiWork() {
     const after = await outcome(page);
     return { ok: logout.asks(asked, ANALYSIS) && cancelled.signedIn && !logout.posts && basisArrived(after), detail: { asked, cancelled, after } };
   });
+
+  // Re-Analyse on a quote that has its lines: Cancel lets it finish; Log out anyway leaves the quote as it was saved.
+  await testCase("aRunningReAnalysisIsAsked", async (page) => {
+    const logout = new LogoutPage(page);
+    await savedQuoteReady(page);
+    const id = await quoteId(page);
+    const running = async () => {
+      const release = await cases.holdStatus(page);
+      await cases.reAnalyse(page);
+      await page.waitForFunction(() => state.activeJob?.phase === "running" && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
+      return release;
+    };
+    const release = await running();
+    const asked = await logout.press();
+    await logout.cancel();
+    const cancelled = await logout.stays();
+    release();
+    await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+    await settled(page);
+    const after = await outcome(page);
+    const lines = async () => (await savedQuote(id)).quoteBasisSections.flatMap((section) => section.lines).length;
+    const before = await lines();
+    await running();
+    const again = await logout.press();
+    await logout.anyway();
+    return { ok: logout.asks(asked, ANALYSIS) && cancelled.signedIn && basisArrived(after) && logout.asks(again, ANALYSIS) && before > 0 && await lines() === before
+      && !(await logout.leftBehind()).length, detail: { asked, cancelled, after, again, before, lines: await lines() } };
+  }, { expectedStarts: 3 });
 
   // The answer arrives while the question is open: it is saved, not lost, although staff said yes to losing it.
   await testCase("anAnalysisThatEndsMeanwhileIsSaved", async (page) => {

@@ -17,6 +17,7 @@ CHECKS = (
     'aPriceStaffAreStillTypingIsAsked',
     'aNewQuoteOnUploadIsAsked',
     'aRunningAnalysisIsAsked',
+    'aRunningReAnalysisIsAsked',
     'anAnalysisThatEndsMeanwhileIsSaved',
     'aReMessageBeingAnsweredIsAsked',
     'aChangeThatHadToWaitIsSaved',

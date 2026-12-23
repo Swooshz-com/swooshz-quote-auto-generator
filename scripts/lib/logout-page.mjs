@@ -92,6 +92,19 @@ export class LogoutPage {
 
   async signInAgain(baseUrl) {
     await signIn(this.page, baseUrl);
-    await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+    await LogoutPage.booted(this.page);
+  }
+
+  static booted(page) {
+    return page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+  }
+
+  // Another window of the same browser, on its Dashboard.
+  static async otherWindow(run, page) {
+    const other = await page.context().newPage();
+    other.on("pageerror", (error) => run.pageErrors.push(error.message));
+    await other.goto(run.server.baseUrl);
+    await LogoutPage.booted(other);
+    return other;
   }
 }
