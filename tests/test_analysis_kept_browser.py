@@ -16,6 +16,8 @@ CHECKS = (
     'questionsOnlyNextAsksNothing:sameTab',
     'questionsOnlyNextAsksNothing:refreshed',
     'questionsOnlyNextAsksNothing:openedElsewhere',
+    'questionsOnlyNextAsksNothing:longFileNameElsewhere',
+    'questionsOnlyNextAsksNothing:longFileNameRefreshed',
     'questionsOnlyNextAsksNothing:reAnalysedWithAnAddedFile',
     'questionsOnlyNextAsksNothing:fileAddedIsAsked',
     'questionsFileListStaysWithThem:nextQuote',
