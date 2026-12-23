@@ -1,7 +1,7 @@
 """Read-only coverage declarations and command selection, using only stdlib.
 
 `Validate app` is split into four work jobs (checks and browser smokes, quote
-flow browser tests, Python tests in legs, rehearsal check) and one gate job that
+flow browser tests in legs, Python tests in legs, rehearsal check) and one gate job that
 keeps the `Validate app` name. This contract pins that layout: the workflow header and the five jobs must
 equal `tests/fixtures/ci-validate-jobs.yml` (action pins may move to a new full
 commit SHA of the same action), every test step must match the coverage tables
@@ -23,6 +23,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PINNED = ROOT / 'tests/fixtures/ci-validate-jobs.yml'
 PREREQUISITES = "${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}"
+# A browser suite that is not split runs in the first leg of the quote flow job only.
+FIRST_LEG = "${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' && matrix.shard == 1 }}"
+STEP_CONDITIONS = {'prerequisites': PREREQUISITES, 'prerequisites, leg 1 only': FIRST_LEG}
 JOB_CONDITION = (
     "${{ !cancelled() && needs.secret-scan.result == 'success' "
     "&& needs.dependency-audit.result == 'success' }}"
@@ -63,7 +66,7 @@ def diagnostics_step(step, artifact):
 
 DIAGNOSTICS_STEP = diagnostics_step('Upload browser smoke diagnostics', 'browser-smoke-diagnostics')
 DIAGNOSTICS = {'validate-checks': DIAGNOSTICS_STEP,
-               'validate-flows': diagnostics_step('Upload browser test diagnostics', 'browser-flow-diagnostics')}
+               'validate-flows': diagnostics_step('Upload browser test diagnostics', 'browser-flow-diagnostics-${{ matrix.shard }}')}
 
 
 def wait_command_step(job_set):
@@ -80,6 +83,13 @@ MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1)) + 
 SHORT_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS)) + ']'
 LONG_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 2)) + ']'
 GAPPED_MATRIX = 'shard: [' + ', '.join(str(number) for number in range(1, LEGS + 1) if number != LEGS - 1) + ']'
+# The quote flow job deals the scenarios of one script to its legs (planLegs in scripts/lib/scenario-legs.mjs).
+FLOW_SCRIPT = ROOT / 'scripts/e2e-quote-flow.mjs'
+FLOW_COMMAND = 'npm run playwright:e2e-quote-flow -- --shard ${{{{ matrix.shard }}}} --of {legs}'
+FLOW_LEGS = 2
+FLOW_MATRIX = '        shard: [1, 2]\n'
+# Everything a quote flow leg does besides its suites: about 100 s, and 200 s when the package server is slow.
+FLOW_SETUP_SECONDS = 200
 COMMON_STEPS = (
     'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
     'Provision hosted LibreOffice and fonts',
@@ -184,6 +194,30 @@ def check_wait_command(job, job_set):
     return needs
 
 
+def matrix_legs(job, name):
+    """How many legs a split job has: one matrix of shards 1 to N, which its check name repeats."""
+    matrix = re.findall(r'^    strategy:\n      fail-fast: false\n      matrix:\n        shard: \[([\d, ]+)\]\n', job, re.M)
+    if len(matrix) != 1:
+        raise ValueError(f'Expected exactly one matrix with fail-fast off: {name}')
+    legs = [int(value) for value in matrix[0].split(',')]
+    if len(legs) < 2 or legs != list(range(1, len(legs) + 1)):
+        raise ValueError(f'Legs must be numbered 1 to N: {name}')
+    # Each leg's check name says how many legs there are, so a stale count cannot mislead.
+    if f'    name: "Validate app: {name} (${{{{ matrix.shard }}}}/{len(legs)})"\n' not in job:
+        raise ValueError(f'The job name must give the number of legs: {name}')
+    return len(legs)
+
+
+def check_scenario_legs(names, legs):
+    """The legs together run every scenario of the script exactly once, and each leg runs some."""
+    dealt = [name for leg in legs for name in leg]
+    if not names or not all(legs):
+        raise ValueError('A quote flow leg has no scenario')
+    if sorted(dealt) != sorted(names):
+        raise ValueError('Every quote flow scenario must run in exactly one leg: '
+                         f'{sorted(name for name in {*names, *dealt} if dealt.count(name) != names.count(name))}')
+
+
 def validate_commands(document, workflow, package, pinned=None):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     header, jobs = split_workflow(workflow)
@@ -242,27 +276,26 @@ def validate_commands(document, workflow, package, pinned=None):
                 'Install Python dependencies', ''):
             raise ValueError(f'Missing application dependencies: {name}')
 
-    # Python tests: one matrix of legs 1..N, the leg command and the gate's check agree on N.
-    matrix = re.findall(r'^    strategy:\n      fail-fast: false\n      matrix:\n        shard: \[([\d, ]+)\]\n',
-                        jobs['validate-python'], re.M)
-    if len(matrix) != 1 or any('strategy:' in jobs[name] for name in FAMILY if name != 'validate-python'):
-        raise ValueError('Expected exactly one Python test matrix with fail-fast off')
-    legs = [int(value) for value in matrix[0].split(',')]
-    if len(legs) < 2 or legs != list(range(1, len(legs) + 1)):
-        raise ValueError('Python test legs must be numbered 1 to N')
-    # Each leg's check name says how many legs there are, so a stale count cannot mislead.
-    if f'    name: "Validate app: Python tests (${{{{ matrix.shard }}}}/{len(legs)})"\n' not in jobs['validate-python']:
-        raise ValueError('The Python test job name must give the number of legs')
+    # Two jobs run in legs 1..N; each leg's command (and the gate's check) agrees with its matrix on N.
+    if any('strategy:' in jobs[name] for name in FAMILY if name not in ('validate-flows', 'validate-python')):
+        raise ValueError('Only the quote flow and Python test jobs may have a matrix')
+    legs = matrix_legs(jobs['validate-python'], 'Python tests')
+    flow_command = FLOW_COMMAND.format(legs=matrix_legs(jobs['validate-flows'], 'quote flow browser tests'))
 
     declarations = table(document, 'ci', ('Job', 'Step', 'Command', 'Scope', 'Condition'), key=2)
-    required = {('validate-python', 'Run Python tests', LEG_COMMAND.format(legs=len(legs))),
-                (GATE_JOB, 'Check every discovered Python test ran exactly once', GATE_COMMAND.format(legs=len(legs))),
+    required = {('validate-python', 'Run Python tests', LEG_COMMAND.format(legs=legs)),
+                (GATE_JOB, 'Check every discovered Python test ran exactly once', GATE_COMMAND.format(legs=legs)),
                 ('validate-rehearsal', 'Run redeploy rehearsal check against a local synthetic server',
-                 'npm run playwright:rehearsal-check')}
+                 'npm run playwright:rehearsal-check'),
+                ('validate-flows', 'Run end-to-end quote flow in database mode', flow_command)}
     if not required <= {row[:3] for row in declarations}:
-        raise ValueError('Missing complete Python leg, exactly-once check or rehearsal check')
+        raise ValueError('Missing complete Python leg, exactly-once check, rehearsal check or quote flow leg')
     if {row[0] for row in declarations} - set(FAMILY):
         raise ValueError('A declared test step names a job outside Validate app')
+    # In the quote flow job only the split command runs in every leg; any other suite would run once per leg.
+    if any((row[4] == 'prerequisites, leg 1 only') != (row[0] == 'validate-flows' and row[2] != flow_command)
+           for row in declarations):
+        raise ValueError('A suite that is not split must run in leg 1 of the quote flow job only')
     commands = []
     prerequisite = '        id: runtime_prerequisites\n'
     for name in FAMILY:
@@ -274,11 +307,11 @@ def validate_commands(document, workflow, package, pinned=None):
         order = list(blocks)
         for _, step, command, scope, condition in rows:
             expected = f'      - name: {step}\n'
-            if condition == 'prerequisites':
+            if condition in STEP_CONDITIONS:
                 owners = [other for other, block in blocks.items() if prerequisite in block]
                 if len(owners) != 1 or order.index(owners[0]) > order.index(step):
                     raise ValueError('Browser prerequisite must run once, before the browser suite')
-                expected += f'        if: {PREREQUISITES}\n'
+                expected += f'        if: {STEP_CONDITIONS[condition]}\n'
             elif condition != 'none':
                 raise ValueError('Unknown step condition')
             if scope != 'none':
@@ -429,6 +462,15 @@ class CoverageMatrixTests(unittest.TestCase):
             ('permissions:\n  contents: read\n', 'permissions:\n  contents: read\ndefaults:\n  run:\n    shell: bash {0}\n'),
             ("  cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') && github.event.action != 'edited' }}\n",
              '  cancel-in-progress: true\n'),
+            # The quote flow legs: a leg missing, added or run twice, a stale count, a narrowed or doubled suite.
+            (FLOW_MATRIX, '        shard: [1]\n'),
+            (FLOW_MATRIX, '        shard: [1, 2, 3]\n'),
+            (f'quote flow browser tests (${{{{ matrix.shard }}}}/{FLOW_LEGS})', 'quote flow browser tests (${{ matrix.shard }}/3)'),
+            (f'${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', '${{ matrix.shard }} --of 3\n'),
+            (f'--shard ${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', f'--shard 1 --of {FLOW_LEGS}\n'),
+            (f'-- --shard ${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', '-- --only full-flow\n'),
+            (f'if: {FIRST_LEG}', f'if: {PREREQUISITES}'),
+            (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", "== 3")}'),
             # Issue 462: each waiting check runs and fails when a job it waits for failed.
             ('          TEST_LEGS: ${{ toJSON(needs) }}\n', ''),
             ('--verify-jobs validate\n', '--verify-jobs validate || true\n'),
@@ -480,9 +522,19 @@ class CoverageMatrixTests(unittest.TestCase):
             ('          name: browser-smoke-diagnostics\n          path: _logs/browser/\n',
              '          name: browser-smoke-diagnostics\n          path: _logs/browser/playwright-smoke/\n'),
             ('        if: ${{ !cancelled() && failure() }}\n', '        if: ${{ failure() }}\n'),
-            # The quote flow job's own upload: missing, or under the checks job's name, which clashes.
+            # The quote flow legs: a leg missing, added or run twice, a stale count, a narrowed or doubled suite.
+            (FLOW_MATRIX, '        shard: [1]\n'),
+            (FLOW_MATRIX, '        shard: [1, 2, 3]\n'),
+            (f'quote flow browser tests (${{{{ matrix.shard }}}}/{FLOW_LEGS})', 'quote flow browser tests (${{ matrix.shard }}/3)'),
+            (f'${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', '${{ matrix.shard }} --of 3\n'),
+            (f'--shard ${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', f'--shard 1 --of {FLOW_LEGS}\n'),
+            (f'-- --shard ${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', '-- --only full-flow\n'),
+            (f'if: {FIRST_LEG}', f'if: {PREREQUISITES}'),
+            (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", "== 3")}'),
+            # The quote flow job's own upload: missing, under the checks job's name, or under one name for both legs.
             ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
-            ('          name: browser-flow-diagnostics\n', '          name: browser-smoke-diagnostics\n'),
+            ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-smoke-diagnostics\n'),
+            ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-flow-diagnostics\n'),
         )
         for old, new in mutations:
             with self.subTest(change=new[:120]):
@@ -555,6 +607,61 @@ class CoverageMatrixTests(unittest.TestCase):
                  '      - name: Run Quote Basis click budget\n        if: ${{ always() }}\n')):
             with self.subTest(job=name, change=new.strip()[:80]):
                 self.assertRejected(self.with_job(name, old, new))
+
+    def test_a_suite_that_is_not_split_cannot_be_declared_for_every_quote_flow_leg(self):
+        document = self.document.replace('| prerequisites, leg 1 only |', '| prerequisites |')
+        self.assertNotEqual(document, self.document)
+        changed = self.workflow.replace(f'if: {FIRST_LEG}', f'if: {PREREQUISITES}')
+        self.assertNotEqual(changed, self.workflow)
+        header, jobs = split_workflow(changed)
+        pinned = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
+        with self.assertRaisesRegex(ValueError, 'leg 1 of the quote flow job only'):
+            validate_commands(document, changed, self.package, pinned=pinned)
+
+    def flow(self, *args):
+        """Run the quote flow script as CI does, but with no test database: a run that would start a scenario stops at once."""
+        env = {key: value for key, value in os.environ.items() if key != 'SQAG_TEST_POSTGRES_HOST'}
+        return subprocess.run(['node', str(FLOW_SCRIPT), *args], cwd=ROOT, env={**env, 'CI': 'true'},
+                              capture_output=True, text=True, timeout=60)
+
+    def listed(self, *args):
+        result = self.flow('--list', *args)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        return json.loads(result.stdout)
+
+    def test_quote_flow_legs_run_every_scenario_once_within_the_job_budget(self):
+        source = FLOW_SCRIPT.read_text(encoding='utf-8')
+        names = re.findall(r'^  "([\w-]+)": \{$', source.split('\nconst scenarios = {\n')[1].split('\n};\n')[0], re.M)
+        self.assertEqual(sorted(self.listed()['scenarios']), sorted(names))
+        count = matrix_legs(self.job('validate-flows'), 'quote flow browser tests')
+        legs = [self.listed('--shard', str(leg), '--of', str(count)) for leg in range(1, count + 1)]
+        check_scenario_legs(names, [leg['scenarios'] for leg in legs])
+        for broken in ([names[1:]], [names, names[:1]], [names, []], [names[:-1], ['unknown']]):
+            with self.subTest(legs=broken), self.assertRaises(ValueError):
+                check_scenario_legs(names, broken)
+        budget = json.loads((ROOT / '.github/ci-checkup.json').read_text(encoding='utf-8'))['budgets']['unsharded_test_job_seconds']
+        for leg in legs:
+            self.assertLessEqual(leg['seconds'] + FLOW_SETUP_SECONDS, budget,
+                                 'A quote flow leg nears its time budget: add a leg or make a scenario faster')
+
+    def test_quote_flow_script_refuses_a_selection_it_does_not_know(self):
+        for args in (('--shrad', '1'), ('full-flow',), ('--only',), ('--only', 'no-such-scenario'), ('--shard', '1'), ('--of', '2'),
+                     ('--shard', '0', '--of', '2'), ('--shard', '3', '--of', '2'), ('--shard', '1', '--of', '99'),
+                     ('--shard', '1', '--of', '2', '--only', 'full-flow')):
+            with self.subTest(args=args):
+                result = self.flow('--list', *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('SQAG_TEST_POSTGRES_HOST', result.stderr)
+
+    def test_a_scenario_without_its_measured_seconds_is_refused(self):
+        module = json.dumps((ROOT / 'scripts/lib/scenario-legs.mjs').as_uri())
+        for seconds, accepted in (('{ a: 3, b: 2, c: 1 }', True), ('{ a: 3, b: undefined, c: 1 }', False),
+                                  ('{ a: 3, b: 0, c: 1 }', False), ('{ a: 3, b: "2", c: 1 }', False)):
+            code = f'import {{ planLegs }} from {module}; planLegs({seconds}, 2);'
+            result = subprocess.run(['node', '--input-type=module', '-e', code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+            with self.subTest(seconds=seconds):
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                self.assertTrue(accepted or 'b needs its measured seconds' in result.stderr, result.stderr)
 
     def wait(self, legs, job_set=CLICK_BUDGET):
         """Run the declared wait command as the step does; legs is the TEST_LEGS text or None."""

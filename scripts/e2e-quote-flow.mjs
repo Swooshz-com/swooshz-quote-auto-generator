@@ -7,11 +7,14 @@
 // SQAG_TEST_POSTGRES_HOST is set, and CI requires it; elsewhere a SQLite database stands in and the result says so.
 // The PDF needs LibreOffice or Excel, as the app does. Synthetic data, loopback only, no paid AI.
 //
-// usage: node scripts/e2e-quote-flow.mjs [--only <scenario>]
+// usage: node scripts/e2e-quote-flow.mjs [--only <scenario> | --shard <n> --of <legs>] [--list]
+// CI runs the scenarios as legs side by side (--shard); --list prints the chosen scenarios and starts nothing.
 import { SyntheticQuoteRun, assert, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft, fingerprint, same } from "./lib/quote-flow-steps.mjs";
 import { AnalysisCases } from "./lib/analysis-cases.mjs";
+import { planLegs } from "./lib/scenario-legs.mjs";
 import fs from "node:fs/promises";
+import { parseArgs } from "node:util";
 
 const FLOORS = "Synthetic Floors", RENTALS = "Synthetic Rentals", GRAPHICS = "Synthetic Graphics",
   LIGHTING = "Synthetic Lighting And AV", STRUCTURES = "Synthetic Structures";
@@ -86,9 +89,11 @@ const extraFloorings = longLines.filter((line) => line.words.endsWith(" flooring
   remarks: [], aliases: [], extra_values: [], match_terms: [], object_families: [],
 }));
 
+// seconds: the slowest time over 21 green CI runs of 20 to 23 Dec 2026, which plans the legs; docs/testing-plan.md says how to refresh it.
 const scenarios = {
   // One quote from upload to the Dashboard: each group's blocks, their tick and X, the booth box and the quantity boxes.
   "full-flow": {
+    seconds: 19,
     draft: cannedDraft([carpet(36), vinyl(8), counter(2), chair(4), table(2), banner(6), spotlight(5)], { profile: "6m x 6m booth footprint, corner" }),
     async steps(flow) {
       const { page } = flow;
@@ -142,6 +147,7 @@ const scenarios = {
   // Every kind of price on one quote: from the reference, typed, Included, to be priced later, and X'd lines that never
   // print. Then one line gets its price later, and new files replace the old ones.
   "mixed-prices": {
+    seconds: 34,
     draft: cannedDraft([carpet(36), vinyl(8), counter(2), flagpole(1), sign(1), door(1), banner(3.33), spotlight(5), chair(4)]),
     async steps(flow) {
       await flow.run.buildToBasis(flow.page, { details: DETAILS });
@@ -189,6 +195,7 @@ const scenarios = {
   // Typed prices through Re and a new analysis: a typed or Included price stays with its line at the line's new size; a
   // line the new analysis words otherwise is asked about again and never takes the old price.
   "manual-prices-re-analysis": {
+    seconds: 36,
     draft: cannedDraft([carpet(36), vinyl(8), counter(2), door(1), banner(6)]),
     async steps(flow) {
       await flow.run.buildToBasis(flow.page, { details: DETAILS });
@@ -244,6 +251,7 @@ const scenarios = {
   // (1.15 x 1.3) and rounds up. A copy made after the changes holds the finished quote's rows without its catalogue prices,
   // and Confirm gives them the new ones. With the reference in another currency a copy is refused, and leaves nothing behind.
   "duplicate-and-changed-reference": {
+    seconds: 85,
     draft: cannedDraft([carpet(36), counter(2), banner(6), spotlight(5)]),
     async steps(flow) {
       const build = async (details, atCustomer) => {
@@ -310,6 +318,7 @@ const scenarios = {
   // that changed, in a browser left open, with Customer filled in and for a copy: the customer's Excel adds up with it. A
   // tax staff typed stays, and the page asks to check it. With the references not read, no copy is made.
   "changed-reference-tax": {
+    seconds: 72,
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const build = async ({ beforeAnalysis, ...options } = {}) => {
@@ -416,6 +425,7 @@ const scenarios = {
   // once staff choose the reference again its new prices are in the new currency, on screen and in the customer's Excel. A
   // currency or exchange rate staff typed stays, and the page asks to check it.
   "changed-reference-currency": {
+    seconds: 29,
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const start = () => flow.page.locator("#analysisConfirmStartButton").click();
@@ -481,6 +491,7 @@ const scenarios = {
 
   // A long quote of three pages: its price table runs over two, its totals are on the third, and both files hold them all.
   "several-pages": {
+    seconds: 26,
     draft: cannedDraft(longLines.map(({ section, words, quantity, unit, keyword }, index) => ({ id: "line-" + index, section, text: words, quantity, unit, keyword }))),
     catalogueItems: extraFloorings,
     async steps(flow) {
@@ -499,6 +510,7 @@ const scenarios = {
   // saved a cent low. Opened today it keeps both amounts, also in its files, after Confirm on Quote Basis and in a duplicate.
   // A price typed today rounds up beside one that was saved, and so does the tax: 9% of 119,705.50 is 10,773.495.
   "half-cents": {
+    seconds: 65,
     draft: cannedDraft([carpet(40.5), partition(8.7), sign(1)]),
     async steps(flow) {
       const rows = (carpetAmount) => [
@@ -552,6 +564,7 @@ const scenarios = {
   // and the photos, make the Excel and duplicate it; only adding a PDF is refused. A logo, a photo and a duplicate send the
   // files again, the long PDF with them. A price alone need not: the server said at the refresh that it holds them all.
   "older-quote-over-the-page-limit": {
+    seconds: 24,
     draft: cannedDraft([carpet(36), counter(2)]),
     async steps(flow) {
       const pdf = (name, pages) => ({ name, mimeType: "application/pdf", buffer: syntheticPdf(pages) });
@@ -615,6 +628,7 @@ const scenarios = {
   // Two photos of 10 MB, together more than a request other than a quote's own may hold (24 MB as sent), and a floor area in
   // Known details that differs from the AI's. Apply to all sizes the carpet and keeps a quantity already typed, and a refresh keeps it all.
   "large-photos-and-known-details": {
+    seconds: 51,
     draft: cannedDraft([carpet(36), counter(2), spotlight(5)], { project: { booth_width: 6, booth_depth: 6,
       staff_booth_size: { booth_width: null, booth_depth: null, booth_area_sqm: 48, stated: "clear" } } }),
     async steps(flow) {
@@ -651,6 +665,7 @@ const scenarios = {
   // A logo almost as large as the app takes, printed by the Standard template. An admin then makes another template the
   // default, with a smaller logo; the quote reopened elsewhere prints the same logo and figures by it.
   "large-logo-and-changed-template": {
+    seconds: 30,
     draft: cannedDraft([carpet(36), counter(2)]),
     async steps(flow) {
       await flow.run.buildToBasis(flow.page, { details: DETAILS });
@@ -683,6 +698,7 @@ const scenarios = {
   // One quote open in two browsers. The first changes a price; the second, still showing the old price, gets neither file,
   // and once it reopens the quote it shows the new price and both files hold it.
   "two-browsers-on-one-quote": {
+    seconds: 18,
     draft: cannedDraft([carpet(36), spotlight(5)]),
     async steps(flow) {
       await flow.run.buildToBasis(flow.page, { details: DETAILS });
@@ -710,6 +726,7 @@ const scenarios = {
   // their typed price kept and the AI asked once, and the quote is whole after a logout too, also one pressed while Re-Analyse
   // runs. It has no payment terms and no notes: neither file prints a number for them.
   "interrupted-analysis-and-sign-in": {
+    seconds: 32,
     draft: cannedDraft([carpet(36), counter(2)]),
     async steps(flow) {
       const { page, run } = flow;
@@ -778,15 +795,31 @@ const scenarios = {
   },
 };
 
-const only = process.argv.indexOf("--only") > 0 ? process.argv[process.argv.indexOf("--only") + 1] : "";
-assert(!only || scenarios[only], "unknown scenario", { only, scenarios: Object.keys(scenarios) });
+// What leg 1's CI job also runs: the alpha smoke (19 s) and the Quote Templates test (75 s).
+const OTHER_SUITES_SECONDS = 94;
+// parseArgs refuses any argument it does not know.
+const { values: args } = parseArgs({ options: { only: { type: "string" }, shard: { type: "string" }, of: { type: "string" }, list: { type: "boolean" } } });
+let chosen = { scenarios: Object.keys(scenarios) };
+if (args.only !== undefined) {
+  assert(args.shard === undefined && args.of === undefined, "--only runs one scenario; it does not go with --shard and --of");
+  assert(Object.hasOwn(scenarios, args.only), "unknown scenario", { only: args.only, scenarios: chosen.scenarios });
+  chosen = { scenarios: [args.only] };
+} else if (args.shard !== undefined || args.of !== undefined) {
+  const [shard, of] = [args.shard, args.of].map((value) => (/^[1-9]\d?$/.test(value ?? "") ? Number(value) : 0));
+  assert(shard && of && shard <= of, "--shard <n> --of <legs> needs a leg from 1 to the number of legs", { shard: args.shard, of: args.of });
+  chosen = planLegs(Object.fromEntries(Object.entries(scenarios).map(([name, { seconds }]) => [name, seconds])), of, OTHER_SUITES_SECONDS)[shard - 1];
+}
+if (args.list) {
+  await new Promise((written) => process.stdout.write(JSON.stringify(chosen) + "\n", written));
+  process.exit(0);
+}
 const database = Boolean(process.env.SQAG_TEST_POSTGRES_HOST);
 assert(database || process.env.CI !== "true", "CI must run the quote flow in database mode: SQAG_TEST_POSTGRES_HOST is not set");
 const storage = database ? "database" : "sqlite";
 if (!database) console.log("NOTE: no SQAG_TEST_POSTGRES_HOST, so a SQLite database stands in for live's PostgreSQL and object storage.");
 
 // Each scenario has its own server, database and browser, and one that fails never hides the others.
-for (const [name, { draft, catalogueItems, steps }] of Object.entries(scenarios).filter(([name]) => !only || name === only)) {
+for (const [name, { draft, catalogueItems, steps }] of Object.entries(scenarios).filter(([name]) => chosen.scenarios.includes(name))) {
   const run = new SyntheticQuoteRun("e2e-" + name);
   const started = Date.now();
   let flow = null;
