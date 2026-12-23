@@ -1,0 +1,154 @@
+"""Lines a Quotation API quote must not price or pass off as settled (#446 rows 9 and 11).
+
+A canned AI reply goes through the real analysis, draft, price and export steps of a straight-through service
+request (`tests/quote_steps_support.py`); only the network call is replaced. All data is made up.
+"""
+import copy
+import csv
+import dataclasses
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests import quote_steps_support as sup
+from tests import test_webapp as existing
+from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
+from tests.test_api_projection import UNRESOLVED, money_draft
+from webapp import api_projection, quote_steps
+
+s = sup.s
+PLATFORM = ("platform", "Synthetic raised platform", 36, "sqm")  # Like nothing in the reference.
+
+
+def canned_reply(*lines, row_fields=None, line_fields=None):
+    """A whole AI reply: each line (id, words, quantity, unit) with no pricing reference row named for it."""
+    return {
+        "project": {"booth_width": 6, "booth_depth": 6},
+        "quote_basis_sections": [{"id": "graphics", "title": "Graphics", "lines": [
+            {"id": line_id, "tag": "Custom", "text": text, "confidence_pct": 90, "quantity": quantity, "unit": unit,
+             "pricing_keyword": None, **(line_fields or {})} for line_id, text, quantity, unit in lines]}],
+        "line_items": [
+            {"section": "Graphics", "description": text, "quantity": quantity, "unit": unit, "pricing_keyword": "",
+             "source_basis_line_id": line_id, "price_mode": "Priced", "display_price": None, **(row_fields or {})}
+            for line_id, text, quantity, unit in lines],
+        "analysis_findings": [],
+    }
+
+
+class ServiceUnsureLinesTest(unittest.TestCase):
+    def setUp(self):
+        self.world = self.enterContext(sup.composed_world())
+        storage = self.world.fixture.storage
+        self.reference_id = self.world.authority.pricing_reference_id
+        reference = storage.pricing_reference_detail(self.reference_id, source="company")
+        storage.save_pricing_reference({**reference, "items": [*reference["items"], existing.with_required_pricing_metadata({
+            "id": "straight-wall", "section": "Graphics", "description": "Straight timber wall", "unit_hint": "m",
+            "internal_cost": 60, "markup_multiplier": 2})]})
+        self.printed = {}
+        self.world.fixture.generator.side_effect = self.generator
+
+    def generator(self, command, **kwargs):
+        """The real workbook generator, keeping what it did with each row."""
+        done = sup.real_generator(command, **kwargs)
+        with (Path(command[command.index("--out") + 1]) / "pricing_matches.csv").open(encoding="utf-8", newline="") as stream:
+            self.printed = {row["source_basis_line_id"]: row for row in csv.DictReader(stream)}
+        return done
+
+    def quote(self, reply):
+        """One straight-through request on this reply: its record and the caller's estimate money by line id."""
+        def answer(request):
+            return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(reply)))
+
+        self.printed = {}
+        with sup.real_provider_path(self.world, answer) as opener:
+            request_id = self.world.create(self.world.straight()).request_id
+            self.world.runner.run_once()
+        self.assertEqual(opener.sends, 1)
+        record = self.world.request(request_id)
+        priced = record.json("priced_json")
+        rows = priced["line_items"]
+        money = api_projection.estimate_money(priced["outcome"], rows, currency="SGD", tax=None)
+        return record, money, {row["source_basis_line_id"]: line for row, line in zip(rows, money["lines"], strict=True)}
+
+    def test_a_line_whose_price_must_be_worked_out_from_a_listed_row_is_to_be_discussed(self):
+        # The reference lists the straight wall at 120.00 a metre and nothing for the curved one. Staff see the
+        # listed row as a possible match to pick or refuse; an API quote has no one to, and dropped the line.
+        for words, quantity, unit in (("Curved timber wall", 4, "m"), ("Straight timber wall, curved", 4, "m"),
+                                      ("Curved timber wall", 9, "sqm")):
+            with self.subTest(words=words, unit=unit):
+                record, money, lines = self.quote(canned_reply(PLATFORM, ("curve", words, quantity, unit)))
+                self.assertEqual(set(lines), {"platform", "curve"}, "a line left the estimate unsaid")
+                self.assertEqual((lines["curve"]["price_status"], lines["curve"]["price"]), ("deferred", UNRESOLVED))
+                self.assertEqual((money["totals"]["known_subtotal"], money["totals"]["total"],
+                                  money["totals"]["unresolved_line_count"]), (None, None, 2))
+                # The workbook prints it so, with no amount.
+                self.assertEqual((self.printed["curve"]["status"], self.printed["curve"]["amount"]), ("deferred-pricing", "Price to be discussed"))
+                # Staff still pick or refuse the listed row first: the same line gets no price-later offer.
+                basis = record.json("basis_json")
+                payload = {**self.world.steps._payload(record), **quote_steps.confirmed_basis(basis),
+                           "session_id": quote_steps.deferral_session_id(record)}
+                offered = {row["source_basis_line_id"] for row in s.project_deferred_pricing(
+                    payload, payload["line_items"], self.world.fixture.auth, offer=True) if row.get("unmatched_pricing_offer")}
+                self.assertEqual(offered, {"platform"})
+
+    def test_a_price_the_ai_states_is_never_taken(self):
+        # The reply has no place for a price or a working: whatever the model adds is left out, not charged.
+        authority = {"variant": "manual", "price": 180, "currency": "SGD"}
+        for name, fields in (("override", {"row_fields": {"unit_price_override": 180}}),
+                             ("price", {"row_fields": {"price": 180, "pricing_basis_amount": 720}}),
+                             ("authority", {"row_fields": {"pricing_authority": authority}}),
+                             ("display", {"row_fields": {"display_price": "180.00"}}),
+                             ("included", {"row_fields": {"price_mode": "Included", "display_price": "Included"}}),
+                             ("working", {"line_fields": {"derivation": {"base": "straight-wall", "factor": 1.5}}})):
+            with self.subTest(field=name):
+                record, money, lines = self.quote(canned_reply(("curve", "Curved timber wall", 4, "m"), **fields))
+                self.assertEqual([line["price"] for line in lines.values()], [UNRESOLVED])
+                self.assertIsNone(money["totals"]["known_subtotal"])
+                [row] = record.json("priced_json")["line_items"]
+                self.assertEqual(row["pricing_authority"]["variant"], "none")
+                self.assertNotIn("180", json.dumps({key: value for key, value in row.items() if key != "deferred_pricing"}))
+
+    def test_likely_duplicates_are_in_review_for_a_caller(self):
+        # PR 534 G2 L2: staff read a note about these two lines; a caller saw two settled lines.
+        twice = [(line_id, "Hanging ring sign", 1, "nos") for line_id in ("view-a", "view-b")]
+        record, money, lines = self.quote(canned_reply(PLATFORM, *twice))
+        self.assertEqual([finding["line_ids"] for finding in record.json("basis_json")["analysis_findings"]],
+                         [["view-a", "view-b"]])
+        # Both lines stay, and only they are marked.
+        self.assertEqual({line_id: line["bucket"] for line_id, line in lines.items()},
+                         {"platform": "unmatched", "view-a": "review", "view-b": "review"})
+        self.assertEqual({line["price_status"] for line in lines.values()}, {"deferred"})
+        self.assertEqual(set(lines["view-a"]), {"bucket", "price_status", "price"})
+        # Lines that say where each one stands are not duplicates.
+        _, _, lines = self.quote(canned_reply(("left", "Hanging ring sign, left", 1, "nos"),
+                                              ("right", "Hanging ring sign, right", 1, "nos")))
+        self.assertEqual({line["bucket"] for line in lines.values()}, {"unmatched"})
+
+    def test_a_flagged_line_keeps_its_price_and_the_total_stays_the_same(self):
+        # Owner, INT-SQAG-202612130005 Q5: a duplicate is flagged, never merged or dropped. The service grants no
+        # catalogue price yet (#334), so the price core's answer is given here; the step and projection are real.
+        draft = money_draft(drop=("p4", "p5"))
+        record, _, _ = self.quote(canned_reply(PLATFORM))
+        money = {}
+        for flagged in ((), ("p1", "p3")):
+            basis = {**{key: draft[key] for key in ("project", "quote_basis_sections", "line_items")},
+                     "analysis_findings": [{"id": "duplicate-rows-1", "line_ids": list(flagged), "confidence_pct": 50}]}
+            cores = mock.Mock(wraps=self.world.cores)
+            cores.price.side_effect = lambda payload, auth: s.LineItemPricing(copy.deepcopy(draft["line_items"]))
+            with mock.patch.object(self.world.steps, "_cores", cores):
+                done = self.world.steps._price(dataclasses.replace(record, basis_json=json.dumps(basis)))
+            self.assertEqual(done.status, "ok")
+            money[flagged] = api_projection.estimate_money(done.data["outcome"], done.data["line_items"],
+                                                           currency="SGD", tax={"label": "GST", "rate": "0.09"})
+        plain, marked = money.values()
+        self.assertEqual([line["bucket"] for line in plain["lines"]], ["matched"] * 3)
+        self.assertEqual([line["bucket"] for line in marked["lines"]], ["review", "matched", "review"])
+        self.assertEqual([(line["price_status"], line["price"]) for line in marked["lines"]],
+                         [(line["price_status"], line["price"]) for line in plain["lines"]])
+        self.assertEqual((marked["totals"], marked["tax"]), (plain["totals"], plain["tax"]))
+        self.assertEqual(marked["totals"]["total"], "627.84")
+
+
+if __name__ == "__main__":
+    unittest.main()

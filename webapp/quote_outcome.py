@@ -13,6 +13,11 @@ to Output, canonical text and units, confidence) belong to the server and are pa
 A price comes only from a grant: a catalogue row of the selected reference, a staff Manual price or
 Included. Anything else, a price the AI stated or an old one included, is unresolved, never zero.
 API callers see only a line's bucket and price status (owner answer, INT-SQAG-202612130012).
+
+`lines_to_check` in the draft names lines someone should look at whatever their price: the quote service
+passes the analysis's likely duplicates (`webapp/duplicate_rows.py`), whose note staff read on the page and
+an API caller cannot. Those lines are in Review and keep their price status, price and place in the totals:
+a duplicate is flagged, never merged or dropped (owner, INT-SQAG-202612130005 Q5). Staff drafts pass none.
 """
 from __future__ import annotations
 
@@ -102,6 +107,7 @@ class QuoteOutcomeBuilder:
             "detected": {"line_ids": [], **{key: self._booth_fact(project.get(key)) for key in _BOOTH_FACTS}},
             **{bucket: [] for bucket in BUCKETS},
         }
+        to_check = frozenset(_list(draft.get("lines_to_check")))
         for section in sections:
             for line in _list(section.get("lines")):
                 if not isinstance(line, dict):
@@ -110,6 +116,8 @@ class QuoteOutcomeBuilder:
                     outcome["detected"]["line_ids"].append(self._line_id(line))
                     continue
                 entry = self._line(line, section, rows, canonical_ids)
+                if entry["line_id"] in to_check:
+                    entry["bucket"] = "review"
                 outcome[entry["bucket"]].append(entry)
         outcome["totals"] = self._totals([entry for bucket in BUCKETS for entry in outcome[bucket]])
         return outcome
