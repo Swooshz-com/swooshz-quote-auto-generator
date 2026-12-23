@@ -43,8 +43,8 @@ drawn, so they are not measured.
 Blender's exporter also leaves out metaballs and the copies that Geometry Nodes place. The helper adds them to the
 `.glb` under the object they belong to, up to 10,000 of them. Copies placed by particles, or on an object's corners or
 faces, are written by the exporter itself and are not added again. What the helper cannot add (hair, point clouds,
-volumes, particle strands, and copies of any of these kinds made inside a placed collection) still shows in the pictures
-and counts in the measurements; the helper compares what the scene draws with what it exported, shape by shape, and
+volumes, particle strands, and copies made by Geometry Nodes, particles, corners or faces inside a placed collection)
+still shows in the pictures and counts in the measurements; the helper compares what the scene draws with what it exported, shape by shape, and
 notes `parts_missing` when anything is short. Blender never draws a metaball inside a placed collection, so one there is
 neither measured nor noted.
 

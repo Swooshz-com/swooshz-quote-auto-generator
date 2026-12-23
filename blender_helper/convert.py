@@ -55,7 +55,7 @@ TEXT_LIMIT = 120
 OUTLINED = {"CURVE", "SURFACE", "FONT"}
 GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME"}
 # What Blender's exporter makes a mesh of by itself. It leaves out the other shapes, and copies placed by Geometry
-# Nodes; the copies particles, vertices or faces place it writes itself, unless they are inside a placed collection.
+# Nodes; the copies particles, corners or faces place it writes itself, but wrongly inside a placed collection.
 EXPORTED = {"MESH", "CURVE", "SURFACE", "FONT"}
 # Kinds Blender draws as a mesh it lists apart from the object, as one of the object's own copies. It does so wherever
 # the object stands: in the scene, or as a copy in a placed collection or a row made by Geometry Nodes.
@@ -253,7 +253,7 @@ def has_strands(obj):
 
 
 def drawn_corners(obj, depsgraph):
-    """Corners, in its own space, of the box around what an evaluated object draws; none when it has no faces."""
+    """Corners, in its own space, of the box around what an evaluated object draws; none when it draws nothing."""
     if obj.type == "MESH":
         return face_corners(obj.data)
     if obj.type in OUTLINED or obj.type == "META":
@@ -262,7 +262,8 @@ def drawn_corners(obj, depsgraph):
         corners = face_corners(mesh) if mesh else []
         outlined.to_mesh_clear()
         return corners
-    return [Vector(corner) for corner in obj.bound_box]
+    corners = [Vector(corner) for corner in obj.bound_box]
+    return corners if any(corner != corners[0] for corner in corners) else []  # no strand, point or smoke in it
 
 
 def face_corners(mesh):
@@ -355,7 +356,8 @@ class ExportAsDrawn:
             here = node.matrix_world
             back = here @ Matrix.Translation(thing.instance_collection.instance_offset) @ here.inverted_safe()
             moved = back if shift is None else back @ shift
-        repeats = owner is None and node.blender_type == node.OBJECT and thing.is_instancer
+        places = node.blender_type == node.OBJECT and thing.is_instancer
+        repeats = places and owner is None
         found_within = set()
         for child in list(node.children):
             if within is not None and tree.nodes[child].blender_type == node.COLLECTION:
@@ -363,6 +365,11 @@ class ExportAsDrawn:
                 self._mark(tree, child, placed_by, frozenset(), set(), shift)
             elif within is not None and node.children_type[child] == node.CHILDREN_IS_IN_COLLECTION:
                 self._mark(tree, child, placed_by, within, found_within, shift)
+            elif places and not repeats and (thing.instance_type in {"VERTS", "FACES"}
+                                             or tree.nodes[child].blender_object.parent != thing):
+                # Inside a placed collection the exporter puts such copies where the scene's own ones are, or writes
+                # the child as itself, which nothing draws. They stay out, so what the scene draws there is noted.
+                self._mark(tree, child, owner, frozenset(), found, moved)
             else:
                 self._mark(tree, child, thing if repeats else owner, inside, found, moved)
         if within:
