@@ -1,4 +1,17 @@
 {
   "schema": "sqag-whats-new/v1",
-  "entries": []
+  "entries": [
+    {
+      "date": "2026-12-24",
+      "title": "Exact copies, safer saving and clearer messages",
+      "points": [
+        "Quote Basis: Confirm goes to the first line still to decide. Re now takes changes in your own words, answers questions and asks back when unsure. Likely duplicate lines are pointed out. Re-Analyse sets every line back to Confirm.",
+        "Output: what you typed stays when you press Confirm again, and a message names any row that Quote Basis changed. A line with no size starts at 1 nos. Lines left to price later show beside the total, as in \"Total excl. 2 lines\".",
+        "Duplicate Quote copies every row with its wording, quantity and price, and a finished quote opens at Output. Press Download Excel or View PDF in the copy to make its files.",
+        "If a quote changed in another tab or on another computer, \"Quote not saved\" now lets you reopen it or save your work as a new quote. Text in formatted boxes saves as you type, and a Re reply is still there after you sign in again.",
+        "Messages say what went wrong and what to do, with a code to give support. Steps show them in one popup at the bottom right. Sign-in says why it failed, an unreadable picture is named, and Reset Draft asks first on every step.",
+        "The quote layout now comes from the pricing reference, set by an admin in Settings, for older quotes too. Quote Company has no template choice and AI spend is no longer shown. PDF pages now match the Excel pages."
+      ]
+    }
+  ]
 }
