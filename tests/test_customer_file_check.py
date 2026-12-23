@@ -58,7 +58,7 @@ console.log(JSON.stringify(said));
 def line(section, quantity, unit, description, price=None, mode="Priced"):
     return quote.QuoteLine(
         section=section, quantity=quantity, unit=unit, description=description, pricing_keyword="", display_price="", matched_price=None,
-        amount=None if price is None else quote.round_commercial_cents(quantity * price), match_status="manual-price",
+        amount=None if price is None else quote.round_commercial_cents(quantity, price), match_status="manual-price",
         match_candidates=[], price_mode=mode, unit_price_override=price,
     )
 
@@ -82,7 +82,7 @@ LONG = expected("Reception counter with a synthetic timber top that is well-fini
                 "booking of venue services starts on site by the appointed contractor", "y" * 110)
 
 
-def write_quote(path, wanted):
+def write_quote(path, wanted, template=None):
     """The quote as the app's own generator writes it."""
     details = wanted["details"]
     brief = preview.sample_brief() | {
@@ -97,7 +97,7 @@ def write_quote(path, wanted):
     }
     lines = [line(FLOORS, 40.5, "sqm", "Synthetic carpet tile", 14.4), line(FLOORS, 8.0, "sqm", "Synthetic vinyl floor", mode="Included"),
              line(STRUCTURES, 2.0, "nos", wanted["rows"][2][1], 450.0)]
-    quote.write_template_quote_xlsx(quote_template.load_standard_quote_template(), path, brief, lines)
+    quote.write_template_quote_xlsx(template or quote_template.load_standard_quote_template(), path, brief, lines)
 
 
 def put(part, before, new, count=1):
@@ -275,6 +275,26 @@ class CustomerFileCheckTest(unittest.TestCase):
         for name, reason in PRINTED_FAULTS.items():
             with self.subTest(fault=name):
                 self.assertIn(reason, said[name])
+
+    @NEEDS_LIBREOFFICE
+    def test_a_logo_in_a_templates_first_row_leaves_nothing_on_the_page_before(self):
+        # A logo right at the top of page 2 prints its first line of dots at the foot of page 1, in LibreOffice and in Excel.
+        import pypdfium2
+        from PIL import ImageChops
+
+        pages = {}
+        for repeat in (True, False):
+            template = quote_template.load_standard_quote_template()
+            [block] = [block for block in template["blocks"] if block["type"] == "logo"]
+            block["row"], block["logo"]["repeat"] = 1, repeat
+            write_quote(workbook := self.folder / f"first-row-{repeat}.xlsx", SHORT, template)
+            self.assertEqual(quote.export_layout_pdf(workbook, printed := workbook.with_suffix(".pdf")), "libreoffice_exported")
+            document = pypdfium2.PdfDocument(printed)
+            self.addCleanup(document.close)
+            pages[repeat] = [page.render(scale=4).to_pil().convert("RGB") for page in document]
+        marks = [ImageChops.difference(*both).getbbox() for both in zip(pages[True], pages[False], strict=True)]
+        self.assertIsNone(marks[0], f"page 2's logo left a mark on page 1, which is {pages[True][0].size}")
+        self.assertIsNotNone(marks[1], "page 2 does not show the logo")
 
     def test_a_pdf_holds_nothing_outside_its_printed_words(self):
         import pypdfium2

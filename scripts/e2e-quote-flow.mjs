@@ -23,6 +23,7 @@ const table = (quantity) => ({ id: "table", section: RENTALS, text: "nos. synthe
 const banner = (quantity) => ({ id: "banner", section: GRAPHICS, text: "sqm synthetic hanging banner", quantity, unit: "sqm", keyword: "synthetic-graphics-synthetic-hanging-banner" });
 const spotlight = (quantity) => ({ id: "spotlight", section: LIGHTING, text: "nos. synthetic spotlight 6 inch", quantity, unit: "nos", keyword: "synthetic-lighting-and-av-synthetic-spotlight-6-inch" });
 const counter = (quantity) => ({ id: "counter", section: STRUCTURES, text: "Reception counter with timber top", quantity, unit: "nos" });
+const partition = (quantity) => ({ id: "partition", section: STRUCTURES, text: "m length synthetic double side partition", quantity, unit: "m length", keyword: "synthetic-structures-synthetic-double-side-partition" });
 const door = (quantity) => ({ id: "door", section: STRUCTURES, text: "Storage room door with lock", quantity, unit: "nos" });
 const sign = (quantity) => ({ id: "sign", section: STRUCTURES, text: "Wall sign with company name", quantity, unit: "nos" });
 const flagpole = (quantity) => ({ id: "flagpole", section: STRUCTURES, text: "Outdoor flagpole with base", quantity, unit: "nos" });
@@ -43,7 +44,8 @@ const OTHER_DETAILS = { customer: "Another Synthetic Customer", project: "Second
   terms: ["Full synthetic payment is due on written confirmation of this quotation and before any production or booking of venue services starts on site by the appointed contractor"] };
 
 // A quote of three printed pages: [words, quantity, unit, unit price, amount] under each section, priced
-// from the reference. 1.1 with 36 sqm and 1.13 with 6 sqm read alike unless each is read as its own cell.
+// from the reference. 1.1 with 36 sqm and 1.13 with 6 sqm read alike unless each is read as its own cell. 8.7 at 40.25 is
+// 350.175, which as binary numbers falls below its half cent.
 const LONG_QUOTE = {
   [FLOORS]: [
     ["sqm synthetic carpet tile", 36, "sqm", "14.40", "518.40"], ["sqm synthetic raised deck panel", 3, "sqm", "25.00", "75.00"],
@@ -55,7 +57,7 @@ const LONG_QUOTE = {
     ["sqm synthetic slate flooring", 6, "sqm", "15.00", "90.00"],
   ],
   [STRUCTURES]: [
-    ["m length synthetic wall rail", 7, "m length", "33.00", "231.00"], ["m length synthetic double side partition", 8, "m length", "40.25", "322.00"],
+    ["m length synthetic wall rail", 7, "m length", "33.00", "231.00"], ["m length synthetic double side partition", 8.7, "m length", "40.25", "350.18"],
     ["m length synthetic meeting room panel", 9, "m length", "48.00", "432.00"], ["m synthetic box truss", 10, "m", "32.50", "325.00"],
     ["nos. synthetic rigging point", 11, "nos", "30.80", "338.80"],
   ],
@@ -488,8 +490,61 @@ const scenarios = {
       await flow.confirmPricing();
       await flow.checkQuote({
         rows: [...longLines.map(({ section, words, quantity, unit, price, amount }) => [section, words, `${quantity} ${unit}`, price, amount]), MANAGEMENT, WASTE],
-        subtotal: "9,971.50", tax: "897.44", total: "10,868.94", details: DETAILS, pages: 3, tablePages: 2,
+        subtotal: "9,999.68", tax: "899.97", total: "10,899.65", details: DETAILS, pages: 3, tablePages: 2,
       });
+    },
+  },
+
+  // A quote saved before half a cent rounded up: 40.5 at 2,946.45 is 119,331.225 and 8.7 at 40.25 is 350.175, and both were
+  // saved a cent low. Opened today it keeps both amounts, also in its files, after Confirm on Quote Basis and in a duplicate.
+  // A price typed today rounds up beside one that was saved, and so does the tax: 9% of 119,705.50 is 10,773.495.
+  "half-cents": {
+    draft: cannedDraft([carpet(40.5), partition(8.7), sign(1)]),
+    async steps(flow) {
+      const rows = (carpetAmount) => [
+        [FLOORS, "sqm synthetic carpet tile", "40.5 sqm", "2,946.45", carpetAmount],
+        [STRUCTURES, "m length synthetic double side partition", "8.7 m length", "40.25", "350.17"],
+        [STRUCTURES, "Wall sign with company name", "1 nos", "24.10", "24.10"],
+        MANAGEMENT, WASTE,
+      ];
+      const saved = { rows: rows("119,331.22"), subtotal: "119,705.49", tax: "10,773.49", total: "130,478.98", details: DETAILS, pages: 2 };
+      await flow.run.beforeExactCents(true, flow.page);
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      await flow.decideLine("sign", "Include");
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      await flow.typePrice("sqm synthetic carpet tile", "2946.45");
+      await flow.typePrice("Wall sign with company name", "24.1");
+      await flow.checkOutput(saved);
+      const id = await flow.quoteId();
+      await flow.toDashboard();
+      await flow.run.beforeExactCents(false);
+
+      await flow.openBrowser();
+      await flow.checkCard(id, saved);
+      await flow.run.openDashboardQuote(flow.page, id);
+      await flow.run.openPanel(flow.page, "output");
+      await flow.checkQuote(saved);
+      // Confirm again with nothing changed, and a duplicate: every saved amount stays.
+      await flow.run.openPanel(flow.page, "basis");
+      await flow.confirmPricing();
+      await flow.checkQuote(saved);
+      await flow.toDashboard();
+      const copyId = await flow.duplicate(id);
+      await flow.run.openDashboardQuote(flow.page, copyId);
+      await flow.checkQuote(saved);
+      await flow.typePrice("sqm synthetic carpet tile", "2946.46");
+      await flow.typePrice("sqm synthetic carpet tile", "2946.45");
+      await flow.checkQuote({ ...saved, rows: rows("119,331.23"), subtotal: "119,705.50", tax: "10,773.50", total: "130,479.00" });
+      // Another line's quantity changed and confirmed: only that line is worked out anew.
+      await flow.toDashboard();
+      await flow.run.openDashboardQuote(flow.page, id);
+      await flow.run.openPanel(flow.page, "basis");
+      await flow.typeQuantity("partition", "9");
+      await flow.confirmPricing();
+      const changed = rows("119,331.22");
+      changed[1] = [STRUCTURES, "m length synthetic double side partition", "9 m length", "40.25", "362.25"];
+      await flow.checkQuote({ ...saved, rows: changed, subtotal: "119,717.57", tax: "10,774.58", total: "130,492.15" });
     },
   },
 
@@ -652,8 +707,8 @@ const scenarios = {
   },
 
   // A refresh while Re-Analyse runs, then the session ends. Signed in again, staff get its answer on the same quote, with
-  // their typed price kept and the AI asked once, and the quote is whole after a logout too. It has no payment terms and no
-  // notes: neither file prints a number for them.
+  // their typed price kept and the AI asked once, and the quote is whole after a logout too, also one pressed while Re-Analyse
+  // runs. It has no payment terms and no notes: neither file prints a number for them.
   "interrupted-analysis-and-sign-in": {
     draft: cannedDraft([carpet(36), counter(2)]),
     async steps(flow) {
@@ -705,6 +760,20 @@ const scenarios = {
       await flow.signInAgain();
       await run.openDashboardQuote(page, id);
       await flow.checkOutput(quote);
+
+      // Logout loses that analysis' answer today (a row of #209); the quote and its files stay as they were.
+      await run.setScenario(cannedDraft([carpet(50), counter(3)]));
+      await run.openPanel(page, "basis");
+      const finishLast = await cases.holdStatus(page);
+      await cases.reAnalyse(page);
+      await running();
+      await page.locator("#topbarLogoutLink").click();
+      await page.waitForURL((url) => url.pathname === "/signed-out", { timeout: 30000 });
+      finishLast();
+      await flow.signInAgain();
+      await run.openDashboardQuote(page, id);
+      await run.openPanel(page, "output");
+      await flow.checkQuote(quote);
     },
   },
 };

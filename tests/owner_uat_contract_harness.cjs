@@ -393,8 +393,8 @@ if (input.mode==='reopen') {
   assert.strictEqual(admittedOutputPrice('0'),0);
   assert.strictEqual(admittedOutputPrice('10000000000000000000000'),1e22);
   assert.strictEqual(admittedOutputPrice('0.10000000000000000000'),.1);
-  assert.strictEqual(quoteAmountValue(roundCommercialCents(3*1.01),1.37),4.15);
-  assert.strictEqual(roundCommercialCents(.1*1.15),.11);
+  assert.strictEqual(quoteAmountValue(roundCommercialCents(3,1.01),1.37),4.15);
+  assert.strictEqual(roundCommercialCents(.1,1.15),.12);
   console.log(JSON.stringify(state.outputRows[0]));
 } else if (input.mode==='alignment') {
   const sectionTitleKey=(value)=>String(value||'').toLowerCase();
