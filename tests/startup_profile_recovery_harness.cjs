@@ -69,7 +69,8 @@ async function check(mode) {
     withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
     // A restored quote this page cannot save says so once at the end of boot (#209).
-    quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; } },
+    quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; },
+      noteSize() {} },
   };
   vm.createContext(c);
   vm.runInContext(readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + boot, c);
