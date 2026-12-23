@@ -68,7 +68,7 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
             ("pricing_reference_is_default", "INVALID_REQUEST"): "This is the default pricing reference, so it cannot be deleted.",
             ("profile_revision_conflict", "STATE_CONFLICT"): "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again.",
             ("profile_revision_required", "STATE_CONFLICT"): "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again.",
-            ("profile_collision", "STATE_CONFLICT"): "A company profile with this name already exists. Choose a different name, then save again.",
+            ("profile_collision", "STATE_CONFLICT"): "A company profile with this name already exists. Choose a different name, or press Save again to replace it if it is yours.",
             ("profile_unavailable", "PROFILE_UNAVAILABLE"): "This company profile was deleted or is no longer shared with you. Refresh the page to see the current list.",
             ("profile_logo_refused", "NEEDS_INPUT"): "The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again.",
         }

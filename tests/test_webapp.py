@@ -29859,7 +29859,7 @@ async function act() {
     if (scenario.review && !scenario.invalidReview) {
       assert.deepStrictEqual(state.quoteCommercialReview, review);
       assert(snapshots.some(snapshot => snapshot.review?.reason_code === review.reason_code));
-      assert([...messages, ...(result?.data?.errors || [])].some(message => message.includes(QUOTE_COMMERCIAL_REVIEW_MESSAGE)));
+      assert([...messages, ...(result?.data?.errors || [])].some(message => message.includes(quoteCommercialReviewText(review))));
     }
     if (scenario.kind === "failure") {
       const display = messages.join(" ") + (result?.data?.errors || []).join(" ");
