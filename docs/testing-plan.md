@@ -829,7 +829,7 @@ the owner-approved CI lane.
   an unchanged reference basis across saved rows and Reset. Keep legitimate
   changed-basis commercial review and supported nested snapshot restoration.
 - Any change that adds, removes or renames a control in `webapp/static/index.html` or `webapp/static/app.js` (an HTML template, a `qtNode(...)` call or a `document.createElement(...)` control): update its line in the [release UAT checklist](internal-uat.md) and run `python scripts/check_uat_checklist_controls.py`; changes to the check itself also run `python -m unittest tests.test_uat_checklist_controls`.
-- Upload intake, PDF/image handling, sample loading, browser refresh persistence, or local file state: run server tests for request validation and a rendered Playwright flow for the affected upload/persistence path. Reference image limits and the AI image copy: `tests/test_reference_image_limits.py` and `tests/test_pdf_reference_limits.py`.
+- Upload intake, PDF/image handling, sample loading, browser refresh persistence, or local file state: run server tests for request validation and a rendered Playwright flow for the affected upload/persistence path. Reference image limits and the AI image copy: `tests/test_reference_image_limits.py` and `tests/test_pdf_reference_limits.py`. The first also covers text hidden in a small picture's data (`webapp/picture_body.py`: a file goes to the AI as it is only when its data holds the picture and nothing else, otherwise it is redrawn), arithmetic-coded JPEGs refused before decoding, and the message that names a picture the server cannot read.
 - Frontend layout, controls, settings, privacy page, or responsive behavior: run syntax checks and a browser/Playwright visual interaction loop on the changed screen.
 - Auth, permissions, retired OIDC refusal, cookies, CSRF, file download boundaries, or secret
   handling: run `tests.test_internal_password_auth`,
@@ -846,7 +846,9 @@ the owner-approved CI lane.
   (`webapp/error_log_staff.py`), also run `tests.test_refused_sign_in`,
   `tests.test_hosted_observability_verifier` and `npm run playwright:internal-auth`:
   an approved email and an unknown one must give the same page, and the email
-  must stay out of pages, API answers, ordinary lines and AI usage records. Retired local login/callback
+  must stay out of pages, API answers, ordinary lines and AI usage records. The same
+  suite proves that no log line holds an uploaded picture's name, the lines the page
+  sends included (`logClientEvent` in `app.js`). Retired local login/callback
   tests must prove safe refusal and no provider calls even with former settings.
   A staff quote delete writes its `quote_session_delete_attempt` record before the
   reply on every outcome, the untrusted-host and quote-API refusals made before any

@@ -113,7 +113,7 @@ jobs:
           python -m pip install --only-binary=:all: pip-audit==2.9.0
 
       - name: Audit Python dependencies
-        run: python -m pip_audit -r requirements.txt --strict
+        run: python scripts/audit_python_dependencies.py
 
       - name: Install Playwright Chromium
         timeout-minutes: 5
