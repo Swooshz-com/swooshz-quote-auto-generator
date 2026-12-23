@@ -652,6 +652,14 @@ def private_input_binding(binding: dict[str, Any]) -> dict[str, Any]:
     return {section: {key: binding[section][key] for key in keys} for section, keys in PRIVATE_BINDING_FIELDS.items()}
 
 
+def flagged_line_ids(basis: dict[str, Any]) -> list[str]:
+    """The lines the draft's own notes flag as likely duplicates (`DuplicateRowCheck`), by id.
+
+    Staff read those notes on the page; a caller sees no findings, so its lines go to `review` instead."""
+    return [line_id for finding in basis.get("analysis_findings") or [] if isinstance(finding, dict)
+            for line_id in finding.get("line_ids") or [] if isinstance(line_id, str)]
+
+
 def deferral_session_id(request: RequestRecord) -> str:
     """The quote-session id a service request's price-later receipts bind to.
 
@@ -662,14 +670,6 @@ def deferral_session_id(request: RequestRecord) -> str:
     digest = hashlib.sha256("\0".join(("sqag.quote-service.deferral.v1", request.workspace_id,
                                          request.request_id)).encode("utf-8")).hexdigest()
     return "quote-svc-" + digest[:40]
-
-
-def flagged_line_ids(basis: dict[str, Any]) -> list[str]:
-    """The lines the draft's own notes flag as likely duplicates (`DuplicateRowCheck`), by id.
-
-    Staff read those notes on the page; a caller sees no findings, so its lines go to `review` instead."""
-    return [line_id for finding in basis.get("analysis_findings") or [] if isinstance(finding, dict)
-            for line_id in finding.get("line_ids") or [] if isinstance(line_id, str)]
 
 
 def confirmed_basis(basis: dict[str, Any]) -> dict[str, Any]:
