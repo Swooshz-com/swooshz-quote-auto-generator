@@ -105,7 +105,7 @@ The preview table exposes section, description, unit hint, internal cost, markup
 
 A row with a description but no usable cost or markup, such as a file that gives only a unit price, is an invalid row: it stays in the table with the missing number empty for the admin to enter. The import never derives a cost or markup from another number. Only a row without a description, or over the row limit, is left out, and the preview names each such row and why.
 
-Internal cost is what the company pays; the selling price is cost times markup. A list that is already in selling prices takes markup 1, and the markup cell's hover text says so. A file with no rows to read (an empty file, blank cells only, a CSV with only a header line, or blank Markdown) is refused with "This file has no rows to import." before any AI call.
+Internal cost is what the company pays; the selling price is cost times markup, to the cent, with exactly half a cent rounded up (1.15 x 1.3 is 1.50). A saved reference keeps its stored prices, on screen and in the Excel, until an admin saves a change to it; that save works out every row's price again. A list that is already in selling prices takes markup 1, and the markup cell's hover text says so. A file with no rows to read (an empty file, blank cells only, a CSV with only a header line, or blank Markdown) is refused with "This file has no rows to import." before any AI call.
 
 ## User confirmation before save
 

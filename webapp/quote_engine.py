@@ -278,7 +278,7 @@ def pricing_reference_sale_unit_price(item: dict[str, Any]) -> float | None:
     markup = parse_pricing_number(item.get("markup_multiplier") or item.get("markup"))
     if cost is None or cost <= 0 or markup is None or markup <= 0:
         return None
-    return round_commercial_cents(cost * markup)
+    return round_commercial_cents(cost, markup)
 
 
 def infer_unit_prefix(description: Any) -> str:

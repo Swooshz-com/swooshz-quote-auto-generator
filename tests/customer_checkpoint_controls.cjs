@@ -202,7 +202,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "customerNextBlockReason",
   "checkpointGatedSidePanel", "advanceCustomerStep", "sidePanelBlockReason", "setSidePanel",
   "activeSidePanelIndex", "nextStepBlockReason", "updateSidePanelNav", "appIsBusy", "appBusyTitle", "quoteOutputProgressForNavigation",
-  "commitActiveOutputEditor", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
+  "commitActiveOutputEditor", "readPricingReferencesBeforeChoice", "goToNextSidePanel", "goToPreviousSidePanel", "furthestQuoteSessionSidePanel", "restoredQuoteSessionSidePanel"];
 let recoveryAcknowledgedDraft = {sessionId: "", version: "", fingerprint: ""};
 eval(functions.map(extract).join("\n"));
 function fresh() {
