@@ -437,7 +437,11 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   to `requirements.txt`. The local OIDC provider adapter is retired. Platform
   contracts retain their standard-library HTTP and HMAC session helpers; those
   helpers do not require the removed packages. Tests use synthetic dependencies.
-- Installs `pip-audit` and runs `python -m pip_audit -r requirements.txt --strict` against pinned Python dependencies.
+- Installs `pip-audit` and runs `python scripts/audit_python_dependencies.py`, which runs `python -m pip_audit -r requirements.txt --strict` against pinned Python dependencies.
+  - It skips one finding, up to and including 6 Jan 2027 (UTC): `GHSA-rr9w-vmjp-9cg9` (CVE-2026-137940, medium) in `pillow==13.0.0`, the newest Pillow, which has no fixed version. Any other finding still fails the step.
+  - The skip is safe here because the flaw needs a divide or modulo by -1 in Pillow's `ImageMath`, and no Python file in this repository uses that module. `tests/test_audit_python_dependencies.py` fails if a tracked Python file starts to name it.
+  - From 7 Jan 2027 the audit runs with no exception, so a Pillow that is still not fixed fails the step again.
+  - The pull request that raises Pillow to a fixed version removes the skip, its test file and these notes.
 - Installs Playwright Chromium.
 - Starts an isolated disposable PostgreSQL 17 service for migration-ledger
   integration tests. The service has no production connectivity or provider
