@@ -1242,7 +1242,10 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("Deck 8m W x 9m L-shaped", "Deck {} L-shaped"),
                 # A side that has its name goes with the size.
                 ("W 8m x D 9m", "{}"), ("W: 8m x 9mD", "{}"), ("W8m x 9m", "{}"), ("8 x 9D", "{}"), ("8m x 9m W x D", "{}"), ("8m x 9m (W x D)", "{}"),
-                ("Deck 8m W x 9m D / ramp", "Deck {} / ramp"), ("Type D 8m W x 9m D platform", "Type D {} platform")):
+                ("Deck 8m W x 9m D / ramp", "Deck {} / ramp"), ("Type D 8m W x 9m D platform", "Type D {} platform"),
+                # So does a letter that opens or ends its phrase, or stands by a code, a size word or another lone letter.
+                ("W 8m x 9m platform", "{} platform"), ("Hall A1 W 8m x 9m platform", "Hall A1 {} platform"),
+                ("Booth size W 8m x 9m", "Booth size {}"), ("8m x 9m D, oak", "{}, oak"), ("8m x 9m D L-shaped deck", "{} L-shaped deck")):
             for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
                 with self.subTest(text=text, size=size):
                     self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), written.format(size))
@@ -1267,12 +1270,47 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("8m x 9m D needle punch carpet, grey loop", f"{name} - 8m x 9m D, grey loop", f"{name} - Grey loop"),
                 ("8m x 9m D of needle punch carpet, grey loop", name, f"{name} - Grey loop"),
                 ("8m x 9m w/ needle punch carpet, grey loop", f"{name} - 8m x 9m w, grey loop", f"{name} - (96 sqm) w, grey loop"),
+                ("8m x 9m D w/ needle punch carpet, grey loop", f"{name} - 8m x 9m D w, grey loop", f"{name} - (96 sqm) w, grey loop"),
+                # PR 695 G2 M2: words that stay between the size and the name hid the ones behind it.
+                *((f"8m x 9m {words} needle punch carpet, grey loop", f"{name} - 8m x 9m {words}, grey loop", f"{name} - (96 sqm) {words}, grey loop")
+                  for words in ("w/ 5mm", "W/D", "L/W", "D & W")),
                 ("Full floor 8m x 9m W needle punch carpet, grey loop", f"{name} - Full floor 8m x 9m W, grey loop",
                  f"{name} - Full floor 96 sqm, grey loop"),
                 ("Zone W 8m x 9m needle punch carpet, grey loop", f"{name} - Zone W 8m x 9m, grey loop", f"{name} - Zone W 96 sqm, grey loop")):
             with self.subTest(text=text):
                 self.assertEqual(list(self.drafted_and_applied(text, "npc", staff_reply(area=96))),
                                  [(before, 72, "matched", 14.40), (after, 96, "matched", 14.40)])
+        tile = "[ sqm synthetic carpet tile ]"  # A name that starts with its unit.
+        self.assertEqual(list(self.drafted_and_applied("8m x 9m D sqm synthetic carpet tile, grey loop", CARPET, staff_reply(area=96))),
+                         [(f"{tile} - 8m x 9m D, grey loop", 72, "matched", 14.40), (f"{tile} - Grey loop", 96, "matched", 14.40)])
+
+    def test_a_side_letter_that_touches_a_size_is_read_with_it(self):
+        # PR 695 G2 M1 and L1: "8000 x 9000mmD" was no size at all, so its line kept the old size, and "W 8xD 9" kept its W.
+        for unit, times in (("", 1), ("m", 1), ("cm", 100), ("mm", 1000), (" metres", 1)):
+            for width, depth in ((8, 9), (9, 8)):
+                a, b = f"{width * times}{unit}", f"{depth * times}{unit}"
+                touching = [f"W{a} x D{b}"] + ([f"W {a}xD {b}"] if unit != "m" else [])
+                if unit in ("", "cm", "mm"):  # "8mW" alone may be a lamp's power, so after "m" both letters are needed.
+                    touching += [f"{width * times} x {b}D", f"{a} x {b}W"]
+                if " " not in unit:
+                    touching.append(f"{a}W x {b}D")
+                for size in touching:
+                    for line in ("Deck {} platform", "Deck ({}), oak"):
+                        with self.subTest(size=size, line=line):
+                            self.assertEqual(webapp.rescaled_footprint_text(line.format(size), 72, 96, "96 sqm", ", "), line.format("96 sqm"))
+        for text, area_said, pair_said in (
+                ("8000 x 9000mmD platform", "platform", "8m x 12m platform"),
+                ("Deck (800 x 900cmW), oak", "Deck (96 sqm), oak", "Deck (8m x 12m), oak"),
+                ("W 8000mmxD 9000mm platform", "platform", "8m x 12m platform"), ("W 8xD 9 platform", "platform", "8m x 12m platform")):
+            for staff, after in ((staff_reply(area=96), area_said), (staff_reply(width=8, depth=12), pair_said)):
+                with self.subTest(text=text, after=after):
+                    self.assertEqual(list(self.drafted_and_applied(text, "", staff)), [(text, 72, "unmatched", None), (after, 96, "unmatched", None)])
+        # A quote that never uses Apply shows the words behind the item's name too.
+        self.add_needle_punch_carpet()
+        self.assertEqual(list(self.drafted_and_applied("8000 x 9000mmD needle punch carpet, grey loop", "npc", staff_reply(area=96))),
+                         [("[ needle punch carpet ] - 8000 x 9000mmD, grey loop", 72, "matched", 14.40),
+                          ("[ needle punch carpet ] - Grey loop", 96, "matched", 14.40)])
+        self.assertEqual(webapp.applied_booth_profile_text("Booth size 8000 x 9000mmD", {"booth_area_sqm": 96}, 72), "Booth size 96 sqm")
 
     def test_a_named_size_before_a_joined_word_takes_the_new_size(self):
         # The L of "L-shaped", a "long" or a "W" after a joiner is no second name for a size that has both.
@@ -1281,7 +1319,8 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 ("W: 8m x 9mD x L-shaped ramp", "x L-shaped ramp"), ("8mW x 9mD x long pile", "x long pile"),
                 ("8m [W] x 9m [D] x deep pile carpet", "x deep pile carpet"), ("width 8m x depth 9m by W entrance", "by W entrance"),
                 ("W 8m x D 9m x wide skirting", "x wide skirting"), ("W 8m x 9m D by W entrance", "by W entrance"),
-                ("W 8m x 9m D x L shaped ramp", "x L shaped ramp")):
+                ("W 8m x 9m D x L shaped ramp", "x L shaped ramp"), ("D 8m x 9m W x L shaped ramp", "x L shaped ramp"),
+                ("L 8m x 9m W x L shaped ramp", "x L shaped ramp")):
             for staff, size in ((staff_reply(area=96), "(96 sqm)"), (staff_reply(width=8, depth=12), "8m x 12m")):
                 with self.subTest(text=text, size=size):
                     _before, applied = self.drafted_and_applied(text, "", staff)
