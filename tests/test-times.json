@@ -203,6 +203,8 @@
   "tests/test_runtime_dependency_health.py": 28.9,
   "tests/test_runtime_privilege_contract.py": 106.3,
   "tests/test_s3_client_retry_config.py": 1.7,
+  "tests/test_saved_changes_browser.py": 210.0,
+  "tests/test_saved_changes_limits_browser.py": 175.0,
   "tests/test_saved_file_list_browser.py": 111.2,
   "tests/test_saved_file_list_leaving_browser.py": 172.3,
   "tests/test_score_quote_engine.py": 77.1,
