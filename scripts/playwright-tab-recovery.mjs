@@ -151,7 +151,7 @@ try {
     check("duplicateLeavesOriginalTab", a.view === "quote" && a.quote === quoteX, a);
   });
 
-  // The other computer changes a line and saves it: a Quote Basis tick stays on the page until a step tab saves the quote.
+  // The other computer changes a line and saves it: the step tab saves the tick at once.
 const saveLineChange = async (page, lineId, tag) => {
   const before = await page.evaluate(() => state.pricingDraftVersion);
   if (await page.evaluate(() => state.activeSidePanel) !== "basis") await run.openPanel(page, "basis");
