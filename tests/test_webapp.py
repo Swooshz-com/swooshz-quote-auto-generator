@@ -25304,6 +25304,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
+const quoteSaveConflict = { noteSize() {} };
 
 eval([
   "safeQuoteSessionId",

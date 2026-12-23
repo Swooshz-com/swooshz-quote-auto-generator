@@ -1693,6 +1693,7 @@ const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may ha
 const PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE = "The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.";
 // The server's words (QUOTE_TOO_LONG_MESSAGE), for a save this page refuses before it is sent.
 const QUOTE_TOO_LONG_MESSAGE = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
+const BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE = "This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
@@ -5731,7 +5732,13 @@ function basisChatBrowserSnapshot() {
     busyOwnerId: { value: chat.busyOwnerId ?? null, enumerable: true },
     completionNotice: { value: chat.completionNotice ? detachedBasisChatAuthorityValue(chat.completionNotice) : null, enumerable: true },
   });
-  return detachedBasisChatAuthorityValue(snapshot);
+  try {
+    return detachedBasisChatAuthorityValue(snapshot);
+  } catch (error) {
+    if (!(error instanceof QuoteBasisTooLarge)) throw error;
+    // A long quote's open proposal is not kept for a refresh, so it never stops the quote itself being saved.
+    return detachedBasisChatAuthorityValue({ ...snapshot, proposal: null, authorityOwner: null, busyOwnerId: null, completionNotice: null });
+  }
 }
 
 function activeJobBrowserSnapshot() {
@@ -15022,6 +15029,8 @@ async function decideKnownDetailsSize(action) {
   if (!proposal || appIsBusy() || !["apply", "discard"].includes(action)) return;
   if (action === "apply") {
     HeldOutput.clearForBasisChange();
+    // Staff applied it, so a quote too long to save says so again.
+    quoteSaveConflict.tooLongSaid = "";
     applyKnownDetailsSize(proposal);
     state.basisConfirmed = false;
     setDownloadFiles([]);
@@ -15620,9 +15629,8 @@ function basisChatAuthorityRecordKeys(value) {
 function detachedBasisChatAuthorityValue(value, depth = 0, budget = { nodes: 0 }) {
   const maxDepth = typeof BASIS_CHAT_AUTHORITY_MAX_DEPTH === "number" ? BASIS_CHAT_AUTHORITY_MAX_DEPTH : 40;
   const maxNodes = typeof BASIS_CHAT_AUTHORITY_MAX_NODES === "number" ? BASIS_CHAT_AUTHORITY_MAX_NODES : 20000;
-  if (depth > maxDepth || budget.nodes >= maxNodes) {
-    throw new TypeError("Basis authority exceeds its admission limits.");
-  }
+  if (depth > maxDepth) throw new TypeError("Basis authority exceeds its admission limits.");
+  if (budget.nodes >= maxNodes) throw new QuoteBasisTooLarge("Basis authority exceeds its admission limits.");
   budget.nodes += 1;
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -16318,6 +16326,10 @@ function basisChatFriendlyError(messages = []) {
   return genericFailureMessage({}, "ANALYSIS_FAILED");
 }
 
+function basisChatTooLongMessage() {
+  return withErrorCode(quoteBasisIsTooLong(state.quoteBasisSections) ? QUOTE_TOO_LONG_MESSAGE : BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE, "NEEDS_INPUT");
+}
+
 function renderBasisChatBusyControls(isBusy) {
   const busy = Boolean(isBusy);
   if (elements.basisChatPrompt) elements.basisChatPrompt.disabled = busy;
@@ -16524,7 +16536,14 @@ async function buildAiBasisChatResponse(text, options = {}) {
   const failedNotice = (message) => [message, message.startsWith(BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE) ? null : continuation];
   if (!operation && !canStartAnalysis()) return null;
   if (!operation) {
-    const origin = basisChatProposalOrigin();
+    let origin;
+    try {
+      origin = basisChatProposalOrigin();
+    } catch (error) {
+      if (!(error instanceof QuoteBasisTooLarge)) throw error;
+      appendBasisChatMessage("assistant", basisChatTooLongMessage());
+      return { errorDisplayed: true };
+    }
     invalidateBasisChatAuthority();
     const lineage = newBasisChatLineage();
     token = mintBasisChatRuntimeAuthority("running", origin, lineage);
@@ -16617,7 +16636,9 @@ async function buildAiBasisChatResponse(text, options = {}) {
       return { errorDisplayed: true };
     }
     if (Object.prototype.hasOwnProperty.call(result, "proposal")) {
+      // Counted as setBasisChatProposal counts it: the change is held with the quote before and after it, and its rows.
       const proposal = normalizeServerBasisChatProposal(result.proposal, operation, job, token);
+      detachedBasisChatAuthorityValue(proposal);
       return { proposal, lineage: operation.lineage, token };
     }
     // A clarification is the AI's question back, shown like an answer; Apply stays off. The operator's next
@@ -16629,9 +16650,10 @@ async function buildAiBasisChatResponse(text, options = {}) {
     if (answer && !finishBasisChatNotice(operation, isQuestion ? "clarification" : "answer", answer, typingMessage, token, asked)) return { superseded: true };
     if (!answer && !finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation)) return { superseded: true };
     return answer ? { answer, noticeDisplayed: true } : { errorDisplayed: true };
-  } catch (_error) {
+  } catch (error) {
     if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
-    finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
+    finishBasisChatNotice(operation, "error", error instanceof QuoteBasisTooLarge ? basisChatTooLongMessage() : basisChatFriendlyError(),
+      typingMessage, token, continuation);
     return { errorDisplayed: true };
   } finally {
     if (!preserveOwnership && basisChatOperationIsCurrent(operation, token)) {
@@ -18906,6 +18928,8 @@ async function startQuoteSessionDraftSaveAfterCustomerStep(saveFailure = {}) {
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
   const panelIndex = SIDE_PANEL_SEQUENCE.indexOf(panelName);
   if (panelIndex < SIDE_PANEL_SEQUENCE.indexOf("customer")) return;
+  // Staff changed step, so a quote too long to save says so again.
+  quoteSaveConflict.tooLongSaid = "";
   if (!state.quoteSessionDraftSaveStarted) {
     await startQuoteSessionDraftSaveAfterCustomerStep();
   } else {
@@ -20003,8 +20027,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.quoteSessionDraftSaveStarted = true;
   state.quoteSessionRestoredSessionId = "";
   state.quoteSessionRestoredDraftKey = "";
-  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true });
-  if (!session) return { error: state.quoteSessionLoadError };
+  const saveFailure = {};
+  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
+  if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
   if (sourceConfirmed) {
     session = await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows);
     if (!session) return isCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId ? { error: state.quoteSessionLoadError } : null;
@@ -20012,7 +20037,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   return { session, typedTaxStays };
 }
 
-// A copy refused before it was sent to be saved (neverSaved) leaves the page with no open quote, as a fresh Dashboard
+// A copy refused before it was sent to be saved, or as too long to save (neverSaved), leaves the page with no open quote, as a fresh Dashboard
 // has: neither a reload nor a later save may bring it back (#445). A copy whose save was sent and not acknowledged stays
 // on the page for recovery, as any quote does (#212).
 function dropRefusedCopy() {
@@ -21825,12 +21850,15 @@ async function confirmBasis(options = {}) {
     const saveFailure = {};
     await saveQuoteSessionDraftState({ quoteGenerated: true, saveFailure });
     clearActiveJob();
-    if (saveFailure.failure?.basis_undecided) {
-      // The server found a line undecided: the quote goes back to its rows from before this Confirm.
+    const refusal = saveFailure.failure?.basis_undecided ? UNRESOLVED_BASIS_LINES_MESSAGE
+      : saveFailure.failure?.quote_too_long ? quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure) : "";
+    if (refusal) {
+      // A line is undecided, or the quote is too long to save: both are put right on Quote Basis, so the quote stays
+      // there with its rows from before this Confirm.
       Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, originalAnalysisSnapshot, heldOutput, basisConfirmed: false });
       setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
-      showBlockedBasisAction(() => UNRESOLVED_BASIS_LINES_MESSAGE);
+      showBlockedBasisAction(() => refusal);
       return;
     }
     renderPricingMatches(state.outputRows);

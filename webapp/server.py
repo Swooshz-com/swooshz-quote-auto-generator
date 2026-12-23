@@ -27317,6 +27317,8 @@ def save_quote_line_decisions(request: dict[str, Any], storage: Any, auth_sessio
         rate_refusal = quote_exchange_rate_refusal(payload)
         if rate_refusal:
             raise QuoteExchangeRateRefused(rate_refusal)
+        if quote_basis_is_too_large(payload):
+            raise QuoteBasisTooLarge(QUOTE_TOO_LONG_MESSAGE)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
 
 

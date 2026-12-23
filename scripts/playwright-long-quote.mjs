@@ -3,6 +3,8 @@
 // Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
 
 const run = new SyntheticQuoteRun("long-quote");
 const staff = new OutputStaff(run);
@@ -74,7 +76,8 @@ async function kept() {
 }
 
 // A quote over the size one can hold: staff read why every time, nothing looks saved, and they can shorten it here.
-const TOO_LONG = "Quote could not be saved. This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
+const TOO_LONG_WORDS = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
+const TOO_LONG = "Quote could not be saved. " + TOO_LONG_WORDS;
 // Each line a price list with this many alike items is asked about holds them all as choices.
 const CHOICES = Array.from({ length: 40 }, (_, n) => { const name = "lounge stool " + (n + 1) + " inch"; return {
   category_order: 1, item_order: 100 + n, section: "Synthetic Floors", default_quantity: 1, default_quote_amount: 13 + n, internal_cost: 10,
@@ -126,6 +129,17 @@ const analyse = async (page) => {
   await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 90000 });
 };
 
+// Re says why it cannot change a line, and the page is free again.
+const reSays = async (page, lineId, why) => {
+  await page.locator(`#basisReviewSurface li[data-basis-key="${lineId}"] .basis-line-tool`).click();
+  await page.locator("#basisChatPrompt").fill("Make it blue");
+  await page.locator("#basisChatSendButton").click();
+  await page.waitForFunction((why) => !appIsBusy() && elements.basisChatMessages.textContent.includes(why), why, { timeout: 20000 })
+    .catch(async () => assert(false, "Re does not say why", await page.evaluate(() => [appIsBusy(), elements.basisChatMessages.textContent.slice(-300)])));
+  await page.locator("#basisChatCloseButton").click();
+};
+const TOO_LONG_FOR_RE = "This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.";
+
 // The analysis itself is over the limit: its lines are shown, and choosing their prices makes the quote short enough.
 async function analysed() {
   await run.start(analysisOf(stools(80)), { catalogueItems: CHOICES });
@@ -139,6 +153,7 @@ async function analysed() {
   await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
   const refreshed = await readDialog(page, "after a refresh");
   assert(refreshed.lines === 83 && refreshed.step === "basis", "a refresh lost the analysis", refreshed);
+  await reSays(page, "stool-0", "This quote is too long to save");
   await page.locator("#backToDashboardButton").click();
   await readDialog(page, "at Back to Dashboard");
   assert(await page.evaluate(() => state.activeAppView === "quote"), "Back to Dashboard left work that is not saved");
@@ -161,7 +176,8 @@ async function analysed() {
 async function ticked() {
   const priced = Array.from({ length: 200 }, (_, n) => ({ id: "tile-" + n, text: "Synthetic carpet tile flooring, part " + (n + 1), quantity: n + 1,
     unit: "sqm", pricing_keyword: "synthetic-floors-synthetic-carpet-tile" }));
-  await run.start(analysisOf([...priced, ...stools(60)]), { catalogueItems: CHOICES });
+  await run.start({ ...analysisOf([...priced, ...stools(60)]), basis_chat_reply: true }, { catalogueItems: CHOICES });
+  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "Blue carpet tile", tag: null, quantity: null, unit: null }));
   const page = await run.signedInPage();
   await analyse(page);
   await idle(page);
@@ -169,12 +185,16 @@ async function ticked() {
   assert(!before.dialog && !before.popup, "an analysis that fits is refused", before);
   const fits = await savedLines(page);
   assert(fits.lines === before.lines && !fits.ticked, "the analysis was not saved", { before, fits });
+  await reSays(page, "tile-0", TOO_LONG_FOR_RE);
   await tickAll(page, "Include");
   await readDialog(page, "after the ticks");
   same(await savedLines(page), fits, "refused ticks were saved");
-  await run.openPanel(page, "images");
-  assert(!(await onPage(page)).upload.includes("too long"), "the Upload step says it");
+  await run.openPanel(page, "customer");
+  await readDialog(page, "at a change of step");
   await run.openPanel(page, "basis");
+  await readDialog(page, "back at Quote Basis");
+  // The lines with choices are in a block of their own.
+  await page.locator('#basisReviewSurface [data-basis-section="section-0"][data-basis-section-action="Include"]').last().click();
   await staff.idle(page);
   await run.tickOpenLines(page);
   await confirmSays(page, "with the ticks");
@@ -184,6 +204,16 @@ async function ticked() {
   await page.locator("#confirmResetDraftButton").click();
   await idle(page);
   await staff.toDashboard(page);
+
+  // The server finds a copy too long: Duplicate says so, and leaves no copy behind.
+  const answer = { status: "blocked", errors: [TOO_LONG_WORDS], limit_message: TOO_LONG_WORDS, reason_code: "quote_too_long", error_code: "NEEDS_INPUT" };
+  await page.route("**/api/quote-sessions", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 413, json: answer }) : route.fallback()));
+  const sourceId = await page.locator("#dashboardSessionsList [data-quote-session-id]").first().getAttribute("data-quote-session-id");
+  await page.locator(`#dashboardSessionsList [data-quote-session-id="${sourceId}"]`).click();
+  await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]`).click();
+  await page.waitForFunction(() => state.quoteSessionRestoreError && !appIsBusy() && !state.quoteSessionRestoreBusy, null, { timeout: 90000 });
+  const copy = await page.evaluate(() => ({ error: state.quoteSessionRestoreError, shown: document.body.innerText.includes(state.quoteSessionRestoreError), open: state.quoteSessionId, lines: state.quoteBasisSections.length }));
+  assert(copy.error.includes(TOO_LONG) && copy.shown && copy.open !== sourceId && !copy.lines, "Duplicate does not say why", copy);
   return { lines: before.lines };
 }
 

@@ -3,10 +3,12 @@
 Saves, reopens, copies and Excel files go through the app's own routes and generator, on local file storage and on
 database storage (SQLite), with made-up quotes only: no live system, provider or paid AI.
 """
+import bisect
 import copy
 import functools
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests import quote_steps_support as sup
+from tests import test_known_details as known_details
 from tests import test_pricing_spatial_context as spatial
 from tests import test_quote_line_decisions as line_decisions
 from tests import test_webapp as existing
@@ -64,6 +67,17 @@ def long_draft(draft, count):
         analysisFindings=[{"id": "same-lines", "text": "Synthetic finding", "line_ids": row_ids(count)}],
     )
     return draft
+
+
+def basis_of(count, words=0):
+    """A Quote Basis of this many lines, each with this much wording."""
+    return [{"id": "floors", "title": "Floors", "lines": [
+        {"id": row_id, "tag": "Include", "text": "Panel" + " wording" * words, "quantity": 1, "unit": "nos"} for row_id in row_ids(count)]}]
+
+
+def most_that_fits(highest, sections):
+    """The largest number whose Quote Basis is not too large to save."""
+    return bisect.bisect_left(range(highest), True, key=lambda size: webapp.quote_basis_is_too_large({"quote_basis_sections": sections(size)})) - 1
 
 
 def saved_lists(draft):
@@ -172,6 +186,29 @@ class SavedRowsTest(FixtureCase):
         self.assertEqual(backend.call("GET", f"{SAVE}/quote-new-over")[0], 404)
 
     @on_each_storage
+    def test_ticks_that_take_a_quote_over_the_size_limit_are_refused_in_the_same_words(self, backend):
+        count = most_that_fits(webapp.AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS, basis_of)
+        payload = self.quote(backend, "quote-ticked", count)
+        status, saved = self.save(backend, payload)
+        self.assertEqual(status, 200, saved)
+        before = backend.raw("quote-ticked")
+        ticks = line_decisions.decisions(saved["quote_session"]["draft_version"], "quote-ticked", line_items=[], lines=[
+            {"section_id": "floors", "id": row_id, "source_line_item_id": "", "tag": "Custom", "custom_pricing": True, "custom_confirmed": True}
+            for row_id in row_ids(count)[:20]])
+        status, answer = backend.call("POST", line_decisions.ROUTE, ticks)
+        self.assertEqual((status, answer.get("errors"), answer.get("limit_message"), answer.get("error_code")),
+                         (413, [TOO_LONG], TOO_LONG, "NEEDS_INPUT"))
+        self.assertEqual(backend.raw("quote-ticked"), before, "refused ticks changed the quote")
+
+    @on_each_storage
+    def test_a_saved_analysis_over_the_size_limit_is_refused_in_the_same_words(self, backend):
+        payload = self.quote(backend, "quote-analysis", 3)
+        payload["draft_state"]["originalAnalysisSnapshot"]["quote_basis_sections"] = (
+            self.too_long(backend, "quote-analysis", words=60)["draft_state"]["quoteBasisSections"])
+        status, answer = self.save(backend, payload)
+        self.assertEqual((status, answer.get("errors"), answer.get("limit_message")), (413, [TOO_LONG], TOO_LONG))
+
+    @on_each_storage
     def test_a_quote_over_the_size_limit_can_still_be_analysed_again(self, backend):
         # An analysis does not save the quote, and is a way to a shorter one.
         payload = self.too_long(backend, "quote-reanalyse")
@@ -195,6 +232,25 @@ class SavedRowsTest(FixtureCase):
             changed["draft_state"]["outputRows"][-1]["quantity"] = 7
             first, second = (webapp.quote_session_publication_freshness_proof(request) for request in (payload, changed))
             self.assertNotEqual(first["commercial_state_digest"], second["commercial_state_digest"])
+
+
+class PageSizeCheckTest(unittest.TestCase):
+    def test_the_page_refuses_what_the_server_refuses_in_the_same_words(self):
+        """The page does not send a quote it finds too long, so its count and its words are the server's."""
+        most_lines = most_that_fits(webapp.AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS, basis_of)
+        most_words = most_that_fits(webapp.AUTHORITATIVE_BASIS_MAX_STRING_BYTES // 800, lambda words: basis_of(100, words))
+        quotes = [basis_of(most_lines), basis_of(most_lines + 1), basis_of(100, most_words), basis_of(100, most_words + 1)]
+        self.assertEqual([webapp.quote_basis_is_too_large({"quote_basis_sections": quote}) for quote in quotes], [False, True, False, True])
+        script = known_details.PAGE_APPLY_SCRIPT.split("// The Known details Apply family")[0] + """
+eval(withDependencies(["quoteBasisIsTooLong", "canonicalQuoteBasisSections", "QUOTE_TOO_LONG_MESSAGE"], ["QuoteBasisTooLarge", "state", "elements", "source"]));
+var QuoteBasisTooLarge = eval("(" + /\\nclass QuoteBasisTooLarge [^\\n]+/.exec(source)[0].trim() + ")");
+const quotes = JSON.parse(fs.readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify([QUOTE_TOO_LONG_MESSAGE, quotes.map((quote) => quoteBasisIsTooLong(canonicalQuoteBasisSections(quote)))]));
+"""
+        done = subprocess.run([existing.require_node(self), "-e", script], cwd=existing.ROOT, input=json.dumps(quotes),
+                              text=True, encoding="utf-8", capture_output=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [TOO_LONG, [False, True, False, True]])
 
 
 class PricedRowsTest(FixtureCase):
