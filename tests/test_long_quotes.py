@@ -1,14 +1,12 @@
-"""A long quote keeps every row, and one with too many is refused, never cut (#445).
+"""A long quote keeps every row: no rule counts them, and only the size of a quote can refuse it (#445).
 
 Saves, reopens, copies and Excel files go through the app's own routes and generator, on local file storage and on
-database storage (SQLite), with made-up quotes only: no live system, provider or paid AI. Rows are counted from
-`QUOTE_MAX_ROWS`, the one place the limit is set.
+database storage (SQLite), with made-up quotes only: no live system, provider or paid AI.
 """
 import copy
 import functools
 import json
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -21,17 +19,14 @@ from tests import test_quote_line_decisions as line_decisions
 from tests import test_webapp as existing
 from tests.test_customer_file_check import NEEDS_LIBREOFFICE
 from tests.test_quote_template_render import cached_formula_values, custom_template, workbook_summary
+from webapp.api_catalogue import API_LIMITS
 
 webapp = existing.webapp
-LIMIT = webapp.QUOTE_MAX_ROWS
+TOO_LONG = webapp.QUOTE_TOO_LONG_MESSAGE
+ROWS = 1000  # five times the 200 a saved quote used to be cut to
 CARPET_PRICE = 14.40  # the made-up price list's carpet tile, a sqm
 SAVE, SELECT = "/api/quote-sessions", "/api/quote-sessions/pricing-selections"
 FIXTURE = existing.WebappServerTest()
-
-
-def refusal(count):
-    return (f"A quote can hold up to {LIMIT} rows, counting lines left out on Quote Basis. "
-            f"This one has {count}. Split it into two quotes.")
 
 
 def ids(rows):
@@ -118,63 +113,68 @@ class SavedRowsTest(FixtureCase):
         return backend.call("POST", SAVE, {**payload, "expected_draft_version": version})
 
     @on_each_storage
-    def test_a_quote_at_the_limit_is_saved_and_reopened_with_every_row(self, backend):
-        payload = self.quote(backend, "quote-long", LIMIT)
+    def test_a_long_quote_is_saved_and_reopened_with_every_row(self, backend):
+        payload = self.quote(backend, "quote-long", ROWS)
         # Output can hold several messages a row; they are messages, not rows, and never stop the save.
-        payload["draft_state"]["outputErrors"] = [f"Synthetic message {number}" for number in range(4 * LIMIT)]
+        payload["draft_state"]["outputErrors"] = [f"Synthetic message {number}" for number in range(4 * ROWS)]
         status, saved = self.save(backend, payload)
         self.assertEqual(status, 200, saved)
         status, opened = backend.call("GET", f"{SAVE}/quote-long")
         self.assertEqual(status, 200, opened)
         draft = opened["quote_session"]["draft_state"]
         lengths = saved_lists(draft)
-        self.assertEqual(lengths, dict.fromkeys(lengths, LIMIT))
+        self.assertEqual(lengths, dict.fromkeys(lengths, ROWS))
         for name in ("lineItems", "outputRows"):
             self.assertEqual([(row["source_basis_line_id"], row["quantity"]) for row in draft[name]],
-                             [(row_id, number) for number, row_id in enumerate(row_ids(LIMIT), 1)], name)
-        self.assertEqual([row["amount"] for row in draft["outputRows"]], [number * 10 for number in range(1, LIMIT + 1)])
-        self.assertEqual(set(backend.metadata("quote-long")["pricing_ledger"]["rows"]), set(row_ids(LIMIT)))
+                             [(row_id, number) for number, row_id in enumerate(row_ids(ROWS), 1)], name)
+        self.assertEqual([row["amount"] for row in draft["outputRows"]], [number * 10 for number in range(1, ROWS + 1)])
+        self.assertEqual(set(backend.metadata("quote-long")["pricing_ledger"]["rows"]), set(row_ids(ROWS)))
         # Saved again from what was reopened, as the page does, it still holds them all.
         again = {**payload, "draft_state": draft}
         status, second = self.save(backend, again, saved["quote_session"]["draft_version"])
         self.assertEqual(status, 200, second)
         lengths = saved_lists(backend.metadata("quote-long")["draft_state"])
-        self.assertEqual(lengths, dict.fromkeys(lengths, LIMIT))
+        self.assertEqual(lengths, dict.fromkeys(lengths, ROWS))
+
+    def too_long(self, backend, session_id, words=30):
+        """A long quote whose Quote Basis lines fit the 1 MiB of text one can hold, but not with their copy as text."""
+        payload = self.quote(backend, session_id, ROWS)
+        for line in payload["draft_state"]["quoteBasisSections"][0]["lines"]:
+            line["text"] += " synthetic wording" * words
+        if words == 30:
+            webapp.admit_authoritative_basis_value(payload["draft_state"]["quoteBasisSections"])
+        return payload
 
     @on_each_storage
-    def test_one_row_over_the_limit_is_refused_and_nothing_is_stored(self, backend):
+    def test_a_quote_over_the_size_limit_is_refused_and_nothing_is_stored(self, backend):
         payload = self.quote(backend, "quote-over", 3)
         status, saved = self.save(backend, payload)
         self.assertEqual(status, 200, saved)
         version, before = saved["quote_session"]["draft_version"], backend.raw("quote-over")
-        for name in ("lineItems", "outputRows"):
-            over = copy.deepcopy(payload)
-            over["draft_state"][name] = draft_rows(LIMIT + 1)
-            requests = {
-                SAVE: {**over, "expected_draft_version": version},
-                SELECT: {"quote_session": over, "expected_draft_version": version, "pricing_selections": [
-                    {"source_basis_line_id": "long-1", "catalog_item_id": FIXTURE.LEDGER_CARPET, "expected_revision": 0}]},
-                "/api/jobs": {"type": "generate", "payload": {"quote_session": over}},
-                "/api/generate": {"quote_session": over},
-                # A caller may put the draft beside the quote; it is the same draft.
-                "/api/generate ": {"quote_session": {"session_id": "quote-over"}, "draft_state": over["draft_state"]},
-            }
-            with mock.patch.object(webapp.subprocess, "run", side_effect=AssertionError("an Excel was started")):
-                for route, body in requests.items():
-                    with self.subTest(list=name, route=route):
-                        status, answer = backend.call("POST", route.strip(), body)
-                        self.assertEqual((status, answer.get("errors"), answer.get("limit_message"), answer.get("error_code")),
-                                         (413, [refusal(LIMIT + 1)], refusal(LIMIT + 1), "NEEDS_INPUT"))
-            self.assertEqual(backend.raw("quote-over"), before, "a refused save changed the quote")
+        over = self.too_long(backend, "quote-over")
+        requests = {
+            SAVE: {**over, "expected_draft_version": version},
+            SELECT: {"quote_session": over, "expected_draft_version": version, "pricing_selections": [
+                {"source_basis_line_id": "long-1", "catalog_item_id": FIXTURE.LEDGER_CARPET, "expected_revision": 0}]},
+            "/api/jobs": {"type": "generate", "payload": {"quote_session": over}},
+            "/api/generate": {"quote_session": over},
+        }
+        with mock.patch.object(webapp.subprocess, "run", side_effect=AssertionError("an Excel was started")):
+            for route, body in requests.items():
+                with self.subTest(route=route):
+                    status, answer = backend.call("POST", route, body)
+                    self.assertEqual((status, answer.get("errors"), answer.get("limit_message"), answer.get("error_code")),
+                                     (413, [TOO_LONG], TOO_LONG, "NEEDS_INPUT"))
+        self.assertEqual(backend.raw("quote-over"), before, "a refused save changed the quote")
         # A quote that was never saved is not made either.
-        status, answer = self.save(backend, {**self.quote(backend, "quote-new-over", LIMIT + 1)})
-        self.assertEqual((status, answer.get("errors")), (413, [refusal(LIMIT + 1)]))
+        status, answer = self.save(backend, self.too_long(backend, "quote-new-over"))
+        self.assertEqual((status, answer.get("errors")), (413, [TOO_LONG]))
         self.assertEqual(backend.call("GET", f"{SAVE}/quote-new-over")[0], 404)
 
     @on_each_storage
-    def test_a_quote_over_the_limit_can_still_be_analysed_again(self, backend):
-        # An analysis saves no rows, and is a way back under the limit.
-        payload = self.quote(backend, "quote-reanalyse", LIMIT + 1)
+    def test_a_quote_over_the_size_limit_can_still_be_analysed_again(self, backend):
+        # An analysis does not save the quote, and is a way to a shorter one.
+        payload = self.too_long(backend, "quote-reanalyse")
         with mock.patch.object(webapp, "create_job", return_value={"status": "running"}) as create:
             status, answer = backend.call("POST", "/api/jobs", {"type": "draft", "payload": {"quote_session": payload}})
         self.assertEqual((status, answer), (202, {"status": "running"}))
@@ -182,26 +182,15 @@ class SavedRowsTest(FixtureCase):
 
     @on_each_storage
     def test_a_save_that_does_not_come_through_a_route_is_refused_too(self, backend):
-        payload = self.quote(backend, "quote-direct", LIMIT + 1)
+        payload = self.too_long(backend, "quote-direct", words=60)
         storage = webapp.LocalSqagStorage() if backend.name == "local" else backend.fixture.storage
-        with self.assertRaisesRegex(ValueError, re.escape(refusal(LIMIT + 1))):
+        with self.assertRaises(webapp.QuoteBasisTooLarge):
             storage.create_or_update_quote_session(payload)
         self.assertEqual(backend.call("GET", f"{SAVE}/quote-direct")[0], 404)
 
-    @on_each_storage
-    def test_a_saved_quote_reads_whole_if_the_limit_is_ever_lowered(self, backend):
-        status, saved = self.save(backend, self.quote(backend, "quote-lowered", LIMIT))
-        self.assertEqual(status, 200, saved)
-        with mock.patch.object(webapp, "QUOTE_MAX_ROWS", 10):
-            status, opened = backend.call("GET", f"{SAVE}/quote-lowered")
-        self.assertEqual(status, 200, opened)
-        lengths = saved_lists(opened["quote_session"]["draft_state"])
-        self.assertEqual(lengths, dict.fromkeys(lengths, LIMIT))
-        self.assertEqual(opened["quote_session"]["draft_version"], saved["quote_session"]["draft_version"])
-
     def test_a_change_on_a_late_row_puts_an_older_excel_out_of_date(self):
         with line_decisions.LocalBackend(self).running() as backend:
-            payload = self.quote(backend, "quote-digest", LIMIT)
+            payload = self.quote(backend, "quote-digest", ROWS)
             changed = copy.deepcopy(payload)
             changed["draft_state"]["outputRows"][-1]["quantity"] = 7
             first, second = (webapp.quote_session_publication_freshness_proof(request) for request in (payload, changed))
@@ -223,23 +212,28 @@ class PricedRowsTest(FixtureCase):
     def prices(self, rows):
         return {row["source_basis_line_id"]: FIXTURE._ledger_price([row], row["source_basis_line_id"]) for row in rows}
 
-    def test_an_analysis_is_sealed_up_to_the_quotation_apis_own_line_limit(self):
+    def test_a_long_analysis_is_sealed_whole_so_every_line_has_its_price(self):
         with tempfile.TemporaryDirectory(dir=existing.test_temp_root()) as tmp, \
                 mock.patch.dict(os.environ, {**FIXTURE._ledger_env(), "QUOTE_DATA_ROOT": tmp}):
-            for count in (500, 501):
-                with self.subTest(lines=count):
-                    request, draft = self.analysis(count, f"quote-sealed-{count}")
-                    if count > 500:
-                        self.assertIsNone(draft.get("pricing_analysis_seal"))
-                        continue
-                    self.assertEqual(len(draft["pricing_analysis_seal"]["rows"]), count)
-                    self.assertEqual(self.prices(FIXTURE._ledger_brief_rows(request)), dict.fromkeys(row_ids(count), CARPET_PRICE))
+            request, draft = self.analysis(ROWS, "quote-sealed")
+            self.assertEqual(len(draft["pricing_analysis_seal"]["rows"]), ROWS)
+            self.assertEqual(self.prices(FIXTURE._ledger_brief_rows(request)), dict.fromkeys(row_ids(ROWS), CARPET_PRICE))
+
+    def test_the_price_record_keeps_the_quotes_own_lines_and_the_last_that_left_it(self):
+        def saved(existing_record, names):
+            draft = {"lineItems": [{"source_basis_line_id": name} for name in names]}
+            return {"pricing_ledger": webapp.pricing_ledger_after_save(existing_record, draft, scope="s", session_id="q", now=1.0)}
+
+        first, second = row_ids(ROWS), [f"new-{number}" for number in range(ROWS)]
+        record = saved(saved({}, first), second)
+        self.assertEqual(list(record["pricing_ledger"]["rows"]), [*first[-webapp.PRICING_LEDGER_MAX_DEPARTED_ROWS:], *second])
+        self.assertEqual(webapp.normalized_pricing_ledger(record["pricing_ledger"]), record["pricing_ledger"])
 
     def test_every_row_keeps_its_price_through_two_saves_and_a_reopen(self):
         with tempfile.TemporaryDirectory(dir=existing.test_temp_root()) as tmp, \
                 mock.patch.dict(os.environ, {**FIXTURE._ledger_env(), "QUOTE_DATA_ROOT": tmp}), existing.LocalRunnerServer() as runner:
             headers = FIXTURE._ledger_runner_headers(runner)
-            request, _ = self.analysis(LIMIT, "quote-priced")
+            request, _ = self.analysis(ROWS, "quote-priced")
             first = FIXTURE.http_json(runner, "POST", SAVE, body=request, headers=headers, timeout=60)
             self.assertEqual(first["status"], 200, first["text"][-500:])
             restored = FIXTURE._ledger_reopened(request, FIXTURE.http_json(runner, "GET", f"{SAVE}/quote-priced", headers=headers, timeout=60))
@@ -248,9 +242,9 @@ class PricedRowsTest(FixtureCase):
             self.assertEqual(second["status"], 200, second["text"][-500:])
             answer = FIXTURE.http_json(runner, "GET", f"{SAVE}/quote-priced", headers=headers, timeout=60)
             reopened = FIXTURE._ledger_reopened(request, answer)
-            self.assertEqual(self.prices(FIXTURE._ledger_brief_rows(reopened)), dict.fromkeys(row_ids(LIMIT), CARPET_PRICE))
-            # 1 + 2 + ... + 400 = 80,200 sqm at 14.40.
-            self.assertEqual(answer["body"]["quote_session"]["commercials"]["subtotal"], 1154880.00)
+            self.assertEqual(self.prices(FIXTURE._ledger_brief_rows(reopened)), dict.fromkeys(row_ids(ROWS), CARPET_PRICE))
+            # 1 + 2 + ... + 1000 = 500,500 sqm at 14.40.
+            self.assertEqual(answer["body"]["quote_session"]["commercials"]["subtotal"], 7207200.00)
 
     def test_a_late_line_ticked_back_in_gets_its_price_back(self):
         case = spatial.PricingSpatialContextTest()
@@ -261,15 +255,15 @@ class PricedRowsTest(FixtureCase):
             payload, item = case.selection_payload("Synthetic cafe chairs at the synthetic round tables")
             payload["quote_session"] = {"session_id": "quote-late-tick"}
             [row], [section] = payload["line_items"], payload["quote_basis_sections"]
-            [line], late = section["lines"], row_ids(LIMIT)[-1]
-            payload["line_items"] = [{**row, "source_basis_line_id": row_id, "pricing_keyword": item["id"]} for row_id in row_ids(LIMIT)]
+            [line], late = section["lines"], row_ids(ROWS)[-1]
+            payload["line_items"] = [{**row, "source_basis_line_id": row_id, "pricing_keyword": item["id"]} for row_id in row_ids(ROWS)]
             for each in payload["line_items"]:
                 each["pricing_authority"] = webapp.build_pricing_authority(
                     "catalog", each, price=webapp.pricing_reference_sale_unit_price(item),
                     reference_authority=webapp.exact_pricing_reference_authority(payload), catalog_item=item)
-            section["lines"] = [{**line, "id": row_id, "tag": "Include"} for row_id in row_ids(LIMIT)]
+            section["lines"] = [{**line, "id": row_id, "tag": "Include"} for row_id in row_ids(ROWS)]
             payload["pricing_analysis_seal"] = webapp.issue_pricing_analysis_seal(
-                payload, payload["line_items"], source_units=dict.fromkeys(row_ids(LIMIT), "nos"))
+                payload, payload["line_items"], source_units=dict.fromkeys(row_ids(ROWS), "nos"))
             storage = webapp.LocalSqagStorage()
             storage.create_or_update_quote_session(FIXTURE._ledger_sync(payload))
             section["lines"][-1]["tag"] = "Exclude"
@@ -282,7 +276,7 @@ class PricedRowsTest(FixtureCase):
             answer = FIXTURE.http_json(runner, "POST", SELECT, body=payload, headers=FIXTURE._ledger_runner_headers(runner), timeout=60)
             self.assertEqual(answer["status"], 200, answer["text"][-500:])
             self.assertEqual(answer["body"]["selections"], [{"source_basis_line_id": late, "status": "selected"}])
-            self.assertEqual(ids(answer["body"]["line_items"]), row_ids(LIMIT))
+            self.assertEqual(ids(answer["body"]["line_items"]), row_ids(ROWS))
             self.assertEqual(FIXTURE._ledger_price(answer["body"]["line_items"], late), 6.00)
 
     def test_a_copy_can_leave_a_late_line_to_price_later(self):
@@ -295,7 +289,7 @@ class PricedRowsTest(FixtureCase):
             request = copied["copied_pricing_offers"]
             [row], [line] = request["line_items"], request["quote_basis_sections"][0]["lines"]
             # The other lines carry receipts this server never signed, so only the last can be granted.
-            others = [f"other-{number}" for number in range(LIMIT - 1)]
+            others = [f"other-{number}" for number in range(ROWS - 1)]
             request["line_items"] = [{**row, "source_basis_line_id": row_id, "unmatched_pricing_offer": "0" * 64}
                                      for row_id in others] + [row]
             request["quote_basis_sections"][0]["lines"] = [{**line, "id": row_id} for row_id in others] + [line]
@@ -303,7 +297,7 @@ class PricedRowsTest(FixtureCase):
 
 
 class LongQuoteFilesTest(FixtureCase):
-    """The customer's files of a quote at the limit, made by the real generator from the reopened quote and its copy."""
+    """The customer's files of a long quote, made by the real generator from the reopened quote and its copy."""
 
     @classmethod
     def setUpClass(cls):
@@ -337,7 +331,7 @@ class LongQuoteFilesTest(FixtureCase):
                     pricing_reference_source="company", pricing_reference={"id": "long-pricing", "source": "company", "currency": "SGD"})
         request, _ = FIXTURE._ledger_analysis(
             [(row_id, "Floors", words(number), number, "sqm", FIXTURE.LEDGER_CARPET)
-             for number, row_id in enumerate(row_ids(LIMIT), 1)], session_id=session_id, auth_session=self.owner, payload=base)
+             for number, row_id in enumerate(row_ids(ROWS), 1)], session_id=session_id, auth_session=self.owner, payload=base)
         details = existing.recovered_convergence_payload(exchange_rate=1)["quote_session"]["draft_state"]["quoteDetails"]
         details["currency"] = "SGD"
         details["company"].pop("logo_data_url", None)
@@ -374,10 +368,19 @@ class LongQuoteFilesTest(FixtureCase):
         cells = {ref: value for ref, (value, _) in workbook_summary(path)["cells"].items()}
         rows = [tuple(cells[f"{column}{row}"][1] for column in "BCDE")
                 for row in sorted(int(ref[1:]) for ref, (kind, _) in cells.items() if ref[0] == "E" and kind == "number")]
-        self.assertEqual(rows, [(str(number), "sqm", CARPET_PRICE, round(number * CARPET_PRICE, 2)) for number in range(1, LIMIT + 1)])
-        # 1 + 2 + ... + 400 = 80,200 sqm x 14.40 = 1,154,880.00; GST 9% = 103,939.20; together 1,258,819.20.
+        self.assertEqual(rows, [(str(number), "sqm", CARPET_PRICE, round(number * CARPET_PRICE, 2)) for number in range(1, ROWS + 1)])
+        # 1 + 2 + ... + 1000 = 500,500 sqm x 14.40 = 7,207,200.00; GST 9% = 648,648.00; together 7,855,848.00.
         totals = cached_formula_values(path)
-        self.assertEqual([totals[ref] for ref in sorted(totals)], [1154880.00, 103939.20, 1258819.20])
+        self.assertEqual([totals[ref] for ref in sorted(totals)], [7207200.00, 648648.00, 7855848.00])
+        # The run's own record holds the whole quote as well, well inside the most one record can hold.
+        with webapp.app_storage_for_auth_session(self.owner).connection() as connection:
+            (body,), = [tuple(row) for row in connection.execute(
+                "select e.evidence_json from sqag_generation_evidence e join sqag_generation_runs r on r.run_id = e.run_id "
+                "where e.evidence_type = 'generation_manifest' and r.quote_session_id = ?", ("quote-long-excel",))]
+        self.assertLess(len(body), webapp.MAX_GENERATION_MANIFEST_BYTES // 2)
+        record = json.loads(body)
+        self.assertEqual(ids(record["output_rows"]), row_ids(ROWS))
+        self.assertEqual([line["id"] for line in record["approved_basis"][0]["lines"]], row_ids(ROWS))
 
     @NEEDS_LIBREOFFICE
     def test_the_pdf_has_every_row_and_the_right_total(self):
@@ -389,29 +392,16 @@ class LongQuoteFilesTest(FixtureCase):
         document = pypdfium2.PdfDocument(printed)
         self.addCleanup(document.close)
         text = " ".join(" ".join(page.get_textpage().get_text_range() for page in document).split())
-        amounts = [f"{round(number * CARPET_PRICE, 2):,.2f}" for number in range(1, LIMIT + 1)]
+        amounts = [f"{round(number * CARPET_PRICE, 2):,.2f}" for number in range(1, ROWS + 1)]
         missing = [f"{number} sqm at {amount}" for number, amount in enumerate(amounts, 1)
                    if f" {number} sqm 14.40 {amount}" not in text]
         self.assertEqual(missing, [])
-        self.assertIn("1,258,819.20", text)
-
-    def test_very_long_wording_saves_and_only_its_excel_is_refused(self):
-        # The size limit of one Excel request stays: a quote at the row limit can still be too large for it.
-        words = lambda number: f"Synthetic carpet tile {number} " + "flooring across the booth footprint " * 16  # noqa: E731
-        request = self.request("quote-long-words", words)
-        for row in request["line_items"]:
-            row["description"] += " as agreed on site" * 20
-        restored = self.saved_and_reopened(FIXTURE._ledger_sync(request))
-        self.assertEqual(ids(restored["line_items"]), row_ids(LIMIT))
-        with mock.patch.object(webapp.subprocess, "run", side_effect=AssertionError("an Excel was started")):
-            result = self.generate(restored)
-        self.assertEqual((result["status"], result["errors"]), ("blocked", ["Quote request details are too large."]))
+        self.assertIn("7,855,848.00", text)
 
 
 class QuotationApiRowsTest(unittest.TestCase):
-    def test_an_api_quote_between_the_page_limit_and_its_own_keeps_every_line_and_price(self):
-        # The API stores no draft for the page, so its own limit (500 lines) stands.
-        count = LIMIT + 50
+    def test_an_api_quote_at_its_own_line_limit_keeps_every_line_and_price(self):
+        count = API_LIMITS["basis_lines"]
         analysis = {
             "quote_basis_sections": [{"id": "gfx", "title": "Graphics", "lines": [
                 {"id": row_id, "tag": "Confirm", "text": f"Workspace printed graphics {number}", "confidence_pct": 95,

@@ -91,7 +91,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Excel or PDF failed; PDF could not be made | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
 | Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
-| Any step | Quote could not be saved (Next, Dashboard, Download; too many rows also at Confirm and once in the background), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
+| Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
 | Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when the pricing references changed currency or could not be read |
@@ -167,7 +167,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Quote context could not be verified. This report will be submitted without an automatic link.` | 1 | Information; nothing failed |
 | `Quote could not be saved because the connection was interrupted. Please try again.` | 1 | Its code is added where it is shown |
-| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved because there were too many requests. Wait a moment and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. ...` | 1 | Its code is added where it is shown |
@@ -194,7 +194,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
-| `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | 1 | Its code is added where it is shown |
+| `The pricing selection could not be saved. Reopen the saved quote and try again.` | 1 | Its code is added where it is shown |
 | `The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The profile may have been saved, but the profile list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
 | `The quote template was not saved.` | 1 | A title, step state or short label; the message beside it has the code |

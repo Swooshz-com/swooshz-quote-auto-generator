@@ -212,12 +212,6 @@ export class SyntheticQuoteRun {
     });
   }
 
-  // The most rows a quote can have on this server, or null for the app's own limit.
-  async rowLimit(rows) {
-    const file = path.join(this.runRoot, "row-limit");
-    await (rows === null ? fs.rm(file) : fs.writeFile(file, String(rows)));
-  }
-
   async asBefore(change, on) {
     const flag = path.join(this.runRoot, "before-" + change);
     await (on ? fs.writeFile(flag, "") : fs.rm(flag));

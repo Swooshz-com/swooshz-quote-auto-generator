@@ -140,13 +140,10 @@ def serve(storage: str) -> int:
     # And while this one is, amounts are multiplied as binary numbers, as in quotes saved before scripts/commercial_amounts.py.
     exact_cents, before_exact_cents = {name: getattr(webapp, name) for name in ('row_basis_amount', 'row_quote_amount', 'tax_cents')}, scenario_path.parent / 'before-exact-cents'
     binary_cents = {name: lambda value, multiplier, _saved=None: webapp.round_commercial_cents(value * multiplier) for name in exact_cents}
-    # A file here holds the most rows a quote can have, so a check can go over it with a short quote.
-    max_rows, row_limit = webapp.QUOTE_MAX_ROWS, scenario_path.parent / 'row-limit'
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
             vars(webapp).update(binary_cents if before_exact_cents.exists() else exact_cents)
-            webapp.QUOTE_MAX_ROWS = int(row_limit.read_text(encoding='utf-8')) if row_limit.exists() else max_rows
             super().do_POST()
 
     clock = HarnessClock()
