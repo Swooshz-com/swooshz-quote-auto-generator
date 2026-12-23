@@ -5553,14 +5553,14 @@ class DraftFileContents {
   }
 
   // Compares a list with the one the server holds for this quote. The server's own answers carry no content
-  // fingerprints, so those count only when both have them.
+  // fingerprints, so those count only when both have them, and it keeps a long file name cut short, so names never count.
   serverHolds(sessionId, files) {
     const server = this.server;
     if (!server.files || !server.sessionId || server.sessionId !== safeQuoteSessionId(sessionId || "") || server.files.length !== files.length) return false;
     const fingerprint = (file) => normalizedContentFingerprint(file.content_fingerprint);
     return files.every((file, index) => {
       const held = server.files[index];
-      return this.keyOf(file) === this.keyOf(held) && ["name", "type"].every((field) => String(file[field] || "") === String(held[field] || ""))
+      return this.keyOf(file) === this.keyOf(held) && String(file.type || "") === String(held.type || "")
         && (Number(file.size) || 0) === (Number(held.size) || 0)
         && (!fingerprint(file) || !fingerprint(held) || fingerprint(file) === fingerprint(held));
     });
@@ -6799,8 +6799,12 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     state.restorableOverlay = "";
   }
   renderFiles();
-  renderPricingMatches(state.outputRows.length ? state.outputRows : state.pricingMatches, { fromPricingMatches: !state.outputRows.length && state.pricingMatches.length });
-  renderMatchSummary({ pricing_matches: state.pricingMatches });
+  // A re-analysed quote not confirmed again has its earlier Output rows only here; the first pricing results had no price_mode.
+  // They are restored as saved Output rows are, so the total below adds up what the table shows (#209).
+  renderPricingMatches(state.outputRows.length ? state.outputRows : state.pricingMatches.map((row) => (
+    normalizeRestoredPricingRow(row.price_mode ? row : outputRowFromPricingMatch(row), normalizeOutputRow)
+  )));
+  renderMatchSummary({ pricing_matches: state.outputRows });
   clearPricingReviewMessages();
   if (state.aiFailed) {
     clearAiFailedDraftState();
@@ -11347,7 +11351,9 @@ function referenceFilesChangedSinceAnalysis() {
   const baseline = analyzedReferenceFileSignature();
   const current = referenceFilesDependencySignature();
   if (!referenceFileSignatureIsStrong(baseline) || !current) return true;
-  return current !== baseline;
+  // By content, in order: the server keeps a long file name cut short, so the same file can come back under another name.
+  const contents = (signature) => JSON.stringify(JSON.parse(signature).map((key) => key.slice(key.lastIndexOf(":sha256:"))));
+  return contents(current) !== contents(baseline);
 }
 
 function pendingPricingReferenceSelectionChanged() {
@@ -13550,7 +13556,7 @@ function renderMatchSummary(result = {}) {
   `;
 }
 
-function renderPricingMatches(rows = [], options = {}) {
+function renderPricingMatches(rows = []) {
   if (activeOutputEditor) {
     commitActiveOutputEditor({ commit: false });
     return false;
@@ -13558,9 +13564,7 @@ function renderPricingMatches(rows = [], options = {}) {
   state.pricingMatches = (Array.isArray(rows) ? rows : []).map((row) => (
     preserveOutputRowIdentity(row, typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(row) : row)
   ));
-  if (options.fromPricingMatches) {
-    state.outputRows = state.pricingMatches.map(outputRowFromPricingMatch);
-  } else if (state.pricingMatches.length && state.pricingMatches[0]?.price_mode) {
+  if (state.pricingMatches.length && state.pricingMatches[0]?.price_mode) {
     state.outputRows = state.pricingMatches.map((row) => preserveOutputRowIdentity(row, normalizeOutputRow(row)));
   }
   state.outputRows = sortOutputRows(state.outputRows);

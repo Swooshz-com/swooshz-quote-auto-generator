@@ -19863,6 +19863,17 @@ state.pricingReferenceSelectionIntent = null;
 state.images = [{ ...firstImage, session_file_key: "replacement-key" }];
 assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
 
+// The server keeps a long file name cut short: the same content under another name is not a changed file.
+state.images = [{ ...firstImage, name: firstImage.name.slice(0, 5) }];
+assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
+// The AI reads the files in their order, so another order is a change.
+const secondImage = { ...firstImage, name: "second.png", content_fingerprint: `sha256:${"c".repeat(64)}`, session_file_key: "second-key" };
+const oneFile = state.originalAnalysisSnapshot;
+state.originalAnalysisSnapshot = { reference_file_signature: referenceFilesDependencySignature([firstImage, secondImage]) };
+state.images = [secondImage, firstImage];
+assert.deepStrictEqual(quoteDependencyChangesForNext(), ["reference_files"]);
+state.originalAnalysisSnapshot = oneFile;
+
 state.images = [{
   ...firstImage,
   data_url: "data:image/png;base64,BBBB",

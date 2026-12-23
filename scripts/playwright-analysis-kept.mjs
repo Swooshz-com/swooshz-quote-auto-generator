@@ -98,11 +98,17 @@ async function keptAnalysis() {
     if (!await page.locator("#analysisConfirmModal").isHidden()) await page.keyboard.press("Escape");
     return seen;
   };
-  for (const where of ["sameTab", "refreshed", "openedElsewhere"]) {
+  // The server keeps a file's name cut to 180 characters, so another computer gets a longer one back shorter, and a
+  // refresh compares the page's own with it: neither is a changed file, so no save sends the files again.
+  const longName = "r".repeat(190) + ".png";
+  for (const where of ["sameTab", "refreshed", "openedElsewhere", "longFileNameElsewhere", "longFileNameRefreshed"]) {
     await testCase(`questionsOnlyNextAsksNothing:${where}`, async (firstPage) => {
       let page = firstPage;
-      await cases.askQuestions(page);
-      if (where === "openedElsewhere") {
+      const long = where.startsWith("longFileName");
+      const elsewhere = ["openedElsewhere", "longFileNameElsewhere"].includes(where);
+      const references = long ? [{ name: longName, mimeType: "image/png", buffer: await run.png(page, 640, 480) }] : [];
+      await cases.askQuestions(page, () => cases.start(page, { references }));
+      if (elsewhere) {
         await run.openPanel(page, "customer");
         await settled(page);
         const quote = await page.evaluate(() => state.quoteSessionId);
@@ -110,16 +116,22 @@ async function keptAnalysis() {
         await run.openDashboardQuote(page, quote);
         await settled(page);
       }
-      if (where === "refreshed") {
+      if (["refreshed", "longFileNameRefreshed"].includes(where)) {
         await page.reload();
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.blockingClarificationQuestions.length, null, { timeout: 60000 });
         await settled(page);
       }
+      const name = await page.evaluate(() => state.images.at(-1).name);
+      const filesSent = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/quote-sessions" && request.postDataJSON()?.draft_files) filesSent.push(where);
+      });
       const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
       await settled(page);
       const after = await outcome(page);
       if (page !== firstPage) await page.context().close();
-      return { ok: steps.every((step) => !step.asked && step.questions === 1) && after.questions.length === 1, detail: { steps, after } };
+      return { ok: steps.every((step) => !step.asked && step.questions === 1) && after.questions.length === 1
+        && !filesSent.length && (!long || name === (elsewhere ? longName.slice(0, 180) : longName)), detail: { steps, after, name, filesSent } };
     });
   }
   const addRender = async (page) => {
