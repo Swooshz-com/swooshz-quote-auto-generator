@@ -145,14 +145,14 @@ export class AnalysisCases {
     return card(page);
   }
 
-  // Questions first: the first analysis only asks how wide the counter is.
-  async askQuestions(page) {
+  // An analysis that only asks how wide the counter is: the quote's first, or the one `begin` starts.
+  async askQuestions(page, begin = () => this.start(page)) {
     await page.route(JOB_STATUS, async (route) => {
       const job = await (await route.fetch()).json();
       if (job.result) job.result = { ...job.result, blocking_clarification_questions: questions, quote_basis_sections: [], line_items: [] };
       return route.fulfill({ json: job });
     });
-    await this.start(page);
+    await begin();
     await page.waitForFunction(() => state.blockingClarificationQuestions.length && !state.isAnalysisRunning, null, { timeout: 60000 });
     await settled(page);
     await page.unroute(JOB_STATUS);

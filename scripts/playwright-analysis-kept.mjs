@@ -112,12 +112,24 @@ async function keptAnalysis() {
       return { ok: steps.every((step) => !step.asked && step.questions === 1) && after.questions.length === 1, detail: { steps, after } };
     });
   }
-  await testCase("questionsOnlyNextAsksNothing:fileAddedIsAsked", async (page) => {
-    await cases.askQuestions(page);
+  const addRender = async (page) => {
     await run.openPanel(page, "images");
     await page.locator("#imageInput").setInputFiles({ name: "added-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
     await page.locator("#fileList .file-item").nth(1).waitFor({ state: "visible" });
     await settled(page);
+  };
+  // A finished quote gets a second render and Re-Analyse, which only asks: the questions already read both renders.
+  await testCase("questionsOnlyNextAsksNothing:reAnalysedWithAnAddedFile", async (page) => {
+    await quoteReady(page);
+    await addRender(page);
+    await run.openPanel(page, "basis");
+    await cases.askQuestions(page, () => cases.reAnalyse(page));
+    const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
+    return { ok: steps.every((step) => !step.asked && step.questions === 1), detail: { steps } };
+  }, { expectedStarts: 2 });
+  await testCase("questionsOnlyNextAsksNothing:fileAddedIsAsked", async (page) => {
+    await cases.askQuestions(page);
+    await addRender(page);
     const step = await nextFrom(page, "customer");
     return { ok: step.asked === "Apply changed reference files?" && step.questions === 1, detail: { step } };
   });
@@ -177,9 +189,10 @@ async function signInDuringAnAnalysis() {
 async function reMessages() {
   const replacement = { text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null };
   const lineOf = (page, index = 0) => page.locator("#basisReviewSurface [data-revise-section]").nth(index);
-  const openRe = async (page) => {
+  const nextReply = (content) => fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify(content));
+  const openRe = async (page, content = replacement) => {
     await quoteReady(page);
-    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify(replacement));
+    await nextReply(content);
     await lineOf(page).click();
     await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#basisChatPrompt").fill("should be red");
@@ -330,10 +343,11 @@ async function reMessages() {
   }
   // The reply has arrived and waits for Apply, the chat closed, when the session ends at the next step. The same person
   // signs in again in the tab, finds the reply on its line and applies it. Nothing is sent again.
-  const replyArrivedThenSessionEnds = async (page) => {
-    await openRe(page);
+  const replyArrivedThenSessionEnds = async (page, content) => {
+    await openRe(page, content);
     await page.locator("#basisChatSendButton").click();
-    const arrivedFirst = arrived(await answered(page));
+    if (content) await page.waitForFunction(() => state.basisChat.completionNotice?.kind === "clarification", null, { timeout: 60000 });
+    const arrivedFirst = Boolean(content) || arrived(await answered(page));
     await page.locator("#basisChatCloseButton").click();
     await settled(page);
     await page.context().clearCookies();
@@ -357,6 +371,24 @@ async function reMessages() {
     return { ok: arrivedFirst && view === "quote" && after.apply && shown.includes(replacement.text) && applied.includes(replacement.text),
       detail: { view, after, shown, applied } };
   }, { expectedStarts: 2, expectedCalls: 1 });
+  // The reply was a question back: it is on its line again, and the answer to it goes on from there.
+  await testCase("signInKeepsTheReply:arrivedWithAQuestion", async (page, starts, sent) => {
+    const question = "Which synthetic red?";
+    await replyArrivedThenSessionEnds(page, { question });
+    await signInAgain(page);
+    await settled(page);
+    const view = await page.evaluate(() => state.activeAppView);
+    if (view !== "quote") return { ok: false, detail: { view } };
+    await run.openPanel(page, "basis");
+    await lineOf(page).click();
+    const shown = (await chat(page)).text.includes(question);
+    await nextReply(replacement);
+    await page.locator("#basisChatPrompt").fill("the dark one");
+    await page.locator("#basisChatSendButton").click();
+    const after = await answered(page);
+    const continues = JSON.parse(sent.at(-1)).payload.basis_chat.continues_job_id;
+    return { ok: shown && arrived(after) && continues === starts[1], detail: { view, shown, after, continues } };
+  }, { expectedStarts: 3, expectedCalls: 1 });
   await testCase("signInKeepsTheReply:arrivedAnotherPerson", async (page) => {
     const arrivedFirst = await replyArrivedThenSessionEnds(page);
     await signInAgain(page, "alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password");

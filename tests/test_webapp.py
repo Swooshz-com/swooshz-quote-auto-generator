@@ -19817,6 +19817,7 @@ const firstImage = {
 };
 const state = {
   images: [firstImage],
+  blockingClarificationQuestions: [],
   originalAnalysisSnapshot: null,
   outputRows: [{ description: "Existing output" }],
   pricingReferenceId: "reference-a",
@@ -19928,6 +19929,7 @@ const MAX_REFERENCE_IMAGES = 8;
 const SERVER_JOB_TYPES = new Set(["draft", "basis_chat", "generate", "generate_pdf"]);
 const state = {
   images: [],
+  blockingClarificationQuestions: [],
   originalAnalysisSnapshot: null,
   outputRows: [{ description: "Retained output" }],
   headerLogo: null,
@@ -20315,7 +20317,9 @@ let saveCalls = 0;
 function appIsBusy() { return false; }
 async function withQuoteStepLoading(operation) { return await operation({}); }
 function hideQuoteDependencyConfirmModal() { state.pendingQuoteDependencyChanges = []; }
-function applyPendingPricingReferenceSelection() { return true; }
+const referenceSteps = [];
+async function readPricingReferencesBeforeChoice() { await null; referenceSteps.push("read"); }
+function applyPendingPricingReferenceSelection() { referenceSteps.push("apply"); return true; }
 function clearGeneratedQuoteState() {}
 function setWorkflowStage() {}
 function hasReferenceFilesForNavigation() { return true; }
@@ -20328,6 +20332,8 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
 
 (async () => {
   await confirmQuoteDependencyChange();
+  // The chosen reference is taken as the server has it now (PR 656 G2 L6).
+  assert.deepStrictEqual(referenceSteps, ["read", "apply"]);
   assert.strictEqual(routedPanel, "quote_company");
   assert.strictEqual(state.activeSidePanel, "quote_company");
   assert.strictEqual(nextCalls, 0);
@@ -24309,6 +24315,7 @@ function extractFunction(name) {
 
 const MAX_REFERENCE_IMAGES = 8;
 const QUOTE_SESSION_STATE_VERSION = 4;
+const window = { crypto: require("crypto").webcrypto };
 const state = {
   quoteSessionId: "quote-active123",
   quoteSessionRestoreBusy: false,
@@ -24382,6 +24389,11 @@ function showQuoteFlow() { shownQuoteFlow = true; }
 eval([
   "safeQuoteSessionId",
   "normalizedContentFingerprint",
+  "dataUrlBytes",
+  "sha256ContentFingerprint",
+  "contentFingerprintFromDataUrl",
+  "ensureContentFingerprint",
+  "fingerprintedServerFiles",
   "referenceFileType",
   "dashboardDraftImageFileFieldsMatch",
   "dashboardDraftImagePayloadMatches",

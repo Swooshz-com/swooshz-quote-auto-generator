@@ -495,8 +495,10 @@ try {
     };
     const left = await answerReadsWith(page, []);
     const out = result.unreadable = { after: {} };
+    // Enough for every read of one step: its words are saved soon after they are typed, and again by the step tabs.
+    const each = 5;
     for (const [name, answer] of Object.entries(answers)) {
-      left.push(answer, answer);
+      left.push(...Array(each).fill(answer));
       // The same page is saved once, so each step has new words.
       await saveTitle(page, "Synthetic Project " + name);
       const { customer_summary: summary } = await serverQuote(page);
@@ -511,7 +513,7 @@ try {
     left.length = 0;
     out.leavingAgain = await pressBack(page);
     out.server = await serverFiles(page);
-    check("anUnreadableAnswerIsNoAnswer", Object.entries(out.after).every(([name, [unused, title, files]]) => unused < 2
+    check("anUnreadableAnswerIsNoAnswer", Object.entries(out.after).every(([name, [unused, title, files]]) => unused > 0 && unused < each
       && title === "Synthetic Project " + name && same(files, original))
       && out.leaving === "Quote not saved" && same(out.unanswered[1], original) && out.leavingAgain === "dashboard"
       && same(out.server, [...original, "new-render.png=new-render"]), out);

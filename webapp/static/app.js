@@ -335,7 +335,7 @@ const state = {
   outputSortMode: "pricing_reference",
   analysisFindings: [],
   blockingClarificationQuestions: [],
-  // The reference files the open clarification questions were asked about, while no analysis result exists yet.
+  // The reference files the open clarification questions were asked about.
   clarificationFileSignature: "",
   boothDimensions: { ...DEFAULT_BOOTH_DIMENSIONS },
   // Known details booth size the AI read: a proposal staff Apply or Discard, and their last decision.
@@ -2063,7 +2063,7 @@ async function ensureContentFingerprint(entry = {}) {
 // before it is matched with the files the draft names, so another file of the same name, type and size never takes its
 // content (PR 568 G2 L4).
 function fingerprintedServerFiles(files = []) {
-  return Promise.all(files.map(ensureContentFingerprint));
+  return Promise.all(files.filter(isPlainObject).map(ensureContentFingerprint));
 }
 
 function referenceFileDependencyKey(image = {}) {
@@ -4331,14 +4331,6 @@ function syncRichTextSources() {
   elements.richTextEditors.forEach(syncRichTextSource);
 }
 
-// Staff's own edit of a formatted box (typing, or bold, italic and underline) goes on as a plain box's does: its hidden
-// box says it changed, so the change is marked and the quote is saved to the server soon after (#209).
-function richTextEditorEdited(editor) {
-  syncRichTextSource(editor);
-  syncControlStates();
-  qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
-}
-
 function syncRichTextEditor(input, richHtml = "") {
   const editor = richTextEditorFor(input);
   if (!editor || document.activeElement === editor) return;
@@ -4399,13 +4391,20 @@ function runRichTextCommand(editor, command) {
   } else {
     document.execCommand("underline", false, null);
   }
-  richTextEditorEdited(editor);
+  syncRichTextSource(editor);
+  syncControlStates();
 }
 
 function wireRichTextEditors() {
   elements.richTextEditors.forEach((editor) => {
     syncRichTextEditor(qs(`#${editor.dataset.richTextSource}`));
-    editor.addEventListener("input", () => richTextEditorEdited(editor));
+    // Staff's own edit (typing, or bold, italic and underline) goes on as a plain box's does: its hidden box says it
+    // changed, so the change is marked and the quote is saved to the server soon after (#209).
+    editor.addEventListener("input", () => {
+      syncRichTextSource(editor);
+      syncControlStates();
+      qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
+    });
     editor.addEventListener("keydown", (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
@@ -4433,6 +4432,8 @@ function wireRichTextEditors() {
       state.quoteDateFormat[command] = !state.quoteDateFormat[command];
       updateQuoteDateFormatButtons();
       syncControlStates();
+      // As in a formatted box: the date's new format is saved soon after.
+      elements.quoteDate?.dispatchEvent(new Event("input"));
     });
   });
   updateQuoteDateFormatButtons();
@@ -6483,7 +6484,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     && savedState.browserRecoveryScope === currentBrowserRecoveryScope();
   const canRestoreBrowserTransientAuthority = isOwnedBrowserSnapshot && options.suppressAutomaticOperations !== true;
   const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot
-    && (restoredState.activeJob?.type === "basis_chat" || basisChatProposalKept(restoredState.basisChat, restoredState.activeJob)));
+    && (restoredState.activeJob?.type === "basis_chat" || basisChatReplyWaits(restoredState.basisChat, restoredState.activeJob)));
   invalidateAuthorityProfileRequests();
   let rejectedRestoredActiveJob = false;
   state.profileId = typeof restoredState.profileId === "string" ? restoredState.profileId : "";
@@ -11266,12 +11267,11 @@ function quoteHasDerivedResults() {
   return quoteDraftHasAiAnalysis() || quoteDraftHasOutputState();
 }
 
-// The files the quote's results were made from: the analysis', or with only questions so far, those they were asked about.
+// The files the quote's results were made from. Open questions come from the newest analysis, so theirs count before the
+// ones of an earlier analysis with a basis.
 function analyzedReferenceFileSignature() {
-  if (state.originalAnalysisSnapshot || !state.blockingClarificationQuestions.length) {
-    return String(state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
-  }
-  return String(state.clarificationFileSignature || "").trim();
+  const asked = state.blockingClarificationQuestions.length ? state.clarificationFileSignature : "";
+  return String(asked || state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
 }
 
 function referenceFilesChangedSinceAnalysis() {
@@ -17785,20 +17785,22 @@ function jobKeptForSignIn(activeJob) {
   return activeJob?.type === "draft" ? { ...activeJob, phase: "running" } : null;
 }
 
-// A Re reply that has arrived and waits for Apply, with nothing running: it is kept over the sign-in like one still on its way.
-function basisChatProposalKept(basisChat, activeJob) {
-  return !activeJob && basisChat?.authorityOwner?.status === "proposal" && Boolean(basisChat.proposal);
+// A Re reply that has arrived and waits for staff, to Apply it or to answer its question, with nothing running: it is kept
+// over the sign-in like one still on its way.
+function basisChatReplyWaits(basisChat, activeJob) {
+  return !activeJob && ((basisChat?.authorityOwner?.status === "proposal" && Boolean(basisChat.proposal))
+    || basisChat?.completionNotice?.kind === "clarification");
 }
 
-// The Re chat stays open over the sign-in only with its own message still waiting or its reply not applied yet.
+// The Re chat stays open over the sign-in only with its own message still waiting or its reply waiting for staff.
 function overlayKeptForSignIn(overlay, activeJob, basisChat = null) {
-  return overlay === "basis_chat" && (activeJob?.type === "basis_chat" || basisChatProposalKept(basisChat, activeJob)) ? overlay : "";
+  return overlay === "basis_chat" && (activeJob?.type === "basis_chat" || basisChatReplyWaits(basisChat, activeJob)) ? overlay : "";
 }
 
 function authenticationRecoveryDraftSnapshot() {
   const snapshot = buildSessionSnapshot();
   snapshot.activeJob = jobKeptForSignIn(snapshot.activeJob);
-  if (snapshot.activeJob?.type !== "basis_chat" && !basisChatProposalKept(snapshot.basisChat, snapshot.activeJob)) snapshot.basisChat = null;
+  if (snapshot.activeJob?.type !== "basis_chat" && !basisChatReplyWaits(snapshot.basisChat, snapshot.activeJob)) snapshot.basisChat = null;
   snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob, snapshot.basisChat);
   snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
   return snapshot;
@@ -17810,7 +17812,7 @@ function finishAuthenticationRecovery() {
     const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
     const keptRe = saved?.activeJob?.type === "basis_chat";
-    const keptReply = basisChatProposalKept(saved?.basisChat, saved?.activeJob);
+    const keptReply = basisChatReplyWaits(saved?.basisChat, saved?.activeJob);
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
       || (saved.activeJob && !keptRe && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running"))
       || (saved.basisChat?.authorityOwner && !keptRe && !keptReply) || (saved.basisChat?.proposal && !keptReply))) return;
@@ -19669,7 +19671,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
   if (!Object.keys(draftState).length) return "no_draft";
   // An answer without its file list does not say the quote has no files: they stay unknown, so no save leaves them out.
   const filesKnown = Array.isArray(detailedSession?.draft_files);
-  const draftFiles = filesKnown ? await fingerprintedServerFiles(detailedSession.draft_files.filter(isPlainObject)) : [];
+  const draftFiles = filesKnown ? await fingerprintedServerFiles(detailedSession.draft_files) : [];
   if (draftFiles.length) {
     await persistSessionFiles(draftFiles).catch(() => {});
     draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -24211,8 +24213,8 @@ async function boot() {
   finishAuthenticationRecovery();
   if (state.activeJob) setDashboardLoadingState(false);
   // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows, and
-  // so do staff whose Re reply had arrived and waits for Apply (#209).
-  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type) || basisChatProposalKept(state.basisChat, state.activeJob);
+  // so do staff whose Re reply had arrived and waits for them (#209).
+  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type) || basisChatReplyWaits(state.basisChat, state.activeJob);
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
