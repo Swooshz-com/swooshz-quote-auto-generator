@@ -159,7 +159,10 @@ class OverallSizeTests(unittest.TestCase):
             for known in (True, False):
                 with self.subTest(size=size, known=known), self.assertRaises(intake.IntakeRefused) as caught:
                     self.read(size, known)
-                self.assertEqual((caught.exception.code, caught.exception.cause), ("converter_failed", "answer_size"))
+                self.assertEqual((caught.exception.code, caught.exception.cause), ("model_incomplete", "answer_size"))
+                # The same file would fail again, so staff are told what to send, never to try again.
+                self.assertIn("Send the design package or a .glb export instead.", caught.exception.message)
+                self.assertNotIn("again", caught.exception.message)
 
     def test_rounding_is_not_a_disagreement(self):
         for size in ([6.0, 6.0, 3.0], [6, 6, 3], [6.004, 5.996, 3.004]):
@@ -170,7 +173,13 @@ class OverallSizeTests(unittest.TestCase):
         empty = glb({"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}], "nodes": [{"name": "comp__1__floor"}]})
         with self.assertRaises(intake.IntakeRefused) as caught:
             intake.read_design(BLEND, converter=helper(Transport(body=answer(glb=b64(empty)))))
-        self.assertEqual((caught.exception.code, caught.exception.cause), ("converter_failed", "answer_size"))
+        self.assertEqual((caught.exception.code, caught.exception.cause), ("model_incomplete", "answer_size"))
+
+    def test_shapes_missing_from_the_glb_are_noted_in_plain_words(self):
+        facts = dict(answer()["facts"], notes=["parts_missing"])
+        evidence = intake.read_design(BLEND, converter=helper(Transport(body=answer(facts=facts))))
+        self.assertTrue(evidence.sizes_trusted)
+        self.assertTrue(any("not in its measured parts" in note and ".glb export" in note for note in evidence.notes))
 
 
 class RefusalMappingTests(unittest.TestCase):

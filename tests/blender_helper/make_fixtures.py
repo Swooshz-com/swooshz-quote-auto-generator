@@ -3,9 +3,9 @@
 Run by tests/test_blender_helper_container.py as
     blender -b -Y --factory-startup --offline-mode --python make_fixtures.py -- OUT HOSTDATA CANARY
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
-booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend and
-big_facts.blend. HOSTDATA receives the files
-linked.blend points at by absolute path. hostile.blend carries three scripts that would write
+booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
+big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
+nested_instancers.blend, undrawn.blend and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by absolute path. hostile.blend carries three scripts that would write
 into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
@@ -16,9 +16,15 @@ rendering (20 m) and a nested excluded one (25 m), and two planters drawn as ins
 that is itself excluded (the instances count, the source does not). The planter source also holds things switched
 off for rendering: a part (22 m), a collection (23 m), and a frame (24 m) with a shown leaf parented to it. There
 is a placed copy of a switched-off collection, a stand with a child collection placed twice (one copy switched
-off, 12 m away), a box with a loose 18 m edge, a 17 m line without thickness and a line with thickness. Every
+off, 12 m away), parts of both whose parent is outside the collection, a box with a loose 18 m edge, a 17 m line without thickness and a line with thickness. Every
 switched-off or excluded part glows magenta and the lamp glows green, so a picture shows which it holds. big_facts.blend is the booth plus 400 small parts with long
 non-ASCII names and 16 long non-ASCII text properties each: its facts are several times the helper's 1 MiB cap.
+copies.blend and copies_cm.blend are one scene drawn in metres and in centimetres: a chair placed twice, once turned
+and once inside another placed collection, both collections with an offset of their own. kept.blend holds shapes
+Blender's exporter leaves out and the helper adds; each missing_<what>.blend holds one it cannot add, or more copies
+than it adds. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
+instancers.blend holds objects that place their child on their own corners or faces, nested_instancers.blend one whose
+child does the same; undrawn.blend holds things that draw nothing.
 
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
 """
@@ -264,11 +270,16 @@ def hidden_plate(name, side):
     return glowing(box(name, (side, side, 0.01), (0.0, 0.0, 0.0), 1.0), (1.0, 0.0, 1.0))
 
 
-def place(scene, name, source, location):
+def empty_placing(name, source, location):
     placed = bpy.data.objects.new(name, None)
     placed.instance_type = "COLLECTION"
     placed.instance_collection = source
     placed.location = location
+    return placed
+
+
+def place(scene, name, source, location):
+    placed = empty_placing(name, source, location)
     scene.collection.objects.link(placed)
     return placed
 
@@ -325,6 +336,17 @@ def inside_copies(source):
     leaf = box("comp__33__planter_leaf", (0.1, 0.1, 0.1), (0.0, 0.0, 0.3), 1.0)
     leaf.parent = frame  # the frame stays out, the leaf stays in
     source.objects.link(leaf)
+    source.objects.link(held_outside(box("comp__43__planter_tag", (0.1, 0.1, 0.1), (0.0, 0.0, 0.4), 1.0)))
+
+
+def held_outside(part):
+    """The part where it was, with a parent that is not in the part's collection."""
+    holder = bpy.data.objects.new("holder", None)
+    holder.location = (2.5, 1.0, 0.0)
+    bpy.context.scene.collection.objects.link(holder)
+    part.parent = holder
+    part.location -= holder.location
+    return part
 
 
 def other_copies(scene):
@@ -340,8 +362,26 @@ def other_copies(scene):
     top = bpy.data.collections.new("stand_top")
     stand.children.link(top)
     top.objects.link(box("comp__37__stand_top", (0.3, 0.3, 0.1), (2.0, 0.5, 0.4), 1.0))
+    stand.objects.link(held_outside(box("comp__44__stand_sign", (0.1, 0.1, 0.2), (2.0, 0.5, 0.6), 1.0)))
+    top.objects.link(held_outside(box("comp__45__stand_flag", (0.1, 0.1, 0.2), (2.0, 0.5, 0.8), 1.0)))
     place(scene, "comp__38__stand_copy", stand, (12.0, 0.0, 0.0)).hide_render = True
     place(scene, "comp__39__stand_second", stand, (-4.0, -1.0, 0.0))
+
+
+def line(name, length, thickness, height=0.0):
+    """A straight line along x; without thickness it has no faces, so no picture shows it."""
+    data = bpy.data.curves.new(name, "CURVE")
+    data.dimensions, data.bevel_depth = "3D", thickness
+    points = data.splines.new("POLY").points
+    points.add(1)
+    points[0].co, points[1].co = (0.0, 0.0, height, 1.0), (length, 0.0, height, 1.0)
+    return bpy.data.objects.new(name, data)
+
+
+def text(name, body):
+    obj = bpy.data.objects.new(name, bpy.data.curves.new(name, "FONT"))
+    obj.data.body, obj.data.extrude = body, 0.02
+    return obj
 
 
 def without_faces(scene):
@@ -354,14 +394,8 @@ def without_faces(scene):
     placed = bpy.data.objects.new("comp__40__guide", guide)
     placed.location = (1.0, 1.0, 1.0)
     scene.collection.objects.link(placed)
-    for name, end, thickness in (("path_guide", 17.0, 0.0), ("comp__42__sign", 1.0, 0.05)):
-        line = bpy.data.curves.new(name, "CURVE")
-        line.dimensions = "3D"
-        line.bevel_depth = thickness
-        points = line.splines.new("POLY").points
-        points.add(1)
-        points[0].co, points[1].co = (0.0, 0.0, 1.0, 1.0), (end, 0.0, 1.0, 1.0)
-        scene.collection.objects.link(bpy.data.objects.new(name, line))
+    scene.collection.objects.link(line("path_guide", 17.0, 0.0, height=1.0))
+    scene.collection.objects.link(line("comp__42__sign", 1.0, 0.05, height=1.0))
 
 
 BIG_FACTS_PARTS = 400  # with the booth's own parts, under the 500-object list limit: only the 1 MiB cap trims
@@ -380,10 +414,317 @@ def big_facts():
     save("big_facts.blend")
 
 
+def copies(name, scale):
+    """Overall 9.0 x 3.6 x 1.0 m; a chair is 0.4 x 0.6 x 0.6 m. Its back glows green."""
+    scene = fresh()
+    scene.unit_settings.scale_length = scale
+    scene.collection.objects.link(box("comp__50__floor", (6.0, 3.0, 0.05), (0.0, 0.0, 0.025), scale))
+    chair = bpy.data.collections.new("chair")
+    scene.collection.children.link(chair)
+    chair.instance_offset = (1.0 / scale, 0.5 / scale, 0.0)
+    seat = box("comp__51__seat", (0.4, 0.6, 0.1), (1.0, 0.5, 0.45), scale)
+    back = glowing(box("comp__52__back", (0.4, 0.1, 0.5), (0.0, 0.25, 0.3), scale), (0.0, 1.0, 0.0))
+    back.parent = seat
+    chair.objects.link(seat)
+    chair.objects.link(back)
+    turned = place(scene, "comp__53__turned", chair, (5.0 / scale, 0.0, 0.0))
+    turned.rotation_euler = (0.0, 0.0, math.radians(90))
+    tag = box("comp__56__tag", (0.2, 0.2, 0.2), (0.0, 0.0, 0.0), scale)  # the copy's own child, at (5, 2, 0.1)
+    tag.parent = turned
+    tag.location = (2.0 / scale, 0.0, 0.1 / scale)
+    scene.collection.objects.link(tag)
+    group = bpy.data.collections.new("group")
+    group.instance_offset = (0.5 / scale, 0.0, 0.0)
+    group.objects.link(empty_placing("comp__54__inner", chair, (1.0 / scale, 0.0, 0.0)))
+    place(scene, "comp__55__nested", group, (-4.0 / scale, 0.0, 0.0))
+    save(name)
+
+
+def floor_and_wall():
+    scene = fresh()
+    scene.collection.objects.link(box("comp__60__floor", (6.0, 3.0, 0.05), (0.0, 0.0, 0.025), 1.0))
+    scene.collection.objects.link(box("comp__66__wall", (6.0, 0.1, 2.5), (0.0, 1.45, 1.3), 1.0))
+    return scene
+
+
+def node_tree(build):
+    """A Geometry Nodes tree; build(add, link) returns the socket that goes out."""
+    tree = bpy.data.node_groups.new("sqag_nodes", "GeometryNodeTree")
+    tree.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    made = build(tree.nodes.new, tree.links.new)
+    tree.links.new(made, tree.nodes.new("NodeGroupOutput").inputs[0])
+    return tree
+
+
+def in_a_row(add, link, shape, count=3, apart=0.5):
+    """The shape placed count times along x, as copies that Blender never turns into geometry."""
+    row, placed = add("GeometryNodeMeshLine"), add("GeometryNodeInstanceOnPoints")
+    row.inputs["Count"].default_value = count
+    row.inputs["Offset"].default_value = (apart, 0.0, 0.0)
+    link(row.outputs[0], placed.inputs["Points"])
+    link(shape, placed.inputs["Instance"])
+    return placed.outputs[0]
+
+
+def with_nodes(obj, tree):
+    obj.modifiers.new("nodes", "NODES").node_group = tree
+    return obj
+
+
+def cube(add, side):
+    made = add("GeometryNodeMeshCube")
+    made.inputs["Size"].default_value = (side, side, side)
+    return made.outputs[0]
+
+
+def knobs(add, link):
+    """The object's own shape and three 0.1 m cubes."""
+    join = add("GeometryNodeJoinGeometry")
+    link(add("NodeGroupInput").outputs[0], join.inputs[0])
+    link(in_a_row(add, link, cube(add, 0.1)), join.inputs[0])
+    return join.outputs[0]
+
+
+def only_knobs(add, link):
+    return in_a_row(add, link, cube(add, 0.1))
+
+
+def row_of(obj):
+    """Three copies of a whole object, as Geometry Nodes places it."""
+    def build(add, link):
+        picked = add("GeometryNodeObjectInfo")
+        picked.inputs["Object"].default_value = obj
+        picked.inputs["As Instance"].default_value = True
+        return in_a_row(add, link, picked.outputs["Geometry"])
+    return node_tree(build)
+
+
+def spare_part(scene, obj):
+    """The object in a collection the scene leaves out: only its copies show."""
+    spare = bpy.data.collections.new("spare")
+    scene.collection.children.link(spare)
+    spare.objects.link(obj)
+    bpy.context.view_layer.layer_collection.children["spare"].exclude = True
+    return obj
+
+
+def kept():
+    """A rail with three knobs, a row of three bollards that has no shape of its own, a ball, a label and a
+    plant that sprouts three leaves."""
+    scene = floor_and_wall()
+    scene.collection.objects.link(with_nodes(box("comp__61__rail", (0.2, 0.2, 0.2), (-2.0, 0.0, 0.5), 1.0), node_tree(knobs)))
+    bollard = spare_part(scene, box("bollard", (0.2, 0.3, 0.8), (0.0, 0.0, 0.0), 1.0))
+    row = bpy.data.objects.new("comp__62__row", bpy.data.meshes.new("row"))
+    row.location = (1.0, -1.0, 0.45)
+    scene.collection.objects.link(with_nodes(row, row_of(bollard)))
+    ball = bpy.data.objects.new("comp__63__ball", bpy.data.metaballs.new("ball"))
+    ball.data.elements.new().radius = 1.0
+    ball.location = (4.0, 0.0, 1.0)  # past the floor: leaving it out would change the overall size
+    scene.collection.objects.link(ball)
+    label = text("comp__67__label", "SQAG")
+    label.location = (-2.5, 1.0, 1.5)
+    scene.collection.objects.link(label)
+    plant = box("comp__68__plant", (0.3, 0.3, 0.3), (2.0, 0.5, 0.2), 1.0)
+    scene.collection.objects.link(plant)
+    leaf = box("comp__69__leaf", (0.05, 0.05, 0.05), (2.0, 0.5, 0.6), 1.0)
+    scene.collection.objects.link(leaf)
+    plant.modifiers.new("leaves", "PARTICLE_SYSTEM")
+    settings = plant.particle_systems[0].settings
+    settings.type, settings.count, settings.render_type, settings.instance_object = "HAIR", 3, "OBJECT", leaf
+    save("kept.blend")
+
+
+def outlined():
+    """A placed board that holds a panel, a text, a pole, a surface and a line without thickness that reaches far out of
+    it; a row of three texts; a line without thickness that places three cubes."""
+    scene = floor_and_wall()
+    board = bpy.data.collections.new("board")
+    bpy.ops.surface.primitive_nurbs_surface_sphere_add(radius=0.1, location=(0.3, -0.2, 0.9))
+    knob = bpy.context.object
+    for collection in list(knob.users_collection):
+        collection.objects.unlink(knob)
+    for part in (box("panel", (1.0, 0.1, 0.6), (0.0, 0.0, 0.0), 1.0), text("logo", "SQAG"), line("pole", 1.5, 0.05), knob,
+                 line("board_guide", 19.0, 0.0)):
+        board.objects.link(part)
+    place(scene, "comp__70__board", board, (-2.0, 0.0, 1.0))
+    names = bpy.data.objects.new("comp__71__names", bpy.data.meshes.new("names"))
+    names.location = (0.5, 0.0, 1.0)
+    scene.collection.objects.link(with_nodes(names, row_of(spare_part(scene, text("name", "A")))))
+    rope = line("comp__72__rope", 18.0, 0.0)
+    rope.location = (0.5, -1.0, 1.0)
+    scene.collection.objects.link(with_nodes(rope, node_tree(only_knobs)))
+    save("outlined.blend")
+
+
+def placing_child(collection, name, shape, child, how):
+    """The object places its child on each of its own corners (VERTS) or faces (FACES)."""
+    shape.name, shape.instance_type = name, how
+    child.parent = shape
+    collection.objects.link(shape)
+    collection.objects.link(child)
+    return shape
+
+
+def sheet(size, centre):
+    """One flat face."""
+    x, y = size[0] / 2, size[1] / 2
+    mesh = bpy.data.meshes.new("sheet")
+    mesh.from_pydata([(-x, -y, 0.0), (x, -y, 0.0), (x, y, 0.0), (-x, y, 0.0)], [], [(0, 1, 2, 3)])
+    obj = bpy.data.objects.new("sheet", mesh)
+    obj.location = centre
+    return obj
+
+
+def instancers():
+    """A cube with a ball on each corner; a sheet switched off for rendering with a lamp on its one face; a sheet switched
+    off only in the viewport with a cup on its one face."""
+    scene = floor_and_wall()
+    origin = (0.0, 0.0, 0.0)
+    placing_child(scene.collection, "comp__80__cube", box("cube", (1.0, 1.0, 1.0), (-2.0, 0.0, 1.0), 1.0),
+                  box("comp__81__ball", (0.1, 0.1, 0.1), origin, 1.0), "VERTS")
+    rail = placing_child(scene.collection, "comp__82__lamps", sheet((2.0, 1.0), (0.5, 0.0, 1.0)),
+                         box("comp__83__lamp", (0.2, 0.2, 0.2), origin, 1.0), "FACES")
+    rail.show_instancer_for_render, rail.show_instancer_for_viewport = False, True
+    tray = placing_child(scene.collection, "comp__84__tray", sheet((1.0, 0.8), (2.3, 0.0, 1.0)),
+                         box("comp__85__cup", (0.2, 0.2, 0.2), origin, 1.0), "FACES")
+    tray.show_instancer_for_render, tray.show_instancer_for_viewport = True, False
+    save("instancers.blend")
+
+
+def nested_instancers():
+    """A cube with a tray on each corner, and a cup on each corner of every tray."""
+    scene = floor_and_wall()
+    origin = (0.0, 0.0, 0.0)
+    tray = sheet((0.4, 0.4), origin)
+    placing_child(scene.collection, "comp__86__stand", box("stand", (1.0, 1.0, 1.0), (-2.0, 0.0, 1.0), 1.0), tray, "VERTS")
+    cup = box("cup", (0.1, 0.1, 0.1), origin, 1.0)
+    cup.parent, tray.instance_type = tray, "VERTS"
+    scene.collection.objects.link(cup)
+    save("nested_instancers.blend")
+
+
+def undrawn():
+    """A brush with its hair switched off for rendering, and far out of the booth a hair object without a strand and a
+    point cloud without a point."""
+    scene = floor_and_wall()
+    strands(scene)
+    brush = bpy.data.objects["brush"]
+    brush.name = "comp__73__brush"
+    brush.modifiers["strands"].show_viewport = brush.modifiers["strands"].show_render = False
+    for name, data in (("no_hair", bpy.data.hair_curves.new("no_hair")), ("no_points", bpy.data.pointclouds.new("no_points"))):
+        obj = bpy.data.objects.new(name, data)
+        obj.location = (16.0, 0.0, 0.0)
+        scene.collection.objects.link(obj)
+    save("undrawn.blend")
+
+
+def hair(scene):
+    data = bpy.data.hair_curves.new("hair")
+    data.add_curves([2])
+    data.points[0].position, data.points[1].position = (0.0, 0.0, 0.1), (0.0, 0.0, 0.4)
+    scene.collection.objects.link(bpy.data.objects.new("hair", data))
+
+
+def points(scene):
+    """Reaches 2 m past the floor, so the .glb is smaller than what was measured."""
+    data = bpy.data.pointclouds.new("points")
+    data.resize(2)
+    data.points[0].co, data.points[1].co = (0.0, 0.0, 0.5), (5.0, 0.0, 0.5)
+    scene.collection.objects.link(bpy.data.objects.new("points", data))
+
+
+def smoke(scene):
+    def fog(add, link):
+        return add("GeometryNodeVolumeCube").outputs[0]
+    obj = with_nodes(box("smoke", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0), node_tree(fog))
+    obj.scale = (0.3, 0.3, 0.3)
+    obj.location = (0.0, 0.0, 0.5)
+    scene.collection.objects.link(obj)
+
+
+def strands(scene):
+    obj = box("brush", (0.2, 0.2, 0.2), (0.0, 0.0, 0.5), 1.0)
+    scene.collection.objects.link(obj)
+    obj.modifiers.new("strands", "PARTICLE_SYSTEM")
+    settings = obj.particle_systems[0].settings
+    settings.type, settings.count, settings.hair_length = "HAIR", 10, 0.1
+
+
+def in_a_copy(scene, part):
+    source = bpy.data.collections.new("source")
+    source.objects.link(part)
+    place(scene, "copy", source, (0.0, 0.0, 0.5))
+
+
+def nodes_in_a_copy(scene):
+    in_a_copy(scene, with_nodes(box("comp__64__rail", (0.2, 0.2, 0.2), (0.0, 0.0, 0.0), 1.0), node_tree(knobs)))
+
+
+def one_cube(add, link):
+    placed = add("GeometryNodeGeometryToInstance")
+    link(cube(add, 0.2), placed.inputs[0])
+    return placed.outputs[0]
+
+
+def only_nodes_in_a_copy(scene):
+    """One copy and no shape of its own: as many shapes drawn as the exporter has objects."""
+    in_a_copy(scene, with_nodes(bpy.data.objects.new("comp__65__post", bpy.data.meshes.new("post")), node_tree(one_cube)))
+
+
+def line_nodes_in_a_copy(scene):
+    """The same on a line without thickness, which has no faces of its own either."""
+    in_a_copy(scene, with_nodes(line("comp__74__post", 1.0, 0.0), node_tree(one_cube)))
+
+
+def corners_in_a_copy(scene):
+    """A cube with a ball on each corner, in a collection that is both shown and placed: as many balls as the exporter
+    writes, but it writes the second eight where the first are."""
+    source = bpy.data.collections.new("source")
+    scene.collection.children.link(source)
+    placing_child(source, "comp__76__cube", box("cube", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0),
+                  box("comp__77__ball", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0), "VERTS")
+    place(scene, "comp__78__copy", source, (3.0, 0.0, 0.0))
+
+
+def ball_on_corners(scene):
+    """A cube that places a metaball on its corners: Blender draws the ball, the exporter leaves it out."""
+    ball = bpy.data.objects.new("comp__88__ball", bpy.data.metaballs.new("ball"))
+    ball.data.elements.new().radius = 0.4
+    placing_child(scene.collection, "comp__87__cube", box("cube", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0), ball, "VERTS")
+
+
+def crowd(scene):
+    """One copy more than the helper adds, 0.4 mm apart, so the one left out changes no size."""
+    def build(add, link):
+        return in_a_row(add, link, cube(add, 0.1), count=10_001, apart=0.0004)
+    grass = with_nodes(bpy.data.objects.new("comp__75__grass", bpy.data.meshes.new("grass")), node_tree(build))
+    grass.location = (-2.5, 0.0, 0.5)
+    scene.collection.objects.link(grass)
+
+
+MISSING = (hair, points, smoke, strands, nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy,
+           corners_in_a_copy, ball_on_corners, crowd)
+
+
+def missing():
+    for build in MISSING:
+        build(floor_and_wall())
+        save(f"missing_{build.__name__}.blend")
+
+
 exports()
 hostile()
 linked()
 hungry()
 visibility()
 big_facts()
+copies("copies.blend", 1.0)
+copies("copies_cm.blend", 0.01)
+kept()
+outlined()
+instancers()
+nested_instancers()
+undrawn()
+missing()
 print("SQAG_FIXTURES_DONE")
