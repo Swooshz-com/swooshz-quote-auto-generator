@@ -20,6 +20,7 @@ async function generationOutputCases() {
     return rest.slice(0, /^\}/m.exec(rest).index + 1);
   });
   const constants = source.slice(0, source.indexOf('const state =')) + '\n' + source.match(/^const GENERIC_FAILURE_MESSAGE = .*;$/m)[0]
+    + ['FAILURE_REASON_MESSAGES', 'FAILURE_CODE_MESSAGES', 'JOB_GONE_MESSAGE'].map((name) => '\n' + source.match(new RegExp(`^const ${name} = [^]*?;$`, 'm'))[0]).join('')
     + '\n' + source.match(/^const ERROR_CODES = new Set\(\[[^]*?\]\);/m)[0]
     + '\n' + source.match(/^const QUOTE_SAVE_CONFLICT_MESSAGE = .*;$/m)[0]
     + '\n' + source.match(/^const DUPLICATE_HAS_NO_FILES_MESSAGE = .*;$/m)[0]
