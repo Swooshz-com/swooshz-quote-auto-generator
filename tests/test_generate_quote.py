@@ -1056,6 +1056,18 @@ class GenerateQuoteRowsTest(unittest.TestCase):
         self.assertIn("m length single side partition wall at height 2.4m; wooden construct in painted finished as per design proposal", ai_reference_markdown)
         self.assertIn("Backwall or any partition; PAINTED", ai_reference_markdown)
 
+    def test_xlsx_catalog_builder_rounds_half_a_cent_up(self):
+        rows = [
+            [1, None, "Booth Structure"],
+            [None, None, "nos. synthetic shelf bracket", None, None, 0, None, 1.15, None, 1.3, None, "bracket"],
+            [None, None, "nos. synthetic shelf rail", None, None, 0, None, 5.35, None, 0.5, None, "rail"],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.xlsx"
+            quote.write_minimal_xlsx(source, rows)
+            catalog = pricing_catalog.build_catalog(source, source_label="source.xlsx")
+        self.assertEqual([item["sale_unit_price"] for item in catalog["items"]], [1.5, 2.68])
+
     def test_xlsx_catalog_builder_stores_visual_references_next_to_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "synthetic-sectioned-pricing.xlsx"

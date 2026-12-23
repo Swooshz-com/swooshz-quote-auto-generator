@@ -3,16 +3,22 @@
 A quote saved while amounts were still multiplied as binary numbers keeps its own line amounts: the owned-quote tests in
 test_webapp.py hold the server to that, and the browser check `half-cents` (scripts/e2e-quote-flow.mjs) follows one such
 quote from the screen to both files.
+
+A pricing reference's unit price, cost times markup, follows the same rule, and one saved earlier keeps its prices until an
+admin saves a change to it.
 """
 from fractions import Fraction
 import json
+from pathlib import Path
 import random
 import subprocess
+import tempfile
 import unittest
 
 from scripts import generate_quote as generator
 from tests import test_webapp as fixtures
 from webapp import quote_engine
+from webapp import server as webapp
 
 # Quantity, unit price, the amount on paper, and the amount binary numbers gave.
 LOST_HALF_CENTS = (
@@ -79,6 +85,90 @@ class HalfCentTest(unittest.TestCase):
                 # The server and the page show the tax of the same subtotal at the rate the formula prints.
                 self.assertEqual(generator.tax_cents(119705.5, rate), tax)
                 self.assertEqual(self.page_amounts([[119705.5, generator.tax_rate_text(rate)]]), [tax])
+
+
+def made_up_costs():
+    """Costs and markups a pricing reference can hold, more than half of them landing on exactly half a cent."""
+    pick = random.Random(391)
+    pairs = [(1.15, 1.3), (5.35, 0.5)]
+    for _ in range(150):
+        pairs.append(((2 * pick.randrange(1, 5000) + 1) / 100, pick.choice((0.5, 1.1, 1.3, 1.5, 1.7, 2.5))))
+        pairs.append((pick.randrange(1, 500000) / 100, pick.randrange(100, 400) / 100))
+    return pairs
+
+
+def saved_reference(pairs):
+    return webapp.normalize_pricing_reference_payload({
+        "id": "synthetic-half-cents", "label": "Synthetic half cents", "currency": "SGD", "items": [
+            fixtures.with_required_pricing_metadata({
+                "id": f"panel-{index}", "section": "Structures", "description": f"Synthetic panel number {index}",
+                "unit_hint": "nos", "internal_cost": cost, "markup_multiplier": markup,
+            }) for index, (cost, markup) in enumerate(pairs)]})
+
+
+def generator_rows(catalog):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "pricing-catalog.json"
+        path.write_text(json.dumps(catalog), encoding="utf-8")
+        return generator.extract_price_rows(path)
+
+
+def prices(items):
+    return {item["id"]: item.get("sale_unit_price") for item in items}
+
+
+class ReferencePriceTest(unittest.TestCase):
+    def test_a_price_from_cost_and_markup_is_the_one_on_paper_everywhere(self):
+        pairs = made_up_costs()
+        paper = {f"panel-{index}": on_paper(*pair) for index, pair in enumerate(pairs)}
+        reference = saved_reference(pairs)
+        self.assertEqual(prices(reference["items"]), paper)
+        catalog = webapp.pricing_reference_catalog_payload(reference)
+        self.assertEqual({row.pricing_id: row.sale_unit_price for row in generator_rows(catalog)}, paper)
+        # Items without a stored price: the server and the Excel writer each work it out.
+        for item in reference["items"]:
+            del item["sale_unit_price"]
+        self.assertEqual(prices(webapp.pricing_reference_catalog_payload(reference)["items"]), paper)
+        self.assertEqual({row.pricing_id: row.sale_unit_price for row in generator_rows(reference)}, paper)
+
+    def quoted_line(self, cost, markup, stored):
+        """Five of an item whose reference was saved earlier at `stored`, as the server prices it and the Excel writer reads it."""
+        reference = saved_reference([(cost, markup)])
+        reference["items"][0]["sale_unit_price"] = stored
+        catalog = webapp.pricing_reference_catalog_payload(reference)
+        self.assertEqual(prices(catalog["items"]), {"panel-0": stored})
+        digest = webapp.projected_catalog_digest(catalog)
+        self.assertEqual(webapp.pricing_reference_catalog_digest(catalog), digest)
+        [item] = catalog["items"]
+        trusted = {"id": reference["id"], "source": "company", "currency": "SGD", "digest": digest}
+        row = {"section": item["section"], "quantity": 5, "unit": "nos", "description": item["description"],
+               "pricing_keyword": item["id"], "price_mode": "Priced"}
+        row["pricing_authority"] = webapp.build_pricing_authority(
+            "catalog", row, price=webapp.pricing_reference_sale_unit_price(item), catalog_item=item,
+            reference_authority={"id": trusted["id"], "source": "company", "detail": {"digest_sha256": digest, "currency": "SGD"}})
+        self.assertEqual(row["pricing_authority"]["price"], stored)
+        [line] = generator.prepare_lines({"currency": "SGD", "_pricing_authority_enforced": True, "line_items": [row]},
+                                         generator_rows(catalog), False, trusted_pricing_reference=trusted)
+        return line
+
+    def test_a_reference_saved_a_cent_low_keeps_its_price_and_still_gives_its_excel(self):
+        # Not a new behaviour: it fails when the Excel writer works 1.50 out for itself and refuses the line saved at 1.49.
+        line = self.quoted_line(1.15, 1.3, 1.49)
+        self.assertEqual((line.match_status, line.amount), ("matched", 7.45))
+
+    def test_a_price_stored_by_an_earlier_rounding_rule_gives_its_excel(self):
+        # References saved between June and September 2026 hold Python's own rounding: 2.67, where 5.35 x 0.5 is 2.68.
+        line = self.quoted_line(5.35, 0.5, 2.67)
+        self.assertEqual((line.match_status, line.amount), ("matched", 13.35))
+
+    def test_only_a_saved_change_works_a_references_prices_out_again(self):
+        existing = saved_reference([(1.15, 1.3), (10, 1.5)])
+        for item, stored in zip(existing["items"], (1.49, 15.0)):
+            item["sale_unit_price"] = stored
+        self.assertTrue(webapp.pricing_reference_payload_matches_existing_pack(existing, existing))
+        changed = {**existing, "items": [existing["items"][0], {**existing["items"][1], "internal_cost": 12}]}
+        self.assertFalse(webapp.pricing_reference_payload_matches_existing_pack(changed, existing))
+        self.assertEqual(prices(webapp.normalize_pricing_reference_payload(changed)["items"]), {"panel-0": 1.5, "panel-1": 18.0})
 
 
 if __name__ == "__main__":

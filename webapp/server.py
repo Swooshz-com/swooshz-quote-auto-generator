@@ -7658,7 +7658,7 @@ def sanitize_pricing_reference_item(
         "unit_hint": unit_hint,
         "internal_cost": internal_cost,
         "markup_multiplier": markup,
-        **({} if unpriced else {"sale_unit_price": round_commercial_cents(internal_cost * markup)}),
+        **({} if unpriced else {"sale_unit_price": round_commercial_cents(internal_cost, markup)}),
         "remarks": remarks,
         "aliases": aliases,
     }

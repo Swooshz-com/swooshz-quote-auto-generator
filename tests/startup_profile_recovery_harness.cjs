@@ -72,7 +72,7 @@ async function check(mode) {
     quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; } },
   };
   vm.createContext(c);
-  vm.runInContext(readiness + extract('workspaceViewIsFromEarlierSignIn') + boot, c);
+  vm.runInContext(readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + boot, c);
   const result = c.boot();
   if (mode === 'pending') {
     await new Promise(setImmediate);
