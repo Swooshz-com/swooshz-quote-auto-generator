@@ -495,11 +495,16 @@ class BlenderHelperContainerTests(unittest.TestCase):
 
     def test_texts_and_curves_in_placed_copies_are_counted_once(self):
         # Blender lists such a copy twice, as the text or curve and as its mesh; the .glb holds it once. A line without
-        # thickness and hair switched off for rendering are not drawn, so nothing is missing without them.
-        measured = self.assert_measured_as_exported("outlined.blend", shapes=2 + 4 + 3 + 3 + 1)
+        # thickness is not drawn, so nothing is missing without it.
+        measured = self.assert_measured_as_exported("outlined.blend", shapes=2 + 4 + 3 + 3)
         self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__70__board", "comp__71__names",
-                                         "comp__72__rope", "comp__73__brush"})
+                                         "comp__72__rope"})
         self.assert_sizes(measured["comp__72__rope"], (1.1, 0.1, 0.1))
+
+    def test_things_that_draw_nothing_are_neither_measured_nor_noted(self):
+        # Hair switched off for rendering, and a hair object and a point cloud with nothing in them.
+        measured = self.assert_measured_as_exported("undrawn.blend", shapes=2 + 1)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__73__brush"})
 
     def test_objects_that_place_their_child_are_measured_as_they_render(self):
         # The child shows only as the copies, never as itself; the object's own shape shows only when it renders.
@@ -512,13 +517,15 @@ class BlenderHelperContainerTests(unittest.TestCase):
 
     def test_shapes_that_cannot_be_added_are_noted(self):
         for what in ("hair", "points", "smoke", "strands", "nodes_in_a_copy", "only_nodes_in_a_copy",
-                     "line_nodes_in_a_copy", "crowd"):
+                     "line_nodes_in_a_copy", "corners_in_a_copy", "crowd"):
             with self.subTest(what):
                 name = f"missing_{what}.blend"
                 answer, _ = self.quick(name)
                 self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
                 if what == "crowd":  # 10,001 copies: the first 10,000 are added
                     self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 10_000)
+                if what == "corners_in_a_copy":  # the shown cube with its balls, and the copy's cube; no ball twice
+                    self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + (1 + 8) + 1)
                 if what == "points":  # it changes the overall size: staff are told what to send instead
                     with self.assertRaises(IntakeRefused) as caught:
                         app_reads("blend", self.fixture(name), answer)

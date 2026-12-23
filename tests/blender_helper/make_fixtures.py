@@ -4,8 +4,8 @@ Run by tests/test_blender_helper_container.py as
     blender -b -Y --factory-startup --offline-mode --python make_fixtures.py -- OUT HOSTDATA CANARY
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
 booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
-big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend and one
-missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by absolute path. hostile.blend carries three scripts that would write
+big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend, undrawn.blend
+and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by absolute path. hostile.blend carries three scripts that would write
 into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
@@ -23,7 +23,8 @@ copies.blend and copies_cm.blend are one scene drawn in metres and in centimetre
 and once inside another placed collection, both collections with an offset of their own. kept.blend holds shapes
 Blender's exporter leaves out and the helper adds; each missing_<what>.blend holds one it cannot add, or more copies
 than it adds. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
-instancers.blend holds objects that place their child on their own corners or faces.
+instancers.blend holds objects that place their child on their own corners or faces; undrawn.blend things that draw
+nothing.
 
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
 """
@@ -536,7 +537,7 @@ def kept():
 
 def outlined():
     """A placed board that holds a panel, a text, a pole, a surface and a line without thickness that reaches far out of
-    it; a row of three texts; a line without thickness that places three cubes; a brush with its hair switched off."""
+    it; a row of three texts; a line without thickness that places three cubes."""
     scene = floor_and_wall()
     board = bpy.data.collections.new("board")
     bpy.ops.surface.primitive_nurbs_surface_sphere_add(radius=0.1, location=(0.3, -0.2, 0.9))
@@ -553,19 +554,15 @@ def outlined():
     rope = line("comp__72__rope", 18.0, 0.0)
     rope.location = (0.5, -1.0, 1.0)
     scene.collection.objects.link(with_nodes(rope, node_tree(only_knobs)))
-    strands(scene)
-    brush = bpy.data.objects["brush"]
-    brush.name = "comp__73__brush"
-    brush.modifiers["strands"].show_viewport = brush.modifiers["strands"].show_render = False
     save("outlined.blend")
 
 
-def placing_child(scene, name, shape, child, how):
+def placing_child(collection, name, shape, child, how):
     """The object places its child on each of its own corners (VERTS) or faces (FACES)."""
     shape.name, shape.instance_type = name, how
     child.parent = shape
-    scene.collection.objects.link(shape)
-    scene.collection.objects.link(child)
+    collection.objects.link(shape)
+    collection.objects.link(child)
     return shape
 
 
@@ -584,15 +581,30 @@ def instancers():
     off only in the viewport with a cup on its one face."""
     scene = floor_and_wall()
     origin = (0.0, 0.0, 0.0)
-    placing_child(scene, "comp__80__cube", box("cube", (1.0, 1.0, 1.0), (-2.0, 0.0, 1.0), 1.0),
+    placing_child(scene.collection, "comp__80__cube", box("cube", (1.0, 1.0, 1.0), (-2.0, 0.0, 1.0), 1.0),
                   box("comp__81__ball", (0.1, 0.1, 0.1), origin, 1.0), "VERTS")
-    rail = placing_child(scene, "comp__82__lamps", sheet((2.0, 1.0), (0.5, 0.0, 1.0)),
+    rail = placing_child(scene.collection, "comp__82__lamps", sheet((2.0, 1.0), (0.5, 0.0, 1.0)),
                          box("comp__83__lamp", (0.2, 0.2, 0.2), origin, 1.0), "FACES")
     rail.show_instancer_for_render, rail.show_instancer_for_viewport = False, True
-    tray = placing_child(scene, "comp__84__tray", sheet((1.0, 0.8), (2.3, 0.0, 1.0)),
+    tray = placing_child(scene.collection, "comp__84__tray", sheet((1.0, 0.8), (2.3, 0.0, 1.0)),
                          box("comp__85__cup", (0.2, 0.2, 0.2), origin, 1.0), "FACES")
     tray.show_instancer_for_render, tray.show_instancer_for_viewport = True, False
     save("instancers.blend")
+
+
+def undrawn():
+    """A brush with its hair switched off for rendering, and far out of the booth a hair object without a strand and a
+    point cloud without a point."""
+    scene = floor_and_wall()
+    strands(scene)
+    brush = bpy.data.objects["brush"]
+    brush.name = "comp__73__brush"
+    brush.modifiers["strands"].show_viewport = brush.modifiers["strands"].show_render = False
+    for name, data in (("no_hair", bpy.data.hair_curves.new("no_hair")), ("no_points", bpy.data.pointclouds.new("no_points"))):
+        obj = bpy.data.objects.new(name, data)
+        obj.location = (16.0, 0.0, 0.0)
+        scene.collection.objects.link(obj)
+    save("undrawn.blend")
 
 
 def hair(scene):
@@ -653,6 +665,16 @@ def line_nodes_in_a_copy(scene):
     in_a_copy(scene, with_nodes(line("comp__74__post", 1.0, 0.0), node_tree(one_cube)))
 
 
+def corners_in_a_copy(scene):
+    """A cube with a ball on each corner, in a collection that is both shown and placed: as many balls as the exporter
+    writes, but it writes the second eight where the first are."""
+    source = bpy.data.collections.new("source")
+    scene.collection.children.link(source)
+    placing_child(source, "comp__76__cube", box("cube", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0),
+                  box("comp__77__ball", (0.1, 0.1, 0.1), (0.0, 0.0, 0.0), 1.0), "VERTS")
+    place(scene, "comp__78__copy", source, (3.0, 0.0, 0.0))
+
+
 def crowd(scene):
     """One copy more than the helper adds, 0.4 mm apart, so the one left out changes no size."""
     def build(add, link):
@@ -662,7 +684,8 @@ def crowd(scene):
     scene.collection.objects.link(grass)
 
 
-MISSING = (hair, points, smoke, strands, nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy, crowd)
+MISSING = (hair, points, smoke, strands, nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy,
+           corners_in_a_copy, crowd)
 
 
 def missing():
@@ -682,5 +705,6 @@ copies("copies_cm.blend", 0.01)
 kept()
 outlined()
 instancers()
+undrawn()
 missing()
 print("SQAG_FIXTURES_DONE")
