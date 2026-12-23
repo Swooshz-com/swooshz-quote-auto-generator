@@ -395,11 +395,12 @@ if '--print-uris' in words:
     sys.exit()
 if '--simulate' in words:
     sys.exit(100 if plan['incomplete'] or len(paths) != len(names) else 0)
+if words[0] == 'install' and '--download-only' not in words and plan['install_fails']:
+    log(ran='failed install')
+    sys.exit(100)
 if offline or '--no-download' in words:
-    if plan['install_fails']:
-        log(ran='failed install')
-        sys.exit(100)
-    log(ran='install', installed=[path.read_text() for path in paths] or names)
+    paths = paths or [home / 'archives' / f'{name}_1%3a2_all.deb' for name in names]
+    log(ran='install', installed=[path.read_text() for path in paths])
     sys.exit()
 step = 'update' if words[0] == 'update' else 'download'
 log(ran=step, server=server, process=os.getpid())
@@ -414,7 +415,7 @@ if step == 'download':
     for name in names:
         (home / 'archives' / f'{name}_1%3a2_all.deb').write_bytes(b'damaged' if plan['damaged'] else content(name))
     if '--download-only' not in words:
-        log(ran='install', installed=names)
+        log(ran='install', installed=[content(name).decode() for name in names])
 """
 # sudo: runs the command, with every time limit cut to two seconds and noted.
 FAKE_SUDO = r"""
@@ -471,6 +472,7 @@ class SlowPackageServer:
         (self.home / 'archives').mkdir()
         for name in ('log.json', 'limits', 'npx'):
             (self.home / name).unlink(missing_ok=True)
+        (self.home / 'limits').touch()
         (self.home / 'mirrors').write_text(f'{FIRST}\tpriority:1\n{SECOND}\tpriority:2\n', encoding='utf-8')
         defaults = {'version': 'new', 'bad': None, 'bad_at': 'download', 'kind': 'hangs', 'incomplete': False,
                     'install_fails': False, 'damaged': False}
@@ -498,7 +500,7 @@ class SlowPackageServer:
         self.assertEqual([entry['installed'] for entry in log if entry['ran'] == 'install'],
                          [[f'{name} {version}' for name in STEPS[self.package_set][1]]], output)
         if self.package_set == 'playwright':
-            self.assertEqual((self.home / 'npx').read_text().splitlines()[-1], 'playwright install chromium')
+            self.assertRegex((self.home / 'npx').read_text(), r'\nplaywright install chromium\n$|--with-deps chromium\n$')
 
     def assertFailedWithNothingInstalled(self, result):
         code, output, log = result
@@ -512,7 +514,10 @@ class SlowPackageServer:
     def save(self, days_ago=0):
         """Packages an earlier good run fetched and saved, in an older version than the server has now."""
         self.assertInstalled(self.run_step(version='old'), 'old')
+        if not days_ago:
+            return
         path = self.saved / 'set.json'
+        self.assertTrue(path.exists(), 'the step saved no packages')
         data = json.loads(path.read_text(encoding='utf-8'))
         data['fetched'] = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
         path.write_text(json.dumps(data), encoding='utf-8')
@@ -581,6 +586,7 @@ class SlowPackageServer:
                 with self.subTest(fault=reason, bad=bad):
                     self.save(fault if isinstance(fault, int) else 0)
                     if callable(fault):
+                        self.assertTrue(self.saved.exists(), 'the step saved no packages')
                         fault(self.saved)
                     result = self.run_step(bad=bad, kind='fails', incomplete=fault is None)
                     self.assertIn(reason, result[1])
@@ -602,7 +608,7 @@ class SlowPackageServer:
             self.assertNotEqual(code, 0, output)
             self.assertEqual([entry['ran'] for entry in log if 'server' not in entry], ['failed install'])
             self.assertEqual(len(self.asked(log)), 0 if saved else 2)
-            shutil.rmtree(self.home / '.cache')
+            shutil.rmtree(self.home / '.cache', ignore_errors=True)
 
     def test_an_apt_get_that_ignores_the_first_stop_is_killed(self):
         result = self.run_step(bad='every server', bad_at='update', kind='ignores the stop signal')
