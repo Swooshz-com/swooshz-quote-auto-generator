@@ -8907,10 +8907,13 @@ def check_profile_logo_data_url(defaults: dict[str, Any]) -> None:
         return
     declared = re.fullmatch(r"data:image/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]*", str(data_url), flags=re.IGNORECASE)
     if not declared:
-        raise ValueError("Profile logo must be a PNG or JPEG image.")
-    raw = decode_data_url_bytes(data_url, MAX_PROFILE_LOGO_BYTES, "Profile logo")
+        raise SettingsRefusal("profile_logo_refused", "Profile logo must be a PNG or JPEG image.")
+    try:
+        raw = decode_data_url_bytes(data_url, MAX_PROFILE_LOGO_BYTES, "Profile logo")
+    except ValueError as exc:
+        raise SettingsRefusal("profile_logo_refused", str(exc)) from exc
     if not raw.startswith(PROFILE_LOGO_SIGNATURES[declared.group(1).lower()]):
-        raise ValueError("Profile logo must be a PNG or JPEG image.")
+        raise SettingsRefusal("profile_logo_refused", "Profile logo must be a PNG or JPEG image.")
 
 
 def safe_profile_pack_filename(value: Any, fallback: str, allowed_suffixes: set[str]) -> str:
@@ -10103,7 +10106,7 @@ def delete_pricing_reference_pack(reference_id: str, source: str = "local") -> b
     if clean_text(source or "local").lower() != "local":
         raise ValueError("Only local pricing reference packs can be deleted here.")
     if safe_id == DEFAULT_PRICING_REFERENCE_ID or pricing_reference_is_profile_default(safe_id):
-        raise ValueError("Default pricing references cannot be deleted.")
+        raise SettingsRefusal("pricing_reference_is_default", "Default pricing references cannot be deleted.")
     try:
         store = LocalPricingReferenceStore(safe_id)
         with store.locked():
@@ -12692,10 +12695,35 @@ def storage_access_error_payload(exc: SqagStorageAccessError) -> dict[str, Any]:
     return payload
 
 
+# Refusals of a pricing reference or company profile change that staff can fix: the answer carries the reason, never the
+# server's own words, and the page says what to do (#250).
+STAFF_REFUSAL_REASONS = frozenset({
+    "pricing_reference_revision_conflict", "pricing_reference_missing",
+    "profile_collision", "profile_unavailable", "profile_revision_required", "profile_revision_conflict",
+})
+SETTINGS_REFUSAL_REASONS = frozenset({
+    "pricing_reference_name_taken", "pricing_reference_is_default", "profile_logo_refused",
+})
+
+
+class SettingsRefusal(ValueError):
+    """A Settings change refused for a reason the page has words for."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def settings_refusal_answer(exc: ValueError) -> dict[str, Any]:
+    reason = exc.reason if isinstance(exc, SettingsRefusal) and exc.reason in SETTINGS_REFUSAL_REASONS else ""
+    return {"status": "blocked", "errors": safe_error_messages([str(exc)]), **({"reason": reason} if reason else {})}
+
+
 def _storage_access_error_answer(exc: SqagStorageAccessError) -> dict[str, Any]:
     error_reference = new_error_reference()
     write_local_log("server_error", {"error_reference": error_reference, "reason": exc.reason, "status": exc.status, "errors": safe_error_messages([str(exc)])})
-    if exc.reason in {"pricing_reference_revision_conflict", "pricing_reference_missing"}:
+    if exc.reason in STAFF_REFUSAL_REASONS:
+        # The page says what to do for these reasons (FAILURE_REASON_MESSAGES in app.js).
         return {
             "status": "blocked",
             "errors": generic_referenced_errors(error_reference),
@@ -38757,7 +38785,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     return
                 if existing and not updates_existing:
                     label = clean_text(existing.get("label")) or reference_id
-                    raise ValueError(
+                    raise SettingsRefusal(
+                        "pricing_reference_name_taken",
                         f'A pricing reference named "{label}" already exists. '
                         "Choose a different pricing reference name, or switch to Manage to edit it."
                     )
@@ -38796,7 +38825,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
             except ValueError as exc:
-                self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
+                self.send_json(settings_refusal_answer(exc), status=400)
                 return
             self.send_json({
                 "status": "saved",
@@ -38867,7 +38896,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
             except ValueError as exc:
-                self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
+                self.send_json(settings_refusal_answer(exc), status=400)
                 return
             self.send_json({
                 "status": "saved",
@@ -39290,7 +39319,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
             except ValueError as exc:
-                self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
+                self.send_json(settings_refusal_answer(exc), status=400)
                 return
             self.send_json(
                 {
@@ -39321,7 +39350,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
             except ValueError as exc:
-                self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
+                self.send_json(settings_refusal_answer(exc), status=400)
                 return
             self.send_json({"status": "deleted" if deleted else "not_found"}, status=200 if deleted else 404)
             return

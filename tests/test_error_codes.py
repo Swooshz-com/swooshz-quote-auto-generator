@@ -22,6 +22,7 @@ PAGE = fixtures.ROOT / "webapp" / "static" / "app.js"
 DOC = fixtures.ROOT / "docs" / "error-codes.md"
 CONTRACT = fixtures.ROOT / "docs" / "quotation-api-v1.md"
 GENERIC = "Failed. Please try again. Contact support if this keeps happening."
+CONNECTION_LOST = "The connection was interrupted. Check your internet connection, then try again."
 # A saved file that cannot be given, in the page's popup and in a View PDF tab alike.
 SAVED_FILE_GONE = "This file is no longer available: a newer file replaced it, or the quote was deleted. Open the quote again to get its current file."
 SAVED_FILE_FAILED = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
@@ -49,8 +50,10 @@ const constant = (name) => {
   if (start < 0) throw new Error("missing constant " + name);
   return source.slice(start, source.indexOf(";\n", start) + 2);
 };
+// The words of the failures staff can fix, which genericFailureMessage picks from.
+const FAILURE_TEXTS = ["FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE"];
 const load = (constants, names, stubs, result) => new Function(...Object.keys(stubs),
-  [...constants.map(constant), ...names.map(take), `return ${result};`].join("\n"))(...Object.values(stubs));
+  [...[...new Set([...constants, ...(names.includes("genericFailureMessage") ? FAILURE_TEXTS : [])])].map(constant), ...names.map(take), `return ${result};`].join("\n"))(...Object.values(stubs));
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const HELPERS = ["errorReferenceFrom", "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage", "genericFailureMessages"];
@@ -353,8 +356,8 @@ class PageMessagesTest(unittest.TestCase):
     def test_one_failure_of_each_family_shows_its_code_once(self):
         reference = {"error_reference": "ERR-0BAD5170"}
         cases = [
-            ("genericFailureMessage", [{"fetch_failed": True, **reference}], f"{GENERIC} Reference: ERR-0BAD5170. Code: CONNECTION_LOST."),
-            ("genericFailureMessage", [{"error_code": "RATE_LIMITED"}], f"{GENERIC} Code: RATE_LIMITED."),
+            ("genericFailureMessage", [{"fetch_failed": True, **reference}], f"{CONNECTION_LOST} Reference: ERR-0BAD5170. Code: CONNECTION_LOST."),
+            ("genericFailureMessage", [{"error_code": "RATE_LIMITED"}], "Too many requests in a short time. Wait a minute, then try again. Code: RATE_LIMITED."),
             ("genericFailureMessage", [{"result": {"error_code": "EXPORT_FAILED"}}], f"{GENERIC} Code: EXPORT_FAILED."),
             ("analysisJobFailureMessage", [{"reason_code": "no_quote_basis", "error_code": "DESIGN_REQUIRED", **reference}], "NO_BOOTH Reference: ERR-0BAD5170. Code: DESIGN_REQUIRED."),
             ("analysisJobFailureMessage", [{"limit_message": "Synthetic limit.", **reference}], "Synthetic limit. Reference: ERR-0BAD5170. Code: UPLOAD_LIMIT_EXCEEDED."),

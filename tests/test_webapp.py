@@ -21251,6 +21251,7 @@ function extractFunction(name) {
 
 const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
+eval(["FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE"].map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const", "var")).join("\n"));
 let bannerMessage = "";
 let renderedMessages = [];
 let workflowStage = "";
@@ -21289,7 +21290,7 @@ handleInterruptedJobPoll("draft", { data: { response_parse_failed: true, error_r
 assert.deepStrictEqual(renderedMessages, [`${ANALYSIS_UNREAD_MESSAGE} Reference: ERR-5678ABCD. Code: RESULT_NOT_READY.`]);
 assert.strictEqual(state.isAnalysisRunning, false);
 handleInterruptedJobPoll("generate_pdf", failedPoll);
-assert.deepStrictEqual(renderedMessages, ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
+assert.deepStrictEqual(renderedMessages, ["The connection was interrupted. Check your internet connection, then try again. Reference: ERR-1234ABCD. Code: CONNECTION_LOST."]);
 assert.strictEqual(state.isGenerating, false);
 assert.strictEqual(synced, true);
 assert.strictEqual(
@@ -29076,7 +29077,7 @@ function extractFunction(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
+const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_LEAD", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
@@ -29376,7 +29377,7 @@ const draftFileContentsSource = source.slice(source.indexOf("class DraftFileCont
   + "const draftFileContents = new DraftFileContents();";
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
-  "adoptServerQuoteCommercialReview", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
+  "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
   "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode",
   "newClientErrorReference", "stringifyPricingReferenceJson", "replyWasCut", "jsonFromResponse", "fetchPostJsonResponse", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
@@ -32763,6 +32764,7 @@ const helperNames = [
 ];
 const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
+eval(["FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE"].map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const", "var")).join("\n"));
 const reTexts = source.match(/const BASIS_CHAT_REPLY_UNUSABLE_CODE[\s\S]*?\]\);/);
 assert.ok(reTexts, "fixed Re texts are declared");
 eval(reTexts[0] + "\n" + helperNames.map(extractFunction).join("\n"));
@@ -43385,6 +43387,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         self.assertEqual(blocked.exception.code, 400)
         self.assertIn("already exists", " ".join(blocked_body["errors"]))
+        self.assertEqual((blocked_body["reason"], blocked_body["error_code"]), ("pricing_reference_name_taken", "NEEDS_INPUT"))
         self.assertEqual(catalog_after_blocked["items"][0]["description"], "Printed graphics")
         self.assertEqual(allowed_body["status"], "saved")
 
