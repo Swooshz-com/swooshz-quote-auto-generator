@@ -200,9 +200,9 @@ class Drawn:
             if obj.type not in GEOMETRY:
                 continue
             drawn = obj.original
-            if not instance.is_instance and drawn.parent and drawn.parent.instance_type in {"VERTS", "FACES"}:
-                continue  # drawn only as the copies its parent places; the viewport alone shows it too
             owner = (instance.parent if instance.is_instance and instance.parent else obj).original
+            if owner.type != "META" and owner.parent and owner.parent.instance_type in {"VERTS", "FACES"}:
+                continue  # it and what it places render only as its parent's copies; the viewport alone shows them here
             shape = (obj.data if obj.type == "MESH" else drawn).as_pointer()
             if shape not in corners:
                 corners[shape] = drawn_corners(obj, depsgraph)
@@ -344,6 +344,7 @@ class ExportAsDrawn:
             node.matrix_world = shift @ node.matrix_world
         if inside is not None:
             node.keep_tag = node.keep_tag and thing in inside
+        if found is not None:
             found.add(thing)
         placed_by = owner or thing
         if node.keep_tag and node.blender_type == node.OBJECT and not node.force_as_empty and self._has_faces(thing):
@@ -367,8 +368,9 @@ class ExportAsDrawn:
                 self._mark(tree, child, placed_by, within, found_within, shift)
             elif places and not repeats and (thing.instance_type in {"VERTS", "FACES"}
                                              or tree.nodes[child].blender_object.parent != thing):
-                # Inside a placed collection the exporter puts such copies where the scene's own ones are, or writes
-                # the child as itself, which nothing draws. They stay out, so what the scene draws there is noted.
+                # Below a copy the exporter puts such copies where the scene's own ones are, or writes the child as
+                # itself, which nothing draws. They stay out. The scene's own object holds the right ones already;
+                # inside a placed collection nothing does, so what the scene draws there is noted.
                 self._mark(tree, child, owner, frozenset(), found, moved)
             else:
                 self._mark(tree, child, thing if repeats else owner, inside, found, moved)
