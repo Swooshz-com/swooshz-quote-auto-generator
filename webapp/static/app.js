@@ -361,6 +361,9 @@ const state = {
   isBooting: true,
   isPageUnloading: false,
   isSigningOut: false,
+  // Logout is saving or asking (#209); a sign-in that ends meanwhile waits for staff's answer.
+  isAskingToLogOut: false,
+  signInEndedAtLogout: false,
   authenticationRecoveryRequested: false,
   authenticationRecoveryBoot: false,
   browserRecoveryFileOperations: 0,
@@ -740,6 +743,9 @@ const elements = {
   cancelQuoteDependencyConfirmButton: qs("#cancelQuoteDependencyConfirmButton"),
   confirmQuoteDependencyChangeButton: qs("#confirmQuoteDependencyChangeButton"),
   resetDraftConfirmModal: qs("#resetDraftConfirmModal"),
+  resetDraftConfirmEyebrow: qs("#resetDraftConfirmModal .basis-chat-eyebrow"),
+  resetDraftConfirmTitle: qs("#resetDraftConfirmTitle"),
+  resetDraftConfirmLoss: qs("#resetDraftConfirmText strong"),
   resetDraftConfirmDetail: qs("#resetDraftConfirmDetail"),
   cancelResetDraftButton: qs("#cancelResetDraftButton"),
   confirmResetDraftButton: qs("#confirmResetDraftButton"),
@@ -2440,11 +2446,11 @@ let unreadFileMessage = "";
 // A file staff chose counts as a change of the quote from then on, so the quote is not left or copied while the page
 // reads it. This comes first in what leaves or copies the quote: the sign-in can end and the quote can change during the
 // wait, so whatever the caller decides by is read after it. Returns the message of a file that could not be read meanwhile.
-async function waitForDraftFileReads(loading) {
+async function waitForDraftFileReads(loading, until = Infinity) {
   if (!state.browserRecoveryFileOperations || appIsBusy()) return "";
   unreadFileMessage = "";
   setDashboardLoadingState(true, loading);
-  while (state.browserRecoveryFileOperations) await new Promise((resolve) => window.setTimeout(resolve, 50));
+  while (state.browserRecoveryFileOperations && Date.now() < until) await new Promise((resolve) => window.setTimeout(resolve, 50));
   setDashboardLoadingState(false);
   return unreadFileMessage;
 }
@@ -4799,6 +4805,21 @@ class BrowserTabRecovery {
     return unreadable || Boolean(value && this.isHeldQuote(value));
   }
 
+  // True when another tab's quote record holds unsaved work. A copy that cannot be read says nothing either way, so it
+  // does not count.
+  otherTabHolds(isUnsaved) {
+    const storage = this.window.localStorage;
+    try {
+      return BrowserTabRecovery.storageKeys(storage).some((key) => {
+        if (!key.startsWith(`${this.quoteRecordKey}:`) || [this.tabId, ""].includes(this.tabIdOfKey(key))) return false;
+        const { value } = BrowserTabRecovery.readRecord(storage, key);
+        return Boolean(value && isUnsaved(value));
+      });
+    } catch {
+      return false;
+    }
+  }
+
   // Every tab's records and the earlier build's copy: Logout and a change of signed-in user. keepOwn leaves this tab's
   // records. Returns the ids of the tabs whose records went.
   removeAllRecords({ keepOwn = false } = {}) {
@@ -4921,6 +4942,24 @@ class BrowserTabRecovery {
     if (windowRef.crypto?.getRandomValues) windowRef.crypto.getRandomValues(bytes);
     else bytes.forEach((_byte, index) => { bytes[index] = Math.floor(Math.random() * 256); });
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+}
+
+// A quote record of this sign-in with work the server lacks: refused, an answer still to come or to apply, a new quote
+// not saved yet, or changes its marker does not cover.
+function recoveryRecordIsUnsaved(record) {
+  if (record.browserRecoveryScope !== currentBrowserRecoveryScope() || record.quoteViewOnly === true) return false;
+  if (recoveryRecordIsHeld(record) || ["draft", "basis_chat"].includes(record.activeJob?.type)
+    || basisChatReplyWaits(record.basisChat, record.activeJob)) return true;
+  if (record.activeAppView === "dashboard") return false;
+  if (!record.quoteSessionDraftSaveStarted) return newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details);
+  try {
+    const draftKey = quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: record }));
+    if (record.quoteSessionRestoredDraftKey && record.quoteSessionRestoredSessionId === record.quoteSessionId
+      && record.quoteSessionRestoredDraftKey === draftKey) return false;
+    return record.cleanAt?.version !== record.pricingDraftVersion || record.cleanAt?.draft !== recoveryDraftFingerprint(draftKey);
+  } catch {
+    return true;
   }
 }
 
@@ -17915,6 +17954,11 @@ async function sessionAllowsDownload() {
 async function recoverRequiredAuthentication(status, data = {}) {
   if (status !== 401 || data?.status !== "auth_required") return false;
   if (state.isSigningOut || state.isRecoveryScopeTransitioning || state.isPageUnloading) return true;
+  if (state.isAskingToLogOut) {
+    // Staff pressed Logout, so they choose first whether this browser keeps the work for the next sign-in.
+    state.signInEndedAtLogout = true;
+    return true;
+  }
   if (authenticationRecoveryPromise) { await authenticationRecoveryPromise; return true; }
   // Keep the rejected-session write barrier after a blocked checkpoint, while
   // allowing local edits and an explicit retry through the existing Dashboard.
@@ -18158,6 +18202,11 @@ function quoteDraftHasReferenceFiles() {
   return state.images.some((image) => (
     String(image?.data_url || image?.session_file_key || image?.name || "").trim()
   ));
+}
+
+// A new quote is first saved on the Customer step; until then its files and known details are only in this browser.
+function newQuoteHasWork(images, knownDetails) {
+  return Boolean((Array.isArray(images) && images.length) || String(knownDetails || "").trim());
 }
 
 function quoteDraftHasAiAnalysis() {
@@ -18999,6 +19048,19 @@ function showDashboard(options = {}) {
   }
 }
 
+// The last save before the quote is left. True once the server holds it, its files included.
+async function saveQuoteBeforeLeaving(saveFailure) {
+  const save = () => saveQuoteSessionDraftState({
+    quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
+    saveFailure,
+  });
+  let saved = await save();
+  // The server's files, or another file change, came while that save was on its way: the list can be sent now.
+  if (saved && draftFileContents.listIsOwed() && !draftFileContents.holdsBackList()) saved = await save();
+  // Opening the quote from the Dashboard takes the server's files, so a file change not yet there stays on this page.
+  return Boolean(saved) && !draftFileContents.listIsOwed();
+}
+
 async function returnToDashboard() {
   const loading = { title: "Opening dashboard", message: "Saving the current quote and refreshing the session list." };
   const unreadFile = await waitForDraftFileReads(loading);
@@ -19048,15 +19110,7 @@ async function returnToDashboard() {
       return;
     }
     const saveFailure = {};
-    const save = () => saveQuoteSessionDraftState({
-      quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
-      saveFailure,
-    });
-    let saved = await save();
-    // The server's files, or another file change, came while that save was on its way: the list can be sent now.
-    if (saved && draftFileContents.listIsOwed() && !draftFileContents.holdsBackList()) saved = await save();
-    // Opening the quote from the Dashboard takes the server's files, so a file change not yet there stays on this page.
-    if (!saved || draftFileContents.listIsOwed()) {
+    if (!await saveQuoteBeforeLeaving(saveFailure)) {
       const message = quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure);
       syncControlStates();
       // Said once, in the "Quote not saved" dialog, from whichever step staff leave.
@@ -20823,6 +20877,7 @@ function handleDashboardListArrowKey(event) {
   if (elements.profileNameModal && !elements.profileNameModal.hidden) return false;
   if (elements.outputDeleteModal && !elements.outputDeleteModal.hidden) return false;
   if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
+  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
   if (elements.profileDeleteModal && !elements.profileDeleteModal.hidden) return false;
   if (elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden) return false;
   if (elements.analysisConfirmModal && !elements.analysisConfirmModal.hidden) return false;
@@ -20858,6 +20913,7 @@ function handleDashboardEnterKey(event) {
   if (elements.profileNameModal && !elements.profileNameModal.hidden) return false;
   if (elements.outputDeleteModal && !elements.outputDeleteModal.hidden) return false;
   if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
+  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
   if (elements.profileDeleteModal && !elements.profileDeleteModal.hidden) return false;
   if (elements.pricingReferenceModal && !elements.pricingReferenceModal.hidden) return false;
   if (elements.analysisConfirmModal && !elements.analysisConfirmModal.hidden) return false;
@@ -20878,6 +20934,7 @@ function handleDashboardDeleteKey(event) {
   const selectionControl = event.target?.closest?.("[data-dashboard-select], [data-dashboard-select-control]");
   if (event.target?.closest?.("input, select, textarea, [contenteditable='true']") && !selectionControl) return false;
   if (elements.quoteSessionDeleteModal && !elements.quoteSessionDeleteModal.hidden) return false;
+  if (elements.resetDraftConfirmModal && !elements.resetDraftConfirmModal.hidden) return false;
   const selectedIds = dashboardSelectedSessionIds();
   const activeId = safeQuoteSessionId(state.dashboardActiveSessionId || "");
   const deleteIds = selectedIds.length ? selectedIds : (activeId ? [activeId] : []);
@@ -22848,6 +22905,7 @@ const viewOnlyQuoteGuard = new ViewOnlyQuoteGuard(elements.quoteFlowPanel, () =>
 
 // Reset Draft asks first on every step (owner, INT-SQAG-202611270008). Cancel, Escape or a click beside the
 // dialog leave the step as it is; Reset Draft in the dialog clears the step exactly as the button did before.
+// Logout asks in the same dialog with its own words (owner, INT-SQAG-202612230006).
 class ResetDraftConfirm {
   static RESETS = {
     images: resetImagesDraft,
@@ -22857,12 +22915,14 @@ class ResetDraftConfirm {
     output: resetOutputDraft,
   };
 
-  constructor({ modal, detail, cancelButton, confirmButton }) {
+  // words: the elements holding the dialog's texts. Their own texts are Reset Draft's.
+  constructor({ modal, words, cancelButton, confirmButton }) {
     this.modal = modal;
-    this.detail = detail;
+    this.words = { ...words, confirm: confirmButton };
+    this.resetWords = Object.fromEntries(Object.entries(this.words).map(([name, element]) => [name, element?.textContent || ""]));
     this.cancelButton = cancelButton;
     this.confirmButton = confirmButton;
-    this.step = "";
+    this.actions = null;
     this.button = null;
     this.buttonWatch = null;
   }
@@ -22889,11 +22949,19 @@ class ResetDraftConfirm {
   }
 
   ask(step, button) {
-    if (!this.modal || !ResetDraftConfirm.RESETS[step]) return;
-    this.step = step;
-    this.button = button;
+    const reset = ResetDraftConfirm.RESETS[step];
     // Customer's reset also clears what was built from it.
-    if (this.detail) this.detail.hidden = step !== "customer";
+    if (reset) this.open({ ...this.resetWords, detail: step === "customer" ? this.resetWords.detail : "" }, button, { confirm: reset });
+  }
+
+  // Asks with the given words. button is where the focus goes back to; actions.confirm runs on the red button and
+  // actions.cancel on every other way out.
+  open(words, button, actions) {
+    if (!this.modal) return;
+    Object.entries(this.words).forEach(([name, element]) => { if (element) element.textContent = words[name]; });
+    if (this.words.detail) this.words.detail.hidden = !words.detail;
+    this.actions = actions;
+    this.button = button;
     this.sync();
     if (button) {
       this.buttonWatch ||= new MutationObserver(() => this.sync());
@@ -22907,7 +22975,7 @@ class ResetDraftConfirm {
   close() {
     const button = this.button;
     this.buttonWatch?.disconnect();
-    this.step = "";
+    this.actions = null;
     this.button = null;
     if (this.modal) {
       this.modal.classList.remove("is-open");
@@ -22917,21 +22985,28 @@ class ResetDraftConfirm {
   }
 
   cancel() {
+    const cancelled = this.actions?.cancel;
     this.close()?.focus();
+    cancelled?.();
   }
 
   confirm() {
     if (this.confirmButton?.disabled) return;
-    const reset = ResetDraftConfirm.RESETS[this.step];
+    const confirmed = this.actions?.confirm;
     const button = this.close();
-    if (reset) reset();
+    confirmed?.();
     if (button && !button.hidden && !button.disabled) button.focus();
   }
 }
 
 const resetDraftConfirm = new ResetDraftConfirm({
   modal: elements.resetDraftConfirmModal,
-  detail: elements.resetDraftConfirmDetail,
+  words: {
+    eyebrow: elements.resetDraftConfirmEyebrow,
+    title: elements.resetDraftConfirmTitle,
+    loss: elements.resetDraftConfirmLoss,
+    detail: elements.resetDraftConfirmDetail,
+  },
   cancelButton: elements.cancelResetDraftButton,
   confirmButton: elements.confirmResetDraftButton,
 });
@@ -23286,8 +23361,8 @@ class QuoteSaveConflict {
   // Only staff working on the quote are asked: the Dashboard, a page being left and a sign-in in progress stay quiet.
   staffAreOnQuote() {
     return state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
-      && !state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning
-      && !state.quoteSessionRestoreBusy;
+      && !state.authenticationRecoveryRequested && !state.isSigningOut && !state.isAskingToLogOut
+      && !state.isRecoveryScopeTransitioning && !state.quoteSessionRestoreBusy;
   }
 
   canAsk() {
@@ -23629,55 +23704,192 @@ function showLogoutFailure(data) {
   renderMessages([failureMessage("You are still signed in. Please try Logout again.", data)], "error", { source: "logout", anyView: true });
 }
 
+// Logout (#209). Signing out clears every tab's copies in this browser, so work the server lacks is saved first. Only
+// what cannot be saved is asked about: Cancel leaves everything as it is, Log out anyway signs out.
+class Logout {
+  // The save and the files still being read get this long together, so a slow server never keeps staff waiting.
+  static SAVE_LIMIT_MS = 20000;
+  static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
+
+  constructor({ link, dialog }) {
+    this.link = link;
+    this.dialog = dialog;
+    // The last save was not tried, as the page was busy.
+    this.saveWaits = false;
+  }
+
+  bind() {
+    this.link?.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (state.isSigningOut) this.signOut();
+      else if (!state.isAskingToLogOut) this.start();
+    });
+  }
+
+  async start(agreed = []) {
+    state.isAskingToLogOut = true;
+    let unsaved = "";
+    try {
+      unsaved = await this.saveQuote();
+    } catch {
+      unsaved = quoteSessionDraftSynchronizationFailureMessage();
+    }
+    if (state.isPageUnloading) {
+      state.isAskingToLogOut = false;
+      return;
+    }
+    const losses = this.losses(unsaved);
+    if (losses.every(({ kind }) => agreed.includes(kind))) this.signOut();
+    else this.ask(losses, agreed);
+  }
+
+  ask(losses, agreed) {
+    this.dialog.open({
+      eyebrow: "Logout",
+      title: "Log out and lose this work?",
+      loss: losses.map(({ text }) => text).join(" "),
+      detail: losses.map(({ reason }) => reason).filter(Boolean).join(" "),
+      confirm: "Log out anyway",
+    }, this.link, {
+      confirm: () => this.confirmed([...agreed, ...losses.map(({ kind }) => kind)]),
+      cancel: () => this.cancelled(),
+    });
+  }
+
+  // Work that arrived while the question was open, such as the analysis it named, is saved or asked about first. So is
+  // a save the page can try now.
+  confirmed(agreed) {
+    const unsaved = this.quoteIsUnsent() ? "unsent" : "";
+    const canSaveNow = unsaved && this.saveWaits && !appIsBusy();
+    if (!canSaveNow && this.losses(unsaved).every(({ kind }) => agreed.includes(kind))) this.signOut();
+    else this.start(agreed);
+  }
+
+  cancelled() {
+    state.isAskingToLogOut = false;
+    if (state.signInEndedAtLogout) {
+      state.signInEndedAtLogout = false;
+      recoverRequiredAuthentication(401, { status: "auth_required" });
+    } else quoteSaveConflict.report();
+  }
+
+  // This page's quote holds a change the server has not confirmed.
+  quoteIsUnsent() {
+    if (state.activeAppView !== "quote" || state.quoteViewOnly) return false;
+    if (activeOutputEditor || state.browserRecoveryFileOperations) return true;
+    if (!state.quoteSessionDraftSaveStarted) return newQuoteHasWork(state.images, elements.knownDetails?.value);
+    if (currentQuoteSessionIsRestoredFromDashboard() && !restoredQuoteSessionHasChanged()) return false;
+    if (draftFileContents.listIsOwed()) return true;
+    return !recoveryCleanDraftVersion()
+      && !quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft());
+  }
+
+  // Saves the open quote if it needs it. Returns why it is still not saved, or "".
+  async saveQuote() {
+    this.saveWaits = false;
+    if (!this.quoteIsUnsent() || quoteSaveConflict.held()) return "";
+    if (appIsBusy()) {
+      this.saveWaits = true;
+      return appBusyTitle();
+    }
+    const until = Date.now() + Logout.SAVE_LIMIT_MS;
+    const unreadFile = await waitForDraftFileReads(Logout.SAVING, until);
+    if (state.browserRecoveryFileOperations) return "A file is still being read.";
+    if (commitActiveOutputEditor() === "blocked") {
+      return activeOutputEditor?.editor.validationMessage || elements.quoteCurrency?.validationMessage
+        || quoteSessionDraftSynchronizationFailureMessage();
+    }
+    markQuoteSessionDraftSaveStartedAfterCustomerStep();
+    if (!this.quoteIsUnsent()) return unreadFile;
+    if (!state.quoteSessionDraftSaveStarted) return "A new quote is first saved on the Customer step.";
+    clearQuoteSessionDraftSaveTimer();
+    setDashboardLoadingState(true, Logout.SAVING);
+    const saveFailure = {};
+    let timer = null;
+    try {
+      const outcome = await Promise.race([
+        saveQuoteBeforeLeaving(saveFailure).then((saved) => (saved ? "saved" : "refused")),
+        new Promise((resolve) => { timer = window.setTimeout(resolve, until - Date.now(), "late"); }),
+      ]);
+      if (outcome === "saved") return unreadFile;
+      if (outcome === "late") return withErrorCode("The server did not answer in time.", "CONNECTION_LOST");
+      return quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure || (state.authenticationRecoveryRequested ? { status: 401 } : null));
+    } finally {
+      window.clearTimeout(timer);
+      setDashboardLoadingState(false);
+    }
+  }
+
+  // What signing out now would lose. unsaved is saveQuote's reason.
+  losses(unsaved) {
+    const losses = [];
+    const add = (kind, text, reason = "") => losses.push({ kind, text, reason });
+    const notSaved = quoteSaveConflict.held() ? withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE") : unsaved;
+    if (notSaved) add("unsaved", "Your last changes to this quote are not saved and will be lost.", notSaved);
+    const { activeJob, basisChat } = state;
+    // A Re message also counts as a running analysis for the page.
+    const reIsAnswered = activeJob?.type === "basis_chat" || Boolean(basisChat?.busyOwnerId);
+    if (state.isAnalysisRunning && !reIsAnswered) add("analysis", "The analysis is still running and its answer will be lost.");
+    else if (activeJob?.type === "draft") add("analysis", "The analysis may still be running and its answer will be lost.");
+    if (reIsAnswered || basisChatReplyWaits(basisChat, activeJob)) {
+      add("reply", "The AI's reply to your Re message will be lost.");
+    } else if (!elements.basisChatOverlay.hidden && elements.basisChatPrompt.value.trim()) {
+      add("message", "Your Re message is not sent and will be lost.");
+    }
+    if (browserTabRecovery.otherTabHolds(recoveryRecordIsUnsaved)) {
+      add("other tab", "Work in another tab is not saved and will be lost.", "Finish or save it in that tab first.");
+    }
+    return losses;
+  }
+
+  async signOut() {
+    state.isSigningOut = true;
+    state.isAskingToLogOut = false;
+    state.signInEndedAtLogout = false;
+    // Each try says its own outcome, also when staff closed the last one's.
+    renderMessages([], "", { source: "logout" });
+    const headers = state.csrfToken ? { [state.csrfHeaderName]: state.csrfToken } : {};
+    let signedOut = false;
+    try {
+      const response = await fetch(this.link.getAttribute("href") || "/logout", {
+        method: "POST",
+        headers,
+        credentials: "same-origin",
+        redirect: "manual",
+      });
+      if (response.status === 401 && (await jsonFromResponse(response))?.status === "auth_required") {
+        // The session already ended; finish signing out as a 204 would.
+        await this.leave("/signed-out");
+        return;
+      }
+      if (!response.ok) {
+        state.isSigningOut = false;
+        showLogoutFailure(await jsonFromResponse(response));
+        return;
+      }
+      signedOut = true;
+      await this.leave(response.headers.get("X-SQAG-Logout-Location") || "/signed-out");
+    } catch (_error) {
+      state.isSigningOut = false;
+      if (!signedOut) showLogoutFailure({ fetch_failed: true });
+    }
+  }
+
+  async leave(location) {
+    markPageUnloading();
+    await purgeBrowserRecoveryState();
+    window.location.assign(location);
+  }
+}
+
+const logout = new Logout({ link: elements.topbarLogoutLink, dialog: resetDraftConfirm });
+
 function wireEvents() {
   quoteTemplatesSettings.bind();
   pricingReferenceTemplateTag.bind();
   viewOnlyQuoteGuard.bind();
   stepMessagePopup.bind();
-  if (elements.topbarLogoutLink) {
-    elements.topbarLogoutLink.addEventListener("click", async (event) => {
-      event.preventDefault();
-      // Signing out clears this browser's copy, so work this page cannot save asks first (#209).
-      if (quoteSaveConflict.report()) return;
-      // Each try says its own outcome, also when staff closed the last one's.
-      renderMessages([], "", { source: "logout" });
-        state.isSigningOut = true;
-      const href = elements.topbarLogoutLink.getAttribute("href") || "/logout";
-      const headers = state.csrfToken
-        ? { [state.csrfHeaderName]: state.csrfToken }
-        : {};
-      let signedOut = false;
-      try {
-        const response = await fetch(href, {
-          method: "POST",
-          headers,
-          credentials: "same-origin",
-          redirect: "manual",
-        });
-          if (response.status === 401 && (await jsonFromResponse(response))?.status === "auth_required") {
-            // The session already ended; finish signing out as a 204 would.
-            markPageUnloading();
-            await purgeBrowserRecoveryState();
-            window.location.assign("/signed-out");
-            return;
-          }
-          if (!response.ok) {
-            state.isSigningOut = false;
-            showLogoutFailure(await jsonFromResponse(response));
-            return;
-          }
-          signedOut = true;
-        const logoutLocation = response.headers.get("X-SQAG-Logout-Location") || "/signed-out";
-          markPageUnloading();
-          await purgeBrowserRecoveryState();
-        window.location.assign(logoutLocation);
-      } catch (_error) {
-          state.isSigningOut = false;
-          if (!signedOut) showLogoutFailure({ fetch_failed: true });
-        return;
-      }
-    });
-  }
+  logout.bind();
   wireRichTextEditors();
   if (elements.pricingReferenceFile) {
     elements.pricingReferenceFile.accept = PRICING_REFERENCE_FILE_ACCEPT;
@@ -23843,10 +24055,10 @@ function wireEvents() {
         closeProfileActionsMenu({ focusButton: true });
       } else if (elements.pricingReferenceTableOverlay && !elements.pricingReferenceTableOverlay.hidden) {
         closePricingReferenceTableOverlay();
-      } else if (!elements.basisChatOverlay.hidden) {
-        closeBasisChatOverlay();
       } else if (resetDraftConfirm.isOpen()) {
         resetDraftConfirm.cancel();
+      } else if (!elements.basisChatOverlay.hidden) {
+        closeBasisChatOverlay();
       } else if (elements.quoteDependencyConfirmModal && !elements.quoteDependencyConfirmModal.hidden) {
         cancelQuoteDependencyChange();
       } else if (elements.profileLoadModal && !elements.profileLoadModal.hidden) {

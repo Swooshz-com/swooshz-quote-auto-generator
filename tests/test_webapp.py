@@ -29411,9 +29411,9 @@ const pricingReferenceShouldWarnBeforeUnload = () => false;
 // What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
 // here the files and details stay the same.
 const analysisInputSignature = () => "synthetic-analysis-inputs";
-if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
+if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
 if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
-if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
+if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
@@ -29498,12 +29498,12 @@ const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters +
   + (scenario.path === "duplicate" ? duplicateLoaderSource + "\n" : "") + required.map(name => {
     let fn = extractFunction(name);
     // Deliberate in-memory negative controls; production source is never changed.
-    if (name === "returnToDashboard" && ["bypass", "premature"].includes(scenario.queueFault)) {
+    if (name === "saveQuoteBeforeLeaving" && ["bypass", "premature"].includes(scenario.queueFault)) {
       // Leaving too early takes both: no wait for the save, and no look at what the server confirmed.
       const faults = scenario.queueFault === "bypass"
         ? [["const save = () => saveQuoteSessionDraftState({", "const save = () => saveCurrentQuoteSession({ includeDraftState: true, includeDraftFiles: true,"]]
         : [["let saved = await save();", "let saved = save();"], ["if (saved && draftFileContents.listIsOwed()", "if (false"],
-          ["if (!saved || draftFileContents.listIsOwed()) {", "if (!saved) {"]];
+          ["return Boolean(saved) && !draftFileContents.listIsOwed();", "return Boolean(saved);"]];
       for (const [marker, fault] of faults) { assert(fn.includes(marker)); fn = fn.replace(marker, fault); }
     }
     if (name === "saveQuoteSessionDraftState" && scenario.queueFault === "stale") {
