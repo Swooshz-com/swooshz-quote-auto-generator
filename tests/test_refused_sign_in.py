@@ -3,9 +3,11 @@
 The sign-in page tells its kinds of refusal apart and never says whether an email is approved. A logged failure with a
 reference names the signed-in staff member in the log only. Synthetic accounts, no provider calls.
 """
+import base64
 import contextlib
 import html
 import json
+import os
 import re
 import tempfile
 import time
@@ -16,7 +18,9 @@ from unittest import mock
 
 from tests import test_internal_password_auth_webapp as http_fixtures
 from tests import test_webapp as fixtures
+from tests.test_error_codes import run_page
 from tests.test_internal_password_auth import email, password_for
+from tests.test_reference_image_limits import compressible_png
 from webapp import internal_password_auth as auth
 from webapp import quote_api_auth
 from webapp import server as webapp
@@ -289,10 +293,12 @@ class ErrorLogNamesWhoHitItTest(RealSignIn):
         self.assertNotIn("staff_email", self.record_for(reference))
 
 
-class BackgroundJobLogTest(RealSignIn):
-    """A job fails on its own thread after the request is answered; its line still names who started it."""
+class StoredQuoteLogTest(RealSignIn):
+    """With quotes in storage: a job's line names who started it, though it fails on its own thread after the request is
+    answered, and no line holds an uploaded file's name."""
 
     def setUp(self):
+        self.own_environment = dict(os.environ)  # Node needs it; the HTTP fixture clears it.
         pricing = fixtures.WebappServerTest(methodName="runTest")  # Its setUp provides the synthetic pricing data.
         pricing.setUp()
         self.addCleanup(pricing.doCleanups)
@@ -306,6 +312,27 @@ class BackgroundJobLogTest(RealSignIn):
         super().setUp()
         webapp.apply_sqag_storage_migrations(url)
 
+    def failed_analysis(self, headers, images=None):
+        """Starts a real analysis job as this person and returns its failed answer."""
+        session = webapp.session_from_cookie_header(headers["Cookie"], auth_state=self.server.internal_auth)
+        storage = webapp.app_storage_for_auth_session(session)
+        payload, _ = fixtures.eligible_database_publication_fixture(storage, "quote-log-synthetic", suffix="log")
+        storage.create_or_update_quote_session(payload)
+        if images:
+            payload["images"] = images
+        status, _, body = self.site.http("POST", "/api/jobs", headers, json.dumps({"type": "draft", "payload": payload}))
+        self.assertEqual(status, 202, body)
+        job_id = json.loads(body)["job_id"]
+        self.addCleanup(webapp.JOBS.pop, job_id, None)
+        deadline = time.monotonic() + 30
+        job = {}
+        while job.get("status") != "failed" and time.monotonic() < deadline:
+            time.sleep(0.05)
+            job = json.loads(self.site.http("GET", "/api/jobs/" + job_id, headers)[2])
+        self.assertEqual(job.get("status"), "failed", job)
+        self.assertNotIn("@", json.dumps(job))
+        return job
+
     def test_a_failed_analysis_names_who_started_it_and_its_usage_record_does_not(self):
         headers = self.signed_in(email("operator"))
 
@@ -314,27 +341,78 @@ class BackgroundJobLogTest(RealSignIn):
                                        status="failed", error_reference="ERR-0000AAAA")
             raise RuntimeError("synthetic failure")
 
-        session = webapp.session_from_cookie_header(headers["Cookie"], auth_state=self.server.internal_auth)
-        storage = webapp.app_storage_for_auth_session(session)
-        payload, _ = fixtures.eligible_database_publication_fixture(storage, "quote-log-synthetic", suffix="log")
-        storage.create_or_update_quote_session(payload)
         with mock.patch.object(webapp, "draft_quote_basis", side_effect=fail):
-            status, _, body = self.site.http("POST", "/api/jobs", headers, json.dumps({"type": "draft", "payload": payload}))
-            self.assertEqual(status, 202, body)
-            job_id = json.loads(body)["job_id"]
-            self.addCleanup(webapp.JOBS.pop, job_id, None)
-            deadline = time.monotonic() + 30
-            job = {}
-            while job.get("status") != "failed" and time.monotonic() < deadline:
-                time.sleep(0.05)
-                job = json.loads(self.site.http("GET", "/api/jobs/" + job_id, headers)[2])
-        self.assertEqual(job.get("status"), "failed", job)
-        self.assertNotIn("@", json.dumps(job))
+            job = self.failed_analysis(headers)
         record = self.record_for(job["error_reference"], "draft_worker_failed")
         self.assertEqual(record["staff_email"], email("operator"))
         usage = self.record_for("ERR-0000AAAA", "ai_call_attempt")
         self.assertNotIn("staff_email", usage)
         self.assertNotIn("@", "".join(path.read_text(encoding="utf-8") for path in self.folder.rglob("*.summary.md")))
+
+    def test_an_unreadable_picture_names_the_person_in_the_log_and_the_picture_only_to_them(self):
+        unreadable = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0 not a picture").decode()
+        with mock.patch.object(webapp.urllib.request, "urlopen", side_effect=AssertionError("nothing may be sent")):
+            job = self.failed_analysis(self.signed_in(email("operator")), [{"name": "booth-front.jpg", "data_url": unreadable}])
+        self.assertEqual(job["error_code"], "FILE_UNREADABLE")
+        self.assertIn("We could not read booth-front.jpg.", job["errors"][0])
+        self.assertEqual(self.record_for(job["error_reference"], "draft_failed")["staff_email"], email("operator"))
+        self.assertNotIn("booth-front", self.log_text())
+
+    # Each way the page asks the server something, given the server's refusal; returns what it then posts to /api/log.
+    PAGE_LOGS = r"""
+const posted = [];
+const answer = (url, options) => {
+  if (url === "/api/log") { posted.push(JSON.parse(options.body)); return Promise.resolve({ ok: true }); }
+  return Promise.resolve({ ok: false, status: input.status, json: async () => structuredClone(input.answer), headers: { get: () => "" } });
+};
+const names = [...HELPERS, "logClientEvent", "postJson", "getJson", "fetchFile", "quoteSessionSaveFailureFrom", "quoteSessionSaveFailureCode",
+  "safeQuoteSessionErrorReference", "quoteSessionDraftSynchronizationFailureMessage"];
+const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE"], names, {
+  state: {}, fetch: answer, fetchPostJsonResponse: answer, jsonFromResponse: (response) => response.json(), QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(),
+  adoptServerQuoteCommercialReview: async () => {}, serverQuoteCommercialReviewFromResponse: () => null, recoverFromAuthenticationResponse: async () => false,
+}, `{ ${names.join(", ")} }`);
+(async () => {
+  const result = {};
+  for (const [way, ask] of Object.entries({
+    save: () => page.postJson("/api/quote-sessions", {}, { persistSession: false }), post: () => page.postJson("/api/draft", {}),
+    read: () => page.getJson("/api/jobs/job-1", { persistSession: false }), get: () => page.getJson("/api/jobs/job-1"),
+    file: () => page.fetchFile("/api/settings/profiles/one/export.json", "one.json"),
+  })) { posted.length = 0; await ask(); result[way] = [...posted]; }
+  console.log(JSON.stringify(result));
+})();
+"""
+
+    def test_the_page_logs_an_unreadable_pictures_code_and_never_its_name(self):
+        headers = self.signed_in()
+
+        def refused_save(picture):
+            save = {"draft_files": [{"name": "Acme-Secret-Booth.png", "data_url": "data:image/png;base64," + base64.b64encode(picture).decode(),
+                                     "session_file_key": "r", "file_role": "reference"}], "notes": "n" * 20_000}
+            with mock.patch.object(webapp, "MAX_REQUEST_BYTES", 16_384):
+                status, _, body = self.site.http("POST", "/api/quote-sessions", headers, json.dumps(save))
+            self.assertEqual(status, 413, body)
+            return json.loads(body)
+
+        def page_logs(answer):
+            with mock.patch.dict(os.environ, self.own_environment):
+                return run_page(self, self.PAGE_LOGS, {"status": 413, "answer": answer}).items()
+
+        unreadable = refused_save(b"a text file renamed to a picture")
+        self.assertIn("We could not read Acme-Secret-Booth.png.", unreadable["limit_message"])
+        for way, posts in page_logs(unreadable):
+            with self.subTest(way):
+                self.assertEqual(len(posts), 1)
+                self.assertEqual(posts[0]["details"]["errors"], ["FILE_UNREADABLE"])
+                before = len(self.records())
+                self.assertEqual(self.site.http("POST", "/api/log", headers, json.dumps(posts[0]))[0], 200)
+                self.assertEqual([record["details"]["errors"] for record in self.records()[before:]], [["FILE_UNREADABLE"]])
+        self.assertNotIn("Acme-Secret", self.log_text())
+        # The server's fixed texts name no file and are still logged in full.
+        too_large = refused_save(compressible_png(8000, 5001))
+        self.assertEqual(too_large["limit_message"], webapp.REFERENCE_IMAGE_DIMENSION_MESSAGE)
+        for way, posts in page_logs(too_large):
+            with self.subTest(way):
+                self.assertIn(webapp.REFERENCE_IMAGE_DIMENSION_MESSAGE, " ".join(posts[0]["details"]["errors"]))
 
 
 if __name__ == "__main__":
