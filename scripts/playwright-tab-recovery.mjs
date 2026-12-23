@@ -29,7 +29,9 @@ const check = (name, ok, detail) => {
   if (!ok) failed.push({ name, detail });
 };
 // One scenario's failure (a wait that times out on the old build) is recorded and the next scenario still runs.
+// usage: node scripts/playwright-tab-recovery.mjs [<step>]
 const scenarioStep = async (name, body) => {
+  if (process.argv[2] && process.argv[2] !== name) return;
   try { await body(); } catch (error) { check(name, false, String(error?.message || error).slice(0, 600)); }
 };
 
@@ -429,6 +431,57 @@ const saveLineChange = async (page, lineId, tag) => {
       await tabD.context().close();
       await otherComputer.context().close();
     }
+  });
+
+  // Text typed in a formatted box (Customer's client name; Quote Company's payment terms, then made italic) and the quote
+  // date made bold are saved to the server soon after with nothing else pressed, as a plain box's text is. The tab is closed
+  // and the quote opened anew.
+  await scenarioStep("formattedBoxTextIsSaved", async () => {
+    const tab = await run.signedInPage();
+    const out = result.formattedBox = {};
+    try {
+      await run.buildToBasis(tab, { knownDetails: "Formatted box quote" });
+      await idle(tab);
+      const quote = (await view(tab)).quote;
+      const savedWith = (test) => tab.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/quote-sessions"
+        && test(request.postDataJSON()?.draft_state?.quoteDetails || {}), { timeout: 10000 }).then(() => true, () => false);
+      const typeInto = async (selector, text) => {
+        await tab.locator(selector).click();
+        await tab.keyboard.press("Control+A");
+        await tab.keyboard.type(text);
+      };
+      await run.openPanel(tab, "quote_company");
+      let saved = savedWith((details) => (details.quote_text?.payment_terms || []).join("|") === "Synthetic typed terms");
+      await typeInto("#paymentTermsEditor", "Synthetic typed terms");
+      out.paymentTerms = await saved;
+      saved = savedWith((details) => /<(i|em)>Synthetic typed terms<\/(i|em)>/.test(details.rich_text?.paymentTerms || ""));
+      await tab.locator("#paymentTermsEditor").click();
+      await tab.keyboard.press("Control+A");
+      await tab.keyboard.press("Control+I");
+      out.italic = await saved;
+      await run.openPanel(tab, "customer");
+      saved = savedWith((details) => details.client?.name === "Synthetic Typed Customer");
+      await typeInto("#clientNameEditor", "Synthetic Typed Customer");
+      out.clientName = await saved;
+      saved = savedWith((details) => /<(b|strong)>/.test(details.rich_text?.quoteDate || ""));
+      await tab.locator("#quoteDate").focus();
+      await tab.locator('[data-date-format-command="bold"]').click();
+      out.boldDate = await saved;
+      await idle(tab);
+      await tab.context().close();
+      const reopened = await run.signedInPage();
+      try {
+        await run.openDashboardQuote(reopened, quote);
+        out.reopened = await reopened.evaluate(() => ({ client: elements.clientName.value, terms: elements.paymentTerms.value,
+          italic: /<(i|em)>/.test(document.querySelector("#paymentTermsEditor").innerHTML), boldDate: state.quoteDateFormat.bold }));
+      } finally {
+        await reopened.context().close();
+      }
+    } finally {
+      await tab.context().close().catch(() => {});
+    }
+    check("formattedBoxTextIsSaved", out.clientName && out.paymentTerms && out.italic && out.boldDate && out.reopened?.client === "Synthetic Typed Customer"
+      && out.reopened.terms === "Synthetic typed terms" && out.reopened.italic && out.reopened.boldDate, out);
   });
 
   result.failed = failed;

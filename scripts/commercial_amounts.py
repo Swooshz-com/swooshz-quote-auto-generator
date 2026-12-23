@@ -3,6 +3,7 @@
 Two numbers are multiplied as on paper, then rounded to the cent, half a cent up. Multiplied as binary numbers, 40.5 x
 2,946.45 falls a hair short of its half cent and loses it. The page has the same rule in `roundCommercialCents`
 (`webapp/static/app.js`); `tests/test_commercial_amounts.py` holds the two, and the Excel formulas, to the same amounts.
+A pricing reference's unit price, cost times markup, is worked out here too.
 """
 from __future__ import annotations
 

@@ -238,11 +238,11 @@ const scenarios = {
   },
 
   // A copy has its own files with its source's prices, and its source still has its own: reopened, it holds the same saved
-  // prices and gives both its files again. An admin then changes a price in the pricing reference: the
-  // finished quote keeps the prices it was sent with, and a new quote in the browser left open takes the price as it is by
-  // the time it is priced, also changed again while its Customer step is filled in. A copy made after the change holds the
-  // finished quote's rows without its catalogue prices, and Confirm gives them the new ones. With the reference in another
-  // currency a copy is refused, and leaves nothing behind.
+  // prices and gives both its files again. An admin then changes prices in the pricing reference: the finished quote keeps
+  // the prices it was sent with, and a new quote in the browser left open takes the prices as they are by the time it is
+  // priced, also one changed while its Customer step is filled in, to a cost whose price lands on exactly half a cent
+  // (1.15 x 1.3) and rounds up. A copy made after the changes holds the finished quote's rows without its catalogue prices,
+  // and Confirm gives them the new ones. With the reference in another currency a copy is refused, and leaves nothing behind.
   "duplicate-and-changed-reference": {
     draft: cannedDraft([carpet(36), counter(2), banner(6), spotlight(5)]),
     async steps(flow) {
@@ -253,15 +253,15 @@ const scenarios = {
         await flow.confirmPricing();
         await flow.typePrice("Reception counter with timber top", "450");
       };
-      const rows = (...carpetPrice) => [
+      const rows = (carpetPrice, spotlightPrice) => [
         [FLOORS, "sqm synthetic carpet tile", "36 sqm", ...carpetPrice],
         [STRUCTURES, "Reception counter with timber top", "2 nos", "450.00", "900.00"],
         [GRAPHICS, "sqm synthetic hanging banner", "6 sqm", "21.60", "129.60"],
-        [LIGHTING, "nos. synthetic spotlight 6 inch", "5 nos", "14.30", "71.50"],
+        [LIGHTING, "nos. synthetic spotlight 6 inch", "5 nos", ...spotlightPrice],
         MANAGEMENT, WASTE,
       ];
-      const before = { rows: rows("14.40", "518.40"), subtotal: "1,619.50", tax: "145.76", total: "1,765.26", details: DETAILS, pages: 2 };
-      const after = { rows: rows("19.20", "691.20"), subtotal: "1,792.30", tax: "161.31", total: "1,953.61", details: OTHER_DETAILS, pages: 2 };
+      const before = { rows: rows(["14.40", "518.40"], ["14.30", "71.50"]), subtotal: "1,619.50", tax: "145.76", total: "1,765.26", details: DETAILS, pages: 2 };
+      const after = { rows: rows(["18.00", "648.00"], ["1.50", "7.50"]), subtotal: "1,685.10", tax: "151.66", total: "1,836.76", details: OTHER_DETAILS, pages: 2 };
       await build(DETAILS);
       await flow.checkQuote(before);
       const sourceId = await flow.quoteId();
@@ -284,7 +284,7 @@ const scenarios = {
       await flow.checkOutput(before);
       await flow.toDashboard();
       await flow.checkCard(sourceId, before);
-      await build(OTHER_DETAILS, () => flow.changeReferenceCost("sqm synthetic carpet tile", "16"));
+      await build(OTHER_DETAILS, () => flow.changeReferenceCost("nos. synthetic spotlight 6 inch", "1.15"));
       await flow.checkQuote(after);
       await flow.toDashboard();
 
@@ -458,6 +458,24 @@ const scenarios = {
       const { totals } = await flow.readFile("xlsx", await flow.excel());
       const currencies = totals.map((row) => row.currency);
       assert(JSON.stringify(currencies) === JSON.stringify(["EUR", "EUR", "EUR"]), "the Excel file is not in the reference's currency", totals);
+
+      // From EUR to USD on a quote with its lines at Output, the page still holding the reference as it was: choosing it
+      // again works at once, with no refresh (PR 656 G2 L6). Its carpet takes the new price in USD; its Included rows read
+      // "???" until staff settle them, as on any quote with lines whose reference changed currency.
+      await flow.openBrowser();
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      await toOutput();
+      await flow.changeReference({ currency: "USD" });
+      await flow.run.openPanel(flow.page, "customer");
+      await flow.page.locator("#sideNextButton").click();
+      await flow.chooseReferenceAgain();
+      const withLines = await flow.page.evaluate(() => ({ currency: elements.quoteCurrency.value, review: quoteCommercialReviewRequired(), lines: state.lineItems.length }));
+      assert(withLines.currency === "USD" && !withLines.review && withLines.lines > 0, "choosing the changed reference again on a quote with lines needs a refresh", withLines);
+      await flow.nextToOutput();
+      const unsettled = (row) => [...row.slice(0, 3), "???", "???"];
+      const shown = await flow.output();
+      assert(JSON.stringify(shown.rows) === JSON.stringify([quote.rows[0], unsettled(MANAGEMENT), unsettled(WASTE)])
+        && /^USD /.test(shown.cards.Subtotal), "the quote chosen again with lines is not in the new currency", shown);
     },
   },
 
