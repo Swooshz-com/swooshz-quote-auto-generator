@@ -200,10 +200,14 @@ class PriceRow:
     aliases: list[str] = field(default_factory=list)
     catalog_digest: str = ""
     catalog_currency: str = ""
+    # The price the catalogue holds. The server quotes it, so the file does too; without one, cost times markup.
+    catalog_unit_price: float | None = None
 
     @property
     def sale_unit_price(self) -> float:
-        rounded = round_commercial_cents(self.cost * self.markup)
+        if self.catalog_unit_price is not None:
+            return self.catalog_unit_price
+        rounded = round_commercial_cents(self.cost, self.markup)
         return rounded if rounded is not None else 0.0
 
 
@@ -725,6 +729,7 @@ def extract_price_rows_from_catalog(template_path: Path, trusted_reference: dict
         else:
             remark = clean_text(remarks)
         aliases = item.get("aliases") if isinstance(item.get("aliases"), list) else []
+        stored_price = round_commercial_cents(item.get("sale_unit_price")) or 0.0
         price_rows.append(
             PriceRow(
                 row_number=index,
@@ -739,6 +744,7 @@ def extract_price_rows_from_catalog(template_path: Path, trusted_reference: dict
                 aliases=[clean_text(alias) for alias in aliases if clean_text(alias)],
                 catalog_digest=catalog_digest,
                 catalog_currency=catalog_currency,
+                catalog_unit_price=stored_price if stored_price > 0 else None,
             )
         )
     return price_rows
