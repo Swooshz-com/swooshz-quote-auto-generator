@@ -617,6 +617,7 @@ const pricingAuthorityPrice = (authority) => authority?.price ?? null;
 const retainExcludedBasisPricingRows = (rows) => rows;
 const clearQuoteSessionDraftSaveTimer = () => ({});
 const saveSessionState = () => recoveryCopies.push(structuredClone(state));
+const quoteSessionSaveFailureFrom = () => ({limit_message: ""});
 let autosaves = null; // Counted where one is safe.
 const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail("unsafe autosave") : autosaves += 1);
 const commitActiveOutputEditor = () => "idle";

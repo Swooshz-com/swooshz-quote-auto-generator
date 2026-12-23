@@ -32,7 +32,9 @@ const scenario = (lines) => ({ raw: {
   line_items: lines.map(({ id, section, text, quantity, unit, keyword }) => (
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
 } });
-const WHY = `A quote can hold up to ${LIMIT} rows, counting lines left out on Quote Basis. This one has ${LINES.length}. Split it into two quotes.`;
+// The page adds two standard service rows to the lines of a new quote.
+const ROWS = LINES.length + 2;
+const WHY = `A quote can hold up to ${LIMIT} rows, counting lines left out on Quote Basis. This one has ${ROWS}. Split it into two quotes.`;
 
 const words = async (locator) => (await locator.count() && await locator.isVisible() ? (await locator.innerText()).replace(/\s+/g, " ").trim() : "");
 const said = (text, where) => {
@@ -51,6 +53,13 @@ const dialogSays = async (page, where) => {
     where + " offers to copy or reopen a quote this page can still save");
   await closeDialog(page);
 };
+const popupSays = async (page, where) => {
+  const popup = page.locator("#stepMessagePopup");
+  await page.waitForFunction((why) => stepMessagePopup.isOpen() && stepMessagePopup.text.includes(why), WHY, { timeout: 30000 }).catch(() => {});
+  said(await words(popup), where);
+  await page.locator("#stepMessagePopupClose").click();
+  await popup.waitFor({ state: "hidden", timeout: 10000 });
+};
 const rowsOnPage = (page) => page.evaluate(() => [state.lineItems.length, state.outputRows.length]);
 
 // More rows than the 200 a saved quote used to be cut to.
@@ -62,9 +71,9 @@ async function kept() {
   const page = await run.signedInPage();
   await run.buildToBasis(page);
   const sourceId = await page.evaluate(() => state.quoteSessionId);
-  await toOutput(page);
-  await staff.priceOpenRows(page);
+  await page.locator('#basisReviewSurface [data-basis-section="section-0"][data-basis-section-action="Include"]').first().click();
   await idle(page);
+  await toOutput(page);
   const whole = async (on, where) => {
     const { output } = await staff.quoteOnScreen(on);
     const wrong = MANY.filter(({ id, quantity }) => output[id]?.[1] !== "catalog" || output[id][2] !== 14.4 || output[id][3] !== quantity).map(({ id }) => id);
@@ -97,29 +106,34 @@ async function refused() {
   const jobs = [];
   page.on("request", (request) => { if (request.method() === "POST" && /\/api\/(jobs|generate)$/.test(request.url())) jobs.push(request.url()); });
   await run.buildToBasis(page);
-  await staff.decideAll(page);
-  await idle(page);
   const sessionId = await page.evaluate(() => state.quoteSessionId);
   const uploadStatus = await page.evaluate(() => elements.imageUploadStatus.textContent);
-  const analysed = await run.record(sessionId);
+  // A line X'd, confirmed out and ticked back in: its Confirm asks the server for the price again.
+  await toOutput(page);
+  await run.openPanel(page, "basis");
+  await run.tag(page, "line-2", "Exclude");
+  await toOutput(page);
+  await run.openPanel(page, "basis");
+  await run.tag(page, "line-2", "Include");
+  await idle(page);
+  const waiting = await run.record(sessionId);
 
-  // Confirm asks for the prices of a quote with one row too many: it stays on Quote Basis with every line.
+  // With one quote's rows over the limit that Confirm is refused: it stays on Quote Basis with every line.
   await run.rowLimit(LIMIT);
   await run.confirm(page);
-  await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 30000 }).catch(() => assert(false, "Confirm says nothing"));
-  said(await words(page.locator("#stepMessagePopup")), "Confirm");
+  await popupSays(page, "Confirm");
   assert(await page.evaluate(() => state.activeSidePanel) === "basis", "Confirm went on with a quote that was not saved");
   await page.waitForTimeout(1500);
   assert(!await words(page.locator("#excelGeneratingModal.is-open")), "a save in the background says again what Confirm just said");
-  assert(JSON.stringify((await run.record(sessionId)).draft_state) === JSON.stringify(analysed.draft_state), "a refused Confirm changed the saved quote");
+  assert(JSON.stringify((await run.record(sessionId)).draft_state) === JSON.stringify(waiting.draft_state), "a refused Confirm changed the saved quote");
 
   // Within the limit again, the same page confirms and saves: it was never told to reopen the quote.
   await run.rowLimit(null);
-  if (await page.locator("#stepMessagePopupClose").isVisible()) await page.locator("#stepMessagePopupClose").click();
   await toOutput(page);
-  assert(await page.evaluate(() => state.outputRows.every((row) => row.pricing_authority?.variant === "catalog")), "a Confirm after the refusal lost prices");
+  const priced = (await staff.quoteOnScreen(page)).output;
+  assert(LINES.every(({ id }) => priced[id]?.[1] === "catalog"), "a Confirm after the refusal lost a row or its price", priced);
   const saved = await run.record(sessionId);
-  assert(saved.draft_state.outputRows.length === LINES.length, "the quote is not saved whole", saved.draft_state.outputRows.length);
+  assert(saved.draft_state.outputRows.length === ROWS, "the quote is not saved whole", saved.draft_state.outputRows.length);
 
   // An edit saved in the background says it once, with every row still on the page.
   await run.rowLimit(LIMIT);
@@ -138,7 +152,7 @@ async function refused() {
 
   const before = jobs.length;
   await page.locator("#sideDownloadButton").click();
-  await dialogSays(page, "Download Excel");
+  await popupSays(page, "Download Excel");
   assert(jobs.length === before, "an Excel was started for a quote that was not saved", jobs);
   await run.openPanel(page, "customer");
   await page.locator("#sideNextButton").click();
@@ -146,7 +160,7 @@ async function refused() {
   await page.locator("#backToDashboardButton").click();
   await dialogSays(page, "Back to Dashboard");
   assert(await page.evaluate(() => state.activeAppView) === "quote", "Back to Dashboard left a quote that was not saved");
-  assert(JSON.stringify(await rowsOnPage(page)) === JSON.stringify([LINES.length, LINES.length]), "a row left the page", await rowsOnPage(page));
+  assert(JSON.stringify(await rowsOnPage(page)) === JSON.stringify([ROWS, ROWS]), "a row left the page", await rowsOnPage(page));
   assert(JSON.stringify((await run.record(sessionId)).draft_state) === JSON.stringify(saved.draft_state), "a refused save changed the saved quote");
 
   // The limit is no longer in the way: the edit is saved, with nothing reopened.
