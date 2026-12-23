@@ -1088,7 +1088,9 @@ price before switching quote currency. Preserve line-first FX rounding (1.01 x 3
 at FX1.37 gives 4.15, while displayed unit is 1.38). An exact half cent rounds up (40.5 x 2,946.45 is
 119,331.23), the same in the server, on the page, in the Excel's own formulas and in
 the PDF, tax included; a line saved a cent low before that rule keeps its amount, also
-after Confirm on Quote Basis, in a duplicate and in a new file at an exchange rate. Run
+after Confirm on Quote Basis, in a duplicate and in a new file at an exchange rate. A pricing
+reference's unit price, cost times markup, rounds the same way (1.15 x 1.3 is 1.50); one saved
+earlier keeps its stored prices, which the Excel uses too, until an admin saves a change to it. Run
 `tests.test_commercial_amounts`, the LibreOffice recalculation below and
 `npm run playwright:e2e-quote-flow -- --only half-cents`.
 A new manual authority records `price_currency` only when it matches that quote
