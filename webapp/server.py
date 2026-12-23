@@ -5331,7 +5331,7 @@ def words_around_catalog_name(reference: str, detail: str) -> str:
     for found in re.finditer(name, detail, re.IGNORECASE) if name_key else ():
         before, after = detail[:found.start()], detail[found.end():]
         counted = unit and re.search(rf"\d\s*{unit}\W*$", before, re.IGNORECASE)
-        if counted or states_only_a_size(before) or re.search(r"\x00\W*$", with_sizes_replaced(before, "\x00")):
+        if counted or states_only_a_size(before) or re.search(r"\x00(?:\s*[wdl]\b)?\W*$", with_sizes_replaced(before, "\x00"), re.IGNORECASE):
             break
     else:
         return ""
@@ -22452,7 +22452,8 @@ def normalize_line_items(
         description = (
             display_description_from_catalog_reference(
                 catalog_reference_description or catalog_description, raw_description or catalog_description,
-                keeps_catalog_match(catalog_item, catalog_evidence))
+                # An Included row's words never refuse its item (above), so the item's name need not stay in them.
+                (lambda _text: True) if raw_is_included else keeps_catalog_match(catalog_item, catalog_evidence))
             if catalog_item
             else raw_description
         )
@@ -28352,7 +28353,8 @@ def rescaled_footprint_text(
 # ("In-fill", "X-stand").
 COUNT_MARKS = r"[\s:;,\-.]*"
 HYPHENATED = r"[-\u2010\u2011]\w"
-JOINER_WORDS = rf"(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b(?!{HYPHENATED})"
+SHORT_WITH = r"w/(?!\s*\d|[a-z]\b)"  # "w/ underlay", not "w/o" or a side before a size ("W/72 sqm").
+JOINER_WORDS = rf"(?:(?:x|by|for|and|or|at|in|on|is|to|per|with|plus|over)\b(?!{HYPHENATED})|{SHORT_WITH})"
 SIZE_JOINERS = rf"(?:\s*(?:(?:(?!{SIGN_OF_A_NUMBER})[^\w\s(\[{{)\]}}\"'\u201c\u2018])+|{JOINER_WORDS}))+\s*"
 # Joiners that only part two wordings of one size ("8m x 9m / 72 sqm"), or a size from its line ("8m x 9m \u2013 carpet").
 REPEATED_SIZE_JOINERS = r"(?:[\s:;,\-.=/|@*\u00d7\u2012-\u2015\u2212]|x\b|by\b)+"
@@ -28395,19 +28397,26 @@ def row_text_measurement(value: Any) -> dict[str, Any] | None:
 
 
 BOOTH_SIZE_TIMES = r"(?:x|\u00d7|\*|by)"
-BOOTH_SIDE_NAME = r"(?:w|d|l|wide|width|deep|depth|long|length)\b"
+BOOTH_SIDE_WORD = r"(?:wide|width|deep|depth|long|length)\b"
+# A letter that stands apart and starts an abbreviation is no side's ("w/ underlay", "d/s tape").
+BOOTH_SIDE_NAME = rf"(?:(?!(?<=\s)(?:{SHORT_WITH}|[wdl]/[a-z]\b))[wdl]\b|{BOOTH_SIDE_WORD})"
 BOOTH_SIDE_NAMES = rf"(?:[wdl](?=x)|{BOOTH_SIDE_NAME})\s*{BOOTH_SIZE_TIMES}\s*{BOOTH_SIDE_NAME}"  # "W x D", "WxD"
+BOOTH_SIDE_WORD_ENDS = rf"(?=\s*(?:[^\w\s]|x\s*\d|of\b(?!{HYPHENATED})|{JOINER_WORDS}|$))"
 BOOTH_STATED_PAIR_RE = re.compile(
-    rf"(?:\b[wdl]\s*)?{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
+    # A letter in front is a side's only where it touches its number: "W8m x 9m", not "Zone W 8m x 9m".
+    rf"(?:\b[wdl](?=\d))?{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
     # What a side is called goes with the size, in both its brackets or in none: "(8m W x 9m D)" keeps its own ")".
     rf"(?P<named>\s*(?:\(\s*{BOOTH_SIDE_NAME}\s*\)|{BOOTH_SIDE_NAME}))?"
     rf"\s*{BOOTH_SIZE_TIMES}\s*(?:[wdl]\s*)?"
     rf"{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?"
     rf"(?:\s*(?:\(\s*(?:{BOOTH_SIDE_NAMES}|{BOOTH_SIDE_NAME})\s*\)|\[\s*{BOOTH_SIDE_NAMES}\s*\]"
-    # "8m x 9m L-shaped", "8m x 9m wide plank": the second side has a name only where the first one does, or where no other
-    # word joins it; a whole word then ends its phrase, or a joiner follows it ("8m x 9m deep x 100mm high").
-    rf"|(?:{BOOTH_SIDE_NAMES}(?!-\w|\s*\d)|{BOOTH_SIDE_NAME})(?(named)|(?!-\w)(?:(?<![a-z]{{4}})"
-    rf"|(?=\s*(?:[^\w\s]|(?:of\b(?!{HYPHENATED})|{JOINER_WORDS})|$))))))?"
+    rf"|{BOOTH_SIDE_NAMES}(?!{HYPHENATED}|\s*\d)(?(named)|(?:(?<![a-z]{{4}})|{BOOTH_SIDE_WORD_ENDS}))"
+    # "8m x 9m L shaped", "8m x 9m wide plank": the second side has a name of its own only where the first one does. Else a
+    # letter is a side's only where it touches its number or a third measure follows it ("8m x 9m W x 4m H"), and a whole
+    # word where it ends its phrase or a joiner follows it ("8m x 9m deep x100mm high").
+    rf"|(?(named){BOOTH_SIDE_NAME}(?!{HYPHENATED})|(?:(?<=\d)[wdl]\b(?!{HYPHENATED})"
+    rf"|[wdl]\b(?=\s*{BOOTH_SIZE_TIMES}\s*(?:(?:h|height|high)(?:\s*[:=])?\s*)?\d)"
+    rf"|{BOOTH_SIDE_WORD}(?!{HYPHENATED}){BOOTH_SIDE_WORD_ENDS}))))?"
     # The size ends with its last number or word: "8 x 9kg", "8 x 9%" and "8m x 9.5" are read whole or not at all.
     rf"(?!\d|\.\d|\s*%)(?=\s*{BOOTH_AREA_UNIT}|x\s*\d|[\W_]|$)",
     flags=re.IGNORECASE,
@@ -28419,6 +28428,9 @@ BOOTH_NAMED_SIDE = (
     rf"\s*(?:[wdl](?=x\s*\d)|{BOOTH_SIDE_NAME}(?!{HYPHENATED})"
     rf"|\(\s*{BOOTH_SIDE_NAME}\s*\)|\[\s*{BOOTH_SIDE_NAME}\s*\]|\{{\s*{BOOTH_SIDE_NAME}\s*\}}))")
 BOOTH_NAMED_PAIR_RE = re.compile(
+    # "Type D 8m x 9m W x D": the names of both sides follow the pair, so the letter in front is no side's.
+    rf"(?![wdl]\s+{BOOTH_SIZE_NUMBER}(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?\s*{BOOTH_SIZE_TIMES}\s*{BOOTH_SIZE_NUMBER}"
+    rf"(?:\s*{BOOTH_SIZE_LENGTH_UNIT})?\s*(?:w\s*[x\u00d7]\s*[dl]|[dl]\s*[x\u00d7]\s*w)\b(?!{HYPHENATED}))"
     rf"(?P<first>{BOOTH_NAMED_SIDE})\s*{BOOTH_SIZE_TIMES}\s*(?P<second>{BOOTH_NAMED_SIDE})"
     rf"(?!\d|\.\d|\s*%)(?=\s*{BOOTH_AREA_UNIT}|x\s*\d|[\W_]|$)", flags=re.IGNORECASE)
 # "booth footprint of 6m x 6m" and "6m x 6m booth" state the booth's size; "6m x 6m truss" states the truss.
@@ -28516,7 +28528,7 @@ def with_booth_size_pairs_replaced(
     ("8m x 9m deep needle punch carpet"). Each written size is marked for booth_size_said_once, which takes the mark out."""
     own = "|".join(r"\W+".join(map(re.escape, key.split()))
                    for key in map(comparable_catalog_description_key_without_leading_unit, names) if key)
-    side_before_name = re.compile(rf"\s*{BOOTH_SIDE_NAME}(?=\W+(?:{own})s?(?!\w))", re.IGNORECASE) if own else None
+    side_before_name = re.compile(rf"\s*{BOOTH_SIDE_NAME}(?=\W+(?:of\W+)?(?:{own})s?(?!\w))", re.IGNORECASE) if own else None
     pieces: list[str] = []
     position = 0
     for start, end, area in stated_booth_size_pairs(value):

@@ -1209,6 +1209,117 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual((line["text"], row["quantity"], row["status"], row["catalog_unit_price"]),
                                  (f"[ {name} ] - Grey loop", 96, "matched", price))
 
+    def drafted_and_applied(self, text, keyword, staff):
+        """What staff see of a floor line of an 8m x 9m booth before and after Apply: its words, quantity, status and price."""
+        reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff}, carpet_quantity=72)
+        reply["quote_basis_sections"][0]["lines"][0].update(text=text, pricing_keyword=keyword)
+        reply["line_items"][0].update(description=text, pricing_keyword=keyword)
+        result, _prompt = self.run_draft(self.payload("Booth is 96 sqm" if staff["booth_area_sqm"] else "Booth is 8m x 12m"), reply)
+        for draft in (result, result["known_details_size_proposal"]["applied"]):
+            line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
+            row = next(row for row in draft["line_items"] if row["source_basis_line_id"] == "carpet")
+            self.assertEqual((webapp.parse_float_or_none(line["quantity"]), line["unit"]), (float(row["quantity"]), "sqm"))
+            yield line["text"], float(row["quantity"]), row["status"], row.get("catalog_unit_price")
+
+    def add_needle_punch_carpet(self):
+        catalogue = webapp.pricing_references_root() / "synthetic-exhibition-fixture-pricing" / "pricing-catalog.json"
+        data = json.loads(catalogue.read_text(encoding="utf-8"))
+        carpet = next(item for item in data["items"] if item["id"] == CARPET)
+        data["items"].append({**carpet, "id": "npc", "description": "needle punch carpet", "aliases": ["needle punch carpet"],
+                              "match_terms": ["needle punch carpet", "carpet"], "object_families": ["needle_punch_carpet"],
+                              "remarks": [], "visual_references": [], "item_order": 90})
+        catalogue.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_a_lone_letter_beside_a_size_stays_with_its_own_words(self):
+        # PR 678 G2 L2: "8m x 9m w/ underlay" read "(96 sqm)/ underlay" and "Zone W 8m x 9m platform" "Zone 96 sqm platform".
+        for text, written in (
+                ("8m x 9m d/s tape", "{} d/s tape"), ("8m x 9m w/o underlay", "{} w/o underlay"),
+                ("8m x 9m L shaped platform", "{} L shaped platform"), ("8m x 9m W/D", "{} W/D"),
+                ("Zone W 8m x 9m platform", "Zone W {} platform"), ("Type D 8m x 9m", "Type D {}"), ("Hall-D 8m x 9m deck", "Hall-D {} deck"),
+                ("Type D 8m x 9m W x D platform", "Type D {} platform"), ("Zone W 8m x 9m DxW platform", "Zone W {} platform"),
+                # Also where the first side has a name: a hyphen or an abbreviation is no name of the second.
+                ("Deck 8m W x 9m w/ underlay", "Deck {} w/ underlay"), ("Deck 8m W x 9m d/s tape", "Deck {} d/s tape"),
+                ("Deck 8m W x 9m L-shaped", "Deck {} L-shaped"),
+                # A side that has its name goes with the size.
+                ("W 8m x D 9m", "{}"), ("W: 8m x 9mD", "{}"), ("W8m x 9m", "{}"), ("8 x 9D", "{}"), ("8m x 9m W x D", "{}"), ("8m x 9m (W x D)", "{}"),
+                ("Deck 8m W x 9m D / ramp", "Deck {} / ramp"), ("Type D 8m W x 9m D platform", "Type D {} platform")):
+            for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                with self.subTest(text=text, size=size):
+                    self.assertEqual(webapp.rescaled_footprint_text(text, 72, 96, size, separator), written.format(size))
+        self.assertEqual(webapp.rescaled_footprint_text("8m x 9m W x 4m H", 72, 96, "96 sqm", ", "), "96 sqm, 4m H")
+        # "w/" joins like "with": it keeps the size it joins to.
+        self.assertEqual(webapp.rescaled_footprint_text("8m x 9m w/ underlay", 72, 96, "96 sqm", ", "), "(96 sqm) w/ underlay")
+        self.assertEqual(webapp.rescaled_footprint_text("8m x 9m w/underlay", 72, 96, "8m x 12m", " x "), "8m x 12m w/underlay")
+        for text, area_said, pair_said in (
+                ("8m x 9m w/ underlay", "(96 sqm) w/ underlay", "8m x 12m w/ underlay"),
+                ("Zone W 8m x 9m platform", "Zone W 96 sqm platform", "Zone W 8m x 12m platform"),
+                ("Type D 8m x 9m W x D platform", "Type D 96 sqm platform", "Type D 8m x 12m platform"),
+                ("8m x 9m L shaped platform", "L shaped platform", "8m x 12m L shaped platform")):
+            for staff, after in ((staff_reply(area=96), area_said), (staff_reply(width=8, depth=12), pair_said)):
+                with self.subTest(text=text, after=after):
+                    self.assertEqual(list(self.drafted_and_applied(text, "", staff)), [(text, 72, "unmatched", None), (after, 96, "unmatched", None)])
+
+    def test_a_lone_letter_before_the_item_never_hides_the_words_after_it(self):
+        # The words after the item's name are found by the size in front of it: a letter between the two must not hide it.
+        self.add_needle_punch_carpet()
+        name = "[ needle punch carpet ]"
+        for text, before, after in (
+                ("8m x 9m D needle punch carpet, grey loop", f"{name} - 8m x 9m D, grey loop", f"{name} - Grey loop"),
+                ("8m x 9m D of needle punch carpet, grey loop", name, f"{name} - Grey loop"),
+                ("8m x 9m w/ needle punch carpet, grey loop", f"{name} - 8m x 9m w, grey loop", f"{name} - (96 sqm) w, grey loop"),
+                ("Full floor 8m x 9m W needle punch carpet, grey loop", f"{name} - Full floor 8m x 9m W, grey loop",
+                 f"{name} - Full floor 96 sqm, grey loop"),
+                ("Zone W 8m x 9m needle punch carpet, grey loop", f"{name} - Zone W 8m x 9m, grey loop", f"{name} - Zone W 96 sqm, grey loop")):
+            with self.subTest(text=text):
+                self.assertEqual(list(self.drafted_and_applied(text, "npc", staff_reply(area=96))),
+                                 [(before, 72, "matched", 14.40), (after, 96, "matched", 14.40)])
+
+    def test_a_named_size_before_a_joined_word_takes_the_new_size(self):
+        # The L of "L-shaped", a "long" or a "W" after a joiner is no second name for a size that has both.
+        for text, after in (
+                ("8mW x 9mD x L-shaped ramp", "x L-shaped ramp"), ("W: 8m x D: 9m x L-shaped ramp", "x L-shaped ramp"),
+                ("W: 8m x 9mD x L-shaped ramp", "x L-shaped ramp"), ("8mW x 9mD x long pile", "x long pile"),
+                ("8m [W] x 9m [D] x deep pile carpet", "x deep pile carpet"), ("width 8m x depth 9m by W entrance", "by W entrance"),
+                ("W 8m x D 9m x wide skirting", "x wide skirting"), ("W 8m x 9m D by W entrance", "by W entrance"),
+                ("W 8m x 9m D x L shaped ramp", "x L shaped ramp")):
+            for staff, size in ((staff_reply(area=96), "(96 sqm)"), (staff_reply(width=8, depth=12), "8m x 12m")):
+                with self.subTest(text=text, size=size):
+                    _before, applied = self.drafted_and_applied(text, "", staff)
+                    self.assertEqual(applied, (f"{size} {after}", 96, "unmatched", None))
+
+    def test_a_side_word_before_a_joined_count_goes_with_the_size(self):
+        # PR 678 G2 L6: "8mx9m length x2 layers" kept "length", which "length x 2 layers" does not.
+        for side in ("deep", "wide", "length"):
+            for size, separator in (("96 sqm", ", "), ("8m x 12m", " x ")):
+                for rest, written in (("x2 layers", f"{size} x2 layers"), ("x 2 layers", f"{size} x 2 layers"),
+                                      ("x100mm high", f"{size}{separator}100mm high"), ("x 100mm high", f"{size}{separator}100mm high"),
+                                      ("x-stand", f"{size} {side} x-stand")):
+                    with self.subTest(side=side, rest=rest, size=size):
+                        self.assertEqual(webapp.rescaled_footprint_text(f"Deck 8mx9m {side} {rest}", 72, 96, size, separator), f"Deck {written}")
+        name = "[ sqm synthetic carpet tile ] - "
+        text = "8m x 9m deep x2 layers synthetic carpet tile"
+        self.assertEqual(list(self.drafted_and_applied(text, CARPET, staff_reply(area=96))),
+                         [(f"{name}{text}", 72, "matched", 14.40), (f"{name}X2 layers synthetic carpet tile", 96, "matched", 14.40)])
+
+    def test_an_included_row_says_its_items_name_once(self):
+        # PR 678 G2 L4: the name stays in a priced line's words where the words alone refuse its match. No words refuse an
+        # Included row its item, so there the name only showed twice.
+        name = "[ sqm synthetic carpet tile ]"
+        for words in ("synthetic carpet tile on raised deck", "sqm synthetic carpet tile on raised deck"):
+            for mode in ("Included", "Priced"):
+                with self.subTest(words=words, mode=mode):
+                    payload = self.payload("")
+                    payload["line_items"] = [{"section": "Flooring", "description": words, "quantity": 72, "unit": "sqm", "pricing_keyword": CARPET,
+                                              "price_mode": mode, **({"display_price": mode, "unit_price_override": mode} if mode == "Included" else {})}]
+                    row, = webapp.normalize_line_items(payload)
+                    said = (row["description"], row["pricing_keyword"], row["price_mode"])
+                    if mode == "Priced":
+                        self.assertEqual((*said, row["status"]), (words, "", mode, "unmatched"))
+                        continue
+                    self.assertEqual(said, (f"{name} - On raised deck", CARPET, mode))
+                    row, = webapp.normalize_line_items({**payload, "line_items": [row]})  # Read again, as a saved row is.
+                    self.assertEqual((row["description"], row["pricing_keyword"], row["price_mode"]), said)
+
     def test_a_catalogue_name_takes_its_own_closing_marks(self):
         # PR 678 G2 L1: a name that ends in a bracket, quote or full stop left that mark behind ("8m x 9m) with underlay").
         for reference, text, words in (
