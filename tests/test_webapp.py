@@ -29382,7 +29382,9 @@ const takePricingReferenceTaxToGoOn = () => false;
 // The step message popup is a screen effect (its own browser test covers it).
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
-const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };
+const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
+// A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser); the quotes here are short.
+const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
 const draftFileContentsSource = source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 3)
   + "const draftFileContents = new DraftFileContents();";
