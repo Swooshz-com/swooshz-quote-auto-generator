@@ -36,6 +36,12 @@ def canned_reply(*lines, row_fields=None, line_fields=None):
     }
 
 
+def bracketed_reply(words, unit, tag, keyword):
+    """The platform and one line named `named`, on this tag, both its line and row naming this keyword."""
+    return canned_reply(PLATFORM, ("named", words, 4, unit), row_fields={"pricing_keyword": keyword or ""},
+                        line_fields={"tag": tag, "pricing_keyword": keyword})
+
+
 class ServiceUnsureLinesTest(unittest.TestCase):
     def setUp(self):
         self.world = self.enterContext(sup.composed_world())
@@ -71,6 +77,20 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         money = api_projection.estimate_money(priced["outcome"], rows, currency="SGD", tax=None)
         return record, money, {row["source_basis_line_id"]: line for row, line in zip(rows, money["lines"], strict=True)}
 
+    def offered(self, record, *, staff=False, **changes):
+        """The lines the server offers to price later for this drafted quote, its rows changed by line id."""
+        payload = {**self.world.steps._payload(record), **quote_steps.confirmed_basis(record.json("basis_json")),
+                   "session_id": quote_steps.deferral_session_id(record)}
+        auth = self.world.fixture.auth
+        if not staff:
+            payload = self.world.cores.pin_price_list(payload, self.world.cores.price_list(payload, auth))
+        rows = [{**row, **changes.get(row["source_basis_line_id"], {})} for row in payload["line_items"]]
+        # Each row's own price record follows its words, so only the comparison with the line can refuse it.
+        rows = [{**row, "pricing_authority": {**row["pricing_authority"], "context": s.pricing_authority_context(row)}}
+                for row in rows]
+        return {row["source_basis_line_id"] for row in s.project_deferred_pricing(payload, rows, auth, offer=True)
+                if row.get("unmatched_pricing_offer")}
+
     def test_a_line_whose_price_must_be_worked_out_from_a_listed_row_is_to_be_discussed(self):
         # The reference lists the straight wall at 120.00 a metre and nothing for the curved one. Staff see the
         # listed row as a possible match to pick or refuse; an API quote has no one to, and dropped the line.
@@ -85,12 +105,54 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                 # The workbook prints it so, with no amount.
                 self.assertEqual((self.printed["curve"]["status"], self.printed["curve"]["amount"]), ("deferred-pricing", "Price to be discussed"))
                 # Staff still pick or refuse the listed row first: the same line gets no price-later offer.
-                basis = record.json("basis_json")
-                payload = {**self.world.steps._payload(record), **quote_steps.confirmed_basis(basis),
-                           "session_id": quote_steps.deferral_session_id(record)}
-                offered = {row["source_basis_line_id"] for row in s.project_deferred_pricing(
-                    payload, payload["line_items"], self.world.fixture.auth, offer=True) if row.get("unmatched_pricing_offer")}
-                self.assertEqual(offered, {"platform"})
+                self.assertEqual(self.offered(record, staff=True), {"platform"})
+
+    def test_a_line_that_writes_its_name_in_brackets_is_to_be_discussed(self):
+        # PR 701 G2 M1: the draft takes the brackets off the row or, for an unknown keyword, off the line, so the two
+        # read differently and the line dropped out. The prompt asks the AI to write a listed name this way.
+        kinds = {"a listed name": ("[ Straight timber wall ]", "m", ("Straight timber wall",)),
+                 "like a listed name": ("[ Straight timber wall ] - Curved run", "m", ("Curved run",)),
+                 "a name not listed": ("[ Hanging ring sign ] - Two sided", "nos", ("Two sided",)),
+                 "two names": ("[ Hanging ring sign ] - [ Lit ] - Blue", "nos", ("[ Lit ] - Blue", "Blue"))}
+        for kind, (words, unit, printed) in kinds.items():
+            for tag, keyword in (("Custom", None), ("Confirm", None), ("Custom", "no-such-row"), ("Confirm", "no-such-row")):
+                with self.subTest(kind=kind, tag=tag, keyword=keyword):
+                    _, money, lines = self.quote(bracketed_reply(words, unit, tag, keyword))
+                    self.assertEqual(set(lines), {"platform", "named"}, "a line left the estimate unsaid")
+                    self.assertEqual((lines["named"]["price_status"], lines["named"]["price"]), ("deferred", UNRESOLVED))
+                    self.assertEqual((money["totals"]["known_subtotal"], money["totals"]["total"],
+                                      money["totals"]["unresolved_line_count"]), (None, None, 2))
+                    row = self.printed["named"]
+                    self.assertEqual((row["status"], row["amount"]), ("deferred-pricing", "Price to be discussed"))
+                    self.assertIn(row["description"], printed)
+                    if unit == "nos":  # Nothing like it is listed, so its bucket is the one it has without brackets.
+                        self.assertEqual(lines["named"]["bucket"], "unmatched")
+
+    def test_staff_are_offered_the_same_bracketed_lines_as_before(self):
+        # Holds without this change too: a staff offer still needs the line and its row to read the same as written.
+        for words, unit, tag, keyword, offer in (
+                ("[ Hanging ring sign ] - Two sided", "nos", "Confirm", None, True),
+                ("[ Straight timber wall ]", "m", "Confirm", None, False),
+                ("[ Hanging ring sign ] - Two sided", "nos", "Custom", None, False),
+                ("[ Hanging ring sign ] - Two sided", "nos", "Confirm", "no-such-row", False)):
+            with self.subTest(words=words, tag=tag, keyword=keyword):
+                record, _, _ = self.quote(bracketed_reply(words, unit, tag, keyword))
+                self.assertEqual("named" in self.offered(record, staff=True), offer)
+
+    def test_brackets_never_join_two_different_lines(self):
+        # The words of a line and its row are compared so that one line's receipt never settles another.
+        line = "[ Hanging ring sign ] - Two sided"
+        record, _, _ = self.quote(canned_reply(PLATFORM, ("named", line, 4, "nos")))
+        for words, quantity, same in ((line, 4, True), ("Two sided", 4, True),
+                                      ("[ Hanging ring sign ] - One sided", 4, False), ("One sided", 4, False),
+                                      ("[ Hanging square sign ] - Two sided", 4, False), ("[ Two sided ]", 4, False),
+                                      ("Hanging ring sign", 4, False), ("[ Hanging ring sign ]", 4, False),
+                                      (line, 5, False), ("Two sided", 5, False)):
+            with self.subTest(words=words, quantity=quantity):
+                changed = {"description": words, "quantity": quantity}
+                self.assertEqual("named" in self.offered(record, named=changed), same)
+                # Staff: only the very same words, as before.
+                self.assertEqual("named" in self.offered(record, staff=True, named=changed), (words, quantity) == (line, 4))
 
     def test_a_price_the_ai_states_is_never_taken(self):
         # The reply has no place for a price or a working: whatever the model adds is left out, not charged.

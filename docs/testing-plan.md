@@ -2435,10 +2435,11 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   the receipt and the real generator reads it as `deferred-pricing`.
 - Confirm-first: confirming the basis accepts the same offers, so the line is
   deferred, not dropped, and the export brief carries its receipt.
-- `tests.test_service_unsure_lines`: a line that only resembles a listed row is
-  priced later, never dropped or priced from that row, while staff still pick or
-  refuse the row first; a price the AI states is never taken; likely duplicates
-  are in `review` with the same prices and totals.
+- `tests.test_service_unsure_lines`: a line with a quantity and a unit that only
+  resembles a listed row, or writes a name in square brackets, is priced later
+  and never priced from that row; two lines that differ in name, detail or
+  quantity never pass for one; staff offers are unchanged; a price the AI states
+  is never taken; likely duplicates are in `review` with the same prices and totals.
 
 ## Pricing match measurement
 

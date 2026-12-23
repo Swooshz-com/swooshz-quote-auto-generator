@@ -562,10 +562,12 @@ step accepts each line the server offers to price later, as the staff page's acc
 becomes an accepted custom line, its row carries the offer's receipt, and the
 export shows it "Price to be discussed", out of every total. The receipt binds
 the request in place of a staff quote session; every other check of the offer is
-the staff one, with one exception: a line that only resembles a listed row, such as a curved
-wall beside a listed straight one, is priced later too. Staff first pick or
-refuse that row; with no one to pick it, its price is never taken or worked out
-from, and the line is never dropped.
+the staff one, with two exceptions. A line that only resembles a listed row, such
+as a curved wall beside a listed straight one, is priced later too: staff first
+pick or refuse that row, but with no one to pick it, its price is never taken or
+worked out from. And a name in square brackets is read the same way on a line and
+on its row. A line with a quantity but no unit, or worded as excluded or by
+others, gets no offer and can still be missing from the estimate.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

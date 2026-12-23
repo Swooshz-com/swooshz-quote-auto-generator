@@ -391,10 +391,10 @@ class FeatureSteps:
 
         A service request has no person to accept a line the reference has no row for, or to pick or
         refuse the listed row a line only resembles (a straight-through one has no confirm call, and a
-        confirm-first caller confirms the basis, not each offer), so its confirmed basis accepts the server's own offers: the line becomes an accepted custom line
-        and its row carries the offer as its receipt. The generator then shows it "Price to be
-        discussed", out of every total. The receipt binds the request in place of a staff quote
-        session (`deferral_session_id`), and every other check of the offer is the staff one.
+        confirm-first caller confirms the basis, not each offer), so its confirmed basis accepts the
+        server's own offers: the line becomes an accepted custom line and its row carries the offer as
+        its receipt. The generator then shows it "Price to be discussed", out of every total. The
+        receipt binds the request in place of a staff quote session (`deferral_session_id`).
         """
         payload = {**payload, "session_id": deferral_session_id(request)}
         offered = self._cores.defer(payload, payload.get("line_items") or [], auth_session, offer=True)

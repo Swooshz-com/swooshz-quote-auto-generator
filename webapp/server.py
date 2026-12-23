@@ -24316,6 +24316,29 @@ def unbracketed_catalog_reference_text(reference: Any, detail: Any = "") -> str:
     return f"{cleaned_reference} - {cleaned_detail}" if cleaned_detail else cleaned_reference
 
 
+def basis_line_wording(value: Any) -> Any:
+    """What the draft leaves of a line that reads `[ name ] - detail`: the detail, or the name when it has none. Any
+    other text is returned as it is."""
+    bracketed = bracketed_catalog_reference_parts(value)
+    return bracketed[1] or bracketed[0] if bracketed else value
+
+
+def basis_line_wordings(value: Any) -> list[str]:
+    """A line's words as written, then as they read each time the draft takes brackets off them."""
+    texts = [clean_customer_quote_line_text(value)]
+    while bracketed_catalog_reference_parts(texts[-1]):
+        texts.append(basis_line_wording(texts[-1]))
+    return [canonical_pricing_authority_text(text) for text in texts]
+
+
+def same_basis_line_wording(first: Any, second: Any) -> bool:
+    """Whether two texts are one line's words: the same, or one is the other with brackets taken off.
+
+    Two that both keep their brackets so have to agree on the name as well as the detail."""
+    first_texts, second_texts = basis_line_wordings(first), basis_line_wordings(second)
+    return first_texts[0] in second_texts or second_texts[0] in first_texts
+
+
 def replacement_catalog_reference_parts_for_current(
     current_parts: tuple[str, str],
     replacement_text: Any,
@@ -24494,10 +24517,7 @@ def quote_basis_sections_with_catalog_exact_lines(
         return True
 
     def mark_line_custom_for_manual_pricing(line: dict[str, Any]) -> None:
-        bracketed = bracketed_catalog_reference_parts(line.get("text"))
-        if bracketed:
-            reference, detail = bracketed
-            line["text"] = detail or reference
+        line["text"] = basis_line_wording(line.get("text"))
         line["tag"] = "Custom"
         line["custom_pricing"] = True
         line.pop("pricing_keyword", None)
@@ -25686,8 +25706,7 @@ def line_items_aligned_to_quote_basis(
             or ((catalog_item or {}).get("catalog_description"))
             or ((catalog_item or {}).get("description"))
         )
-        bracketed = None if catalog_reference else bracketed_catalog_reference_parts(line.get("text"))
-        text = catalog_reference or (bracketed[1] or bracketed[0] if bracketed else line.get("text"))
+        text = catalog_reference or basis_line_wording(line.get("text"))
         return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
     catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
@@ -27544,7 +27563,10 @@ def project_deferred_pricing(
 
     A row that only resembles a listed item is not offered to staff, who pick or refuse the match first. The quote
     service (a pinned price list) has no one to pick, so there it is priced later too: its price would have to be
-    worked out from the listed one, and without an offer it would drop out of the quote unsaid (#446)."""
+    worked out from the listed one, and without an offer it would drop out of the quote unsaid (#446). For the same
+    reason a name in brackets is read there the same way on the line and on its row, as the draft may have taken the
+    brackets off only one of them; its receipt binds the line's words without them. Staff rows are compared as
+    written."""
     raw_rows = rows if offer else payload.get("line_items")
     # A copied row is answered with its own offer or none, never with the source's.
     dropped = {"deferred_pricing"} if copied_from is None else {"deferred_pricing", "unmatched_pricing_offer"}
@@ -27637,15 +27659,21 @@ def project_deferred_pricing(
             continue
         section_title, line = linked[0]
         tag = normalize_basis_tag(line.get("tag"))
+        raw_context = pricing_authority_context(raw)
+        if no_one_picks_a_match:
+            same_words = (same_basis_line_wording(row.get("description"), line.get("text"))
+                          and same_basis_line_wording(raw.get("description"), line.get("text")))
+            context["description"] = raw_context["description"] = basis_line_wordings(line.get("text"))[-1]
+        else:
+            same_words = context["description"] == canonical_pricing_authority_text(clean_customer_quote_line_text(line.get("text")))
         if (
             quantity is None or not context["section"] or not context["description"] or not context["unit"]
             or (source_measurements is not None and source_measurements.get(row_id) != [quantity, context["unit"]])
-            or pricing_authority_context(raw) != context
+            or raw_context != context or not same_words
             or quantity != pricing_ledger_quantity(raw.get("quantity"))
             or quantity != pricing_ledger_quantity(line.get("quantity"))
             or section_title != normalize_catalog_section(row.get("section"))
             or context["unit"] != canonical_pricing_authority_unit(line.get("unit"))
-            or context["description"] != canonical_pricing_authority_text(clean_customer_quote_line_text(line.get("text")))
             or tag == "Exclude" or clean_text(line.get("pricing_keyword"))
             or (not offer and not basis_line_allows_quote_output(line))
             or not raw_authority or raw_authority["variant"] != "none"
@@ -30620,10 +30648,7 @@ def finalized_remote_draft_result(
                 continue
             has_catalog = bool(clean_text(line.get("pricing_reference_description")) or clean_text(line.get("catalog_description")))
             if normalize_basis_tag(line.get("tag")) == "Confirm" and not has_catalog and (line.get("quantity") not in (None, "") or clean_text(line.get("unit"))):
-                bracketed = bracketed_catalog_reference_parts(line.get("text"))
-                if bracketed:
-                    reference, detail = bracketed
-                    line["text"] = detail or reference
+                line["text"] = basis_line_wording(line.get("text"))
                 line["tag"] = "Custom"
                 line["custom_pricing"] = True
                 line.pop("pricing_keyword", None)
@@ -35810,7 +35835,7 @@ QUOTE_OUTCOME = QuoteOutcomeBuilder(QuoteOutcomeRules(
     goes_to_output=basis_line_allows_quote_output,
     canonical_text=canonical_pricing_authority_text,
     canonical_unit=canonical_pricing_authority_unit,
-    line_text=clean_customer_quote_line_text,
+    same_words=same_basis_line_wording,
     confidence=normalize_confidence_percent,
     authority_price=pricing_authority_number,
 ))
