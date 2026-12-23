@@ -400,8 +400,12 @@ jobs:
           retention-days: 14
 
   validate-flows:
-    name: "Validate app: quote flow browser tests"
+    name: "Validate app: quote flow browser tests (${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     needs:
       - secret-scan
       - dependency-audit
@@ -507,22 +511,22 @@ jobs:
         run: python scripts/validate_runtime_privilege_contract.py
 
       - name: Run minimum internal alpha browser smoke
-        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' && matrix.shard == 1 }}
         run: npm run playwright:alpha-smoke
 
       - name: Run Quote Templates settings browser test
-        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' && matrix.shard == 1 }}
         run: npm run playwright:quote-templates
 
       - name: Run end-to-end quote flow in database mode
         if: ${{ !cancelled() && steps.runtime_prerequisites.outcome == 'success' }}
-        run: npm run playwright:e2e-quote-flow
+        run: npm run playwright:e2e-quote-flow -- --shard ${{ matrix.shard }} --of 2
 
       - name: Upload browser test diagnostics
         if: ${{ !cancelled() && failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-flow-diagnostics
+          name: browser-flow-diagnostics-${{ matrix.shard }}
           path: _logs/browser/
           if-no-files-found: warn
           retention-days: 14
