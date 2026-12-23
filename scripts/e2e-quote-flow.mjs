@@ -301,7 +301,7 @@ const scenarios = {
       await flow.checkCard(sourceId, before);
 
       await flow.changeReference({ currency: "USD" });
-      await flow.duplicateRefused(sourceId);
+      await flow.duplicateRefused(sourceId, "the pricing reference now uses another currency than this quote.");
       await flow.checkCounts([4, 4, 0], "a refused duplicate changed the Dashboard's counts");
     },
   },
@@ -365,7 +365,7 @@ const scenarios = {
       await flow.changeReference({ taxRate: 0.12 });
       // With the pricing references not read the copy would keep the old tax: none is made, and Duplicate works once they are.
       await flow.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
-      await flow.duplicateRefused(laterId, { beforeRefresh: () => flow.page.unroute("**/api/profiles") });
+      await flow.duplicateRefused(laterId, "the pricing references could not be read.", { beforeRefresh: () => flow.page.unroute("**/api/profiles") });
       await copyOf(laterId);
       await flow.checkQuote(quote(12, "19.20", "691.20", "82.94", "774.14"), ["xlsx"]);
       await flow.toDashboard();

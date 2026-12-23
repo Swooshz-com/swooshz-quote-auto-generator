@@ -161,6 +161,7 @@ const DEFAULT_TAX_RATE = 0.09;
 const DEFAULT_CURRENCY_LABEL = "SGD";
 const DASHBOARD_DEFAULT_PAGE_SIZE = 5;
 const DASHBOARD_PAGE_SIZE_OPTIONS = [5, 10, 20, 0];
+const CHOOSE_PRICING_REFERENCE_MESSAGE = "Choose a pricing reference, then press Next.";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote.";
 const CUSTOM_CURRENCY_VALUE = "__CUSTOM__";
 const CURRENCY_OPTIONS = [
@@ -22548,7 +22549,10 @@ function customerStepCheckpointIsCurrent() {
 
 function customerNextBlockReason() {
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
-  if (!pendingPricingReference() && !currentPricingReference()) return MISSING_PRICING_REFERENCES_MESSAGE;
+  if (!pendingPricingReference() && !currentPricingReference()) {
+    if (!state.pricingReferences.length) return MISSING_PRICING_REFERENCES_MESSAGE;
+    return quoteCommercialReviewRequired() ? quoteCommercialReviewText() : CHOOSE_PRICING_REFERENCE_MESSAGE;
+  }
   return customerDetailsBlockReason();
 }
 

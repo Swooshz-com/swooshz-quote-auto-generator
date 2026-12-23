@@ -378,25 +378,29 @@ export class QuoteFlow {
   }
 
   // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.
-  async duplicateRefused(quoteId, { beforeRefresh = async () => {} } = {}) {
+  async duplicateRefused(quoteId, why, { beforeRefresh = async () => {} } = {}) {
     const before = await this.page.locator("#dashboardTotalSessions").innerText();
     await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
     await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-    await this.page.locator("#dashboardSelectedSessionPanel").getByText("Code: PRICING_REFERENCE_UNAVAILABLE.").waitFor({ timeout: 60000 });
+    await this.page.locator("#dashboardSelectedSessionPanel").getByText(`The new quote was not made: ${why}`).waitFor({ timeout: 60000 });
     await beforeRefresh();
     await this.page.reload();
     await this.page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state.activeAppView === "dashboard", null, { timeout: 60000 });
     same(await this.page.locator("#dashboardTotalSessions").innerText(), before, "a refused duplicate left a quote behind");
   }
 
-  // The server refused a step because the pricing reference is now in another currency. Staff go back to Customer, choose
-  // the same reference again and press Next. The message about the refusal may still be on screen.
+  // The server refused a step because the pricing reference is now in another currency. The message says how to go on, and
+  // these are its steps for a workspace with one reference: choosing the one already shown changes nothing by mouse.
   async chooseReferenceAgain() {
     await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
     await this.idle();
+    const said = await this.page.locator("#stepMessagePopupMessages:visible, #excelGeneratingModal:visible").allInnerTexts();
+    assert(said.some((words) => words.includes("the pricing reference changed after this quote took its prices. On the Customer step, press Tab until the pricing reference list is selected, press Enter, then press Next.")),
+      "the message does not say how to go on with a changed pricing reference", said);
     if (await this.page.locator("#excelGeneratingModal").isVisible()) await this.page.locator("#excelGeneratingCloseButton").click();
     await this.run.openPanel(this.page, "customer");
-    await this.page.locator("#profileSelect").selectOption("company::synthetic-reference");
+    await this.page.locator("#profileSelect").focus();
+    await this.page.keyboard.press("Enter");
     await this.page.locator("#sideNextButton").click();
     await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
     await this.idle();

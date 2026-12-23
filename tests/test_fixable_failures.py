@@ -142,6 +142,17 @@ console.log(JSON.stringify(input.map(([reason, count]) => {
                                          "excel": [words + REVIEW_CODE], "analysis": words, "saved": words + REVIEW_CODE, "next": words + REVIEW_CODE,
                                          "noReview": [["Server words" + "." + REVIEW_CODE], "One. Two."]})
 
+    def test_next_with_no_reference_chosen_says_none_exist_only_when_none_do(self):
+        none = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote."
+        cases = [(0, "pricing_reference_unavailable", none), (1, "pricing_reference_unavailable", GONE), (2, "", "Choose a pricing reference, then press Next.")]
+        said = run_page(self, REVIEW_PAGE + r"""
+console.log(JSON.stringify(input.map(([count, reason]) => load([...REVIEW_CONSTANTS, "MISSING_PRICING_REFERENCES_MESSAGE", "CHOOSE_PRICING_REFERENCE_MESSAGE"],
+  [...REVIEW_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count) },
+    hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "" },
+  "customerNextBlockReason")())));
+""", [case[:2] for case in cases])
+        self.assertEqual(said, [words for *_, words in cases])
+
     def test_next_without_a_review_keeps_the_general_save_words(self):
         said = run_page(self, REVIEW_PAGE + r"""
 const page = load(["ERROR_CODES", ...["QUOTE_COMMERCIAL_REVIEW_STATUS"]], ["quoteCommercialReviewRequired", "stepNotSaved"],
