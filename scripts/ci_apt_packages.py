@@ -137,9 +137,14 @@ class PackageServer:
                 ['apt-get', *INSTALL, '--print-uris', '-o', f'Dir::Cache::Archives={empty}', *self.names],
                 stdout=subprocess.PIPE, text=True)
         lines = [line for line in result.stdout.splitlines() if line.startswith("'")]
-        wanted = [match.groups() for match in map(WANTED.fullmatch, lines) if match]
-        if result.returncode or len(wanted) != len(lines):
+        if result.returncode:
             raise Unusable('apt-get cannot name the packages to download')
+        wanted = []
+        for line in lines:
+            match = WANTED.fullmatch(line)
+            if not match:
+                raise Unusable(f'apt-get names a download in a way this script cannot read: {line}')
+            wanted.append(match.groups())
         self.limited(self.download_seconds, *INSTALL, '--download-only', *self.names)
         return wanted
 

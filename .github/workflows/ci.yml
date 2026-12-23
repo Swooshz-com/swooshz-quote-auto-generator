@@ -150,7 +150,7 @@ jobs:
 
   uat-checklist-controls:
     name: Release UAT checklist controls
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -169,22 +169,29 @@ jobs:
       - name: Drop the runner's Microsoft apt source
         run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
 
-      - name: Measure the second package server (temporary, removed before review)
+      - name: Rehearse the package install (temporary, removed before review)
         timeout-minutes: 4
         run: |
-          cat /etc/apt/apt-mirrors.txt
           PYTHONPATH=scripts python - <<'PY'
-          import time
+          import os, subprocess, time
           from pathlib import Path
           import ci_apt_packages as packages
           names = "libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito".split()
-          server = packages.PackageServer(names, 100, 100, Path("/etc/apt/apt-mirrors.txt"), Path("/var/cache/apt/archives"))
+          mirrors, archives = Path("/etc/apt/apt-mirrors.txt"), Path("/var/cache/apt/archives")
+          print(mirrors.read_text(), os.environ.get("ImageVersion"), flush=True)
+          server = packages.PackageServer(names, 60, 100, mirrors, archives)
           server.ask_the_next_server_first()
-          print(Path("/etc/apt/apt-mirrors.txt").read_text())
+          server.limited(60, "update")
+          for extra in (["-o", "Dir::Cache::Archives=/tmp/none"], []):
+              raw = subprocess.run(["apt-get", *packages.INSTALL, "--print-uris", *extra, *names], capture_output=True, text=True)
+              print(raw.returncode, raw.stderr[-500:], [line for line in raw.stdout.splitlines() if ".deb" in line][:3], flush=True)
+          saved = packages.SavedSet(Path.home() / "rehearsal", names, "x")
           started = time.monotonic()
-          wanted = server.fetch()
-          print(len(wanted), wanted[:3], round(time.monotonic() - started, 1), "seconds")
+          print("first install", packages.provide(saved, server, names), round(time.monotonic() - started, 1), flush=True)
+          print(sum(1 for _ in saved.folder.iterdir()), "files", flush=True)
+          print("again", packages.provide(saved, server, names), flush=True)
           PY
+          soffice --version
 
   quote-basis-click-budget-test:
     name: "Quote Basis click budget: test"
