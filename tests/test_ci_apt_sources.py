@@ -577,8 +577,8 @@ class SlowPackageServer:
             path.write_bytes(path.read_bytes()[::-1])  # The same size, so only its hash tells.
 
         def rename(folder):
-            text = (folder / 'set.json').read_text(encoding='utf-8')
-            (folder / 'set.json').write_text(re.sub(r'("names": \[")', r'\1other-', text), encoding='utf-8')
+            data = json.loads((folder / 'set.json').read_text(encoding='utf-8'))
+            (folder / 'set.json').write_text(json.dumps({**data, 'names': data['names'][1:]}), encoding='utf-8')
 
         faults = {'is damaged': damage, 'is missing': lambda folder: next(folder.glob('*.deb')).unlink(),
                   'cannot be read': lambda folder: (folder / 'set.json').write_text('{"names":', encoding='utf-8'),
