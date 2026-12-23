@@ -390,16 +390,17 @@ export class QuoteFlow {
   }
 
   // The server refused a step because the pricing reference is now in another currency. The message says how to go on, and
-  // these are its steps for a workspace with one reference: choosing the one already shown changes nothing by mouse.
+  // these are its steps for a workspace with one reference, by mouse: the open list takes the first Enter, the page the second.
   async chooseReferenceAgain() {
     await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
     await this.idle();
     const said = await this.page.locator("#stepMessagePopupMessages:visible, #excelGeneratingModal:visible").allInnerTexts();
-    assert(said.some((words) => words.includes("the pricing reference changed after this quote took its prices. On the Customer step, press Tab until the pricing reference list is selected, press Enter, then press Next.")),
+    assert(said.some((words) => words.includes("the pricing reference changed after this quote took its prices. On the Customer step, click the pricing reference list, press Enter twice, then press Next on each step as far as Output.")),
       "the message does not say how to go on with a changed pricing reference", said);
     if (await this.page.locator("#excelGeneratingModal").isVisible()) await this.page.locator("#excelGeneratingCloseButton").click();
     await this.run.openPanel(this.page, "customer");
-    await this.page.locator("#profileSelect").focus();
+    await this.page.locator("#profileSelect").click();
+    await this.page.keyboard.press("Enter");
     await this.page.keyboard.press("Enter");
     await this.page.locator("#sideNextButton").click();
     await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });

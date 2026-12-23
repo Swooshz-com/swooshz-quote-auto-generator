@@ -59,7 +59,7 @@ class RefusedRowTest(unittest.TestCase):
     def test_a_whole_quantity_that_is_too_long_offers_no_rounding(self):
         self.assert_refused(self.run_job(carpet_payload({"quantity": 123456789})),
             f'Row 1 ("{CARPET}"): the quantity 123456789 is too long for the Excel\'s quantity column. '
-            "Use a smaller quantity, for example by splitting the row into two, then try again.")
+            "Use a larger unit with a smaller quantity, then try again.")
 
     def test_a_row_too_tall_for_a_page_names_the_row(self):
         # The row is the first of its section, whose heading must stay with it.

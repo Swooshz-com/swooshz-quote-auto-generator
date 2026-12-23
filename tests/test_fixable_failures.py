@@ -6,16 +6,19 @@ from unittest import mock
 from tests import test_webapp as fixtures
 from tests.test_error_codes import DOC, GENERIC, HARNESS, PAGE, run_page, section, table  # noqa: F401
 from webapp import server
-from webapp.error_codes import ERROR_CODES, JOB_CODES, REASON_CODES
+from webapp.error_codes import ERROR_CODES, JOB_CODES, REASON_CODES, coded_answer
 
 REFERENCE = {"error_reference": "ERR-0BAD5170"}
 LEAD = "Pricing review required: "
 CHANGED = LEAD + ("the pricing reference changed after this quote took its prices. On the Customer step, choose another pricing "
-                  "reference, choose this one again, then press Next.")
-CHANGED_ONLY_ONE = LEAD + ("the pricing reference changed after this quote took its prices. On the Customer step, press Tab until "
-                           "the pricing reference list is selected, press Enter, then press Next.")
+                  "reference, choose this one again, then press Next on each step as far as Output.")
+CHANGED_ONLY_ONE = LEAD + ("the pricing reference changed after this quote took its prices. On the Customer step, click the "
+                           "pricing reference list, press Enter twice, then press Next on each step as far as Output.")
 GONE = LEAD + ("this quote's pricing reference is no longer available. On the Customer step, choose another pricing reference, "
                "then press Next. This clears the Quote Basis and Output, so analyse again after it.")
+GONE_NO_OTHER = LEAD + ("this quote's pricing reference is no longer available. Ask an admin to add a pricing reference, then open this "
+                        "quote in a new tab and choose it on the Customer step. This clears the Quote Basis and Output, so analyse again "
+                        "after it.")
 OTHER = LEAD + "saved quote commercial state requires review before generation."
 REVIEW_CODE = " Code: PRICING_REFERENCE_UNAVAILABLE."
 
@@ -25,11 +28,12 @@ const REVIEW_CONSTANTS = ["ERROR_CODES", "GENERIC_FAILURE_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_LEAD", "QUOTE_COMMERCIAL_REVIEW_REASONS", "QUOTE_SAVE_CONFLICT_MESSAGE", "UNRESOLVED_BASIS_LINES_MESSAGE",
   "PRICING_REFERENCE_SOURCES", "PRICING_REFERENCE_ID_RE", "AI_ANALYSIS_BLOCKED_TITLE", "ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON",
   "COMMERCIAL_DETAILS_REASON", "VIEW_ONLY_FILE_REASON", "VIEW_ONLY_NO_BASIS_REASON", "VIEW_ONLY_NO_OUTPUT_REASON", "BLOCKED_STEP_CODES"];
-const REVIEW_FUNCTIONS = [...HELPERS, "quoteCommercialReviewText", "quoteCommercialReviewRequired", "quoteCommercialReviewIdentity",
+const REVIEW_FUNCTIONS = [...HELPERS, "quoteCommercialReviewText", "anotherPricingReferenceListed", "quoteCommercialReviewRequired", "quoteCommercialReviewIdentity",
   "objectHasExactKeys", "normalizeQuoteCommercialReview", "serverQuoteCommercialReviewFromResponse", "blockedStepCode"];
 const review = (reason) => ({ schema: "swooshz.quote-commercial-review.v1", version: 1, status: "REVIEW_REQUIRED", reason_code: reason,
   blocked_identity: { id: "synthetic-reference", source: "company" } });
-const references = (count) => Array.from({ length: count }, (_, index) => ({ id: `synthetic-${index}`, source: "company" }));
+// What an open page lists: the quote's own pricing reference first, also once it is deleted, then the others.
+const references = (count) => Array.from({ length: count }, (_, index) => ({ id: index ? `synthetic-${index}` : "synthetic-reference", source: "company" }));
 """
 
 
@@ -54,7 +58,7 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
             # The server's own words on a size limit always win: they name the limit.
             ({"error_code": "UPLOAD_LIMIT_EXCEEDED", "limit_message": "Synthetic limit words."}, "Synthetic limit words.", "UPLOAD_LIMIT_EXCEEDED"),
             ({"error_code": "BASIS_STALE"}, "This quote changed in another tab or session. Reopen it to see the latest version, then try again.", "BASIS_STALE"),
-            ({"error_code": "PROFILE_UNAVAILABLE"}, "The company profile was deleted or is not available. Choose another company profile, then try again.", "PROFILE_UNAVAILABLE"),
+            ({"error_code": "PROFILE_UNAVAILABLE"}, "The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again.", "PROFILE_UNAVAILABLE"),
         ]
         for (data, words, code), actual in zip(cases, self.said([["genericFailureMessage", [data]] for data, _, _ in cases]), strict=True):
             with self.subTest(data):
@@ -64,7 +68,7 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
         cases = {
             ("pricing_reference_revision_conflict", "STATE_CONFLICT"): "This pricing reference changed in another tab or session. Refresh the page, open it again, then make your change again.",
             ("pricing_reference_missing", "PRICING_REFERENCE_UNAVAILABLE"): "This pricing reference was deleted or is not available. Refresh the page to see the current list.",
-            ("pricing_reference_name_taken", "NEEDS_INPUT"): "A pricing reference with this name already exists. Choose a different pricing reference name, or switch to Manage to edit it.",
+            ("pricing_reference_name_taken", "NEEDS_INPUT"): "A pricing reference with this name already exists. Choose a different pricing reference name, or refresh the page and switch to Manage to edit it.",
             ("pricing_reference_is_default", "INVALID_REQUEST"): "This is the default pricing reference, so it cannot be deleted.",
             ("profile_revision_conflict", "STATE_CONFLICT"): "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again.",
             ("profile_revision_required", "STATE_CONFLICT"): "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again.",
@@ -102,17 +106,33 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
                 self.assertEqual(actual, expected)
 
 
+class LostExcelRunTest(unittest.TestCase):
+    def test_an_excel_run_the_server_no_longer_knows_says_so(self):
+        # What the job route answers then, and a finished run whose rows cannot be read.
+        lost = coded_answer({"error": "Not found"}, 404)
+        broken = {"status": "completed", "output_rows": None}
+        said = run_page(self, r"""
+const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_AUTHORITY_VARIANTS"], [...HELPERS, "adoptGenerationOutputRows", "generationFailureMessages"],
+  { state: { lineItems: [], outputRows: [] }, isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value) },
+  "{ adoptGenerationOutputRows, generationFailureMessages }");
+console.log(JSON.stringify(input.map((answer) => page.generationFailureMessages(page.adoptGenerationOutputRows(answer, []), "v1"))));
+""", [lost, broken])
+        self.assertEqual(said, [["This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again. Code: NOT_FOUND."],
+                                [f"{GENERIC} Code: EXPORT_FAILED."]])
+
+
 class ChangedReferenceWordsTest(unittest.TestCase):
     """The steps each sentence gives were walked in a real browser (docs/testing-plan.md)."""
 
     CASES = (("pricing_reference_digest_mismatch", 2, CHANGED), ("pricing_reference_digest_mismatch", 1, CHANGED_ONLY_ONE),
-             ("pricing_reference_unavailable", 2, GONE), ("invalid_snapshot", 2, OTHER), ("pricing_basis_incomplete", 1, OTHER))
+             ("pricing_reference_unavailable", 2, GONE), ("pricing_reference_unavailable", 1, GONE_NO_OTHER), ("invalid_snapshot", 2, OTHER), ("pricing_basis_incomplete", 1, OTHER))
 
     def test_every_place_that_waits_for_a_pricing_review_says_the_same_steps(self):
         said = run_page(self, REVIEW_PAGE + r"""
 console.log(JSON.stringify(input.map(([reason, count]) => {
   const out = {};
-  const state = { quoteCommercialReview: review(reason), pricingReferences: references(count), activeSidePanel: "customer" };
+  const state = { quoteCommercialReview: review(reason), pricingReferences: references(count), activeSidePanel: "customer",
+    pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company" };
   const stubs = { state, renderMessages: (messages) => { if (messages.length) out.popup = messages[0]; }, setResultStatus() {}, clearAiFailureBanner() {},
     isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value), safeQuoteSessionErrorReference: () => "",
     quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false };
@@ -152,7 +172,7 @@ console.log(JSON.stringify(input.map((reason) => load(REVIEW_CONSTANTS, REVIEW_F
 
     def test_next_with_no_reference_chosen_says_none_exist_only_when_none_do(self):
         none = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote."
-        cases = [(0, "pricing_reference_unavailable", none), (1, "pricing_reference_unavailable", GONE), (2, "", "Choose a pricing reference, then press Next.")]
+        cases = [(0, "pricing_reference_unavailable", none), (2, "pricing_reference_unavailable", GONE), (2, "", "Choose a pricing reference, then press Next.")]
         said = run_page(self, REVIEW_PAGE + r"""
 console.log(JSON.stringify(input.map(([count, reason]) => load([...REVIEW_CONSTANTS, "MISSING_PRICING_REFERENCES_MESSAGE", "CHOOSE_PRICING_REFERENCE_MESSAGE"],
   [...REVIEW_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count) },
@@ -160,6 +180,16 @@ console.log(JSON.stringify(input.map(([count, reason]) => load([...REVIEW_CONSTA
   "customerNextBlockReason")())));
 """, [case[:2] for case in cases])
         self.assertEqual(said, [words for *_, words in cases])
+
+    def test_a_deleted_reference_asks_for_another_only_when_the_page_lists_one(self):
+        # An open page keeps listing the deleted one and never lists one added later; a new tab lists what there is.
+        own, other = {"id": "synthetic-reference", "source": "company"}, {"id": "synthetic-1", "source": "company"}
+        cases = [([own], GONE_NO_OTHER), ([], GONE_NO_OTHER), ([own, other], GONE), ([other], GONE), ([{**own, "source": "local"}], GONE)]
+        said = run_page(self, REVIEW_PAGE + r"""
+console.log(JSON.stringify(input.map((listed) => load(REVIEW_CONSTANTS, REVIEW_FUNCTIONS,
+  { state: { quoteCommercialReview: review("pricing_reference_unavailable"), pricingReferences: listed } }, "quoteCommercialReviewText")())));
+""", [listed for listed, _ in cases])
+        self.assertEqual(said, [words for _, words in cases])
 
     def test_next_without_a_review_keeps_the_general_save_words(self):
         said = run_page(self, REVIEW_PAGE + r"""
@@ -173,14 +203,15 @@ console.log(JSON.stringify([page.stepNotSaved(saveFailure), saveFailure]));
     def test_a_new_quote_that_is_not_made_says_why(self):
         lead = "The new quote was not made: "
         cases = [
-            ("pricing_reference_digest_mismatch", "USD", lead + "the pricing reference now uses another currency than this quote. Nothing was changed. Start a new quote instead."),
-            ("pricing_reference_digest_mismatch", "SGD", lead + "the pricing reference changed and could not be read again. Nothing was changed. Try again."),
-            ("pricing_reference_unavailable", "", lead + "this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead."),
-            ("invalid_snapshot", "SGD", f"The new quote was not made. {OTHER}"),
+            ("pricing_reference_digest_mismatch", "USD", 2, lead + "the pricing reference now uses another currency than this quote. Nothing was changed. Start a new quote instead."),
+            ("pricing_reference_digest_mismatch", "SGD", 2, lead + "the pricing reference changed and could not be read again. Nothing was changed. Try again."),
+            ("pricing_reference_unavailable", "", 2, lead + "this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead."),
+            ("pricing_reference_unavailable", "", 1, lead + "this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab."),
+            ("invalid_snapshot", "SGD", 2, f"The new quote was not made. {OTHER}"),
         ]
         said = run_page(self, REVIEW_PAGE + r"""
-console.log(JSON.stringify(input.map(([reason, currency]) => {
-  const stubs = { state: { quoteCommercialReview: null, pricingReferences: references(2) },
+console.log(JSON.stringify(input.map(([reason, currency, count]) => {
+  const stubs = { state: { quoteCommercialReview: null, pricingReferences: references(count) },
     isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value),
     pricingReferenceFromSelectionValue: (value) => (value === "company::synthetic-reference" && currency ? { currency } : null),
     pricingReferenceAuthorityBasis: (reference) => reference && { currency: reference.currency },
@@ -188,9 +219,9 @@ console.log(JSON.stringify(input.map(([reason, currency]) => {
   const say = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "newQuoteNotMadeMessage"], stubs, "newQuoteNotMadeMessage");
   return [say({ status: "blocked", error_code: "PRICING_REFERENCE_UNAVAILABLE", quoteCommercialReview: review(reason) }), say({ fetch_failed: true })];
 })));
-""", [case[:2] for case in cases])
-        for (reason, currency, words), (shown, other) in zip(cases, said, strict=True):
-            with self.subTest(reason=reason, currency=currency):
+""", [case[:3] for case in cases])
+        for (reason, currency, count, words), (shown, other) in zip(cases, said, strict=True):
+            with self.subTest(reason=reason, currency=currency, references=count):
                 self.assertEqual(shown, words + REVIEW_CODE)
                 self.assertEqual(other, "The connection was interrupted. Check your internet connection, then try again. Code: CONNECTION_LOST.")
 

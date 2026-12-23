@@ -73,7 +73,7 @@ Please try again. Contact support if this keeps happening.") with its reference 
 | RECOVERY_REQUIRED | General | Support must recover the work. |
 | CONNECTION_LOST | Own words | Check the internet connection, then try again. |
 | FILE_UNREADABLE | Own words | The file, and the format to save it in. |
-| PROFILE_UNAVAILABLE | Own words | Choose another company profile. |
+| PROFILE_UNAVAILABLE | Own words | Choose another company profile, or save a new one. |
 | EXPORT_FAILED | General | The Excel or PDF maker. |
 | INTERNAL_ERROR | General | Unexpected; the reference finds it in the log. |
 
@@ -180,7 +180,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `... could not be confirmed as deleted. ... no longer in the list.` | 1 | Its code is added where it is shown |
 | `... file... skipped because the maximum is ....` | 1 | Its code is added where it is shown |
 | `... sits beside the block above it, so it cannot come first below the top section. Move it down.` | 1 | A field to correct, marked where it is |
-| `... this quote's pricing reference is no longer available. On the Customer step, choose another pricing reference, then press Next. This clears the Quote Basis and Output, so analyse again after it.` | 1 | Its code is added where it is shown |
+| `... this quote's pricing reference is no longer available. ... This clears the Quote Basis and Output, so analyse again after it.` | 1 | Its code is added where it is shown |
 | `... unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
 | `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
@@ -232,12 +232,13 @@ state beside a message that has its code, or a text whose code is added where it
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
-| `The company profile was deleted or is not available. Choose another company profile, then try again.` | 1 | Its code is added where it is shown |
+| `The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again.` | 1 | Its code is added where it is shown |
 | `The connection was interrupted. Check your internet connection, then try again.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
 | `The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: the pricing reference changed and could not be read again. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |
+| `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead.` | 1 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |

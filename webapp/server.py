@@ -37049,7 +37049,7 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
         advice = (
             f"Shorten it, for example to {quote_line_refusal.number_text(round(quantity, decimals))}"
             if type(decimals) is int and 0 <= decimals <= 2
-            else "Use a smaller quantity, for example by splitting the row into two"
+            else "Use a larger unit with a smaller quantity"
         )
         problem = (f"the quantity {quote_line_refusal.number_text(quantity)} is too long for the Excel's quantity column. "
                    f"{advice}, then try again.")
@@ -38788,7 +38788,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     raise SettingsRefusal(
                         "pricing_reference_name_taken",
                         f'A pricing reference named "{label}" already exists. '
-                        "Choose a different pricing reference name, or switch to Manage to edit it."
+                        "Choose a different pricing reference name, or refresh the page and switch to Manage to edit it."
                     )
                 if before_save.destination_revision is not None and (not existing or existing["source"] == "bundled"):
                     raise pricing_reference_revision_conflict()

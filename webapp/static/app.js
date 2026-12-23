@@ -1772,7 +1772,7 @@ const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started 
 const FAILURE_REASON_MESSAGES = new Map([
   ["pricing_reference_revision_conflict", "This pricing reference changed in another tab or session. Refresh the page, open it again, then make your change again."],
   ["pricing_reference_missing", "This pricing reference was deleted or is not available. Refresh the page to see the current list."],
-  ["pricing_reference_name_taken", "A pricing reference with this name already exists. Choose a different pricing reference name, or switch to Manage to edit it."],
+  ["pricing_reference_name_taken", "A pricing reference with this name already exists. Choose a different pricing reference name, or refresh the page and switch to Manage to edit it."],
   ["pricing_reference_is_default", "This is the default pricing reference, so it cannot be deleted."],
   ["profile_revision_conflict", "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again."],
   ["profile_revision_required", "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again."],
@@ -1789,7 +1789,7 @@ const FAILURE_CODE_MESSAGES = new Map([
   ["NOT_FOUND", "This is no longer there, or you do not have access to it. Refresh the page to see the current list."],
   ["UPLOAD_LIMIT_EXCEEDED", "This upload is too large. Use a smaller file, or fewer files, then try again."],
   ["BASIS_STALE", "This quote changed in another tab or session. Reopen it to see the latest version, then try again."],
-  ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, then try again."],
+  ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again."],
 ]);
 // An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
 const JOB_GONE_MESSAGE = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.";
@@ -3657,19 +3657,30 @@ function quoteCommercialReviewRequired() {
   );
 }
 
+// Whether this page lists a pricing reference staff can choose instead of a deleted one (#250). An open page keeps listing
+// the deleted one and never lists one added since, and refreshing such a page does not recover it: a new tab does.
+function anotherPricingReferenceListed(deleted) {
+  const { id, source } = deleted?.id ? deleted : { id: state.pricingReferenceId, source: state.pricingReferenceSource };
+  return (Array.isArray(state.pricingReferences) ? state.pricingReferences : [])
+    .some((reference) => reference?.id !== id || reference?.source !== source);
+}
+
 // Why the quote waits for a pricing review and what ends it (#250). Choosing the reference already shown changes nothing,
-// so with a changed one staff choose another first; with only one in the list, Enter on it does the same. A quote they can
-// only view gives no steps: they cannot change its reference.
+// so with a changed one staff choose another first. With only one in the list, Enter on it does the same: the list a click
+// opened takes the first Enter, so the steps say twice. The new prices arrive only at Confirm, so Next goes on to there. A quote they can only view gives no steps: they cannot change its reference.
 function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   if (state.quoteViewOnly) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
     const steps = (Array.isArray(state.pricingReferences) ? state.pricingReferences.length : 0) > 1
-      ? "choose another pricing reference, choose this one again, then press Next"
-      : "press Tab until the pricing reference list is selected, press Enter, then press Next";
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, ${steps}.`;
+      ? "choose another pricing reference, choose this one again"
+      : "click the pricing reference list, press Enter twice";
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, ${steps}, then press Next on each step as far as Output.`;
   }
   if (review?.reason_code === "pricing_reference_unavailable") {
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. On the Customer step, choose another pricing reference, then press Next. This clears the Quote Basis and Output, so analyse again after it.`;
+    const steps = anotherPricingReferenceListed(review.blocked_identity)
+      ? "On the Customer step, choose another pricing reference, then press Next."
+      : "Ask an admin to add a pricing reference, then open this quote in a new tab and choose it on the Customer step.";
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.`;
   }
   return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
 }
@@ -19941,7 +19952,9 @@ function newQuoteNotMadeMessage(data) {
   if (!review) return genericFailureMessage(data);
   const say = (message) => failureMessage(message, data, "PRICING_REFERENCE_UNAVAILABLE");
   if (review.reason_code === "pricing_reference_unavailable") {
-    return say("The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead.");
+    return say(anotherPricingReferenceListed(review.blocked_identity)
+      ? "The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead."
+      : "The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.");
   }
   if (review.reason_code === "pricing_reference_digest_mismatch") {
     const { id, source } = review.blocked_identity;
@@ -21931,6 +21944,8 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
     && isPlainObject(row.pricing_authority) && PRICING_AUTHORITY_VARIANTS.has(row.pricing_authority.variant)
   ));
   if (!hasStructuredRows && ["failed", "blocked"].includes(data.status)) return data;
+  // No job result at all: the server no longer knows the run, and its code says so (#250).
+  if (!hasStructuredRows && !data.status && data.error_code) return data;
   if (!hasStructuredRows && options.allowLegacyRows === true && usableExistingRows) return data;
   const envelope = data.output_rows;
   const rows = isPlainObject(envelope) && envelope.schema === "swooshz.quote-output-rows.v1"
