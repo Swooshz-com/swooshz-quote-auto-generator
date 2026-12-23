@@ -20,8 +20,27 @@ jobs:
             ref: ""
           - converter: reviewed
             ref: 0598f1c4c332ca5326e515cbc380fbbf573a8cc1
-          - converter: main
-            ref: 3a0d4f21da1720f5ad71ab6975145393e5c66a81
+          - converter: no-hair-switch
+            ref: ""
+            mutant: no-hair-switch
+          - converter: no-empty-check
+            ref: ""
+            mutant: no-empty-check
+          - converter: no-corner-check
+            ref: ""
+            mutant: no-corner-check
+          - converter: no-face-check
+            ref: ""
+            mutant: no-face-check
+          - converter: child-as-itself
+            ref: ""
+            mutant: child-as-itself
+          - converter: viewport-instancer
+            ref: ""
+            mutant: viewport-instancer
+          - converter: no-limit
+            ref: ""
+            mutant: no-limit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,9 +56,11 @@ jobs:
       - run: python scripts/fetch_blender_helper_dist.py .tmp/blender-dist
       - if: matrix.ref != ''
         run: git show ${{ matrix.ref }}:blender_helper/convert.py > blender_helper/convert.py
+      - if: matrix.mutant
+        run: python tests/blender_helper/mutate_tmp.py ${{ matrix.mutant }}
       - run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:probe blender_helper
       - name: Odd cases
-        if: matrix.converter != 'main'
+        if: matrix.converter == 'new'
         run: >-
           timeout 600 docker run --rm --network none -e HOME=/tmp -v "$PWD:/repo:ro" --entrypoint /opt/blender/blender
           sqag-blender-helper:probe -b -Y --factory-startup --offline-mode --python-exit-code 3
@@ -54,3 +75,5 @@ jobs:
           tests.test_blender_helper_container.BlenderHelperContainerTests.test_objects_that_place_their_child_are_measured_as_they_render
           tests.test_blender_helper_container.BlenderHelperContainerTests.test_shapes_that_cannot_be_added_are_noted
           tests.test_blender_helper_container.BlenderHelperContainerTests.test_shapes_the_exporter_leaves_out_are_added_to_the_glb
+          tests.test_blender_helper_container.BlenderHelperContainerTests.test_things_that_draw_nothing_are_neither_measured_nor_noted
+          tests.test_blender_helper_container.BlenderHelperContainerTests.test_placed_copies_are_the_same_size_whatever_unit_the_file_is_drawn_in
