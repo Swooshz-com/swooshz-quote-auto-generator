@@ -86,7 +86,8 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
                 self.assertEqual(actual, f"{GENERIC} Reference: ERR-0BAD5170. Code: {code}.")
 
     def test_a_failed_run_says_its_fixable_cause_too(self):
-        gone = "The app no longer has this run, so its result cannot be read. Start it again."
+        # The run may be gone, or the quote it was for: the steps hold for both.
+        gone = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again."
         lost = "The connection was interrupted. Check your internet connection, then try again."
         cases = [
             ("aiAnalysisFailureMessage", [{"fetch_failed": True}], f"{lost} Code: CONNECTION_LOST."),
@@ -141,6 +142,13 @@ console.log(JSON.stringify(input.map(([reason, count]) => {
                 self.assertEqual(shown, {"text": words, "stepCode": "PRICING_REFERENCE_UNAVAILABLE", "popup": words + REVIEW_CODE,
                                          "excel": [words + REVIEW_CODE], "analysis": words, "saved": words + REVIEW_CODE, "next": words + REVIEW_CODE,
                                          "noReview": [["Server words" + "." + REVIEW_CODE], "One. Two."]})
+
+    def test_a_quote_staff_can_only_view_gives_no_steps_they_cannot_take(self):
+        said = run_page(self, REVIEW_PAGE + r"""
+console.log(JSON.stringify(input.map((reason) => load(REVIEW_CONSTANTS, REVIEW_FUNCTIONS,
+  { state: { quoteViewOnly: true, quoteCommercialReview: review(reason), pricingReferences: references(2) } }, "quoteCommercialReviewText")())));
+""", ["pricing_reference_digest_mismatch", "pricing_reference_unavailable"])
+        self.assertEqual(said, [OTHER, OTHER])
 
     def test_next_with_no_reference_chosen_says_none_exist_only_when_none_do(self):
         none = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote."

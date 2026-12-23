@@ -1791,8 +1791,8 @@ const FAILURE_CODE_MESSAGES = new Map([
   ["BASIS_STALE", "This quote changed in another tab or session. Reopen it to see the latest version, then try again."],
   ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, then try again."],
 ]);
-// An analysis, Re message, Excel or PDF run the server no longer knows: there is no list to look at, only the run to start.
-const JOB_GONE_MESSAGE = "The app no longer has this run, so its result cannot be read. Start it again.";
+// An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
+const JOB_GONE_MESSAGE = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.";
 
 // The message of a failure with no words of its own at the place that shows it: a fixable cause says what to do.
 function genericFailureMessage(data = {}, fallback = "INTERNAL_ERROR") {
@@ -3658,8 +3658,10 @@ function quoteCommercialReviewRequired() {
 }
 
 // Why the quote waits for a pricing review and what ends it (#250). Choosing the reference already shown changes nothing,
-// so with a changed one staff choose another first; with only one in the list, Enter on it does the same.
+// so with a changed one staff choose another first; with only one in the list, Enter on it does the same. A quote they can
+// only view gives no steps: they cannot change its reference.
 function quoteCommercialReviewText(review = state.quoteCommercialReview) {
+  if (state.quoteViewOnly) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
     const steps = (Array.isArray(state.pricingReferences) ? state.pricingReferences.length : 0) > 1
       ? "choose another pricing reference, choose this one again, then press Next"

@@ -55,7 +55,7 @@ Please try again. Contact support if this keeps happening.") with its reference 
 | AUTH_REQUIRED | Own words | Sign in, then try again. |
 | SCOPE_DENIED | Own words | Ask an admin. |
 | CSRF_INVALID | Own words | Refresh the page. |
-| NOT_FOUND | Own words | Refresh the page to see the current list. For a run the app no longer has: start it again. |
+| NOT_FOUND | Own words | Refresh the page to see the current list. For a run that is gone, or its quote: open the quote again and start it again. |
 | BASIS_STALE | Own words | Reopen the quote, or save the work as a new quote. |
 | IDEMPOTENCY_CONFLICT | Own words | The server's sentence says the request was already accepted. |
 | RESULT_NOT_READY | General | Usually passes by itself. Messages about a save, delete or analysis that could not be read say what to press. |
@@ -232,7 +232,6 @@ state beside a message that has its code, or a text whose code is added where it
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
-| `The app no longer has this run, so its result cannot be read. Start it again.` | 1 | Its code is added where it is shown |
 | `The company profile was deleted or is not available. Choose another company profile, then try again.` | 1 | Its code is added where it is shown |
 | `The connection was interrupted. Check your internet connection, then try again.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
@@ -264,6 +263,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `This quote was not deleted.` | 1 | Its code is added where it is shown |
 | `This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.` | 1 | A question before deleting |
 | `This removes the selected local dashboard records and any saved local exports for those quote sessions. This cannot be undone.` | 1 | A question before deleting |
+| `This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.` | 1 | Its code is added where it is shown |
 | `This upload is too large. Use a smaller file, or fewer files, then try again.` | 1 | Its code is added where it is shown |
 | `This workspace cannot keep saved templates.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Too many requests in a short time. Wait a minute, then try again.` | 1 | Its code is added where it is shown |
