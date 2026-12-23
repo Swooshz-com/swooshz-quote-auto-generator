@@ -65,6 +65,7 @@ REASON_CODES = MappingProxyType({
     "exchange_rate_invalid": "NEEDS_INPUT",
     "pricing_selection_invalid": "NEEDS_INPUT",
     "generation_validation_failed": "NEEDS_INPUT",
+    "quote_line_does_not_fit": "NEEDS_INPUT",
     "pricing_reference_invalid": "PRICING_REFERENCE_UNAVAILABLE",
     "pricing_reference_unavailable": "PRICING_REFERENCE_UNAVAILABLE",
     "commercial_review_required": "PRICING_REFERENCE_UNAVAILABLE",

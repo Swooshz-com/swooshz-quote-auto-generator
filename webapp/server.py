@@ -69,7 +69,7 @@ from webapp.forensics import EVIDENCE_SCHEMA_VERSION
 from webapp.whats_new import WhatsNewError, WhatsNewSource
 
 from scripts import pricing_reference_cleanup, pricing_reference_enrichment
-from scripts import quote_template
+from scripts import quote_line_refusal, quote_template
 from scripts.commercial_amounts import tax_cents
 from webapp.forensics import (
     MAX_GENERATION_MANIFEST_BYTES,
@@ -25899,6 +25899,8 @@ QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS = 200
 PRICING_ANALYSIS_SEAL_MAX_ROWS = QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
 PRICING_SELECTION_MAX = 100
 BASIS_LINES_UNDECIDED_MESSAGE = "Resolve all review lines before confirming quotation basis."
+# How much of a row's description names it in a refusal.
+QUOTE_LINE_NAME_MAX_CHARS = 60
 PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again."
 PRICING_LEDGER_LOCKS: dict[tuple[str, str], threading.RLock] = {}
 PRICING_LEDGER_LOCKS_LOCK = threading.Lock()
@@ -37000,6 +37002,44 @@ def generation_draft_conflict(job_id: str, conflict: PricingSelectionConflict | 
     }
 
 
+def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    """What staff correct on the row the generator refused, or nothing when its refusal names no known cause and row.
+
+    Only the cause, the row and the decimals that fit come from the generator; every word is this function's own.
+    """
+    refusal = quote_line_refusal.read_refusal(output_dir)
+    row = next((row for row in rows if row["diagnostic_row_id"] == refusal.get("row")), None)
+    if row is None:
+        return ""
+    if refusal.get("reason") == quote_line_refusal.LINE_TOO_TALL:
+        problem = "the description or unit is too long to fit on one page of the Excel. Shorten it, then try again."
+    elif refusal.get("reason") == quote_line_refusal.QUANTITY_TOO_LONG:
+        quantity = parse_float_or_none(row.get("quantity"))
+        if quantity is None:
+            return ""
+        decimals = refusal.get("decimals")
+        advice = (
+            f"Shorten it, for example to {quote_line_refusal.number_text(round(quantity, decimals))}"
+            if type(decimals) is int and 0 <= decimals <= 2
+            else "Use a smaller quantity, for example by splitting the row into two"
+        )
+        problem = (f"the quantity {quote_line_refusal.number_text(quantity)} is too long for the Excel's quantity column. "
+                   f"{advice}, then try again.")
+    else:
+        return ""
+    # Staff see the row by its place and words in Output, which they sent; the brief may be sorted and worded again.
+    line_id = clean_text(row.get("source_basis_line_id"))
+    sent = payload.get("line_items") if isinstance(payload.get("line_items"), list) else []
+    places = [(number, item) for number, item in enumerate(sent, start=1)
+              if line_id and isinstance(item, dict) and clean_text(item.get("source_basis_line_id")) == line_id]
+    number, shown = places[0] if len(places) == 1 else (0, row)
+    description = clean_text(shown.get("description"))
+    if len(description) > QUOTE_LINE_NAME_MAX_CHARS:
+        description = f"{description[:QUOTE_LINE_NAME_MAX_CHARS].rstrip()}..."
+    name = f'Row {number} ("{description}")' if number else f'Row "{description}"'
+    return f"{name}: {problem}"
+
+
 @dataclass(frozen=True)
 class QuoteRenderInputs:
     """The resources one render handed the generator: its profile, layout, pricing catalogue file and template."""
@@ -37257,6 +37297,21 @@ def render_quote_files(
                                                             "reason": "generator_failed"})
         return QuoteRender({"status": status}, error_reference, profile, profile_layout_path, pricing_catalog_path,
                            quote_template_resolution, uploaded_images, brief, brief_path, completed, normalized_pdf_mode)
+    refused_line = (
+        refused_quote_line_message(output_dir, payload, brief["line_items"])
+        if completed.returncode == quote_line_refusal.EXIT_CODE else ""
+    )
+    if refused_line:
+        error_reference = new_error_reference()
+        write_local_log("generate_failed", {
+            "job_id": job_id, "status": "blocked", "return_code": completed.returncode,
+            "error_reference": error_reference, "failure_kind": "quote_line_does_not_fit",
+        })
+        return QuoteRenderStop(
+            "quote_line_does_not_fit", (f"{refused_line} Reference: {error_reference}.",),
+            error_reference=error_reference, return_code=completed.returncode,
+            inputs=QuoteRenderInputs(profile, profile_layout_path, pricing_catalog_path, quote_template_resolution),
+        )
     generator_error_lines = [] if status == "completed" else safe_error_messages(subprocess_error_lines(completed))
     error_reference = new_error_reference() if status == "failed" else ""
     errors_for_response = generic_referenced_errors(error_reference) if status == "failed" else generator_error_lines
@@ -37644,6 +37699,17 @@ def _run_quote_job(
                 auth_session, error_category="generator_output_invalid", validated_session_id=validated_session_id,
                 canonical_manifest=invalid_output_manifest,
             )
+        if render.category == "quote_line_does_not_fit":
+            refused_line_manifest = terminal_manifest("blocked", render.category, "generator_output")
+            refused_line_manifest.update(generator_executed=True, return_code=render.return_code,
+                                         **started_generator_binding(render.inputs))
+            return with_refusal_code(finish_generation_forensics(
+                generation_run_id,
+                {"job_id": job_id, "status": "blocked", "errors": list(render.errors),
+                 "error_reference": render.error_reference, "return_code": render.return_code},
+                auth_session, error_category=render.category, validated_session_id=validated_session_id,
+                canonical_manifest=refused_line_manifest,
+            ), render.category)
         return blocked(list(render.errors), render.category)
     result, error_reference, profile = render.result, render.error_reference, render.profile
     profile_layout_path, pricing_catalog_path = render.profile_layout_path, render.pricing_catalog_path
@@ -40273,8 +40339,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 raise InternalAuthStateError("login_configuration")
             record = self.server.internal_auth.authenticate(email=values["email"], password=values["password"], policy=policy, previous_session_id=previous.get("session_id", ""))
         except (InternalAuthConfigError, InternalAuthStateError, ValueError, UnicodeError, OSError) as exc:
-            wrong_details = isinstance(exc, InternalAuthStateError) and exc.reason == "login_denied"
-            self.send_password_failure("login_denied" if wrong_details else refusal)
+            # A full session table is its own cause in the log: nobody has to look for a wrong setting (#250).
+            stated = {"login_denied": "login_denied", "session_capacity": "login_capacity"}
+            reason = exc.reason if isinstance(exc, InternalAuthStateError) else ""
+            self.send_password_failure(stated.get(reason, refusal))
             return
         self.send_redirect("/", extra_headers=[
             ("Set-Cookie", cookie_header_value(SESSION_COOKIE_NAME, signed_cookie_value(record, max_age_seconds=INTERNAL_SESSION_COOKIE_MAX_AGE_SECONDS), max_age=INTERNAL_SESSION_COOKIE_MAX_AGE_SECONDS)),
