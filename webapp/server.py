@@ -6447,6 +6447,7 @@ def authoritative_basis_key_class(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", normalized).strip("_")
 
 
+@functools.lru_cache(maxsize=4096)  # every line repeats the same few names; admit bounds a name's length
 def authoritative_basis_key_is_unsafe(value: str) -> bool:
     if value in QUOTE_BASIS_UNSAFE_KEYS:
         return True
@@ -32223,6 +32224,25 @@ def canonicalize_primary_order_fields(value: Any) -> Any:
     return canonicalize_order_fields(value, PRIMARY_ORDER_FIELDS)
 
 
+def quote_session_draft_key(raw_key: Any) -> tuple[str, bool]:
+    """A draft field's name as it is saved, and whether the field is dropped instead."""
+    name = str(raw_key or "")
+    # Every row repeats the same few names, and a draft is cleaned many times in one request.
+    return _quote_session_draft_key(name) if len(name) <= 80 else _quote_session_draft_key.__wrapped__(name)
+
+
+@functools.lru_cache(maxsize=4096)
+def _quote_session_draft_key(name: str) -> tuple[str, bool]:
+    key = dashboard_safe_text(name, 80)
+    key_kind = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+    return key, (
+        not key
+        or key in QUOTE_SESSION_DRAFT_STATE_STRIP_KEYS
+        or any(part in key_kind for part in ("token", "secret", "cookie", "nonce"))
+        or key_kind in {"authorization", "auth_code", "state"}
+    )
+
+
 def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool = False) -> Any:
     """A draft value as it is saved and compared. per_row: a list with an entry a row or line, never cut."""
     if depth > 8:
@@ -32242,17 +32262,11 @@ def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool
         sanitized: dict[str, Any] = {}
         seen_keys: set[str] = set()
         for raw_key, raw_value in list(value.items())[:120]:
-            key = dashboard_safe_text(raw_key, 80)
-            key_kind = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+            key, dropped = quote_session_draft_key(raw_key)
             if key in seen_keys:
                 raise ValueError("Draft state contains colliding keys.")
             seen_keys.add(key)
-            if (
-                not key
-                or key in QUOTE_SESSION_DRAFT_STATE_STRIP_KEYS
-                or any(part in key_kind for part in ("token", "secret", "cookie", "nonce"))
-                or key_kind in {"authorization", "auth_code", "state"}
-            ):
+            if dropped:
                 continue
             if key in PRIMARY_ORDER_FIELDS:
                 order = canonical_primary_order_value(raw_value)

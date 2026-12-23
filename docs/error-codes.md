@@ -91,7 +91,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Excel or PDF failed; PDF could not be made | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
 | Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
-| Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
+| Any step | Quote could not be saved (Next, Dashboard, Download; too many rows also at Confirm and once in the background), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
 | Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when the pricing references changed currency or could not be read |
