@@ -412,6 +412,7 @@ async function lifecycleCases() {
     c.clearGeneratedQuoteState = () => {};
     c.setWorkflowStage = () => {};
     c.applyPendingPricingReferenceSelection = () => false;
+    c.readPricingReferencesBeforeChoice = async () => {};
     c.normalizeActiveJob = value => value;
     c.newClientOperationId = () => "operation-test";
     c.basisConfirmBlockReason = () => "";

@@ -335,6 +335,8 @@ const state = {
   outputSortMode: "pricing_reference",
   analysisFindings: [],
   blockingClarificationQuestions: [],
+  // The reference files the open clarification questions were asked about: cleared with them.
+  clarificationFileSignature: "",
   boothDimensions: { ...DEFAULT_BOOTH_DIMENSIONS },
   // Known details booth size the AI read: a proposal staff Apply or Discard, and their last decision.
   knownDetailsSize: { proposal: null, decision: null },
@@ -2025,7 +2027,11 @@ function dataUrlBytes(dataUrl = "") {
   try {
     if (/;base64(?:;|$)/i.test(metadata)) {
       const binary = window.atob ? window.atob(payload) : atob(payload);
-      return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      // A plain loop: Uint8Array.from with a function takes about 15 times as long, which stopped the page for seconds
+      // on a quote with large files.
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      return bytes;
     }
     return new TextEncoder().encode(decodeURIComponent(payload));
   } catch {
@@ -2055,6 +2061,15 @@ async function ensureContentFingerprint(entry = {}) {
   if (existing) return { ...entry, content_fingerprint: existing };
   const fingerprint = await contentFingerprintFromDataUrl(entry.data_url || "");
   return { ...entry, content_fingerprint: fingerprint };
+}
+
+// The server's answer lists a quote's files without a fingerprint of their content. Each gets one from its own content
+// before it is matched with the files the draft names, so another file of the same name, type and size never takes its
+// content (PR 568 G2 L4). One file at a time, so the page answers between large files and holds the bytes of one only.
+async function fingerprintedServerFiles(files = []) {
+  const fingerprinted = [];
+  for (const file of files.filter(isPlainObject)) fingerprinted.push(await ensureContentFingerprint(file));
+  return fingerprinted;
 }
 
 function referenceFileDependencyKey(image = {}) {
@@ -4389,9 +4404,12 @@ function runRichTextCommand(editor, command) {
 function wireRichTextEditors() {
   elements.richTextEditors.forEach((editor) => {
     syncRichTextEditor(qs(`#${editor.dataset.richTextSource}`));
+    // Staff's own edit (typing, or bold, italic and underline) goes on as a plain box's does: its hidden box says it
+    // changed, so the change is marked and the quote is saved to the server soon after (#209).
     editor.addEventListener("input", () => {
       syncRichTextSource(editor);
       syncControlStates();
+      qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
     });
     editor.addEventListener("keydown", (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
@@ -4420,6 +4438,8 @@ function wireRichTextEditors() {
       state.quoteDateFormat[command] = !state.quoteDateFormat[command];
       updateQuoteDateFormatButtons();
       syncControlStates();
+      // As in a formatted box: the date's new format is saved soon after.
+      elements.quoteDate?.dispatchEvent(new Event("input"));
     });
   });
   updateQuoteDateFormatButtons();
@@ -5404,11 +5424,14 @@ function sessionFileRecordsFromDraft() {
 // save sends, so while one it may still hold is not loaded here, a save sends no list and the server keeps what it has.
 class DraftFileContents {
   // A save waits saveWaitMs for the server's files, then goes on without them. One read may take readLimitMs, so a large
-  // quote on a slow connection still gets its files after the save that asked for them.
+  // quote on a slow connection still gets its files after the save that asked for them. Each read stopped at its limit
+  // gives the next one twice as long, up to eight times, so a server slower than the limit still answers one (PR 568 G2 L6).
+  // The next quote starts at the first limit again.
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
   constructor({ saveWaitMs = 8000, readLimitMs = 60000, onLateAnswer = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
+    this.slowReads = { sessionId: "", count: 0 };
     this.onLateAnswer = onLateAnswer;
     // The file list the server holds for a quote: the one record of what is saved. Whether a change is still owed is
     // always the page's files compared with it, whatever answered first. files: without their content, or null when this
@@ -5589,8 +5612,11 @@ class DraftFileContents {
 
   async askServer(sessionId) {
     const known = this.server;
+    const slowReads = this.slowReads.sessionId === sessionId ? this.slowReads.count : 0;
+    const signal = AbortSignal.timeout(this.readLimitMs * 2 ** Math.min(slowReads, 3));
     const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
-      { persistSession: false, sessionId, expectedStatus: 404, signal: AbortSignal.timeout(this.readLimitMs) });
+      { persistSession: false, sessionId, expectedStatus: 404, signal });
+    this.slowReads = { sessionId, count: signal.aborted ? slowReads + 1 : 0 };
     // Another quote was opened, or this one's files were saved or read again meanwhile: the answer is out of date.
     if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || this.server !== known) return false;
     // Only the app's own "Not found" says the server has no such quote; a web proxy's 404 says nothing about it. Neither
@@ -5844,6 +5870,7 @@ function buildSessionSnapshot() {
     outputSortMode: state.outputSortMode,
     analysisFindings: state.analysisFindings,
     blockingClarificationQuestions: state.blockingClarificationQuestions,
+    clarificationFileSignature: state.clarificationFileSignature,
     boothDimensions: state.boothDimensions,
     knownDetailsSize: state.knownDetailsSize,
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
@@ -6464,7 +6491,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     && !options.sessionId
     && savedState.browserRecoveryScope === currentBrowserRecoveryScope();
   const canRestoreBrowserTransientAuthority = isOwnedBrowserSnapshot && options.suppressAutomaticOperations !== true;
-  const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot && restoredState.activeJob?.type === "basis_chat");
+  const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot
+    && (restoredState.activeJob?.type === "basis_chat" || basisChatReplyWaits(restoredState.basisChat, restoredState.activeJob)));
   invalidateAuthorityProfileRequests();
   let rejectedRestoredActiveJob = false;
   state.profileId = typeof restoredState.profileId === "string" ? restoredState.profileId : "";
@@ -6622,6 +6650,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   state.outputSortMode = "pricing_reference";
   state.analysisFindings = Array.isArray(restoredState.analysisFindings) ? restoredState.analysisFindings : [];
   state.blockingClarificationQuestions = Array.isArray(restoredState.blockingClarificationQuestions) ? restoredState.blockingClarificationQuestions : [];
+  state.clarificationFileSignature = typeof restoredState.clarificationFileSignature === "string" ? restoredState.clarificationFileSignature : "";
   state.boothDimensions = normalizeBoothDimensions(restoredState.boothDimensions || savedQuoteDetails.project || {});
   state.knownDetailsSize = normalizeKnownDetailsSize(restoredState.knownDetailsSize);
   state.originalAnalysisSnapshot = restoredState.originalAnalysisSnapshot || null;
@@ -11246,8 +11275,11 @@ function quoteHasDerivedResults() {
   return quoteDraftHasAiAnalysis() || quoteDraftHasOutputState();
 }
 
+// The files the quote's results were made from. Open questions come from the newest analysis, so theirs count before the
+// ones of an earlier analysis with a basis.
 function analyzedReferenceFileSignature() {
-  return String(state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
+  const asked = state.blockingClarificationQuestions.length ? state.clarificationFileSignature : "";
+  return String(asked || state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
 }
 
 function referenceFilesChangedSinceAnalysis() {
@@ -11333,6 +11365,7 @@ async function confirmQuoteDependencyChange() {
     hideQuoteDependencyConfirmModal();
     let generatedStateCleared = false;
     if (changes.includes("pricing_reference")) {
+      await readPricingReferencesBeforeChoice();
       generatedStateCleared = applyPendingPricingReferenceSelection();
     }
     if (changes.includes("reference_files") && !generatedStateCleared) {
@@ -11405,6 +11438,7 @@ function clearGeneratedQuoteState() {
   state.outputRevision = 0;
   state.analysisFindings = [];
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.basisConfirmed = false;
   state.aiFailed = false;
   state.draftSource = "";
@@ -11430,6 +11464,13 @@ function pendingPricingReferenceSelection() {
     pricingReferenceId: typeof intent.id === "string" ? intent.id : "",
     source: typeof intent.source === "string" ? intent.source : "",
   };
+}
+
+// A pricing reference chosen while the quote's pricing review stands is taken as the server has it now: the page reads the
+// list again first, as it may still hold the reference from before an admin changed it (PR 656 G2 L6).
+async function readPricingReferencesBeforeChoice() {
+  if (!pendingPricingReferenceSelection().pricingReferenceId || !quoteCommercialReviewRequired()) return;
+  await loadProfiles();
 }
 
 function applyPendingPricingReferenceSelection() {
@@ -17224,6 +17265,7 @@ function refusedReinclusions(result, selections) {
 function openBlockingClarifications(questions = [], findings = [], project = {}) {
   state.analysisFindings = Array.isArray(findings) ? findings : [];
   state.blockingClarificationQuestions = Array.isArray(questions) ? questions : [];
+  state.clarificationFileSignature = referenceFilesDependencySignature();
   state.quoteBasis = { ...EMPTY_BASIS };
   state.quoteBasisSections = [];
   state.lineItems = [];
@@ -17422,6 +17464,7 @@ function resetQuoteBasisToOriginal() {
   state.outputErrors = [];
   state.analysisFindings = Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [];
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.basisConfirmed = false;
   setDownloadFiles([]);
   clearPricingReviewMessages();
@@ -17757,16 +17800,23 @@ function jobKeptForSignIn(activeJob) {
   return activeJob?.type === "draft" ? { ...activeJob, phase: "running" } : null;
 }
 
-// The Re chat stays open over the sign-in only with its own message still waiting.
-function overlayKeptForSignIn(overlay, activeJob) {
-  return overlay === "basis_chat" && activeJob?.type === "basis_chat" ? overlay : "";
+// A Re reply that has arrived and waits for staff, to Apply it or to answer its question, with nothing running: it is kept
+// over the sign-in like one still on its way.
+function basisChatReplyWaits(basisChat, activeJob) {
+  return !activeJob && ((basisChat?.authorityOwner?.status === "proposal" && Boolean(basisChat.proposal))
+    || basisChat?.completionNotice?.kind === "clarification");
+}
+
+// The Re chat stays open over the sign-in only with its own message still waiting or its reply waiting for staff.
+function overlayKeptForSignIn(overlay, activeJob, basisChat = null) {
+  return overlay === "basis_chat" && (activeJob?.type === "basis_chat" || basisChatReplyWaits(basisChat, activeJob)) ? overlay : "";
 }
 
 function authenticationRecoveryDraftSnapshot() {
   const snapshot = buildSessionSnapshot();
   snapshot.activeJob = jobKeptForSignIn(snapshot.activeJob);
-  if (snapshot.activeJob?.type !== "basis_chat") snapshot.basisChat = null;
-  snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob);
+  if (snapshot.activeJob?.type !== "basis_chat" && !basisChatReplyWaits(snapshot.basisChat, snapshot.activeJob)) snapshot.basisChat = null;
+  snapshot.restorableOverlay = overlayKeptForSignIn(snapshot.restorableOverlay, snapshot.activeJob, snapshot.basisChat);
   snapshot.workflowStage = restoredWorkflowStage({ ...snapshot, workflowStage: "" });
   return snapshot;
 }
@@ -17777,9 +17827,10 @@ function finishAuthenticationRecovery() {
     const raw = window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
     const saved = raw ? JSON.parse(raw) : null;
     const keptRe = saved?.activeJob?.type === "basis_chat";
+    const keptReply = basisChatReplyWaits(saved?.basisChat, saved?.activeJob);
     if (saved && (saved.browserRecoveryScope !== currentBrowserRecoveryScope()
       || (saved.activeJob && !keptRe && !(saved.activeJob.type === "draft" && saved.activeJob.phase === "running"))
-      || (saved.basisChat?.authorityOwner && !keptRe) || saved.basisChat?.proposal)) return;
+      || (saved.basisChat?.authorityOwner && !keptRe && !keptReply) || (saved.basisChat?.proposal && !keptReply))) return;
     if (window.localStorage.getItem(tabRecordKey(DASHBOARD_OPERATION_STORAGE_KEY)) !== null) return;
     window.localStorage.removeItem(tabRecordKey(AUTH_RECOVERY_STORAGE_KEY));
   } catch { /* Retain the replay fence until a verified idle snapshot is durable. */ }
@@ -18137,6 +18188,7 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     outputSortMode: snapshot.outputSortMode,
     analysisFindings: snapshot.analysisFindings,
     blockingClarificationQuestions: snapshot.blockingClarificationQuestions,
+    clarificationFileSignature: snapshot.clarificationFileSignature,
     boothDimensions: snapshot.boothDimensions,
     originalAnalysisSnapshot: snapshot.originalAnalysisSnapshot,
     ...(snapshot.standardServiceRows ? { standardServiceRows: snapshot.standardServiceRows } : {}),
@@ -19635,7 +19687,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
   if (!Object.keys(draftState).length) return "no_draft";
   // An answer without its file list does not say the quote has no files: they stay unknown, so no save leaves them out.
   const filesKnown = Array.isArray(detailedSession?.draft_files);
-  const draftFiles = filesKnown ? detailedSession.draft_files.filter(isPlainObject) : [];
+  const draftFiles = filesKnown ? await fingerprintedServerFiles(detailedSession.draft_files) : [];
   if (draftFiles.length) {
     await persistSessionFiles(draftFiles).catch(() => {});
     draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -19969,7 +20021,8 @@ async function duplicateDashboardQuote(sessionId, options = {}) {
       dashboardRestoreError("The duplicated quote could not be saved.", "INTERNAL_ERROR");
       return false;
     }
-    const draftFiles = Array.isArray(detailedSession.draft_files) ? detailedSession.draft_files : [];
+    const draftFiles = Array.isArray(detailedSession.draft_files) ? await fingerprintedServerFiles(detailedSession.draft_files) : [];
+    if (!operationIsCurrent()) return false;
     if (draftFiles.length) {
       await persistSessionFiles(draftFiles).catch(() => {});
       draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
@@ -21301,6 +21354,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   const holdsWork = state.lineItems.length > 0 || (state.blockingClarificationQuestions || []).length > 0;
   if (aiFailed && !holdsWork) {
     state.blockingClarificationQuestions = [];
+    state.clarificationFileSignature = "";
     state.analysisFindings = data.analysis_findings || [];
     state.lastAnalysisMode = resultMode;
     showAiFailedDraftState(data);
@@ -21315,6 +21369,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
     return;
   }
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.analysisFindings = data.analysis_findings || [];
   applyAnalysedDraft(data);
   state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
@@ -23378,6 +23433,7 @@ async function goToNextSidePanel(options = {}) {
   if (state.activeSidePanel === "output") return;
   return await withQuoteStepLoading(async (saveFailure) => {
     if (state.activeSidePanel === "customer") {
+      await readPricingReferencesBeforeChoice();
       applyPendingPricingReferenceSelection();
       return await advanceCustomerStep(saveFailure);
     }
@@ -24138,7 +24194,10 @@ async function boot() {
     const recoveringAuthentication = authenticationRecoveryMarkerPresent();
     if (recoveringAuthentication || newSignIn) {
       clearDashboardOperation();
-      if (workspaceView) workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, safeSessionJson()?.activeJob) };
+      if (workspaceView) {
+        const kept = safeSessionJson();
+        workspaceView = { ...workspaceView, restorableOverlay: overlayKeptForSignIn(workspaceView.restorableOverlay, kept?.activeJob, kept?.basisChat) };
+      }
     } else dashboardOperation = restoredDashboardOperation();
     if (dashboardOperation) setDashboardLoadingState(true, dashboardOperationLoadingOptions(dashboardOperation));
     try {
@@ -24173,8 +24232,9 @@ async function boot() {
   }
   finishAuthenticationRecovery();
   if (state.activeJob) setDashboardLoadingState(false);
-  // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows (#209).
-  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type);
+  // Staff who signed in again during an analysis or a Re message stay on its quote, where its result or failure shows, and
+  // so do staff whose Re reply had arrived and waits for them (#209).
+  const resumesAnalysis = ["draft", "basis_chat"].includes(state.activeJob?.type) || basisChatReplyWaits(state.basisChat, state.activeJob);
   await resumeSavedJob();
   if (dashboardOperation && !state.activeJob) {
     const resumed = await resumeDashboardOperation(dashboardOperation);
