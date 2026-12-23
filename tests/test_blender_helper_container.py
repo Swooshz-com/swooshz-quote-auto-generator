@@ -475,12 +475,50 @@ class BlenderHelperContainerTests(unittest.TestCase):
         read = app_reads("blend", self.fixture("kept.blend"), answer)
         self.assertEqual((read.booth, read.sizes_trusted), (evidence.booth, True))
 
+    def assert_measured_as_exported(self, name, shapes):
+        """Converts the file with no note; every object's size is the one its part has in the .glb, which holds as
+        many shapes as given. Returns the sizes."""
+        answer, evidence = self.quick(name)
+        facts = answer["facts"]
+        measured = {item["name"]: item["size"] for item in facts["objects"]}
+        with self.subTest("no note"):
+            self.assertEqual(facts["notes"], [])
+        with self.subTest("each part is measured as it is exported"):
+            self.assertEqual({f"comp__{part.index}__{part.type}" for part in evidence.parts}, set(measured))
+            for part in evidence.parts:
+                self.assert_sizes((part.width, part.depth, part.height), measured[f"comp__{part.index}__{part.type}"],
+                                  part.type)
+            self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), shapes)
+        with self.subTest("the app takes it"):
+            self.assertEqual(app_reads("blend", self.fixture(name), answer).booth, evidence.booth)
+        return measured
+
+    def test_texts_and_curves_in_placed_copies_are_counted_once(self):
+        # Blender lists such a copy twice, as the text or curve and as its mesh; the .glb holds it once. A line without
+        # thickness and hair switched off for rendering are not drawn, so nothing is missing without them.
+        measured = self.assert_measured_as_exported("outlined.blend", shapes=2 + 4 + 3 + 3 + 1)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__70__board", "comp__71__names",
+                                         "comp__72__rope", "comp__73__brush"})
+        self.assert_sizes(measured["comp__72__rope"], (1.1, 0.1, 0.1))
+
+    def test_objects_that_place_their_child_are_measured_as_they_render(self):
+        # The child shows only as the copies, never as itself; the object's own shape shows only when it renders.
+        measured = self.assert_measured_as_exported("instancers.blend", shapes=2 + (1 + 8) + 1 + (1 + 1))
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__80__cube", "comp__82__lamps",
+                                         "comp__84__tray"})
+        self.assert_sizes(measured["comp__80__cube"], (1.1, 1.1, 1.1))
+        self.assert_sizes(measured["comp__82__lamps"], (0.2, 0.2, 0.2))
+        self.assert_sizes(measured["comp__84__tray"], (1.0, 0.8, 0.2))
+
     def test_shapes_that_cannot_be_added_are_noted(self):
-        for what in ("hair", "points", "smoke", "strands", "nodes_in_a_copy", "only_nodes_in_a_copy"):
+        for what in ("hair", "points", "smoke", "strands", "nodes_in_a_copy", "only_nodes_in_a_copy",
+                     "line_nodes_in_a_copy", "crowd"):
             with self.subTest(what):
                 name = f"missing_{what}.blend"
                 answer, _ = self.quick(name)
                 self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
+                if what == "crowd":  # 10,001 copies: the first 10,000 are added
+                    self.assertEqual(shapes_in(base64.b64decode(answer["glb"])), 2 + 10_000)
                 if what == "points":  # it changes the overall size: staff are told what to send instead
                     with self.assertRaises(IntakeRefused) as caught:
                         app_reads("blend", self.fixture(name), answer)

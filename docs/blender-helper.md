@@ -40,11 +40,13 @@ the placed collection. Blender's exporter does not do this itself, so `convert.p
 extension point, and the conversion fails if the exporter never calls it. Loose points, loose edges and lines without thickness are not
 drawn, so they are not measured.
 
-Blender's exporter also leaves out metaballs and the copies that Geometry Nodes or particles place. The helper adds
-them to the `.glb` under the object they belong to, up to 10,000 of them. What it cannot add (hair, point clouds,
-volumes, particle strands, and the same copies and metaballs inside a placed collection) still shows in the pictures
+Blender's exporter also leaves out metaballs and the copies that Geometry Nodes place. The helper adds them to the
+`.glb` under the object they belong to, up to 10,000 of them. Copies placed by particles, or on an object's corners or
+faces, are written by the exporter itself and are not added again. What the helper cannot add (hair, point clouds,
+volumes, particle strands, and copies of any of these kinds made inside a placed collection) still shows in the pictures
 and counts in the measurements; the helper compares what the scene draws with what it exported, shape by shape, and
-notes `parts_missing` when anything is short.
+notes `parts_missing` when anything is short. Blender never draws a metaball inside a placed collection, so one there is
+neither measured nor noted.
 
 The app compares the overall size in the facts with the one it reads from the `.glb`: when a side differs by more
 than 1 cm and more than 1%, it refuses the answer (`model_incomplete`, cause `answer_size`) instead of using either,

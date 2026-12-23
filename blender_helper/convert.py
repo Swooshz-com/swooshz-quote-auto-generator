@@ -55,9 +55,10 @@ TEXT_LIMIT = 120
 OUTLINED = {"CURVE", "SURFACE", "FONT"}
 GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME"}
 # What Blender's exporter makes a mesh of by itself. It leaves out the other shapes, and copies placed by Geometry
-# Nodes or particles.
+# Nodes; the copies particles, vertices or faces place it writes itself, unless they are inside a placed collection.
 EXPORTED = {"MESH", "CURVE", "SURFACE", "FONT"}
-# Kinds Blender draws as a mesh it lists apart from the object, as one of the object's own copies.
+# Kinds Blender draws as a mesh it lists apart from the object, as one of the object's own copies. It does so wherever
+# the object stands: in the scene, or as a copy in a placed collection or a row made by Geometry Nodes.
 MESHED_LATER = OUTLINED | {"META"}
 # The copy number Blender gives that mesh: the first of the object's own, one level deep (object_dupli.cc).
 OWN_SHAPE = (0, 2**31 - 1)
@@ -218,12 +219,10 @@ class Drawn:
             self.boxes[owner.name] = union(self.boxes.get(owner.name), box)
             if obj.type == "MESH":
                 self.triangles += len(obj.data.loop_triangles)
-            if not instance.is_instance:
-                if obj.type not in MESHED_LATER:
-                    self.shapes[owner, drawn] += 1
-                continue
+            if obj.type in MESHED_LATER:
+                continue  # counted once, at its mesh
             self.shapes[owner, drawn] += 1
-            if obj.type != "MESH" or owner.is_instancer:
+            if not instance.is_instance or obj.type != "MESH" or owner.is_instancer:
                 continue  # the exporter places the copies of an instancer itself
             if drawn == owner and owner.type in EXPORTED and tuple(instance.persistent_id[:2]) == OWN_SHAPE:
                 continue  # a curve or text's own shape, which the exporter takes
@@ -247,8 +246,10 @@ def box_size(box, metres):
 
 
 def has_strands(obj):
-    return any(system.settings.type == "HAIR" and system.settings.render_type == "PATH"
-               for system in obj.particle_systems)
+    """Whether the object has particle hair drawn as strands; none is drawn when its modifier is off for rendering."""
+    systems = [modifier.particle_system.settings for modifier in obj.modifiers
+               if modifier.type == "PARTICLE_SYSTEM" and modifier.show_render]
+    return any(settings.type == "HAIR" and settings.render_type == "PATH" for settings in systems)
 
 
 def drawn_corners(obj, depsgraph):
@@ -317,6 +318,7 @@ class ExportAsDrawn:
         self._drawn = drawn
         self._to_metres = Matrix.Scale(metres, 4)
         self._exported = Counter()  # counted like Drawn.shapes
+        self._faces = {}  # object: whether it has faces of its own
         self._inside = {}
         self._family = None
 
@@ -343,7 +345,7 @@ class ExportAsDrawn:
             node.keep_tag = node.keep_tag and thing in inside
             found.add(thing)
         placed_by = owner or thing
-        if node.keep_tag and node.blender_type == node.OBJECT and not node.force_as_empty and has_own_faces(thing):
+        if node.keep_tag and node.blender_type == node.OBJECT and not node.force_as_empty and self._has_faces(thing):
             self._exported[placed_by, thing] += 1
         within, moved = None, shift
         if node.blender_type == node.INST_COLLECTION and thing.instance_collection:
@@ -389,6 +391,15 @@ class ExportAsDrawn:
             tree.recursive_filter_tag(node.children[-1], True)
             self._mark(tree, node.children[-1], owner, inside, set())
 
+    def _has_faces(self, thing):
+        """Whether the exporter makes a mesh with faces of this object itself, judged as Drawn does; one that only
+        places copies, or a line without thickness, has none."""
+        if thing not in self._faces:
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            self._faces[thing] = (thing.type in EXPORTED
+                                  and bool(drawn_corners(thing.evaluated_get(depsgraph), depsgraph)))
+        return self._faces[thing]
+
     def _children(self):
         """Every object's children, as the exporter's own tree lists them."""
         if self._family is None:
@@ -408,13 +419,6 @@ class ExportAsDrawn:
                     parts |= self._drawn_in(child)
             self._inside[key] = parts
         return self._inside[key]
-
-
-def has_own_faces(obj):
-    """Whether the exporter makes a mesh of this object itself; one that only places copies has no faces."""
-    if obj.type != "MESH":
-        return obj.type in EXPORTED
-    return len(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.polygons) > 0
 
 
 def export_glb(out, drawn, metres):
