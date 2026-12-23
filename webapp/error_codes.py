@@ -63,6 +63,7 @@ REASON_CODES = MappingProxyType({
     "quote_details_missing": "NEEDS_INPUT",
     "known_details_invalid": "NEEDS_INPUT",
     "exchange_rate_invalid": "NEEDS_INPUT",
+    "quote_rows_over_limit": "NEEDS_INPUT",
     "pricing_selection_invalid": "NEEDS_INPUT",
     "generation_validation_failed": "NEEDS_INPUT",
     "pricing_reference_invalid": "PRICING_REFERENCE_UNAVAILABLE",

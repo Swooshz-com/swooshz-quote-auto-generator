@@ -140,6 +140,7 @@ from webapp.quote_api_auth import (
     flag_enabled, quote_operation,
 )
 from webapp import error_codes
+from webapp.api_catalogue import API_LIMITS
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
 from webapp import model_intake, picture_body, trade_know_how
@@ -25893,10 +25894,26 @@ PRICING_ANALYSIS_SEAL_MAC_RE = re.compile(r"v1\.[A-Za-z0-9_-]{43}")
 PRICING_ANALYSIS_ID_RE = re.compile(r"analysis-[a-f0-9]{24}")
 # Local single-user mode has no configured secret; seals there last for this process only.
 PRICING_ANALYSIS_SEAL_LOCAL_KEY = secrets.token_bytes(32)
-PRICING_LEDGER_MAX_ROWS = 400
-PRICING_LEDGER_MAX_ANALYSES = 20
+# The most rows a saved quote can hold, lines left out on Quote Basis included. A longer quote is refused with
+# quote_row_limit_message, never cut. Chosen from measurement: a longer one is close to or over the size limit of one
+# Excel request (MAX_FORENSIC_REQUEST_EVIDENCE_BYTES).
+QUOTE_MAX_ROWS = 400
+# The lists of a saved draft that hold the quote's rows, and every list with one entry a row or line, wherever they
+# are in the draft. They are kept whole; any other list keeps its first QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS entries.
+QUOTE_DRAFT_ROW_LISTS = ("lineItems", "outputRows")
+QUOTE_DRAFT_PER_ROW_LISTS = frozenset({
+    *QUOTE_DRAFT_ROW_LISTS, "originalOutputRows", "output_rows", "line_items", "pricingMatches", "copied_matches",
+    "rows", "confirmedRows", "lines", "out", "again",  # heldOutput; rows is also the analysis seal's
+    "line_ids", "notes",  # a finding's lines, and a booth resize's lines with a note for each count of them
+})
 QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS = 200
-PRICING_ANALYSIS_SEAL_MAX_ROWS = QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
+# The ledger also keeps the rows of earlier analyses, so it has room for more than the quote's own.
+PRICING_LEDGER_MAX_ROWS = 2 * QUOTE_MAX_ROWS
+PRICING_LEDGER_MAX_ANALYSES = 20
+# An analysis can have more lines than a quote can save; it is sealed up to the Quotation API's own line limit.
+PRICING_ANALYSIS_SEAL_MAX_ROWS = API_LIMITS["basis_lines"]
+# The most lines or rows one pricing-selections or line-decisions request can name.
+PRICING_REQUEST_MAX_ENTRIES = 200
 PRICING_SELECTION_MAX = 100
 BASIS_LINES_UNDECIDED_MESSAGE = "Resolve all review lines before confirming quotation basis."
 PRICING_SELECTION_STALE_MESSAGE = "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again."
@@ -26412,6 +26429,10 @@ def apply_pricing_ledger_save(
     precondition: QuoteDraftPrecondition | None = None,
 ) -> None:
     """Hook for every save that writes a draft: the persisted ledger follows the saved draft."""
+    over_limit = quote_row_limit_message(metadata.get("draft_state"))
+    if over_limit:
+        # The routes refuse this before they start; nothing is written here either.
+        raise ValueError(over_limit)
     if isinstance(precondition, PricingSelectionDraft):
         metadata["pricing_ledger"] = precondition.ledger
         for row in metadata["draft_state"].get("lineItems", []):
@@ -26686,7 +26707,7 @@ def require_confirmable_basis(
 
 
 def pricing_selection_requests(value: Any) -> list[dict[str, Any]] | None:
-    if not isinstance(value, list) or not 1 <= len(value) <= QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS:
+    if not isinstance(value, list) or not 1 <= len(value) <= PRICING_REQUEST_MAX_ENTRIES:
         return None
     requests = []
     seen: set[str] = set()
@@ -27194,7 +27215,7 @@ def quote_line_decision_request(payload: Any) -> dict[str, Any] | None:
     if (not session_id or session_id != payload["session_id"]
             or not isinstance(version, str) or not re.fullmatch(r"[0-9a-f]{64}", version)
             or not isinstance(lines, list) or not isinstance(rows, list) or not (lines or rows)
-            or len(lines) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS or len(rows) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
+            or len(lines) > PRICING_REQUEST_MAX_ENTRIES or len(rows) > PRICING_REQUEST_MAX_ENTRIES
             or not isinstance(draft, dict)):
         return None
     line_keys = {"section_id", "id", "source_line_item_id", "tag"}
@@ -27433,7 +27454,7 @@ def apply_pricing_selections(
             patch = quote_session_patch_payload(payload)
             if not isinstance(patch.get("draft_state"), dict) or "draft_files" in patch:
                 raise PricingSelectionConflict([], public_pricing_ledger(existing))
-            if reinclude and any(not isinstance(rows, list) or len(rows) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
+            if reinclude and any(not isinstance(rows, list) or len(rows) > QUOTE_MAX_ROWS
                                  for rows in (patch["draft_state"].get("lineItems"), payload.get("line_items"))):
                 raise ValueError("Pricing selection draft has invalid line items.")
             draft = quote_session_draft_state(patch)
@@ -27500,7 +27521,7 @@ def copied_pricing_offers(payload: dict[str, Any], auth_session: dict[str, Any] 
         return {}
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
     source_id = safe_quote_session_id(request.get("session_id"), "")
-    rows = [row for row in request["line_items"][:QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS] if pricing_deferral_receipt_of(row)]
+    rows = [row for row in request["line_items"][:PRICING_ANALYSIS_SEAL_MAX_ROWS] if pricing_deferral_receipt_of(row)]
     if not rows or not source_id or source_id == safe_quote_session_id(session.get("session_id"), ""):
         return {}
     source_scope = quote_session_storage_for_auth_session(auth_session).quote_session_pricing_scope(source_id)
@@ -29339,6 +29360,16 @@ def draft_pdf_limit_diagnostics(references, pdf_wait: PdfiumWait | None = None) 
         "pdf_page_count_complete": complete, "pdf_page_limit": MAX_DRAFT_PDF_PAGES,
         "pdf_byte_limit": MAX_PDF_BYTES, "source_byte_limit": MAX_DRAFT_SOURCE_BYTES,
     }
+
+
+def quote_row_limit_message(*drafts: Any) -> str:
+    """Why a quote with these drafts cannot be saved or made into an Excel: it has too many rows. Else empty."""
+    count = max((len(draft[name]) for draft in drafts if isinstance(draft, dict)
+                 for name in QUOTE_DRAFT_ROW_LISTS if isinstance(draft.get(name), list)), default=0)
+    if count <= QUOTE_MAX_ROWS:
+        return ""
+    return (f"A quote can hold up to {QUOTE_MAX_ROWS} rows, counting lines left out on Quote Basis. "
+            f"This one has {count}. Split it into two quotes.")
 
 
 def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], frozenset[str]]) -> str:
@@ -32192,7 +32223,8 @@ def canonicalize_primary_order_fields(value: Any) -> Any:
     return canonicalize_order_fields(value, PRIMARY_ORDER_FIELDS)
 
 
-def quote_session_draft_state_value(value: Any, depth: int = 0) -> Any:
+def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool = False) -> Any:
+    """A draft value as it is saved and compared. per_row: a list with an entry a row or line, never cut."""
     if depth > 8:
         return None
     if isinstance(value, bool) or value is None:
@@ -32202,7 +32234,10 @@ def quote_session_draft_state_value(value: Any, depth: int = 0) -> Any:
     if isinstance(value, str):
         return dashboard_safe_text(value, 5000)
     if isinstance(value, list):
-        return [quote_session_draft_state_value(item, depth + 1) for item in value[:QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS]]
+        if per_row and len(value) > AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS:
+            raise ValueError("Draft state has too many rows or lines.")
+        kept = value if per_row else value[:QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS]
+        return [quote_session_draft_state_value(item, depth + 1) for item in kept]
     if isinstance(value, dict):
         sanitized: dict[str, Any] = {}
         seen_keys: set[str] = set()
@@ -32238,7 +32273,8 @@ def quote_session_draft_state_value(value: Any, depth: int = 0) -> Any:
                     {"quote_basis_sections": raw_value}
                 )
                 continue
-            sanitized[key] = quote_session_draft_state_value(raw_value, depth + 1)
+            sanitized[key] = quote_session_draft_state_value(
+                raw_value, depth + 1, per_row=key in QUOTE_DRAFT_PER_ROW_LISTS)
         return sanitized
     return dashboard_safe_text(value, 5000)
 
@@ -38852,7 +38888,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
-            if self.refuse_save_over_page_limit(job_payload):
+            # An analysis or a chat message saves no rows, so a quote with too many can still be analysed again.
+            saves_rows = job_type.strip().lower() in {"generate", "generate_pdf"}
+            if self.refuse_save_over_limit(job_payload, saves_rows=saves_rows):
                 return
             try:
                 result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"))
@@ -38924,7 +38962,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 storage = self.current_quote_session_storage()
                 if storage is None:
                     return
-                if self.refuse_save_over_page_limit(payload):
+                if self.refuse_save_over_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
                 append_runtime_telemetry(
@@ -39094,7 +39132,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
                 return
-            if self.refuse_save_over_page_limit(payload):
+            if self.refuse_save_over_limit(payload):
                 return
             payload = dict(payload)
             payload.pop("_generation_run_id", None)
@@ -39405,7 +39443,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "blocked", "reason_code": "pricing_selection_invalid",
                             "errors": ["Pricing selection request is invalid."]}, status=400)
             return
-        if self.refuse_save_over_page_limit(payload):
+        if self.refuse_save_over_limit(payload):
             return
         # A damaged selected pack fails closed with a support reference (#375).
         try:
@@ -39544,8 +39582,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         quote_ids = {safe_quote_session_id(patch.get(name), "") for name in ("session_id", "copied_from_session_id")}
         return frozenset().union(*(storage.quote_session_file_checksums(quote_id) for quote_id in quote_ids if quote_id))
 
-    def refuse_save_over_page_limit(self, payload: dict[str, Any]) -> bool:
-        """Answer a request whose quote save would add PDFs over the page limit; True when it was answered."""
+    def refuse_save_over_limit(self, payload: dict[str, Any], *, saves_rows: bool = True) -> bool:
+        """Answer a request whose quote save has too many rows, or would add PDFs over the page limit; True when it
+        was answered."""
+        if saves_rows:
+            message = quote_row_limit_message(payload.get("draft_state"), quote_session_patch_source(payload).get("draft_state"))
+            if message:
+                self.send_json({"status": "blocked", "errors": [message], "limit_message": message,
+                                "reason_code": "quote_rows_over_limit"}, status=413)
+                return True
         try:
             message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
         except SqagStorageAccessError as exc:
