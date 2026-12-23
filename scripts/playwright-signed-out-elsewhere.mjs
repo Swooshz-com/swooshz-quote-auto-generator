@@ -84,19 +84,17 @@ async function samePerson() {
     return { ok: pressed.signedOut && ends === "sign-in form" && saved === CHANGED && shown === CHANGED, detail: { pressed, ends, saved, shown } };
   });
 
-  // The picture is only in this browser's file store until the next sign-in.
+  // The picture is only in this browser's file store until the next sign-in. The server refuses the save that carries it
+  // without reading it, so the page may see a cut connection instead of the refusal.
   await testCase("aPictureAddedAfterItIsKept", async (page) => {
     const { id, other } = await twoWindows(page);
     await run.openPanel(page, "images");
     await signOutIn(other);
-    // The server ends the connection of a refused save this large before the page reads its refusal: given here in full.
-    await page.route(SAVES, onlyPosts(json(401, { status: "auth_required" })));
     const buffer = await run.png(page, 320, 200);
     await page.locator("#imageInput").setInputFiles({ name: "added-later.png", mimeType: "image/png", buffer });
     await page.locator("#fileList .file-item").nth(1).waitFor({ state: "visible" });
     await page.locator('button[data-side-panel="customer"]').first().click();
     const ends = await reachesSignIn(page);
-    await page.unroute(SAVES);
     await signInAt(page);
     await settled(page);
     await run.openDashboardQuote(page, id);

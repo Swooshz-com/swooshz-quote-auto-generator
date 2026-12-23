@@ -18144,6 +18144,13 @@ async function postJson(url, payload, options = {}) {
     response = await fetchPostJsonResponse(url, payload, options);
   } catch (error) {
     if (!requestIsCurrent()) return superseded();
+    // A signed-out request is refused before its body is read, which cuts off a large one, such as a save with a new
+    // picture, before the refusal arrives. A small request tells, and starts the sign-in recovery.
+    if (state.authRequired && !state.isPageUnloading) {
+      const session = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(5000) });
+      if (session.status === 401) return session;
+      if (!requestIsCurrent()) return superseded();
+    }
     return postJsonFetchFailure(url, error);
   }
 
