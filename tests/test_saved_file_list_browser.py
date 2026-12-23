@@ -39,6 +39,8 @@ CHECKS = {
         'aReadThatNeverEndsDoesNotHoldTheSave',
         'aLateAnswerIsStillUsed',
         'aReadSlowerThanItsLimitStillSaves',
+        'aSlowQuoteDoesNotSlowTheNext',
+        'largeFilesOpenWithoutStoppingThePage',
         'aSameSizeReplacementIsNotShownElsewhere',
     ),
 }

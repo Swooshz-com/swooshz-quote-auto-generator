@@ -335,7 +335,7 @@ const state = {
   outputSortMode: "pricing_reference",
   analysisFindings: [],
   blockingClarificationQuestions: [],
-  // The reference files the open clarification questions were asked about.
+  // The reference files the open clarification questions were asked about: cleared with them.
   clarificationFileSignature: "",
   boothDimensions: { ...DEFAULT_BOOTH_DIMENSIONS },
   // Known details booth size the AI read: a proposal staff Apply or Discard, and their last decision.
@@ -2027,7 +2027,11 @@ function dataUrlBytes(dataUrl = "") {
   try {
     if (/;base64(?:;|$)/i.test(metadata)) {
       const binary = window.atob ? window.atob(payload) : atob(payload);
-      return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      // A plain loop: Uint8Array.from with a function takes about 15 times as long, which stopped the page for seconds
+      // on a quote with large files.
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      return bytes;
     }
     return new TextEncoder().encode(decodeURIComponent(payload));
   } catch {
@@ -2061,9 +2065,11 @@ async function ensureContentFingerprint(entry = {}) {
 
 // The server's answer lists a quote's files without a fingerprint of their content. Each gets one from its own content
 // before it is matched with the files the draft names, so another file of the same name, type and size never takes its
-// content (PR 568 G2 L4).
-function fingerprintedServerFiles(files = []) {
-  return Promise.all(files.filter(isPlainObject).map(ensureContentFingerprint));
+// content (PR 568 G2 L4). One file at a time, so the page answers between large files and holds the bytes of one only.
+async function fingerprintedServerFiles(files = []) {
+  const fingerprinted = [];
+  for (const file of files.filter(isPlainObject)) fingerprinted.push(await ensureContentFingerprint(file));
+  return fingerprinted;
 }
 
 function referenceFileDependencyKey(image = {}) {
@@ -5420,11 +5426,12 @@ class DraftFileContents {
   // A save waits saveWaitMs for the server's files, then goes on without them. One read may take readLimitMs, so a large
   // quote on a slow connection still gets its files after the save that asked for them. Each read stopped at its limit
   // gives the next one twice as long, up to eight times, so a server slower than the limit still answers one (PR 568 G2 L6).
+  // The next quote starts at the first limit again.
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
   constructor({ saveWaitMs = 8000, readLimitMs = 60000, onLateAnswer = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
-    this.slowReads = 0;
+    this.slowReads = { sessionId: "", count: 0 };
     this.onLateAnswer = onLateAnswer;
     // The file list the server holds for a quote: the one record of what is saved. Whether a change is still owed is
     // always the page's files compared with it, whatever answered first. files: without their content, or null when this
@@ -5605,10 +5612,11 @@ class DraftFileContents {
 
   async askServer(sessionId) {
     const known = this.server;
-    const signal = AbortSignal.timeout(this.readLimitMs * 2 ** Math.min(this.slowReads, 3));
+    const slowReads = this.slowReads.sessionId === sessionId ? this.slowReads.count : 0;
+    const signal = AbortSignal.timeout(this.readLimitMs * 2 ** Math.min(slowReads, 3));
     const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
       { persistSession: false, sessionId, expectedStatus: 404, signal });
-    this.slowReads = signal.aborted ? this.slowReads + 1 : 0;
+    this.slowReads = { sessionId, count: signal.aborted ? slowReads + 1 : 0 };
     // Another quote was opened, or this one's files were saved or read again meanwhile: the answer is out of date.
     if (safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || this.server !== known) return false;
     // Only the app's own "Not found" says the server has no such quote; a web proxy's 404 says nothing about it. Neither
@@ -11430,6 +11438,7 @@ function clearGeneratedQuoteState() {
   state.outputRevision = 0;
   state.analysisFindings = [];
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.basisConfirmed = false;
   state.aiFailed = false;
   state.draftSource = "";
@@ -17450,6 +17459,7 @@ function resetQuoteBasisToOriginal() {
   state.outputErrors = [];
   state.analysisFindings = Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [];
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.basisConfirmed = false;
   setDownloadFiles([]);
   clearPricingReviewMessages();
@@ -21339,6 +21349,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   const holdsWork = state.lineItems.length > 0 || (state.blockingClarificationQuestions || []).length > 0;
   if (aiFailed && !holdsWork) {
     state.blockingClarificationQuestions = [];
+    state.clarificationFileSignature = "";
     state.analysisFindings = data.analysis_findings || [];
     state.lastAnalysisMode = resultMode;
     showAiFailedDraftState(data);
@@ -21353,6 +21364,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
     return;
   }
   state.blockingClarificationQuestions = [];
+  state.clarificationFileSignature = "";
   state.analysisFindings = data.analysis_findings || [];
   applyAnalysedDraft(data);
   state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);

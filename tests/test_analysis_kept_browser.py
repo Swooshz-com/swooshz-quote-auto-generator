@@ -18,6 +18,8 @@ CHECKS = (
     'questionsOnlyNextAsksNothing:openedElsewhere',
     'questionsOnlyNextAsksNothing:reAnalysedWithAnAddedFile',
     'questionsOnlyNextAsksNothing:fileAddedIsAsked',
+    'questionsFileListStaysWithThem:nextQuote',
+    'questionsFileListStaysWithThem:answered',
     'signInKeepsTheAnalysis:whileItRuns',
     'signInKeepsTheAnalysis:refreshedPage',
     'signInKeepsTheAnalysis:failedMeanwhile',

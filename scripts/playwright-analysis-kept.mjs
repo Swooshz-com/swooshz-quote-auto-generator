@@ -143,6 +143,38 @@ async function keptAnalysis() {
     const step = await nextFrom(page, "customer");
     return { ok: step.asked === "Apply changed reference files?" && step.questions === 1, detail: { step } };
   });
+
+  // The list of files the questions were asked about is saved with its quote only while they are open: neither the next
+  // quote in this tab nor the same quote once they are answered has it (PR 688 G2 L2).
+  const savedList = async (page) => {
+    await settled(page);
+    const quote = await page.evaluate(() => state.quoteSessionId);
+    const saved = (await (await page.request.get(`${run.server.baseUrl}/api/quote-sessions/${quote}`)).json()).quote_session;
+    return { quote, questions: saved.draft_state.blockingClarificationQuestions.length, list: saved.draft_state.clarificationFileSignature };
+  };
+  await testCase("questionsFileListStaysWithThem:nextQuote", async (page) => {
+    await cases.askQuestions(page);
+    const asked = await savedList(page);
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 60000 });
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageIntake").waitFor({ state: "visible" });
+    await page.locator("#imageInput").setInputFiles({ name: "next-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#sideNextButton").click();
+    await page.locator("#clientNameEditor").fill("Next Synthetic Customer");
+    await page.waitForFunction(() => state.quoteSessionId && state.pricingDraftVersion !== "create", null, { timeout: 30000 });
+    const next = await savedList(page);
+    return { ok: asked.questions === 1 && asked.list.includes(":sha256:") && next.quote !== asked.quote && next.questions === 0 && next.list === "", detail: { asked, next } };
+  });
+  await testCase("questionsFileListStaysWithThem:answered", async (page) => {
+    await cases.askQuestions(page);
+    const asked = await savedList(page);
+    await cases.answerQuestions(page, "1 metre");
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 });
+    const after = await savedList(page);
+    return { ok: asked.list.includes(":sha256:") && after.quote === asked.quote && after.questions === 0 && after.list === "", detail: { asked, after } };
+  }, { expectedStarts: 2 });
 }
 
 const signInAgain = async (page, ...account) => {

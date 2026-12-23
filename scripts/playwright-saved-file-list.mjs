@@ -684,6 +684,85 @@ try {
       && same(out.server, [...original, "new-render.png=new-render"]), out);
   }));
 
+  // The longer time is for the quote whose reads were stopped: the next quote opened in this tab starts at the first limit
+  // again. Its answer came without its file list, so its save asks for the files too. The limits are shortened here.
+  await scenarioStep("aSlowQuoteDoesNotSlowTheNext", () => inBrowser(async (page) => {
+    await refreshWithoutFiles(page, { lost: allLost, reads: 1 });
+    await page.evaluate(() => {
+      draftFileContents.readLimitMs = 300;
+      draftFileContents.saveWaitMs = 100;
+      window.readLimits = [];
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (limit) => { window.readLimits.push(limit); return timeout(limit); };
+    });
+    const neverAnswered = (route) => (route.request().method() === "GET" ? undefined : route.fallback());
+    await page.route(oneQuote, neverAnswered);
+    const limitsAfter = async (title) => {
+      await page.evaluate(() => { window.readLimits = []; });
+      await saveTitle(page, title);
+      await page.waitForFunction(() => window.readLimits.length && !draftFileContents.reading && !appIsBusy(), null, { timeout: 30000 });
+      return page.evaluate(() => window.readLimits);
+    };
+    const out = result.nextQuoteLimit = { first: [...await limitsAfter("Synthetic slow one"), ...await limitsAfter("Synthetic slow two")] };
+    await toDashboard(page);
+    const next = "**/api/quote-sessions/" + otherQuote;
+    let opened = false;
+    await page.route(next, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (opened) return undefined;
+      opened = true;
+      const response = await route.fetch();
+      const body = await response.json();
+      delete body.quote_session.draft_files;
+      return route.fulfill({ response, json: body });
+    });
+    await run.openDashboardQuote(page, otherQuote);
+    out.next = await limitsAfter("Synthetic next quote");
+    check("aSlowQuoteDoesNotSlowTheNext", Math.max(...out.first) > 300 && out.next[0] === 300, out);
+  }));
+
+  // PR 688 G2 L1: a quote's large files are fingerprinted as it opens without stopping the page. Their text is never walked
+  // one character object at a time (about 15 times slower than reading its character codes), and one file is done before
+  // the next starts, so the page answers in between and holds one file's bytes at a time. Counted, not timed, so a busy
+  // computer changes nothing. The fingerprints are the ones Node works out from the files themselves.
+  await scenarioStep("largeFilesOpenWithoutStoppingThePage", () => inBrowser(async (page) => {
+    await run.openDashboardQuote(page, quote);
+    await stepTab(page, "images");
+    const files = [];
+    for (const [name, seed] of [["large-one", 61], ["large-two", 62]]) {
+      const file = await picture(page, name, seed, 1100, 900);
+      files.push(file);
+      await page.locator("#imageInput").setInputFiles(file);
+      await page.waitForFunction((name) => state.images.some((image) => image.name === name) && !appIsBusy(), file.name, { timeout: 30000 });
+    }
+    await toDashboard(page);
+    const other = await run.signedInPage();
+    await idle(other);
+    await other.evaluate(() => {
+      const large = 100000;
+      const work = window.fileWork = { walked: 0, digests: 0, running: 0, atOnce: 0 };
+      const walk = String.prototype[Symbol.iterator];
+      Object.defineProperty(String.prototype, Symbol.iterator, { configurable: true, writable: true,
+        value() { if (this.length > large) work.walked += 1; return walk.call(this); } });
+      const { digest } = SubtleCrypto.prototype;
+      SubtleCrypto.prototype.digest = async function counted(algorithm, data) {
+        if (data.byteLength <= large) return digest.call(this, algorithm, data);
+        work.digests += 1;
+        work.running += 1;
+        work.atOnce = Math.max(work.atOnce, work.running);
+        try { return await digest.call(this, algorithm, data); } finally { work.running -= 1; }
+      };
+    });
+    await run.openDashboardQuote(other, quote);
+    const seen = await other.evaluate(() => ({ work: window.fileWork,
+      prints: Object.fromEntries(state.images.map((image) => [image.name, image.content_fingerprint])) }));
+    await other.context().close();
+    const expected = Object.fromEntries(files.map((file) => [file.name, "sha256:" + crypto.createHash("sha256").update(file.buffer).digest("hex")]));
+    const out = result.largeFiles = { sizes: files.map((file) => file.buffer.length), ...seen, expected };
+    check("largeFilesOpenWithoutStoppingThePage", out.sizes.every((size) => size > 1000000) && seen.work.walked === 0 && seen.work.digests >= 2
+      && seen.work.atOnce === 1 && files.every((file) => seen.prints[file.name] === expected[file.name]), out);
+  }));
+
   // PR 568 G2 L4: a file replaced by another of the same name, type and byte size while the change is owed. Another
   // computer that opens or duplicates the quote meanwhile never shows or saves the old file's content under it.
   const sameSizeAs = (target, file, name) => {
