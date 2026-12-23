@@ -28345,9 +28345,10 @@ def rescaled_footprint_text(
     size_led = opened.startswith(WRITTEN_SIZE_MARK) or not prefix and text != value and opened.startswith(f"{format_dimension(new_area)} sqm")
     said = booth_size_said_once(f"{lead} {words}".strip() if prefix else words, new_size, new_area)
     said = booth_size_start_without_a_loose_joiner(said, new_size, new_area, size_led=size_led)
-    # Which words Apply may hide: none that the drafted line shows. Beside the item's name a line shows its other words where
-    # a size, with nothing but size words after it, stands in front of that name. The server takes "96 sqm" off the start as
-    # the count, so where a word or number stays between it and the name ("w/ 5mm", "W/D") the size stays, in brackets.
+    # Which words Apply may hide: none, for a letter or word it leaves in front of the item's name. Beside that name a line
+    # shows its other words where a size, with nothing but size words after it, stands in front. The server takes "96 sqm"
+    # off the start as the count, so where a word or number stays between it and the name ("w/ 5mm", "W/D") the size stays,
+    # in brackets. (A line whose words refuse its item's match is another matter: catalog_usage_detail decides there.)
     own = own_catalog_name_pattern(names) if size_led else ""
     between = re.match(rf"({re.escape(format_dimension(new_area))} sqm)(\W.*?)(?<!\w){own}", said, re.IGNORECASE) if own else None
     if between and re.search(r"\w", between.group(2)) and states_only_a_size(f"{between.group(1)}{between.group(2)}"):
