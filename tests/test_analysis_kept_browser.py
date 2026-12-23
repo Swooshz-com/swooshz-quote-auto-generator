@@ -15,6 +15,7 @@ CHECKS = (
     'refreshKeepsAJobItCannotCompare:fileNotToldApart',
     'questionsOnlyNextAsksNothing:sameTab',
     'questionsOnlyNextAsksNothing:refreshed',
+    'questionsOnlyNextAsksNothing:openedElsewhere',
     'questionsOnlyNextAsksNothing:reAnalysedWithAnAddedFile',
     'questionsOnlyNextAsksNothing:fileAddedIsAsked',
     'signInKeepsTheAnalysis:whileItRuns',

@@ -85,8 +85,8 @@ async function keptAnalysis() {
     });
   }
 
-  // Only questions so far: Next from Customer and from Quote Company moves on and keeps them, also after a refresh, as
-  // no file changed. A file added since is asked about first.
+  // Only questions so far: Next from Customer and from Quote Company moves on and keeps them, also after a refresh and
+  // on another computer, as no file changed. A file added since is asked about first.
   const nextFrom = async (page, panel) => {
     await run.openPanel(page, panel);
     await page.locator("#sideNextButton").click();
@@ -98,10 +98,19 @@ async function keptAnalysis() {
     if (!await page.locator("#analysisConfirmModal").isHidden()) await page.keyboard.press("Escape");
     return seen;
   };
-  for (const refresh of [false, true]) {
-    await testCase(`questionsOnlyNextAsksNothing:${refresh ? "refreshed" : "sameTab"}`, async (page) => {
+  for (const where of ["sameTab", "refreshed", "openedElsewhere"]) {
+    await testCase(`questionsOnlyNextAsksNothing:${where}`, async (firstPage) => {
+      let page = firstPage;
       await cases.askQuestions(page);
-      if (refresh) {
+      if (where === "openedElsewhere") {
+        await run.openPanel(page, "customer");
+        await settled(page);
+        const quote = await page.evaluate(() => state.quoteSessionId);
+        page = await run.signedInPage();
+        await run.openDashboardQuote(page, quote);
+        await settled(page);
+      }
+      if (where === "refreshed") {
         await page.reload();
         await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.blockingClarificationQuestions.length, null, { timeout: 60000 });
         await settled(page);
@@ -109,6 +118,7 @@ async function keptAnalysis() {
       const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
       await settled(page);
       const after = await outcome(page);
+      if (page !== firstPage) await page.context().close();
       return { ok: steps.every((step) => !step.asked && step.questions === 1) && after.questions.length === 1, detail: { steps, after } };
     });
   }
