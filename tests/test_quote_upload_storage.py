@@ -109,6 +109,7 @@ class UploadCases:
     ctx_for = fixture.ServiceCases.ctx_for
     fill = fixture.ServiceCases.fill
     reset_quotas = fixture.ServiceCases.reset_quotas
+    set_workspace = fixture.ServiceCases.set_workspace
     admin_sql = fixture.ServiceCases.admin_sql
     request = fixture.ServiceCases.request
     job = fixture.ServiceCases.job
@@ -371,23 +372,78 @@ class UploadCases:
         return route.call(fixture.CALLERS["confirm"][2], "create", lambda context: self.service.create_from_uploads(
             context, idempotency_key=key, raw_body=create_body()))
 
+    def commit_fault(self, outcome):
+        """Service connections that lose the create's commit: "rollback" (it never landed) or "lost_reply" (it did)."""
+        transactions = 0
+
+        @contextmanager
+        def fault():
+            nonlocal transactions
+            transactions += 1
+            # The service's third transaction commits the request, job and receipt (the
+            # first looks up the receipt before any decode, the second reserves the upload).
+            target = transactions == 3
+            with self.runtime() as connection:
+                yield connection
+                if target and outcome == "rollback":
+                    raise TimeoutError("synthetic commit failure")
+            if target and outcome == "lost_reply":
+                raise TimeoutError("synthetic acknowledgement loss")
+        return fault
+
     def leave_stored_without_a_receipt(self, route, key):
-        """A create that reached a cap after its files were stored; the cap is gone again."""
+        """A create whose files were stored and whose commit outcome is unknown: its lease stands."""
+        self.reopen(service_connections=self.commit_fault("rollback"))
+        self.assertEqual(self.route_create(route, key), "CAPACITY_UNAVAILABLE")
+        self.reopen()
+
+    def fill_a_cap_during_the_put(self, **used):
+        """A tenant cap that fills while the files are being stored, after both early checks passed."""
         self.steady()
-        self.provider.hooks["PUT"] = lambda _: self.fill(
-            daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
-        self.assertEqual(self.route_create(route, key), "QUOTA_EXCEEDED")
+        self.provider.hooks["PUT"] = lambda _: self.fill(**used)
+
+    def free_the_cap(self):
         self.provider.hooks.clear()
         self.reset_quotas()
 
     def test_repeats_of_a_create_without_a_receipt_stop_at_the_address_limit(self):
-        # PR 666 G2 M1: each repeat decodes every file, then finds the first attempt's lease. No quota is charged.
+        # PR 666 G2 M1: each repeat decodes every file, then finds the first attempt's lease. No quota is
+        # charged, so the first call and its repeats all stay counted.
         route, decoded = RouteCalls(self, limit=3), self.decodes()
         self.leave_stored_without_a_receipt(route, "raced")
-        self.assertEqual([self.route_create(route, "raced") for _ in range(6)],
-                         ["CAPACITY_UNAVAILABLE"] * 3 + ["admission 429"] * 3)
-        self.assertEqual(decoded.call_count, 1 + 3)
+        self.assertEqual([self.route_create(route, "raced") for _ in range(5)],
+                         ["CAPACITY_UNAVAILABLE"] * 2 + ["admission 429"] * 3)
+        self.assertEqual(decoded.call_count, 1 + 2)
         self.assertEqual(self.counts(), (0, 0, 0))
+
+    def test_creates_capped_after_their_files_were_decoded_stop_at_the_address_limit(self):
+        # PR 666 G2 L6: the cap was free at the check before the decode and filled during the decode or the
+        # PUT. Such a create cost its decode, so it stays counted; one capped before any decode does not.
+        daily = fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT
+        real_decode = UploadEnvelope.decode
+        for stage, stored in (("decode", 0), ("put", 3)):
+            with self.subTest(stage=stage):
+                def decode(envelope):
+                    if stage == "decode":
+                        self.fill(daily=daily)
+                    return real_decode(envelope)
+
+                route, answers = RouteCalls(self, limit=3), []
+                with mock.patch.object(UploadEnvelope, "decode", autospec=True, side_effect=decode) as decoded:
+                    self.steady()
+                    self.fill(daily=daily)
+                    self.assertEqual([self.route_create(route, f"{stage}-early") for _ in range(4)],
+                                     ["QUOTA_EXCEEDED"] * 4)
+                    self.assertEqual((decoded.call_count, route.counted()), (0, 0))
+                    for number in range(5):
+                        self.free_the_cap()
+                        if stage == "put":
+                            self.fill_a_cap_during_the_put(daily=daily)
+                        answers.append(self.route_create(route, f"{stage}-{number}"))
+                    self.free_the_cap()
+                self.assertEqual(answers, ["QUOTA_EXCEEDED"] * 3 + ["admission 429"] * 2)
+                self.assertEqual((decoded.call_count, len(self.stored_files())), (3, stored))
+                self.assertEqual(self.counts(), (0, 0, 0))
 
     def test_repeats_of_a_create_during_a_storage_outage_stop_at_the_address_limit(self):
         # PR 666 G2 M1: each try decodes every file and writes upload rows before the store fails.
@@ -401,9 +457,9 @@ class UploadCases:
         # A 503 asks for 60 seconds. Through the whole lease the retries are answered, another call from the
         # same address is served beside each, and the create is accepted as soon as the lease ends.
         route, clock = RouteCalls(self, limit=2), mock.Mock(return_value=5000.0)
-        self.leave_stored_without_a_receipt(route, "raced")
         answers = []
         with mock.patch.object(server.time, "time", clock):
+            self.leave_stored_without_a_receipt(route, "raced")
             for _ in range(STAGING_SECONDS // 60):
                 clock.return_value += 60
                 self.now += 60
@@ -442,21 +498,50 @@ class UploadCases:
         self.assert_error("QUOTA_EXCEEDED", self.create, key="four")
         self.assertEqual((list(self.provider.calls), list(self.stored_files()), self.counts()), before)
 
-    def test_a_cap_reached_after_upload_refuses_and_leaves_the_attempt_for_cleanup(self):
-        # The precheck passed; the binding charge in the second transaction sees the cap.
-        self.steady()
-        self.provider.hooks["PUT"] = lambda _: self.fill(
-            daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
-        self.assert_error("QUOTA_EXCEEDED", self.create, key="raced")
-        self.provider.hooks.clear()
+    def retry_after_a_late_refusal(self, key):
+        """The refused create left one stored file; the same key and body go through at once, and only the
+        refused attempt's file is free for the clean-up, with no wait for its lease."""
         self.assertEqual(self.counts(), (0, 0, 0))
-        staged, = self.stored_files()
-        self.assertEqual((staged["attached_request_id"], staged["write_state"]), (None, "written"))
-        target = self.target(staged)
+        refused, = self.stored_files()
+        self.assertEqual((refused["attached_request_id"], refused["write_state"]), (None, "written"))
+        accepted = self.create(key=key)
+        self.assertFalse(accepted.replayed)
+        self.assertEqual(self.counts(), (1, 1, 1))
+        kept, = (row for row in self.stored_files() if row["attached_request_id"] == accepted.request_id)
+        self.assertEqual(self.cleanup.state(*self.target(refused)), "removable")
+        self.assertEqual(self.cleanup.reconcile(*self.target(refused), undecided_is_clear=True), "reconciled")
+        self.assertEqual(self.cleanup.reconcile(*self.target(kept), undecided_is_clear=True), "committed")
+        self.assertEqual(list(self.provider.objects), [kept["storage_key"]])
+
+    def test_a_day_cap_reached_during_the_upload_leaves_the_same_key_free_to_retry_at_once(self):
+        # PR 666 G2 L4: the prechecks passed; the binding charge in the last transaction sees the cap.
+        self.fill_a_cap_during_the_put(daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        self.assert_error("QUOTA_EXCEEDED", self.create, key="raced")
+        self.free_the_cap()
+        self.retry_after_a_late_refusal("raced")
+
+    def test_a_minute_cap_reached_during_the_upload_leaves_the_same_key_free_to_retry_at_once(self):
+        self.fill_a_cap_during_the_put(creates=fixture.registry.CREATES_PER_MINUTE_PER_TENANT)
+        self.assert_error("RATE_LIMITED", self.create, key="raced")
+        self.free_the_cap()
+        self.retry_after_a_late_refusal("raced")
+
+    def test_a_workspace_closed_during_the_upload_leaves_the_same_key_free_to_retry_once_reopened(self):
+        # PR 666 G2 L4: any late refusal frees the files and the key, not only a cap.
+        self.provider.hooks["PUT"] = lambda _: self.set_workspace("suspended")
+        self.assert_error("AUTH_REQUIRED", self.create, key="closed")
+        self.provider.hooks.clear()
+        self.set_workspace("active")
+        self.retry_after_a_late_refusal("closed")
+
+    def test_a_late_refusal_whose_files_cannot_be_freed_is_a_503_and_keeps_the_lease(self):
+        self.fill_a_cap_during_the_put(daily=fixture.registry.ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT)
+        with mock.patch.object(self.uploads, "_abandon", side_effect=TimeoutError("synthetic database loss")):
+            self.assert_error("CAPACITY_UNAVAILABLE", self.create, key="raced")
+        self.free_the_cap()
+        self.assert_error("CAPACITY_UNAVAILABLE", self.create, key="raced")
         self.now += STAGING_SECONDS
-        self.assertEqual(self.cleanup.reconcile(*target), "unknown_hold")
-        self.cleanup.set_hold(*target, held=False)
-        self.assertEqual(self.cleanup.reconcile(*target), "reconciled")
+        self.assertFalse(self.create(key="raced").replayed)
 
     def test_authority_is_revalidated_after_upload_and_before_publication(self):
         owner = self.ctx("confirm")
@@ -778,29 +863,18 @@ class UploadCases:
     def test_commit_failure_rolls_back_and_lost_reply_reads_the_durable_receipt(self):
         for outcome in ("rollback", "lost_reply"):
             with self.subTest(outcome=outcome):
-                transactions = 0
-
-                @contextmanager
-                def fault():
-                    nonlocal transactions
-                    transactions += 1
-                    # The service's third transaction commits the request, job and receipt (the
-                    # first looks up the receipt before any decode, the second reserves the upload).
-                    target = transactions == 3
-                    with self.runtime() as connection:
-                        yield connection
-                        if target and outcome == "rollback":
-                            raise TimeoutError("synthetic commit failure")
-                    if target and outcome == "lost_reply":
-                        raise TimeoutError("synthetic acknowledgement loss")
-
-                self.reopen(service_connections=fault)
+                self.reopen(service_connections=self.commit_fault(outcome))
                 if outcome == "rollback":
                     self.assert_error("CAPACITY_UNAVAILABLE", self.create, key=outcome)
                     self.assertEqual(self.counts(), (0, 0, 0))
-                    self.assertTrue(all(row["attached_request_id"] is None for row in self.stored_files()))
-                    self.now += STAGING_SECONDS
+                    # The service cannot tell this from a commit that landed, so the lease holds the key and files.
+                    staged, = self.stored_files()
+                    self.assertEqual((staged["attached_request_id"], staged["abandoned_at"]), (None, None))
                     self.reopen()
+                    self.now += STAGING_SECONDS - 1
+                    self.assert_error("CAPACITY_UNAVAILABLE", self.create, key=outcome)
+                    self.assertEqual(self.cleanup.state(*self.target(staged)), "staging")
+                    self.now += 1
                     self.create(key=outcome)
                 else:
                     accepted = self.create(key=outcome)
