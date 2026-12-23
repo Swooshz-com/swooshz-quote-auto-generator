@@ -166,6 +166,26 @@ jobs:
       - name: Check every app control has a release UAT checklist line
         run: python scripts/check_uat_checklist_controls.py
 
+      - name: Drop the runner's Microsoft apt source
+        run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
+
+      - name: Measure the second package server (temporary, removed before review)
+        timeout-minutes: 4
+        run: |
+          cat /etc/apt/apt-mirrors.txt
+          PYTHONPATH=scripts python - <<'PY'
+          import time
+          from pathlib import Path
+          import ci_apt_packages as packages
+          names = "libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito".split()
+          server = packages.PackageServer(names, 100, 100, Path("/etc/apt/apt-mirrors.txt"), Path("/var/cache/apt/archives"))
+          server.ask_the_next_server_first()
+          print(Path("/etc/apt/apt-mirrors.txt").read_text())
+          started = time.monotonic()
+          wanted = server.fetch()
+          print(len(wanted), wanted[:3], round(time.monotonic() - started, 1), "seconds")
+          PY
+
   quote-basis-click-budget-test:
     name: "Quote Basis click budget: test"
     runs-on: ubuntu-24.04
