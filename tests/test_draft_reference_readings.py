@@ -119,6 +119,25 @@ class DraftReferenceReadingsTest(unittest.TestCase):
                     self.assertEqual(set(builds), {row["id"] for row in rows()})
                     self.assertEqual(set(builds.values()), {BUILDS_OF_A_DRAFT})
 
+    def test_a_step_reads_the_wording_of_a_row_with_an_old_style_id_once(self):
+        # Each row the app numbers also goes by an old-style ID. The copy a step gets split the two into two rows, so
+        # every step read the wording of each row twice (PR 662 G2 L1).
+        for workspace in (None, "workspace-a"):
+            scaffold = self.scaffold(workspace)
+            steps = []
+            read = webapp.CatalogEvidence.__init__
+
+            def noted(evidence, catalog_items=None):
+                read(evidence, catalog_items)
+                steps.append(collections.Counter(row.identity for row in evidence._rows.values()))
+
+            with self.subTest(storage="database" if workspace else "files"):
+                with mock.patch.object(webapp.CatalogEvidence, "__init__", noted):
+                    scaffold.run_draft(workspace)
+                every_row = [step for step in steps if set(step) == {row["id"] for row in rows()}]
+                self.assertGreater(len(every_row), 2, steps)
+                self.assertEqual({count for step in every_row for count in step.values()}, {1})
+
     def test_the_next_draft_sees_a_saved_change(self):
         for workspace in (None, "workspace-a"):
             scaffold = self.scaffold(workspace)
@@ -210,6 +229,17 @@ class CapturedReadingsTest(unittest.TestCase):
             seen.update({name: len(reading) for name, reading in afresh.items()})
         self.assertGreater(min(seen.values()), 20, seen)
         self.assertGreater(seen["every row"], seen["priced rows"])
+
+    def test_a_row_and_its_old_style_id_stay_one_row_in_every_copy(self):
+        payload = self.captured(rows())
+        snapshot = payload["_pricing_reference_snapshot"]
+        afresh = webapp.pricing_catalog_runtime_lookup(webapp.pricing_reference_catalog_payload(snapshot.detail()))
+        self.assertGreater(len(afresh), ROWS)
+        first, second = (webapp.pricing_catalog_runtime_lookup_for_payload(payload) for _ in range(2))
+        for lookup in (first, second):
+            self.assertEqual(len({id(row) for row in lookup.values()}), ROWS)
+            self.assertEqual({name: row["id"] for name, row in lookup.items()}, {name: row["id"] for name, row in afresh.items()})
+        self.assertFalse({id(row) for row in first.values()} & {id(row) for row in second.values()})
 
     def test_a_changed_reading_reaches_no_other_caller(self):
         payload = self.captured(rows())

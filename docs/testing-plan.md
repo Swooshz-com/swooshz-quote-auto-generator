@@ -2151,7 +2151,13 @@ prompt rows, the draft prompt, the draft failure messages or the forensic
   owner decision INT-SQAG-202612140001): the catalogue may use
   `(input tokens - DRAFT_INPUT_RESERVE_TOKENS) x DRAFT_CHARS_PER_TOKEN`
   characters. At the smallest fitting input size the draft is sent; one token
-  less stops it, for each mode on its own key. A route at or below the reserve
+  less stops it, for each mode on its own key. A row in another script counts a
+  token for each character it is sent as, and the other text of the prompt, such
+  as the lines of a long quote that is analysed again, takes room from the
+  catalogue once it passes what the reserve keeps for it. The reserve holds the
+  largest images the app sends, each attached PDF page as a picture and as text,
+  and what a batched draft adds to the prompt; how many characters a token really
+  holds shows only in the input tokens of real drafts. A route at or below the reserve
   is a configuration error, never the too-large message.
   `tests.test_openrouter_gateway` checks both keys are required whole numbers
   on the draft routes only. `tests.test_release_settings` checks the release
@@ -2183,7 +2189,9 @@ own copy, so one step changing a row never reaches the next. Run
 after any change to the captured reference, its rows or the steps of a draft.
 
 - The builds in one draft are counted, never timed: a fixed number on saved
-  files and on a database, however many steps read the reference.
+  files and on a database, however many steps read the reference. A row that also
+  goes by an old-style ID is one row in every copy, so each matching step reads its
+  wording once.
 - A change saved to the reference is in the next draft, and one saved while a
   draft runs still stops that draft.
 - Two workspaces drafting at once on a reference with the same id each get
@@ -2501,7 +2509,8 @@ line fields.
 - A figure that rests on an undecided or unlisted label is `partly_measured`,
   never a clean score. An object nobody could size is in no quantity or unit
   figure, for both engines alike, and does not make one partial. Neither does a
-  job where nothing has a size.
+  job where nothing has a size, or a settled job where nothing has a row of its
+  own: checking the labels and scoring both name that job.
 - Like objects score the same as one row of 2 or as two rows, with one label or
   two, with links or without; a further line for the right row is a duplicate and
   a wrong size. Every order of the labels and lines gives the same figures, tried
@@ -2525,10 +2534,16 @@ line fields.
   asks. A line in another unit never has a wall's size. Where it decides
   neither, the figures a gate reads are those of either wall, and only
   figures no gate reads, and the object `to_check` names, follow the
-  scorer's pick.
+  scorer's pick. With an undecided wall in the list, no pick decides whether the
+  wrong matches are measured, only whether they are partly measured or not
+  measured at all. Neither answers a gate.
 - In every order, a line of a wall's size goes on a wall before one that fits
-  nothing, and a line that fits nothing goes on a like wall staff kept out
-  before it is a second charge, as the guide's list of picks says. Readings
+  nothing, and a line that fits nothing goes on a wall staff kept out before it
+  is a second charge, as the guide's list of picks says. Where its row is right,
+  or may be, for a wall they want and not for that one, the scorer asks. It also
+  asks where lines that fit nothing are together exactly fewer walls than lines,
+  so that a wall left out never hides; a dozen walls all quoted in a wrong size
+  are read at once. Readings
   that only units, or a wall without a unit, tell apart each have a case too, so
   a planted change to the conditions behind them fails one.
 - A right quote scores as right with a line per object, with objects together in
