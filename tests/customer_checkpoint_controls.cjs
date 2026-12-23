@@ -177,7 +177,8 @@ const blockedStepMessage = {say() {}, refresh() {}, forget() {}};
 function showBlockedAction() {}
 function showBlockedBasisAction() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; these controls keep the plain dialog.
-const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}};
+const quoteSaveConflict = {held() {return false;}, report() {return false;}, offerChoices() {return false;}, noteSize() {}};
+function quoteBasisIsTooLong() {return false;}
 const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
 const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal",
   "safeQuoteSessionId", "isPlainObject", "revisionNumber", "splitLines",

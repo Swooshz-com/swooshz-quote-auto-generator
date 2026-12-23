@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import functools
 from functools import cached_property
 import math
 import re
@@ -51,6 +52,21 @@ class QuoteDraftRunner:
             self.gateway.record_usage(budget)
 
 
+def remembers_short_text(clean: Callable[..., str]) -> Callable[..., str]:
+    """Remember a pure text function's last answers. The lines of a long quote are compared with one another, so the same
+    few texts are asked for once a pair of lines (#445). Only short plain strings and None are kept: a number equals another
+    type's, and long text would fill the memory."""
+    remembered = functools.lru_cache(maxsize=16384)(clean)
+
+    @functools.wraps(clean)
+    def answer(value: Any = "", *args: Any) -> str:
+        if value is None or type(value) is str and len(value) <= 512:
+            return remembered(value, *args)
+        return clean(value, *args)
+    return answer
+
+
+@remembers_short_text
 def clean_text(value: Any) -> str:
     return unicodedata.normalize("NFC", re.sub(r"\s+", " ", str(value or "")).strip())
 
@@ -206,6 +222,7 @@ PROVENANCE_PHRASE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+@remembers_short_text
 def clean_customer_quote_line_text(value: Any) -> str:
     text = normalize_customer_unit_text(value)
     for pattern, replacement in PROVENANCE_PHRASE_REPLACEMENTS:

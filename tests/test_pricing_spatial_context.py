@@ -575,17 +575,15 @@ class PricingSpatialContextTest(unittest.TestCase):
                         self.assertTrue(webapp.read_quote_session_metadata(session_id) == persisted,
                                         'refused re-inclusion changed the saved quote')
 
-    def test_reinclude_request_limits_preserve_all_supported_rows(self):
+    def test_a_selection_request_holds_every_line_of_a_long_quote(self):
         def entries(count, ordinary=0):
             return [{'source_basis_line_id': f'synthetic-row-{i}', 'catalog_item_id': 'synthetic-item',
                      'expected_revision': 0, 'reinclude': i >= ordinary} for i in range(count)]
 
-        for count, ordinary, accepted in ((100, 0, True), (101, 0, True), (200, 0, True),
-                                          (200, 100, True), (100, 100, True), (101, 101, False),
-                                          (201, 0, False), (200, 101, False)):
+        for count, ordinary in ((1, 0), (201, 0), (101, 101), (1000, 500), (1000, 1000)):
             with self.subTest(count=count, ordinary=ordinary):
-                requests = webapp.pricing_selection_requests(entries(count, ordinary))
-                self.assertEqual(len(requests) if requests else None, count if accepted else None)
+                self.assertEqual(len(webapp.pricing_selection_requests(entries(count, ordinary)) or []), count)
+        self.assertIsNone(webapp.pricing_selection_requests([]))
         duplicate = entries(2)
         duplicate[1]['source_basis_line_id'] = duplicate[0]['source_basis_line_id']
         self.assertIsNone(webapp.pricing_selection_requests(duplicate))
@@ -617,6 +615,7 @@ const pricingAuthorityPrice = (authority) => authority?.price ?? null;
 const retainExcludedBasisPricingRows = (rows) => rows;
 const clearQuoteSessionDraftSaveTimer = () => ({});
 const saveSessionState = () => recoveryCopies.push(structuredClone(state));
+const quoteSessionSaveFailureFrom = ({status, data}) => ({status, limit_message: data.limit_message || ""});
 let autosaves = null; // Counted where one is safe.
 const queueQuoteSessionDraftStateSave = () => (autosaves === null ? assert.fail("unsafe autosave") : autosaves += 1);
 const commitActiveOutputEditor = () => "idle";
@@ -668,7 +667,7 @@ function setup(count, ordinary = 0, version = baseline) {
   quoteSessionDraftSaveTimer = null;
 }
 (async () => {
-  for (const [count, ordinary] of [[100, 0], [101, 0], [200, 0], [200, 100]]) {
+  for (const [count, ordinary] of [[100, 0], [201, 0], [600, 300]]) {
     setup(count, ordinary);
     assert((await refreshLineItemsFromServer()).ok);
     assert.equal(calls.length, 1);
@@ -679,14 +678,7 @@ function setup(count, ordinary = 0, version = baseline) {
     assert.equal(state.pricingDraftVersion, acknowledged);
     assert.equal(recoveryCopies[0].pricingDraftVersion, false);
   }
-  setup(200, 101);
-  const capped = pendingPricingSelections();
-  assert.equal(capped.filter((entry) => !entry.reinclude).length, 100);
-  assert.deepEqual(capped.filter((entry) => entry.reinclude).map((entry) => entry.source_basis_line_id),
-    state.lineItems.slice(101).map((row) => row.source_basis_line_id));
-  setup(101, 101);
-  assert.equal(pendingPricingSelections().length, 100);
-  // One Confirm asks for every catalogue price, up to 100 a request (#445). The server here prices what it was asked
+  // One Confirm asks for every catalogue price, however many (#445). The server here prices what it was asked
   // for so far; `held` rows come back without the price the page sent them with until they are asked for.
   const answering = ({ held = [], refused = [], failAt = 0 } = {}) => {
     const granted = new Set(state.lineItems.filter((row) => row.pricing_authority.variant === "catalog" && !held.includes(row.source_basis_line_id))
@@ -709,8 +701,7 @@ function setup(count, ordinary = 0, version = baseline) {
   setup(230, 230);
   answering({ refused: ["synthetic-row-3", "synthetic-row-120"] });
   assert((await refreshLineItemsFromServer()).ok);
-  assert.deepEqual(asked(), [100, 100, 30]);
-  assert.deepEqual(calls.map((call) => call.expected_draft_version), [baseline, "1".repeat(64), "2".repeat(64)]);
+  assert.deepEqual(asked(), [230]);
   assert.deepEqual(unpriced(), ["synthetic-row-3", "synthetic-row-120"]);
   assert.deepEqual(state.pricingIssues.map((issue) => issue.source_basis_line_id), ["synthetic-row-3", "synthetic-row-120"]);
   // A row Reset Draft put back from the last Confirm, whose price the quote no longer holds, is asked for, once. A row
@@ -722,13 +713,16 @@ function setup(count, ordinary = 0, version = baseline) {
   answering({ held: ["synthetic-row-1", "synthetic-row-2"] });
   assert((await refreshLineItemsFromServer()).ok);
   assert.deepEqual(calls.map((call) => call.pricing_selections.map((entry) => entry.source_basis_line_id)), [["synthetic-row-0"], ["synthetic-row-1"]]);
+  assert.deepEqual(calls.map((call) => call.expected_draft_version), [baseline, "1".repeat(64)]);
   assert.deepEqual(unpriced(), ["synthetic-row-2", "synthetic-row-4"]);
   // A later request that fails is a Confirm that failed: Output and what was typed there stay.
-  setup(150, 150);
+  setup(3, 1);
+  state.lineItems = state.lineItems.map(withoutReincludedSelection);
+  state.originalOutputRows = state.lineItems;
   state.outputRows = [{source_basis_line_id: "synthetic-row-0"}];
-  answering({ failAt: 2 });
+  answering({ held: ["synthetic-row-1"], failAt: 2 });
   assert(!(await refreshLineItemsFromServer()).ok);
-  assert.deepEqual(asked(), [100, 50]);
+  assert.deepEqual(asked(), [1, 1]);
   assert.equal(state.pricingDraftVersion, false);
   assert.deepEqual(state.outputRows, [{source_basis_line_id: "synthetic-row-0"}]);
   setup(2, 1);
@@ -800,6 +794,12 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.deepEqual(state.lineItems, rows);
   assert.equal(autosaves, 1);
   autosaves = null;
+  // Over a size limit: refused before anything was saved, so the page keeps its version, every line and the server's words.
+  setup(2, 1);
+  response = {ok: false, status: 413, data: {status: "blocked", limit_message: "Too long."}};
+  assert.equal((await refreshLineItemsFromServer()).data.quote_session_save_failure.limit_message, "Too long.");
+  assert.equal(state.pricingDraftVersion, baseline);
+  assert(state.lineItems[1].reincluded_catalog_selection);
   // A draft that cannot be saved holds Confirm with that reason; nothing is sent and the lines stay.
   setup(2, 1);
   draftSaveAnswer = { session: null, failure: { status: 0, fetch_failed: true } };
@@ -826,7 +826,7 @@ function setup(count, ordinary = 0, version = baseline) {
     def test_full_reinclude_batch_commits_all_rows_in_one_request(self):
         with mock.patch.dict(os.environ, self.fixture._ledger_env()), fixtures.LocalRunnerServer() as runner:
             headers = self.fixture._ledger_runner_headers(runner)
-            for count, ordinary in ((100, 0), (101, 0), (200, 0), (200, 100)):
+            for count, ordinary in ((100, 0), (201, 0), (500, 250)):
                 with self.subTest(count=count, ordinary=ordinary):
                     payload, item = self.selection_payload('Synthetic cafe chairs at the synthetic round tables')
                     session_id = f'quote-bulk-{count}-{ordinary}'
@@ -864,12 +864,10 @@ function setup(count, ordinary = 0, version = baseline) {
                         for index, row_id in enumerate(row_ids)
                     ]
                     route = '/api/quote-sessions/pricing-selections'
-                    if count == 200 and ordinary == 100:
+                    if ordinary:
                         before = webapp.read_quote_session_metadata(session_id)
                         selections = payload['pricing_selections']
                         invalid_batches = [
-                            [*selections, {**selections[-1], 'source_basis_line_id': 'synthetic-extra'}],
-                            [*selections[:100], {**selections[100], 'reinclude': False}, *selections[101:]],
                             [*selections[:-1], selections[0]],
                             [*selections[:-1], {**selections[-1], 'expected_revision': '1'}],
                         ]
@@ -892,7 +890,7 @@ function setup(count, ordinary = 0, version = baseline) {
                     expected_amounts = dict.fromkeys(row_ids, 18.00)  # 3 chairs x 6.00
                     self.assertEqual({row['source_basis_line_id']: row['pricing_basis_amount'] for row in body['line_items']},
                                      expected_amounts)
-                    if count == 200 and not ordinary:
+                    if count == 201:
                         final_rows = webapp.normalize_line_items_for_final_brief(payload)
                         self.assertEqual({row['source_basis_line_id']: row['pricing_basis_amount'] for row in final_rows},
                                          expected_amounts)
