@@ -3,14 +3,14 @@
   "entries": [
     {
       "date": "2026-12-24",
-      "title": "Exact copies, safer saving and clearer messages",
+      "title": "Better copies, safer saving and clearer messages",
       "points": [
-        "Quote Basis: Confirm goes to the first line still to decide. Re now takes changes in your own words, answers questions and asks back when unsure. Likely duplicate lines are pointed out. Re-Analyse sets every line back to Confirm.",
-        "Output: what you typed stays when you press Confirm again, and a message names any row that Quote Basis changed. A line with no size starts at 1 nos. Lines left to price later show beside the total, as in \"Total excl. 2 lines\".",
-        "Duplicate Quote copies every row with its wording, quantity and price, and a finished quote opens at Output. Press Download Excel or View PDF in the copy to make its files.",
-        "If a quote changed in another tab or on another computer, \"Quote not saved\" now lets you reopen it or save your work as a new quote. Text in formatted boxes saves as you type, and a Re reply is still there after you sign in again.",
-        "Messages say what went wrong and what to do, with a code to give support. Steps show them in one popup at the bottom right. Sign-in says why it failed, an unreadable picture is named, and Reset Draft asks first on every step.",
-        "The quote layout now comes from the pricing reference, set by an admin in Settings, for older quotes too. Quote Company has no template choice and AI spend is no longer shown. PDF pages now match the Excel pages."
+        "Quote Basis: Confirm goes to the first line still to decide, and after a finished Re-Analyse you decide every line again. Re now takes changes in your own words, asks back when unsure and keeps its suggestion if you have to sign in again.",
+        "Output: change a line in Quote Basis and Confirm again, and what you typed in Output now stays. A message names any row where the change replaced it. Lines left to price later show beside the total, as in \"Total excl. 2 lines\".",
+        "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. If its prices changed, the copy opens at Customer, and Confirm brings in the new ones.",
+        "Each browser tab now keeps its own quote, and a new tab opens the Dashboard. If a quote changed elsewhere, \"Quote not saved\" lets you reopen it or save your work as a new quote. Text in formatted boxes saves as you type.",
+        "Most step errors now show in one popup at the bottom right, with a code to give support. Sign-in says why it failed, an unreadable picture is named, likely duplicate lines are pointed out, and Reset Draft asks first on every step.",
+        "The quote layout now follows the pricing reference, set by an admin in Settings. An older quote takes it when you next make its Excel or PDF. AI spend is no longer shown, and a new PDF has the same pages as its Excel."
       ]
     }
   ]
