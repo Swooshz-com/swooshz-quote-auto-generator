@@ -61,6 +61,8 @@ _MESSAGES = {
     "converter_busy": "The 3D converter is busy with other files. Try again in a few minutes.",
     "converter_failed": "The 3D converter could not convert this file right now. "
                         "Try again later, or send the design package or a .glb export.",
+    "model_incomplete": "Some parts of this 3D file were lost or moved when it was converted, so its sizes cannot be "
+                        "used. Send the design package or a .glb export instead.",
     "model_too_complex": "The 3D file is too large or too complex to convert. "
                          "Send a simpler file or a .glb export.",
     "model_mismatch": "The file name does not match what the file contains.",
@@ -589,6 +591,8 @@ _CONVERTER_NOTES = MappingProxyType({
     "linked_file_missing": "The 3D file links to other files that were not sent, so parts may be missing.",
     "image_file_missing": "The 3D file names pictures that were not sent, so some surfaces show no picture.",
     "text_file_missing": "The 3D file names text files that were not sent.",
+    "parts_missing": "Some shapes in the 3D file (such as hair, points or smoke) show in its pictures but are not in its "
+                     "measured parts. Check the parts against the pictures, or send a .glb export.",
     "objects_truncated": "The 3D file has more parts or details than are listed; the rest were left out.",
 })
 
@@ -608,7 +612,7 @@ def _evidence_from_converted(kind, data, converted):
         raise IntakeRefused("converter_failed", cause="answer_kind")
     evidence = _model_evidence(read_glb(converted.glb), hashlib.sha256(data).hexdigest(), "y")
     if not _same_size(evidence.booth, converted.size):
-        raise IntakeRefused("converter_failed", cause="answer_size")
+        raise IntakeRefused("model_incomplete", cause="answer_size")  # the same file would fail again
     notes = set(evidence.notes) | {_CONVERTER_NOTES[code] for code in converted.notes if code in _CONVERTER_NOTES}
     if not converted.units_known:
         notes.add(UNITS_UNKNOWN)
