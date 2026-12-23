@@ -1,4 +1,17 @@
 {
   "schema": "sqag-whats-new/v1",
-  "entries": []
+  "entries": [
+    {
+      "date": "2026-12-24",
+      "title": "Better copies, safer saving and clearer messages",
+      "points": [
+        "Quote Basis: Confirm goes to the first line still to decide, and after a finished Re-Analyse you decide every line again. Re now takes changes in your own words, asks back when unsure and keeps its suggestion if you have to sign in again.",
+        "Output: change a line in Quote Basis and Confirm again, and what you typed in Output now stays. A message names any row where the change replaced it. Lines left to price later show beside the total, as in \"Total excl. 2 lines\".",
+        "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. If its prices changed, the copy opens at Customer, and Confirm brings in the new ones.",
+        "Each browser tab now keeps its own quote, and a new tab opens the Dashboard. If a quote changed elsewhere, \"Quote not saved\" lets you reopen it or save your work as a new quote. Text in formatted boxes saves as you type.",
+        "Most step errors now show in one popup at the bottom right, with a code to give support. Sign-in says why it failed, an unreadable picture is named, likely duplicate lines are pointed out, and Reset Draft asks first on every step.",
+        "The quote layout now follows the pricing reference, set by an admin in Settings. An older quote takes it when you next make its Excel or PDF. AI spend is no longer shown, and a new PDF has the same pages as its Excel."
+      ]
+    }
+  ]
 }
