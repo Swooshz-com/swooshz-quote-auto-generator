@@ -25,6 +25,7 @@ import re
 import shutil
 import tempfile
 import subprocess
+import sys
 import textwrap
 import unicodedata
 import zipfile
@@ -38,9 +39,13 @@ from xml.etree import ElementTree as ET
 if __package__:
     from . import quote_template
     from .commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
+    from .quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
+    from .quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, QuoteLineRefusal, number_text
 else:
     import quote_template
     from commercial_amounts import round_commercial_cents, tax_cents, tax_rate_text
+    from quote_line_refusal import EXIT_CODE as LINE_REFUSED_EXIT
+    from quote_line_refusal import LINE_TOO_TALL, QUANTITY_TOO_LONG, QuoteLineRefusal, number_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1487,9 +1492,7 @@ def quote_subtotal(entries: list[dict[str, Any]]) -> float:
 def quantity_number_text(line: QuoteLine) -> str:
     if line.quantity is None:
         return ""
-    if float(line.quantity).is_integer():
-        return str(int(line.quantity))
-    return str(line.quantity)
+    return number_text(line.quantity)
 
 
 def quantity_text(line: QuoteLine) -> str:
@@ -3205,7 +3208,18 @@ def visible_column_width_points(root: ET.Element, first: int, last: int) -> floa
     return width - 6
 
 
-QUOTE_ENTRY_TOO_TALL_MESSAGE = "A quotation line item exceeds the available page height."
+def quantity_number_width(number: str, font_size: float) -> float:
+    return sum(quantity_character_width(c, (False, False, False), font_size) for c in number)
+
+
+def quantity_decimals_that_fit(number: str, width: float, font_size: float) -> int | None:
+    """The most decimals, up to 2, the quantity can keep and fit its column; None when fewer decimals do not help."""
+    quantity = float(number)
+    for decimals in (2, 1, 0):
+        rounded = round(quantity, decimals)
+        if 0 < rounded != quantity and quantity_number_width(number_text(rounded), font_size) <= width:
+            return decimals
+    return None
 
 
 def prepare_quantity_lines(
@@ -3235,8 +3249,11 @@ def prepare_quantity_lines(
             continue
         text = entry["quantity"]
         number = text.split(maxsplit=1)[0] if text else ""
-        if sum(quantity_character_width(c, (False, False, False), font_size) for c in number) > width:
-            raise ValueError("A quotation quantity number exceeds the available column width.")
+        if quantity_number_width(number, font_size) > width:
+            raise QuoteLineRefusal(
+                "A quotation quantity number exceeds the available column width.", reason=QUANTITY_TOO_LONG,
+                row_id=entry["row_id"], decimals=quantity_decimals_that_fit(number, width, font_size),
+            )
         entry["quantity_lines"] = [
             "".join(run.text for run in runs).strip()
             for runs in wrap_rich_text_runs(
@@ -3245,8 +3262,12 @@ def prepare_quantity_lines(
             )
         ]
     capacity = page.page_height - page.body_offset
-    if any(quote_entry_keep_height(entries, index) > capacity for index in range(len(entries))):
-        raise ValueError(QUOTE_ENTRY_TOO_TALL_MESSAGE)
+    for index, entry in enumerate(entries):
+        if quote_entry_keep_height(entries, index) > capacity:
+            # A section stays with its first item, so that item is the one to shorten.
+            item = entry if entry["kind"] == "item" else entries[index + 1]
+            raise QuoteLineRefusal("A quotation line item exceeds the available page height.",
+                                   reason=LINE_TOO_TALL, row_id=item["row_id"])
 
 
 def acceptance_text_lines(
@@ -3670,6 +3691,7 @@ def render_quote_entries(
             "description_lines": wrapped_description(customer_quote_description(line.description), description_width),
             "amount": detail_amount,
             "deferred_pricing": line.match_status == "deferred-pricing",
+            "row_id": line.diagnostic_row_id,
         })
     for index, entry in enumerate(entries):
         if entry["kind"] != "section" or not entry.get("section_grouped"):
@@ -4399,8 +4421,8 @@ class TemplateQuoteRenderer:
                     self.template["grid"], quantity["col"], quantity["span"],
                 ) if quantity else None,
             )
-        except ValueError as exc:
-            if str(exc) != QUOTE_ENTRY_TOO_TALL_MESSAGE:
+        except QuoteLineRefusal as exc:
+            if exc.reason != LINE_TOO_TALL:
                 raise
             raise quote_template.QuoteTemplateError(
                 "page.page_rows",
@@ -5337,6 +5359,18 @@ def main() -> int:
     args = parse_args()
     brief = load_brief(args.brief)
     out_dir = resolve_default_output_dir(brief, args.out)
+    try:
+        return write_quote_files(args, brief, out_dir)
+    except ValueError as exc:
+        refusal = QuoteLineRefusal.behind(exc)
+        if refusal is None:
+            raise
+        refusal.write(out_dir)
+        print(refusal, file=sys.stderr)
+        return LINE_REFUSED_EXIT
+
+
+def write_quote_files(args: argparse.Namespace, brief: dict[str, Any], out_dir: Path) -> int:
     missing = validate_brief(brief)
     trusted_pricing_reference = brief.get("_pricing_reference_authority")
     price_rows = extract_price_rows(args.template, trusted_reference=trusted_pricing_reference)
