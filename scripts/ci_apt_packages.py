@@ -17,7 +17,7 @@ between runs with `actions/cache`. For each set this script does the first that 
 
 It fails when none does, and a failed install always fails: only a fetch is tried again.
 
-A saved set is used only when every file matches the SHA-256 or SHA-512 that apt read
+A saved set is used only when every file matches the SHA-256 that apt read
 from Ubuntu's signed package lists, and apt says, with no package server to ask, that
 the set is complete for this machine. Anything else is named in the log and fetched
 afresh. `--playwright` takes the package names from the installed Playwright version.
@@ -42,8 +42,8 @@ import tempfile
 
 OLDEST = timedelta(days=14)
 PACKAGE = re.compile(r'[a-z0-9][a-z0-9+.-]+')
-# One file of `apt-get install --print-uris`: 'URI' FILE SIZE HASH, the hash as in the signed lists.
-WANTED = re.compile(r"'[^']+' ([\w.+~%-]+\.deb) \d+ (SHA256|SHA512):([0-9a-f]+)")
+# One file of `apt-get install --print-uris`: 'URI' FILE SIZE HASH, with the hash from the signed lists.
+WANTED = re.compile(r"'[^']+' ([\w.+~%-]+\.deb) \d+ SHA256:([0-9a-f]{64})")
 MIRROR = re.compile(r'(\S+)\s+priority:(\d+)')
 INSTALL = ['install', '-y', '--no-install-recommends']
 # apt then knows only the installed packages and the files it is given.
@@ -58,9 +58,9 @@ def say(text):
     print(text, flush=True)
 
 
-def matches(path, kind, digest):
+def matches(path, digest):
     with path.open('rb') as file:
-        return hashlib.file_digest(file, kind.lower()).hexdigest() == digest
+        return hashlib.file_digest(file, 'sha256').hexdigest() == digest
 
 
 class SavedSet:
@@ -76,9 +76,9 @@ class SavedSet:
             names, image, files = data['names'], data['image'], data['files']
             fetched = datetime.fromisoformat(data['fetched'])
             paths = []
-            for name, kind, digest in files:
+            for name, digest in files:
                 path = self.folder / Path(name).name
-                if kind not in ('SHA256', 'SHA512') or not matches(path, kind, digest):
+                if not matches(path, digest):
                     raise Unusable(f'{name} is damaged')
                 paths.append(path)
             age = datetime.now(timezone.utc) - fetched
@@ -98,11 +98,11 @@ class SavedSet:
         shutil.rmtree(fresh, ignore_errors=True)
         fresh.mkdir(parents=True)
         files = []
-        for name, kind, digest in wanted:
+        for name, digest in wanted:
             # apt writes a version's colon as %3a, and reads a % in a file name as the start of a code.
             kept = name.replace('%', '_')
             shutil.copyfile(archives / name, fresh / kept)
-            files.append([kept, kind, digest])
+            files.append([kept, digest])
         data = {'names': self.names, 'image': self.image, 'files': files,
                 'fetched': datetime.now(timezone.utc).isoformat(timespec='seconds')}
         (fresh / 'set.json').write_text(json.dumps(data, indent=1), encoding='utf-8')
@@ -127,14 +127,16 @@ class PackageServer:
             raise Unusable(f'apt-get {arguments[0]} {slow}')
 
     def fetch(self):
-        """Download the set; [(file name, hash kind, hash)] from the signed lists."""
+        """Download the set; [(file name, SHA-256)] from the signed lists."""
         # Without Error-Mode, apt-get update calls it a success when a server did not answer.
         self.limited(self.update_seconds, 'update', '-o', 'APT::Update::Error-Mode=any')
         with tempfile.TemporaryDirectory() as empty:
             # An empty archive folder, or apt leaves out what an earlier try downloaded.
             (Path(empty) / 'partial').mkdir()
             result = subprocess.run(
-                ['apt-get', *INSTALL, '--print-uris', '-o', f'Dir::Cache::Archives={empty}', *self.names],
+                # Without ForceHash, apt prints the weak MD5 hash here.
+                ['apt-get', *INSTALL, '--print-uris', '-o', 'Acquire::ForceHash=SHA256',
+                 '-o', f'Dir::Cache::Archives={empty}', *self.names],
                 stdout=subprocess.PIPE, text=True)
         lines = [line for line in result.stdout.splitlines() if line.startswith("'")]
         if result.returncode:

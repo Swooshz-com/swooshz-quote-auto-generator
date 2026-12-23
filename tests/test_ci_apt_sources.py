@@ -390,8 +390,10 @@ def content(name):
     return f'{name} {plan["version"]}'.encode()
 if '--print-uris' in words:
     print('Reading package lists...')
+    kind = 'SHA256' if 'Acquire::ForceHash=SHA256' in words else 'MD5Sum'  # As the real apt does.
     for name in names:
-        print(f"'mirror+file:/x/{name}.deb' {name}_1%3a2_all.deb 9 SHA256:{hashlib.sha256(content(name)).hexdigest()}")
+        digest = (hashlib.sha256 if kind == 'SHA256' else hashlib.md5)(content(name)).hexdigest()
+        print(f"'mirror+file:/x/{name}.deb' {name}_1%3a2_all.deb 9 {kind}:{digest}")
     sys.exit()
 if '--simulate' in words:
     sys.exit(100 if plan['incomplete'] or len(paths) != len(names) else 0)

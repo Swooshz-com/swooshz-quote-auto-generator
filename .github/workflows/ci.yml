@@ -182,7 +182,7 @@ jobs:
           server = packages.PackageServer(names, 60, 100, mirrors, archives)
           server.ask_the_next_server_first()
           server.limited(60, "update")
-          for extra in (["-o", "Dir::Cache::Archives=/tmp/none"], []):
+          for extra in (["-o", "Acquire::ForceHash=SHA256"], ["-o", "Dir::Cache::Archives=/tmp/none"]):
               raw = subprocess.run(["apt-get", *packages.INSTALL, "--print-uris", *extra, *names], capture_output=True, text=True)
               print(raw.returncode, raw.stderr[-500:], [line for line in raw.stdout.splitlines() if ".deb" in line][:3], flush=True)
           saved = packages.SavedSet(Path.home() / "rehearsal", names, "x")
@@ -190,8 +190,14 @@ jobs:
           print("first install", packages.provide(saved, server, names), round(time.monotonic() - started, 1), flush=True)
           print(sum(1 for _ in saved.folder.iterdir()), "files", flush=True)
           print("again", packages.provide(saved, server, names), flush=True)
+          paths, _, _ = saved.read()
+          print("complete with one file missing:", packages.complete(paths[1:], names), flush=True)
           PY
           soffice --version
+          npm ci > /dev/null
+          python scripts/ci_apt_packages.py --set playwright --update-seconds 30 --download-seconds 60 --playwright chromium
+          python scripts/ci_apt_packages.py --set playwright --update-seconds 30 --download-seconds 60 --playwright chromium
+          npx playwright install-deps --dry-run chromium
 
   quote-basis-click-budget-test:
     name: "Quote Basis click budget: test"
