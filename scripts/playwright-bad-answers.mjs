@@ -552,7 +552,7 @@ async function settingsSaves() {
       await page.locator("#confirmProfileNameButton").click();
       await page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
       const asked = await page.locator("#profileOverwriteModal").isVisible();
-      check("profileStillSaving:detailsChanged", first.status === 200 && refused.open && /^Failed\..* Code: STATE_CONFLICT\.$/.test(refused.error) && asked && await named(label) === 1,
+      check("profileStillSaving:detailsChanged", first.status === 200 && refused.open && /^A company profile with this name already exists\. .*press Save again to replace it if it is yours\. .*Code: STATE_CONFLICT\.$/.test(refused.error) && asked && await named(label) === 1,
         { first: first.status, refused, asked, stored: await named(label) });
     });
     // A listed profile is this save only when this save made or changed it. Both were there before, as they were sent.

@@ -168,9 +168,12 @@ class RefusedSignInWordsTest(RealSignIn):
             with mock.patch.object(auth, "MAX_INTERNAL_SESSIONS", 0):
                 return self.post_form(email(), password_for(email()))
 
-        for fault in (capacity, settings_changed_since_start, no_room_for_a_session):
+        # The log names the cause: a full table is not a wrong setting (#250).
+        for fault, logged in ((capacity, "login_capacity"), (settings_changed_since_start, "login_configuration"),
+                              (no_room_for_a_session, "login_capacity")):
             with self.subTest(fault.__name__):
-                self.refused(fault(), 503, "CAPACITY_UNAVAILABLE", OUR_FAULT)
+                reference = self.refused(fault(), 503, "CAPACITY_UNAVAILABLE", OUR_FAULT)
+                self.assertEqual(self.record_for(reference, "security_event")["details"]["reason"], logged)
 
     def test_a_form_that_is_cut_short_or_from_another_page_says_so(self):
         form = {"Origin": ORIGIN, "Content-Type": "application/x-www-form-urlencoded"}

@@ -120,8 +120,10 @@ description column must span at least 30 visible width units (`blocks[i].columns
 A quantity column must hold three digits at the item table's font size
 (`blocks[i].columns[j]`); the renderer measures each quote's quantities the same
 way (`cell_text_width_points`) and refuses a longer one when the quote is made.
-A line item taller than a later page is refused at render time with a
-`QuoteTemplateError` at `page.page_rows`.
+A line item taller than a later page is refused at render time too. Both refusals
+name the row and what to shorten, so staff can correct it
+(`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template
+preview reports the tall line as a `QuoteTemplateError` at `page.page_rows`.
 
 The PDF has one page for each page of manual row breaks in the workbook, at one
 zoom for the whole quote: the largest whole percent at which the columns fit the
