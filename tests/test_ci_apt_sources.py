@@ -7,21 +7,24 @@ These tests run the real script on apt folders laid out as on the
 `ubuntu-24.04` runner image, and check that every workflow job that runs apt
 drops the source first, with the exact step.
 
-A package server can also be slow: each step that runs apt has a time limit of
-its own, so it fails in minutes, not at its job's limit. The LibreOffice install
-tries a second time; its tests run the workflow's own commands on a stand-in
-`apt-get`.
+A package server can also be slow: every apt-get that asks one has a time limit of
+its own. The LibreOffice and Playwright steps install through
+`scripts/ci_apt_packages.py`, which uses the packages saved by an earlier run, or
+asks a second server. Their tests run the workflow's own commands on a stand-in
+`apt-get`, `sudo` and `npx`.
 
 The workflow check reads every `.yml` and `.yaml` workflow and sees only `run:`
-steps: a step that runs apt-get, apt, add-apt-repository (or apt-add-repository)
-or a Playwright system-dependency, Chrome or Edge install. It cannot see inside
+steps: a step that runs apt-get, apt, add-apt-repository (or apt-add-repository),
+`scripts/ci_apt_packages.py` or a Playwright system-dependency, Chrome or Edge install. It cannot see inside
 a `uses:` action, so an action that installs apt packages needs the drop step
 before it by review.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import json
 import os
 import re
 import shutil
@@ -29,7 +32,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 import unittest
 
 from tests.test_ci_coverage_matrix import job_parts, split_workflow
@@ -43,17 +45,29 @@ DROP_STEP = ("      - name: Drop the runner's Microsoft apt source\n"
 # A step that makes apt fetch package lists: apt-get or apt itself, add-apt-repository
 # or its other name apt-add-repository (which runs apt-get update unless told not to), or
 # Playwright's system-dependency, Chrome or Edge install, which run apt-get update and install.
-RUNS_APT = re.compile(r'\bapt(?:-get)?\s|\b(?:add-apt|apt-add)-repository\b|'
+RUNS_APT = re.compile(r'\bapt(?:-get)?\s|\bci_apt_packages\.py\b|\b(?:add-apt|apt-add)-repository\b|'
                       r'playwright install(?:\s+\S+)*\s+(?:--with-deps|chrome|msedge)\b|playwright install-deps\b')
 
 
-# A time limit on the step itself, or `timeout` (which then kills what ignores it) around its apt-get.
-TIME_LIMIT = re.compile(r'^        timeout-minutes: [1-9]$|\bsudo timeout --kill-after=\d+ \d+ ', re.M)
+# An apt command, and the `timeout` (which then kills what ignores it) that must stand directly before it:
+# around a shell it stops the shell and can leave apt-get running.
+APT_COMMAND = re.compile(r'(\btimeout --kill-after=\d+ \d+ )?\b(?:apt|apt-get) (?!.*--no-download)')
 
 
 def runs_apt(block):
     """Whether a step block, past its name line, runs apt."""
     return bool(RUNS_APT.search(block.split('\n', 1)[1]))
+
+
+def has_time_limits(block):
+    """Whether the step has a limit, or everything in it that asks a package server has its own."""
+    if re.search(r'^        timeout-minutes: [1-9]$', block, re.M):
+        return True
+    commands = block.split('\n', 1)[1]
+    # The install script puts the limits it is given directly around each apt-get.
+    commands = re.sub(r'\bci_apt_packages\.py --set \w+ --update-seconds \d+ --download-seconds \d+\b', '', commands)
+    limits = [match[1] for match in APT_COMMAND.finditer(commands)]
+    return all(limits) and not RUNS_APT.search(APT_COMMAND.sub('', re.sub(r'apt-get .*--no-download.*', '', commands)))
 
 
 def workflow_texts(folder):
@@ -281,7 +295,35 @@ class WorkflowAptStepTests(unittest.TestCase):
                 for step, block in job_parts(job)[1].items():
                     if runs_apt(block):
                         with self.subTest(workflow=name, job=job_name, step=step):
-                            self.assertRegex(block, TIME_LIMIT)
+                            self.assertTrue(has_time_limits(block))
+
+    def test_one_limited_apt_command_does_not_cover_another(self):
+        limited = 'sudo timeout --kill-after=10 60 apt-get '
+        for commands, accepted in ((f'{limited}update', True), (f'{limited}update && {limited}install -y jq', True),
+                                   (f'{limited}update\n          sudo apt-get install -y --no-download jq', True),
+                                   (f'{limited}update && sudo apt-get install -y jq', False),
+                                   ('sudo timeout --kill-after=10 60 sh -c "apt-get update"', False),
+                                   (f'{limited}update\n          npx playwright install-deps', False),
+                                   ('python scripts/ci_apt_packages.py --set playwright jq', False)):
+            with self.subTest(commands=commands):
+                block = f'      - name: Install tools\n        run: |\n          {commands}\n'
+                self.assertEqual(has_time_limits(block), accepted)
+
+    def test_every_job_restores_saved_packages_before_it_installs_any(self):
+        _, jobs = split_workflow(self.ci)
+        texts = {}
+        for name in ('quote-basis-click-budget-test', 'validate-checks', 'validate-flows', 'validate-python', 'validate-rehearsal'):
+            blocks = job_parts(jobs[name])[1]
+            order = list(blocks)
+            first = next(step for step, block in blocks.items() if runs_apt(block))
+            with self.subTest(job=name):
+                self.assertEqual(order[order.index(first) - 2:order.index(first)],
+                                 ['Name the system package cache', 'Restore fetched system packages'])
+            texts[name] = blocks['Name the system package cache'] + blocks['Restore fetched system packages']
+        # The jobs with LibreOffice share one cache. The click budget job installs less, so it has its own.
+        click_budget = texts.pop('quote-basis-click-budget-test')
+        self.assertEqual({text.replace('-validate-', '-click-budget-') for text in texts.values()}, {click_budget})
+        self.assertEqual(len(set(texts.values())), 1)
 
     def test_a_missing_moved_or_changed_drop_step_is_caught(self):
         _, jobs = split_workflow(self.ci)
@@ -329,66 +371,264 @@ class WorkflowAptStepTests(unittest.TestCase):
             self.assertEqual(found, {'a.yml': [('new-job', 'Install tools')], 'b.yaml': [('new-job', 'Install tools')]})
 
 
-# What apt-get does in the tests below: it logs its arguments; `update` hangs, or fails, the number of times asked for.
-FAKE_APT = """#!/bin/sh
-echo "$*" >> "$APT_LOG"
-[ "$1" = update ] || exit 0
-tries=$(grep -c '^update' "$APT_LOG")
-[ "$tries" -gt "$BAD_TRIES" ] && exit 0
-[ "$BAD_KIND" = fails ] && exit 100
-exec sleep 60
+# The stand-in programs below share one folder, STAND_IN. `plan.json` there says how the package server
+# behaves and `log.json` keeps, line by line, what was run.
+# apt-get: a server is asked by `update` and by an install that may download. A bad one hangs, fails or
+# ignores the stop signal. An install given package files uses only those, and fails when one is missing.
+FAKE_APT = r"""
+import hashlib, json, os, pathlib, signal, sys, time
+home = pathlib.Path(os.environ['STAND_IN'])
+plan, words = json.loads((home / 'plan.json').read_text()), sys.argv[1:]
+server = (home / 'mirrors').read_text().split()[0]
+names = [word for word in words[1:] if word[0] != '-' and '::' not in word and not word.endswith('.deb')]
+paths = [pathlib.Path(word) for word in words if word.endswith('.deb')]
+offline = 'Dir::Etc::SourceList=/dev/null' in words
+def log(**entry):
+    with (home / 'log.json').open('a') as file:
+        file.write(json.dumps(entry) + '\n')
+def content(name):
+    return f'{name} {plan["version"]}'.encode()
+if '--print-uris' in words:
+    print('Reading package lists...')
+    for name in names:
+        print(f"'mirror+file:/x/{name}.deb' {name}_1%3a2_all.deb 9 SHA256:{hashlib.sha256(content(name)).hexdigest()}")
+    sys.exit()
+if '--simulate' in words:
+    sys.exit(100 if plan['incomplete'] or len(paths) != len(names) else 0)
+if offline or '--no-download' in words:
+    if plan['install_fails']:
+        log(ran='failed install')
+        sys.exit(100)
+    log(ran='install', installed=[path.read_text() for path in paths] or names)
+    sys.exit()
+step = 'update' if words[0] == 'update' else 'download'
+log(ran=step, server=server, process=os.getpid())
+if plan['bad'] in ('every server', server) and plan['bad_at'] == step:
+    if plan['kind'] == 'fails':
+        sys.exit(100)
+    if plan['kind'] == 'ignores the stop signal':
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.close(1), os.close(2)
+    time.sleep(60)
+if step == 'download':
+    for name in names:
+        (home / 'archives' / f'{name}_1%3a2_all.deb').write_bytes(b'damaged' if plan['damaged'] else content(name))
+    if '--download-only' not in words:
+        log(ran='install', installed=names)
 """
-PACKAGES = '--no-install-recommends -y'
-NAMES = 'libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito'
+# sudo: runs the command, with every time limit cut to two seconds and noted.
+FAKE_SUDO = r"""
+import json, os, pathlib, sys
+words = sys.argv[1:]
+if words[0] == 'timeout':
+    with (pathlib.Path(os.environ['STAND_IN']) / 'limits').open('a') as file:
+        file.write(' '.join(words[1:3] + words[3:5]) + '\n')
+    words[1:3] = ['--kill-after=1', '2']
+os.execvp(words[0], words)
+"""
+# npx: Playwright, as the locked version runs apt-get.
+FAKE_NPX = r"""#!/bin/sh
+packages="fonts-unifont libdbus-1-3"
+echo "$*" >> "$STAND_IN/npx"
+case "$*" in
+  *install-deps*--dry-run*) [ -e "$STAND_IN/changed" ] || apt-get install -s --no-install-recommends $packages ;;
+  *--with-deps*) sh -c "apt-get update&& apt-get install -y --no-install-recommends $packages" ;;
+esac
+"""
+FIRST, SECOND = 'http://first.example.test/ubuntu/', 'https://second.example.test/ubuntu/'
+STEPS = {'libreoffice': ('Provision hosted LibreOffice and fonts',
+                         ['libreoffice-calc', 'fontconfig', 'fonts-liberation', 'fonts-crosextra-carlito']),
+         'playwright': ('Install Playwright Chromium', ['fonts-unifont', 'libdbus-1-3'])}
 
 
-@unittest.skipIf(os.name == 'nt', "the step's commands need a POSIX shell with coreutils timeout; CI runs them")
-class SlowPackageServerTests(unittest.TestCase):
-    """The LibreOffice install step's own commands, with its 180-second limit cut to one second."""
+class SlowPackageServer:
+    """An install step's own commands from ci.yml, with their time limits cut to two seconds."""
 
-    def provision(self, bad_tries, kind='hangs'):
-        _, jobs = split_workflow((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))
-        block = job_parts(jobs['validate-python'])[1]['Provision hosted LibreOffice and fonts']
-        script = textwrap.dedent(block.split('        run: |\n')[1])
-        self.assertEqual(script.count('--kill-after=10 180 '), 1)
-        script = script.replace('--kill-after=10 180 ', '--kill-after=1 1 ')
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            for name, text in {'apt-get': FAKE_APT, 'sudo': '#!/bin/sh\nexec "$@"\n'}.items():
-                (folder / name).write_text(text, encoding='utf-8', newline='\n')
-                (folder / name).chmod(0o755)
-            log = folder / 'apt.log'
-            log.touch()
-            started = time.monotonic()
+    package_set = None
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        for name in ('bin', 'archives'):
+            (self.home / name).mkdir()
+        for name, text in {'apt-get': f'#!{sys.executable}{FAKE_APT}', 'sudo': f'#!{sys.executable}{FAKE_SUDO}',
+                           'npx': FAKE_NPX, 'python': f'#!/bin/sh\nexec "{sys.executable}" "$@"\n'}.items():
+            (self.home / 'bin' / name).write_text(text, encoding='utf-8', newline='\n')
+            (self.home / 'bin' / name).chmod(0o755)
+        self.jobs = split_workflow((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))[1]
+
+    def run_step(self, *, image='image-1', **plan):
+        """Run the step on a fresh machine that keeps only the saved packages; (exit code, output, log)."""
+        block = job_parts(self.jobs['validate-python'])[1][STEPS[self.package_set][0]]
+        command = block.split('        run: ', 1)[1]
+        style, _, body = command.partition('\n')
+        script = textwrap.dedent(body) if style in ('|', '>-') else command
+        script = ' '.join(script.split('\n')) if style == '>-' else script
+        script = script.replace('scripts/ci_apt_packages.py', 'scripts/ci_apt_packages.py '
+                                f'--mirrors "{self.home}/mirrors" --archives "{self.home}/archives"')
+        shutil.rmtree(self.home / 'archives')
+        (self.home / 'archives').mkdir()
+        for name in ('log.json', 'limits', 'npx'):
+            (self.home / name).unlink(missing_ok=True)
+        (self.home / 'mirrors').write_text(f'{FIRST}\tpriority:1\n{SECOND}\tpriority:2\n', encoding='utf-8')
+        defaults = {'version': 'new', 'bad': None, 'bad_at': 'download', 'kind': 'hangs', 'incomplete': False,
+                    'install_fails': False, 'damaged': False}
+        self.assertLessEqual(set(plan), set(defaults))
+        (self.home / 'plan.json').write_text(json.dumps({**defaults, **plan}), encoding='utf-8')
+        try:
             # GitHub runs a step with `bash -e`.
             result = subprocess.run(
-                [shutil.which('bash'), '-e', '-c', script], capture_output=True, text=True, timeout=45,
-                env={**os.environ, 'PATH': f'{folder}{os.pathsep}{os.environ["PATH"]}', 'APT_LOG': str(log),
-                     'BAD_TRIES': str(bad_tries), 'BAD_KIND': kind})
-            return result, log.read_text(encoding='utf-8').splitlines(), time.monotonic() - started
+                [shutil.which('bash'), '-e', '-c', script], cwd=ROOT, capture_output=True, text=True, timeout=25,
+                env={**os.environ, 'PATH': f'{self.home / "bin"}{os.pathsep}{os.environ["PATH"]}',
+                     'HOME': str(self.home), 'STAND_IN': str(self.home), 'ImageVersion': image})
+            code, output = result.returncode, result.stdout + result.stderr
+        except subprocess.TimeoutExpired:
+            code, output = 'stopped by its step limit', ''
+        log = self.home / 'log.json'
+        return code, output, [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def asked(self, log):
+        """Each question to a package server: (what, which server)."""
+        return [(entry['ran'], entry['server']) for entry in log if 'server' in entry]
+
+    def assertInstalled(self, result, version='new'):
+        code, output, log = result
+        self.assertEqual(code, 0, output)
+        self.assertEqual([entry['installed'] for entry in log if entry['ran'] == 'install'],
+                         [[f'{name} {version}' for name in STEPS[self.package_set][1]]], output)
+        if self.package_set == 'playwright':
+            self.assertEqual((self.home / 'npx').read_text().splitlines()[-1], 'playwright install chromium')
+
+    def assertFailedWithNothingInstalled(self, result):
+        code, output, log = result
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn('install', [entry['ran'] for entry in log])
+
+    @property
+    def saved(self):
+        return self.home / '.cache/ci-system-packages' / self.package_set
+
+    def save(self, days_ago=0):
+        """Packages an earlier good run fetched and saved, in an older version than the server has now."""
+        self.assertInstalled(self.run_step(version='old'), 'old')
+        path = self.saved / 'set.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['fetched'] = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+        path.write_text(json.dumps(data), encoding='utf-8')
 
     def test_a_good_server_is_asked_once_and_the_install_needs_no_server(self):
-        result, calls, _ = self.provision(0)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ['update', f'install {PACKAGES} --download-only {NAMES}',
-                                 f'install {PACKAGES} --no-download {NAMES}'])
-        self.assertNotIn('Trying once more', result.stdout)
+        result = self.run_step()
+        self.assertInstalled(result)
+        self.assertEqual(self.asked(result[2]), [('update', FIRST), ('download', FIRST)])
+        # Each apt-get that asks a server is stopped by a limit of its own.
+        limits = (self.home / 'limits').read_text().splitlines()
+        self.assertEqual([re.sub(r' \d+ ', ' N ', line) for line in limits],
+                         ['--kill-after=10 N apt-get update', '--kill-after=10 N apt-get install'])
 
-    def test_a_server_that_hangs_or_fails_once_is_asked_once_more(self):
-        for kind in ('hangs', 'fails'):
-            with self.subTest(kind=kind):
-                result, calls, _ = self.provision(1, kind)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual([call.split()[0] for call in calls], ['update', 'update', 'install', 'install'])
-                self.assertIn('Trying once more', result.stdout)
+    def test_packages_saved_this_week_install_with_every_server_down(self):
+        self.save()
+        for bad_at in ('update', 'download'):
+            result = self.run_step(bad='every server', bad_at=bad_at)
+            self.assertInstalled(result, 'old')
+            self.assertEqual(self.asked(result[2]), [])
+            self.assertIn('No package server is asked', result[1])
 
-    def test_a_server_that_keeps_hanging_or_failing_fails_the_step_and_installs_nothing(self):
+    def test_a_slow_first_server_is_followed_by_the_second(self):
+        for bad_at, kind in (('update', 'hangs'), ('download', 'hangs'), ('download', 'fails')):
+            shutil.rmtree(self.home / '.cache', ignore_errors=True)
+            result = self.run_step(bad=FIRST, bad_at=bad_at, kind=kind)
+            self.assertInstalled(result)
+            self.assertEqual(self.asked(result[2])[-2:], [('update', SECOND), ('download', SECOND)])
+            # The slow server stays in the list, last.
+            self.assertEqual((self.home / 'mirrors').read_text().split()[::2], [SECOND, FIRST])
+
+    def test_servers_that_stay_bad_fail_the_step_after_two_tries(self):
         for kind in ('hangs', 'fails'):
-            with self.subTest(kind=kind):
-                result, calls, seconds = self.provision(9, kind)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(calls, ['update', 'update'])
-                self.assertLess(seconds, 30)
+            result = self.run_step(bad='every server', kind=kind)
+            self.assertFailedWithNothingInstalled(result)
+            self.assertEqual(self.asked(result[2]), [('update', FIRST), ('download', FIRST),
+                                                     ('update', SECOND), ('download', SECOND)])
+
+    def test_older_saved_packages_are_a_last_resort_with_a_warning(self):
+        for days_ago, image in ((8, 'image-1'), (0, 'image-2')):
+            self.save(days_ago)
+            result = self.run_step(image=image, bad='every server', kind='fails')
+            self.assertInstalled(result, 'old')
+            self.assertEqual(len(self.asked(result[2])), 4)
+            self.assertIn('::warning::', result[1])
+            # A server that answers replaces them.
+            result = self.run_step(image=image)
+            self.assertInstalled(result)
+            self.assertNotIn('::warning::', result[1])
+            self.assertEqual(self.asked(self.run_step(image=image)[2]), [])
+            shutil.rmtree(self.saved)
+
+    def test_a_saved_set_that_is_not_whole_and_checked_is_fetched_afresh(self):
+        def damage(folder):
+            path = next(folder.glob('*.deb'))
+            path.write_bytes(path.read_bytes()[::-1])  # The same size, so only its hash tells.
+
+        def rename(folder):
+            text = (folder / 'set.json').read_text(encoding='utf-8')
+            (folder / 'set.json').write_text(re.sub(r'("names": \[")', r'\1other-', text), encoding='utf-8')
+
+        faults = {'is damaged': damage, 'is missing': lambda folder: next(folder.glob('*.deb')).unlink(),
+                  'cannot be read': lambda folder: (folder / 'set.json').write_text('{"names":', encoding='utf-8'),
+                  'other package names': rename, 'over 14 days ago': 15, 'not complete': None}
+        for reason, fault in faults.items():
+            for bad in (None, 'every server'):
+                with self.subTest(fault=reason, bad=bad):
+                    self.save(fault if isinstance(fault, int) else 0)
+                    if callable(fault):
+                        fault(self.saved)
+                    result = self.run_step(bad=bad, kind='fails', incomplete=fault is None)
+                    self.assertIn(reason, result[1])
+                    if bad:
+                        self.assertFailedWithNothingInstalled(result)
+                    else:
+                        self.assertInstalled(result)
+                    shutil.rmtree(self.saved, ignore_errors=True)
+
+    def test_a_download_that_does_not_match_the_signed_lists_is_never_installed(self):
+        self.assertFailedWithNothingInstalled(self.run_step(damaged=True))
+        self.assertFalse(self.saved.exists())
+
+    def test_a_failed_install_fails_the_step_and_is_not_tried_again(self):
+        for saved in (False, True):
+            if saved:
+                self.save()
+            code, output, log = self.run_step(install_fails=True)
+            self.assertNotEqual(code, 0, output)
+            self.assertEqual([entry['ran'] for entry in log if 'server' not in entry], ['failed install'])
+            self.assertEqual(len(self.asked(log)), 0 if saved else 2)
+            shutil.rmtree(self.home / '.cache')
+
+    def test_an_apt_get_that_ignores_the_first_stop_is_killed(self):
+        result = self.run_step(bad='every server', bad_at='update', kind='ignores the stop signal')
+        self.assertFailedWithNothingInstalled(result)
+        for entry in result[2]:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(entry['process'], 0)
+
+
+NEEDS_POSIX = unittest.skipIf(os.name == 'nt', "the steps' commands need a POSIX shell with coreutils timeout; CI runs them")
+
+
+@NEEDS_POSIX
+class SlowServerLibreOfficeStepTests(SlowPackageServer, unittest.TestCase):
+    package_set = 'libreoffice'
+
+
+@NEEDS_POSIX
+class SlowServerPlaywrightStepTests(SlowPackageServer, unittest.TestCase):
+    package_set = 'playwright'
+
+    def test_playwright_naming_its_packages_another_way_fails_the_step(self):
+        (self.home / 'changed').touch()
+        result = self.run_step()
+        self.assertFailedWithNothingInstalled(result)
+        self.assertIn('Update playwright_packages', result[1])
 
 
 if __name__ == '__main__':
