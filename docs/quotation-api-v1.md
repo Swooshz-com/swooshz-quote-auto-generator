@@ -138,10 +138,11 @@ Every admitted service call is counted when it arrives and leaves the count 60 s
 later, whether or not it has been answered. The quote service takes a call off sooner
 only when the caller's own quota bounds it: an accepted command, a read whose unit was
 charged (whatever it then answers), and a 429 from a quota. What stays counted: every
-admission refusal, every replay, and every other refusal, 503 included, since none of
-these charged a quota. A client that waits the Retry-After of a 503 stays far below the
-budget. Today no HTTP operation reaches the quote service, so every attempt stays
-counted. Staff transport counts every attempt.
+admission refusal, every replay, a create whose cap filled only after its files were
+decoded, and every other refusal, 503 included, since none of these charged a quota.
+A client that waits the Retry-After of a 503 stays far below the budget. Today no HTTP
+operation reaches the quote service, so every attempt stays counted. Staff transport
+counts every attempt.
 
 `QuoteContext` is an immutable server-derived value: auth mode, exact owner
 subject, tenant/workspace, stable caller, credential/session revision, operations,
@@ -652,6 +653,9 @@ The quote service enforces them for service callers (the HTTP adapter is still o
   them. A read refused for a missing, expired or unfinished resource after the
   authority check is still charged.
 - A create whose tenant is already at a cap is refused before any of its files is decoded.
+  If the cap fills later, while its files are decoded or stored, the create gets the same
+  429 and its stored files are given up at once, so the same key and body can be sent again
+  without waiting for the 15-minute upload lease.
 - 429 `RATE_LIMITED` (a minute bucket) or `QUOTA_EXCEEDED` (the day or the active-job
   cap) carries Retry-After: seconds to the next minute or UTC day by the database
   clock, or 60 for the active-job cap. Lost or stale authority stays 401; an audit,
