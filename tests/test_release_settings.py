@@ -50,13 +50,23 @@ class ReleaseSettingsFileTests(unittest.TestCase):
         self.assertEqual(checker.settings_names(data), set(checker.parse_template(TEMPLATE)))
 
     def test_require_complete_fails_while_values_are_pending(self) -> None:
-        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
-        code, out = run_checker("--require-complete")
-        if checker.pending_names(data):
-            self.assertEqual(code, 1)
-            self.assertIn("pending", out)
-        else:
-            self.assertEqual(code, 0, out)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write_settings(Path(tmp), lambda d: d["shared"].__setitem__("OPENROUTER_DRAFT_INPUT_TOKENS", None))
+            settings = ("--settings", str(path), "--template", str(TEMPLATE))
+            self.assertEqual(run_checker(*settings)[0], 0)
+            code, out = run_checker(*settings, "--require-complete")
+        self.assertEqual(code, 1)
+        self.assertIn("OPENROUTER_DRAFT_INPUT_TOKENS", json.loads(out)["pending"])
+
+    def test_both_draft_input_sizes_are_recorded_and_accepted_by_the_app(self) -> None:
+        # Owner (INT-SQAG-202612230007): 922000 for both. Without a usable value an app stops every AI feature.
+        shared = json.loads(SETTINGS.read_text(encoding="utf-8"))["shared"]
+        for name in INPUT_TOKENS_KEYS.values():
+            with self.subTest(name=name):
+                self.assertEqual(shared[name], "922000")
+                self.assertEqual(input_tokens_value(shared[name]), 922000)
+        pending = json.loads(run_checker("--require-complete")[1])["pending"]
+        self.assertFalse(set(pending) & set(INPUT_TOKENS_KEYS.values()), pending)
 
     def write_settings(self, folder: Path, mutate) -> Path:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
