@@ -29380,7 +29380,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",
   "recordSavedExclusions", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "restorePendingReinclusions",
-  "referenceFileHasPayload", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
+  "referenceFileHasPayload", "fingerprintedServerFiles", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",

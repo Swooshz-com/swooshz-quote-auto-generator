@@ -685,7 +685,7 @@ try {
   }));
 
   // PR 568 G2 L4: a file replaced by another of the same name, type and byte size while the change is owed. Another
-  // computer that opens the quote meanwhile never shows or saves the old file's content under it.
+  // computer that opens or duplicates the quote meanwhile never shows or saves the old file's content under it.
   const sameSizeAs = (target, file, name) => {
     // A text chunk after the picture's header brings it to the target's size; the picture itself is unchanged.
     const data = Buffer.alloc(target.buffer.length - file.buffer.length - 12, 0x20);
@@ -707,19 +707,28 @@ try {
     const key = await page.evaluate(() => state.images.find((image) => image.name === "a-first.png").session_file_key);
     const other = await run.signedInPage();
     await idle(other);
+    // What the server holds under the new file's own key: nothing yet, or its own content, never the old file's.
+    const underNewKey = async (id) => {
+      const saved = ((await serverQuote(other, id)).draft_files || []).find((file) => file.session_file_key === key);
+      return saved ? label(saved.data_url) : "nothing";
+    };
+    await other.locator(`#dashboardSessionsList [data-quote-session-id="${quote}"]`).click();
+    await other.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
+    await other.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
+      && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, quote, { timeout: 90000 });
+    const copied = await underNewKey(await other.evaluate(() => state.dashboardActiveSessionId));
     await run.openDashboardQuote(other, quote);
     // The server's file stays listed under its own name and key, as when the names differ; the new file has no content here.
-    const out = result.sameSizeReplacement = { size: replacement.buffer.length, opened: await view(other),
+    const out = result.sameSizeReplacement = { size: replacement.buffer.length, copied, opened: await view(other),
       newFile: label(await other.evaluate((key) => state.images.find((image) => image.session_file_key === key)?.data_url || "", key)) };
     await stepTab(other, "images");
     await stepTab(other, "customer");
     out.leaving = await pressBack(other);
-    // What the server holds under the new file's own key: nothing yet, or its own content, never the old file's.
-    const saved = ((await serverQuote(other)).draft_files || []).find((file) => file.session_file_key === key);
-    out.underNewKey = saved ? label(saved.data_url) : "nothing";
+    out.underNewKey = await underNewKey(quote);
     await other.context().close();
     check("aSameSizeReplacementIsNotShownElsewhere", same([...out.opened.files].sort(), ["a-first.png=a-first", "a-first.png=none", "a-second.png=a-second"])
-      && out.newFile === "none" && out.leaving === "dashboard" && ["nothing", "replacement"].includes(out.underNewKey), out);
+      && out.newFile === "none" && out.leaving === "dashboard" && ["nothing", "replacement"].includes(out.underNewKey)
+      && out.copied === "nothing", out);
   }));
 
   // The app's own "Not found" does mean the server has no files: the quote was deleted on another computer, and "Save as
