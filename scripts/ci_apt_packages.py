@@ -4,7 +4,7 @@ Usage: python scripts/ci_apt_packages.py --set NAME --update-seconds N --downloa
            (PACKAGE ... | --playwright BROWSER)
 
 On 23 Dec 2026 `azure.archive.ubuntu.com`, the runners' first package server, sent
-some jobs under 200 kB a second, and six CI runs failed on the install step's time limit.
+some jobs under 200 kB a second, and ten CI runs failed on the install step's time limit.
 A set of packages is kept in `~/.cache/ci-system-packages/NAME`, which the workflow keeps
 between runs with `actions/cache`. For each set this script does the first that works:
 
@@ -13,14 +13,19 @@ between runs with `actions/cache`. For each set this script does the first that 
 2. Fetches the set: `apt-get update`, then the download, each under its own time limit.
    The second and last try asks the runner's next package server first and keeps what
    the first try downloaded.
-3. Installs an older saved set (at most 14 days old), with a warning on the run.
+3. Installs an older saved set (at most 14 days old), with a warning on the run. Every
+   set of the job then moves out of the folder the workflow keeps: saved as this week's,
+   the old packages would make every later job of the week fetch again.
 
 It fails when none does, and a failed install always fails: only a fetch is tried again.
 
-A saved set is used only when every file matches the SHA-256 that apt read
-from Ubuntu's signed package lists, and apt says, with no package server to ask, that
-the set is complete for this machine. Anything else is named in the log and fetched
-afresh. `--playwright` takes the package names from the installed Playwright version.
+Ubuntu's signature is checked when a set is fetched: apt checks it on the package lists,
+and every file must match its SHA-256 there. When a saved set is installed, the signature
+is not checked again. Every file must match the SHA-256 list saved beside it, which shows
+that the files are whole, and apt must say, with no package server to ask, that the set is
+complete for this machine. Anything else is named in the log and fetched afresh. This is
+safe because only runs on main can save what other runs read: what a pull request saves,
+only that pull request reads. `--playwright` takes the package names from the installed Playwright version.
 
 Runs on the ubuntu-24.04 runner as its own user, who may use sudo. Standard library only.
 """
@@ -194,7 +199,7 @@ def install(paths, names):
     return subprocess.run(['sudo', 'apt-get', *INSTALL, *NO_SERVER, *map(str, paths), *names]).returncode
 
 
-def provide(saved, server, names):
+def provide(saved, server, names, not_kept):
     """Install the set the first way that works; the exit code of the install, or 1."""
     older = None
     try:
@@ -221,7 +226,11 @@ def provide(saved, server, names):
         paths, fetched = older
         say(f'::warning::The package servers were too slow or down. Installing the older packages '
             f'fetched on {fetched:%d %b %Y %H:%M} UTC.')
-        return install(paths, names)
+        code = install(paths, names)
+        # Moved, not deleted: a later step of this job may need its own older set.
+        if saved.folder.parent != not_kept:
+            saved.folder.parent.rename(not_kept)
+        return code
     say('::error::The package servers were too slow or down, and there are no saved packages to use.')
     return 1
 
@@ -241,9 +250,11 @@ def main():
     names = options.packages or playwright_packages(options.playwright)
     if not all(map(PACKAGE.fullmatch, names)):
         parser.error('a package name is not one apt can have')
-    saved = SavedSet(Path.home() / '.cache/ci-system-packages' / options.set, names, os.environ.get('ImageVersion', ''))
+    kept = Path.home() / '.cache/ci-system-packages'
+    not_kept = kept.with_name('ci-system-packages-not-kept')  # An earlier step of this job moved the sets here.
+    saved = SavedSet((not_kept if not_kept.exists() else kept) / options.set, names, os.environ.get('ImageVersion', ''))
     server = PackageServer(names, options.update_seconds, options.download_seconds, options.mirrors, options.archives)
-    return provide(saved, server, names)
+    return provide(saved, server, names, not_kept)
 
 
 if __name__ == '__main__':

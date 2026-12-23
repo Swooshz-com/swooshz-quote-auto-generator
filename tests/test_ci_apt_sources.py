@@ -49,9 +49,14 @@ RUNS_APT = re.compile(r'\bapt(?:-get)?\s|\bci_apt_packages\.py\b|\b(?:add-apt|ap
                       r'playwright install(?:\s+\S+)*\s+(?:--with-deps|chrome|msedge)\b|playwright install-deps\b')
 
 
-# An apt command, and the `timeout` (which then kills what ignores it) that must stand directly before it:
-# around a shell it stops the shell and can leave apt-get running.
-APT_COMMAND = re.compile(r'(\btimeout --kill-after=\d+ \d+ )?\b(?:apt|apt-get) (?!.*--no-download)')
+# How one command may start when it cannot wait long for a package server:
+# - apt with `timeout`, which then kills what ignores it, directly before it (around a shell it stops the
+#   shell and can leave apt-get running);
+# - an install with --no-download in the same command, before any quote, comment or next command;
+# - the install script, which puts the limits it is given directly around each apt-get.
+WAITS_NOT_LONG = re.compile(r'''\bsudo timeout --kill-after=\d+ [1-9]\d* apt(?:-get)? |'''
+                            r'''\bapt-get install (?=[^\n;|&()`#"']*--no-download(?:\s|$))|'''
+                            r'''\bci_apt_packages\.py --set \w+ --update-seconds [1-9]\d* --download-seconds [1-9]\d*\b''')
 
 
 def runs_apt(block):
@@ -63,11 +68,8 @@ def has_time_limits(block):
     """Whether the step has a limit, or everything in it that asks a package server has its own."""
     if re.search(r'^        timeout-minutes: [1-9]$', block, re.M):
         return True
-    commands = block.split('\n', 1)[1]
-    # The install script puts the limits it is given directly around each apt-get.
-    commands = re.sub(r'\bci_apt_packages\.py --set \w+ --update-seconds \d+ --download-seconds \d+\b', '', commands)
-    limits = [match[1] for match in APT_COMMAND.finditer(commands)]
-    return all(limits) and not RUNS_APT.search(APT_COMMAND.sub('', re.sub(r'apt-get .*--no-download.*', '', commands)))
+    # Each one stands only for its own command, so any other apt in the step is still found.
+    return not RUNS_APT.search(WAITS_NOT_LONG.sub('', block.split('\n', 1)[1]))
 
 
 def workflow_texts(folder):
@@ -299,7 +301,18 @@ class WorkflowAptStepTests(unittest.TestCase):
 
     def test_one_limited_apt_command_does_not_cover_another(self):
         limited = 'sudo timeout --kill-after=10 60 apt-get '
-        for commands, accepted in ((f'{limited}update', True), (f'{limited}update && {limited}install -y jq', True),
+        # Asks no server, but says nothing about the commands beside it.
+        offline = 'sudo apt-get install -y --no-download jq'
+        for commands, accepted in ((offline, True), (f'{limited}update && {offline}', True),
+                                   *((f'sudo apt-get update{mark}{offline}', False)
+                                     for mark in (' && ', ' || ', '; ', ' | ', ' & ', '\n          ')),
+                                   (f'sudo apt-get update && sudo apt-get install -y --download-only jq && {offline}', False),
+                                   (f'{offline} && npx playwright install --with-deps chromium', False),
+                                   (f'npx playwright install \\\n          --with-deps chromium && {offline}', False),
+                                   ('sudo apt-get install -y jq  # not --no-download', False),
+                                   ('sudo sh -c "apt-get install -y jq" --no-download', False),
+                                   ('sudo timeout --kill-after=10 0 apt-get update', False),
+                                   (f'{limited}update', True), (f'{limited}update && {limited}install -y jq', True),
                                    (f'{limited}update\n          sudo apt-get install -y --no-download jq', True),
                                    (f'{limited}update && sudo apt-get install -y jq', False),
                                    ('sudo timeout --kill-after=10 60 sh -c "apt-get update"', False),
@@ -461,8 +474,12 @@ class SlowPackageServer:
             (self.home / 'bin' / name).chmod(0o755)
         self.jobs = split_workflow((ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8'))[1]
 
-    def run_step(self, *, image='image-1', **plan):
-        """Run the step on a fresh machine that keeps only the saved packages; (exit code, output, log)."""
+    def run_step(self, *, image='image-1', same_job=False, **plan):
+        """Run the step on a fresh machine with only the saved packages, or later in the same job; (exit code, output, log)."""
+        if not same_job:
+            for path in (self.home / '.cache').glob('*'):
+                if path != self.saved.parent:
+                    shutil.rmtree(path)
         block = job_parts(self.jobs['validate-python'])[1][STEPS[self.package_set][0]]
         command = block.split('        run: ', 1)[1]
         style, _, body = command.partition('\n')
@@ -560,16 +577,34 @@ class SlowPackageServer:
     def test_older_saved_packages_are_a_last_resort_with_a_warning(self):
         for days_ago, image in ((8, 'image-1'), (0, 'image-2')):
             self.save(days_ago)
+            shutil.copytree(self.saved, self.home / 'on GitHub')
             result = self.run_step(image=image, bad='every server', kind='fails')
             self.assertInstalled(result, 'old')
             self.assertEqual(len(self.asked(result[2])), 4)
             self.assertIn('::warning::', result[1])
-            # A server that answers replaces them.
+            # The next job gets them again, and a server that answers replaces them.
+            self.assertFalse(self.saved.exists())
+            self.saved.parent.mkdir()
+            (self.home / 'on GitHub').rename(self.saved)
             result = self.run_step(image=image)
             self.assertInstalled(result)
             self.assertNotIn('::warning::', result[1])
             self.assertEqual(self.asked(self.run_step(image=image)[2]), [])
             shutil.rmtree(self.saved)
+
+    def test_after_older_packages_nothing_is_saved_and_the_other_step_still_has_its_own(self):
+        this, other = self.package_set, next(name for name in STEPS if name != self.package_set)
+        for bad, version in (('every server', 'old'), (None, 'new')):
+            for self.package_set in (this, other):
+                self.save(days_ago=8)
+            self.package_set = this
+            self.assertInstalled(self.run_step(bad='every server', kind='fails'), 'old')
+            # GitHub would save this folder as this week's packages, and every later job would fetch again.
+            self.assertFalse(self.saved.parent.exists())
+            self.package_set = other
+            self.assertInstalled(self.run_step(same_job=True, bad=bad, kind='fails'), version)
+            self.assertFalse(self.saved.parent.exists())
+            self.package_set = this
 
     def test_a_saved_set_that_is_not_whole_and_checked_is_fetched_afresh(self):
         def damage(folder):

@@ -284,13 +284,18 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
      seconds later). One more try asks the runner's next package server first
      (`archive.ubuntu.com`, after the cloud mirror near the runner) and keeps what was downloaded.
   3. Installs older saved packages, at most 14 days old, with a warning on the run.
+     That job then saves nothing, so old packages are never kept as this week's. A later
+     step of the same job can still use its own older set.
 
   With no saved packages, two slow servers fail the LibreOffice step after at most
   380 seconds, and the Playwright step within its 5-minute limit. A failed install
   fails the step at once and is never tried again.
-- What a saved package must pass: its SHA-256 must be the one apt read from
-  Ubuntu's signed package lists when it was fetched, and apt, given no package server,
-  must find the set complete for this machine. A missing, damaged, unreadable or
+- What is checked, and when: Ubuntu's signature is checked when packages are downloaded.
+  apt checks it on the package lists, and each file must match its SHA-256 there. When saved
+  packages are installed, the signature is not checked again: each file must match the
+  list saved beside it, which shows that it is whole, and apt, given no package server,
+  must find the set complete for this machine. This is safe because only runs on main
+  can save what other runs read. A missing, damaged, unreadable or
   incomplete set, one for other package names, or one over 14 days old is named in the
   log and fetched afresh. The log gives the date of the packages it installs, so they
   are at most a week behind Ubuntu's own, or 14 days with the warning.
@@ -309,7 +314,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   Fetched from a normal server: 24 to 43 and 14 to 22 seconds. When the first server was slow
   in a real job, LibreOffice took 150 seconds: the 120-second limit, then 9 seconds
   from the second server. Before this, the LibreOffice step took about 15 to 45 seconds
-  (middle 24), 195 at its slowest pass, and 360 when it failed.
+  (middle 24). That day ten runs failed on a slow server, five of them on main: LibreOffice
+  after 360 seconds or Playwright at its 5 minutes. The slowest passes were 208 and 285 seconds.
 - `tests/test_ci_apt_sources.py` fails when a step asks a package server without a time
   limit around it, and runs both steps' own commands against a stand-in `apt-get` that
   hangs, fails, ignores the stop signal or sends a damaged file.
