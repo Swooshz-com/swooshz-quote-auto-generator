@@ -16,6 +16,7 @@ import json
 import math
 import random
 import tempfile
+import time
 import unittest
 from collections.abc import Callable, Collection, Iterator
 from datetime import datetime, timezone
@@ -940,6 +941,91 @@ class EveryOrderTests(unittest.TestCase):
                         found = None if isinstance(figures, list) else figures["quantity_agrees"].count
                         self.assertEqual(found, right, (size, named, listed, quoted))
 
+    def every_order(self, labels: tuple, lines: tuple) -> list[dict[str, score.Metric] | list]:
+        """The figures of every order of these, each line linked to every label."""
+        return [self.figures(listed, quoted) for listed in itertools.permutations(labels) for quoted in itertools.permutations(lines)]
+
+    def test_a_row_for_a_wall_staff_want_is_never_settled_on_one_they_kept_out(self) -> None:
+        # Walls of 30 and, kept out, 60 with another row or none, quoted 30 and 15 with the first one's row: the 15 went on the
+        # kept-out wall as a wrong match, without asking. It can as well be the 30 charged twice (PR 612 G2 L2).
+        wall, row = self.wall, self.row
+        for kept_out in (wall(60, "r2", excluded=True), wall(60, "", mapping="no_row", excluded=True), wall(60, "r1", mapping="derivation_only", excluded=True)):
+            for found in self.every_order((wall(30), kept_out), (row(30), row(15))):
+                self.assertEqual(found, [(15, "r1", 2), (30, "r1", 2)], kept_out)
+        # It is asked about as well where the row only may be right for the wall they want, because that one is undecided.
+        for found in self.every_order((wall(30, mapping="uncertain"), wall(60, "r2", excluded=True)), (row(30), row(15))):
+            self.assertEqual(found, [(15, "r1", 2), (30, "r1", 2)])
+        # Where the row says nothing against the kept-out wall it goes there still: a like wall, its own row, a wrong row or none.
+        for kept_out, second, excluded in ((wall(60, excluded=True), row(15), 1), (wall(60, "r2", excluded=True), row(15, "r2"), 1),
+                                           (wall(60, "r2", excluded=True), row(15, "r9"), 0), (wall(60, "r2", excluded=True), row(15, None), 0),
+                                           # And so it does where the size is the kept-out wall's own.
+                                           (wall(60, "r2", excluded=True), row(60), 0)):
+            for found in self.every_order((wall(30), kept_out), (row(30), second)):
+                self.assertIsInstance(found, dict, (kept_out, second))
+                self.assertEqual([found[key].count for key in ("covered_matched", "quantity_agrees", "excluded_scope_matches")], [1, 1, excluded], (kept_out, second))
+
+    def test_whether_anyone_can_judge_a_row_never_follows_a_pick(self) -> None:
+        # With an undecided wall in the list, the pick of a wall for a row too many settled whether `wrong_matches` was measured
+        # or only partly (PR 612 G2 delta L6 and L7).
+        wall, row = self.wall, self.row
+
+        def unsure(quantity: float, **kept: bool) -> score.Label:
+            return wall(quantity, mapping="uncertain", **kept)
+
+        for name, labels, lines in (
+            ("an undecided wall beside one with a row", (unsure(6), wall(5)), (row(6, None), row(5), row(24))),
+            ("two walls of 10 kept out, one undecided", (unsure(10, excluded=True), wall(10, excluded=True)), (row(10, None), row(10), row(7))),
+            ("two walls of 13 kept out, one undecided", (unsure(13, excluded=True), wall(13, excluded=True)), (row(10), row(5), row(13, None))),
+            # No row is too many: only which wall has the one with a price decides it.
+            ("a row of a wrong size for each wall", (unsure(30, excluded=True), wall(15, excluded=True)), (row(8), row(24, None))),
+        ):
+            with self.subTest(name):
+                for found in self.every_order(labels, lines):
+                    self.assertIsInstance(found, list, name)
+                    self.assertTrue(found)
+        # A quote where no pick decides it is not asked about: every wall at its size, and one charged again at its own.
+        for name, labels, lines, judged in (
+            ("each wall at its size", (unsure(6), wall(5)), (row(6), row(5)), 1),
+            ("two undecided walls alike", (unsure(6), unsure(6)), (row(6), row(6)), 0),
+            ("an undecided wall as large as two others", (unsure(12), wall(8), wall(4)), (row(12), row(8), row(4)), 2),
+            ("a wall charged twice", (unsure(6), wall(5)), (row(6), row(5), row(5)), 2),
+        ):
+            with self.subTest(name):
+                for found in self.every_order(labels, lines):
+                    self.assertIsInstance(found, dict)
+                    self.assertEqual((found["wrong_matches"].count, found["wrong_matches"].of or 0, found["quantity_agrees"].count),
+                                     (0 if judged else None, judged, len(labels) - (len(lines) > len(labels))))
+
+    def test_rows_that_make_up_fewer_walls_in_total_are_asked_about(self) -> None:
+        # Walls of 24, 12 and 30 quoted 8, 20 and 8 read as three walls of a wrong size, none left out. The 8, 20 and 8 are as well
+        # exactly the 24 and the 12 in three rows, with the 30 left out (PR 579 G2 L14, PR 612 G2 L3).
+        wall, row = self.wall, self.row
+        for sizes, quoted in (((24, 12, 30), (8, 20, 8)), ((24, 12, 30, 7), (8, 20, 8, 7)), ((2.4, 1.2, 3), (0.8, 2, 0.8)),
+                              # Read one by one, a row is too many here.
+                              ((24, 12, 7), (8, 20, 8, 6.5))):
+            for found in self.every_order(tuple(map(wall, sizes)), tuple(map(row, quoted))):
+                self.assertIsInstance(found, list, sizes)
+                self.assertTrue(found)
+        for name, labels, lines, right in (
+            ("no walls have that size together", (wall(24), wall(12), wall(30)), (row(8), row(20), row(9)), (3, 0, 0)),
+            ("one of the rows is not right", (wall(24), wall(12), wall(30)), (row(8), row(20), row(8, "r9")), (2, 0, 0)),
+            # The guide names this pick: as many rows as walls, so no wall is left out either way.
+            ("they make up as many walls", (wall(24), wall(12), wall(30)), (row(20), row(16), row(9)), (3, 0, 0)),
+            ("they make up every wall, which is right in total", (wall(24), wall(12)), (row(20), row(16)), (2, 0, 2)),
+            ("they make up walls that staff kept out", (wall(24, excluded=True), wall(12, excluded=True), wall(30)), (row(8), row(20), row(8)), (1, 0, 0)),
+        ):
+            with self.subTest(name):
+                for found in self.every_order(labels, lines):
+                    self.assertIsInstance(found, dict)
+                    self.assertEqual(tuple(found[key].count for key in ("covered_matched", "left_out", "quantity_agrees")), right)
+
+    def test_many_rows_of_wrong_sizes_are_read_at_once(self) -> None:
+        # The totals that many rows can make are weighed by what they add up to: trying each choice of rows took minutes for ten.
+        walls, rows = [self.wall(10 + number) for number in range(14)], [self.row(10.25 + number + number % 3) for number in range(14)]
+        started = time.monotonic()
+        self.assertIsInstance(self.figures(tuple(walls[:12]), tuple(rows[:12])), list)
+        self.assertLess(time.monotonic() - started, 20)
+
     def test_a_row_too_many_is_never_on_top_of_a_wall_it_does_not_name(self) -> None:
         # One row for both walls, as a person said, and a further one of the other wall's size for one of them only.
         for named, right in ((0, 1), (1, 0)):
@@ -1486,13 +1572,17 @@ class EngineTotalTests(ScoreCase):
         self.assertIn("two_stage: returned nothing, so all 3 jobs count as failed", printed)
 
     def test_a_total_over_only_some_of_the_jobs_says_so(self) -> None:
-        jobs = [job(label(1, row="syn-001")), job(label(1, row=None), job_id="job-02")]
-        code, report, printed = self.run_score(jobs, [result(line("a", "syn-001")), result(line("a", None), job_id="job-02")], [
-            ("job-01", "one_stage", {"a": 1}), ("job-02", "one_stage", {"a": 1})])
-        self.assertEqual(code, 0, printed)
-        engine = report["engines"][0]
-        self.assertEqual((engine["covered_matched"], engine["abstained"], engine["left_out"]),
-                         ({**partly(1, 1), "quotes": 1}, {**partly(1, 1), "quotes": 1}, {**measured(0, 2), "quotes": 2}))
+        # The first job has an object with a row. The second has none so far, but somebody still has to say what its reference
+        # holds for the one object, or whether there are more.
+        for second in (job(label(1), job_id="job-02"), job(label(1, row=None), job_id="job-02", all_scope=False)):
+            with self.subTest(all_scope=second["all_scope"]):
+                code, report, printed = self.run_score([job(label(1, row="syn-001")), second], [
+                    result(line("a", "syn-001")), result(line("a", None), job_id="job-02")], [
+                    ("job-01", "one_stage", {"a": 1}), ("job-02", "one_stage", {"a": 1})])
+                self.assertEqual(code, 0, printed)
+                self.out.unlink()
+                self.assertEqual(report["engines"][0]["covered_matched"], {**partly(1, 1), "quotes": 1})
+                self.assertNotIn("No object to be quoted has a row of its own", printed)
 
     def test_a_quote_nobody_labelled_still_reports_staff_and_cost(self) -> None:
         code, report, printed = self.run_score([], [result(line("a", "syn-001"), ai={"cost_usd": 1, "seconds": 2})])
@@ -1654,6 +1744,30 @@ class LabelStageTests(ScoreCase):
         # With no size in any job there is nothing to say, which is never a zero or a full score.
         code, report, printed = self.run_fresh(jobs[1:2], [quote for quote in quotes if quote["job_id"] == "job-02"], links[2:4])
         self.assertEqual((code, report["engines"][0]["quantity_agrees"]), (0, {**NOT_MEASURED, "quotes": 0}), printed)
+
+    def test_a_job_without_any_row_leaves_the_covered_figures_measured(self) -> None:
+        # One such job kept them partly measured for every job and both engines, so no gate could be answered (PR 579 G2 L15).
+        said = ("No object to be quoted has a row of its own in these jobs, so the covered figures leave them out, for both engines "
+                "alike: job-02, job-03.")
+        jobs = [job(label(1, row="syn-001"), label(2, row="syn-002")),
+                job(label(1, row=None), label(2, row="syn-001", excluded=True), label(3, excluded=True), job_id="job-02"),
+                job(label(1, derived_from=["syn-003", "syn-004"]), job_id="job-03")]
+        self.assertIn(said, self.checked(jobs))
+        quotes = [result(*lines, job_id=one["job_id"], engine=engine) for engine in score.ENGINES for one, lines in zip(
+            jobs, ([line("a", "syn-001"), line("b", "syn-009" if engine == "two_stage" else "syn-002")], [line("a", None)], [line("a", None)]))]
+        links = [(one["job_id"], engine, {"a": 1, "b": 2} if one is jobs[0] else {"a": 1}) for engine in score.ENGINES for one in jobs]
+        code, report, printed = self.run_score(jobs, quotes, links)
+        self.assertEqual(code, 0, printed)
+        self.assertIn(said, printed)
+        for engine, right in zip(report["engines"], (2, 1)):
+            self.assertEqual([engine[key] for key in ("covered_matched", "missed", "left_out_with_match", "unpriced_with_match")],
+                             [{**measured(count, 2), "quotes": 1} for count in (right, 2 - right, 0, 0)])
+            self.assertEqual([engine[key] for key in ("abstained", "derivation_unpriced", "left_out")],
+                             [{**measured(1, 1), "quotes": 1}, {**measured(1, 1), "quotes": 1}, {**measured(0, 4), "quotes": 3}])
+        # With no such object in any job there is nothing to say, which is never a zero or a full score.
+        code, report, printed = self.run_fresh(jobs[1:], [quote for quote in quotes if quote["job_id"] != "job-01"],
+                                               [link for link in links if link[0] != "job-01"])
+        self.assertEqual((code, report["engines"][0]["covered_matched"]), (0, {**NOT_MEASURED, "quotes": 0}), printed)
 
     def test_a_size_too_small_to_compare_is_refused_with_its_place(self) -> None:
         # It ended the scoring in `error: ZeroDivisionError`, after the digest was posted (PR 579 G2 round 2 L10).

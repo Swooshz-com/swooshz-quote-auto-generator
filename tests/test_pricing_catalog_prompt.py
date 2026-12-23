@@ -1,5 +1,6 @@
 """#446 S2: the draft prompt carries every pricing reference row; synthetic data and a mocked provider only."""
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest import mock
 from tests import test_webapp as existing
 from tests.gateway_test_support import install_mock_responses_transport, json_response
 from tests.test_openai_draft_request_contract import synthetic_pdf
+from webapp import draft_input_budget as budget
 
 webapp = existing.webapp
 REFERENCE_ID = "synthetic-250-row-reference"
@@ -104,6 +106,12 @@ class PromptCatalogTest(unittest.TestCase):
         [synthesis] = self.prompts
         self.assertIn("Synthesize a single quote basis", synthesis)
         self.assertEqual(len(prompt_catalog_ids(synthesis)), ROW_COUNT)
+        # The reserve counts what the synthesis adds to the prompt, here with its short observations, and the index of as
+        # many catalogue pictures as one draft sends.
+        added = synthesis[synthesis.index("Synthesize a single quote basis"):]
+        pictures = [{"index": 1, "id": "x" * 80, "section": "y" * 60, "description": "z" * 180, "source": "w" * 80}]
+        index = webapp.catalog_visual_prompt_text(pictures * webapp.MAX_PROMPT_CATALOG_VISUAL_IMAGES)
+        self.assertLess(len(added) + len(index), budget.DRAFT_ADDED_TEXT_CHARS)
         by_line = {row["source_basis_line_id"]: row for row in result["line_items"]}
         self.assertEqual(by_line["module-230"]["pricing_authority"]["variant"], "catalog")
         self.assertEqual(webapp.forensic_result_summary(result)["pricing_draft_counts"]["catalog_rows_sent"], ROW_COUNT)
@@ -250,6 +258,80 @@ class PromptCatalogTest(unittest.TestCase):
         self.assertEqual(failure["catalog_prompt_char_limit"], limit)
         self.assertGreater(failure["catalog_prompt_chars"], limit)
         self.assertNotIn("synthetic module", json.dumps(failure))
+
+    def test_a_row_outside_ascii_counts_a_token_for_each_character_it_is_sent_as(self):
+        # The prompt sends such a character as an escape of six characters, and its digits can each be a token. At two
+        # characters a token, a reference in Chinese could pass the stop and not fit the model (PR 526 G2 L3).
+        words = "\u5c55\u53f0\u5730\u6bef"
+        rows = [{**row, "description": f"nos {words} {number:03d}", "match_terms": [words]}
+                for number, row in enumerate(synthetic_rows(), start=1)]
+        existing.write_test_pricing_reference(webapp.pricing_references_root(), REFERENCE_ID, rows)
+        payload = self.payload()
+        payload["_pricing_reference_snapshot"] = webapp.capture_pricing_reference_snapshot(payload)
+        catalog = webapp.prompt_catalog_for_payload(payload)
+        text = json.dumps(catalog.rows, ensure_ascii=True)
+        escapes = text.count("\\u")
+        self.assertGreater(escapes, 8 * ROW_COUNT - 1)
+        most_tokens = 6 * escapes + (len(text) - 6 * escapes + 1) // webapp.DRAFT_CHARS_PER_TOKEN
+        fits = webapp.DRAFT_INPUT_RESERVE_TOKENS + most_tokens
+        catalog.require_fits(fits)
+        with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
+            catalog.require_fits(fits - 1)
+        self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "pricing_reference_too_large")
+
+
+class DraftReserveTest(unittest.TestCase):
+    """Each part of the input size kept free for the rest of a draft request (PR 526 G2 L3)."""
+
+    def test_an_image_counts_at_least_what_the_provider_charges_for_the_largest_one(self):
+        # OpenAI's image guide: 32 x 32 pixel patches, at most 2,500 of them at high detail, 1.2 tokens each.
+        def tokens(width, height):
+            return math.ceil(min(math.ceil(width / 32) * math.ceil(height / 32), 2_500) * 1.2)
+
+        edge = webapp.AI_IMAGE_LONG_EDGE_PX
+        self.assertEqual(tokens(edge, edge), 3_000)
+        self.assertEqual(max(tokens(edge, side) for side in range(1, edge + 1)), tokens(edge, edge))
+        self.assertGreaterEqual(budget.DRAFT_IMAGE_TOKENS, tokens(edge, edge))
+
+    def test_the_reserve_holds_the_largest_request_of_either_kind(self):
+        text = budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS / budget.DRAFT_CHARS_PER_TOKEN
+        # A closely printed A4 page holds some 4,000 characters, and an attached PDF is sent with its pages' text.
+        pages = webapp.MAX_RENDERED_PDF_PAGES
+        single = text + pages * 2 * 4_000 / budget.DRAFT_CHARS_PER_TOKEN + 3_000 * (
+            webapp.MAX_REFERENCE_IMAGES + 2 * pages + webapp.MAX_PROMPT_CATALOG_VISUAL_IMAGES)
+        observations = webapp.MAX_DRAFT_BATCH_CALLS * webapp.MAX_DRAFT_BATCH_RESULT_CHARS / budget.DRAFT_CHARS_PER_TOKEN
+        synthesis = text + observations + 3_000 * webapp.MAX_PROMPT_CATALOG_VISUAL_IMAGES
+        self.assertGreaterEqual(budget.DRAFT_INPUT_RESERVE_TOKENS, max(single, synthesis))
+
+    def prompts(self, line_count, rows, input_tokens):
+        """The prompt of a first analysis (no lines), or of one again on a quote of this many lines."""
+        lines = [{"id": f"line-{number}", "tag": "Confirm", "text": f"synthetic module {number:03d} with trim and shelf " * 2,
+                  "quantity": 12, "unit": "nos", "confidence_pct": 90} for number in range(line_count)]
+        payload = existing.valid_payload()
+        if lines:
+            payload |= {"user_feedback": "Make the counter longer.",
+                        "quote_basis_sections": [{"id": "synthetic", "title": "Synthetic", "lines": lines}],
+                        "line_items": [{"section": "Synthetic", "quantity": 12, "unit": "nos", "description": line["text"],
+                                        "source_basis_line_id": line["id"]} for line in lines]}
+        with mock.patch.object(webapp, "profile_defaults_source_for_payload", return_value={}):
+            return webapp.build_quote_draft_prompt(payload, prompt_catalog=webapp.PromptCatalog(rows, len(rows)), input_tokens=input_tokens,
+                                                   trade_know_how_pack=webapp.trade_know_how.active_pack())
+
+    def test_the_lines_of_a_long_quote_analysed_again_leave_the_reference_less_room(self):
+        # Their text was never counted, so from some 80 lines on it could pass the reserve and not fit (PR 526 G2 L3).
+        rows = synthetic_rows()
+        row_chars = len(json.dumps(rows))
+        alone = budget.DRAFT_INPUT_RESERVE_TOKENS + -(-row_chars // budget.DRAFT_CHARS_PER_TOKEN)
+        for line_count in (0, 40):
+            self.assertIn("Quote context JSON", self.prompts(line_count, rows, alone))
+        text = len(self.prompts(200, rows, 10 * alone)) - row_chars + budget.DRAFT_ADDED_TEXT_CHARS
+        self.assertGreater(text, budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS)
+        fits = alone + -(-(text - budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS) // budget.DRAFT_CHARS_PER_TOKEN)
+        self.prompts(200, rows, fits)
+        with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
+            self.prompts(200, rows, fits - 1)
+        self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "pricing_reference_too_large")
+
 
 if __name__ == "__main__":
     unittest.main()
