@@ -1,0 +1,56 @@
+name: G1 447 probe (temporary)
+on:
+  push:
+    branches: [g1-447-pr680-fix1b-probe]
+permissions:
+  contents: read
+concurrency:
+  group: probe-g1-447
+  cancel-in-progress: true
+jobs:
+  probe:
+    name: ${{ matrix.converter }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - converter: new
+            ref: ""
+          - converter: reviewed
+            ref: 0598f1c4c332ca5326e515cbc380fbbf573a8cc1
+          - converter: main
+            ref: 3a0d4f21da1720f5ad71ab6975145393e5c66a81
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.13"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/blender-dist
+          key: blender-helper-dist-${{ hashFiles('blender_helper/dist.lock') }}
+      - run: python scripts/fetch_blender_helper_dist.py .tmp/blender-dist
+      - if: matrix.ref != ''
+        run: git show ${{ matrix.ref }}:blender_helper/convert.py > blender_helper/convert.py
+      - run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:probe blender_helper
+      - name: Odd cases
+        if: matrix.converter != 'main'
+        run: >-
+          timeout 600 docker run --rm --network none -e HOME=/tmp -v "$PWD:/repo:ro" --entrypoint /opt/blender/blender
+          sqag-blender-helper:probe -b -Y --factory-startup --offline-mode --python-exit-code 3
+          --python /repo/tests/blender_helper/probe_tmp.py 2>&1 | grep -E "PROBE|Error|Traceback|line " || true
+      - name: Touched tests
+        env:
+          SQAG_BLENDER_HELPER_IMAGE: sqag-blender-helper:probe
+          SQAG_BLENDER_HELPER_REQUIRED: "1"
+        run: >-
+          python -m unittest -v
+          tests.test_blender_helper_container.BlenderHelperContainerTests.test_texts_and_curves_in_placed_copies_are_counted_once
+          tests.test_blender_helper_container.BlenderHelperContainerTests.test_objects_that_place_their_child_are_measured_as_they_render
+          tests.test_blender_helper_container.BlenderHelperContainerTests.test_shapes_that_cannot_be_added_are_noted
+          tests.test_blender_helper_container.BlenderHelperContainerTests.test_shapes_the_exporter_leaves_out_are_added_to_the_glb
