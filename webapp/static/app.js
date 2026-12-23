@@ -344,6 +344,7 @@ const state = {
   pricingDraftVersion: "",
   olderRecoveryCopyHoldNotice: "",
   quoteSaveConflictAnnounced: false,
+  quoteRowLimitAnnounced: false,
   pendingQuoteDependencyChanges: [],
   basisConfirmed: false,
   isAnalysisRunning: false,
@@ -6629,6 +6630,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
+  state.quoteRowLimitAnnounced = false;
   state.pricingLedgerRevisions = {};
   // Old snapshots could reserve an ID before the first save reached the server.
   if (targetSessionId && (options.createDraft === true || (isOwnedBrowserSnapshot
@@ -17071,6 +17073,14 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
             saveSessionState();
             return result;
           }
+          const failure = quoteSessionSaveFailureFrom(result);
+          if (failure.limit_message) {
+            // Over a limit of the saved quote (too many rows, too many PDF pages): refused before anything was saved.
+            state.pricingDraftVersion = expectedVersion;
+            state.quoteRowLimitAnnounced ||= failure.rows_over_limit;
+            saveSessionState();
+            return { ...result, data: { ...result.data, quote_session_save_failure: failure } };
+          }
           const refused = refusedReinclusions(result, selections);
           if (refused.length) {
             // Refused before anything was saved: the draft is still the one on the server, so staff
@@ -18266,7 +18276,8 @@ function currentQuoteSessionPayload(options = {}) {
 // Every save of the quote that the server refuses or answers without a valid acknowledgement ends here.
 function refuseQuoteSessionSave(result, url, saveFailure = null) {
   const failure = quoteSessionSaveFailureFrom(result);
-  if (failure.limit_message) setImageUploadStatus(failure.limit_message);
+  // Too many rows is not about the reference files, so the Upload step does not say it.
+  if (failure.limit_message && !failure.rows_over_limit) setImageUploadStatus(failure.limit_message);
   // A transport interruption retains the last proved baseline. A later
   // explicit save still compares that version before it can write.
   if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
@@ -18284,6 +18295,9 @@ function refuseQuoteSessionSave(result, url, saveFailure = null) {
   state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
   // A refused save is said at once, from whichever save it was (#209).
   quoteSaveConflict.report({ message: state.quoteSessionLoadError });
+  // A step says a quote with too many rows itself, every time; a save in the background tells staff once.
+  if (failure.rows_over_limit && saveFailure) state.quoteRowLimitAnnounced = true;
+  else if (failure.rows_over_limit) quoteSaveConflict.reportRowLimit(state.quoteSessionLoadError);
   return null;
 }
 
@@ -18338,6 +18352,7 @@ async function saveCurrentQuoteSession(options = {}) {
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     state.quoteSessionLoadError = "";
+    state.quoteRowLimitAnnounced = false;
     const savedSessionId = safeQuoteSessionId(session.session_id);
     const currentContext = currentGenerationContext();
     transitionGenerationContext(
@@ -18507,6 +18522,7 @@ function quoteSessionSaveFailureFrom(result = {}) {
     // The server's own words on a file limit (PDF pages, picture size) or on a picture it cannot read, shown as they are.
     // The last one names staff's file, so it is never logged (logClientEvent).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
+    rows_over_limit: result.status === 413 && data.reason_code === "quote_rows_over_limit",
   };
 }
 
@@ -21737,7 +21753,7 @@ async function confirmBasis(options = {}) {
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");
     saveConflict = quoteSaveConflict.held();
-    renderOutputValidationMessages([...kept.messages, ...(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen)
+    renderOutputValidationMessages([...kept.messages, ...(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen || saveFailure.failure?.rows_over_limit)
       ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors)]);
     setSidePanel("output", { force: true });
   } finally {
@@ -23155,7 +23171,11 @@ class QuoteSaveConflict {
 
   // Only staff working on the quote are asked: the Dashboard, a page being left and a sign-in in progress stay quiet.
   canAsk() {
-    return this.held() && state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
+    return this.held() && this.staffAreOnTheQuote();
+  }
+
+  staffAreOnTheQuote() {
+    return state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
       && !state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning
       && !state.quoteSessionRestoreBusy;
   }
@@ -23165,6 +23185,14 @@ class QuoteSaveConflict {
     if (!this.canAsk() || (once && state.quoteSaveConflictAnnounced)) return false;
     showQuoteNotSavedModal(withErrorCode(message || QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE"), title);
     return true;
+  }
+
+  // A quote with too many rows, refused by a save in the background: said once, until a save goes through (#445). The
+  // page can still save the quote once it has fewer rows, so the dialog offers neither of the two choices.
+  reportRowLimit(message) {
+    if (state.quoteRowLimitAnnounced || appIsBusy() || !this.staffAreOnTheQuote()) return;
+    state.quoteRowLimitAnnounced = true;
+    showQuoteNotSavedModal(message);
   }
 
   // A run that ended for its own reason (a newer Excel stopped it, #209) says that reason, also when the Excel or
