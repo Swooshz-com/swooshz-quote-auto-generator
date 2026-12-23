@@ -1693,11 +1693,15 @@ const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but t
 const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
 const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.";
 const PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE = "The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.";
+// The server's words (QUOTE_TOO_LONG_MESSAGE), for a save this page refuses before it is sent.
+const QUOTE_TOO_LONG_MESSAGE = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
+const BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE = "This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.";
 const BASIS_CHAT_ADMISSION_MESSAGES = new Set([
   "Please type a message about the selected line.",
   "Please keep the message to 1,000 characters or fewer.",
   "This line has changed since it was selected. Close Re, open it again on the line and resend.",
   BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE,
+  QUOTE_TOO_LONG_MESSAGE,
 ]);
 
 function errorReferenceFrom(data = {}) {
@@ -5799,7 +5803,13 @@ function basisChatBrowserSnapshot() {
     busyOwnerId: { value: chat.busyOwnerId ?? null, enumerable: true },
     completionNotice: { value: chat.completionNotice ? detachedBasisChatAuthorityValue(chat.completionNotice) : null, enumerable: true },
   });
-  return detachedBasisChatAuthorityValue(snapshot);
+  try {
+    return detachedBasisChatAuthorityValue(snapshot);
+  } catch (error) {
+    if (!(error instanceof QuoteBasisTooLarge)) throw error;
+    // A long quote's open proposal is not kept for a refresh, so it never stops the quote itself being saved.
+    return detachedBasisChatAuthorityValue({ ...snapshot, proposal: null, authorityOwner: null, busyOwnerId: null, completionNotice: null });
+  }
 }
 
 function activeJobBrowserSnapshot() {
@@ -6173,6 +6183,7 @@ function saveSessionState() {
   } catch {
     // Refresh recovery is best-effort; the local workflow can continue without persisted state.
   }
+  quoteSaveConflict.noteSize();
 }
 
 async function restoreSessionImages(savedImages = [], serverFiles = null) {
@@ -9360,19 +9371,25 @@ function authoritativeBasisUtf8Length(text) {
   return length;
 }
 
-function admitAuthoritativeBasisValue(value) {
+// A Quote Basis over one of the size limits, not a damaged one.
+class QuoteBasisTooLarge extends TypeError {}
+
+// anySize: this page shows and edits a quote of any size, so staff can shorten one that is too long. Only its save is
+// held to the size limits (quoteBasisIsTooLong, and the server).
+function admitAuthoritativeBasisValue(value, { anySize = false } = {}) {
+  const tooLarge = (reason) => { if (!anySize) throw new QuoteBasisTooLarge(reason); };
   const budget = { nodes: 0, bytes: 0 };
   const byteLength = authoritativeBasisUtf8Length;
   const admit = (current, depth) => {
     if (depth > AUTHORITATIVE_BASIS_LIMITS.depth) throw new TypeError("Quote basis exceeds the maximum depth.");
     budget.nodes += 1;
-    if (budget.nodes > AUTHORITATIVE_BASIS_LIMITS.nodes) throw new TypeError("Quote basis exceeds the aggregate node limit.");
+    if (budget.nodes > AUTHORITATIVE_BASIS_LIMITS.nodes) tooLarge("Quote basis exceeds the aggregate node limit.");
     if (current === null || typeof current === "boolean") return current;
     if (typeof current === "string") {
       const length = byteLength(current);
-      if (length > AUTHORITATIVE_BASIS_LIMITS.stringBytes) throw new TypeError("Quote basis contains an oversized string.");
+      if (length > AUTHORITATIVE_BASIS_LIMITS.stringBytes) tooLarge("Quote basis contains an oversized string.");
       budget.bytes += length;
-      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) throw new TypeError("Quote basis exceeds the aggregate text limit.");
+      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
       return current;
     }
     if (typeof current === "number") {
@@ -9381,7 +9398,7 @@ function admitAuthoritativeBasisValue(value) {
       return Object.is(current, -0) ? 0 : current;
     }
     if (Array.isArray(current)) {
-      if (current.length > AUTHORITATIVE_BASIS_LIMITS.arrayElements) throw new TypeError("Quote basis contains an oversized array.");
+      if (current.length > AUTHORITATIVE_BASIS_LIMITS.arrayElements) tooLarge("Quote basis contains an oversized array.");
       return current.map((item) => admit(item, depth + 1));
     }
     if (!current || typeof current !== "object") throw new TypeError("Quote basis contains an unsupported runtime value.");
@@ -9397,7 +9414,7 @@ function admitAuthoritativeBasisValue(value) {
       const length = byteLength(key);
       if (length > AUTHORITATIVE_BASIS_LIMITS.keyBytes) throw new TypeError("Quote basis contains an oversized key.");
       budget.bytes += length;
-      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) throw new TypeError("Quote basis exceeds the aggregate text limit.");
+      if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
       if (authoritativeBasisKeyIsUnsafe(key)) throw new TypeError("Quote basis contains unsafe metadata.");
       admitted[key] = admit(descriptor.value, depth + 1);
     });
@@ -9421,7 +9438,7 @@ function pythonWhitespaceText(value = "") {
 }
 
 function canonicalBasisSectionLine(value = "") {
-  value = admitAuthoritativeBasisValue(value);
+  value = admitAuthoritativeBasisValue(value, { anySize: true });
   if (typeof value === "string") {
     const text = canonicalBasisSectionText(value);
     if (text === "") throw new TypeError("Quote basis line text must not be empty.");
@@ -9450,7 +9467,7 @@ function canonicalQuoteBasisSections(value = {}) {
     : value && typeof value === "object"
       ? Object.fromEntries(["quote_basis_sections", "quote_basis"].filter((key) => Object.prototype.hasOwnProperty.call(value, key)).map((key) => [key, value[key]]))
       : {};
-  const admittedSource = admitAuthoritativeBasisValue(source);
+  const admittedSource = admitAuthoritativeBasisValue(source, { anySize: true });
   const sectionsSupplied = Object.prototype.hasOwnProperty.call(admittedSource, "quote_basis_sections");
   const rawSections = sectionsSupplied ? admittedSource.quote_basis_sections : null;
   if (sectionsSupplied && !Array.isArray(rawSections)) throw new TypeError("Quote basis sections must be a list.");
@@ -9493,7 +9510,7 @@ function canonicalQuoteBasisSections(value = {}) {
       const supplied = canonicalQuoteBasis(admittedSource.quote_basis);
       if (Object.keys(supplied).length && !basisChatAuthorityStrictEqual(supplied, derived)) throw new TypeError("Quote basis sections do not agree with quote basis.");
     }
-    return admitAuthoritativeBasisValue(sections);
+    return admitAuthoritativeBasisValue(sections, { anySize: true });
   }
   const basis = Object.prototype.hasOwnProperty.call(admittedSource, "quote_basis") ? admittedSource.quote_basis : {};
   const admittedBasis = canonicalQuoteBasis(basis);
@@ -9673,6 +9690,16 @@ function quoteBasisFromSections(sections = []) {
       .join("\n");
     return basis;
   }, {});
+}
+
+// Counted as the server counts it: the lines with their copy as text (quote_basis_is_too_large).
+function quoteBasisIsTooLong(sections) {
+  try {
+    admitAuthoritativeBasisValue({ quote_basis_sections: sections, quote_basis: canonicalQuoteBasis(quoteBasisFromSections(sections)) });
+    return false;
+  } catch (error) {
+    return error instanceof QuoteBasisTooLarge;
+  }
 }
 
 function cloneQuoteBasisSections(sections = []) {
@@ -15073,6 +15100,8 @@ async function decideKnownDetailsSize(action) {
   if (!proposal || appIsBusy() || !["apply", "discard"].includes(action)) return;
   if (action === "apply") {
     HeldOutput.clearForBasisChange();
+    // Staff applied it, so a quote too long to save says so again.
+    quoteSaveConflict.tooLongSaid = "";
     applyKnownDetailsSize(proposal);
     state.basisConfirmed = false;
     setDownloadFiles([]);
@@ -15671,9 +15700,8 @@ function basisChatAuthorityRecordKeys(value) {
 function detachedBasisChatAuthorityValue(value, depth = 0, budget = { nodes: 0 }) {
   const maxDepth = typeof BASIS_CHAT_AUTHORITY_MAX_DEPTH === "number" ? BASIS_CHAT_AUTHORITY_MAX_DEPTH : 40;
   const maxNodes = typeof BASIS_CHAT_AUTHORITY_MAX_NODES === "number" ? BASIS_CHAT_AUTHORITY_MAX_NODES : 20000;
-  if (depth > maxDepth || budget.nodes >= maxNodes) {
-    throw new TypeError("Basis authority exceeds its admission limits.");
-  }
+  if (depth > maxDepth) throw new TypeError("Basis authority exceeds its admission limits.");
+  if (budget.nodes >= maxNodes) throw new QuoteBasisTooLarge("Basis authority exceeds its admission limits.");
   budget.nodes += 1;
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -16369,6 +16397,10 @@ function basisChatFriendlyError(messages = []) {
   return genericFailureMessage({}, "ANALYSIS_FAILED");
 }
 
+function basisChatTooLongMessage() {
+  return withErrorCode(quoteBasisIsTooLong(state.quoteBasisSections) ? QUOTE_TOO_LONG_MESSAGE : BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE, "NEEDS_INPUT");
+}
+
 function renderBasisChatBusyControls(isBusy) {
   const busy = Boolean(isBusy);
   if (elements.basisChatPrompt) elements.basisChatPrompt.disabled = busy;
@@ -16575,7 +16607,14 @@ async function buildAiBasisChatResponse(text, options = {}) {
   const failedNotice = (message) => [message, message.startsWith(BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE) ? null : continuation];
   if (!operation && !canStartAnalysis()) return null;
   if (!operation) {
-    const origin = basisChatProposalOrigin();
+    let origin;
+    try {
+      origin = basisChatProposalOrigin();
+    } catch (error) {
+      if (!(error instanceof QuoteBasisTooLarge)) throw error;
+      appendBasisChatMessage("assistant", basisChatTooLongMessage());
+      return { errorDisplayed: true };
+    }
     invalidateBasisChatAuthority();
     const lineage = newBasisChatLineage();
     token = mintBasisChatRuntimeAuthority("running", origin, lineage);
@@ -16668,7 +16707,9 @@ async function buildAiBasisChatResponse(text, options = {}) {
       return { errorDisplayed: true };
     }
     if (Object.prototype.hasOwnProperty.call(result, "proposal")) {
+      // Counted as setBasisChatProposal counts it: the change is held with the quote before and after it, and its rows.
       const proposal = normalizeServerBasisChatProposal(result.proposal, operation, job, token);
+      detachedBasisChatAuthorityValue(proposal);
       return { proposal, lineage: operation.lineage, token };
     }
     // A clarification is the AI's question back, shown like an answer; Apply stays off. The operator's next
@@ -16680,9 +16721,10 @@ async function buildAiBasisChatResponse(text, options = {}) {
     if (answer && !finishBasisChatNotice(operation, isQuestion ? "clarification" : "answer", answer, typingMessage, token, asked)) return { superseded: true };
     if (!answer && !finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation)) return { superseded: true };
     return answer ? { answer, noticeDisplayed: true } : { errorDisplayed: true };
-  } catch (_error) {
+  } catch (error) {
     if (!basisChatOperationIsCurrent(operation, token)) return { superseded: true };
-    finishBasisChatNotice(operation, "error", basisChatFriendlyError(), typingMessage, token, continuation);
+    finishBasisChatNotice(operation, "error", error instanceof QuoteBasisTooLarge ? basisChatTooLongMessage() : basisChatFriendlyError(),
+      typingMessage, token, continuation);
     return { errorDisplayed: true };
   } finally {
     if (!preserveOwnership && basisChatOperationIsCurrent(operation, token)) {
@@ -17187,6 +17229,12 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
             saveSessionState();
             return result;
           }
+          if (result.status === 413) {
+            // Over a size limit (the quote, the request, PDF pages): refused before anything was saved.
+            state.pricingDraftVersion = expectedVersion;
+            saveSessionState();
+            return { ...result, data: { ...result.data, quote_session_save_failure: quoteSessionSaveFailureFrom(result) } };
+          }
           const refused = refusedReinclusions(result, selections);
           if (refused.length) {
             // Refused before anything was saved: the draft is still the one on the server, so staff
@@ -17235,7 +17283,12 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
 }
 
 function captureOriginalAnalysisSnapshot(data = {}, lineItems = state.lineItems) {
-  const sections = canonicalQuoteBasisSections(data.quote_basis_sections || data.quote_basis || state.quoteBasisSections);
+  let sections = canonicalQuoteBasisSections(data.quote_basis_sections || data.quote_basis || state.quoteBasisSections);
+  // It is saved with the quote and held to the same size. The price choices of an analysis too long to save stay on its
+  // lines only, so a quote staff shorten by choosing them can be saved; Reset Draft then gives the lines without them.
+  if (quoteBasisIsTooLong(sections)) {
+    sections = sections.map((section) => ({ ...section, lines: section.lines.map(({ possible_pricing_matches, possible_catalog_matches, ...line }) => line) }));
+  }
   state.originalAnalysisSnapshot = {
     quote_basis_sections: cloneQuoteBasisSections(sections),
     quote_basis: { ...state.quoteBasis, ...quoteBasisFromSections(sections) },
@@ -17280,8 +17333,7 @@ function pendingPricingSelections(asks = null) {
       ...(reinclude ? { reinclude: true } : {}),
     });
   }));
-  let ordinaryCount = 0;
-  return [...selections.values()].filter((entry) => entry.reinclude || ordinaryCount++ < 100);
+  return [...selections.values()];
 }
 
 // Each included Quote Basis line by the ids its Output row may name it by; an id two lines share names none.
@@ -18390,10 +18442,16 @@ function currentQuoteSessionPayload(options = {}) {
   return payload;
 }
 
-// Every save of the quote that the server refuses or answers without a valid acknowledgement ends here.
+// The server's own answer to a quote too long to save, for one this page does not send.
+const QUOTE_TOO_LONG_ANSWER = Object.freeze({ ok: false, status: 413, data: Object.freeze({ status: "blocked", errors: [QUOTE_TOO_LONG_MESSAGE],
+  limit_message: QUOTE_TOO_LONG_MESSAGE, reason_code: "quote_too_long", error_code: "NEEDS_INPUT" }) });
+
+// Every save of the quote that is refused, or answered without a valid acknowledgement, ends here. saveFailure: the
+// caller says the failure itself.
 function refuseQuoteSessionSave(result, url, saveFailure = null) {
   const failure = quoteSessionSaveFailureFrom(result);
-  if (failure.limit_message) setImageUploadStatus(failure.limit_message);
+  // The Upload step says the limits of its files; a quote too long is not changed there.
+  if (failure.limit_message && !failure.quote_too_long) setImageUploadStatus(failure.limit_message);
   // A transport interruption retains the last proved baseline. A later
   // explicit save still compares that version before it can write.
   if (failure.draft_stale || (result.ok && !failure.fetch_failed)) {
@@ -18411,6 +18469,7 @@ function refuseQuoteSessionSave(result, url, saveFailure = null) {
   state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
   // A refused save is said at once, from whichever save it was (#209).
   quoteSaveConflict.report({ message: state.quoteSessionLoadError });
+  if (failure.quote_too_long && !saveFailure) quoteSaveConflict.reportTooLong("save");
   return null;
 }
 
@@ -18450,7 +18509,8 @@ async function saveCurrentQuoteSession(options = {}) {
     : "";
   if (payload.draft_files) payload.draft_files = draftFileContents.listToSend(payload.draft_files);
   const savePromise = (async () => {
-    const result = await postJson("/api/quote-sessions", payload, {
+    const tooLong = Boolean(payload.draft_state) && quoteBasisIsTooLong(payload.draft_state.quoteBasisSections);
+    const result = tooLong ? QUOTE_TOO_LONG_ANSWER : await postJson("/api/quote-sessions", payload, {
       persistSession: false,
       sessionId: requestedContextSessionId,
     });
@@ -18465,6 +18525,7 @@ async function saveCurrentQuoteSession(options = {}) {
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     state.quoteSessionLoadError = "";
+    quoteSaveConflict.tooLongSaid = "";
     const savedSessionId = safeQuoteSessionId(session.session_id);
     const currentContext = currentGenerationContext();
     transitionGenerationContext(
@@ -18634,6 +18695,7 @@ function quoteSessionSaveFailureFrom(result = {}) {
     // The server's own words on a file limit (PDF pages, picture size) or on a picture it cannot read, shown as they are.
     // The last one names staff's file, so it is never logged (logClientEvent).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
+    quote_too_long: data.reason_code === "quote_too_long",
   };
 }
 
@@ -18669,7 +18731,7 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   } else if (failure?.limit_message) {
     message = `Quote could not be saved. ${failure.limit_message}`;
   } else if (failure?.status === 413) {
-    message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files and try again.";
+    message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.";
   } else if (failure?.status === 429) {
     message = "Quote could not be saved because there were too many requests. Wait a moment and try again.";
   }
@@ -18827,6 +18889,7 @@ async function saveQuoteSessionLineDecisions(options = {}) {
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions/line-decisions", options.saveFailure);
     state.quoteSessionLoadError = "";
+    quoteSaveConflict.tooLongSaid = "";
     mergeDashboardQuoteSession(session);
     state.pricingLedgerRevisions = { [sessionId]: session.pricing_ledger.rows };
     state.pricingDraftVersion = session.draft_version;
@@ -18936,6 +18999,8 @@ async function startQuoteSessionDraftSaveAfterCustomerStep(saveFailure = {}) {
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
   const panelIndex = SIDE_PANEL_SEQUENCE.indexOf(panelName);
   if (panelIndex < SIDE_PANEL_SEQUENCE.indexOf("customer")) return;
+  // Staff changed step, so a quote too long to save says so again.
+  quoteSaveConflict.tooLongSaid = "";
   if (!state.quoteSessionDraftSaveStarted) {
     await startQuoteSessionDraftSaveAfterCustomerStep();
   } else {
@@ -20053,8 +20118,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.quoteSessionDraftSaveStarted = true;
   state.quoteSessionRestoredSessionId = "";
   state.quoteSessionRestoredDraftKey = "";
-  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true });
-  if (!session) return { error: state.quoteSessionLoadError };
+  const saveFailure = {};
+  let session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
+  if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
   if (sourceConfirmed) {
     session = await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows);
     if (!session) return isCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId ? { error: state.quoteSessionLoadError } : null;
@@ -20062,7 +20128,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   return { session, typedTaxStays };
 }
 
-// A copy refused before it was sent to be saved (neverSaved) leaves the page with no open quote, as a fresh Dashboard
+// A copy refused before it was sent to be saved, or as too long to save (neverSaved), leaves the page with no open quote, as a fresh Dashboard
 // has: neither a reload nor a later save may bring it back (#445). A copy whose save was sent and not acknowledged stays
 // on the page for recovery, as any quote does (#212).
 function dropRefusedCopy() {
@@ -21851,7 +21917,7 @@ async function confirmBasis(options = {}) {
         title = BASIS_ROWS_NEED_DECISION_TITLE;
         code = "NEEDS_INPUT";
       } else if (refreshed.data?.reason_code === "pricing_selection_invalid") {
-        message = "The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.";
+        message = "The pricing selection could not be saved. Reopen the saved quote and try again.";
       } else if (refreshed.data?.status === "conflict") {
         message = Array.isArray(refused) && refused.some((entry) => entry?.status === "refused" && entry.reason !== "stale")
           ? "Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again."
@@ -21876,19 +21942,22 @@ async function confirmBasis(options = {}) {
     const saveFailure = {};
     await saveQuoteSessionDraftState({ quoteGenerated: true, saveFailure });
     clearActiveJob();
-    if (saveFailure.failure?.basis_undecided) {
-      // The server found a line undecided: the quote goes back to its rows from before this Confirm.
+    const refusal = saveFailure.failure?.basis_undecided ? UNRESOLVED_BASIS_LINES_MESSAGE
+      : saveFailure.failure?.quote_too_long ? quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure) : "";
+    if (refusal) {
+      // A line is undecided, or the quote is too long to save: both are put right on Quote Basis, so the quote stays
+      // there with its rows from before this Confirm.
       Object.assign(state, { lineItems, outputRows, originalOutputRows, outputErrors, pricingIssues, originalAnalysisSnapshot, heldOutput, basisConfirmed: false });
       setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
-      showBlockedBasisAction(() => UNRESOLVED_BASIS_LINES_MESSAGE);
+      showBlockedBasisAction(() => refusal);
       return;
     }
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");
     saveConflict = quoteSaveConflict.held();
-    renderOutputValidationMessages([...kept.messages, ...(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen)
+    renderOutputValidationMessages([...kept.messages, ...(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen || saveFailure.failure?.status === 413)
       ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors)]);
     setSidePanel("output", { force: true });
   } finally {
@@ -23300,6 +23369,8 @@ class QuoteSaveConflict {
   constructor({ saveAsNewButton, reopenButton }) {
     this.saveAsNewButton = saveAsNewButton;
     this.reopenButton = reopenButton;
+    // What found the quote too long when staff were told: its "size", or a refused "save".
+    this.tooLongSaid = "";
   }
 
   bind() {
@@ -23313,10 +23384,29 @@ class QuoteSaveConflict {
   }
 
   // Only staff working on the quote are asked: the Dashboard, a page being left and a sign-in in progress stay quiet.
-  canAsk() {
-    return this.held() && state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
+  staffAreOnQuote() {
+    return state.activeAppView === "quote" && !state.isBooting && !state.isPageUnloading
       && !state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning
       && !state.quoteSessionRestoreBusy;
+  }
+
+  canAsk() {
+    return this.held() && this.staffAreOnQuote();
+  }
+
+  // Called with every browser copy, so with every change: the change that makes the quote too long to save says so.
+  noteSize() {
+    if (quoteBasisIsTooLong(state.quoteBasisSections)) this.reportTooLong("size");
+    else if (this.tooLongSaid === "size") this.tooLongSaid = "";
+  }
+
+  // A quote too long to save has no other quote to reopen or copy to: staff shorten it here. Said once, by the change or
+  // the save that found it, until it fits or is saved; Next, Confirm, Generate, the analysis and Back to Dashboard say
+  // it themselves every time.
+  reportTooLong(foundBy) {
+    if (this.tooLongSaid || !this.staffAreOnQuote()) return;
+    this.tooLongSaid = foundBy;
+    showQuoteNotSavedModal(quoteSessionDraftSynchronizationFailureMessage(quoteSessionSaveFailureFrom(QUOTE_TOO_LONG_ANSWER)));
   }
 
   // Shows the dialog when this page holds work it cannot save; once: only if staff have not been told since the refusal.
@@ -24362,6 +24452,7 @@ async function boot() {
   showOlderRecoveryCopyHoldNotice();
   // A restored quote this page cannot save (after a reload or a new sign-in) says so at once, with its two ways out.
   quoteSaveConflict.report({ once: true });
+  quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
 }
 

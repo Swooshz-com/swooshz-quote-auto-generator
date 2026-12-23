@@ -72,6 +72,7 @@ from scripts import pricing_reference_cleanup, pricing_reference_enrichment
 from scripts import quote_line_refusal, quote_template
 from scripts.commercial_amounts import tax_cents
 from webapp.forensics import (
+    GENERATION_MANIFEST_COPIES_BYTES,
     MAX_GENERATION_MANIFEST_BYTES,
     MAX_PUBLICATION_AUTHORITY_BYTES,
     PUBLICATION_AUTHORITY_EVIDENCE_TYPE,
@@ -192,6 +193,7 @@ from webapp.quote_engine import (
     pricing_reference_sale_unit_price,
     quote_commercial_historical_effective_unit_price,
     rank_possible_catalog_items_for_line,
+    remembers_short_text,
     round_commercial_cents,
     row_basis_amount,
     row_quote_amount,
@@ -336,7 +338,9 @@ PROMPT_IMAGE_PIL_FORMAT_BY_MIME = {
 }
 MAX_DRAFT_SOURCE_BYTES = 128 * 1024 * 1024
 MAX_JOB_REQUEST_BYTES = 4 * ((MAX_DRAFT_SOURCE_BYTES + 2) // 3) + 2 * 1024 * 1024
-MAX_FORENSIC_REQUEST_EVIDENCE_BYTES = 1024 * 1024
+# The rows and Quote Basis one Excel run may keep as evidence; the run's record holds as much. Far above what a quote needs
+# at the limits of its Quote Basis (AUTHORITATIVE_BASIS_MAX_NODES and _TEXT_BYTES), so a very long quote meets those first.
+MAX_FORENSIC_REQUEST_EVIDENCE_BYTES = MAX_GENERATION_MANIFEST_BYTES
 MAX_PRICING_REFERENCE_BYTES = 10 * 1024 * 1024
 MAX_PROFILE_LAYOUT_BYTES = 10 * 1024 * 1024
 MAX_PROFILE_LAYOUT_RULES_BYTES = 256 * 1024
@@ -6446,6 +6450,7 @@ def authoritative_basis_key_class(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", normalized).strip("_")
 
 
+@functools.lru_cache(maxsize=4096)  # every line repeats the same few names; admit bounds a name's length
 def authoritative_basis_key_is_unsafe(value: str) -> bool:
     if value in QUOTE_BASIS_UNSAFE_KEYS:
         return True
@@ -6462,6 +6467,10 @@ def authoritative_basis_key_is_unsafe(value: str) -> bool:
     return key_class.endswith(("_file_handle", "_temp_path", "_temporary_path", "_tmp_path"))
 
 
+class QuoteBasisTooLarge(ValueError):
+    """A Quote Basis over one of the size limits, not a damaged one."""
+
+
 def admit_authoritative_basis_value(value: Any) -> Any:
     """Admit the shared Python/JS JSON value domain without truncation or coercion."""
     budget = {"nodes": 0, "bytes": 0}
@@ -6471,7 +6480,7 @@ def admit_authoritative_basis_value(value: Any) -> Any:
             raise ValueError("Quote basis exceeds the maximum depth.")
         budget["nodes"] += 1
         if budget["nodes"] > AUTHORITATIVE_BASIS_MAX_NODES:
-            raise ValueError("Quote basis exceeds the aggregate node limit.")
+            raise QuoteBasisTooLarge("Quote basis exceeds the aggregate node limit.")
         if current is None or isinstance(current, bool):
             return current
         if isinstance(current, int):
@@ -6492,14 +6501,14 @@ def admit_authoritative_basis_value(value: Any) -> Any:
         if isinstance(current, str):
             length = len(current.encode("utf-8"))
             if length > AUTHORITATIVE_BASIS_MAX_STRING_BYTES:
-                raise ValueError("Quote basis contains an oversized string.")
+                raise QuoteBasisTooLarge("Quote basis contains an oversized string.")
             budget["bytes"] += length
             if budget["bytes"] > AUTHORITATIVE_BASIS_MAX_TEXT_BYTES:
-                raise ValueError("Quote basis exceeds the aggregate text limit.")
+                raise QuoteBasisTooLarge("Quote basis exceeds the aggregate text limit.")
             return current
         if isinstance(current, list):
             if len(current) > AUTHORITATIVE_BASIS_MAX_ARRAY_ELEMENTS:
-                raise ValueError("Quote basis contains an oversized array.")
+                raise QuoteBasisTooLarge("Quote basis contains an oversized array.")
             return [admit(item, depth + 1) for item in current]
         if isinstance(current, dict):
             if len(current) > AUTHORITATIVE_BASIS_MAX_OBJECT_KEYS:
@@ -6513,7 +6522,7 @@ def admit_authoritative_basis_value(value: Any) -> Any:
                     raise ValueError("Quote basis contains an oversized key.")
                 budget["bytes"] += key_length
                 if budget["bytes"] > AUTHORITATIVE_BASIS_MAX_TEXT_BYTES:
-                    raise ValueError("Quote basis exceeds the aggregate text limit.")
+                    raise QuoteBasisTooLarge("Quote basis exceeds the aggregate text limit.")
                 if authoritative_basis_key_is_unsafe(key):
                     raise ValueError("Quote basis contains unsafe metadata.")
                 admitted[key] = admit(item, depth + 1)
@@ -11289,6 +11298,7 @@ class RateLimitAttempt:
                     return
 
 
+@remembers_short_text
 def safe_resource_id(value: Any, fallback: str = DEFAULT_PROFILE_ID) -> str:
     resource_id = clean_text(value) or fallback
     if not PROFILE_ID_RE.fullmatch(resource_id):
@@ -23945,7 +23955,9 @@ def revise_line_admission_error(payload: dict[str, Any]) -> tuple[str, str] | No
         return ("message_too_long", REVISE_LINE_MESSAGE_TOO_LONG)
     try:
         raw_basis_chat_target(payload)
-    except OpenAIAnalysisError:
+    except OpenAIAnalysisError as exc:
+        if isinstance(exc.__cause__, QuoteBasisTooLarge):
+            return (QUOTE_TOO_LONG_REASON, QUOTE_TOO_LONG_MESSAGE)
         return ("selected_line_stale", REVISE_LINE_STALE_MESSAGE)
     return None
 
@@ -25922,11 +25934,20 @@ PRICING_ANALYSIS_SEAL_MAC_RE = re.compile(r"v1\.[A-Za-z0-9_-]{43}")
 PRICING_ANALYSIS_ID_RE = re.compile(r"analysis-[a-f0-9]{24}")
 # Local single-user mode has no configured secret; seals there last for this process only.
 PRICING_ANALYSIS_SEAL_LOCAL_KEY = secrets.token_bytes(32)
-PRICING_LEDGER_MAX_ROWS = 400
+# Every list of a saved draft with one entry a row or line, by its name wherever it is in the draft. No count limits
+# them: a quote keeps every row, up to the size limits of its Quote Basis and of a request.
+QUOTE_DRAFT_PER_ROW_LISTS = frozenset({
+    "lineItems", "outputRows", "originalOutputRows", "output_rows", "line_items", "pricingMatches", "copied_matches",
+    "rows", "confirmedRows", "lines", "out", "again",  # heldOutput; rows is also the analysis seal's
+    "line_ids", "notes",  # a finding's lines, and a booth resize's lines with a note for each count of them
+})
+# Any other list of a draft (Output messages, warnings) keeps its first entries only.
+QUOTE_DRAFT_OTHER_LIST_MAX_ITEMS = 200
+# Rows the ledger remembers after they left the quote, as after a new analysis. The quote's own rows are never dropped.
+PRICING_LEDGER_MAX_DEPARTED_ROWS = 400
 PRICING_LEDGER_MAX_ANALYSES = 20
-QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS = 200
-PRICING_ANALYSIS_SEAL_MAX_ROWS = QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
-PRICING_SELECTION_MAX = 100
+# The most lines or rows one line-decisions request can name; the page saves the whole quote instead of a longer one.
+LINE_DECISION_MAX_ENTRIES = 200
 BASIS_LINES_UNDECIDED_MESSAGE = "Resolve all review lines before confirming quotation basis."
 # How much of a row's description names it in a refusal.
 QUOTE_LINE_NAME_MAX_CHARS = 60
@@ -26148,8 +26169,6 @@ def issue_pricing_analysis_seal(
         ):
             entry.update(catalog_item_id=clean_text(claim["catalog_item_id"]), catalog_unit=catalog_unit)
         rows.append(entry)
-    if len(rows) > PRICING_ANALYSIS_SEAL_MAX_ROWS:
-        return None
     body = {
         "schema": PRICING_ANALYSIS_SEAL_SCHEMA,
         "analysis_id": "analysis-" + secrets.token_hex(12),
@@ -26242,7 +26261,7 @@ def normalized_pricing_ledger(value: Any) -> dict[str, Any]:
     analysis = value.get("analysis")
     if isinstance(analysis, dict) and isinstance(analysis.get("issued_at"), (int, float)) and not isinstance(analysis.get("issued_at"), bool):
         normalized["analysis"] = {"issued_at": float(analysis["issued_at"])}
-    for row_id, entry in list(rows.items())[:PRICING_LEDGER_MAX_ROWS]:
+    for row_id, entry in rows.items():
         if safe_resource_id(row_id, "") != row_id or not isinstance(entry, dict):
             return ledger
         rev, changed_at = entry.get("rev"), entry.get("changed_at")
@@ -26342,8 +26361,6 @@ def bootstrap_legacy_pricing_ledger(draft_state: Any) -> dict[str, Any]:
             })
         ledger["rows"][row_id] = {"rev": 1, "changed_at": 0.0, "fingerprint": pricing_ledger_row_fingerprint(view),
                                   "source_unit": None, "grant": grant}
-        if len(ledger["rows"]) >= PRICING_LEDGER_MAX_ROWS:
-            break
     return ledger
 
 
@@ -26372,7 +26389,7 @@ def pricing_ledger_seal_grants(seal: dict[str, Any] | None, ledger: dict[str, An
         return None
     reference = seal["reference"] if isinstance(seal.get("reference"), dict) else {}
     grants: dict[str, dict[str, Any]] = {}
-    for entry in seal["rows"][:PRICING_ANALYSIS_SEAL_MAX_ROWS]:
+    for entry in seal["rows"]:
         if not isinstance(entry, dict):
             continue
         row_id = safe_resource_id(entry.get("id"), "")
@@ -26426,11 +26443,10 @@ def pricing_ledger_after_save(
             entry["rev"] += 1
             entry["changed_at"] = now
             changed = True
-    if len(ledger["rows"]) > PRICING_LEDGER_MAX_ROWS:
-        absent = [row_id for row_id, entry in ledger["rows"].items()
-                  if entry["fingerprint"] == "absent" and not (entry.get("grant") or {}).get("state") == "live"]
-        for row_id in absent[: len(ledger["rows"]) - PRICING_LEDGER_MAX_ROWS]:
-            ledger["rows"].pop(row_id)
+    in_quote = pricing_ledger_draft_rows(draft_state, include_unlinked_lines=True)
+    departed = [row_id for row_id in ledger["rows"] if row_id not in in_quote]
+    for row_id in departed[: max(0, len(departed) - PRICING_LEDGER_MAX_DEPARTED_ROWS)]:
+        ledger["rows"].pop(row_id)
     if changed or ledger["origin"] not in {"new", "legacy"}:
         ledger["revision"] += 1
     if ledger["origin"] == "invalid":
@@ -26717,11 +26733,10 @@ def require_confirmable_basis(
 
 
 def pricing_selection_requests(value: Any) -> list[dict[str, Any]] | None:
-    if not isinstance(value, list) or not 1 <= len(value) <= QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS:
+    if not isinstance(value, list) or not value:
         return None
     requests = []
     seen: set[str] = set()
-    ordinary_count = 0
     for entry in value:
         if not isinstance(entry, dict) or set(entry) - {"reinclude"} != {"source_basis_line_id", "catalog_item_id", "expected_revision"}:
             return None
@@ -26732,9 +26747,6 @@ def pricing_selection_requests(value: Any) -> list[dict[str, Any]] | None:
         if (not row_id or row_id != entry.get("source_basis_line_id") or row_id in seen
                 or not isinstance(entry.get("catalog_item_id"), str) or not item_id or len(item_id) > 200
                 or type(revision) is not int or revision < 0 or type(reinclude) is not bool):
-            return None
-        ordinary_count += not reinclude
-        if ordinary_count > PRICING_SELECTION_MAX:
             return None
         seen.add(row_id)
         requests.append({"source_basis_line_id": row_id, "catalog_item_id": item_id, "expected_revision": revision,
@@ -27225,7 +27237,7 @@ def quote_line_decision_request(payload: Any) -> dict[str, Any] | None:
     if (not session_id or session_id != payload["session_id"]
             or not isinstance(version, str) or not re.fullmatch(r"[0-9a-f]{64}", version)
             or not isinstance(lines, list) or not isinstance(rows, list) or not (lines or rows)
-            or len(lines) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS or len(rows) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
+            or len(lines) > LINE_DECISION_MAX_ENTRIES or len(rows) > LINE_DECISION_MAX_ENTRIES
             or not isinstance(draft, dict)):
         return None
     line_keys = {"section_id", "id", "source_line_item_id", "tag"}
@@ -27336,6 +27348,8 @@ def save_quote_line_decisions(request: dict[str, Any], storage: Any, auth_sessio
         rate_refusal = quote_exchange_rate_refusal(payload)
         if rate_refusal:
             raise QuoteExchangeRateRefused(rate_refusal)
+        if quote_basis_is_too_large(payload):
+            raise QuoteBasisTooLarge(QUOTE_TOO_LONG_MESSAGE)
         return storage.create_or_update_quote_session(payload, draft_precondition=precondition)
 
 
@@ -27464,8 +27478,7 @@ def apply_pricing_selections(
             patch = quote_session_patch_payload(payload)
             if not isinstance(patch.get("draft_state"), dict) or "draft_files" in patch:
                 raise PricingSelectionConflict([], public_pricing_ledger(existing))
-            if reinclude and any(not isinstance(rows, list) or len(rows) > QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS
-                                 for rows in (patch["draft_state"].get("lineItems"), payload.get("line_items"))):
+            if reinclude and any(not isinstance(rows, list) for rows in (patch["draft_state"].get("lineItems"), payload.get("line_items"))):
                 raise ValueError("Pricing selection draft has invalid line items.")
             draft = quote_session_draft_state(patch)
             refusals = pricing_reinclude_refusals(selections, existing, before, draft, payload, reference, lookup,
@@ -27531,7 +27544,7 @@ def copied_pricing_offers(payload: dict[str, Any], auth_session: dict[str, Any] 
         return {}
     session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
     source_id = safe_quote_session_id(request.get("session_id"), "")
-    rows = [row for row in request["line_items"][:QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS] if pricing_deferral_receipt_of(row)]
+    rows = [row for row in request["line_items"] if pricing_deferral_receipt_of(row)]
     if not rows or not source_id or source_id == safe_quote_session_id(session.get("session_id"), ""):
         return {}
     source_scope = quote_session_storage_for_auth_session(auth_session).quote_session_pricing_scope(source_id)
@@ -29450,6 +29463,35 @@ def draft_pdf_limit_diagnostics(references, pdf_wait: PdfiumWait | None = None) 
         "pdf_page_count_complete": complete, "pdf_page_limit": MAX_DRAFT_PDF_PAGES,
         "pdf_byte_limit": MAX_PDF_BYTES, "source_byte_limit": MAX_DRAFT_SOURCE_BYTES,
     }
+
+
+QUOTE_TOO_LONG_REASON = "quote_too_long"
+QUOTE_TOO_LONG_MESSAGE = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes."
+
+
+def quote_too_long_answer() -> dict[str, Any]:
+    """The one answer (HTTP 413) of every save of a quote that is over a Quote Basis size limit."""
+    return {"status": "blocked", "errors": [QUOTE_TOO_LONG_MESSAGE], "limit_message": QUOTE_TOO_LONG_MESSAGE,
+            "reason_code": QUOTE_TOO_LONG_REASON}
+
+
+def quote_basis_is_too_large(payload: dict[str, Any]) -> bool:
+    """Whether the Quote Basis a request saves is over the size limits; a damaged one is refused by its own check.
+
+    Counted as its Excel counts it, the lines with their copy as text, so a quote that saves can also make its Excel."""
+    draft = quote_session_patch_source(payload).get("draft_state")
+    held = draft if isinstance(draft, dict) else {}
+    try:
+        for sections in (payload.get("quote_basis_sections"), held.get("quoteBasisSections")):
+            if isinstance(sections, list):
+                admitted = canonical_quote_basis_sections({"quote_basis_sections": sections})
+                admit_authoritative_basis_value({
+                    "quote_basis_sections": admitted, "quote_basis": canonical_quote_basis(quote_basis_from_sections(admitted))})
+    except QuoteBasisTooLarge:
+        return True
+    except ValueError:
+        return False
+    return False
 
 
 def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], frozenset[str]]) -> str:
@@ -32303,7 +32345,27 @@ def canonicalize_primary_order_fields(value: Any) -> Any:
     return canonicalize_order_fields(value, PRIMARY_ORDER_FIELDS)
 
 
-def quote_session_draft_state_value(value: Any, depth: int = 0) -> Any:
+def quote_session_draft_key(raw_key: Any) -> tuple[str, bool]:
+    """A draft field's name as it is saved, and whether the field is dropped instead."""
+    name = str(raw_key or "")
+    # Every row repeats the same few names, and a draft is cleaned many times in one request.
+    return _quote_session_draft_key(name) if len(name) <= 80 else _quote_session_draft_key.__wrapped__(name)
+
+
+@functools.lru_cache(maxsize=4096)
+def _quote_session_draft_key(name: str) -> tuple[str, bool]:
+    key = dashboard_safe_text(name, 80)
+    key_kind = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+    return key, (
+        not key
+        or key in QUOTE_SESSION_DRAFT_STATE_STRIP_KEYS
+        or any(part in key_kind for part in ("token", "secret", "cookie", "nonce"))
+        or key_kind in {"authorization", "auth_code", "state"}
+    )
+
+
+def quote_session_draft_state_value(value: Any, depth: int = 0, *, per_row: bool = False) -> Any:
+    """A draft value as it is saved and compared. per_row: a list with an entry a row or line, never cut."""
     if depth > 8:
         return None
     if isinstance(value, bool) or value is None:
@@ -32313,22 +32375,17 @@ def quote_session_draft_state_value(value: Any, depth: int = 0) -> Any:
     if isinstance(value, str):
         return dashboard_safe_text(value, 5000)
     if isinstance(value, list):
-        return [quote_session_draft_state_value(item, depth + 1) for item in value[:QUOTE_SESSION_DRAFT_MAX_LIST_ITEMS]]
+        kept = value if per_row else value[:QUOTE_DRAFT_OTHER_LIST_MAX_ITEMS]
+        return [quote_session_draft_state_value(item, depth + 1) for item in kept]
     if isinstance(value, dict):
         sanitized: dict[str, Any] = {}
         seen_keys: set[str] = set()
         for raw_key, raw_value in list(value.items())[:120]:
-            key = dashboard_safe_text(raw_key, 80)
-            key_kind = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+            key, dropped = quote_session_draft_key(raw_key)
             if key in seen_keys:
                 raise ValueError("Draft state contains colliding keys.")
             seen_keys.add(key)
-            if (
-                not key
-                or key in QUOTE_SESSION_DRAFT_STATE_STRIP_KEYS
-                or any(part in key_kind for part in ("token", "secret", "cookie", "nonce"))
-                or key_kind in {"authorization", "auth_code", "state"}
-            ):
+            if dropped:
                 continue
             if key in PRIMARY_ORDER_FIELDS:
                 order = canonical_primary_order_value(raw_value)
@@ -32349,7 +32406,8 @@ def quote_session_draft_state_value(value: Any, depth: int = 0) -> Any:
                     {"quote_basis_sections": raw_value}
                 )
                 continue
-            sanitized[key] = quote_session_draft_state_value(raw_value, depth + 1)
+            sanitized[key] = quote_session_draft_state_value(
+                raw_value, depth + 1, per_row=key in QUOTE_DRAFT_PER_ROW_LISTS)
         return sanitized
     return dashboard_safe_text(value, 5000)
 
@@ -35543,28 +35601,35 @@ def forensic_compacted_value(value: Any) -> dict[str, Any]:
 def compact_generation_canonical_manifest(
     manifest: dict[str, Any],
 ) -> dict[str, Any]:
-    """Keep terminal evidence bounded while preserving hashes and shape receipts."""
+    """Keep terminal evidence bounded while preserving hashes and shape receipts.
+
+    What the quote says (its approved basis and output rows) is given up last, and only over the record's own limit."""
     manifest = project_generation_configuration_evidence(manifest)
     body_limit = (
         MAX_GENERATION_MANIFEST_BYTES
         - FORENSIC_MANIFEST_ENVELOPE_RESERVE_BYTES
     )
+    copies_limit = min(body_limit, GENERATION_MANIFEST_COPIES_BYTES - FORENSIC_MANIFEST_ENVELOPE_RESERVE_BYTES)
     original_size, _original_digest = forensic_json_fingerprint(manifest)
-    if original_size <= body_limit:
+    if original_size <= copies_limit:
         return manifest
 
     compacted = copy.deepcopy(manifest)
     compacted_fields: list[str] = []
+    quoted = (("approved_basis",), ("output_rows",))
+    compacted_size = original_size
     paths = (
         ("pricing_reference", "snapshot"),
         ("profile", "snapshot"),
         ("layout_rules", "snapshot"),
         ("quote_template", "definition"),
         ("normalized_brief",),
-        ("approved_basis",),
-        ("output_rows",),
+        *quoted,
     )
     for path in paths:
+        limit = body_limit if path in quoted else copies_limit
+        if compacted_size <= limit:
+            return compacted
         owner: Any = compacted
         for part in path[:-1]:
             owner = owner.get(part) if isinstance(owner, dict) else None
@@ -35577,12 +35642,12 @@ def compact_generation_canonical_manifest(
             "schema": "swooshz.sqag.generation-evidence-compaction.v1",
             "compacted": True,
             "original_size_bytes": original_size,
-            "limit_bytes": body_limit,
+            "limit_bytes": limit,
             "compacted_fields": list(compacted_fields),
         }
         compacted_size, _compacted_digest = forensic_json_fingerprint(compacted)
-        if compacted_size <= body_limit:
-            return compacted
+    if compacted_size <= body_limit:
+        return compacted
 
     fallback = {
         "generation_schema_version": manifest.get("generation_schema_version"),
@@ -35707,13 +35772,14 @@ def generation_publication_authority(
 
 def forensic_request_evidence_assessment(payload: dict[str, Any]) -> dict[str, Any]:
     """Measure allowed immutable evidence without retaining an oversized body."""
+    admitted_basis: list[dict[str, Any]] = []
+    basis_too_large = basis_invalid = False
     try:
         admitted_basis = canonical_quote_basis_sections(payload)
+    except QuoteBasisTooLarge:
+        basis_too_large = True
     except (TypeError, ValueError):
-        admitted_basis = []
         basis_invalid = True
-    else:
-        basis_invalid = False
     sections = (
         (
             "approved_basis",
@@ -35728,10 +35794,10 @@ def forensic_request_evidence_assessment(payload: dict[str, Any]) -> dict[str, A
     )
     encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
     measured = 1
-    exceeded_section = ""
+    exceeded_section = "approved_basis" if basis_too_large else ""
     invalid_section = "approved_basis" if basis_invalid else ""
     for index, (name, value) in enumerate(sections):
-        if invalid_section:
+        if exceeded_section or invalid_section:
             break
         measured += len(("," if index else "") + json.dumps(name) + ":")
         try:
@@ -39028,7 +39094,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not allowed:
                 self.send_json(error, status=403)
                 return
-            if self.refuse_save_over_page_limit(job_payload):
+            # An analysis or a chat message does not save the quote, so one too long can still be analysed again.
+            if self.refuse_save_over_limit(job_payload, saves_quote=job_type.strip().lower() in {"generate", "generate_pdf"}):
                 return
             try:
                 result = create_job(job_type, job_payload, ai_tracking_context=request_ai_tracking, auth_session=self.current_auth_session(), requested_job_id=payload.get("job_id"))
@@ -39100,7 +39167,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 storage = self.current_quote_session_storage()
                 if storage is None:
                     return
-                if self.refuse_save_over_page_limit(payload):
+                if self.refuse_save_over_limit(payload):
                     return
                 session = save_quote_session_from_browser(payload, storage)
                 append_runtime_telemetry(
@@ -39121,6 +39188,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
+                return
+            except QuoteBasisTooLarge:
+                self.send_json(quote_too_long_answer(), status=413)
                 return
             except ValueError as exc:
                 self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
@@ -39270,7 +39340,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
                 return
-            if self.refuse_save_over_page_limit(payload):
+            if self.refuse_save_over_limit(payload):
                 return
             payload = dict(payload)
             payload.pop("_generation_run_id", None)
@@ -39581,7 +39651,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({"status": "blocked", "reason_code": "pricing_selection_invalid",
                             "errors": ["Pricing selection request is invalid."]}, status=400)
             return
-        if self.refuse_save_over_page_limit(payload):
+        if self.refuse_save_over_limit(payload):
             return
         # A damaged selected pack fails closed with a support reference (#375).
         try:
@@ -39625,6 +39695,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
+            return
+        except QuoteBasisTooLarge:
+            self.send_json(quote_too_long_answer(), status=413)
             return
         except ValueError as exc:
             self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
@@ -39679,6 +39752,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
             return
+        except QuoteBasisTooLarge:
+            self.send_json(quote_too_long_answer(), status=413)
+            return
         except ValueError as exc:
             self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
             return
@@ -39720,8 +39796,12 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         quote_ids = {safe_quote_session_id(patch.get(name), "") for name in ("session_id", "copied_from_session_id")}
         return frozenset().union(*(storage.quote_session_file_checksums(quote_id) for quote_id in quote_ids if quote_id))
 
-    def refuse_save_over_page_limit(self, payload: dict[str, Any]) -> bool:
-        """Answer a request whose quote save would add PDFs over the page limit; True when it was answered."""
+    def refuse_save_over_limit(self, payload: dict[str, Any], *, saves_quote: bool = True) -> bool:
+        """Answer a request whose quote is too long to save, or would add PDFs over the page limit; True when it was
+        answered."""
+        if saves_quote and quote_basis_is_too_large(payload):
+            self.send_json(quote_too_long_answer(), status=413)
+            return True
         try:
             message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
         except SqagStorageAccessError as exc:

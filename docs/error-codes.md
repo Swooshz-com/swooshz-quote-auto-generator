@@ -122,9 +122,11 @@ technical text) or **log only**. Every row now shows a code and a message.
 | View-only quote | Next pressed where the next step has nothing yet (no Quote Basis or no Output) | Unmapped (only the tooltip said why) | STATE_CONFLICT, on every press |
 | Quote Basis | Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
+| Quote Basis, any step after it | The quote is too long to save: after an analysis, at the change that made it too long, at a step tab, at Confirm, on Duplicate and after a refresh | Unmapped (the page stopped without a word) | NEEDS_INPUT |
 | Any step | Pricing review needed: the message says whether the pricing reference changed or is gone, and the steps to go on | Message only | PRICING_REFERENCE_UNAVAILABLE |
 | Revise basis line | AI failed, unusable reply, refused message | Message only | ANALYSIS_FAILED, NEEDS_INPUT |
 | Revise basis line | The reply's status could not be read, so the message is kept and may still be running: in the chat, or in the popup when the chat is closed | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
+| Revise basis line | The quote is too long for Re to hold the change | Unmapped (no answer, or "thinking" without end) | NEEDS_INPUT |
 | Revise basis line | Re pressed on another line while a message's reply is not read yet | Unmapped (the first message was dropped without a word) | RESULT_NOT_READY |
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
@@ -210,7 +212,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Quote context could not be verified. This report will be submitted without an automatic link.` | 1 | Information; nothing failed |
 | `Quote could not be saved because the connection was interrupted. Please try again.` | 1 | Its code is added where it is shown |
-| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved because there were too many requests. Wait a moment and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. ...` | 1 | Its code is added where it is shown |
@@ -243,7 +245,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
-| `The pricing selection could not be saved. A quote can contain up to 200 selections, including up to 100 new matches.` | 1 | Its code is added where it is shown |
+| `The pricing selection could not be saved. Reopen the saved quote and try again.` | 1 | Its code is added where it is shown |
 | `The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The profile may have been saved, but the profile list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
 | `The quote template was not saved.` | 1 | A title, step state or short label; the message beside it has the code |
@@ -261,6 +263,8 @@ state beside a message that has its code, or a text whose code is added where it
 | `This pricing reference was deleted or is not available. Refresh the page to see the current list.` | 1 | Its code is added where it is shown |
 | `This quote changed in another tab or session. Reopen it to see the latest version, then try again.` | 1 | Its code is added where it is shown |
 | `This quote could not be confirmed as deleted` | 1 | Its code is added where it is shown |
+| `This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.` | 1 | Its code is added where it is shown |
+| `This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.` | 1 | Its code is added where it is shown |
 | `This quote was not deleted.` | 1 | Its code is added where it is shown |
 | `This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.` | 1 | A question before deleting |
 | `This removes the selected local dashboard records and any saved local exports for those quote sessions. This cannot be undone.` | 1 | A question before deleting |

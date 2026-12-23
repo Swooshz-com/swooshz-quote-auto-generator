@@ -15,7 +15,11 @@ from typing import Any, Callable, Iterable
 
 
 EVIDENCE_RETENTION_YEARS = 3
-MAX_GENERATION_MANIFEST_BYTES = 1024 * 1024
+# The most one run's record can hold. Only a long quote's own rows and Quote Basis go past the size below.
+MAX_GENERATION_MANIFEST_BYTES = 8 * 1024 * 1024
+# A run's record keeps whole copies of its pricing reference, profile, layout and brief only while it is this small in
+# all; a larger one keeps their size and hash instead.
+GENERATION_MANIFEST_COPIES_BYTES = 1024 * 1024
 # A run's saved profile copy, kept in its own evidence row when the manifest
 # had to drop it (#433). Covers the 2 MiB profile logo limit with room to spare.
 PUBLICATION_AUTHORITY_EVIDENCE_TYPE = "publication_authority"

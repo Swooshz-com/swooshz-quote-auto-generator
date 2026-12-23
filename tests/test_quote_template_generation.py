@@ -57,7 +57,7 @@ class QuoteTemplateEvidenceCompactionTest(unittest.TestCase):
 
         # Size the brief so the record is over the limit by half the definition: compacting the definition
         # alone must bring it under, and nothing after it in the order may be touched.
-        limit = s.MAX_GENERATION_MANIFEST_BYTES - s.FORENSIC_MANIFEST_ENVELOPE_RESERVE_BYTES
+        limit = s.GENERATION_MANIFEST_COPIES_BYTES - s.FORENSIC_MANIFEST_ENVELOPE_RESERVE_BYTES
         base_size, _ = s.forensic_json_fingerprint(manifest(0))
         oversized = manifest(limit - base_size + definition_size // 2)
         self.assertGreater(s.forensic_json_fingerprint(oversized)[0], limit)

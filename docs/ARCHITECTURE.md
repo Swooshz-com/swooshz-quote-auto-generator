@@ -346,9 +346,11 @@ A generated quote keeps its own record of the profile and price list that made
 it (id, name, source and a checksum of those), so renaming or deleting either
 later does not change it (`quote_session_generation_snapshot`).
 
-The generation record (`webapp/forensics.py`) holds at most 1 MiB of request
-evidence; a larger or invalid request is recorded as a refused run
-(`request_evidence_too_large`, `request_evidence_invalid`). The manifest has
-the same limit, and its large fields are cut to summaries to fit. At startup, a
+The generation record (`webapp/forensics.py`) holds at most 8 MiB of request
+evidence, more than a quote within the Quote Basis size limits needs; a larger or
+invalid request is recorded as a refused run (`request_evidence_too_large`,
+`request_evidence_invalid`). The manifest has the same limit and keeps the quote's
+rows and Quote Basis whole up to it; over 1 MiB in all, its copies of the pricing
+reference, profile, layout and brief are cut to summaries. At startup, a
 run that is unfinished after 15 minutes and not active is marked `abandoned`,
 with its manifest, audit event and telemetry in one transaction.
