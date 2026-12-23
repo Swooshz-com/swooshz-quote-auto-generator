@@ -84,6 +84,97 @@ async function keptAnalysis() {
         && after.lines.includes(line.id) && after.items > 0 && !after.job && !FILES_CHANGED.test(after.popup), detail: { digest, resumed, after } };
     });
   }
+
+  // Only questions so far: Next from Customer and from Quote Company moves on and keeps them, also after a refresh and
+  // on another computer, as no file changed. A file added since is asked about first.
+  const nextFrom = async (page, panel) => {
+    await run.openPanel(page, panel);
+    await page.locator("#sideNextButton").click();
+    await page.waitForFunction((from) => !elements.quoteDependencyConfirmModal.hidden || !elements.analysisConfirmModal.hidden
+      || (state.activeSidePanel !== from && !appIsBusy()), panel, { timeout: 30000 });
+    const seen = await page.evaluate(() => ({ asked: elements.quoteDependencyConfirmModal.hidden ? "" : elements.quoteDependencyConfirmTitle.textContent.trim(),
+      panel: state.activeSidePanel, questions: state.blockingClarificationQuestions.length }));
+    if (seen.asked) await page.keyboard.press("Escape");
+    if (!await page.locator("#analysisConfirmModal").isHidden()) await page.keyboard.press("Escape");
+    return seen;
+  };
+  for (const where of ["sameTab", "refreshed", "openedElsewhere"]) {
+    await testCase(`questionsOnlyNextAsksNothing:${where}`, async (firstPage) => {
+      let page = firstPage;
+      await cases.askQuestions(page);
+      if (where === "openedElsewhere") {
+        await run.openPanel(page, "customer");
+        await settled(page);
+        const quote = await page.evaluate(() => state.quoteSessionId);
+        page = await run.signedInPage();
+        await run.openDashboardQuote(page, quote);
+        await settled(page);
+      }
+      if (where === "refreshed") {
+        await page.reload();
+        await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.blockingClarificationQuestions.length, null, { timeout: 60000 });
+        await settled(page);
+      }
+      const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
+      await settled(page);
+      const after = await outcome(page);
+      if (page !== firstPage) await page.context().close();
+      return { ok: steps.every((step) => !step.asked && step.questions === 1) && after.questions.length === 1, detail: { steps, after } };
+    });
+  }
+  const addRender = async (page) => {
+    await run.openPanel(page, "images");
+    await page.locator("#imageInput").setInputFiles({ name: "added-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+    await page.locator("#fileList .file-item").nth(1).waitFor({ state: "visible" });
+    await settled(page);
+  };
+  // A finished quote gets a second render and Re-Analyse, which only asks: the questions already read both renders.
+  await testCase("questionsOnlyNextAsksNothing:reAnalysedWithAnAddedFile", async (page) => {
+    await quoteReady(page);
+    await addRender(page);
+    await run.openPanel(page, "basis");
+    await cases.askQuestions(page, () => cases.reAnalyse(page));
+    const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
+    return { ok: steps.every((step) => !step.asked && step.questions === 1), detail: { steps } };
+  }, { expectedStarts: 2 });
+  await testCase("questionsOnlyNextAsksNothing:fileAddedIsAsked", async (page) => {
+    await cases.askQuestions(page);
+    await addRender(page);
+    const step = await nextFrom(page, "customer");
+    return { ok: step.asked === "Apply changed reference files?" && step.questions === 1, detail: { step } };
+  });
+
+  // The list of files the questions were asked about is saved with its quote only while they are open: neither the next
+  // quote in this tab nor the same quote once they are answered has it (PR 688 G2 L2).
+  const savedList = async (page) => {
+    await settled(page);
+    const quote = await page.evaluate(() => state.quoteSessionId);
+    const saved = (await (await page.request.get(`${run.server.baseUrl}/api/quote-sessions/${quote}`)).json()).quote_session;
+    return { quote, questions: saved.draft_state.blockingClarificationQuestions.length, list: saved.draft_state.clarificationFileSignature };
+  };
+  await testCase("questionsFileListStaysWithThem:nextQuote", async (page) => {
+    await cases.askQuestions(page);
+    const asked = await savedList(page);
+    await page.locator("#backToDashboardButton").click();
+    await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 60000 });
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageIntake").waitFor({ state: "visible" });
+    await page.locator("#imageInput").setInputFiles({ name: "next-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#sideNextButton").click();
+    await page.locator("#clientNameEditor").fill("Next Synthetic Customer");
+    await page.waitForFunction(() => state.quoteSessionId && state.pricingDraftVersion !== "create", null, { timeout: 30000 });
+    const next = await savedList(page);
+    return { ok: asked.questions === 1 && asked.list.includes(":sha256:") && next.quote !== asked.quote && next.questions === 0 && next.list === "", detail: { asked, next } };
+  });
+  await testCase("questionsFileListStaysWithThem:answered", async (page) => {
+    await cases.askQuestions(page);
+    const asked = await savedList(page);
+    await cases.answerQuestions(page, "1 metre");
+    await page.waitForFunction(() => state.lineItems.length && !state.isAnalysisRunning, null, { timeout: 60000 });
+    const after = await savedList(page);
+    return { ok: asked.list.includes(":sha256:") && after.quote === asked.quote && after.questions === 0 && after.list === "", detail: { asked, after } };
+  }, { expectedStarts: 2 });
 }
 
 const signInAgain = async (page, ...account) => {
@@ -140,9 +231,10 @@ async function signInDuringAnAnalysis() {
 async function reMessages() {
   const replacement = { text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null };
   const lineOf = (page, index = 0) => page.locator("#basisReviewSurface [data-revise-section]").nth(index);
-  const openRe = async (page) => {
+  const nextReply = (content) => fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify(content));
+  const openRe = async (page, content = replacement) => {
     await quoteReady(page);
-    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify(replacement));
+    await nextReply(content);
     await lineOf(page).click();
     await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#basisChatPrompt").fill("should be red");
@@ -291,6 +383,62 @@ async function reMessages() {
       return { ok: resumed.job === "basis_chat" && open && arrived(after) && after.text.includes("should be red"), detail: { resumed, after, open } };
     }, { expectedStarts: 2, expectedCalls: 1 });
   }
+  // The reply has arrived and waits for Apply, the chat closed, when the session ends at the next step. The same person
+  // signs in again in the tab, finds the reply on its line and applies it. Nothing is sent again.
+  const replyArrivedThenSessionEnds = async (page, content) => {
+    await openRe(page, content);
+    await page.locator("#basisChatSendButton").click();
+    if (content) await page.waitForFunction(() => state.basisChat.completionNotice?.kind === "clarification", null, { timeout: 60000 });
+    const arrivedFirst = Boolean(content) || arrived(await answered(page));
+    await page.locator("#basisChatCloseButton").click();
+    await settled(page);
+    await page.context().clearCookies();
+    await page.locator('button[data-side-panel="customer"]').first().click();
+    await toSignIn(page);
+    return arrivedFirst;
+  };
+  await testCase("signInKeepsTheReply:arrivedNotApplied", async (page) => {
+    const arrivedFirst = await replyArrivedThenSessionEnds(page);
+    await signInAgain(page);
+    await settled(page);
+    const view = await page.evaluate(() => state.activeAppView);
+    if (view === "quote") await run.openPanel(page, "basis");
+    if (view === "quote") await lineOf(page).click();
+    const after = await answered(page);
+    // What staff see of the reply: its card, with the line it would write.
+    const shown = await page.evaluate(() => (elements.basisChatProposal.hidden ? "" : elements.basisChatProposal.innerText.replace(/\s+/g, " ").trim()));
+    if (after.apply) await page.locator("#basisChatApplyButton").click();
+    await settled(page);
+    const applied = await page.evaluate(() => state.quoteBasisSections.flatMap((section) => section.lines || []).map((row) => row.text));
+    return { ok: arrivedFirst && view === "quote" && after.apply && shown.includes(replacement.text) && applied.includes(replacement.text),
+      detail: { view, after, shown, applied } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+  // The reply was a question back: it is on its line again, and the answer to it goes on from there.
+  await testCase("signInKeepsTheReply:arrivedWithAQuestion", async (page, starts, sent) => {
+    const question = "Which synthetic red?";
+    await replyArrivedThenSessionEnds(page, { question });
+    await signInAgain(page);
+    await settled(page);
+    const view = await page.evaluate(() => state.activeAppView);
+    if (view !== "quote") return { ok: false, detail: { view } };
+    await run.openPanel(page, "basis");
+    await lineOf(page).click();
+    const shown = (await chat(page)).text.includes(question);
+    await nextReply(replacement);
+    await page.locator("#basisChatPrompt").fill("the dark one");
+    await page.locator("#basisChatSendButton").click();
+    const after = await answered(page);
+    const continues = JSON.parse(sent.at(-1)).payload.basis_chat.continues_job_id;
+    return { ok: shown && arrived(after) && continues === starts[1], detail: { view, shown, after, continues } };
+  }, { expectedStarts: 3, expectedCalls: 1 });
+  await testCase("signInKeepsTheReply:arrivedAnotherPerson", async (page) => {
+    const arrivedFirst = await replyArrivedThenSessionEnds(page);
+    await signInAgain(page, "alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password");
+    await settled(page);
+    const seen = await page.evaluate(() => ({ proposal: state.basisChat.proposal, line: state.basisChat.line, view: state.activeAppView,
+      kept: Object.keys(localStorage).filter((key) => localStorage.getItem(key).includes("synthetic carpet tile - red")) }));
+    return { ok: arrivedFirst && !seen.proposal && !seen.line && seen.view === "dashboard" && !seen.kept.length, detail: { seen } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
   await testCase("signInKeepsTheReply:startRefused", async (page) => {
     await openRe(page);
     await page.context().clearCookies();
