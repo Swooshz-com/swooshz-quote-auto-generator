@@ -4,8 +4,8 @@ Run by tests/test_blender_helper_container.py as
     blender -b -Y --factory-startup --offline-mode --python make_fixtures.py -- OUT HOSTDATA CANARY
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
 booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
-big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend, undrawn.blend
-and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by absolute path. hostile.blend carries three scripts that would write
+big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
+nested_instancers.blend, undrawn.blend and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by absolute path. hostile.blend carries three scripts that would write
 into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
@@ -23,8 +23,8 @@ copies.blend and copies_cm.blend are one scene drawn in metres and in centimetre
 and once inside another placed collection, both collections with an offset of their own. kept.blend holds shapes
 Blender's exporter leaves out and the helper adds; each missing_<what>.blend holds one it cannot add, or more copies
 than it adds. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
-instancers.blend holds objects that place their child on their own corners or faces; undrawn.blend things that draw
-nothing.
+instancers.blend holds objects that place their child on their own corners or faces, nested_instancers.blend one whose
+child does the same; undrawn.blend holds things that draw nothing.
 
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
 """
@@ -592,6 +592,18 @@ def instancers():
     save("instancers.blend")
 
 
+def nested_instancers():
+    """A cube with a tray on each corner, and a cup on each corner of every tray."""
+    scene = floor_and_wall()
+    origin = (0.0, 0.0, 0.0)
+    tray = sheet((0.4, 0.4), origin)
+    placing_child(scene.collection, "comp__86__stand", box("stand", (1.0, 1.0, 1.0), (-2.0, 0.0, 1.0), 1.0), tray, "VERTS")
+    cup = box("cup", (0.1, 0.1, 0.1), origin, 1.0)
+    cup.parent, tray.instance_type = tray, "VERTS"
+    scene.collection.objects.link(cup)
+    save("nested_instancers.blend")
+
+
 def undrawn():
     """A brush with its hair switched off for rendering, and far out of the booth a hair object without a strand and a
     point cloud without a point."""
@@ -675,6 +687,13 @@ def corners_in_a_copy(scene):
     place(scene, "comp__78__copy", source, (3.0, 0.0, 0.0))
 
 
+def ball_on_corners(scene):
+    """A cube that places a metaball on its corners: Blender draws the ball, the exporter leaves it out."""
+    ball = bpy.data.objects.new("comp__88__ball", bpy.data.metaballs.new("ball"))
+    ball.data.elements.new().radius = 0.4
+    placing_child(scene.collection, "comp__87__cube", box("cube", (0.5, 0.5, 0.5), (-2.0, 0.0, 1.0), 1.0), ball, "VERTS")
+
+
 def crowd(scene):
     """One copy more than the helper adds, 0.4 mm apart, so the one left out changes no size."""
     def build(add, link):
@@ -685,7 +704,7 @@ def crowd(scene):
 
 
 MISSING = (hair, points, smoke, strands, nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy,
-           corners_in_a_copy, crowd)
+           corners_in_a_copy, ball_on_corners, crowd)
 
 
 def missing():
@@ -705,6 +724,7 @@ copies("copies_cm.blend", 0.01)
 kept()
 outlined()
 instancers()
+nested_instancers()
 undrawn()
 missing()
 print("SQAG_FIXTURES_DONE")

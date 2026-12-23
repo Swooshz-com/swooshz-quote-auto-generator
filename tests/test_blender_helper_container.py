@@ -515,9 +515,16 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assert_sizes(measured["comp__82__lamps"], (0.2, 0.2, 0.2))
         self.assert_sizes(measured["comp__84__tray"], (1.0, 0.8, 0.2))
 
+    def test_a_placed_object_that_places_its_own_child_is_measured_as_it_renders(self):
+        # 8 trays, a cup on each of their 4 corners, and a cup on each of the cube's own 8 corners, where Blender puts
+        # a child's child too. The tray itself, and the cups it would place where it stands, never render.
+        measured = self.assert_measured_as_exported("nested_instancers.blend", shapes=2 + 1 + 8 + 8 * 4 + 8)
+        self.assertEqual(set(measured), {"comp__60__floor", "comp__66__wall", "comp__86__stand"})
+        self.assert_sizes(measured["comp__86__stand"], (1.5, 1.5, 1.1))
+
     def test_shapes_that_cannot_be_added_are_noted(self):
         for what in ("hair", "points", "smoke", "strands", "nodes_in_a_copy", "only_nodes_in_a_copy",
-                     "line_nodes_in_a_copy", "corners_in_a_copy", "crowd"):
+                     "line_nodes_in_a_copy", "corners_in_a_copy", "ball_on_corners", "crowd"):
             with self.subTest(what):
                 name = f"missing_{what}.blend"
                 answer, _ = self.quick(name)
