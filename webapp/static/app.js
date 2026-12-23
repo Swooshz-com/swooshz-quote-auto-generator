@@ -15583,7 +15583,6 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
   if (!section) return null;
   let changed = false;
   let deferralChanged = false;
-  let reinclusionChanged = false;
   const pricingChanges = new Map();
   const changedLineIds = [];
   section.lines = (section.lines || []).map((line, index) => {
@@ -15602,10 +15601,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const acceptsCustom = Boolean(offer) || (nextTag === "Include" && basisLineAcceptsAsAiProposal(line));
     const resolvedTag = acceptsCustom ? "Custom" : nextTag;
     const reincluded = rememberReincludedCatalogueSelection(line, section, resolvedTag, row);
-    if (reincluded) {
-      reinclusionChanged = true;
-      pricingChanges.set(reincluded.source_basis_line_id, reincluded);
-    }
+    if (reincluded) pricingChanges.set(reincluded.source_basis_line_id, reincluded);
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
     const currentTag = normalizeBasisTag(line.tag);
@@ -15619,7 +15615,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, reinclusionChanged, pricingChanges, changedLineIds };
+  return { sections, deferralChanged, pricingChanges, changedLineIds };
 }
 
 function basisChatIntroMessage() {

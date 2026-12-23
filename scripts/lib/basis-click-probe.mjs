@@ -13,8 +13,9 @@ export const CLICK_PHASE_MS = 400;
 // The exact counts. A click that changes the quote writes one browser copy of it and renders the
 // Quote Basis once; it never rewrites reference files to IndexedDB, rebuilds unchanged rows or saves
 // more than once per burst. A click on a line already in that state changes and writes nothing.
-// A click that saves sends only its lines (#429): a line save of at most postedBytesPerLineSave,
-// never the whole quote.
+// A click on one line sends only that line (#429): a line save of at most postedBytesPerLineSave, never the
+// whole quote. A block's X or tick sends its lines, or the whole quote when they are too many for one line save
+// or one of them has no id (#209).
 // The byte budgets here are the CI job's first pass, on its never-reopened synthetic quote (about
 // 215 KB per click, 1.3 MB per whole-quote save); any other quote gets its own (see quoteClickBudget).
 export const CLICK_COUNT_BUDGET = Object.freeze({
@@ -251,8 +252,9 @@ export function judgeClickCounts(sample, posts, budget, check) {
   check(posts.length <= budget.quoteSavesPerBurst, label + " saved the quote more than once", posts.length);
   check(sample.lateSaves === 0, label + " sent a quote save after the " + CLICK_WINDOW_MS + " ms click window", sample.lateSaves);
   check(posts.every((post) => post.files === 0), label + " sent reference files the server already has", posts.map((post) => post.files));
-  check(posts.every((post) => post.lineSave), label + " saved the whole quote instead of only its lines", posts.length);
-  check(posts.every((post) => !post.lineSave || post.bytes <= budget.postedBytesPerLineSave), label + " sent a line save larger than its lines need",
+  const block = sample.action.startsWith("block_");
+  check(block || posts.every((post) => post.lineSave), label + " saved the whole quote instead of only its lines", posts.length);
+  check(block || posts.every((post) => !post.lineSave || post.bytes <= budget.postedBytesPerLineSave), label + " sent a line save larger than its lines need",
     posts.map((post) => post.bytes));
 }
 
@@ -296,6 +298,8 @@ const finishQuoteSaves = (page) => page.waitForFunction(() => !quoteSessionDraft
 // One sample: arm, click, wait out the click window and the answer to a save sent in it, read and judge.
 // `quotePosts` is the caller's live list of quote saves; `judge(sample, posts)` adds the caller's checks.
 export async function measureClicks(page, { group, action, clicks, expectedClicks = 1, touched = [], quotePosts, judge }) {
+  // The page spaces its line saves (#209), so a click right after one is sent later than the click window.
+  await page.waitForFunction(() => Date.now() - lastLineDecisionSaveAt >= LINE_DECISION_SAVE_SPACING_MS, null, { timeout: 10000 });
   const postsBefore = quotePosts.length;
   await armClickProbe(page, touched);
   for (const [index, click] of clicks.entries()) {

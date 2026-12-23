@@ -22994,6 +22994,7 @@ function quoteDraftHasAiAnalysis() { return Boolean(state.quoteBasisSections.len
 function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function setWorkflowStage(stage) { workflowStage = stage; }
 function syncControlStates() {}
+function keepQuoteChange() { syncControlStates(); }
 function renderPresetStatus(message = "") { statusMessage = message; }
 function quoteCommercialReviewRequired() { return false; }
 
@@ -23444,6 +23445,7 @@ function invalidateGeneratedExportsForPresentationChange() {}
 function setWorkflowStage(stage) { workflowStage = stage; }
 function updatePresetButtons() { buttonUpdates += 1; }
 function syncControlStates() { syncedControls += 1; }
+function keepQuoteChange() { syncControlStates(); }
 function renderPresetOptions() { renderedOptions += 1; }
 function persistLastProfilePresetSelection(value) { persistedSelection = value; }
 function appIsBusy() { return false; }
@@ -23652,6 +23654,7 @@ function collectQuoteCompanyProfileDetails() { return { company: { name: "Curren
 function renderPresetStatus(message = "") { statuses.push(message); }
 function updatePresetButtons() { buttonUpdates += 1; }
 function syncControlStates() { syncedControls += 1; }
+function keepQuoteChange() { syncControlStates(); }
 function renderPresetOptions() { renderedOptions += 1; }
 function persistLastProfilePresetSelection(value) { persistedSelection = value; }
 function appIsBusy() { return false; }
@@ -27464,6 +27467,7 @@ function clearGeneratedQuoteState() { generatedCleared = true; }
 function renderProfileOptions() { renderedProfiles = true; renderSelectedPricingReferenceSummary(); }
 function setWorkflowStage(stage) { workflowStage = stage; }
 function syncControlStates() {}
+function keepQuoteChange() { syncControlStates(); }
 function todayDateInputValue() { return "2026-07-02"; }
 function applyQuoteDateFormatFromHtml() {}
 function setInputValue(element, value = "") { if (element) element.value = String(value || ""); }
@@ -29384,6 +29388,8 @@ const takePricingReferenceTaxToGoOn = () => false;
 const stepMessagePopup = { show() {}, close() {} };
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test; this keeps the plain dialog.
 const quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; }, noteSize() {} };
+// A refused save (#209 row 30) is covered by the rendered saved-changes test.
+const refusedQuoteSave = { hold() {}, joined(options) { return options; }, waitMs() { return 0; }, refused() {}, say() {}, clear() {} };
 // A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser); the quotes here are short.
 const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
@@ -32497,7 +32503,8 @@ let rendered = 0;
 let synced = 0;
 let queuedDraftSaves = 0;
 function appIsBusy() { return false; }
-function queueQuoteSessionDraftStateSave() { queuedDraftSaves += 1; }
+let lastDraftSave = null;
+function queueQuoteSessionDraftStateSave(options) { queuedDraftSaves += 1; lastDraftSave = options; }
 function updateQuoteBasisCard(source) {
   assert.strictEqual(source, "edited");
   rendered += 1;
@@ -32505,6 +32512,10 @@ function updateQuoteBasisCard(source) {
 function updateBasisLines(lineIds, source) {
   assert.ok(Array.isArray(lineIds) && lineIds.length, "changed line ids");
   updateQuoteBasisCard(source);
+}
+function keepQuoteChange(options) {
+  syncControlStates();
+  queueQuoteSessionDraftStateSave(options);
 }
 function syncControlStates() {
   synced += 1;
@@ -32614,6 +32625,13 @@ assert.strictEqual(state.quoteBasisSections[0].lines[2].tag, "Include");
 assert.strictEqual(state.quoteBasisSections[0].lines[2].custom_confirmed, false);
 assert.strictEqual(state.quoteBasis.graphics, "Custom: manual graphic panel\nInclude: standard graphic panel\nInclude: invented graphic panel");
 
+// Only the changed lines are sent, or the whole quote when one of them has no id to send it by (#209 row 30).
+for (const [ids, sent] of [[["panel-1", "panel-2"], ["panel-1", "panel-2"]], [["panel-1", undefined], undefined]]) {
+  state.quoteBasisSections = [{ id: "graphics", title: "Graphics", lines: ids.map((id) => ({ ...(id ? { id } : {}), tag: "Include", text: "standard graphic panel" })) }];
+  retagBasisSectionConfirmLines("graphics", "Exclude");
+  assert.deepStrictEqual(lastDraftSave.lineDecisions, sent);
+}
+
 const syntheticOffer = "a".repeat(64);
 const reference = { id: "default-ref", source: "local", currency: "SGD", digest_sha256: "sha256:" + "b".repeat(64) };
 const originalUnmatched = { id: "synthetic-sculpture", tag: "Custom", text: "Kinetic sculpture", quantity: 2, unit: "nos" };
@@ -32667,7 +32685,8 @@ for (const [name, tick, exclude] of [
   ]) {
     resetUnmatched(line, row, snapshotLine, selected);
     tick();
-    assert.ok(!hasDeferral() && !hasDeferralStatus() && queuedDraftSaves === 0, name + " granted deferral for " + reason);
+    assert.ok(!hasDeferral() && !hasDeferralStatus(), name + " granted deferral for " + reason);
+    assert.equal(queuedDraftSaves, 1, name + " did not save the tick: " + reason);
   }
 }
 resetUnmatched({ custom_confirmed: true }, { unmatched_pricing_offer: undefined, deferred_pricing: syntheticOffer });
@@ -32711,10 +32730,10 @@ for (const tick of [
     outputPriceAuthority = () => null;
     assert.deepStrictEqual(pendingPricingSelections(), []);
     outputPriceAuthority = admitted;
-    assert.equal(queuedDraftSaves, savedExcluded ? 1 : 0, "the tick is saved with the quote");
+    assert.equal(queuedDraftSaves, 1, "the tick is saved with the quote");
     retagBasisLine("objects", 0, "Exclude");
     assert.ok(!state.lineItems.some((row) => row.reincluded_catalog_selection), "X kept the selection");
-    assert.equal(queuedDraftSaves, savedExcluded ? 2 : 0, "the X is saved over the saved tick");
+    assert.equal(queuedDraftSaves, 2, "the X is saved too");
   }
 }
 assert.ok(rendered >= 3);
@@ -32970,6 +32989,7 @@ function resetBasisChatProposal() { state.basisChat.proposal = null; }
 function invalidateBasisChatAuthority() { state.activeJob = null; state.basisChat.proposal = null; state.basisChat.authorityOwner = null; state.basisChat.busyOwnerId = null; state.basisChat.completionNotice = null; }
 function closeBasisChatOverlay() { state.overlayClosed = true; }
 function syncControlStates() { state.synced = true; }
+function keepQuoteChange() { syncControlStates(); }
 function safeQuoteSessionId(value) { return String(value || ""); }
 function revisionNumber(value, fallback = 0) { return Number.isInteger(Number(value)) ? Number(value) : fallback; }
 const QUOTE_BASIS_LEGACY_ORDER = ["surfaces", "counters", "platform", "graphics", "furniture", "electrical"];

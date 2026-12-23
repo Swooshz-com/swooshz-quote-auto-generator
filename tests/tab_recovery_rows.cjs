@@ -261,7 +261,7 @@ const cases = {
         const currentGenerationContext = () => ({ session_id: state.quoteSessionId, run_id: "" });
         const validPricingLedgerReceipt = () => true, unchangedDraftLedgerMatches = () => true;
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
-        const refuseQuoteSessionSave = () => null;
+        const refuseQuoteSessionSave = () => null, refusedQuoteSave = { clear() {} };
         const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
         const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "" });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));
@@ -555,7 +555,7 @@ const cases = {
   // PR 522 G2 L4: the draft the server holds after a tick or X saved on its own, worked out from the acknowledged one.
   lineDecisionDraft(input) {
     const program = ["isPlainObject", "safeId", "normalizeBasisTag", "canonicalQuoteBasis", "quoteBasisFromSections",
-      "lineDecisionServerDraft"].map(extract).join("\n");
+      "standardServiceDecision", "lineDecisionServerDraft"].map(extract).join("\n");
     const run = new Function("acknowledgedKey", "payload", `
       ${["QUOTE_BASIS_LEGACY_ORDER", "QUOTE_BASIS_KEY_PATTERN", "QUOTE_BASIS_UNSAFE_KEYS"].map(constant).join("\n")}
       ${program}

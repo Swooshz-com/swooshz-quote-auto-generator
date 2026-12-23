@@ -500,7 +500,14 @@ async function refreshes() {
   await page.waitForTimeout(2500);
   same(savesIn(sent).map(({ route }) => route), ["/api/quote-sessions"], "a tick and a step tab at once saved the quote more than once");
   await elsewhere();
+  // A size and a tick on another line at once go as one save of the whole quote.
   await run.openPanel(page, "basis");
+  await changes.idle(page);
+  sent.length = 0;
+  await changes.typeSize(page, "carpet", "35");
+  await run.tag(page, "deck", "Include");
+  await changes.idle(page);
+  same(savesIn(sent).map(({ route }) => route), ["/api/quote-sessions"], "a size and a tick at once were not one save of the whole quote");
   await run.tag(page, FEE, "Exclude");
   await changes.idle(page);
   same((await run.record(quoteId)).draft_state.standardServiceRows[FEE], "Exclude", "the server does not hold the standard row's decision");
