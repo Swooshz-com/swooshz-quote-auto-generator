@@ -302,8 +302,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   Actions > Caches page; the next run fetches them again.
 - Playwright's package names come from the installed Playwright itself (its
   `install-deps --dry-run`), and `npx playwright install chromium` then downloads the
-  browser build that version pins. The browser comes from `cdn.playwright.dev`, which was fast in every
-  failed run, so it is not saved.
+  browser build that version pins. The browser comes from `cdn.playwright.dev`, which was not the
+  slow part in any failed run, so it is not saved.
 - Times on 23 Dec 2026 (UTC), over the jobs of two runs. With saved packages: 1 to 3 seconds to restore
   them, 13 to 34 (middle 19) for LibreOffice and 11 to 17 for Playwright with its browser.
   Fetched from a normal server: 24 to 43 and 14 to 22 seconds. When the first server was slow

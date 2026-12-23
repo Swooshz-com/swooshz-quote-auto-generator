@@ -4,7 +4,7 @@ Usage: python scripts/ci_apt_packages.py --set NAME --update-seconds N --downloa
            (PACKAGE ... | --playwright BROWSER)
 
 On 23 Dec 2026 `azure.archive.ubuntu.com`, the runners' first package server, sent
-some jobs under 200 kB a second, and five CI runs failed on the install step's time limit.
+some jobs under 200 kB a second, and six CI runs failed on the install step's time limit.
 A set of packages is kept in `~/.cache/ci-system-packages/NAME`, which the workflow keeps
 between runs with `actions/cache`. For each set this script does the first that works:
 
