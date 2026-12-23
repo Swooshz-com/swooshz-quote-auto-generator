@@ -23926,7 +23926,9 @@ def revise_line_admission_error(payload: dict[str, Any]) -> tuple[str, str] | No
         return ("message_too_long", REVISE_LINE_MESSAGE_TOO_LONG)
     try:
         raw_basis_chat_target(payload)
-    except OpenAIAnalysisError:
+    except OpenAIAnalysisError as exc:
+        if isinstance(exc.__cause__, QuoteBasisTooLarge):
+            return (QUOTE_TOO_LONG_REASON, QUOTE_TOO_LONG_MESSAGE)
         return ("selected_line_stale", REVISE_LINE_STALE_MESSAGE)
     return None
 
@@ -29352,6 +29354,12 @@ def draft_pdf_limit_diagnostics(references, pdf_wait: PdfiumWait | None = None) 
 
 QUOTE_TOO_LONG_REASON = "quote_too_long"
 QUOTE_TOO_LONG_MESSAGE = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes."
+
+
+def quote_too_long_answer() -> dict[str, Any]:
+    """The one answer (HTTP 413) of every save of a quote that is over a Quote Basis size limit."""
+    return {"status": "blocked", "errors": [QUOTE_TOO_LONG_MESSAGE], "limit_message": QUOTE_TOO_LONG_MESSAGE,
+            "reason_code": QUOTE_TOO_LONG_REASON}
 
 
 def quote_basis_is_too_large(payload: dict[str, Any]) -> bool:
@@ -39003,6 +39011,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
+            except QuoteBasisTooLarge:
+                self.send_json(quote_too_long_answer(), status=413)
+                return
             except ValueError as exc:
                 self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
                 return
@@ -39507,6 +39518,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
             return
+        except QuoteBasisTooLarge:
+            self.send_json(quote_too_long_answer(), status=413)
+            return
         except ValueError as exc:
             self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
             return
@@ -39560,6 +39574,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
             return
+        except QuoteBasisTooLarge:
+            self.send_json(quote_too_long_answer(), status=413)
+            return
         except ValueError as exc:
             self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
             return
@@ -39605,8 +39622,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         """Answer a request whose quote is too long to save, or would add PDFs over the page limit; True when it was
         answered."""
         if saves_quote and quote_basis_is_too_large(payload):
-            self.send_json({"status": "blocked", "errors": [QUOTE_TOO_LONG_MESSAGE], "limit_message": QUOTE_TOO_LONG_MESSAGE,
-                            "reason_code": QUOTE_TOO_LONG_REASON}, status=413)
+            self.send_json(quote_too_long_answer(), status=413)
             return True
         try:
             message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))

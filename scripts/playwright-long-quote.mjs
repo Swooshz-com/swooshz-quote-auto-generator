@@ -73,8 +73,134 @@ async function kept() {
   return { rows: await page.evaluate(() => state.outputRows.length), seconds };
 }
 
+// A quote over the size one can hold: staff read why every time, nothing looks saved, and they can shorten it here.
+const TOO_LONG = "Quote could not be saved. This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
+// Each line a price list with this many alike items is asked about holds them all as choices.
+const CHOICES = Array.from({ length: 40 }, (_, n) => { const name = "lounge stool " + (n + 1) + " inch"; return {
+  category_order: 1, item_order: 100 + n, section: "Synthetic Floors", default_quantity: 1, default_quote_amount: 13 + n, internal_cost: 10,
+  gst_multiplier: 1, markup_multiplier: 1.3, remarks: [name], extra_values: [], id: "synthetic-floors-lounge-stool-" + n, description: "nos. " + name,
+  unit_hint: "nos", aliases: ["nos. " + name, name], sale_unit_price: 13 + n, match_terms: ["synthetic floors", name], object_families: [] }; });
+const stools = (count) => Array.from({ length: count }, (_, n) => ({ id: "stool-" + n, text: "Lounge stool for guests, part " + (n + 1), quantity: 1, unit: "nos" }));
+const analysisOf = (lines) => ({ raw: {
+  analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
+  quote_basis_sections: [{ id: "section-0", title: "Synthetic Floors", lines: lines.map((line) => ({ ...line, tag: "Review", confidence_pct: 95 })) }],
+  line_items: lines.map(({ id, text, ...line }) => ({ ...line, source_basis_line_id: id, section: "Synthetic Floors", description: text })),
+} });
+const onPage = (page) => page.evaluate(() => {
+  const shown = (element) => (element && element.offsetParent !== null ? element.innerText : "");
+  const lines = state.quoteBasisSections.flatMap((section) => section.lines || []);
+  return { step: state.activeSidePanel, lines: lines.length, ticked: lines.filter((line) => line.tag === "Include").length,
+    running: shown(document.querySelector("#quoteBasisPanel")).includes("AI analysis running"),
+    dialog: elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent + ": " + elements.excelGeneratingMessage.textContent,
+    popup: elements.stepMessagePopup.hidden ? "" : elements.stepMessagePopupMessages.textContent, upload: elements.imageUploadStatus.textContent,
+    off: ["backToDashboardButton", "sideNextButton", "resetQuoteBasisButton"].filter((name) => elements[name].disabled) };
+});
+// The dialog staff read, closed by them.
+const readDialog = async (page, when) => {
+  await page.waitForFunction(() => !appIsBusy() && !elements.excelGeneratingModal.hidden && !elements.excelGeneratingActions.hidden, null, { timeout: 60000 })
+    .catch(async () => assert(false, "staff read nothing " + when, await onPage(page)));
+  const seen = await onPage(page);
+  assert(seen.dialog.startsWith("Quote not saved: " + TOO_LONG) && !seen.running && !seen.off.length && !seen.upload.includes("too long"),
+    "staff do not read why " + when, seen);
+  await page.locator("#excelGeneratingCloseButton").click();
+  return seen;
+};
+const savedLines = async (page) => {
+  const saved = (await run.record(await page.evaluate(() => state.quoteSessionId))).draft_state;
+  const lines = (saved.quoteBasisSections || []).flatMap((section) => section.lines);
+  return { lines: lines.length, ticked: lines.filter((line) => line.tag === "Include").length };
+};
+const same = (actual, expected, what) => assert(JSON.stringify(actual) === JSON.stringify(expected), what, { actual, expected });
+const confirmSays = async (page, when) => {
+  await page.locator("#sideNextButton").click();
+  await page.waitForFunction(() => !appIsBusy() && !elements.stepMessagePopup.hidden, null, { timeout: 60000 })
+    .catch(async () => assert(false, "Confirm says nothing " + when, await onPage(page)));
+  const seen = await onPage(page);
+  assert(seen.popup.includes(TOO_LONG) && seen.step === "basis", "Confirm does not say why " + when, seen);
+  await page.locator("#stepMessagePopupClose").click();
+};
+const analyse = async (page) => {
+  await run.buildToBasis(page, { startAnalysis: false });
+  await page.locator("#analysisConfirmStartButton").click();
+  await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 30000 });
+  await page.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 90000 });
+};
+
+// The analysis itself is over the limit: its lines are shown, and choosing their prices makes the quote short enough.
+async function analysed() {
+  await run.start(analysisOf(stools(80)), { catalogueItems: CHOICES });
+  const page = await run.signedInPage();
+  await analyse(page);
+  const shown = await readDialog(page, "after the analysis");
+  assert(shown.lines === 83, "the analysis is not shown", shown);
+  same(await savedLines(page), { lines: 0, ticked: 0 }, "the refused analysis was saved");
+
+  await page.reload();
+  await page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+  const refreshed = await readDialog(page, "after a refresh");
+  assert(refreshed.lines === 83 && refreshed.step === "basis", "a refresh lost the analysis", refreshed);
+  await page.locator("#backToDashboardButton").click();
+  await readDialog(page, "at Back to Dashboard");
+  assert(await page.evaluate(() => state.activeAppView === "quote"), "Back to Dashboard left work that is not saved");
+
+  for (let index = 0; index < 14; index++) {
+    await (await run.basisControl(page, "stool-" + index, '[data-basis-possible-match-index="0"]')).click();
+    await idle(page);
+  }
+  assert(!(await onPage(page)).dialog, "a quote that fits still reads as refused", await onPage(page));
+  await tickAll(page, "Include");
+  await toOutput(page);
+  const shorter = await onPage(page);
+  assert(shorter.step === "output" && !shorter.dialog && !shorter.popup.includes("too long") && !shorter.upload.includes("too long"),
+    "the shorter quote still reads as refused", shorter);
+  same((await savedLines(page)).lines, 83, "the shorter quote was not saved");
+  return { lines: shown.lines };
+}
+
+// The analysis fits and is saved; staff's ticks take it over the limit. Reset Draft gives the quote that fits back.
+async function ticked() {
+  const priced = Array.from({ length: 200 }, (_, n) => ({ id: "tile-" + n, text: "Synthetic carpet tile flooring, part " + (n + 1), quantity: n + 1,
+    unit: "sqm", pricing_keyword: "synthetic-floors-synthetic-carpet-tile" }));
+  await run.start(analysisOf([...priced, ...stools(60)]), { catalogueItems: CHOICES });
+  const page = await run.signedInPage();
+  await analyse(page);
+  await idle(page);
+  const before = await onPage(page);
+  assert(!before.dialog && !before.popup, "an analysis that fits is refused", before);
+  const fits = await savedLines(page);
+  assert(fits.lines === before.lines && !fits.ticked, "the analysis was not saved", { before, fits });
+  await tickAll(page, "Include");
+  await readDialog(page, "after the ticks");
+  same(await savedLines(page), fits, "refused ticks were saved");
+  await run.openPanel(page, "images");
+  assert(!(await onPage(page)).upload.includes("too long"), "the Upload step says it");
+  await run.openPanel(page, "basis");
+  await staff.idle(page);
+  await run.tickOpenLines(page);
+  await confirmSays(page, "with the ticks");
+  same(await savedLines(page), fits, "a refused Confirm was saved");
+
+  await page.locator("#resetQuoteBasisButton").click();
+  await page.locator("#confirmResetDraftButton").click();
+  await idle(page);
+  await staff.toDashboard(page);
+  return { lines: before.lines };
+}
+
+// Too much wording, which the server counts: the Upload step, about files, does not say it.
+async function worded() {
+  await run.start(analysisOf(Array.from({ length: 140 }, (_, n) => ({ id: "tile-" + n, text: "Synthetic carpet tile flooring, part " + (n + 1) + ", " + "synthetic wording ".repeat(105).trim(),
+    quantity: 1, unit: "sqm", pricing_keyword: "synthetic-floors-synthetic-carpet-tile" }))));
+  const page = await run.signedInPage();
+  await analyse(page);
+  await readDialog(page, "after the analysis");
+  await run.openPanel(page, "images");
+  assert(!(await onPage(page)).upload.includes("too long"), "the Upload step says it");
+  return {};
+}
+
 try {
-  run.finish(await kept());
+  run.finish(await { kept, analysed, ticked, worded }[process.argv[2] || "kept"]());
 } catch (error) {
   console.error(JSON.stringify(seconds));
   run.fail(error);
