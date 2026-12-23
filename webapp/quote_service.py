@@ -20,8 +20,9 @@ job and receipt written in the same transaction. A replay charges nothing.
 
 Per-address count (owner E3 Q4-A and E5 Q3-A): admission counts every service call against its
 address. A call comes off again (QuoteContext.uncount) only when the caller's own quota bounds it:
-a command whose charge committed, a read whose unit did, and a 429 from a quota. Any other answer (a
-replay, a 503, every other refusal) charged nothing, so it stays counted and the address limit bounds it.
+a command whose charge committed, a read whose unit did, and a 429 from a quota that came before any
+file was decoded. Any other answer (a replay, a 503, a create capped once its files were decoded, every
+other refusal) charged nothing, so it stays counted and the address limit bounds it.
 
 Admission order for a read: catalogue scope -> id grammar and file kind (NOT_FOUND, not charged)
 -> workspace -> authority fence (AUTH_REQUIRED) ->
@@ -133,7 +134,8 @@ PRICE_AGAIN_MESSAGE = ("The active pricing reference has changed since this requ
 class ServiceError(Exception):
     """A published v1 error code; the adapter maps it to its HTTP status. retry_after: whole
     seconds for a 429 cap (1 to 86400), computed from the database clock; None otherwise.
-    message: fixed caller-safe text where the code alone does not say what to do; None otherwise."""
+    message: fixed caller-safe text where the code alone does not say what to do; None otherwise.
+    after_decode: the refused create had already decoded its files, so it stays in its address's count."""
 
     def __init__(self, code: str, *, retry_after: int | None = None, message: str | None = None):
         if code not in ERROR_STATUS:
@@ -145,6 +147,7 @@ class ServiceError(Exception):
         self.status = ERROR_STATUS[code]
         self.retry_after = retry_after
         self.message = message
+        self.after_decode = False
         super().__init__(code)
 
 
@@ -168,8 +171,9 @@ def _uncount(context: QuoteContext) -> None:
 
 
 def _refused_by_quota(error: ServiceError) -> bool:
-    """The caller's own quota refused the call. A 503 charged nothing and no quota bounds its repeats."""
-    return error.status == 429
+    """The caller's own quota refused the call before it cost a decode. A 503, or a cap met after the
+    decode, charged nothing and no quota bounds its repeats."""
+    return error.status == 429 and not error.after_decode
 
 
 def _address_counted(command):
@@ -972,16 +976,23 @@ class QuoteService:
         if receipt is not None:
             return receipt
         sources = envelope.decode()
+        try:
+            return self._create_from_sources(context, idempotency_key, envelope, sources, scope, body, readback)
+        except ServiceError as error:
+            error.after_decode = True
+            raise
 
+    def _create_from_sources(self, context, idempotency_key, envelope, sources, scope, body, readback):
+        """Store the decoded files, then admit the create that owns them."""
         def reserve(connection):
             receipt = readback(connection)
             if receipt is not None:
                 return receipt
             # A capped tenant is refused before any upload reservation or storage write. The
-            # binding charge is the second transaction's; a cap reached in between refuses there
-            # and leaves this attempt unattached for the abandoned-upload cleanup.
+            # binding charge is the admission's below; a cap reached in between refuses there
+            # and gives this attempt up.
             self._authority.charge(connection, context, "create", check_only=True)
-            return self._uploads.reserve(connection, context, body_digest({"scope": scope}), digest,
+            return self._uploads.reserve(connection, context, body_digest({"scope": scope}), body_digest(body),
                                          self._new_id("qr_"), sources, self._now())
 
         try:
@@ -999,7 +1010,8 @@ class QuoteService:
 
         def apply(connection, now):
             request_id, job_id = self._insert_create(
-                connection, context, staged.request_id, inputs, notes, client_reference, staged.admitted_at)
+                connection, context, staged.request_id, inputs, body["notes"], body["client_reference"],
+                staged.admitted_at)
             self._uploads.attach(connection, context, staged, inputs)
             return request_id, job_id
 
@@ -1007,6 +1019,11 @@ class QuoteService:
             return self._mutate(context, "create", None, idempotency_key, body, apply,
                                 admitted_at=staged.admitted_at)
         except ServiceError:
+            # The admission rolled back, so no request holds the stored files: free them and the key.
+            try:
+                self._uploads.abandon(staged)
+            except Exception:
+                raise ServiceError("CAPACITY_UNAVAILABLE") from None
             raise
         except Exception:
             # The commit may have reached the database even though the connection failed.
