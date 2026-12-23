@@ -8173,7 +8173,7 @@ async function fetchFile(url, fallbackName) {
       status: response.status,
       error_reference: errorReferenceFrom(data),
       errors: data.errors || [],
-    });
+    }, data);
     return { ok: false, data, status: response.status };
   }
   let blob;
@@ -17971,7 +17971,7 @@ async function postJson(url, payload, options = {}) {
       ...(failure
         ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
         : { errors: data?.errors || [] }),
-    });
+    }, data);
   }
   return { ok: response.ok, data, status: response.status };
 }
@@ -18011,7 +18011,7 @@ async function getJson(url, options = {}) {
       ...(failure
         ? { error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)] }
         : { error_reference: errorReferenceFrom(data), errors: data?.errors || [] }),
-    });
+    }, data);
   }
   return { ok: response.ok, data, status: response.status };
 }
@@ -18320,7 +18320,7 @@ function refuseQuoteSessionSave(result, url, saveFailure = null) {
     if (!state.isPageUnloading) logClientEvent("server_error", {
       url, status: failure.status,
       error_reference: failure.error_reference, errors: [quoteSessionDraftSynchronizationFailureMessage(failure)],
-    });
+    }, failure);
   }
   if (saveFailure) saveFailure.failure = failure;
   state.quoteSessionLoadError = quoteSessionDraftSynchronizationFailureMessage(failure);
@@ -18546,7 +18546,8 @@ function quoteSessionSaveFailureFrom(result = {}) {
     draft_stale: data.status === "conflict" && data.reason_code === "quote_draft_stale" && data.basis_undecided !== true,
     basis_undecided: data.basis_undecided === true,
     exchange_rate_invalid: data.reason_code === "exchange_rate_invalid",
-    // One of the server's fixed file-limit messages (PDF pages, picture size): shown as it is.
+    // The server's own words on a file limit (PDF pages, picture size) or on a picture it cannot read, shown as they are.
+    // The last one names staff's file, so it is never logged (logClientEvent).
     limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : "",
   };
 }
@@ -21080,8 +21081,10 @@ function showQuoteBeforeAnalysis(emptyStage = "") {
   }
 }
 
-function logClientEvent(event, details = {}) {
+// answer: the failed answer whose texts are in details. An unreadable file's text names it, so only its code is logged.
+function logClientEvent(event, details = {}, answer = null) {
   if (state.isPageUnloading) return;
+  const unreadableFile = [answer?.error_code, answer?.result?.error_code].includes("FILE_UNREADABLE");
   const allowedEvents = new Set(["client_error", "server_error", "security_event", "abuse_signal"]);
   if (!allowedEvents.has(event)) return;
   const headers = { "Content-Type": "application/json" };
@@ -21089,7 +21092,7 @@ function logClientEvent(event, details = {}) {
   fetch("/api/log", {
     method: "POST",
     headers,
-    body: JSON.stringify({ event, details }),
+    body: JSON.stringify({ event, details: unreadableFile ? { ...details, errors: ["FILE_UNREADABLE"] } : details }),
   }).catch(() => {});
 }
 
