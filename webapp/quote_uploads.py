@@ -307,8 +307,13 @@ class PrivateUploads:
                 self._tx.run(lambda connection: self._write_state(connection, staged, item, "writing", "written"))
                 self._fetch(item, self._backend.retrieve_artifact)
         except (ServiceError, ObjectStorageContractError):
-            self._tx.run(lambda connection: self._abandon(connection, staged))
+            self.abandon(staged)
             raise ServiceError("CAPACITY_UNAVAILABLE") from None
+
+    def abandon(self, staged):
+        """Give up a staged upload at once: its key can be used again and the clean-up may take its files.
+        An upload that was attached, or already given up, stays as it is."""
+        self._tx.run(lambda connection: self._abandon(connection, staged))
 
     def _abandon(self, connection, staged):
         now = int(self._clock())

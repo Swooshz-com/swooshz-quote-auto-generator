@@ -1785,8 +1785,9 @@ with the real registry and the production event sink (`ServiceEvents`, migration
   sweep, claim and prepare state conflicts, and a late worker after the sweep.
   The result journeys check publication and a failed private export.
 - Create-from-uploads at the cap is refused before any upload reservation or PUT;
-  a cap reached during the upload refuses with no request, job or receipt and
-  leaves the staged attempt for the abandoned-upload cleanup.
+  a cap or a closed workspace met during the upload refuses with no request, job or
+  receipt, frees the stored files for the clean-up, and lets the same key go through at
+  once. An unknown commit outcome, or files that cannot be freed, keep the 15-minute lease.
 - Two racing creates at one active job accept exactly one.
 - Runners never run more jobs at once than their bound (default 1); an elapsed
   lease holds no slot and is reclaimable.
@@ -1972,8 +1973,9 @@ the PostgreSQL classes when `SQAG_TEST_POSTGRES_*` names the disposable PostgreS
   (`tests.test_quote_service`, `tests.test_quote_upload_storage`, `tests.test_quote_result_storage`; the calls
   run behind the route through `tests/quote_api_route_support.py`, which stands in for the v1 adapter).
   Repeats of a create with no receipt, and creates in a storage outage, stop at the limit; a client that
-  waits 60 seconds before each retry never meets it. A capped create decodes nothing, and one create
-  costs one unit of each create quota.
+  waits 60 seconds before each retry never meets it. A create at a cap decodes nothing and leaves the
+  count; one whose cap fills during its decode or PUT stays counted. One create costs one unit of each
+  create quota.
 - Create replay without decoding: a create replay answers from its receipt with no base64 decode
   and no media check (a spy counts zero); a changed encoded file, or invalid
   base64 under a used key, is `IDEMPOTENCY_CONFLICT`, also with no decode. A new
