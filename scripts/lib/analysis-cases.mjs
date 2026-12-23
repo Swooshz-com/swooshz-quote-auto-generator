@@ -93,9 +93,9 @@ export class AnalysisCases {
     }
   }
 
-  // A new quote up to its running first analysis.
-  async start(page, { highQuality = false } = {}) {
-    await this.run.buildToBasis(page, { startAnalysis: false });
+  // A new quote up to its running first analysis, with these reference files beside its render.
+  async start(page, { highQuality = false, references = [] } = {}) {
+    await this.run.buildToBasis(page, { startAnalysis: false, references });
     await page.locator(highQuality ? "#analysisConfirmHighQualityButton" : "#analysisConfirmStartButton").click();
     await page.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 15000 });
   }
