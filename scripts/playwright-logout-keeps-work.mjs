@@ -125,7 +125,7 @@ async function saving() {
     const cancelled = { customer: await customer(page), ...await logout.stays() };
     const again = await logout.press();
     await logout.anyway();
-    return { ok: logout.asks(asked, LAST_CHANGES, "The server did not answer in time. Code: CONNECTION_LOST.") && asked.savingShown === "Saving your quote"
+    return { ok: logout.asks(asked, LAST_CHANGES, "Quote could not be saved because the connection was interrupted. Please try again. Code: CONNECTION_LOST.") && asked.savingShown === "Saving your quote"
       && cancelled.customer === "Slow Synthetic Customer" && cancelled.signedIn && !cancelled.busy && again.loss === LAST_CHANGES
       && !(await logout.leftBehind()).length, detail: { asked, cancelled, again } };
   });

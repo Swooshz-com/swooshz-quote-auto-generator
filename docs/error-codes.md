@@ -44,6 +44,46 @@ page logged it, the reference of that one occurrence.
 
 The HTTP status of a staff-page code is what its cause usually answers with; staff routes keep the statuses they had.
 
+## Own words or general
+
+A failure staff can fix says what is wrong and what to do. A failure they cannot fix keeps the general words ("Failed.
+Please try again. Contact support if this keeps happening.") with its reference and code. Every code is in one of the two:
+
+| Code | Staff read | What to do, or why the words are general |
+| --- | --- | --- |
+| INVALID_REQUEST | General | The page sent something the server does not accept. The server's own sentence shows where there is one; a refused Settings change with a known reason has its own words. |
+| AUTH_REQUIRED | Own words | Sign in, then try again. |
+| SCOPE_DENIED | Own words | Ask an admin. |
+| CSRF_INVALID | Own words | Refresh the page. |
+| NOT_FOUND | Own words | Refresh the page to see the current list. For a run that is gone, or its quote: open the quote again and start it again. |
+| BASIS_STALE | Own words | Reopen the quote, or save the work as a new quote. |
+| IDEMPOTENCY_CONFLICT | Own words | The server's sentence says the request was already accepted. |
+| RESULT_NOT_READY | General | Usually passes by itself. Messages about a save, delete or analysis that could not be read say what to press. |
+| STATE_CONFLICT | General | The page cannot tell which state. A changed or taken pricing reference or company profile has its own words, by its reason. |
+| RESULT_EXPIRED | General | Only the API sends it. |
+| UPLOAD_LIMIT_EXCEEDED | Own words | The limit that was met, else use a smaller file or fewer files. |
+| UNSUPPORTED_MEDIA | Own words | The file types that are accepted. |
+| DESIGN_REQUIRED | Own words | Add booth renders. |
+| NEEDS_INPUT | Own words | The field, row or decision that is missing. An Excel row that does not fit is named with its quantity or text. |
+| PRICING_REFERENCE_UNAVAILABLE | Own words | The steps for a changed or deleted pricing reference. A review for any other reason, or no known reason, keeps general words. |
+| RATE_LIMITED | Own words | Wait a minute, then try again. |
+| QUOTA_EXCEEDED | General | Only the API sends it. |
+| ANALYSIS_FAILED | General | The AI's answer; trying again is all staff can do. |
+| CAPACITY_UNAVAILABLE | General | Storage or a service on our side. |
+| RECOVERY_REQUIRED | General | Support must recover the work. |
+| CONNECTION_LOST | Own words | Check the internet connection, then try again. |
+| FILE_UNREADABLE | Own words | The file, and the format to save it in. |
+| PROFILE_UNAVAILABLE | Own words | Choose another company profile, or save a new one. |
+| EXPORT_FAILED | General | The Excel or PDF maker. |
+| INTERNAL_ERROR | General | Unexpected; the reference finds it in the log. |
+
+The page picks the words in `genericFailureMessage` (`app.js`), in this order: the server's sentence on a size limit, the
+reason in the answer (`FAILURE_REASON_MESSAGES`), the code (`FAILURE_CODE_MESSAGES`), else the general words. A place with
+words of its own says those. For a changed or missing pricing reference `quoteCommercialReviewText` gives the steps; the
+server's sentence for it never says why. A row the Excel cannot hold is refused by the Excel maker
+(`scripts/quote_line_refusal.py`), and `refused_quote_line_message` in `server.py` names the row. A full sign-in table is
+logged as `login_capacity`; staff read the same words as for any fault on our side.
+
 ## Where the code comes from
 
 1. **Server:** every staff answer leaves through `send_json`, which adds `error_code` to any answer that says something
@@ -54,6 +94,7 @@ The HTTP status of a staff-page code is what its cause usually answers with; sta
 3. **Tests:** `tests/test_error_codes.py` fails when the page's list or this page differs from the Python list, when a
    failing server answer has no code, when an event logged with a reference is not one the log keeps, and when the page
    gains a failure text that neither carries a code nor is listed under [Texts without a code](#texts-without-a-code).
+   `tests/test_fixable_failures.py` fails when a code is missing from [Own words or general](#own-words-or-general).
 
 ## Inventory of visible failures
 
@@ -83,7 +124,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Quote Basis | Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis, any step after it | The quote is too long to save: after an analysis, at the change that made it too long, at a step tab, at Confirm, on Duplicate and after a refresh | Unmapped (the page stopped without a word) | NEEDS_INPUT |
-| Quote Basis | Pricing review needed | Message only | PRICING_REFERENCE_UNAVAILABLE |
+| Any step | Pricing review needed: the message says whether the pricing reference changed or is gone, and the steps to go on | Message only | PRICING_REFERENCE_UNAVAILABLE |
 | Revise basis line | AI failed, unusable reply, refused message | Message only | ANALYSIS_FAILED, NEEDS_INPUT |
 | Revise basis line | The reply's status could not be read, so the message is kept and may still be running: in the chat, or in the popup when the chat is closed | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Revise basis line | The quote is too long for Re to hold the change | Unmapped (no answer, or "thinking" without end) | NEEDS_INPUT |
@@ -91,13 +132,14 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Use reference price refused | Message only | NEEDS_INPUT, BASIS_STALE, PRICING_REFERENCE_UNAVAILABLE |
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
+| Output | Excel or PDF refused: a quantity too long for its column, or a row too tall for a page; the message names the row | Message only (the general words) | NEEDS_INPUT |
 | Output | Excel or PDF failed; PDF could not be made | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
 | Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused or its file is gone | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
 | Upload, Customer, Quote Company | Next not saved over a slow, lost connection while an autosave waits | Unmapped ("Preparing Output" closed and nothing was said) | CONNECTION_LOST |
 | Any step | Quote changed elsewhere ("Quote not saved"), or its Save as a new quote not done | Message only | BASIS_STALE, STATE_CONFLICT; PRICING_REFERENCE_UNAVAILABLE when the pricing references could not be read |
-| Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when the pricing references changed currency or could not be read |
+| Dashboard | List or quote could not be opened, copied or read | Message only | By answer, STATE_CONFLICT, INTERNAL_ERROR; PRICING_REFERENCE_UNAVAILABLE for a copy when its pricing reference changed currency, is gone or could not be read; the message says which |
 | Dashboard | Delete not done or not confirmed | Message only | By answer, NOT_FOUND, CONNECTION_LOST |
 | Any step | Back to Dashboard deletes an unfinished quote: refused, or its answer could not be read | Message only (an unread answer was called "not deleted") | By answer, NOT_FOUND; unread: CONNECTION_LOST or RESULT_NOT_READY |
 | Company profile | Save, delete or export failed | Message only | By answer, PROFILE_UNAVAILABLE, NOT_FOUND |
@@ -141,6 +183,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `... could not be confirmed as deleted. ... no longer in the list.` | 1 | Its code is added where it is shown |
 | `... file... skipped because the maximum is ....` | 1 | Its code is added where it is shown |
 | `... sits beside the block above it, so it cannot come first below the top section. Move it down.` | 1 | A field to correct, marked where it is |
+| `... this quote's pricing reference is no longer available. ... This clears the Quote Basis and Output, so analyse again after it.` | 1 | Its code is added where it is shown |
 | `... unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `<div class="basis-empty-state basis-empty-state-error"> <strong>AI analysis did not complete</strong> <p>...</p> </div>` | 2 | A title, step state or short label; the message beside it has the code |
 | `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` | 1 | Information; nothing failed |
@@ -192,8 +235,14 @@ state beside a message that has its code, or a text whose code is added where it
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
 | `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
+| `The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again.` | 1 | Its code is added where it is shown |
+| `The connection was interrupted. Check your internet connection, then try again.` | 1 | Its code is added where it is shown |
 | `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
+| `The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again.` | 1 | Its code is added where it is shown |
+| `The new quote was not made: the pricing reference changed and could not be read again. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: the pricing references could not be read. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |
+| `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.` | 1 | Its code is added where it is shown |
+| `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead.` | 1 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
@@ -206,19 +255,29 @@ state beside a message that has its code, or a text whose code is added where it
 | `The selected reference does not match this item's details. Review the item and choose another reference or enter a price manually.` | 1 | A line that needs a decision, marked on its row |
 | `The selected reference is unavailable. Choose another reference or enter a price manually.` | 1 | A line that needs a decision, marked on its row |
 | `This column is hidden, so it does not print. Its width is kept for when it is shown again.` | 1 | Information; nothing failed |
+| `This company profile was deleted or is no longer shared with you. Refresh the page to see the current list.` | 1 | Its code is added where it is shown |
 | `This deletes the selected quote sessions and their saved exports from the workspace. This cannot be undone.` | 1 | A question before deleting |
 | `This deletes this quote session and its saved exports from the workspace. This cannot be undone.` | 1 | A question before deleting |
+| `This is no longer there, or you do not have access to it. Refresh the page to see the current list.` | 1 | Its code is added where it is shown |
+| `This is the default pricing reference, so it cannot be deleted.` | 1 | Its code is added where it is shown |
+| `This page is out of date. Refresh it, then try again.` | 1 | Its code is added where it is shown |
+| `This pricing reference was deleted or is not available. Refresh the page to see the current list.` | 1 | Its code is added where it is shown |
+| `This quote changed in another tab or session. Reopen it to see the latest version, then try again.` | 1 | Its code is added where it is shown |
 | `This quote could not be confirmed as deleted` | 1 | Its code is added where it is shown |
 | `This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.` | 1 | Its code is added where it is shown |
 | `This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.` | 1 | Its code is added where it is shown |
 | `This quote was not deleted.` | 1 | Its code is added where it is shown |
 | `This removes the local dashboard record and any saved local exports for this quote session. This cannot be undone.` | 1 | A question before deleting |
 | `This removes the selected local dashboard records and any saved local exports for those quote sessions. This cannot be undone.` | 1 | A question before deleting |
+| `This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.` | 1 | Its code is added where it is shown |
+| `This upload is too large. Use a smaller file, or fewer files, then try again.` | 1 | Its code is added where it is shown |
 | `This workspace cannot keep saved templates.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Too many requests in a short time. Wait a minute, then try again.` | 1 | Its code is added where it is shown |
 | `Updates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
 | `Work in another tab is not saved and will be lost.` | 1 | A question before logging out |
 | `Workbook PDF export was unavailable, so no PDF was created.` | 2 | Its code is added where it is shown |
 | `Workspace unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `You are signed out. Sign in, then try again.` | 1 | Its code is added where it is shown |
 | `Your last changes to this quote are not saved and will be lost.` | 1 | A question before logging out; the reason beside it has the code |
 | `disabled title="Catalogue price unavailable"` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `not available` | 1 | A title, step state or short label; the message beside it has the code |

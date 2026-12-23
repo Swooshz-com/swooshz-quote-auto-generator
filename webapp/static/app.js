@@ -84,6 +84,7 @@ const PRICING_AUTHORITY_CONTEXT_FIELDS = [
 const QUOTE_COMMERCIAL_REVIEW_SCHEMA = "swooshz.quote-commercial-review.v1";
 const QUOTE_COMMERCIAL_REVIEW_VERSION = 1;
 const QUOTE_COMMERCIAL_REVIEW_STATUS = "REVIEW_REQUIRED";
+const QUOTE_COMMERCIAL_REVIEW_LEAD = "Pricing review required:";
 const QUOTE_COMMERCIAL_REVIEW_MESSAGE = "Pricing review required: saved quote commercial state requires review before generation.";
 const QUOTE_EXCHANGE_RATE_INVALID_MESSAGE = "Enter an exchange rate above 0.";
 const QUOTE_COMMERCIAL_REVIEW_REASONS = new Set([
@@ -160,6 +161,7 @@ const DEFAULT_TAX_RATE = 0.09;
 const DEFAULT_CURRENCY_LABEL = "SGD";
 const DASHBOARD_DEFAULT_PAGE_SIZE = 5;
 const DASHBOARD_PAGE_SIZE_OPTIONS = [5, 10, 20, 0];
+const CHOOSE_PRICING_REFERENCE_MESSAGE = "Choose a pricing reference, then press Next.";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote.";
 const CUSTOM_CURRENCY_VALUE = "__CUSTOM__";
 const CURRENCY_OPTIONS = [
@@ -1774,8 +1776,44 @@ const QUOTE_SAVE_CONFLICT_MESSAGE = "This quote changed in another tab or sessio
 // A later Excel run was admitted on this quote, so this run stopped before publishing (#209 owner answer Q4).
 const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started in another tab or session. Reopen the quote to get it.";
 
+// The failures staff can fix, in their own words: what is wrong and what to do (#250). First by the reason the server
+// gives (its answer never says more than the reason), then by the code. Every other failure keeps the general words.
+// docs/error-codes.md sorts every code into one of the two; tests/test_fixable_failures.py holds this page to it.
+const FAILURE_REASON_MESSAGES = new Map([
+  ["pricing_reference_revision_conflict", "This pricing reference changed in another tab or session. Refresh the page, open it again, then make your change again."],
+  ["pricing_reference_missing", "This pricing reference was deleted or is not available. Refresh the page to see the current list."],
+  ["pricing_reference_name_taken", "A pricing reference with this name already exists. Choose a different pricing reference name, or refresh the page and switch to Manage to edit it."],
+  ["pricing_reference_is_default", "This is the default pricing reference, so it cannot be deleted."],
+  ["profile_revision_conflict", "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again."],
+  ["profile_revision_required", "This company profile changed in another tab or session. Refresh the page, load it again, then make your change again."],
+  ["profile_collision", "A company profile with this name already exists. Choose a different name, or press Save again to replace it if it is yours."],
+  ["profile_unavailable", "This company profile was deleted or is no longer shared with you. Refresh the page to see the current list."],
+  ["profile_logo_refused", "The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again."],
+]);
+const FAILURE_CODE_MESSAGES = new Map([
+  ["CONNECTION_LOST", "The connection was interrupted. Check your internet connection, then try again."],
+  ["RATE_LIMITED", "Too many requests in a short time. Wait a minute, then try again."],
+  ["AUTH_REQUIRED", "You are signed out. Sign in, then try again."],
+  ["CSRF_INVALID", "This page is out of date. Refresh it, then try again."],
+  ["SCOPE_DENIED", "You do not have permission to do this. Ask an admin if you need it."],
+  ["NOT_FOUND", "This is no longer there, or you do not have access to it. Refresh the page to see the current list."],
+  ["UPLOAD_LIMIT_EXCEEDED", "This upload is too large. Use a smaller file, or fewer files, then try again."],
+  ["BASIS_STALE", "This quote changed in another tab or session. Reopen it to see the latest version, then try again."],
+  ["PROFILE_UNAVAILABLE", "The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again."],
+]);
+// An analysis, Re message, Excel or PDF run the server no longer knows, or one of a quote deleted since.
+const JOB_GONE_MESSAGE = "This run or its quote is no longer there. Open the quote again from the Dashboard, then start it again.";
+
+// The message of a failure with no words of its own at the place that shows it: a fixable cause says what to do.
 function genericFailureMessage(data = {}, fallback = "INTERNAL_ERROR") {
-  return failureMessage(GENERIC_FAILURE_MESSAGE, data, fallback);
+  const answer = data && typeof data === "object" ? data : {};
+  // The server's own words on a size limit name the limit.
+  const limitMessage = typeof answer.limit_message === "string" ? answer.limit_message.trim() : "";
+  if (limitMessage) return failureMessage(limitMessage, data, "UPLOAD_LIMIT_EXCEEDED");
+  const code = errorCodeFrom(data, fallback);
+  const runGone = code === "NOT_FOUND" && ["ANALYSIS_FAILED", "EXPORT_FAILED"].includes(fallback);
+  const message = FAILURE_REASON_MESSAGES.get(answer.reason) || (runGone ? JOB_GONE_MESSAGE : FAILURE_CODE_MESSAGES.get(code));
+  return failureMessage(message || GENERIC_FAILURE_MESSAGE, data, fallback);
 }
 
 function genericFailureMessages(data = {}, fallback = "INTERNAL_ERROR") {
@@ -1809,13 +1847,12 @@ function analysisJobFailureMessage(data = {}) {
   if (data && typeof data === "object" && data.reason_code === "no_quote_basis") {
     return failureMessage(NO_QUOTE_BASIS_MESSAGE, data, "DESIGN_REQUIRED");
   }
-  const limitMessage = data && typeof data === "object" && typeof data.limit_message === "string" ? data.limit_message.trim() : "";
-  return limitMessage ? failureMessage(limitMessage, data, "UPLOAD_LIMIT_EXCEEDED") : genericFailureMessage(data, "ANALYSIS_FAILED");
+  return genericFailureMessage(data, "ANALYSIS_FAILED");
 }
 
 function aiAnalysisFailureMessage(data = {}) {
   const invalidReferenceMessage = aiAnalysisInvalidReferenceMessage(data);
-  return failureMessage(invalidReferenceMessage || GENERIC_FAILURE_MESSAGE, data, "ANALYSIS_FAILED");
+  return invalidReferenceMessage ? failureMessage(invalidReferenceMessage, data, "ANALYSIS_FAILED") : genericFailureMessage(data, "ANALYSIS_FAILED");
 }
 
 function fetchFailureLogDetails(url, details = {}) {
@@ -1866,7 +1903,6 @@ const VIEW_ONLY_NO_OUTPUT_REASON = "This quote has no Output yet.";
 const BLOCKED_STEP_CODES = new Map([
   [ADD_FILES_FOR_STEP_REASON, "DESIGN_REQUIRED"],
   [ADD_FILES_FOR_ANALYSIS_REASON, "DESIGN_REQUIRED"],
-  [QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE"],
   [COMMERCIAL_DETAILS_REASON, "PRICING_REFERENCE_UNAVAILABLE"],
   [VIEW_ONLY_FILE_REASON, "SCOPE_DENIED"],
   [VIEW_ONLY_NO_BASIS_REASON, "STATE_CONFLICT"],
@@ -1874,7 +1910,14 @@ const BLOCKED_STEP_CODES = new Map([
 ]);
 
 function blockedStepCode(reason = "") {
+  if (String(reason).startsWith(QUOTE_COMMERCIAL_REVIEW_LEAD)) return "PRICING_REFERENCE_UNAVAILABLE";
   return BLOCKED_STEP_CODES.get(reason) || "NEEDS_INPUT";
+}
+
+// Why the server refused an analysis. Its words for a pricing review never say which: the review its answer carries does.
+function blockedAnalysisReason(data = {}, errors = []) {
+  const review = serverQuoteCommercialReviewFromResponse(data);
+  return review ? quoteCommercialReviewText(review) : errors.join(" ");
 }
 
 // An analysis the server refused, or whose answer needs a review first.
@@ -3624,6 +3667,34 @@ function quoteCommercialReviewRequired() {
   );
 }
 
+// Whether this page lists a pricing reference staff can choose instead of a deleted one (#250). An open page keeps listing
+// the deleted one and never lists one added since, and refreshing such a page does not recover it: a new tab does.
+function anotherPricingReferenceListed(deleted) {
+  const { id, source } = deleted?.id ? deleted : { id: state.pricingReferenceId, source: state.pricingReferenceSource };
+  return (Array.isArray(state.pricingReferences) ? state.pricingReferences : [])
+    .some((reference) => reference?.id !== id || reference?.source !== source);
+}
+
+// Why the quote waits for a pricing review and what ends it (#250). Choosing the reference already shown changes nothing,
+// so with a changed one staff choose another first. With only one in the list, Enter on it does the same: the list a click
+// opened takes the first Enter, so the steps say twice. The new prices arrive only at Confirm, so Next goes on to there. A quote they can only view gives no steps: they cannot change its reference.
+function quoteCommercialReviewText(review = state.quoteCommercialReview) {
+  if (state.quoteViewOnly) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+  if (review?.reason_code === "pricing_reference_digest_mismatch") {
+    const steps = (Array.isArray(state.pricingReferences) ? state.pricingReferences.length : 0) > 1
+      ? "choose another pricing reference, choose this one again"
+      : "click the pricing reference list, press Enter twice";
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, ${steps}, then press Next on each step as far as Output.`;
+  }
+  if (review?.reason_code === "pricing_reference_unavailable") {
+    const steps = anotherPricingReferenceListed(review.blocked_identity)
+      ? "On the Customer step, choose another pricing reference, then press Next."
+      : "Ask an admin to add a pricing reference, then open this quote in a new tab and choose it on the Customer step.";
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.`;
+  }
+  return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+}
+
 function setQuoteCommercialReview(reason = "invalid_snapshot", id = state.pricingReferenceId, source = state.pricingReferenceSource) {
   const reasonCode = QUOTE_COMMERCIAL_REVIEW_REASONS.has(reason) ? reason : "review_state_invalid";
   state.quoteCommercialReview = {
@@ -3643,7 +3714,7 @@ function renderQuoteCommercialReviewState() {
     return false;
   }
   const review = state.quoteCommercialReview || {};
-  renderMessages([withErrorCode(QUOTE_COMMERCIAL_REVIEW_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE")], "error", {
+  renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
     source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
   });
   setResultStatus("Pricing review required", "is-warn");
@@ -14023,7 +14094,7 @@ function unresolvedConfirmLines(sections = state.quoteBasisSections) {
 }
 
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
-  if (quoteCommercialReviewRequired()) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+  if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (quoteOutputProgressForNavigation()) {
     // Confirm rebuilds Output without the undecided lines, so one is refused here too (#569). An older quote saved
     // with no Quote Basis lines at all has none to decide.
@@ -16934,7 +17005,7 @@ function firstMissingDetailsPanel() {
 }
 
 function startAnalysisBlockReason() {
-  if (quoteCommercialReviewRequired()) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+  if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
   if (state.isAnalysisRunning) return "Analysis is already running.";
   if (state.isGenerating) return "Quotation generation is already running.";
   if (state.isPreparingOutput) return "Output is being prepared.";
@@ -18695,7 +18766,7 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
   } else if (failure?.draft_reopen) {
     message = "Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.";
   } else if (QUOTE_COMMERCIAL_REVIEW_REASONS.has(failure?.review_reason)) {
-    message = QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+    message = quoteCommercialReviewText({ reason_code: failure.review_reason });
   } else if (failure?.exchange_rate_invalid) {
     message = "Quote could not be saved. Enter an exchange rate above 0 on the Customer step.";
   } else if (failure?.fetch_failed) {
@@ -19994,6 +20065,26 @@ function copiedRowsMissingMessage(rows, inputRows) {
   return withErrorCode(`The copy was not saved: the server gave back ${what}, so the copy would have lost some. The original quote is unchanged. Try again, or contact support if this keeps happening.`, "STATE_CONFLICT");
 }
 
+// Why a copy could not be priced: a refused pricing reference says which way it is refused, as the way out differs (#250).
+function newQuoteNotMadeMessage(data) {
+  const review = serverQuoteCommercialReviewFromResponse(data);
+  if (!review) return genericFailureMessage(data);
+  const say = (message) => failureMessage(message, data, "PRICING_REFERENCE_UNAVAILABLE");
+  if (review.reason_code === "pricing_reference_unavailable") {
+    return say(anotherPricingReferenceListed(review.blocked_identity)
+      ? "The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead."
+      : "The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.");
+  }
+  if (review.reason_code === "pricing_reference_digest_mismatch") {
+    const { id, source } = review.blocked_identity;
+    const now = pricingReferenceAuthorityBasis(pricingReferenceFromSelectionValue(`${source}::${id}`));
+    return say(now && now.currency !== quoteCommercialSnapshotPricingBasis()?.currency
+      ? "The new quote was not made: the pricing reference now uses another currency than this quote. Nothing was changed. Start a new quote instead."
+      : "The new quote was not made: the pricing reference changed and could not be read again. Nothing was changed. Try again.");
+  }
+  return say(`The new quote was not made. ${quoteCommercialReviewText(review)}`);
+}
+
 // Saves a quote draft as a new quote under targetSessionId: Duplicate Quote's copy of a saved quote (#445), and the
 // copy of a page that can no longer save to its own quote (#209). draftFiles are the files of the source quote
 // (sourceSessionId), for those the browser's store could not take. The copy keeps the draft's customer, company, Quote
@@ -20056,7 +20147,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   // A refusal never saves the copy on its own (persistSession).
   const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false });
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
-  if (!normalized.ok) return { error: genericFailureMessages(normalized.data || {})[0], neverSaved: true };
+  if (!normalized.ok) return { error: newQuoteNotMadeMessage(normalized.data || {}), neverSaved: true };
   if (!sameLineItemSourceOrder(normalized.data?.line_items, normalizePayload.line_items)) {
     return { error: copiedRowsMissingMessage(normalized.data?.line_items, normalizePayload.line_items), neverSaved: true };
   }
@@ -21382,7 +21473,7 @@ async function handleDraftBasis(options = {}) {
     const wasBlocked = started.data.status === "blocked";
     showQuoteBeforeAnalysis(wasBlocked ? "details_review" : "ready_to_analyze");
     if (wasBlocked) {
-      showAiBlockedBanner(errors.join(" "), errorCodeFrom(started.data, "INVALID_REQUEST"));
+      showAiBlockedBanner(blockedAnalysisReason(started.data, errors), errorCodeFrom(started.data, "INVALID_REQUEST"));
     } else {
       showAiFailureBanner(genericFailureMessage(started.data, "ANALYSIS_FAILED"));
     }
@@ -21454,7 +21545,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
     const analysisError = noQuoteBasis || Boolean(errorReferenceFrom(polled.data.result || polled.data));
     showQuoteBeforeAnalysis(wasBlocked && !analysisError ? "details_review" : "ready_to_analyze");
     if (wasBlocked && !analysisError) {
-      showAiBlockedBanner(errors.join(" "), errorCodeFrom(polled.data, "INVALID_REQUEST"));
+      showAiBlockedBanner(blockedAnalysisReason(polled.data, errors), errorCodeFrom(polled.data, "INVALID_REQUEST"));
     } else {
       showAiFailureBanner(analysisJobFailureMessage(polled.data.result || polled.data));
     }
@@ -21464,7 +21555,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
 
   if (!await draftPricingReferenceBasisIsCurrent(data.pricing_reference_basis)) {
     showQuoteBeforeAnalysis("details_review");
-    showAiBlockedBanner(QUOTE_COMMERCIAL_REVIEW_MESSAGE);
+    showAiBlockedBanner(quoteCommercialReviewText());
     finish("draft_pricing_reference_changed");
     return;
   }
@@ -21867,7 +21958,8 @@ async function confirmBasis(options = {}) {
       setWorkflowStage("basis_review");
       setResultStatus("Failed", "is-bad");
       const refused = refreshed.data?.selections;
-      let message = genericFailureMessage(refreshed.data);
+      const review = serverQuoteCommercialReviewFromResponse(refreshed.data);
+      let message = review ? quoteCommercialReviewText(review) : genericFailureMessage(refreshed.data);
       let reasonNow = () => message;
       let title;
       let code = refreshed.data?.status === "conflict" ? "BASIS_STALE" : errorCodeFrom(refreshed.data);
@@ -21978,6 +22070,8 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
     && isPlainObject(row.pricing_authority) && PRICING_AUTHORITY_VARIANTS.has(row.pricing_authority.variant)
   ));
   if (!hasStructuredRows && ["failed", "blocked"].includes(data.status)) return data;
+  // No job result at all: the server no longer knows the run, and its code says so (#250).
+  if (!hasStructuredRows && !data.status && data.error_code) return data;
   if (!hasStructuredRows && options.allowLegacyRows === true && usableExistingRows) return data;
   const envelope = data.output_rows;
   const rows = isPlainObject(envelope) && envelope.schema === "swooshz.quote-output-rows.v1"
@@ -22028,7 +22122,7 @@ async function handleGenerate(options = {}) {
   renderMessages([], "", { source: "export" });
   blockedStepMessage.forget();
   if (quoteCommercialReviewRequired()) {
-    showBlockedAction(() => (quoteCommercialReviewRequired() ? QUOTE_COMMERCIAL_REVIEW_MESSAGE : ""), { details: false, title: STEP_BLOCKED_TITLE });
+    showBlockedAction(() => (quoteCommercialReviewRequired() ? quoteCommercialReviewText() : ""), { details: false, title: STEP_BLOCKED_TITLE });
     syncControlStates();
     return;
   }
@@ -22217,6 +22311,8 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
     return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
   }
+  const review = blocked ? serverQuoteCommercialReviewFromResponse(data) : null;
+  if (review) return [failureMessage(quoteCommercialReviewText(review), data, "PRICING_REFERENCE_UNAVAILABLE")];
   return blocked ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
     : genericFailureMessages(data, "EXPORT_FAILED");
 }
@@ -22600,7 +22696,10 @@ function customerStepCheckpointIsCurrent() {
 
 function customerNextBlockReason() {
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
-  if (!pendingPricingReference() && !currentPricingReference()) return MISSING_PRICING_REFERENCES_MESSAGE;
+  if (!pendingPricingReference() && !currentPricingReference()) {
+    if (!state.pricingReferences.length) return MISSING_PRICING_REFERENCES_MESSAGE;
+    return quoteCommercialReviewRequired() ? quoteCommercialReviewText() : CHOOSE_PRICING_REFERENCE_MESSAGE;
+  }
   return customerDetailsBlockReason();
 }
 
@@ -22609,9 +22708,10 @@ function checkpointGatedSidePanel(panelName) {
     && !customerStepCheckpointIsCurrent() ? "customer" : panelName;
 }
 
-// A step's save that did not go through, also one that gave no reason: the step always says so.
+// A step's save that did not go through, also one that gave no reason: the step always says so. A pricing review that
+// stands keeps the step from being saved at all, so it is the reason then (#250).
 function stepNotSaved(saveFailure) {
-  saveFailure.failure ||= {};
+  saveFailure.failure ||= quoteCommercialReviewRequired() ? { review_reason: state.quoteCommercialReview.reason_code } : {};
   return false;
 }
 
@@ -23812,7 +23912,7 @@ class Logout {
         new Promise((resolve) => { timer = window.setTimeout(resolve, until - Date.now(), "late"); }),
       ]);
       if (outcome === "saved") return unreadFile;
-      if (outcome === "late") return withErrorCode("The server did not answer in time.", "CONNECTION_LOST");
+      if (outcome === "late") return quoteSessionDraftSynchronizationFailureMessage({ fetch_failed: true });
       return quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure || (state.authenticationRecoveryRequested ? { status: 401 } : null));
     } finally {
       window.clearTimeout(timer);
