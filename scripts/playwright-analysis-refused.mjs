@@ -4,6 +4,7 @@
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
 import { AnalysisCases, JOB_STATUS, aiFailedJob, card, json, outcome, reply, said, sameCard, settled } from "./lib/analysis-cases.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+import { analysisFailure } from "./rehearsal-check.mjs";
 
 const run = new SyntheticQuoteRun("analysis-refused");
 const cases = new AnalysisCases(run, process.argv[2] || "");
@@ -20,21 +21,23 @@ const confirmOpensOutput = async (page) => {
 
 async function refusedReAnalyse() {
   // The server's own refusals: an analysis with nothing to quote, and one whose AI call fails.
+  // named: what the rehearsal check calls that same answer (null: an answer the AI did give).
   const refusals = {
-    nothingToQuote: { scenario: reply({ quote_basis_sections: [], line_items: [] }), pattern: /Code: DESIGN_REQUIRED\.$/ },
+    nothingToQuote: { scenario: reply({ quote_basis_sections: [], line_items: [] }), pattern: /Code: DESIGN_REQUIRED\.$/, named: "nothing_to_quote" },
     aiError: { scenario: {}, pattern: /^AI analysis failed\. .+ Reference: ERR-[0-9A-F]{8}\. Code: ANALYSIS_FAILED\.$/, expectedCalls: 1,
-      refreshes: [false, true] },
-    starterDraft: { finish: aiFailedJob("ERR-0000ABCD"), pattern: /Reference: ERR-0000ABCD\. Code: ANALYSIS_FAILED\.$/ },
+      refreshes: [false, true], named: "not_usable" },
+    starterDraft: { finish: aiFailedJob("ERR-0000ABCD"), pattern: /Reference: ERR-0000ABCD\. Code: ANALYSIS_FAILED\.$/, named: "not_usable" },
     changedReference: { finish: (job) => ({ ...job, result: { ...job.result, pricing_reference_basis: { ...job.result.pricing_reference_basis, digest_sha256: "0".repeat(64) } } }),
-      pattern: /Code: PRICING_REFERENCE_UNAVAILABLE\.$/, confirm: false },
+      pattern: /Code: PRICING_REFERENCE_UNAVAILABLE\.$/, confirm: false, named: null },
   };
-  for (const [name, { scenario, finish, pattern, confirm = true, expectedCalls = 2, refreshes = [false] }] of Object.entries(refusals)) {
+  for (const [name, { scenario, finish = (job) => job, pattern, named, confirm = true, expectedCalls = 2, refreshes = [false] }] of Object.entries(refusals)) {
     for (const refresh of refreshes) {
       await testCase(`refusedReAnalyseKeepsTheCard:${name}:${refresh ? "afterRefresh" : "noRefresh"}`, async (page) => {
         const before = await quoteReady(page);
+        let answer = null;
         if (scenario) await run.setScenario(scenario);
         try {
-          const release = await cases.holdStatus(page, finish);
+          const release = await cases.holdStatus(page, (job) => (answer = finish(job)));
           await cases.reAnalyse(page);
           await page.waitForFunction(() => state.activeJob?.phase === "running", null, { timeout: 30000 });
           if (refresh) {
@@ -51,8 +54,10 @@ async function refusedReAnalyse() {
         const after = await card(page);
         // Confirm works on the lines the quote kept: a Re-Analyse that failed is not the quote's own failure.
         const confirmed = confirm ? await confirmOpensOutput(page) : null;
+        const answered = analysisFailure(answer)?.stepFacts ?? null;
+        const sameName = named === null ? answered === null : answered?.ai_answer === named && (seen.popup || seen.banner).includes(answered.error_reference);
         return { ok: sameCard(before, after) && seen.stage === "basis_review" && !seen.aiFailed && !seen.job && pattern.test(seen.popup || seen.banner)
-          && confirmed !== false, detail: { before, after, seen, confirmed } };
+          && confirmed !== false && sameName, detail: { before, after, seen, confirmed, answered } };
       }, { expectedStarts: 2, expectedCalls });
     }
   }

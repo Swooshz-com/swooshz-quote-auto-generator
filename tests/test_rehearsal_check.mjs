@@ -8,7 +8,7 @@ import path from "node:path";
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { checkBaseUrl, parseArgs, PRICING_SAVE_TIMEOUT_MS, readOnlyRequestContext, ReadOnlyViolation, scrub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
+import { checkBaseUrl, parseArgs, PRICING_SAVE_TIMEOUT_MS, readOnlyRequestContext, ReadOnlyViolation, scrub, showAllSessions, syntheticImages, UsageError } from "../scripts/rehearsal-check.mjs";
 import { signIn } from "../scripts/internal-password-browser-test.mjs";
 import { chosenWalks, walks, WALKS_AT_ONCE } from "../scripts/lib/rehearsal-legs.mjs";
 
@@ -616,6 +616,37 @@ describe("the walks on a local synthetic server", { concurrency: WALKS_AT_ONCE }
       await fs.rm(base, { recursive: true, force: true });
     }
   });
+});
+
+test("the picture sent for analysis is the whole drawn booth", async () => {
+  // Plain coloured rectangles let the AI answer "nothing to quote" (ERR-2184A95F, the e9d17fa rehearsal), which looked like a fault.
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext();
+    const { render } = await syntheticImages(context);
+    const page = await context.newPage();
+    const drawing = await fs.readFile(path.join(root, "scripts", "lib", "live-run-booth.svg"), "utf8");
+    // Both pictures at the same small size: how far apart their colours are, on average, out of 255.
+    const { width, height, apart } = await page.evaluate(async ([png, svg]) => {
+      const pixels = async (source) => {
+        const image = Object.assign(new Image(), { src: source });
+        await image.decode();
+        const canvas = Object.assign(document.createElement("canvas"), { width: 160, height: 112 });
+        const drawn = canvas.getContext("2d");
+        drawn.drawImage(image, 0, 0, 160, 112);
+        return { width: image.naturalWidth, height: image.naturalHeight, data: drawn.getImageData(0, 0, 160, 112).data };
+      };
+      const sent = await pixels(`data:image/png;base64,${png}`);
+      const booth = await pixels(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+      const total = sent.data.reduce((sum, value, index) => sum + Math.abs(value - booth.data[index]), 0);
+      return { width: sent.width, height: sent.height, apart: total / sent.data.length };
+    }, [render.toString("base64"), drawing]);
+    assert.deepEqual([width, height], [1600, 1120]);
+    assert.ok(apart < 4, `the picture differs from the drawing by ${apart.toFixed(1)}`);
+  } finally {
+    await browser.close();
+  }
 });
 
 test("the pricing-reference save waits up to 120 s for AI enrichment", () => {

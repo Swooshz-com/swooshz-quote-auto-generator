@@ -41,7 +41,7 @@ const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "
 // Read from git before a run: none of these may differ from the release, or from what was merged since.
 // This is every script the run loads or starts, the checklist that says which lines there are, and the drawing it uploads.
 export const RUN_FILES = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py", "scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
-  ...["ai-budget", "artifact-checks", "basis-click-probe", "live-cases", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
+  ...["ai-budget", "artifact-checks", "basis-click-probe", "drawn-booth", "live-cases", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
   ...["ai", "browser", "checklist", "clean-up", "guard", "items", "ledger", "ok", "page", "steps", "view"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
 // Every sign-in a script of this repository takes. Windows does not tell capitals from small letters in these names.
 const SIGN_IN_NAME = /^(SWOOSHZ_SQAG|SQAG_REHEARSAL)_.*LOGIN_(EMAIL|PASSWORD)$/i;

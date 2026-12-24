@@ -73,6 +73,7 @@ import { signIn } from "./internal-password-browser-test.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./lib/artifact-checks.mjs";
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
 import { copyTargets, derivedReasons, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
+import { showDrawnBooth } from "./lib/drawn-booth.mjs";
 import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -554,8 +555,11 @@ async function makePng(context, svg) {
   }
 }
 
-async function syntheticImages(context) {
-  const render = await makePng(context, `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f1eee7"/><rect x="68" y="58" width="500" height="236" rx="10" fill="#d8e0da"/><path d="M68 94h260v200H68z" fill="#aec5ba"/><path d="M328 94h240v200H328z" fill="#d9d2c6"/><rect x="126" y="120" width="170" height="46" rx="4" fill="#e7b75d"/><rect x="386" y="182" width="112" height="70" rx="6" fill="#55766a"/><rect x="102" y="294" width="424" height="28" rx="4" fill="#777c76"/></svg>`);
+export async function syntheticImages(context) {
+  const page = await context.newPage();
+  await showDrawnBooth(page);
+  const render = await page.screenshot({ type: "png" });
+  await page.close();
   const logo = await makePng(context, `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96" viewBox="0 0 240 96"><rect width="240" height="96" rx="12" fill="#19392f"/><path d="M24 65V31h12l16 20 16-20h12v34H68V48L52 67 36 48v17z" fill="#e1c07a"/></svg>`);
   return { render, logo };
 }
@@ -932,6 +936,31 @@ async function newGeneratedQuote(run, images, fixture, label, { pdf = true } = {
   return { sessionId, artifacts };
 }
 
+// Why an analysis gave no usable basis, as an error whose facts the result keeps, or null when it gave one. The app's own
+// answers: nothing to quote in the picture, an AI call or answer it could not use, or a refusal the AI had no part in.
+export function analysisFailure(job) {
+  const answer = job?.result || job || {};
+  const notUsable = answer.ai_failed === true || answer.error_code === "ANALYSIS_FAILED" || job?.status === "degraded";
+  if (job?.status === "completed" && !notUsable) return null;
+  const aiAnswer = answer.reason_code === "no_quote_basis" ? "nothing_to_quote" : notUsable ? "not_usable" : "not_an_ai_answer";
+  const reference = /^ERR-[0-9A-F]{8}$/.test(answer.error_reference) ? answer.error_reference : null;
+  const error = new Error(`AI image analysis ended ${job?.status || "without a result"}: ${aiAnswer}${reference ? ` (${reference})` : ""}.`);
+  return Object.assign(error, { stepFacts: { ai_answer: aiAnswer, error_reference: reference } });
+}
+
+// Books what the analysis cost, then fails the step if it gave no usable basis. A refused analysis can also come back
+// without a cost: that error stops later paid calls, and it still says how the analysis itself ended.
+export function settleAnalysis(budget, usd, { job = null, error = null }) {
+  const failure = error ? Object.assign(error, { stepFacts: analysisFailure(null).stepFacts }) : analysisFailure(job);
+  try {
+    budget.record("AI image analysis", usd, "quote ai_spend");
+  } catch (capError) {
+    if (!failure) throw capError;
+    throw Object.assign(new AiCapError(`${capError.message}. ${failure.message}`), { stepFacts: failure.stepFacts });
+  }
+  if (failure) throw failure;
+}
+
 async function aiAnalysis(run, images) {
   const projectNumber = `REH-AI-${Date.now().toString(36).toUpperCase()}`;
   const sessionId = await createQuoteDraft(run, images, projectNumber);
@@ -940,15 +969,10 @@ async function aiAnalysis(run, images) {
   run.budget.admit("AI image analysis");
   // The same app function the analysis Start button calls.
   await run.page.evaluate(() => confirmStartAnalysis("standard"));
-  let terminal;
-  try {
-    terminal = await waitForJob(run, "draft", jobsBefore, AI_DRAFT_TIMEOUT_MS);
-  } finally {
-    // The quote's own spend record, whether or not the job finished.
-    const spent = await quoteSession(run, sessionId).then((value) => reportedUsd(value.ai_spend?.total), () => null);
-    run.budget.record("AI image analysis", spent, "quote ai_spend");
-  }
-  assert(terminal.status === "completed", `AI image analysis ended ${terminal.status}.`);
+  const ended = await waitForJob(run, "draft", jobsBefore, AI_DRAFT_TIMEOUT_MS).then((job) => ({ job }), (error) => ({ error }));
+  // The quote's own spend record, whether or not the job finished.
+  const spent = await quoteSession(run, sessionId).then((value) => reportedUsd(value.ai_spend?.total), () => null);
+  settleAnalysis(run.budget, spent, ended);
   const readback = await waitUntil(async () => {
     const value = await quoteSession(run, sessionId);
     return (value.draft_state?.quoteBasisSections || []).length > 0 ? value : null;
