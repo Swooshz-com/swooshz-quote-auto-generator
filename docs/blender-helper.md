@@ -112,7 +112,7 @@ Refusals are `{"error": code, "message": plain text}` and never echo file conten
 | `busy` | 503 | One conversion running and the waiting slots full (a client that asks first, with `Expect: 100-continue`, hears it before sending the body; once told to go on, its place is held for it) |
 | `failed` | 500 | Anything unexpected (fixed message) |
 
-`GET /healthz` answers `{"ok": true, "blender": "5.2.5"}`.
+`GET /healthz` answers `{"ok": true, "blender": "5.2.6"}`.
 
 Settings (environment): `HELPER_SIGNING_KEY` (required, at least 32 characters), `HELPER_MAX_INPUT_BYTES`
 (default 128 MiB), `HELPER_TIME_LIMIT` (600 s), `HELPER_THREADS` (2), `HELPER_MAX_WAITING` (2),
@@ -131,7 +131,7 @@ Settings (environment): `HELPER_SIGNING_KEY` (required, at least 32 characters),
 | Leftover processes or files between conversions | Each conversion gets new folders that are deleted afterwards, and every other process of the helper user is killed after each conversion | Unit: the stray-process sweep; container: a process started as the helper user is gone after one conversion while the service lives on, and no Blender process is left after a kill |
 | Crashing importers | A fresh Blender per file, non-root user, read-only system disk; a crash is a refusal, never a retry | Container: an unreadable `.blend` is refused |
 | Outputs from a possibly compromised Blender | Facts rebuilt and bounded; pictures must be JPEG within 1 MiB, the model a `.glb` within 64 MiB, no symbolic links; the app's own `.glb` reader checks the model again | Unit: each output check |
-| Third-party code | Blender 5.2.5 LTS and the add-on pinned by SHA-256 in `blender_helper/dist.lock`, checked at fetch and again in the image build; base image pinned by digest on one literal `FROM` line | CI builds from the lock; unit: the Dockerfile names its base image once, literally, with a digest |
+| Third-party code | Blender 5.2.6 LTS and the add-on pinned by SHA-256 in `blender_helper/dist.lock`, checked at fetch and again in the image build; base image pinned by digest on one literal `FROM` line | CI builds from the lock; unit: the Dockerfile names its base image once, literally, with a digest |
 
 Logs are one content-free line per request (`helper status=... result=... cause=... bytes=... seconds=...`):
 no file names, object names or content. `cause` appears on refusals that have one: a fixed code naming the
@@ -167,8 +167,8 @@ these flags. That is checked on rehearsal before any live OK.
 
 `blender_helper/dist.lock` lists each file's SHA-256, name and address:
 
-- Blender 5.2.5 LTS for Linux x64 from download.blender.org, or one of its mirrors (below); the hash matches blender.org's published
-  `blender-5.2.5.sha256`. 5.2 opens the design tool's Blender 5.2 files.
+- Blender 5.2.6 LTS for Linux x64 from download.blender.org, or one of its mirrors (below); the hash matches blender.org's published
+  `blender-5.2.6.sha256`. 5.2 opens the design tool's Blender 5.2 files.
 - `io_scene_3ds` 3.0.2 ("Autodesk 3D Studio (.3ds)", maintainer Sebastian Sille, GPL-3.0-or-later) from
   extensions.blender.org, hash as listed by the extensions site. Reviewed on 2 Dec 2026 before use: four files
   (`__init__.py`, `import_3ds.py`, `export_3ds.py`, `blender_manifest.toml`); no network, subprocess, `eval`
