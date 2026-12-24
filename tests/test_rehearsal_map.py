@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -180,6 +181,38 @@ class RehearsalMapTests(unittest.TestCase):
                     resource["created_by"] = resource["created_by"].replace(needle, "")
             errors = self.check_with(data)
             self.assertTrue(any("neon-branch created_by" in e for e in errors), needle)
+
+    def test_only_the_schema_only_branch_gets_database_rights(self) -> None:
+        # A schema-only branch lacks live's rights on the database itself; a branch with data brings them.
+        for right in (
+            "REVOKE TEMPORARY from PUBLIC",
+            "REVOKE ALL from neon_superuser",
+            "GRANT CONNECT to sqag_runtime, sqag_migrator and sqag_maintenance",
+        ):
+            data = copy.deepcopy(self.data)
+            branch = next(r for r in data["resources"] if r["id"] == "neon-branch")
+            branch["created_by"] = branch["created_by"].replace(right, "")
+            self.assertTrue(any("neon-branch created_by" in e for e in self.check_with(data)), right)
+        copy_branch = next(r for r in self.data["resources"] if r["id"] == "neon-data-branch")["created_by"]
+        self.assertIn("Its database rights come with the data, so set none.", copy_branch)
+        self.assertNotIn("GRANT ", copy_branch)
+
+    def test_runbook_sets_the_five_database_rights_after_the_guard(self) -> None:
+        text = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
+        self.assertNotIn("Other grants already match", " ".join(text.split()))
+        blocks = [part.split("```")[0] for part in text.split("```sql")[1:] if part.lstrip().startswith("DO $$")]
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(
+            re.findall(r"'((?:GRANT|REVOKE) [^']+)'", blocks[0]),
+            [
+                "REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC",
+                "REVOKE ALL ON DATABASE %I FROM neon_superuser",
+                "GRANT CONNECT ON DATABASE %I TO sqag_runtime",
+                "GRANT CONNECT ON DATABASE %I TO sqag_migrator",
+                "GRANT CONNECT ON DATABASE %I TO sqag_maintenance",
+            ],
+        )
+        self.assertLess(text.index("**Production-branch guard**, before"), text.index(blocks[0]))
 
     def check_copy_compose(self, old: str, new: str) -> list[str]:
         text = COPY_COMPOSE.read_text(encoding="utf-8")
