@@ -10052,6 +10052,7 @@ def write_local_pricing_reference_pack(
     atomic_write_text(reference_dir / "reference.json", json.dumps(config, indent=2, sort_keys=True))
     summary = PricingReferencePack(reference_id, reference_dir, config, "local").public_summary(catalog_payload)
     summary["item_count"] = len(stored.get("items") if isinstance(stored.get("items"), list) else [])
+    summary[PRICING_REFERENCE_SAVE_REVISION_KEY] = config[PRICING_REFERENCE_SAVE_REVISION_KEY]
     return summary
 
 
@@ -10118,7 +10119,7 @@ def pricing_reference_is_profile_default(reference_id: str) -> bool:
     )
 
 
-def delete_pricing_reference_pack(reference_id: str, source: str = "local") -> bool:
+def delete_pricing_reference_pack(reference_id: str, source: str = "local", *, save_revision: str | None) -> bool:
     safe_id = safe_resource_id(reference_id, "")
     if not safe_id:
         raise ValueError("Pricing reference id is required and may only contain letters, numbers, dashes, or underscores.")
@@ -10136,6 +10137,13 @@ def delete_pricing_reference_pack(reference_id: str, source: str = "local") -> b
             # Do not allow an old copy to be restored after a successful delete.
             if store._directory_exists(store.previous) or store._directory_exists(store.stage):
                 raise SqagStorageAccessError("Saved pricing reference recovery is unavailable.")
+            try:
+                revision = store.read()[1]
+            except (OSError, PricingReferencePathError, SqagStorageAccessError):
+                pass  # A damaged pack never opens in the editor, so no version of it is newer. It stays deletable.
+            else:
+                if revision != save_revision:
+                    raise pricing_reference_revision_conflict()
             shutil.rmtree(store.directory)
             # No stage or previous copy remains, so the identity directory has
             # nothing left to recover. The next save recreates it before renaming.
@@ -12940,11 +12948,20 @@ class LocalSqagStorage:
     ) -> dict[str, Any]:
         return save_pricing_reference_pack(reference, before_save=before_save)
 
-    def delete_pricing_reference(self, reference_id: str, source: str = "local") -> bool:
-        return delete_pricing_reference_pack(reference_id, source=source)
+    def delete_pricing_reference(self, reference_id: str, source: str = "local", *, save_revision: str | None) -> bool:
+        return delete_pricing_reference_pack(reference_id, source=source, save_revision=save_revision)
 
     def pricing_reference_detail(self, reference_id: str, source: str = "") -> dict[str, Any] | None:
         return pricing_reference_pack_detail(reference_id, source=source)
+
+    def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> tuple[dict[str, Any] | None, str | None]:
+        """A pack's detail and the save revision it was read at; a bundled pack has none."""
+        safe_id = safe_resource_id(reference_id, "")
+        if safe_id and clean_text(source).lower() in {"", "local"}:
+            opened = self.pricing_reference_save_snapshot(safe_id, "local")
+            if opened.selected is not None:
+                return opened.selected, opened.destination_revision
+        return self.pricing_reference_detail(reference_id, source=source), None
 
     def pricing_reference_export_xlsx(self, reference_id: str, source: str = "") -> tuple[str, bytes] | None:
         return pricing_reference_export_xlsx(reference_id, source=source)
@@ -14394,7 +14411,12 @@ class DatabaseSqagStorage:
         reference = read_stored_pricing_reference(raw, reference_id)
         reference.setdefault("id", reference_id)
         revision = clean_text(reference.get(PRICING_REFERENCE_SAVE_REVISION_KEY))
-        return reference, revision or ("legacy:" + hashlib.sha256(raw.encode("utf-8")).hexdigest())
+        if not revision:
+            # A row from before save revisions is known by its contents. The tag is left out: it is written on
+            # its own (`set_pricing_reference_quote_template`), and a stored revision does not move with it either.
+            contents = {key: value for key, value in reference.items() if key != PRICING_REFERENCE_QUOTE_TEMPLATE_KEY}
+            revision = "legacy:" + hashlib.sha256(json.dumps(contents, sort_keys=True).encode("utf-8")).hexdigest()
+        return reference, revision
 
     def pricing_reference_save_snapshot(self, reference_id: str, source: str) -> PricingReferenceSaveSnapshot:
         if not reference_id:
@@ -14503,7 +14525,7 @@ class DatabaseSqagStorage:
                 raise self._storage_unavailable_error(exc) from exc
             if object_plan is not None:
                 self._finalize_object_artifact_batch(object_plan)
-            return public_company_pricing_reference(stored)
+            return saved_company_pricing_reference(stored)
 
         def persist_pricing(connection: Any) -> None:
             self._begin_object_lifecycle_transaction(connection, "pricing_reference", reference_id)
@@ -14536,9 +14558,18 @@ class DatabaseSqagStorage:
             if not self._expected_storage_failure(exc):
                 raise
             raise self._storage_unavailable_error(exc) from exc
-        return public_company_pricing_reference(stored)
+        return saved_company_pricing_reference(stored)
 
-    def delete_pricing_reference(self, reference_id: str, source: str = "company") -> bool:
+    def _require_opened_pricing_reference(self, connection: Any, reference_id: str, save_revision: str | None) -> None:
+        """Refuse a delete made on an older version. Runs under the pack's lock, in the delete's own transaction."""
+        try:
+            current, revision = self._read_pricing_reference_for_save(connection, reference_id)
+        except SqagStorageAccessError:
+            return  # A damaged row never opens in the editor, so no version of it is newer. It stays deletable.
+        if current is not None and revision != save_revision:
+            raise pricing_reference_revision_conflict()
+
+    def delete_pricing_reference(self, reference_id: str, source: str = "company", *, save_revision: str | None) -> bool:
         safe_id = safe_resource_id(reference_id, "")
         if not safe_id:
             raise ValueError("Pricing reference id is required and may only contain letters, numbers, dashes, or underscores.")
@@ -14553,12 +14584,19 @@ class DatabaseSqagStorage:
                 )
                 return cursor.rowcount > 0
 
+            def authorize_object_pricing(connection: Any) -> bool:
+                self._require_opened_pricing_reference(connection, safe_id, save_revision)
+                return True
+
             try:
                 return self._run_object_owner_delete(
                     "pricing_reference",
                     safe_id,
                     delete_object_pricing_owner,
+                    authorize=authorize_object_pricing,
                 )
+            except SqagStorageAccessError:
+                raise
             except Exception as exc:
                 if not self._expected_storage_failure(exc):
                     raise
@@ -14566,6 +14604,7 @@ class DatabaseSqagStorage:
 
         def delete_pricing_owner(connection: Any) -> bool:
             self._begin_object_lifecycle_transaction(connection, "pricing_reference", safe_id)
+            self._require_opened_pricing_reference(connection, safe_id, save_revision)
             if artifact_mode == "database":
                 connection.execute(
                     "delete from sqag_file_artifacts where workspace_id = ? and owner_type = ? and owner_id = ?",
@@ -14579,6 +14618,8 @@ class DatabaseSqagStorage:
 
         try:
             return bool(self._run_storage_transaction(delete_pricing_owner))
+        except SqagStorageAccessError:
+            raise
         except Exception as exc:
             if not self._expected_storage_failure(exc):
                 raise
@@ -14594,17 +14635,18 @@ class DatabaseSqagStorage:
         reference, _ = self._pricing_reference_record(safe_id)
         return self._company_pricing_reference_detail(reference) if reference is not None else None
 
-    def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> dict[str, Any] | None:
-        """A company pack's detail with its quote template tag, for admin Settings only."""
+    def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> tuple[dict[str, Any] | None, str | None]:
+        """A company pack's detail with its quote template tag, and the save revision of that same read, for admin
+        Settings only. The revision stays outside the detail, which quotes keep copies of."""
         safe_id = safe_resource_id(reference_id, "")
         if not safe_id:
             raise ValueError("Pricing reference id is required and may only contain letters, numbers, dashes, or underscores.")
         if clean_text(source).lower() not in {"", "company"}:
-            return None
-        reference, _ = self._pricing_reference_record(safe_id)
+            return None, None
+        reference, revision = self._pricing_reference_record(safe_id)
         if reference is None:
-            return None
-        return admin_pricing_reference_with_quote_template(self._company_pricing_reference_detail(reference), reference)
+            return None, None
+        return admin_pricing_reference_with_quote_template(self._company_pricing_reference_detail(reference), reference), revision
 
     def pricing_reference_quote_template_tag(self, reference_id: str) -> Any:
         """The quote template tagged to a company pack, read from its live row; None when untagged or gone.
@@ -19841,9 +19883,14 @@ class QuoteTemplateStore:
                 "where workspace_id = ? and template_id = ? and save_number = ?",
                 (checked["name"], canonical, fingerprint, utc_timestamp(), self.workspace_id, template_id, save_number),
             ).rowcount
+            current = self._row(connection, template_id)
             if changed != 1:
-                raise self._stale() if self._row(connection, template_id) else self._missing()
-            return self._row(connection, template_id)
+                if current is None:
+                    raise self._missing()
+                # The same save sent again after its answer was lost: it is stored already, one save further on.
+                if (current["save_number"], current["fingerprint"]) != (save_number + 1, fingerprint):
+                    raise self._stale()
+            return current
 
         return self.storage._run_storage_transaction(overwrite)
 
@@ -20744,6 +20791,14 @@ def public_company_pricing_reference(reference: dict[str, Any]) -> dict[str, Any
         "item_count": len(items),
         "source": "company",
         **pricing_reference_proof_fields(reference),
+    }
+
+
+def saved_company_pricing_reference(stored: dict[str, Any]) -> dict[str, Any]:
+    """A pack as storage just saved it: its public summary plus the save revision, which only the save route reads."""
+    return {
+        **public_company_pricing_reference(stored),
+        PRICING_REFERENCE_SAVE_REVISION_KEY: stored[PRICING_REFERENCE_SAVE_REVISION_KEY],
     }
 
 
@@ -39045,10 +39100,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 storage = self.current_app_storage()
                 if storage is None:
                     return
-                detail = (
-                    storage.admin_pricing_reference_detail(pricing_reference_detail_match.group(1), source=source)
-                    if isinstance(storage, DatabaseSqagStorage)
-                    else storage.pricing_reference_detail(pricing_reference_detail_match.group(1), source=source)
+                detail, save_revision = storage.admin_pricing_reference_detail(
+                    pricing_reference_detail_match.group(1), source=source,
                 )
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -39059,7 +39112,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not detail:
                 self.send_json({"error": "Not found"}, status=404)
                 return
-            self.send_json({"pricing_reference": detail})
+            self.send_json({"pricing_reference": detail, "save_revision": save_revision})
             return
         profile_export_match = re.fullmatch(r"/api/settings/profiles/([A-Za-z0-9_-]+)/export\.json", path)
         if profile_export_match:
@@ -39241,7 +39294,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                         public_company_pricing_reference(existing) if existing["source"] == "company"
                         else {key: value for key, value in existing.items() if key not in {"items", "schema_version"}}
                     )
-                    self.send_json({"status": "unchanged", "pricing_reference": summary, "unchanged": True})
+                    self.send_json({
+                        "status": "unchanged", "pricing_reference": summary, "unchanged": True,
+                        "save_revision": before_save.destination_revision if existing["source"] != "bundled" else None,
+                    })
                     return
                 if existing and not updates_existing:
                     label = clean_text(existing.get("label")) or reference_id
@@ -39250,6 +39306,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                         f'A pricing reference named "{label}" already exists. '
                         "Choose a different pricing reference name, or refresh the page and switch to Manage to edit it."
                     )
+                if updates_existing:
+                    # The version the admin's editor opened, never the one stored when the save arrives (#209).
+                    before_save.require_current(payload.get("save_revision"))
                 if before_save.destination_revision is not None and (not existing or existing["source"] == "bundled"):
                     raise pricing_reference_revision_conflict()
                 reference = normalize_pricing_reference_payload(payload)
@@ -39265,6 +39324,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 ):
                     reference, metadata_enrichment_status = pricing_reference_with_ai_metadata_before_save(reference)
                 saved = storage.save_pricing_reference(reference, before_save=before_save)
+                save_revision = saved.pop(PRICING_REFERENCE_SAVE_REVISION_KEY)
                 append_runtime_telemetry(
                     auth_session,
                     "pricing_change",
@@ -39290,6 +39350,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json({
                 "status": "saved",
                 "pricing_reference": saved,
+                "save_revision": save_revision,
                 "metadata_enrichment_status": metadata_enrichment_status,
             })
             return
@@ -39778,7 +39839,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 storage = self.current_app_storage()
                 if storage is None:
                     return
-                deleted = storage.delete_pricing_reference(pricing_match.group(1), source=source)
+                # The version the admin had open when asking to delete it (#209).
+                save_revision = (query.get("save_revision") or [None])[0]
+                deleted = storage.delete_pricing_reference(pricing_match.group(1), source=source, save_revision=save_revision)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
