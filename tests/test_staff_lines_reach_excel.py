@@ -210,6 +210,16 @@ class QuoteSavedBeforeTest(unittest.TestCase):
         self.assertEqual((opened["shown"], opened["undecided"]), (["sofa", "carpet"], [f"Scope: {carpet}"]))
         self.assertEqual(decided["undecided"], [])
 
+    def test_a_saved_booth_size_with_a_quantity_waits_for_one_x(self):
+        # Saved without the draft's mark: with a quantity it is a line like any other, so a new Confirm asks for it once.
+        words = "Booth size 6m x 6m"
+        saved = {"quoteBasisSections": [{"id": "scope", "title": "Scope", "lines": [
+            {"id": "sofa", "tag": "Include", "text": "Synthetic sofa", "quantity": 2, "unit": "nos"},
+            {"id": "size", "tag": "Confirm", "text": words, "quantity": 1, "unit": "lot"}]}], "lineItems": []}
+        opened, excluded = run_steps(self, [{"reopen": saved}, {"tag": {"id": "size", "tag": "Exclude"}}])["steps"]
+        self.assertEqual((opened["shown"], opened["undecided"]), (["sofa", "size"], [f"Scope: {words}"]))
+        self.assertEqual(excluded["undecided"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

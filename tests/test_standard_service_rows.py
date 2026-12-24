@@ -224,6 +224,32 @@ class StandardServiceRowsTest(unittest.TestCase):
         self.assertEqual(self.line_ids(applied), ["office", PM, WASTE])
         self.assertIn("office", [item["source_basis_line_id"] for item in applied["line_items"]])
 
+    def test_apply_of_a_booth_size_keeps_a_line_staff_gave_exactly_the_words_of_a_service(self):
+        # Only a line the analysis suggests gives way to the standard row, never one staff have on screen (#446 row 35).
+        steps = self.run_steps([{"adopt": TITLED_SECTIONS}, {"reword": {"id": "skip", "text": "Waste disposal"}},
+                                {"apply_size": {**TITLED_SECTIONS, "project": {"booth_width": 6, "booth_depth": 6}}}])["steps"][1:]
+        for step, name in zip(steps, ("reworded", "applied"), strict=True):
+            with self.subTest(step=name):
+                skip = [(entry["text"], entry["quantity"], entry["unit"]) for section in step["sections"] for entry in section["lines"] if entry["id"] == "skip"]
+                self.assertEqual(skip, [("Waste disposal", 1, "nos")])
+                self.assertEqual([(item["quantity"], item["unit"]) for item in step["line_items"] if item["source_basis_line_id"] == "skip"], [(1, "nos")])
+                self.assertIn("skip", step["shown"])
+                self.assertEqual([step["shown"].count(line_id) for line_id in (PM, WASTE)], [1, 1])
+
+    def test_apply_of_a_booth_size_never_lists_a_standard_service_twice(self):
+        # A quote saved without its analysis: the applied draft's own lines are then new to the page.
+        wall = {"id": "wall", "tag": "Confirm", "text": "Back wall", "quantity": 3, "unit": "m"}
+        fee = {"id": "fee", "tag": "Confirm", "text": "Project management fee", "quantity": 1, "unit": "lot"}
+        rows = [{"source_basis_line_id": entry["id"], "section": "Scope", "description": entry["text"], "quantity": entry["quantity"], "unit": entry["unit"]}
+                for entry in (wall, fee)]
+        saved = {"quoteBasisSections": [{"id": "scope", "title": "Scope", "lines": [wall]}], "lineItems": rows[:1],
+                 "standardServiceRows": {PM: "Confirm", WASTE: "Confirm"}}
+        applied = {"quote_basis_sections": [{"id": "scope", "title": "Scope", "lines": [wall, fee]}], "line_items": rows,
+                   "project": {"booth_width": 6, "booth_depth": 6}}
+        step = self.run_steps([{"reopen": saved}, {"apply_size": applied}])["steps"][1]
+        self.assertEqual(self.line_ids(step), ["wall", PM, WASTE])
+        self.assertEqual([item["source_basis_line_id"] for item in step["line_items"]], ["wall", PM, WASTE])
+
     def test_unrelated_priced_lines_stay_whatever_their_section_title_says(self):
         # Only a line's own words can make it the same service as a standard row. A section title such as
         # "Project Management" says nothing about its other lines, which keep their price and the total.

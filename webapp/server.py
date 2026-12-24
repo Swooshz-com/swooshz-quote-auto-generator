@@ -6159,25 +6159,29 @@ BOOTH_PROFILE_FILLER_WORDS = frozenset((
 ).split())
 
 
-def booth_profile_words(value: Any) -> set[str]:
-    text = clean_text(value).lower().replace("\u00b2", "2")
-    if is_informational_dimension_text(value):
+def booth_profile_words(value: Any) -> tuple[set[str], bool]:
+    """A line's words, and whether it opens with the booth's size and states one."""
+    # An area reads in sqm here as in the finished draft (`with_areas_in_sqm`): "Floor area 36m2".
+    text = UNREAD_AREA_UNIT_RE.sub(r"\1\g<space>sqm", clean_text(value)).replace("\u00b2", "2").lower()
+    states_the_size = is_informational_dimension_text(text)
+    if states_the_size:
         # "Booth size 9mW x 10.5mD": a size with its side. Elsewhere it may be an item's: "Side stand 600mmW x 400mmD" (#446).
         text = re.sub(r"(?<=\d)(mm|cm|m|ft)([wdhl])\b", r"\1 \2", text)
     # "6m" and "6x6" are sizes: only their letters are left as words.
-    return set(re.findall(r"[^\W\d_]+", text))
+    return set(re.findall(r"[^\W\d_]+", text)), states_the_size
 
 
 def names_more_than_the_booth(value: Any) -> bool:
-    return bool(bracketed_catalog_reference_parts(value) or (
-        booth_profile_words(value) - BOOTH_PROFILE_SUBJECT_WORDS - BOOTH_PROFILE_PROPERTY_WORDS - BOOTH_PROFILE_FILLER_WORDS))
+    words, _ = booth_profile_words(value)
+    return bool(bracketed_catalog_reference_parts(value)
+                or words - BOOTH_PROFILE_SUBJECT_WORDS - BOOTH_PROFILE_PROPERTY_WORDS - BOOTH_PROFILE_FILLER_WORDS)
 
 
 def names_only_the_booth(value: Any) -> bool:
-    words = booth_profile_words(value)
+    words, states_the_size = booth_profile_words(value)
     # "Floor area 36 sqm" is the booth's too; with no size it can be any floor's.
-    names_the_booth = words & BOOTH_PROFILE_SUBJECT_WORDS or is_informational_dimension_text(value)
-    return bool(names_the_booth and words & BOOTH_PROFILE_PROPERTY_WORDS) and not names_more_than_the_booth(value)
+    return bool((words & BOOTH_PROFILE_SUBJECT_WORDS or states_the_size) and words & BOOTH_PROFILE_PROPERTY_WORDS
+                and not names_more_than_the_booth(value))
 
 
 def separate_booth_profile_lines(parsed: Any) -> Any:
@@ -24512,8 +24516,10 @@ class BasisLineWords:
         named_unit = unit
         if not clean_text(unit) and not keeps_count and pricing_ledger_quantity(quantity) is not None:
             named_unit = normalized_line_text_quantity_parts(detail, quantity, unit)["unit"]
-        # A detail that only states the booth's size says nothing of the item without its name.
-        same_line = self.keeps_every_name or names_only_the_booth(detail) or (
+        # A detail that only states the booth's size says nothing of the item without its name. The name stays off where it
+        # would hide the line: "Floor area carpet - 6m x 6m by others" with no quantity reads as the booth's size.
+        detail_needs_name = names_only_the_booth(detail) and not is_informational_dimension_basis_line({"text": words, "quantity": quantity})
+        same_line = self.keeps_every_name or detail_needs_name or (
             not (own_row and words == name)
             and normalized_line_text_quantity_parts(words, quantity, named_unit)["text"] == words
             and self._reads_as(words, quantity, named_unit, section, catalog) == self._reads_as(detail, quantity, unit, section, catalog)
@@ -24521,8 +24527,9 @@ class BasisLineWords:
         return (words, named_unit) if same_line else (detail, unit)
 
     def _reads_as(self, text: Any, quantity: Any, unit: Any, section: dict[str, Any], catalog: dict[str, dict[str, Any]]) -> list[Any]:
-        """Everything the app decides for staff from a line's words: whether it is excluded, its size, and which listed
-        items staff may pick for it (a line that resembles one gets no price-later offer)."""
+        """Everything the app decides for staff from a line's words: whether the page shows it only as booth text, whether
+        it is excluded, its size, and which listed items staff may pick for it (a line that resembles one gets no
+        price-later offer)."""
         size = normalized_line_text_quantity_parts(text, quantity, unit)
         unit = size["unit"] or infer_unit_prefix(text)
 
@@ -24536,6 +24543,7 @@ class BasisLineWords:
             ]
         asked = json.dumps([text, unit, section.get("id"), section.get("title"), sorted(catalog)], default=str)
         return [
+            is_informational_dimension_basis_line({"text": text, "quantity": quantity}),
             line_has_exclusion_scope(text), size["quantity"], unit,
             line_item_needs_quantity_review(section.get("title"), text, quantity, unit),
             self._readings.read("listed items like " + hashlib.sha256(asked.encode()).hexdigest(), listed_items),

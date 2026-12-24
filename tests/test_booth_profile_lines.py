@@ -27,6 +27,9 @@ PROFILE_TEXTS = (
     # Each side's letter beside its size, and the floor area with no word for the booth (#446 row 28).
     "Booth size 9mW x 10.5mD",
     "Floor area 36 sqm",
+    "Floor area 36m2",
+    "Floor area: 36 m²",
+    "Floor area 36 sq m",
 )
 # Something is built, supplied, hired or done: a quote line even where it states the booth's size.
 PHYSICAL_TEXTS = (
@@ -49,6 +52,8 @@ PHYSICAL_TEXTS = (
     "Stand size 600mmW x 600mmD x 900mmH",
     "Floor area 3D render images",
     "Floor area images, 2 sides",
+    "Floor area plan A1",
+    "Floor area render images x 2",
 )
 
 
@@ -127,6 +132,19 @@ class BoothProfileLineTest(unittest.TestCase):
         reply["line_items"][-1]["pricing_keyword"] = known.CARPET
         result, _prompt = self.drafts.run_draft(self.drafts.payload(""), reply)
         self.assertEqual(sum(row.get("source_basis_line_id") == "extra-0" for row in result["line_items"]), 1)
+
+    def test_the_name_of_an_excluded_line_with_no_size_never_hides_it(self):
+        # The AI's keyword is not in the price list, so the line loses its brackets. With its name in front it would open like
+        # the booth's size, and with no size the page would show it only as booth text (#446 row 28).
+        shown = {"[ Floor area carpet ] - 6m x 6m by others": "6m x 6m by others",
+                 "[ Floor area carpet ] - overall booth area 36 sqm": "overall booth area 36 sqm",
+                 "[ Stand size platform ] - 100mm high, 6m x 6m": "100mm high, 6m x 6m",
+                 "[ Booth carpet ] - grey, area takeoff 36 sqm": "grey, area takeoff 36 sqm",
+                 "[ Timber screen ] - booth size 6m x 6m": "Timber screen - booth size 6m x 6m",
+                 "[ Two seater sofa ] - by others": "Two seater sofa - by others"}
+        lines = [{"text": text, "tag": "Exclude", "quantity": None, "unit": None, "pricing_keyword": "no-such-row"} for text in shown]
+        result, _prompt = self.drafts.run_draft(self.drafts.payload(""), self.reply(*lines, linked=False))
+        self.assertEqual([text for text in self.quote_lines(result) if text in shown.values()], list(shown.values()))
 
     def test_an_unsized_booth_profile_line_is_never_sized_into_a_quote_line(self):
         # The sizing guarantee would otherwise give a line without a quantity "1 lot" and a row.
