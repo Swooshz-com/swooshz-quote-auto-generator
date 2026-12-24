@@ -13,7 +13,6 @@ create table if not exists sqag_quote_api_tenants (
   create_minute_count integer not null default 0 check (create_minute_count between 0 and 15) check (create_minute_count is null or typeof(create_minute_count) = 'integer'),
   create_day_start integer not null default 0 check (create_day_start between 0 and 253402300799 and create_day_start % 86400 = 0) check (create_day_start is null or typeof(create_day_start) = 'integer'),
   create_day_count integer not null default 0 check (create_day_count between 0 and 100) check (create_day_count is null or typeof(create_day_count) = 'integer'),
-  active_jobs integer not null default 0 check (active_jobs between 0 and 2) check (active_jobs is null or typeof(active_jobs) = 'integer'),
   counter_revision integer not null default 0 check (counter_revision between 0 and 9223372036854775806) check (counter_revision is null or typeof(counter_revision) = 'integer'),
   primary key (tenant_id),
   check ((state = 'revoked' and revoked_at is not null and revoked_at >= created_at) or (state <> 'revoked' and revoked_at is null))

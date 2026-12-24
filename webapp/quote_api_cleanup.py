@@ -6,7 +6,7 @@ never touches a staff table, a staff file or a quote.
 
 - RecordRetention: service events and provider send records older than RECORD_DAYS. A send record
   stays while it is `reserved` or its job may still run, because the runner decides from it whether a
-  paid call was already made.
+  paid call was already made. Migration 021's guard refuses any other delete in the database itself.
 - StoredFileCleanup: uploads and result files no request can read again (PrivateUploadCleanup and
   PrivateResultCleanup decide, one exact file at a time). A held file stays.
 - WorkFolderCleanup: the work folder a killed render left on this computer, once its job's lease is
@@ -43,7 +43,9 @@ class CleanupRefused(RuntimeError):
 
 
 class RecordRetention:
-    """Service events and provider send records past RECORD_DAYS."""
+    """Service events and provider send records past RECORD_DAYS, by this computer's clock or the
+    database's, whichever is earlier: the guard of migration 021 goes by the database's, and one refused
+    row would end the whole batch."""
 
     _OLD_EVENTS = "from public.sqag_quote_api_events where occurred_at < ?"
     _OLD_SENDS = ("from public.sqag_quote_api_spend_attempts s join public.sqag_quote_jobs j "
@@ -53,10 +55,11 @@ class RecordRetention:
     def __init__(self, *, connections, dialect, clock: Callable[[], float] = time.time):
         self._tx = _Transactions(connections, dialect, role="sqag_maintenance")
         self._store = _Store(dialect)
+        self._dialect = dialect
         self._clock = clock
 
     def run(self, *, apply: bool) -> dict[str, dict[str, int]]:
-        cutoff = int(self._clock()) - RECORD_DAYS * 86400
+        cutoff = min(int(self._clock()), self._tx.run(self._dialect.now)) - RECORD_DAYS * 86400
 
         def count(sql):
             return self._tx.run(lambda connection: int(_row(

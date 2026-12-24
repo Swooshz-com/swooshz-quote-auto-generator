@@ -845,9 +845,9 @@ class ServiceCases:
     def quota_state(self):
         """Stored counters, the service rows and the staged audit events: what a refusal must not change."""
         with self.admin() as connection:
-            tenants = [tuple(qs._row(row, ("tenant_id", "create_minute_count", "create_day_count", "active_jobs",
+            tenants = [tuple(qs._row(row, ("tenant_id", "create_minute_count", "create_day_count",
                                            "counter_revision")).values()) for row in connection.execute(
-                self.dialect.sql("select tenant_id, create_minute_count, create_day_count, active_jobs, "
+                self.dialect.sql("select tenant_id, create_minute_count, create_day_count, "
                                  "counter_revision from public.sqag_quote_api_tenants order by tenant_id")).fetchall()]
             callers = [tuple(qs._row(row, ("caller_id", "poll_minute_count", "counter_revision")).values())
                        for row in connection.execute(self.dialect.sql(
@@ -918,7 +918,7 @@ class ServiceCases:
         self.reset_quotas()
         self.service.draft(self.ctx("confirm"), rid, idempotency_key=self.key())
         tenant = next(row for row in self.quota_state()[0] if row[0] == "tenant.a")
-        self.assertEqual(tenant[1:4], (0, 1, 0))  # minute, day, and 012's stored active_jobs never written
+        self.assertEqual(tenant[1:3], (0, 1))  # minute, day
 
     def test_third_active_service_job_of_a_tenant_is_refused_until_one_ends(self):
         ready = self.make("confirm", "awaiting_confirmation")
@@ -2066,7 +2066,7 @@ def postgres_enabled():
 class PostgresQuoteServiceTest(ServiceCases, unittest.TestCase):
     """Runs as sqag_runtime with only the grants migration 014 and the privilege contract give."""
 
-    migration_head = "019_quote_generation_admission_postgres.sql"
+    migration_head = "021_quote_api_record_guards_postgres.sql"
     clock_slack = 2  # The registry's buckets follow the database clock, which keeps moving.
 
     def registry_now(self):

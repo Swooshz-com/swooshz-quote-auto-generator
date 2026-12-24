@@ -365,6 +365,11 @@ class PostgresDialect:
                                           require_service_custody=True):
             raise ServiceError("CAPACITY_UNAVAILABLE")
 
+    def now(self, connection) -> int:
+        """The database's own clock, in whole seconds."""
+        row = connection.execute("select floor(extract(epoch from clock_timestamp()))::bigint as now").fetchone()
+        return int(_row(row, ("now",))["now"])
+
     def cleanup_granted(self, connection) -> bool:
         """Migration 020 is applied: this session may delete old service events and read job states."""
         row = connection.execute(
@@ -417,6 +422,9 @@ class SQLiteDialect(PostgresDialect):
                                   f"({','.join('?' for _ in names)})", names)
         if sorted(row[0] for row in rows) != names:
             raise ServiceError("CAPACITY_UNAVAILABLE")
+
+    def now(self, connection) -> int:
+        return int(connection.execute("select strftime('%s', 'now')").fetchone()[0])
 
     def cleanup_granted(self, connection) -> bool:
         return True  # A fixture file has no roles.

@@ -31,6 +31,7 @@ chat, logs, screenshots, and command history.
 17. `018_quote_api_service_custody_postgres.sql`
 18. `019_quote_generation_admission_postgres.sql`
 19. `020_quote_api_cleanup_grants_postgres.sql`
+20. `021_quote_api_record_guards_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -127,16 +128,16 @@ role has function execute permission without a grant option. Ledger access
 stays with the migrator.
 
 Migration 016 adds the private upload attempt, file and cleanup tables and an
-independent proof of ledger sequence 15. Earlier schema prefixes and the
-existing startup proof remain supported while the API dispatch is disabled.
+independent proof of ledger sequence 15. The staff app supports earlier schema
+prefixes while the API is switched off.
 Before composing private uploads, require the 016 schema, privilege and ledger
 proof with `verify_quote_api_readiness(..., require_uploads=True)`.
 
 Migration 017 adds private result attempts, verified file manifests and
 abandoned-version cleanup decisions. Result composition explicitly invokes
 `verify_quote_api_readiness(..., require_results=True)`, which requires both
-private custody proofs. The ordinary app startup continues to support the
-earlier prefixes. An interrupted apply rolls back the 017 objects, privileges
+private custody proofs. App startup with the API switched off continues to
+support the earlier prefixes. An interrupted apply rolls back the 017 objects, privileges
 and ledger row together. Application rollback after commit leaves these
 additive objects private and preserves historical staff and service rows.
 
@@ -144,18 +145,18 @@ Migration 018 adds the service job authority, provider spend attempt and
 service event tables, plus a proof of ledger sequence 17. It is additive and
 forward-only, and there is no down script. The service explicitly invokes
 `verify_quote_api_readiness(..., require_service_custody=True)`, which also
-requires the upload and result proofs; ordinary app startup keeps supporting
-the earlier prefixes. A failed apply rolls back its transaction and ledger row
+requires the upload and result proofs and migration 021's record guard; app
+startup with the API switched off keeps supporting the earlier prefixes. A failed apply rolls back its transaction and ledger row
 together. After commit, an application rollback keeps the additive tables and
 the ledger row. Live 018 waits for its own named owner approval and checksum.
 
-Live is at 013. The next release applies 014 through 020 on live together,
+Live is at 013. The next release applies 014 through 021 on live together,
 before its deploy, with `SQAG_QUOTE_API_SERVICE_ENABLED` still off (owner
 decision INT-SQAG-202612140023 on the shared quote state task, for 014 through 019): the app requires 019 in database mode,
 and the ledger applies only an exact ordered prefix, so 014 through 018 no
-longer wait for the Quotation API go-live slice. 020 joins the batch because
+longer wait for the Quotation API go-live slice. 020 and 021 join the batch because
 the release's POST check (`migration_state_not_final`) and the live retention
-check (`pending_migrations`) both refuse while any migration is pending; it
+check (`pending_migrations`) both refuse while any migration is pending; each
 needs its own named approval and checksum like the others. Follow the release runbook's
 rehearsal, live-data copy and acceptance order. Get the owner's approval for
 the named migration target and each checksum at release time. Run PRE, apply
@@ -193,7 +194,33 @@ does not need it; the clean-up command refuses to start without it. Like every
 migration, its live apply waits for the owner's approval of the named target
 and checksum at release time. It cannot stay pending past a release: the
 release's POST and live retention checks refuse while anything is pending, so
-the next release applies it with 014 through 019 (above).
+the next release applies it with 014 through 019 and 021 (above).
+
+Migration 021 does two things. It drops `active_jobs` from
+`sqag_quote_api_tenants`, with its check and its column grants: a counter from
+012 that nothing reads or writes, so no used data is lost. It adds the trigger
+function `sqag_quote_api_guard_record_delete()` on `sqag_quote_api_events` and
+`sqag_quote_api_spend_attempts`, so the database itself refuses to delete a
+service event or a provider send record less than 90 days old by the database
+clock, and any send record that is still reserved or whose job has not ended.
+The refusal, `SQAG Quotation API record must be kept`, undoes the whole
+statement, also one typed as `sqag_maintenance` or `sqag_migrator`. The clean-up
+never asks for such a delete.
+
+An API switched on needs the whole ledger through 021: at any earlier step its
+startup check refuses, because the tenants table differs. The staff app and an
+API switched off do not look at these tables. A database at any earlier step
+still inspects clean, with 021 pending.
+
+Rollback of 021: a failed apply undoes the column drop, the function, the
+triggers and the ledger row together and leaves the database at 020 (tested on a
+disposable PostgreSQL 17). After commit there is no down script: keep the schema
+and the ledger row, restore the previous image with the API switched off, and
+never edit the ledger or a checksum. The previous image's staff app does not read
+these tables; its Quotation API would refuse to start, and its strict preflight
+reports the extra ledger entry, so inspect with current tooling. The live apply
+waits for the owner's approval of the named target and checksum, like every
+migration.
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete

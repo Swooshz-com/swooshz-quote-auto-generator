@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import clean_up_quote_api as command  # noqa: E402
 from tests import test_quote_result_storage as result_test  # noqa: E402
 from tests import test_quote_steps as steps_test  # noqa: E402
+from webapp import postgres_migrations as migrations  # noqa: E402
 from webapp import quote_service as service  # noqa: E402
 from webapp import server  # noqa: E402
 from webapp.quote_api_cleanup import (  # noqa: E402
@@ -253,6 +255,7 @@ class CleanupCases(result_test.ResultJourneyCases):
             running = h.create()
             self.assertIsNotNone(h.runner.claim())
             queued = h.create()
+            h.world.now = int(time.time())  # The made-up clock runs ahead of the database's own.
             for marker, age, extra in (("a", 89, 0), ("b", 90, 0), ("c", 90, -1), ("d", 91, 0), ("e", 400, 0)):
                 self.event(h, marker, age, extra)
             for ordinal, (state, age) in enumerate((("settled", 89), ("settled", 90), ("settled", 91),
@@ -261,23 +264,41 @@ class CleanupCases(result_test.ResultJourneyCases):
             self.send(h, running, 1, "settled", 91)
             self.send(h, queued, 1, "uncertain", 91)
 
-            def left():
-                events = h.admin_execute("select event_id from public.sqag_quote_api_events")
-                sends = h.admin_execute("select job_id, ordinal from public.sqag_quote_api_spend_attempts")
-                return ({service._row(row, ("event_id",))["event_id"][0] for row in events},
-                        {tuple(service._row(row, ("job_id", "ordinal")).values()) for row in sends})
-
-            everything = left()
+            everything = self.records(h)
             with mock.patch("webapp.quote_api_cleanup.BATCH", 2):
                 cleaner = self.cleaner(h)
                 self.assertEqual(cleaner.run(("records",))["records"], {
                     "events": {"removable": 3}, "send_records": {"removable": 2, "job_unfinished": 3}})
-                self.assertEqual(left(), everything)
+                self.assertEqual(self.records(h), everything)
                 self.assertEqual(cleaner.run(("records",), apply=True)["records"], {
                     "events": {"removed": 3}, "send_records": {"removed": 2, "job_unfinished": 3}})
-            self.assertEqual(left(), ({"a", "b"}, {(ended.job_id, 1), (ended.job_id, 2), (ended.job_id, 5),
-                                                   (running.job_id, 1), (queued.job_id, 1)}))
+            self.assertEqual(self.records(h), ({"a", "b"}, {(ended.job_id, 1), (ended.job_id, 2), (ended.job_id, 5),
+                                                           (running.job_id, 1), (queued.job_id, 1)}))
             self.assertEqual(cleaner.run(("records",), apply=True)["records"]["events"], {"removed": 0})
+
+    def records(self, h):
+        """What is left: event markers, and (job, ordinal) of the send records."""
+        events = h.admin_execute("select event_id from public.sqag_quote_api_events")
+        sends = h.admin_execute("select job_id, ordinal from public.sqag_quote_api_spend_attempts")
+        return ({service._row(row, ("event_id",))["event_id"][0] for row in events},
+                {tuple(service._row(row, ("job_id", "ordinal")).values()) for row in sends})
+
+    def test_an_app_clock_ahead_of_the_databases_deletes_nothing_early_and_still_finishes(self):
+        # The database refuses a record under 90 days old by its own clock, and one refused row ends the
+        # whole batch: the clean-up must not ask for it.
+        with self.cleanup_world() as h:
+            self.reopen_on_one_backend(h)
+            ended = h.create()
+            self.assertTrue(h.runner.run_once())
+            h.world.now = int(time.time())
+            for ordinal, (marker, age) in enumerate((("a", 85), ("b", 91)), 1):
+                self.event(h, marker, age)
+                self.send(h, ended, ordinal, "settled", age)
+            h.world.now += 10 * DAY
+            for apply, word in ((False, "removable"), (True, "removed")):
+                self.assertEqual(self.cleaner(h).run(("records",), apply=apply)["records"],
+                                 {"events": {word: 1}, "send_records": {word: 1, "job_unfinished": 0}})
+            self.assertEqual(self.records(h), ({"a"}, {(ended.job_id, 1)}))
 
     def test_a_killed_renders_folder_goes_and_a_live_or_unknown_one_stays(self):
         with self.cleanup_world() as h:
@@ -373,6 +394,60 @@ class PostgresQuoteApiCleanupTest(CleanupCases, unittest.TestCase):
             self.assertEqual((code, refused["mode"]), (2, "refused"))
             self.assertIn(result, h.provider.objects)
 
+    def test_021_refuses_every_delete_the_clean_up_itself_would_not_make(self):
+        # A person in a maintenance session types these; the clean-up's own code is not involved.
+        refused = self.runtime.psycopg.errors.RaiseException
+        kept = "SQAG Quotation API record must be kept"
+        # Read before the world: the publication fixture clears the environment that names the database.
+        migrator_url = result_test.runtime.safe_postgres_url("sqag_migrator", self.runtime.database_name)
+        with self.cleanup_world() as h:
+            self.reopen_on_one_backend(h)
+            ended = h.create()
+            self.assertTrue(h.runner.run_once())
+            failed = h.create()
+            claim = h.runner.claim()
+            h.admin_execute("update public.sqag_quote_jobs set state='failed', active=0, error_code='SYNTHETIC', "
+                            "lease_token=null, lease_expires_at=null where job_id=?",
+                            (claim.job_id,))
+            running = h.create()
+            self.assertIsNotNone(h.runner.claim())
+            h.world.now = int(time.time())
+            for marker, age, extra in (("a", 89, 0), ("b", 90, 60), ("c", 91, 0)):
+                self.event(h, marker, age, extra)
+            for job, ordinal, state, age in (
+                    (ended, 1, "settled", 89), (ended, 2, "reserved", 91), (ended, 3, "settled", 91),
+                    (failed, 1, "uncertain", 91), (running, 1, "reserved", 91), (running, 2, "settled", 91)):
+                self.send(h, job, ordinal, state, age)
+            everything = self.records(h)
+            one_send = "delete from public.sqag_quote_api_spend_attempts where job_id=? and ordinal=?"
+            one_event = "delete from public.sqag_quote_api_events where event_id=?"
+
+            @contextlib.contextmanager
+            def migrator():
+                with self.runtime.psycopg.connect(migrator_url) as raw:
+                    yield result_test.support.s.PostgresConnectionAdapter(raw)
+
+            for role, connections in (("maintenance", h.maintenance), ("migrator", migrator)):
+                for name, statement, params in (
+                    ("a reserved send of a running job", one_send, (running.job_id, 1)),
+                    ("a reserved send of a finished job", one_send, (ended.job_id, 2)),
+                    ("a settled send of a running job", one_send, (running.job_id, 2)),
+                    ("a send of 89 days", one_send, (ended.job_id, 1)),
+                    ("an event of 89 days", one_event, ("a" * 32,)),
+                    ("an event a minute short of 90 days", one_event, ("b" * 32,)),
+                    ("every event", "delete from public.sqag_quote_api_events", ()),
+                    ("every send", "delete from public.sqag_quote_api_spend_attempts", ())):
+                    with self.subTest(role=role, delete=name):
+                        with self.assertRaisesRegex(refused, kept), connections() as connection:
+                            connection.execute(statement, params)
+                        self.assertEqual(self.records(h), everything)
+            for statement, params in ((one_event, ("c" * 32,)), (one_send, (ended.job_id, 3)),
+                                      (one_send, (failed.job_id, 1))):
+                with h.maintenance() as connection:
+                    self.assertEqual(connection.execute(statement, params).rowcount, 1)
+            self.assertEqual(self.records(h), ({"a", "b"}, {(ended.job_id, 1), (ended.job_id, 2),
+                                                            (running.job_id, 1), (running.job_id, 2)}))
+
     def test_020_grants_the_clean_up_and_nothing_more(self):
         denied = self.runtime.psycopg.errors.InsufficientPrivilege
         with self.cleanup_world() as h:
@@ -395,9 +470,8 @@ class PostgresQuoteApiCleanupTest(CleanupCases, unittest.TestCase):
                         with connections() as connection:
                             connection.execute(statement)
 
-    def test_without_020_the_command_refuses_and_the_app_is_unchanged(self):
+    def test_without_020_the_command_refuses_and_the_api_stays_closed(self):
         from tests.disposable_database_mode import DisposableDatabase, role_url, bootstrap_settings
-        from webapp import postgres_migrations as migrations
         from webapp import quote_api_readiness as readiness
 
         before = DisposableDatabase(bootstrap_settings(), migration_head=migrations.QUOTE_GENERATION_ADMISSION_MIGRATION_ID)
@@ -410,8 +484,14 @@ class PostgresQuoteApiCleanupTest(CleanupCases, unittest.TestCase):
             QuoteApiCleanup.from_server(server)
         self.assertEqual(refused.exception.reason, "migration_020_not_applied")
         with server.postgres_storage_connection(before.runtime_url, expected_role="sqag_runtime") as connection:
-            self.assertTrue(readiness.verify_quote_api_readiness(connection, ROOT / "migrations",
-                                                                 require_service_custody=True))
+            self.assertFalse(readiness.verify_quote_api_readiness(connection, ROOT / "migrations",
+                                                                  require_service_custody=True))
+
+
+class RecordDaysTest(unittest.TestCase):
+    def test_the_database_guard_and_the_clean_up_keep_records_as_long(self):
+        source = (ROOT / "migrations" / migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"- (\d+) \* 86400;", source), [str(RECORD_DAYS)])
 
 
 class CleanupCommandTest(unittest.TestCase):

@@ -20,6 +20,9 @@ CUSTODY_SOURCE = ROOT / "migrations" / migrations.QUOTE_API_SERVICE_CUSTODY_MIGR
 # 014 grants the runtime whole tables that 020 then grants maintenance some columns of.
 SERVICE_SOURCE = ROOT / "migrations" / migrations.QUOTE_SERVICE_MIGRATION_ID
 CLEANUP_SOURCE = ROOT / "migrations" / migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID
+# Columns a later migration drops, with their grants. An applied migration is never edited, so 012 still names them.
+DROPPED_COLUMNS = {(mutation.table_name, dropped.column.name) for item in migrations.MIGRATION_OBJECTS
+                   for mutation in item.table_mutations for dropped in mutation.dropped_columns}
 ADMISSION_TABLES = migrations.MIGRATION_TABLES[migrations.QUOTE_API_ADMISSION_MIGRATION_ID]
 LOOKUP = "public.sqag_quote_api_admission_lookup(text)"
 
@@ -82,7 +85,8 @@ def source_grants():
             continue
         table = target.removeprefix("public.")
         if columns:
-            column_grants.update((table, column, role, privilege) for column in columns)
+            column_grants.update((table, column, role, privilege) for column in columns
+                                 if (table, column) not in DROPPED_COLUMNS)
         else:
             table_grants.add((table, role, privilege))
     return table_grants, column_grants
@@ -104,7 +108,9 @@ def assert_source_acl(source, contract):
         grants = contract["runtime_column_privileges"][table]
         for privilege, columns in grants.items():
             expected.append(("grant", "table", "public." + table, "sqag_runtime", privilege, tuple(columns)))
-    observed = parse_acl(source)
+    observed = [(*entry[:5], tuple(column for column in entry[5]
+                                   if (entry[2].removeprefix("public."), column) not in DROPPED_COLUMNS))
+                for entry in parse_acl(source)]
     if Counter(observed) != Counter(expected):
         raise AssertionError("Admission source GRANT/REVOKE map differs from contract JSON")
     # A later REVOKE also cancels an earlier GRANT on a real server.
