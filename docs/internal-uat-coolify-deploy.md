@@ -287,7 +287,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Once the guard has passed, give this schema-only branch live's rights on
      the database itself, or the post-apply check in step 5 fails. Run this as
      `neondb_owner` on the app's database, on the rehearsal branch only. The
-     owner's standing OK (INT-SQAG-202612240024 on #260) covers exactly these
+     owner's standing OK (INT-SQAG-202612240024) covers exactly these
      five on a release's own rehearsal branch and nothing wider:
 
      ```sql
