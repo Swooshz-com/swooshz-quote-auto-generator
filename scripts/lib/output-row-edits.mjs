@@ -129,13 +129,13 @@ export class OutputStaff {
     await page.waitForFunction(() => !document.querySelector("#pricingMatchesBody [data-output-editor-field]"), null, { timeout: 15000 });
     if (saved) await this.idle(page);
   };
-  // Each row still without a price gets one typed in, as Output asks.
+  // Each row still without a price gets one typed in, as Output asks, one after another: they are saved together.
   priceOpenRows = async (page) => {
     for (let round = 0; round < 20; round += 1) {
       const open = await page.evaluate(() => state.outputRows.find((row) => row.price_mode !== "Included" && !outputPricingIsDeferred(row)
         && effectiveOutputUnitPrice(row) === null)?.source_basis_line_id || "");
-      if (!open) return;
-      await this.typeInOutput(page, open, "unit_price_override", "10");
+      if (!open) return this.idle(page);
+      await this.typeInOutput(page, open, "unit_price_override", "10", { saved: false });
     }
     assert(false, "Output still asks for prices");
   };
