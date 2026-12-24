@@ -3477,7 +3477,10 @@ function normalizePricingAuthority(raw, row = {}, options = {}) {
   if (!PRICING_AUTHORITY_TRUSTED_VARIANTS.has(variant)) return normalized;
   const price = pricingAuthorityNumber(raw.price);
   if (price === null || (variant === "included" && price !== 0)) return null;
-  const basis = pricingReferenceAuthorityBasis(options.reference || currentPricingReference());
+  // A typed price and Included are not the pricing reference's: while it is gone they stand in the currency the quote took
+  // from it, so they are still there if it comes back (#250).
+  const basis = pricingReferenceAuthorityBasis(options.reference || currentPricingReference())
+    || (variant === "catalog" ? null : quoteCommercialSnapshotPricingBasis());
   if (!basis || typeof raw.currency !== "string" || raw.currency !== basis.currency) return null;
   const currency = raw.currency;
   normalized.price = variant === "included" ? 0 : price;
@@ -6233,6 +6236,35 @@ function recoveryAcknowledgement() {
   return { version: acknowledged.version, draft: acknowledged.fingerprint };
 }
 
+// A draft as it is apart from its pricing review: the review ends prices, and so amounts, but changes nothing that staff
+// typed or chose. A row's own fields still show a price typed or cleared and Included set. A restore fills in empty fields.
+function draftApartFromPricingReview(draft) {
+  const row = (item) => (isPlainObject(item) ? Object.fromEntries(Object.entries(item).filter(([key, value]) => (
+    !["pricing_authority", "amount", "display_price"].includes(key) && value !== "" && value !== null && value !== undefined
+  ))) : item);
+  const rows = (holder, keys) => ({ ...holder, ...Object.fromEntries(keys.filter((key) => Array.isArray(holder[key])).map((key) => [key, holder[key].map(row)])) });
+  const { quoteCommercialReview: _review, ...rest } = rows(draft, ["lineItems", "outputRows", "originalOutputRows", "pricingMatches"]);
+  return isPlainObject(rest.heldOutput) ? { ...rest, heldOutput: rows(rest.heldOutput, ["rows", "confirmedRows"]) } : rest;
+}
+
+// Whether the pricing review alone made this draft (a comparison key) differ from the one the server acknowledged: staff
+// changed nothing, so nothing is saved, and the server keeps the quote's prices, total and files (#250).
+function onlyPricingReviewChangedDraft(draftKey) {
+  if (!quoteCommercialReviewRequired() || !recoveryAcknowledgement() || !recoveryAcknowledgedDraft.draft) return false;
+  const { draft } = recoveryAcknowledgedDraft;
+  const apart = (value) => recoveryDraftValueFingerprint(draftApartFromPricingReview(value));
+  return draft === draftKey || apart(typeof draft === "string" ? JSON.parse(draft) : draft) === apart(JSON.parse(draftKey));
+}
+
+// The browser copy then counts as saved as it is, so a refresh or a new sign-in does not take the review for a change.
+function acknowledgePricingReviewInDraft() {
+  if (!quoteCommercialReviewRequired() || !recoveryAcknowledgement()) return;
+  const draftKey = quoteSessionDraftComparisonKey();
+  if (draftKey !== recoveryAcknowledgedDraft.draft && onlyPricingReviewChangedDraft(draftKey)) {
+    rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
+  }
+}
+
 // True while the page holds work beside its draft: a job running, or a Quote Basis chat proposal not yet applied or
 // discarded (paid AI output only this page holds).
 function recoveryWorkIsOpen(basisChat = state.basisChat) {
@@ -6295,6 +6327,7 @@ function saveSessionState() {
       return;
     }
     const fileRecords = sessionFileRecordsFromDraft();
+    acknowledgePricingReviewInDraft();
     const snapshot = buildRecoverySnapshot();
     window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(snapshot));
     saveWorkspaceViewState();
@@ -12414,13 +12447,17 @@ function waitForUiPaint() {
 
 const PRICE_CHANGED_REASON = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
 
-// Whether a row here has no price only because its pricing reference changed: Confirm brings in the new one (#250).
+// Whether a row here has no price only because its pricing reference changed: Confirm brings in the new one (#250). A
+// quote opened again since then no longer holds the old price, only that its last confirmed row had one.
 function pricesWaitForConfirm() {
   if (state.quoteViewOnly || quoteCommercialReviewRequired()) return false;
   const confirmed = new Map((state.originalOutputRows || []).map((row) => [row.source_basis_line_id, row]));
+  const chosenAgain = state.quoteCommercialSnapshot?.origin === "explicit_reselection";
+  const lostItsPrice = (row) => pricedFromOldReference(row) || Boolean(chosenAgain && row?.pricing_authority?.variant === "historical"
+    && pricingReferenceCatalogItem(currentPricingReference(), row.pricing_keyword));
   return state.outputRows.some((row) => pricedFromOldReference(row)
     || (row.price_mode !== "Included" && !outputPricingIsDeferred(row) && effectiveOutputUnitPrice(row) === null
-      && pricedFromOldReference(confirmed.get(row.source_basis_line_id))));
+      && lostItsPrice(confirmed.get(row.source_basis_line_id))));
 }
 
 // Hover text saying why Download Excel or View PDF is greyed out; "" when nothing blocks it.
@@ -18808,9 +18845,11 @@ function confirmServerLoadedQuoteSessionDraft(sessionId) {
 }
 
 // Nothing is left to send. A file list held back (DraftFileContents) is not confirmed, but it cannot be sent now, so
-// the same draft is saved once; when it can be sent again it is still owed.
+// the same draft is saved once; when it can be sent again it is still owed. What a pricing review removed is never sent alone.
 function quoteSessionDraftIsConfirmed(sessionId, draftKey, draftFiles) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
+  if (safeSessionId && safeSessionId === safeQuoteSessionId(state.quoteSessionId || "")
+    && onlyPricingReviewChangedDraft(draftKey) && !draftFileContents.listIsOwed()) return true;
   return Boolean(
     safeSessionId
     && quoteSessionConfirmedDraftSessionId === safeSessionId

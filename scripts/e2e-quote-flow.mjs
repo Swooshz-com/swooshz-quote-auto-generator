@@ -89,6 +89,85 @@ const extraFloorings = longLines.filter((line) => line.words.endsWith(" flooring
   remarks: [], aliases: [], extra_values: [], match_terms: [], object_families: [],
 }));
 
+// One price from the reference, two that staff typed and one line they set to Included.
+const mixedDraft = cannedDraft([carpet(36), vinyl(10), chair(4), door(1)]);
+const mixedOutput = (price, amount, subtotal, total) => ({ subtotal, total, rows: [
+  [FLOORS, "sqm synthetic carpet tile", "36 sqm", price, amount], [FLOORS, "sqm synthetic vinyl floor finish", "10 sqm", "11.00", "110.00"],
+  [STRUCTURES, "Storage room door with lock", "1 nos", "500.00", "500.00"], [RENTALS, "nos. synthetic cafe chair", "4 nos", "Included", "Included"],
+  MANAGEMENT, WASTE] });
+
+// Makes that quote and its Excel.
+async function mixedQuote(flow) {
+  const { page, run } = flow;
+  await run.buildToBasis(page, { details: DETAILS });
+  await flow.decideLine("door", "Include");
+  await run.tickOpenLines(page);
+  await flow.idle();
+  await flow.confirmPricing();
+  await flow.typePrice("sqm synthetic vinyl floor finish", "11");
+  await flow.typePrice("Storage room door with lock", "500");
+  await flow.setIncluded("nos. synthetic cafe chair");
+  await flow.checkOutput(mixedOutput("14.40", "518.40", "1,128.40", "1,229.96"));
+  await flow.excel();
+  await page.waitForTimeout(1500); // a changed price is saved a moment later
+  await flow.idle();
+}
+
+// The check that the server still holds the whole quote as it does now, with its total and as generated.
+async function keptOnServer(flow) {
+  const id = await flow.quoteId();
+  const saved = async () => (await flow.run.api(flow.page, "GET", `/api/quote-sessions/${id}`)).body.quote_session;
+  const before = await saved();
+  same([before.commercials.grand_total, before.status.quote_generated], [1229.96, true], "the finished quote is not saved with its total");
+  return async (how) => {
+    await flow.page.waitForTimeout(1500);
+    const now = await saved();
+    same(now.commercials, before.commercials, `${how} changed the quote's total on the server`);
+    same(Object.keys(before).filter((key) => JSON.stringify(now[key]) !== JSON.stringify(before[key])), [], `${how} changed the quote on the server`);
+  };
+}
+
+// The open page learns that the reference is no longer the quote's own: Download Excel is refused.
+async function downloadRefused({ page }) {
+  await page.locator("#sideDownloadButton").click();
+  await page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
+  await page.locator("#stepMessagePopupClose").click();
+}
+
+// Opens the quote and leaves it without changing anything: after a step tab, after a refresh, and by a new sign-in.
+async function leftAlone(flow, id, kept) {
+  const { page, run } = flow;
+  await run.openDashboardQuote(page, id);
+  await run.openPanel(page, "customer");
+  await flow.toDashboard();
+  await kept("opening it from the Dashboard");
+  await run.openDashboardQuote(page, id);
+  await flow.refresh();
+  await flow.refresh();
+  await run.openPanel(page, "customer");
+  await flow.toDashboard();
+  await kept("a refresh and Back to Dashboard");
+  await run.openDashboardQuote(page, id);
+  await page.context().clearCookies();
+  await flow.signInAgain();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  await kept("a new sign-in");
+  await flow.checkCard(id, { subtotal: "1,128.40", total: "1,229.96" });
+}
+
+// What staff do change on such a quote is saved.
+async function changeProjectNumber(flow, id) {
+  const { page, run } = flow;
+  await run.openDashboardQuote(page, id);
+  await flow.refresh();
+  await run.openPanel(page, "customer");
+  await page.locator("#projectNumberEditor").fill("SQ-E2E-CHANGED");
+  await page.locator("#projectNumberEditor").press("Tab");
+  await flow.toDashboard();
+  const { body } = await run.api(page, "GET", `/api/quote-sessions/${id}`);
+  same(body.quote_session.draft_state.quoteDetails.project_number, "SQ-E2E-CHANGED", "what staff changed is not saved");
+}
+
 // seconds: the slowest time over 21 green CI runs of 20 to 23 Dec 2026, which plans the legs; docs/testing-plan.md says how to refresh it.
 const scenarios = {
   // One quote from upload to the Dashboard: each group's blocks, their tick and X, the booth box and the quantity boxes.
@@ -552,6 +631,81 @@ const scenarios = {
       await flow.idle();
       same(await page.evaluate(() => [state.pricingReferenceId, quoteCommercialReviewRequired(), elements.clientName.value.trim(), state.images.length > 0]),
         ["other-reference", false, DETAILS.customer, true], "another reference cannot be chosen, or what was typed is lost");
+    },
+  },
+
+  // A finished quote whose reference changed is opened, refreshed, signed in to again and left with nothing changed: the
+  // server keeps all of it. What staff then change is saved, and Output names Confirm for the price it lacks (#250).
+  "changed-reference-left-alone": {
+    seconds: 45,
+    draft: mixedDraft,
+    async steps(flow) {
+      const { page, run } = flow;
+      await mixedQuote(flow);
+      const id = await flow.quoteId();
+      await flow.changeReference({ cost: 20 });
+      const kept = await keptOnServer(flow);
+      await downloadRefused(flow);
+      await flow.refresh();
+      await flow.toDashboard();
+      await kept("a refresh after a refused Download Excel");
+      await leftAlone(flow, id, kept);
+
+      await changeProjectNumber(flow, id);
+      await run.openDashboardQuote(page, id);
+      await run.openPanel(page, "customer");
+      await page.locator("#profileSelect").selectOption("company::synthetic-reference");
+      await page.locator("#sideNextButton").click();
+      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+      await flow.idle();
+      await flow.refresh();
+      await run.openPanel(page, "output");
+      same(await page.locator("#sideDownloadButton").getAttribute("title"),
+        "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.",
+        "Download Excel asks for prices that Confirm brings in");
+      await run.openPanel(page, "basis");
+      await flow.confirmPricing();
+      await flow.checkOutput(mixedOutput("24.00", "864.00", "1,474.00", "1,606.66"));
+    },
+  },
+
+  // The same with the reference deleted. Then an admin adds it again under the same name: the prices staff typed and what
+  // they set to Included are still there once it is chosen (#250).
+  "deleted-reference-left-alone": {
+    seconds: 45,
+    draft: mixedDraft,
+    async steps(flow) {
+      const { page, run } = flow;
+      await mixedQuote(flow);
+      const id = await flow.quoteId();
+      const route = "/api/settings/pricing-references";
+      const { body: { pricing_reference: reference, save_revision: revision } } = await run.api(page, "GET", `${route}/synthetic-reference?source=company`);
+      const add = async (reference_id, label) => {
+        const added = await run.api(page, "POST", route, { id: reference_id, label, tax: reference.tax, currency: reference.currency, items: reference.items });
+        assert(added.status === 200, "the pricing reference was not added", added);
+      };
+      await add("other-reference", "Other Reference");
+      const gone = await run.api(page, "DELETE", `${route}/synthetic-reference?source=company&save_revision=${encodeURIComponent(revision)}`, {});
+      assert(gone.status === 200, "the pricing reference was not deleted", gone);
+      const kept = await keptOnServer(flow);
+      await downloadRefused(flow);
+      await flow.toDashboard();
+      await kept("Back to Dashboard after a refused Download Excel");
+      await leftAlone(flow, id, kept);
+
+      await changeProjectNumber(flow, id);
+      await run.openDashboardQuote(page, id);
+      await flow.refresh();
+      await add("synthetic-reference", reference.label);
+      await flow.refresh();
+      await run.openPanel(page, "customer");
+      await page.locator("#profileSelect").selectOption("company::synthetic-reference");
+      await page.locator("#sideNextButton").click();
+      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+      await flow.idle();
+      await run.openPanel(page, "basis");
+      await flow.confirmPricing();
+      await flow.checkOutput(mixedOutput("14.40", "518.40", "1,128.40", "1,229.96"));
     },
   },
 

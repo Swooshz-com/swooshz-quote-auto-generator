@@ -249,7 +249,7 @@ const cases = {
         let browserRecoveryEpoch = 0, quoteSessionDraftSaveTimer = null, quoteSessionInitialSavePromise = null, quoteSessionDraftSavePromise = null;
         let quoteSessionConfirmedDraftSessionId = "", quoteSessionConfirmedDraftKey = "";
         let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
-        const window = { setTimeout() {}, clearTimeout() {} };
+        const window = { setTimeout() {}, clearTimeout() {} }, QUOTE_COMMERCIAL_REVIEW_STATUS = "REVIEW_REQUIRED";
         const normalizedContentFingerprint = (value) => String(value || "");
         const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
         const [renderFiles, renderHeaderLogoPreview, syncControlStates, saveSessionState, commitActiveOutputEditor, transitionGenerationContext,
@@ -263,7 +263,7 @@ const cases = {
         const ensureClientQuoteSessionId = () => state.quoteSessionId;
         const refuseQuoteSessionSave = () => null;
         const quoteBasisIsTooLong = () => false, quoteSaveConflict = {};
-        const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "" });
+        const currentQuoteSessionDraftState = () => ({ title: state.title, images: state.images.map((image) => image.session_file_key), logo: state.headerLogo?.session_file_key || "", ...state.rows });
         const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url).map((entry) => ({ ...entry }));
         const getJson = async () => {
           server.reads += 1;
@@ -280,6 +280,7 @@ const cases = {
         ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
           "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
           "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "rememberPricingSelectionAcknowledgement", "confirmServerLoadedQuoteSessionDraft",
+          "quoteCommercialReviewRequired", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft",
           "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "currentQuoteSessionPayload",
           "saveCurrentQuoteSession", "clearQuoteSessionDraftSaveTimer", "ensureQuoteSession", "saveQuoteSessionDraftState"].map(extract).join("\n")}
         const draftFileContents = new DraftFileContents();
@@ -340,6 +341,26 @@ const cases = {
     const countsAsSaved = priced.app.confirmPrice();
     priced.state.images.push(file("image-2", "AQ=="));
     results.priced = { countsAsSaved, withAFileOwed: priced.app.confirmPrice() };
+
+    // #250: a pricing review ends a row's price. That alone is not sent; a price staff type is, and so is a file they add.
+    const row = (fields) => ({ lineItems: [{ id: "carpet", ...fields }] });
+    const review = { quoteCommercialReview: { status: "REVIEW_REQUIRED" } };
+    const reviewed = async (change) => {
+      const quote = page();
+      await quote.app.draftFileContents.load([file("image-1", "AQ==")]);
+      quote.state.rows = row({ amount: 10, pricing_authority: { variant: "catalog" } });
+      await quote.app.saveQuoteSessionDraftState();
+      Object.assign(quote.state, review, { rows: { ...row({ amount: null, pricing_authority: { variant: "historical" }, unit_price: "" }), ...review } });
+      change(quote.state);
+      const before = quote.server.lists.length;
+      await quote.app.saveQuoteSessionDraftState();
+      return quote.server.lists.length - before;
+    };
+    results.reviewed = {
+      reviewAlone: await reviewed(() => {}),
+      typedPrice: await reviewed((state) => { state.rows.lineItems[0].unit_price = "12"; }),
+      addedFile: await reviewed((state) => { state.images.push(file("image-2", "AQ==")); }),
+    };
     return results;
   },
 
