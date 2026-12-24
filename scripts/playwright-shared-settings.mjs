@@ -202,7 +202,7 @@ try {
     await mine(second);
     const refused = await second.save();
     const [kept, shown] = [await stored(id), await second.shown()];
-    const again = await second.save();
+    const again = refused.includes(REFUSED) ? await second.save() : "not pressed: the first save was not refused";
     const after = await stored(id);
     check(name, same(kept, newest) && refused.includes([REFUSED, named, CHECK_AND_SAVE].filter(Boolean).join(" "))
       && same(shown, expected) && again.includes("Saved successfully.") && same(after, expected), { refused, newest, kept, shown, again, after, expected });
