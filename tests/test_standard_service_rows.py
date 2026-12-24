@@ -179,17 +179,34 @@ class StandardServiceRowsTest(unittest.TestCase):
         self.assertEqual(self.line_ids(step), ["wall", PM, WASTE])
         self.assertEqual([item["source_basis_line_id"] for item in step["line_items"]], ["wall", PM, WASTE])
 
-    def test_a_price_list_s_own_row_for_exactly_the_service_still_gives_way_to_the_standard_row(self):
-        # As before #446 row 35: the standard row, at no charge, is the only one.
-        listed = (("fee", "Project management fee", 400), ("waste", "Waste disposal", 250))
+    def listed_services(self, *quantities):
+        """An analysis with the price list's own fee and waste rows, at these quantities and at 400 and 250 each."""
+        listed = [("fee", "Project management fee", 400, "day"), ("waste", "Waste disposal", 250, "trip")]
         [step] = self.run_steps([{"adopt": {
             "quote_basis_sections": [{"id": "services", "title": "Services", "lines": [
-                {**line(line_id, text, unit="lot"), "pricing_keyword": line_id, "pricing_reference_description": text}
-                for line_id, text, _ in listed]}],
-            "line_items": [row(line_id, "Services", text, line_id, unit="lot", price=price) for line_id, text, price in listed],
+                {**line(line_id, text, tag="Confirm", quantity=quantity, unit=unit), "pricing_keyword": line_id, "pricing_reference_description": text}
+                for (line_id, text, _, unit), quantity in zip(listed, quantities, strict=True)]}],
+            "line_items": [row(line_id, "Services", text, line_id, quantity=quantity, unit=unit, price=price)
+                           for (line_id, text, price, unit), quantity in zip(listed, quantities, strict=True)],
         }}])["steps"]
         self.assert_standard_rows(step, "Confirm", "Confirm")
-        self.assertEqual((self.line_ids(step), step["priced_total"]), ([PM, WASTE], 0))
+        return step
+
+    def test_a_price_list_s_own_row_for_one_of_exactly_the_service_gives_way_to_the_standard_row(self):
+        # The standard row, at no charge, is the only one (INT-SQAG-202612240022).
+        for quantity in (1, None):
+            with self.subTest(quantity=quantity):
+                step = self.listed_services(quantity, quantity)
+                self.assertEqual((self.line_ids(step), step["priced_total"]), ([PM, WASTE], 0))
+
+    def test_a_price_list_s_own_row_for_more_than_one_of_the_service_stays_for_staff_to_decide(self):
+        # Beside the standard row, with its own size and price (INT-SQAG-202612240022).
+        step = self.listed_services(3, 2)
+        self.assertEqual(self.tags(step), {"fee": "Confirm", "waste": "Confirm", PM: "Confirm", WASTE: "Confirm"})
+        self.assertEqual(set(step["shown"]), {"fee", "waste", PM, WASTE})
+        self.assertEqual([(item["source_basis_line_id"], item["quantity"], item["variant"], item["price"]) for item in step["line_items"][:2]],
+                         [("fee", 3, "catalog", 400), ("waste", 2, "catalog", 250)])
+        self.assertEqual(step["priced_total"], 3 * 400 + 2 * 250)
 
     def test_apply_of_a_booth_size_keeps_a_line_staff_reworded_to_mention_a_service(self):
         analysis = {
