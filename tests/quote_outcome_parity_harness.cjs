@@ -13,7 +13,7 @@ const functions = new Map(
 const needed = [
   "numberOrNull", "normalizeUnit", "cleanCustomerQuoteLineText", "canonicalPricingAuthorityText",
   "bracketedCatalogReferenceParts", "isInformationalDimensionText", "basisLineIsInformationalDimension",
-  "indexedBasisEntries", "originalBasisLineForPricing", "basisPricingRow", "basisAnalysisReferenceIsCurrentForPass",
+  "indexedBasisEntries", "originalBasisLineForPricing", "outputIsOlder", "basisPricingRow", "basisAnalysisReferenceIsCurrentForPass",
   "basisUnmatchedOffer", "copiedCatalogueMatchHolds", "basisPricingGroup", "pricingReferenceLineText", "outputCatalogDescription",
 ];
 const missing = needed.filter((name) => !functions.has(name));
