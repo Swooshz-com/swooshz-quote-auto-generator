@@ -27821,7 +27821,7 @@ def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[d
 
     A quote-service caller sees rows only, so a line without one would leave the quote unsaid (#446). Only the booth's
     own facts, notes and excluded lines have none; the draft marks each of them, so no wording is read here. Nor has a
-    line without an id: only the server's own booth-size reminders have none, as the draft step gives any other one."""
+    line without an id, such as the server's own booth-size reminders: no row can name it."""
     answered = {safe_resource_id(row.get("source_basis_line_id"), "") for row in rows if isinstance(row, dict)}
     unanswered = []
     for section in sections:
@@ -27835,8 +27835,10 @@ def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[d
             row = {"source_basis_line_id": ids[0], "section": clean_basis_section_title(section.get("title")) or "Quote Basis",
                    "description": clean_customer_quote_line_text(
                        basis_line_wording(line.get("text"), line.get("quantity"), line.get("unit"))),
-                   "quantity": pricing_ledger_quantity(line.get("quantity")), "unit": normalize_pricing_unit(line.get("unit")),
+                   "quantity": pricing_ledger_quantity(line.get("quantity")),
                    "pricing_keyword": "", "price_mode": "Priced", "status": "unmatched"}
+            if unit := normalize_pricing_unit(line.get("unit")):
+                row["unit"] = unit
             unanswered.append({**row, "pricing_authority": build_pricing_authority("none", row)})
     return unanswered
 

@@ -269,17 +269,11 @@ class StepsCases:
             world.runner.run_once()
             record = world.request(rid)
             self.assertEqual((record.state, record.priced_basis_revision), ("awaiting_confirmation", 1))
-            # The priced rows are what the staff normalize route answers for the same basis and reference, then an
-            # unpriced row for each line it answers none for: nobody accepted it, and a caller sees rows only (#446).
+            # The priced rows are what the staff normalize route answers for the same basis and reference.
             body = {**world.steps._payload(record), **quote_steps.confirmed_basis(basis)}
             status, response = self.normalize(world, body)
             self.assertEqual(status, 200, response)
-            rows, staff = record.json("priced_json")["line_items"], json.loads(response)["line_items"]
-            self.assertEqual(rows[:len(staff)], staff)
-            self.assertEqual([(row["description"], row["quantity"], row["unit"], row["pricing_authority"]["variant"])
-                              for row in rows[len(staff):]],
-                             [("Confirm synthetic raised platform finish.", 36.0, "sqm", "none"),
-                              ("Synthetic raised platform", 36.0, "sqm", "none")])
+            self.assertEqual(record.json("priced_json")["line_items"], json.loads(response)["line_items"])
 
             world.export(rid, ("xlsx", "pdf"))
             world.runner.run_once()

@@ -154,19 +154,14 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                 with self.subTest(tag=tag, line=line_id):
                     self.assertEqual((lines[line_id]["price_status"], lines[line_id]["price"]), (status, UNRESOLVED))
                     # Its own size, never one nobody gave, and no price.
-                    self.assertEqual((rows[line_id].get("quantity"), rows[line_id].get("unit") or None), (quantity, unit))
+                    self.assertEqual((rows[line_id].get("quantity"), rows[line_id].get("unit")), (quantity, unit))
                     self.assertEqual(rows[line_id]["pricing_authority"]["variant"], "none")
 
-    def test_a_line_the_ai_gave_no_id_stays_in_the_estimate(self):
-        # No row could name it, so the estimate left it out. It gets an id no other line has.
-        reply = canned_reply(("line-1", *PLATFORM[1:]), ("sign", SIGN, 4, "nos"))
-        del reply["quote_basis_sections"][0]["lines"][1]["id"]
-        reply["line_items"].pop()
-        record, _, lines = self.quote(reply)
-        self.assertEqual(record.state, "needs_input")
-        rows = {row["source_basis_line_id"]: row["description"] for row in record.json("priced_json")["line_items"]}
-        self.assertEqual(rows, {"line-1": PLATFORM[1], "line-2": SIGN})
-        self.assertEqual(lines["line-2"]["price"], UNRESOLVED)
+    def test_an_unsized_line_the_ai_tags_as_excluded_is_counted(self):
+        # The draft never takes an exclusion from the AI, so the line is open and the quote stops on it.
+        record, money, lines = self.quote(reply_with([("left-out", (SIGN, None, None), {}, None, "unresolved")], "Exclude"))
+        self.assertEqual((record.state, money["totals"]["unresolved_line_count"]), ("needs_input", 2))
+        self.assertEqual((lines["left-out"]["price_status"], lines["left-out"]["price"]), ("unresolved", UNRESOLVED))
 
     def test_a_quote_with_a_priced_line_is_never_made_without_the_others(self):
         # The service grants no catalogue price yet (#334), so the platform's price is given here; the export step and

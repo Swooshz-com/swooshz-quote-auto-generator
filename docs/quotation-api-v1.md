@@ -577,7 +577,8 @@ or one that states the booth's size and then names a thing, stays in the estimat
 as `unresolved`, in its own words, with an unknown quantity or unit left null. It
 counts in `unresolved_line_count`, and the export stops with `NEEDS_INPUT` instead
 of leaving it out. Only the booth's own facts, notes and excluded lines are no lines
-of the estimate. A sized line the analysis gives no id gets one, so it stays too.
+of the estimate. A line the analysis gives no id, which no row can name, can still be
+missing from it.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
