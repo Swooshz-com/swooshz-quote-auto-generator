@@ -86,6 +86,7 @@ export class SyntheticQuoteRun {
     this.serverErr = "";
     this.pageErrors = [];
     this.saves = new QuoteSaveCounter();
+    this.clients = new WeakMap();
   }
 
   // storage "sqlite" keeps quotes with their owners in a database, as live does; "database" is live's own modes on the
@@ -232,9 +233,18 @@ export class SyntheticQuoteRun {
       ...(address ? { extraHTTPHeaders: { "X-Forwarded-For": address } } : {}) });
     const page = await context.newPage();
     page.on("pageerror", (error) => this.pageErrors.push(error.message));
-    context.on("request", (request) => this.saves.count(address, request.method(), request.url()));
+    const client = { address };
+    this.clients.set(page, client);
+    context.on("request", (request) => this.saves.count(client.address, request.method(), request.url()));
     await signIn(page, this.server.baseUrl, ...(operator ? ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"] : []));
     return page;
+  }
+
+  // The same browser from another address, as a new client for the per-minute request limits: for a run that makes more
+  // changes in a minute than staff can.
+  async moveTo(page, address) {
+    this.clients.get(page).address = address;
+    await page.context().setExtraHTTPHeaders({ "X-Forwarded-For": address });
   }
 
   async png(page, width, height) {

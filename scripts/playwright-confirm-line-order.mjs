@@ -84,7 +84,7 @@ const decide = async (page, id) => {
   // A line with no quantity is left out; the others go in.
   const choice = id === "finish" ? '[data-basis-tag="Exclude"]' : '[data-basis-tag="Include"], [data-basis-tag="Custom"]';
   await (await run.basisControl(page, id, `.basis-line-tag-button:is(${choice})`)).click();
-  await idle(page);
+  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
 };
 // Presses Confirm, decides the line it went to and goes on until every line is decided.
 const walk = async (page, expected, when) => {

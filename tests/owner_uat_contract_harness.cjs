@@ -31,7 +31,10 @@ const document = { getElementById(id) {
 function noop() {}
 // The "Quote not saved" choices (#209) are covered by the rendered two-browser test.
 const quoteSaveConflict={held(){return false;},report(){return false;},offerChoices(){return false;}};
-const markOutputRowsDirty=noop,renderOutputValidationMessages=noop,renderPricingMatches=noop,renderMatchSummary=noop,syncControlStates=noop,queueQuoteSessionDraftStateSave=noop,updateQuoteBasisCard=noop,setDownloadFiles=noop;
+// A refused save (#209 row 30) is covered by the rendered saved-changes test.
+const refusedQuoteSave={waitMs(){return 0;},joined(options){return options;}};
+const QuoteSavePace = eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")");
+const markOutputRowsDirty=noop,renderOutputValidationMessages=noop,renderPricingMatches=noop,renderMatchSummary=noop,syncControlStates=noop,keepQuoteChange=noop,queueQuoteSessionDraftStateSave=noop,updateQuoteBasisCard=noop,setDownloadFiles=noop;
 const resetOutputSortModeToPricingReference=noop,updateDashboardSummary=noop,ensureDashboardCustomDateDefaults=noop,syncDashboardCustomDateRangeControls=noop,renderDashboardPageControls=noop,pruneDashboardSelection=noop;
 const renderDashboardSelectedPanel=noop,renderDashboardSelectionControls=noop,renderDashboardLoadingModal=noop;
 const GENERIC_FAILURE_MESSAGE="Synthetic failure";
@@ -120,6 +123,7 @@ if (input.mode==='reopen') {
       quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
       browserRecoveryEpoch: 0,
       blockedOutputDraftSaveOptions: null, blocked: false, quoteSaveConflict,
+      appIsBusy: () => false, refusedQuoteSave, quoteSavePace: new QuoteSavePace(),
       waitForUiPaint: () => new Promise(resolve => { releasePaint = resolve; }),
       commitActiveOutputEditor: () => c.blocked ? 'blocked' : 'unchanged', quoteSessionDraftStateCanSave: () => true,
       saveSessionState: () => {}, currentQuoteSessionDraftState: () => ({ value: c.state.value }),
@@ -238,6 +242,7 @@ if (input.mode==='reopen') {
   function carrier() {
     const writes=[],releases=[],timers=new Map();let timerId=0;
     const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
+      appIsBusy:()=>false,refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
       commitActiveOutputEditor:()=>c.blocked?'blocked':'unchanged',quoteSessionDraftStateCanSave:()=>true,saveSessionState:()=>{},
       currentQuoteSessionDraftState:()=>({value:c.state.value}),sessionFileRecordsFromDraft:()=>[],quoteSessionDraftComparisonKey:JSON.stringify,
       ensureClientQuoteSessionId:()=>c.state.quoteSessionId,safeQuoteSessionId:v=>v,quoteSessionDraftIsConfirmed:()=>false,draftFileContents:{holdsBackList:()=>false,listIsConfirmed:()=>true,listIsOwed:()=>false},
@@ -282,7 +287,7 @@ if (input.mode==='reopen') {
   const mutants={
     'queue-keeps-old-timer':['queueQuoteSessionDraftStateSave','mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options)','mergedQuoteSessionSaveOptions(null, options)'],
     'commit-saves-without-debounce':['commitOutputEditor','queueQuoteSessionDraftStateSave({ quoteGenerated: true });','saveQuoteSessionDraftState({ quoteGenerated: true });'],
-    'debounce-delay-zero':['queueQuoteSessionDraftStateSave',': 650;',': 0;'],
+    'debounce-delay-zero':['queueQuoteSessionDraftStateSave',': 650,',': 0,'],
   };
   // The product's draft-save debounce for a commit that names no delay of its own.
   const DEBOUNCE_MS=650;
@@ -305,6 +310,7 @@ if (input.mode==='reopen') {
     state:{outputRows:[],lineItems:[],quoteBasisSections:[],outputRevision:0,quoteSessionId:'synthetic-quote',basisConfirmed:true,pricingDraftVersion:'a'.repeat(64)},
     activeOutputEditor:null,blockedOutputDraftSaveOptions:null,committedOutputCurrency:'',outputRowIdentities:new WeakMap(),
     quoteSessionDraftSaveTimer:null,quoteSessionDraftSavePromise:null,browserRecoveryEpoch:0,quoteSaveConflict,Promise,JSON,
+    appIsBusy:()=>false,refusedQuoteSave,quoteSavePace:new QuoteSavePace(),
     buildPricingAuthority,normalizeOutputPricingAuthority,collectQuoteExchangeRate:()=>1,collectQuoteCurrency:()=>'SGD',quoteCommercialStateIsOwned,
     outputCatalogueBaseline,currentPricingReference,selectedPricingReferenceCurrency,pricingReferenceCatalogItem,PRICING_AUTHORITY_TRUSTED_VARIANTS,
     DEFAULT_CURRENCY_LABEL,normalizeCurrencyLabel,canonicalPricingAuthorityText,outputRowsValid,

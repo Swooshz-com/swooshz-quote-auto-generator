@@ -186,6 +186,7 @@ const basisScenario = (list) => ({ basis_chat_reply: true, raw: {
   line_items: list.map(({ id, section, text, quantity, unit, keyword }) => (
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
 } });
+const free = (page) => page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
 const revise = async (page, id, reply) => {
   await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, ...reply }));
   const at = await (await run.basisControl(page, id, "[data-basis-quantity-edit]"))
@@ -197,17 +198,18 @@ const revise = async (page, id, reply) => {
   await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 });
   await page.locator("#basisChatApplyButton").click();
   await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
-  await idle(page);
+  await free(page);
 };
+// As staff do, the next change is made without waiting for this one to be saved: a run of changes is one save.
 const changeBasis = async (page, id, { text, unit = null, tag, quantity }) => {
   if (text) await revise(page, id, { text, unit });
-  else if (tag) for (const each of [tag].flat()) { await run.tag(page, id, each); await idle(page); }
+  else if (tag) for (const each of [tag].flat()) await run.tag(page, id, each);
   else {
     await (await run.basisControl(page, id, "[data-basis-quantity-edit]")).click();
     const box = page.locator("#basisReviewSurface .basis-quantity-input").first();
     await box.fill(quantity);
     await box.press("Enter");
-    await idle(page);
+    await free(page);
   }
 };
 
@@ -331,6 +333,7 @@ async function returned() {
     assert(!wrong.length && !notice, stage + ": not only the rows X'd or deleted are out of Output", { wrong, notice });
   }
   const copyId = await duplicate(page, sourceId);
+  await run.moveTo(page, "198.51.100.1");
   const tickBack = async (on) => {
     await run.openPanel(on, "basis");
     for (const { id, tag } of back) await run.tag(on, id, tag);
@@ -412,7 +415,7 @@ const [scenario, steps] = part.startsWith("rows") ? [editedRows, rows]
 try {
   await run.start(scenario);
   await steps();
-  run.finish(result);
+  run.finish({ ...result, saves: run.saves.totals() });
 } catch (error) {
   run.fail(error);
 } finally {
