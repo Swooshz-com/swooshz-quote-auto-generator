@@ -2443,8 +2443,8 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   and never priced from that row; two lines that differ in name, detail or
   quantity never pass for one; staff offers are unchanged; a price the AI states
   is never taken; likely duplicates are in `review` with the same prices and totals.
-  Every line of the basis is in the estimate and counted, whatever its wording, unit
-  or pricing keyword; beside a priced line, the real export prints it as "Price to be
+  Every line of the basis with an id is in the estimate and counted, whatever its
+  wording, unit or pricing keyword; beside a priced line, the real export prints it as "Price to be
   discussed" or stops. The booth's own facts and notes stay out. A name in square
   brackets is printed once with its detail, so two things with the same detail are not
   flagged as a likely repeat; a quote saved before keeps its price-later receipt.
