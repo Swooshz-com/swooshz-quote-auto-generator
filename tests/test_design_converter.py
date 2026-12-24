@@ -41,7 +41,7 @@ def b64(data):
 
 def answer(kind="blend", **changes):
     """A helper answer as docs/blender-helper.md describes it."""
-    body = {"kind": kind, "blender": "5.2.5",
+    body = {"kind": kind, "blender": "5.2.6",
             "views": [{"name": name, "mime": "image/jpeg", "data": b64(JPEG)} for name in converter.VIEW_NAMES],
             "glb": b64(BOOTH_GLB),
             "facts": {"units": {"known": True, "scale_to_metres": 1.0}, "size": [6.0, 6.0, 3.0], "notes": []}}
@@ -554,7 +554,7 @@ for name in ("front", "left", "right", "top"):
         handle.write(JPEG)
 with open(os.path.join(out, "model.glb"), "wb") as handle:
     handle.write(GLB)
-facts = {"schema": "sqag.helper-facts/1", "blender": "5.2.5 LTS", "kind": kind,
+facts = {"schema": "sqag.helper-facts/1", "blender": "5.2.6 LTS", "kind": kind,
          "units": {"known": True, "scale_to_metres": 1.0}, "size": [6.0, 6.0, 3.0],
          "counts": {"objects": 1, "triangles": 12}, "objects": [], "views": ["front", "left", "right", "top"],
          "notes": []}
@@ -580,7 +580,7 @@ class RealHelperTests(unittest.TestCase):
                         f"GLB = {BOOTH_GLB!r}\n" + FAKE_BLENDER, encoding="ascii")
         fake.chmod(0o755)
         (root / "scratch").mkdir()
-        settings = service.Settings(key=KEY, blender=str(fake), blender_version="5.2.5", convert_script="/dev/null",
+        settings = service.Settings(key=KEY, blender=str(fake), blender_version="5.2.6", convert_script="/dev/null",
                                     addons="/addons", scratch=str(root / "scratch"), sweep_strays=False, **limits)
         server = service.http.server.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
         server.daemon_threads = True

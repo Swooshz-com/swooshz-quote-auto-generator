@@ -37,7 +37,7 @@ def tag_ref(name):
 
 
 def blender_listing(*patches, series="5.2", more=()):
-    """The forge's answer for the tags that start with the series, as Blender names its releases (v5.2.5)."""
+    """The forge's answer for the tags that start with the series, as Blender names its releases (v5.2.6)."""
     return json.dumps([tag_ref(f"v{series}.{patch}") for patch in patches] + list(more))
 
 
@@ -101,73 +101,73 @@ def run_check(blender, addon, issues=None, lock=LOCK):
 class UpdateCheckTests(unittest.TestCase):
     def test_reads_the_pins_from_the_real_lock(self):
         pinned = updates.Pinned.from_lock(LOCK)
-        self.assertEqual((pinned.blender, pinned.addon), ((5, 2, 5), (3, 0, 2)))
-        listings = FakeListings(blender_listing(5), addon_listing("3.0.2"))
+        self.assertEqual((pinned.blender, pinned.addon), ((5, 2, 6), (3, 0, 2)))
+        listings = FakeListings(blender_listing(6), addon_listing("3.0.2"))
         updates.check(LOCK, listings)
         self.assertEqual(listings.asked, [
             "https://projects.blender.org/api/v1/repos/blender/blender/git/refs/tags/v5.2.",
-            "https://extensions.blender.org/api/v1/extensions/?blender_version=5.2.5&platform=linux-x64",
+            "https://extensions.blender.org/api/v1/extensions/?blender_version=5.2.6&platform=linux-x64",
         ])
 
     def test_same_versions_are_quiet_and_write_nothing(self):
         issues = FakeIssues()
-        outcome, text, _ = run_check(blender_listing(4, 5), addon_listing("3.0.1", "3.0.2"), issues)
+        outcome, text, _ = run_check(blender_listing(5, 6), addon_listing("3.0.1", "3.0.2"), issues)
         self.assertEqual(outcome, "up_to_date")
         self.assertIn("Up to date.", text)
         self.assertEqual(issues.calls, [])
 
     def test_newer_blender_patch_opens_one_tracking_issue(self):
         issues = FakeIssues()
-        outcome, text, _ = run_check(blender_listing(4, 5, 6), addon_listing("3.0.2"), issues)
+        outcome, text, _ = run_check(blender_listing(5, 6, 7), addon_listing("3.0.2"), issues)
         self.assertEqual(outcome, "opened")
-        self.assertIn("Update: Blender 5.2.6 is out (pinned: 5.2.5).", text)
+        self.assertIn("Update: Blender 5.2.7 is out (pinned: 5.2.6).", text)
         (_, title), (kind, created_title, body) = issues.calls
         self.assertEqual((kind, created_title, title), ("create", updates.ISSUE_TITLE, updates.ISSUE_TITLE))
         self.assertTrue(body.startswith(updates.ISSUE_MARKER))
-        self.assertIn("- Blender 5.2.6 is out (pinned: 5.2.5).", body)
+        self.assertIn("- Blender 5.2.7 is out (pinned: 5.2.6).", body)
         self.assertIn("https://download.blender.org/release/Blender5.2/", body)
         self.assertNotIn("add-on 3.0", body)
 
     def test_a_two_digit_patch_is_newer_than_a_one_digit_one(self):
         # Long-term series reach two digits (4.2.23). As text, "5.2.9" sorts after "5.2.10".
-        pinned_at_9 = LOCK.replace("blender-5.2.5-", "blender-5.2.9-")
-        _, text, findings = run_check(blender_listing(10, 5, 9), addon_listing("3.0.2"), lock=pinned_at_9)
+        pinned_at_9 = LOCK.replace("blender-5.2.6-", "blender-5.2.9-")
+        _, text, findings = run_check(blender_listing(10, 6, 9), addon_listing("3.0.2"), lock=pinned_at_9)
         self.assertEqual(findings.updates, ["Blender 5.2.10 is out (pinned: 5.2.9)."])
         self.assertNotIn("Up to date.", text)
-        _, _, findings = run_check(blender_listing(5), addon_listing("3.0.9", "3.0.10"))
+        _, _, findings = run_check(blender_listing(6), addon_listing("3.0.9", "3.0.10"))
         self.assertEqual(findings.updates, ["The .3ds add-on 3.0.10 is out (pinned: 3.0.2)."])
 
     def test_newer_add_on_is_an_update(self):
-        _, text, findings = run_check(blender_listing(5), addon_listing("3.0.2", "3.1.0"))
+        _, text, findings = run_check(blender_listing(6), addon_listing("3.0.2", "3.1.0"))
         self.assertEqual(findings.updates, ["The .3ds add-on 3.1.0 is out (pinned: 3.0.2)."])
 
     def test_a_blocked_add_on_in_the_sites_real_shape_opens_the_issue(self):
         # The site lists the blocked add-on only in "blocklist", as an object, and leaves it out of "data".
         issues = FakeIssues()
-        outcome, text, findings = run_check(blender_listing(5), addon_listing(blocked=["autodesk_3ds_format"]),
+        outcome, text, findings = run_check(blender_listing(6), addon_listing(blocked=["autodesk_3ds_format"]),
                                             issues)
         self.assertEqual(findings.updates, ["The .3ds add-on is on the extensions site's block list."])
         self.assertEqual(outcome, "opened")
-        self.assertIn("Newest: Blender 5.2.5, .3ds add-on not listed", text)
+        self.assertIn("Newest: Blender 5.2.6, .3ds add-on not listed", text)
         self.assertIn("- The .3ds add-on is on the extensions site's block list.", issues.calls[-1][2])
         self.assertNotIn("Blocked by staff", issues.calls[-1][2])  # no listing text reaches the issue
         # Another add-on's block is not ours.
-        _, _, findings = run_check(blender_listing(5), addon_listing("3.0.2", blocked=["another_addon"]))
+        _, _, findings = run_check(blender_listing(6), addon_listing("3.0.2", blocked=["another_addon"]))
         self.assertEqual(findings.updates, [])
 
     def test_every_block_list_item_is_read(self):
         ours, other, third = "autodesk_3ds_format", "another_addon", "third_addon"
         for names in ((ours, other), (other, ours), (other, ours, third)):
             with self.subTest(names=names):
-                _, _, findings = run_check(blender_listing(5), addon_listing(blocked=names))
+                _, _, findings = run_check(blender_listing(6), addon_listing(blocked=names))
                 self.assertEqual(findings.updates, ["The .3ds add-on is on the extensions site's block list."])
-        _, _, findings = run_check(blender_listing(5), addon_listing("3.0.2", blocked=(other, third)))
+        _, _, findings = run_check(blender_listing(6), addon_listing("3.0.2", blocked=(other, third)))
         self.assertEqual(findings.updates, [])
         # An unreadable item after ours still fails: the list is not what this check knows.
         document = json.loads(addon_listing(blocked=(ours, other)))
         del document["blocklist"][1]["id"]
         with self.assertRaises(updates.CheckFailed):
-            run_check(blender_listing(5), json.dumps(document))
+            run_check(blender_listing(6), json.dumps(document))
 
     def test_unreadable_block_list_items_fail(self):
         entry = addon_entry("3.0.2")
@@ -175,36 +175,36 @@ class UpdateCheckTests(unittest.TestCase):
             with self.subTest(item=item):
                 listing = json.dumps({"version": "v1", "blocklist": [item], "data": [entry]})
                 with self.assertRaises(updates.CheckFailed):
-                    run_check(blender_listing(5), listing)
+                    run_check(blender_listing(6), listing)
 
     def test_a_pin_no_longer_listed_is_reported_not_up_to_date(self):
         # The pinned add-on 3.0.2 pulled (the site lists one version per add-on: the newest that runs).
         issues = FakeIssues()
-        outcome, text, findings = run_check(blender_listing(5), addon_listing("3.0.1"), issues)
+        outcome, text, findings = run_check(blender_listing(6), addon_listing("3.0.1"), issues)
         self.assertEqual(findings.updates, [
-            "The pinned .3ds add-on 3.0.2 is no longer listed for Blender 5.2.5; the newest listed is 3.0.1."])
+            "The pinned .3ds add-on 3.0.2 is no longer listed for Blender 5.2.6; the newest listed is 3.0.1."])
         self.assertEqual(outcome, "opened")
         self.assertNotIn("Up to date.", text)
-        # The pinned Blender 5.2.5's release tag removed.
-        outcome, text, findings = run_check(blender_listing(3, 4), addon_listing("3.0.2"), FakeIssues())
+        # The pinned Blender 5.2.6's release tag removed.
+        outcome, text, findings = run_check(blender_listing(4, 5), addon_listing("3.0.2"), FakeIssues())
         self.assertEqual(findings.updates, [
-            "The pinned Blender 5.2.5 is no longer listed; the newest listed in its series is 5.2.4."])
+            "The pinned Blender 5.2.6 is no longer listed; the newest listed in its series is 5.2.5."])
         self.assertEqual(outcome, "opened")
         self.assertNotIn("Up to date.", text)
 
     def test_open_issue_is_updated_only_when_its_text_changes_and_a_comment_says_so(self):
-        _, _, findings = run_check(blender_listing(6), addon_listing(blocked=["autodesk_3ds_format"]))
+        _, _, findings = run_check(blender_listing(7), addon_listing(blocked=["autodesk_3ds_format"]))
         body = findings.issue_body()
         same = FakeIssues(existing=(812, body.replace("\n", "\r\n")))  # GitHub may hand the body back with CRLF
         self.assertEqual(updates.report(findings, same, io.StringIO()), "unchanged")
         self.assertEqual([call[0] for call in same.calls], ["find"])
-        older = FakeIssues(existing=(812, updates.ISSUE_MARKER + "\nBlender 5.2.6 was out.\n"))
+        older = FakeIssues(existing=(812, updates.ISSUE_MARKER + "\nBlender 5.2.7 was out.\n"))
         self.assertEqual(updates.report(findings, older, io.StringIO()), "updated")
         # The comment goes first: if the edit then fails, next week's run tells watchers again, never not at all.
         self.assertEqual([call[0] for call in older.calls], ["find", "comment", "update"])
         (_, number, comment), update = older.calls[1:]
         self.assertEqual(number, 812)
-        self.assertIn("- Blender 5.2.6 is out (pinned: 5.2.5).", comment)
+        self.assertIn("- Blender 5.2.7 is out (pinned: 5.2.6).", comment)
         self.assertIn("- The .3ds add-on is on the extensions site's block list.", comment)
         self.assertLess(len(comment), len(body))
         self.assertEqual(update, ("update", 812, body))
@@ -212,9 +212,9 @@ class UpdateCheckTests(unittest.TestCase):
     def test_the_issue_title_fits_every_case(self):
         # One title for all: a newer version, a blocked add-on and a pin no longer listed.
         self.assertEqual(updates.ISSUE_TITLE, "Blender helper: pinned Blender or .3ds add-on needs attention")
-        cases = ((blender_listing(6), addon_listing("3.0.2")), (blender_listing(5), addon_listing("3.1.0")),
-                 (blender_listing(5), addon_listing(blocked=["autodesk_3ds_format"])),
-                 (blender_listing(4), addon_listing("3.0.1")))
+        cases = ((blender_listing(7), addon_listing("3.0.2")), (blender_listing(6), addon_listing("3.1.0")),
+                 (blender_listing(6), addon_listing(blocked=["autodesk_3ds_format"])),
+                 (blender_listing(5), addon_listing("3.0.1")))
         for blender, addon in cases:
             issues = FakeIssues()
             _, _, findings = run_check(blender, addon, issues)
@@ -222,10 +222,10 @@ class UpdateCheckTests(unittest.TestCase):
                 self.assertEqual(issues.calls[-1][:2], ("create", updates.ISSUE_TITLE))
 
     def test_other_series_and_odd_names_are_ignored(self):
-        listing = blender_listing(5, more=[tag_ref(name) for name in (
+        listing = blender_listing(6, more=[tag_ref(name) for name in (
             "v5.3.0", "v15.2.7", "v5.2.99999", "v5.2.7-rc1", "v5.2.8.1", "v5.2", "5.2.9", "v5.2.9\n")])
         _, _, findings = run_check(listing, addon_listing("3.0.2"))
-        self.assertEqual(findings.newest_blender, (5, 2, 5))
+        self.assertEqual(findings.newest_blender, (5, 2, 6))
         self.assertEqual(findings.updates, [])
 
     def test_anything_unreadable_fails_and_is_never_up_to_date(self):
@@ -236,14 +236,14 @@ class UpdateCheckTests(unittest.TestCase):
             "no tags": ("[]", addon_listing("3.0.2")),
             "tags not JSON": ("<html>Just a moment...</html>", addon_listing("3.0.2")),
             "tags wrong shape": (json.dumps({"message": "not found"}), addon_listing("3.0.2")),
-            "a tag without a name": (blender_listing(5, more=[{"object": {}}]), addon_listing("3.0.2")),
-            "a tag that is not an object": (blender_listing(5, more=["refs/tags/v5.2.6"]), addon_listing("3.0.2")),
-            "extensions not JSON": (blender_listing(5), "<html>maintenance</html>"),
-            "extensions wrong shape": (blender_listing(5), json.dumps({"data": "x", "blocklist": []})),
-            "no blocklist": (blender_listing(5), json.dumps({"data": [addon_entry("3.0.2")]})),
-            "add-on not listed": (blender_listing(5), addon_listing()),
-            "odd add-on version": (blender_listing(5), addon_listing("3.0.2", "3.1")),
-            "add-on unreachable": (blender_listing(5), updates.CheckFailed("could not read (TimeoutError)")),
+            "a tag without a name": (blender_listing(6, more=[{"object": {}}]), addon_listing("3.0.2")),
+            "a tag that is not an object": (blender_listing(6, more=["refs/tags/v5.2.7"]), addon_listing("3.0.2")),
+            "extensions not JSON": (blender_listing(6), "<html>maintenance</html>"),
+            "extensions wrong shape": (blender_listing(6), json.dumps({"data": "x", "blocklist": []})),
+            "no blocklist": (blender_listing(6), json.dumps({"data": [addon_entry("3.0.2")]})),
+            "add-on not listed": (blender_listing(6), addon_listing()),
+            "odd add-on version": (blender_listing(6), addon_listing("3.0.2", "3.1")),
+            "add-on unreachable": (blender_listing(6), updates.CheckFailed("could not read (TimeoutError)")),
         }
         for name, (blender, addon) in cases.items():
             with self.subTest(name):
@@ -269,7 +269,7 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual(issues.calls, [])
 
     def test_main_touches_the_issue_only_with_the_flag(self):
-        listings = FakeListings(blender_listing(6), addon_listing("3.0.2"))
+        listings = FakeListings(blender_listing(7), addon_listing("3.0.2"))
         issues = FakeIssues()
         original, sys.stdout = sys.stdout, io.StringIO()
         try:
@@ -328,7 +328,7 @@ class FakeWeb(urllib.request.HTTPSHandler):
 
 
 class WebReaderTests(unittest.TestCase):
-    URL = "https://extensions.blender.org/api/v1/extensions/?blender_version=5.2.5&platform=linux-x64"
+    URL = "https://extensions.blender.org/api/v1/extensions/?blender_version=5.2.6&platform=linux-x64"
 
     def read(self, answers, url=URL):
         self.web = FakeWeb(answers)
@@ -370,7 +370,7 @@ class WebReaderTests(unittest.TestCase):
 
     def test_a_connection_lost_partway_through_the_answer_is_a_failed_check(self):
         tags = updates.BLENDER_LISTING.format(major=5, minor=2)
-        first_bytes = blender_listing(4, 5).encode("utf-8")[:200]
+        first_bytes = blender_listing(5, 6).encode("utf-8")[:200]
         for error in (ConnectionResetError("gone"), TimeoutError("slow"), http.client.IncompleteRead(b"", 900)):
             name = type(error).__name__
             with self.subTest(name):
@@ -442,7 +442,7 @@ class GitHubIssuesTests(unittest.TestCase):
                                         (old, [(0, ""), (1, "")], "edit")):
             with self.subTest(verb=verb):
                 calls, run = self.recorder([(0, json.dumps(existing)), *answers])
-                listings = FakeListings(blender_listing(6), addon_listing("3.0.2"))
+                listings = FakeListings(blender_listing(7), addon_listing("3.0.2"))
                 stderr = io.StringIO()
                 original = sys.stdout, sys.stderr
                 sys.stdout, sys.stderr = io.StringIO(), stderr
