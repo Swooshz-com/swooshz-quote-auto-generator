@@ -43387,7 +43387,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(webapp, "pricing_references_root", return_value=Path(tmp)):
-                webapp.save_pricing_reference_pack(reference)
+                edit_payload["save_revision"] = webapp.save_pricing_reference_pack(reference)["_save_revision"]
                 with mock_pricing_metadata_enrichment():
                     with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                         with LocalRunnerServer() as runner:

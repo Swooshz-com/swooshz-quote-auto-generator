@@ -306,6 +306,7 @@ try {
   // Company profiles: the same on Quote Company, field by field.
   if (!only || only.startsWith("profile")) {
     const PROFILES = "/api/settings/profiles";
+    await run.seedDatabase();
     const [one, two] = [new ProfileEditor(await run.signedInPage({ address: "198.51.100.4" })), new ProfileEditor(await run.signedInPage({ address: "198.51.100.5" }))];
     await one.openQuoteCompany();
     await two.openQuoteCompany();
