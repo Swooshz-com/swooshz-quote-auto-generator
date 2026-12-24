@@ -669,7 +669,9 @@ def with_an_id_on_every_line(basis: dict[str, Any]) -> dict[str, Any]:
     """The drafted basis with an id on each sized line the analysis gave none, so its row in the estimate can name it.
 
     The server's own booth-size reminders have no id either, but no size; they stay as they are."""
-    sections = basis.get("quote_basis_sections") or []
+    sections = basis.get("quote_basis_sections")
+    if not sections:
+        return basis
     taken = {str(line.get(key)) for section in sections for line in section.get("lines") or []
              for key in ("id", "source_line_item_id") if line.get(key)}
     free = (line_id for number in itertools.count(1) if (line_id := f"line-{number}") not in taken)
