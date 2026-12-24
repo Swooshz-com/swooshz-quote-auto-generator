@@ -257,23 +257,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      On the branch only, run `GRANT sqag_migrator TO neondb_owner`, then
      `ALTER TABLE ... OWNER TO sqag_migrator` for each `sqag_` table and
      `ALTER FUNCTION ... OWNER TO sqag_migrator` for each `sqag_` function,
-     then `REVOKE sqag_migrator FROM neondb_owner`.
-   - It also lacks the rights live has on the database itself, and the
-     post-apply check in step 5 refuses that. After the guard below has passed
-     on the branch, run these five as `neondb_owner`, on the branch only, with
-     the branch's own database name:
-
-     ```sql
-     REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC;
-     REVOKE ALL ON DATABASE <database> FROM neon_superuser;
-     GRANT CONNECT ON DATABASE <database> TO sqag_runtime;
-     GRANT CONNECT ON DATABASE <database> TO sqag_migrator;
-     GRANT CONNECT ON DATABASE <database> TO sqag_maintenance;
-     ```
-
-     Record the database's access list (`datacl` in `pg_database`) before and
-     after. The owner's standing OK (INT-SQAG-202612240024 on #260) covers
-     these five on a release's own rehearsal branch and nothing wider.
+     then `REVOKE sqag_migrator FROM neondb_owner`. Table, function and schema
+     grants already match live; the database's own do not.
    - **Production-branch guard**, before the first write to the branch. Hold
      the branch's URL in this session only, never in a file or the chat. The
      guard checks the branch with Neon's API when `NEONDB_SWOOSHZ_SQAG_API_KEY`
@@ -299,6 +284,46 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      The result (under 12 hours old) is the `--guard-result` of every
      `scripts/rehearsal_database_url.py` step on this branch. Run the guard
      again if the branch's URL changes.
+   - Once the guard has passed, give this schema-only branch live's rights on
+     the database itself, or the post-apply check in step 5 fails. Run this as
+     `neondb_owner` on the app's database, on the rehearsal branch only. The
+     owner's standing OK (INT-SQAG-202612240024 on #260) covers exactly these
+     five on a release's own rehearsal branch and nothing wider:
+
+     ```sql
+     DO $$
+     DECLARE
+       right_to_set text;
+     BEGIN
+       FOREACH right_to_set IN ARRAY ARRAY[
+         'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC',
+         'REVOKE ALL ON DATABASE %I FROM neon_superuser',
+         'GRANT CONNECT ON DATABASE %I TO sqag_runtime',
+         'GRANT CONNECT ON DATABASE %I TO sqag_migrator',
+         'GRANT CONNECT ON DATABASE %I TO sqag_maintenance'
+       ] LOOP
+         EXECUTE format(right_to_set, current_database());
+       END LOOP;
+     END
+     $$;
+     ```
+
+     Read the rights back and record them. Require `CONNECT` alone for
+     `PUBLIC`, `sqag_runtime`, `sqag_migrator` and `sqag_maintenance`,
+     `CONNECT, CREATE, TEMPORARY` for `neondb_owner`, and no other row:
+
+     ```sql
+     SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE role.rolname END AS who,
+            string_agg(acl.privilege_type, ', ' ORDER BY acl.privilege_type) AS rights
+     FROM pg_database AS db
+     CROSS JOIN LATERAL aclexplode(db.datacl) AS acl
+     LEFT JOIN pg_roles AS role ON role.oid = acl.grantee
+     WHERE db.datname = current_database()
+     GROUP BY 1
+     ORDER BY 1;
+     ```
+
+     A branch with data (step 8) brings these rights with it: set none there.
    - Before the role password reset, check that the migrator URL you hold is
      the guarded branch's, with the guard only (`--step check`). Then reset
      the roles' passwords on the branch the result names: its `branch_id`,
@@ -429,11 +454,23 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    makes a new quote to XLSX and PDF, validates both, checks the PDF uses only
    the release fonts (Carlito and Liberation Sans), runs AI image analysis on
    the repository's drawn booth (`scripts/lib/live-run-booth.svg`) and captures
-   the served `app.js`. That picture shows a whole booth, so an analysis the
-   app refuses is a real fault: find its cause before any rerun. The check
-   refuses to start the analysis if the run could pass the cap, and an analysis
-   whose cost the app does not report stops every later paid call. `--no-ai` (without the AI
-   flags) skips the paid call on a rerun.
+   the served `app.js`. It refuses to start the analysis if the run could pass
+   the cap, and an analysis whose cost the app does not report stops every
+   later paid call. `--no-ai` (without the AI flags) skips the paid call on a
+   rerun.
+
+   When the analysis step fails, its `ai_answer` in `verify.json` says why, and
+   `error_reference` finds the matching server log entry:
+
+   | `ai_answer` | What it means |
+   |---|---|
+   | `nothing_to_quote` | The AI answered that the picture shows nothing to quote. |
+   | `not_usable` | The AI call failed, or its answer could not be used. |
+   | `not_an_ai_answer` | The app refused the job for another reason, or no result came in time. |
+
+   The step never pays for a second try by itself. Read the log entry first,
+   then run it once more only if the owner's recorded paid-AI OK still covers
+   it. A second failure, of any kind, holds promotion.
 
 7. **Rollback drill.** Set `REHEARSAL_IMAGE_ID` back to the current image,
    redeploy and run the reopen profile with `--db-guard $guard` (result

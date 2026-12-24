@@ -62,7 +62,7 @@
       "project": "swooshz-sqag",
       "branch_type": "schema-only, parent is live's default branch",
       "lifetime": "per_run",
-      "created_by": "Operator on the laptop with Neon access. Right after creating it, copy live's public.sqag_schema_migrations rows (sequence_no, migration_id, checksum_sha256, applied_at only) into the branch. A schema-only branch leaves the sqag_ tables and functions owned by neondb_owner, so on the branch only run GRANT sqag_migrator TO neondb_owner, ALTER ... OWNER TO sqag_migrator on each sqag_ table and function, then REVOKE sqag_migrator FROM neondb_owner. After the production-branch guard has passed, give the branch the five database rights that step 3 of the doc lists. Then reset the passwords of the roles on the rehearsal-<run id> branch, named by its branch id, so no live password is used. Never reset a password on the default branch.",
+      "created_by": "Operator on the laptop with Neon access. Right after creating it, copy live's public.sqag_schema_migrations rows (sequence_no, migration_id, checksum_sha256, applied_at only) into the branch. A schema-only branch leaves the sqag_ tables and functions owned by neondb_owner, so on the branch only run GRANT sqag_migrator TO neondb_owner, ALTER ... OWNER TO sqag_migrator on each sqag_ table and function, then REVOKE sqag_migrator FROM neondb_owner. After the production-branch guard has passed, run the database rights block of the doc's step 3 as neondb_owner, on this branch only: REVOKE TEMPORARY from PUBLIC, REVOKE ALL from neon_superuser, GRANT CONNECT to sqag_runtime, sqag_migrator and sqag_maintenance. Then reset the passwords of the roles on the rehearsal-<run id> branch, named by its branch id, so no live password is used. Never reset a password on the default branch.",
       "delete": "Delete the rehearsal-<run id> branch in the swooshz-sqag project. Never delete a branch whose name does not start with rehearsal-."
     },
     {
@@ -72,7 +72,7 @@
       "project": "swooshz-sqag",
       "branch_type": "with data, parent is live's default branch at a recorded time",
       "lifetime": "per_run",
-      "created_by": "Operator on the laptop with Neon access, in step 8 before live switches: a branch of live's default branch WITH data at a recorded time (record it). Its rows, migration ledger and owners match live, so no ledger copy or owner change is needed. Then reset the passwords of the roles on the rehearsal-copy-<run id> branch, named by its branch id, so no live password is used. Never reset a password on the default branch. Apply the candidate's pending migrations on this branch only, as step 5 does on the rehearsal branch.",
+      "created_by": "Operator on the laptop with Neon access, in step 8 before live switches: a branch of live's default branch WITH data at a recorded time (record it). Its rows, migration ledger and owners match live, so no ledger copy or owner change is needed. Its database rights come with the data, so set none. Then reset the passwords of the roles on the rehearsal-copy-<run id> branch, named by its branch id, so no live password is used. Never reset a password on the default branch. Apply the candidate's pending migrations on this branch only, as step 5 does on the rehearsal branch.",
       "delete": "Delete the rehearsal-copy-<run id> branch in the swooshz-sqag project in step 9, with the copy service, after the live deploy or when the owner abandons the candidate. Never delete a branch whose name does not start with rehearsal-."
     },
     {
