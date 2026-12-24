@@ -18,7 +18,7 @@ from unittest import mock
 from urllib.parse import quote
 
 from tests import test_runtime_privilege_contract as runtime
-from tests.test_webapp import highly_compressible_rgb_png, test_temp_root, with_required_pricing_metadata
+from tests.test_webapp import delete_opened_pricing_reference, highly_compressible_rgb_png, test_temp_root, with_required_pricing_metadata
 from webapp import server
 
 
@@ -453,7 +453,7 @@ class PricingReferenceStorageCases:
                 second.save_pricing_reference(winner)
                 assert_conflict(edited)
                 winner_snapshot = first.pricing_reference_save_snapshot(REFERENCE_ID, "company")
-                self.assertTrue(second.delete_pricing_reference(REFERENCE_ID))
+                self.assertTrue(delete_opened_pricing_reference(second, REFERENCE_ID))
                 assert_conflict(winner_snapshot)
                 second.save_pricing_reference(winner)
                 assert_conflict(winner_snapshot)
@@ -682,7 +682,7 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
         catalogue = root / "damaged-pack" / "pricing-catalog.json"
         catalogue.write_text('{"items": [', encoding="utf-8")
         damaged_bytes = catalogue.read_bytes()
-        self.assertTrue(server.delete_pricing_reference_pack("deleted-pack"))
+        self.assertTrue(delete_opened_pricing_reference(server.LocalSqagStorage(), "deleted-pack"))
         # A confirmed delete leaves nothing to recover, so the id stops being a listing candidate.
         self.assertNotIn("deleted-pack", server.LocalPricingReferenceStore.transaction_ids(root))
         (root / ".locks" / "_deleted-pack").unlink()

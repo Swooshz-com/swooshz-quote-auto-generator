@@ -244,7 +244,7 @@ class ServerNamesTheReasonTest(unittest.TestCase):
 
     def test_a_default_pricing_reference_says_it_cannot_be_deleted(self):
         with mock.patch.object(server, "DEFAULT_PRICING_REFERENCE_ID", "synthetic-default"), self.assertRaises(server.SettingsRefusal) as caught:
-            server.delete_pricing_reference_pack("synthetic-default")
+            server.delete_pricing_reference_pack("synthetic-default", save_revision=None)
         self.assertEqual(server.settings_refusal_answer(caught.exception)["reason"], "pricing_reference_is_default")
 
     def test_a_logo_the_server_refuses_carries_its_reason(self):

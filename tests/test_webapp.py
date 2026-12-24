@@ -902,6 +902,12 @@ def workspace_pricing_reference(reference_id: str = "workspace-pricing") -> dict
     })
 
 
+def delete_opened_pricing_reference(storage, reference_id: str) -> bool:
+    """Delete a pack as an admin whose editor holds its newest version."""
+    _, save_revision = storage.admin_pricing_reference_detail(reference_id)
+    return storage.delete_pricing_reference(reference_id, save_revision=save_revision)
+
+
 def payload_with_workspace_pricing(reference_id: str = "workspace-pricing") -> dict:
     payload = valid_payload()
     payload["pricing_reference_id"] = reference_id
@@ -35814,7 +35820,7 @@ main().catch((error) => {
                 webapp.apply_sqag_storage_migrations(database_url)
                 storage = webapp.app_storage_for_auth_session(platform_session)
                 storage.save_pricing_reference(workspace_pricing_reference("deleted-pricing"))
-                self.assertTrue(storage.delete_pricing_reference("deleted-pricing"))
+                self.assertTrue(delete_opened_pricing_reference(storage, "deleted-pricing"))
 
                 self.assertEqual(storage.list_pricing_references(), [])
                 self.assertIsNone(storage.pricing_reference_detail("deleted-pricing"))
@@ -36074,7 +36080,7 @@ main().catch((error) => {
                 })],
             }))
             storage.delete_profile("snapshot-profile", revision=storage.list_company_profiles()[0]["revision"])
-            storage.delete_pricing_reference("snapshot-pricing")
+            delete_opened_pricing_reference(storage, "snapshot-pricing")
             fetched = storage.get_quote_session("quote-snapshot", include_draft_state=True)
 
             with storage.connection() as connection:
@@ -36737,7 +36743,7 @@ main().catch((error) => {
             }
             edited = storage.create_or_update_quote_session(edit_payload)
             storage.save_profile(webapp.normalize_profile_payload({"id": "stale-profile", "label": "Renamed Current Profile"}), revision=storage.list_company_profiles()[0]["revision"])
-            storage.delete_pricing_reference("stale-pricing")
+            delete_opened_pricing_reference(storage, "stale-pricing")
             fetched = storage.get_quote_session("quote-db-stale", include_draft_state=True)
             artifact = storage.quote_session_export_artifact("quote-db-stale", "xlsx")
             pdf_artifact = storage.quote_session_export_artifact("quote-db-stale", "pdf")
@@ -37239,9 +37245,7 @@ main().catch((error) => {
             results, first_event = self._run_object_delete_save_race(
                 delete_storage=delete_storage,
                 save_storage=save_storage,
-                delete_operation=lambda: delete_storage.delete_pricing_reference(
-                    reference_id
-                ),
+                delete_operation=lambda: delete_opened_pricing_reference(delete_storage, reference_id),
                 save_operation=lambda: save_storage.save_pricing_reference(
                     pricing('Replacement Concurrent Pricing', b'replacement')
                 ),
@@ -38264,7 +38268,7 @@ main().catch((error) => {
             )
 
             self.assertTrue(storage.delete_profile("reusable-profile-id", revision=storage.list_company_profiles()[0]["revision"]))
-            self.assertTrue(storage.delete_pricing_reference("reusable-pricing-id"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "reusable-pricing-id"))
             with self.assertRaises(webapp.SqagStorageAccessError) as deleted:
                 storage.save_profile(webapp.normalize_profile_payload({
                     "id": "reusable-profile-id",
@@ -38359,7 +38363,7 @@ main().catch((error) => {
             with self.assertRaises(webapp.SqagStorageAccessError) as profile_delete:
                 storage.delete_profile("protected-profile", revision=storage.list_company_profiles()[0]["revision"])
             with self.assertRaises(webapp.SqagStorageAccessError) as pricing_delete:
-                storage.delete_pricing_reference("protected-pricing")
+                delete_opened_pricing_reference(storage, "protected-pricing")
             with self.assertRaises(webapp.SqagStorageAccessError) as profile_replace:
                 storage.save_profile(webapp.normalize_profile_payload({
                     "id": "protected-profile",
@@ -38427,7 +38431,7 @@ main().catch((error) => {
             }))
 
             with self.assertRaises(webapp.SqagStorageAccessError):
-                storage.delete_pricing_reference("partial-delete-pricing")
+                delete_opened_pricing_reference(storage, "partial-delete-pricing")
             reference_after_failure = storage.pricing_reference_detail("partial-delete-pricing", source="company")
             with sqlite3.connect(db_path) as connection:
                 rows_after_failure = connection.execute(
@@ -38436,7 +38440,7 @@ main().catch((error) => {
                     ("workspace-object-partial-delete", "partial-delete-pricing"),
                 ).fetchall()
 
-            self.assertTrue(storage.delete_pricing_reference("partial-delete-pricing"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "partial-delete-pricing"))
             reference_after_retry = storage.pricing_reference_detail("partial-delete-pricing", source="company")
 
         self.assertIsNotNone(reference_after_failure)
@@ -39609,7 +39613,7 @@ main().catch((error) => {
                 ),
                 self.assertRaises(webapp.SqagStorageAccessError) as raised,
             ):
-                storage.delete_pricing_reference("partial-tombstone-pricing")
+                delete_opened_pricing_reference(storage, "partial-tombstone-pricing")
 
             with storage.connection() as connection:
                 rows_after_failure = connection.execute(
@@ -39627,7 +39631,7 @@ main().catch((error) => {
             )
             objects_after_failure = copy.deepcopy(backend._objects)
             deletes_before_retry = list(backend.deleted_kinds)
-            retry = storage.delete_pricing_reference("partial-tombstone-pricing")
+            retry = delete_opened_pricing_reference(storage, "partial-tombstone-pricing")
 
         self.assertEqual(raised.exception.status, 503)
         self.assertIsNotNone(owner_after_failure)
@@ -40892,7 +40896,7 @@ main().catch((error) => {
             mock.patch.object(storage, "_quote_session_editable_by_current_user", return_value=True),
         ):
             self.assertTrue(storage.delete_profile("postgres-object-profile", revision=storage.list_company_profiles()[0]["revision"]))
-            self.assertTrue(storage.delete_pricing_reference("postgres-object-pricing"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "postgres-object-pricing"))
             self.assertTrue(storage.delete_quote_session("quote-object-postgres-delete"))
 
         executed_sql = " ".join(sql.lower() for sql, _params in connection.queries)
@@ -40947,7 +40951,7 @@ main().catch((error) => {
             )
 
             self.assertTrue(storage.delete_profile("reusable-database-profile", revision=storage.list_company_profiles()[0]["revision"]))
-            self.assertTrue(storage.delete_pricing_reference("reusable-database-pricing"))
+            self.assertTrue(delete_opened_pricing_reference(storage, "reusable-database-pricing"))
             self.assertTrue(storage.delete_quote_session(quote_session["session_id"]))
             with self.assertRaises(webapp.SqagStorageAccessError) as deleted:
                 storage.save_profile(webapp.normalize_profile_payload({
@@ -42787,6 +42791,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         data=json.dumps({
                             **pricing_reference(30, width=3), "id": reference_id, "source": "local",
                             "update_existing": editing, "editing_reference_id": reference_id if editing else "",
+                            "save_revision": store.read()[1],
                         }).encode("utf-8"),
                         headers={"Content-Type": "application/json", session["csrf_header"]: session["csrf_token"]},
                         method="POST",
@@ -42857,6 +42862,11 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 session = json.load(response)
             host, port = runner.server.server_address
 
+            def opened(reference_id, source):
+                status, answer = request("GET", f"/{reference_id}?source={source}")
+                self.assertEqual(status, 200, answer)
+                return {"save_revision": answer["save_revision"]}
+
             def request(method, suffix="", body=None):
                 connection = http.client.HTTPConnection(host, port, timeout=12)
                 try:
@@ -42899,7 +42909,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                             "match_terms": ["synthetic panel"], "object_families": ["synthetic_panel"],
                         }]})
 
-                    older_payload = payload(reference_id, 20, update=update, source=source)
+                    version = opened(reference_id, source) if update else {}
+                    older_payload = {**payload(reference_id, 20, update=update, source=source), **version}
                     with (
                         mock.patch.object(webapp.urllib.request, "urlopen", side_effect=provider_reply) as send,
                         ThreadPoolExecutor(max_workers=1) as pool,
@@ -42908,13 +42919,13 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                         try:
                             self.assertTrue(started.wait(5), "First pricing save never reached enrichment")
                             if change in {"delete", "recreate"}:
-                                status, result = request("DELETE", f"/{reference_id}?source=local")
+                                status, result = request(
+                                    "DELETE", f"/{reference_id}?source=local&save_revision=" + urllib.parse.quote(version["save_revision"], safe=""))
                                 self.assertEqual(status, 200, result)
                             if change == "recreate":
                                 webapp.save_pricing_reference_pack(initial_reference)
                             if change == "save":
-                                winner = payload(reference_id, 30, update=update and source == "local",
-                                                 image_width=3)
+                                winner = {**payload(reference_id, 30, update=update and source == "local", image_width=3), **version}
                                 status, result = request("POST", "", winner)
                                 self.assertEqual(status, 200, result)
                                 self.assertEqual(result["status"], "saved")
@@ -43460,8 +43471,9 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 with mock.patch.dict(os.environ, {"APP_MODE": "local", "USER_TYPE": "admin"}, clear=False):
                     with LocalRunnerServer() as runner:
                         session = json.loads(urllib.request.urlopen(f"{runner.base_url}/api/session", timeout=LOCAL_READ_LIMIT_SECONDS).read().decode("utf-8"))
+                        save_revision = webapp.LocalPricingReferenceStore("delete-me-ref").read()[1]
                         request = urllib.request.Request(
-                            f"{runner.base_url}/api/settings/pricing-references/delete-me-ref?source=local",
+                            f"{runner.base_url}/api/settings/pricing-references/delete-me-ref?source=local&save_revision={urllib.parse.quote(save_revision, safe='')}",
                             headers={session["csrf_header"]: session["csrf_token"]},
                             method="DELETE",
                         )
@@ -43475,7 +43487,7 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
 
     def test_pricing_reference_delete_blocks_default_pack(self):
         with self.assertRaisesRegex(ValueError, "Default pricing references cannot be deleted"):
-            webapp.delete_pricing_reference_pack(webapp.DEFAULT_PRICING_REFERENCE_ID)
+            webapp.delete_pricing_reference_pack(webapp.DEFAULT_PRICING_REFERENCE_ID, save_revision=None)
 
     def test_default_pricing_reference_prefers_profile_default_over_alphabetical_pack(self):
         with tempfile.TemporaryDirectory() as tmp:
