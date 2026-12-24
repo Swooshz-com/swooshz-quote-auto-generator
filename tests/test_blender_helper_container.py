@@ -232,7 +232,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
                 status, answer = self.convert(self.helper, kind, self.fixture(fixture))
                 self.assertEqual(status, 200, answer)
                 self.measurements[fixture] = answer["stats"]
-                self.assertEqual(answer["blender"], "5.2.5")
+                self.assertEqual(answer["blender"], "5.2.6")
                 self.assertEqual([view["name"] for view in answer["views"]], ["front", "left", "right", "top"])
                 for view in answer["views"]:
                     picture = base64.b64decode(view["data"])
