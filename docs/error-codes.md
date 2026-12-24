@@ -252,6 +252,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead.` | 1 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
+| `... is now in ..., so ... typed in Output for ... no longer .... Confirm again to go on, then enter ... in Output.` | 1 | Shown with NEEDS_INPUT where Confirm says it |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.` | 1 | Its code is added where it is shown |
 | `The pricing selection could not be saved. Reopen the saved quote and try again.` | 1 | Its code is added where it is shown |

@@ -811,7 +811,7 @@ const scenarios = {
   // a refresh. Nothing else happens: its totals, its Excel and its saved state stay as they are. A tax staff typed, the same
   // tax, and another user's quote opened for reading say nothing (#209).
   "opened-after-tax-change": {
-    seconds: 40, // 27 at the slowest of its first four CI runs, 9 for the read that gets no answer, and room for a slow one
+    seconds: 39, // 27 at the slowest of its first four CI runs, 9 for the read that gets no answer, and room for a slow one
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"], MANAGEMENT, WASTE],
