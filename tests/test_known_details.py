@@ -25,6 +25,7 @@ webapp = existing.webapp
 # Words kept beside a catalogue name whatever they say: the draft passes the real check (`keeps_catalog_match`).
 ANY_MATCH = lambda _text: True  # noqa: E731
 CARPET = "synthetic-floors-synthetic-carpet-tile"
+COVER = "synthetic-floors-synthetic-reusable-floor-cover"
 GRAPHIC = "synthetic-graphics-synthetic-printed-wall-graphic"
 
 # Every G2 reproduction for #393 (round 1 store f6ca386, round 2 store 6374e37): the booth is
@@ -1129,7 +1130,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
             data["items"].append({**carpet, "id": key, "description": name, "aliases": [name], "match_terms": terms,
                                   "object_families": [family], "remarks": [], "visual_references": [], "item_order": 90 + order})
         catalogue.write_text(json.dumps(data), encoding="utf-8")
-        deck, cover = "synthetic-floors-synthetic-raised-deck-panel", "synthetic-floors-synthetic-reusable-floor-cover"
+        deck, cover = "synthetic-floors-synthetic-raised-deck-panel", COVER
         for text, keyword, row_text, name, before, after, price in (
                 ("(72 sqm) needle punch carpet on raised platform", "npc", "needle punch carpet", "needle punch carpet", "", "", 14.40),
                 ("Full floor 8m x 9m needle punch carpet on raised platform, grey", "npc", "needle punch carpet", "needle punch carpet", "", "", 14.40),
@@ -1336,26 +1337,28 @@ class KnownDetailsDraftTest(unittest.TestCase):
         # item's name that starts with "sqm" hid those words, so Apply matched the line and priced it.
         # The row may say only the item's name, also as the only one of the two that gives the item. A line without a quantity
         # takes the row's. A row that repeats the line's words refused the item before too, and keeps its own section.
-        text = "Full floor {} synthetic carpet tile on raised deck"
-        for quantity, line_item, row_text in ((72, CARPET, None), (72, "", None), ("", CARPET, None), (72, CARPET, text)):
+        tile, cover = "Full floor {} synthetic carpet tile on raised deck", "Full floor {} synthetic reusable floor cover on raised deck"
+        for quantity, line_item, text, own_size, row_item in (
+                (72, CARPET, tile, "8m x 9m", ""), (72, "", tile, "8m x 9m", ""), ("", CARPET, tile, "8m x 9m", ""),
+                (72, COVER, cover, "8m x 9m W x D", COVER)):
             said = {}
             for size, staff in (("96 sqm", staff_reply(area=96)), ("8m x 12m", staff_reply(width=8, depth=12))):
                 reply = self.fake_ai({"booth_width": 8, "booth_depth": 9, "staff_booth_size": staff}, carpet_quantity=72)
                 reply["quote_basis_sections"][0]["lines"][0].update(
-                    text=text.format("8m x 9m"), quantity=quantity, unit="sqm" if quantity else "", pricing_keyword=line_item)
-                if row_text:
-                    reply["line_items"][0]["description"] = row_text.format("8m x 9m")
+                    text=text.format(own_size), quantity=quantity, unit="sqm" if quantity else "", pricing_keyword=line_item)
+                if row_item:
+                    reply["line_items"][0].update(description=text.format(own_size), pricing_keyword=row_item)
                 result, _prompt = self.run_draft(self.payload(f"Booth is {size}"), reply)
-                for draft, area, written in ((result, 72, "8m x 9m"), (result["known_details_size_proposal"]["applied"], 96, size)):
+                for draft, area, written in ((result, 72, own_size), (result["known_details_size_proposal"]["applied"], 96, size)):
                     said[written] = [(entry["section"], entry.get("category_order"), entry.get("item_order")) for entry in draft["line_items"]]
-                    with self.subTest(quantity=quantity, line_item=line_item, row_text=row_text, written=written):
+                    with self.subTest(quantity=quantity, line_item=line_item, text=text, written=written):
                         line = next(line for line in self.basis_lines(draft) if line.get("id") == "carpet")
                         row = next(row for row in draft["line_items"] if row["source_basis_line_id"] == "carpet")
                         self.assertEqual((line["text"], row["description"]), (text.format(written),) * 2)
                         self.assertEqual((row["quantity"], row["status"], row.get("pricing_keyword") or "", row.get("catalog_unit_price"),
                                           line.get("pricing_keyword")), (area, "unmatched", "", None, None))
-            with self.subTest(quantity=quantity, line_item=line_item, row_text=row_text, check="section and order"):
-                self.assertEqual((said["96 sqm"], said["8m x 12m"]), (said["8m x 9m"],) * 2)
+            with self.subTest(quantity=quantity, line_item=line_item, text=text, check="section and order"):
+                self.assertEqual((said["96 sqm"], said["8m x 12m"]), (said[own_size],) * 2)
 
     def test_a_matched_line_keeps_the_words_only_its_whole_text_can_show(self):
         # Row 20, second form: "with ramp at 2 sides" alone refuses the item and the whole line does not, so the whole line shows.
