@@ -179,6 +179,18 @@ class StandardServiceRowsTest(unittest.TestCase):
         self.assertEqual(self.line_ids(step), ["wall", PM, WASTE])
         self.assertEqual([item["source_basis_line_id"] for item in step["line_items"]], ["wall", PM, WASTE])
 
+    def test_a_price_list_s_own_row_for_exactly_the_service_still_gives_way_to_the_standard_row(self):
+        # As before #446 row 35: the standard row, at no charge, is the only one.
+        listed = (("fee", "Project management fee", 400), ("waste", "Waste disposal", 250))
+        [step] = self.run_steps([{"adopt": {
+            "quote_basis_sections": [{"id": "services", "title": "Services", "lines": [
+                {**line(line_id, text, unit="lot"), "pricing_keyword": line_id, "pricing_reference_description": text}
+                for line_id, text, _ in listed]}],
+            "line_items": [row(line_id, "Services", text, line_id, unit="lot", price=price) for line_id, text, price in listed],
+        }}])["steps"]
+        self.assert_standard_rows(step, "Confirm", "Confirm")
+        self.assertEqual((self.line_ids(step), step["priced_total"]), ([PM, WASTE], 0))
+
     def test_apply_of_a_booth_size_keeps_a_line_staff_reworded_to_mention_a_service(self):
         analysis = {
             "quote_basis_sections": [{"id": "rooms", "title": "Rooms", "lines": [line("office", "Site office partition", quantity=4, unit="m")]}],
