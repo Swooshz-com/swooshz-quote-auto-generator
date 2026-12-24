@@ -77,7 +77,7 @@ async function referenceChanged(flow, id, change) {
   await flow.chooseReferenceAgain();
 }
 
-// Confirm says once which typed prices no longer count, with their old amounts, and stays on Quote Basis.
+// Confirm says once which typed prices no longer count, with their old amounts, and stays on Quote Basis; no row changes.
 async function confirmTells(flow, prices, when) {
   await run.openPanel(flow.page, "basis");
   await staff.decideAll(flow.page);
@@ -117,7 +117,9 @@ const parts = {
     await confirmTells(flow, TYPED, "after the currency changed");
     await confirmAgain(flow, now, "after the currency changed");
     await confirmAgain(flow, now, "at a later Confirm");
+    // Opened again, the quote says it once more.
     await flow.refresh();
+    await confirmTells(flow, TYPED, "after a refresh");
     await confirmAgain(flow, now, "at a Confirm after a refresh");
     await run.moveTo(flow.page, "203.0.113.10");
     await run.openPanel(flow.page, "basis");
@@ -144,6 +146,7 @@ const parts = {
     await confirmAgain(flow, now, "after a refresh");
     const copyId = await staff.duplicate(flow.page, id);
     await run.openDashboardQuote(flow.page, copyId);
+    await confirmTells(flow, TYPED, "in a copy");
     await confirmAgain(flow, now, "in a copy");
     await run.moveTo(flow.page, "203.0.113.11");
     await flow.analyseAgain(cannedDraft(LINES));
@@ -171,13 +174,6 @@ const parts = {
     await flow.analyseAgain(cannedDraft(LINES));
     const newer = { ...BEFORE, carpet: ["36.00", "360.00"] };
     await confirmAgain(flow, newer, "after Re-Analyse");
-
-    // A quantity typed on the price-later row asks for its price; its tick on Quote Basis makes it one for later again.
-    await staff.typeInOutput(flow.page, "counter", "quantity", "3");
-    await run.openPanel(flow.page, "basis");
-    await flow.decideLine("counter", "Exclude");
-    await flow.decideLine("counter", "Include");
-    await confirmAgain(flow, newer, "after the price-later line was X'd and ticked again");
   },
 };
 

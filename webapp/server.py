@@ -4959,6 +4959,12 @@ def quote_commercial_payload(payload: dict[str, Any]) -> dict[str, Any]:
             reference_authority={"detail": pricing_basis} if isinstance(pricing_basis, dict) else None,
             quote_currency=clean_text(details.get("currency")).upper(),
         ) if raw_authority and raw_authority.get("variant") == "manual" else None
+        if effective is not None and manual_authority is None and raw_authority and raw_authority.get("variant") == "manual" and pricing_basis:
+            # Typed for this row in a currency the quote no longer has, so it is no price: never one in the quote's
+            # currency at its exchange rate (#209).
+            row["_commercial_invalid_unit_price_override"] = True
+            resolved["line_items"].append(row)
+            continue
         row_exchange_rate = pricing_authority_exchange_rate(manual_authority, saved_exchange_rate)
         quantity = parse_float_or_none(row.get("quantity"))
         raw_override = parse_float_or_none(raw_row.get("unit_price_override"))
@@ -27780,6 +27786,23 @@ def pricing_deferral_receipt_of(row: Any) -> str:
     return ""
 
 
+def analysis_pricing_offers(payload: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """The catalogue digest the quote's analysis was made against and the price-later receipt it gave each row, as the
+    quote's draft holds them. Evidence only: project_deferred_pricing proves a receipt by its signature."""
+    session = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+    draft = session.get("draft_state") if isinstance(session.get("draft_state"), dict) else {}
+    snapshot = draft.get("originalAnalysisSnapshot") if isinstance(draft.get("originalAnalysisSnapshot"), dict) else {}
+    seal = snapshot.get("pricing_analysis_seal")
+    reference = (seal.get("reference") if isinstance(seal, dict) else None) or snapshot.get("pricing_reference")
+    digest = reference.get("digest") if isinstance(reference, dict) else ""
+    if not isinstance(digest, str) or not PRICING_REFERENCE_DIGEST_RE.fullmatch(digest):
+        return "", {}
+    rows = snapshot.get("line_items") if isinstance(snapshot.get("line_items"), list) else []
+    return digest, {
+        safe_resource_id(row.get("source_basis_line_id"), ""): receipt for row in rows if (receipt := pricing_deferral_receipt_of(row))
+    }
+
+
 def copied_pricing_offers(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, str]:
     """A Duplicate's own price-later offers, each by the source quote's receipt it stands in for (#445).
 
@@ -27827,7 +27850,11 @@ def project_deferred_pricing(
     either, so there both are priced later too: no price is taken or worked out from a listed row (#446). For the same
     reason a name in brackets is read there the same way on the line and on its row, as the draft may have taken the
     brackets off only one of them; its receipt binds the line's words without them. Staff rows are compared as
-    written."""
+    written.
+
+    A line stays one to price later when its reference changed after the analysis (#209): its analysis receipt, signed
+    for the reference as it was, still proves the offer, every check here is made against the reference as it is now, and
+    the row gets a receipt for that one. A line the changed reference lists an item for is asked for its price."""
     raw_rows = rows if offer else payload.get("line_items")
     # A copied row is answered with its own offer or none, never with the source's.
     dropped = {"deferred_pricing"} if copied_from is None else {"deferred_pricing", "unmatched_pricing_offer"}
@@ -27965,21 +27992,27 @@ def project_deferred_pricing(
         similar_rows_are_unmatched=no_one_picks_a_match,
     )
     accepted = {}
+    analysis_digest, analysis_offers = analysis_pricing_offers(payload)
     for row_id in unmatched.intersection(candidates):
         row, raw, context, quantity, basis_identity = candidates[row_id]
 
-        def receipt(owner_scope: str, owner_session_id: str) -> str:
-            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], digest, context, quantity, basis_identity]
+        def receipt(owner_scope: str, owner_session_id: str, signed_digest: str = digest) -> str:
+            binding = [owner_scope, owner_session_id, reference["source"], reference["id"], signed_digest, context, quantity, basis_identity]
             claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             return hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
 
         token = receipt(scope, session_id)
-        if copied_from is not None and not hmac.compare_digest(pricing_deferral_receipt_of(raw), receipt(*copied_from)):
-            continue
+        if not offer or copied_from is not None:
+            signer = copied_from or (scope, session_id)
+            held = (pricing_deferral_receipt_of(raw) if offer else raw["deferred_pricing"], analysis_offers.get(row_id, ""))
+            signed = [receipt(*signer), *([receipt(*signer, analysis_digest)] if analysis_digest else [])]
+            if not any(hmac.compare_digest(own, proof) for own in held for proof in signed):
+                continue
         if offer:
             accepted[row_id] = {**row, "unmatched_pricing_offer": token}
-        elif hmac.compare_digest(raw["deferred_pricing"], token):
-            accepted[row_id] = {**row, "deferred_pricing": token}
+        else:
+            accepted[row_id] = {**row, "deferred_pricing": token,
+                                **({"unmatched_pricing_offer": token} if row.get("unmatched_pricing_offer") else {})}
     return [accepted.get(safe_resource_id(row.get("source_basis_line_id"), ""), row) if isinstance(row, dict) else row for row in rows]
 
 
@@ -32573,18 +32606,14 @@ def normalized_quote_session_generation_snapshot(value: Any) -> dict[str, Any]:
     return snapshot
 
 
-def quote_row_price_counts(row: dict[str, Any], *, pricing_basis: Any, quote_currency: str) -> bool:
-    """Whether a saved row's price is one the quote has now, as Output shows it: a typed price in the quote's currency, or
-    the price of the pricing reference as the quote last took it. A quote waiting for its new prices still holds the old
-    ones, which are no amount under its new currency or tax (#209). A row with no recorded price source counts as saved."""
-    raw = row.get("pricing_authority")
-    if not isinstance(raw, dict):
-        return True
-    basis = pricing_basis if isinstance(pricing_basis, dict) else {}
-    if raw.get("variant") == "catalog":
-        return pricing_authority_context_matches(raw, row) and raw.get("catalog_digest") == basis.get("digest")
-    normalized = normalize_pricing_authority(raw, row, reference_authority={"detail": basis}, quote_currency=quote_currency)
-    return pricing_authority_price(normalized) is not None
+def quote_row_waits_for_new_price(row: dict[str, Any], snapshot: dict[str, Any]) -> bool:
+    """Whether the quote took a changed pricing reference and this row still holds a price of the reference as it was. Output
+    shows such a row as "???" until Confirm, so the quote has no total: never the old amounts under the new tax or
+    currency (#209)."""
+    authority = row.get("pricing_authority") if isinstance(row.get("pricing_authority"), dict) else {}
+    if authority.get("variant") == "catalog":
+        return authority.get("catalog_digest") != snapshot["pricing_basis"].get("digest")
+    return authority.get("variant") == "historical" and snapshot.get("origin") == "explicit_reselection"
 
 
 def quote_session_commercials(
@@ -32656,7 +32685,7 @@ def quote_session_commercials(
             if row.get("_commercial_invalid_unit_price_override") is True:
                 has_invalid_row = True
                 continue
-            if not quote_row_price_counts(row, pricing_basis=commercial_state["snapshot"]["pricing_basis"], quote_currency=currency):
+            if quote_row_waits_for_new_price(row, commercial_state["snapshot"]):
                 has_invalid_row = True
                 continue
             quantity = parse_float_or_none(row.get("quantity"))

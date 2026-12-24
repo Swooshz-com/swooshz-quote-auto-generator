@@ -33,9 +33,14 @@ vm.runInContext([
   "const state = {};",
   // The server's precondition: the outcome is built for the draft's own pricing reference.
   "function basisAnalysisReferenceIsCurrent() { return true; }",
+  "function analysisPricingReference() { return { source: 'company', id: 'synthetic-reference' }; }",
+  "function currentPricingReference() { return analysisPricingReference(); }",
+  "function pricingReferenceAuthorityBasis(reference) { return reference; }",
   // The snapshot fallback is never reached: the active rows are the snapshot's rows, so a line
   // with no active row has none in the snapshot either.
   "function normalizeLineItem() { throw new Error('snapshot fallback reached'); }",
+  // Every row is in the draft's own currency, so no typed price is left over from another one (#209).
+  "function typedPriceInOtherCurrency() { return null; }",
   ...needed.map((name) => functions.get(name)),
   `
   result = drafts.map((draft) => {

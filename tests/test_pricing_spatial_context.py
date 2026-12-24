@@ -630,6 +630,8 @@ const commitActiveOutputEditor = () => "idle";
 const recordSavedExclusions = () => {};
 const withoutReincludedSelection = ({ reincluded_catalog_selection, ...row }) => row;
 const normalizeOutputRow = normalizeLineItem;
+// Typed prices of another currency have their own test (tests/test_changed_reference_prices.py).
+const withTypedPricesInOtherCurrency = (rows) => rows;
 const buildPricingAuthority = (variant) => ({variant});
 let draftSaves, draftSaveAnswer;
 const saveQuoteSessionDraftState = async ({ saveFailure }) => {
@@ -1086,6 +1088,65 @@ function setup(count, ordinary = 0, version = baseline) {
         self.assertTrue(webapp.copied_pricing_offers(copied))
         self.assertTrue(webapp.LocalSqagStorage().delete_quote_session('quote-copied-source'))
         self.assertEqual(webapp.copied_pricing_offers(copied), {})
+
+    def test_a_price_later_line_stays_one_when_its_pricing_reference_changes(self):
+        # #209: a changed reference asks for a new Confirm, and that Confirm asked for a price for a line staff had left
+        # to be priced later. The analysis' own receipt still proves the offer; each check is made on the new reference.
+        copied, token = self.copied_offer_request()
+        payload = {key: value for key, value in copied.items() if key != 'copied_pricing_offers'}
+        reference = webapp.exact_pricing_reference_authority(payload)
+        [row] = payload['line_items']
+        payload['quote_basis_sections'][0]['lines'][0]['custom_confirmed'] = True
+        row['deferred_pricing'] = token
+        payload['quote_session'] = {'session_id': 'quote-copied-source', 'draft_state': {'originalAnalysisSnapshot': {
+            'line_items': [{**row, 'unmatched_pricing_offer': token}],
+            'pricing_analysis_seal': {'reference': {'digest': webapp.pricing_reference_catalog_digest(reference['detail'])}},
+        }}}
+
+        def changed(currency, *extra):
+            detail = copy.deepcopy(reference['detail'])
+            detail['currency'] = currency
+            detail['items'] = [*detail['items'], *extra]
+            return lambda *_args, **_kwargs: detail
+
+        def later(request, reader):
+            [answer] = webapp.project_deferred_pricing(request, request['line_items'], reference_reader=reader)
+            return answer.get('deferred_pricing')
+
+        first = later(payload, changed('USD'))
+        self.assertRegex(first or '', r'^[a-f0-9]{64}$')
+        self.assertNotEqual(first, token)
+        # Confirmed since then, the row holds the newer receipt: it stands, and so it does after another change.
+        payload['line_items'][0]['deferred_pricing'] = first
+        self.assertEqual(later(payload, changed('USD')), first)
+        self.assertRegex(later(payload, changed('EUR')) or '', r'^[a-f0-9]{64}$')
+
+        listed = {'id': 'late-sculpture', 'section': row['section'], 'description': row['description'], 'unit_hint': 'nos', 'sale_unit_price': 80}
+        self.assertIsNone(later(payload, changed('USD', listed)), 'an item the changed reference lists is asked for its price')
+        payload['line_items'][0]['deferred_pricing'] = token
+
+        def snapshot(request):
+            return request['quote_session']['draft_state']['originalAnalysisSnapshot']
+
+        def resized(request):
+            for sized in (request['line_items'][0], request['quote_basis_sections'][0]['lines'][0]):
+                sized['quantity'] = 3
+
+        refused = {
+            'both receipts forged': lambda request: (request['line_items'][0].update(deferred_pricing='0' * 64),
+                                                     snapshot(request)['line_items'][0].update(unmatched_pricing_offer='0' * 64, deferred_pricing='0' * 64)),
+            'an analysis against another reference': lambda request: snapshot(request)['pricing_analysis_seal']['reference'].update(digest='sha256:' + '1' * 64),
+            'no analysis': lambda request: request['quote_session']['draft_state'].pop('originalAnalysisSnapshot'),
+            'a digest that is no digest': lambda request: snapshot(request)['pricing_analysis_seal']['reference'].update(digest=['sha256:' + '1' * 64]),
+            'another quote': lambda request: request['quote_session'].update(session_id='quote-copied-other'),
+            'another size': resized,
+            'a row staff did not leave for later': lambda request: request['line_items'][0].pop('deferred_pricing'),
+        }
+        for name, change in refused.items():
+            request = copy.deepcopy(payload)
+            change(request)
+            with self.subTest(name):
+                self.assertIsNone(later(request, changed('USD')))
 
     def test_only_a_duplicates_request_is_answered_with_price_later_offers(self):
         copied, token = self.copied_offer_request()
