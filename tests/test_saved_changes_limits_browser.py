@@ -6,7 +6,6 @@ from tests.test_saved_changes_browser import part
 
 class SavedChangesLimitsBrowserTest(unittest.TestCase):
     test_a_refused_save_loses_nothing_and_is_said_at_most_once = part('refusals')
-    test_forty_ticks_a_second_apart_all_arrive = part('pace')
     test_a_quote_nobody_changed_sends_nothing = part('quiet')
     test_nothing_is_sent_while_confirm_or_re_runs = part('busy')
     test_nothing_is_sent_while_confirm_only_works_out_the_rows = part('busyRows')

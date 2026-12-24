@@ -18521,6 +18521,7 @@ async function saveCurrentQuoteSession(options = {}) {
   if (payload.draft_files) payload.draft_files = draftFileContents.listToSend(payload.draft_files);
   const savePromise = (async () => {
     const tooLong = Boolean(payload.draft_state) && quoteBasisIsTooLong(payload.draft_state.quoteBasisSections);
+    if (!tooLong) lastQuoteSaveAt = Date.now();
     const result = tooLong ? QUOTE_TOO_LONG_ANSWER : await postJson("/api/quote-sessions", payload, {
       persistSession: false,
       sessionId: requestedContextSessionId,
@@ -18767,9 +18768,9 @@ function keepQuoteChange(options = {}) {
   queueQuoteSessionDraftStateSave({ ...options, sessionStateSaved: true });
 }
 
-const LINE_DECISION_SAVE_SPACING_MS = 2500;
+const QUOTE_SAVE_SPACING_MS = 2500;
 const REFUSED_SAVE_RETRY_MS = 20000;
-let lastLineDecisionSaveAt = 0;
+let lastQuoteSaveAt = 0;
 
 // What a refused save did not get to the server. The next save takes it along, whatever that save is for. Too many
 // saves in a minute (429) are sent once more after a wait. A second refusal in a row, a server error or a lost
@@ -18856,10 +18857,10 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
     return;
   }
   options = mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options);
-  // Line saves are spaced, so ticking through a long quote stays under the server's 30 a minute.
-  const lineWait = options.lineDecisions ? lastLineDecisionSaveAt + LINE_DECISION_SAVE_SPACING_MS - Date.now() : 0;
+  // Changes made meanwhile wait and go together, so a quick person stays under the server's 30 saves a minute.
+  const spacing = lastQuoteSaveAt + QUOTE_SAVE_SPACING_MS - Date.now();
   const delay = Math.max(Number.isFinite(Number(options.delay)) ? Math.max(0, Number(options.delay)) : 650,
-    lineWait, refusedQuoteSave.waitMs());
+    spacing, refusedQuoteSave.waitMs());
   const scheduled = { kind: "timer", id: null, options };
   scheduled.id = window.setTimeout(() => {
     if (quoteSessionDraftSaveTimer !== scheduled) return;
@@ -18978,7 +18979,7 @@ async function saveQuoteSessionLineDecisions(options = {}) {
       ? lineDecisionServerDraft(acknowledged.draft, request.payload) : null;
     state.quoteSessionLoadError = "";
     recordSavedExclusions(sessionId, [{ lines: request.savedLines }]);
-    lastLineDecisionSaveAt = Date.now();
+    lastQuoteSaveAt = Date.now();
     const result = await postJson("/api/quote-sessions/line-decisions", request.payload, { persistSession: false, sessionId });
     // A response for an abandoned session or an older version must not adopt or relabel anything.
     if (browserRecoveryEpoch !== recoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId

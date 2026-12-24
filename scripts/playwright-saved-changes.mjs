@@ -344,6 +344,30 @@ async function pace() {
   same(await dialog(page), "", "staff were told something");
 }
 
+// One quick person types a new size in line after line, then goes back to the Dashboard: every size arrives, no save is
+// refused and the page leaves at once.
+async function sizes() {
+  const typed = priceList.slice(0, 34).map((line) => ({ ...line, tag: "Include" }));
+  const page = await opened(typed);
+  const quoteId = await reopenHere(page, "basis");
+  changes.saves.length = 0;
+  const started = Date.now();
+  for (const [index, { id }] of typed.entries()) {
+    const next = Date.now() + 1700;
+    await changes.typeSize(page, id, String(101 + index));
+    await page.waitForTimeout(Math.max(0, next - Date.now()));
+  }
+  const tookMs = Date.now() - started;
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => !appIsBusy() && (state.activeAppView === "dashboard" || !elements.excelGeneratingModal.hidden), null, { timeout: 30000 });
+  same([await page.evaluate(() => state.activeAppView), await dialog(page)], ["dashboard", ""], "the page did not leave at once");
+  const wanted = Object.fromEntries(typed.map(({ id }, index) => [id, String(101 + index)]));
+  const saved = (await run.record(quoteId)).draft_state.quoteBasisSections.flatMap((entry) => entry.lines);
+  same(Object.fromEntries(saved.filter(({ id }) => wanted[id]).map((line) => [line.id, String(line.quantity)])), wanted, "a size did not arrive");
+  same(changes.saves.filter(({ status }) => status !== 200).length, 0, "a save was refused");
+  assert(tookMs < 75000, "the sizes were typed too slowly to reach the limit", tookMs);
+}
+
 // Nothing staff changed, nothing sent.
 async function quiet() {
   await run.start(scenarioOf([priced("carpet", FLOORS, "sqm synthetic carpet tile", 36, "sqm", "Include")]), { storage: "sqlite" });
@@ -565,7 +589,7 @@ async function long() {
   await on("one size on 450 lines", (p) => changes.typeSize(p, "many-7", "77"), lines("many-7"));
 }
 
-const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, quiet, busy, busyRows, confirmAtOnce, refreshes, long };
+const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, sizes, quiet, busy, busyRows, confirmAtOnce, refreshes, long };
 try {
   const part = process.argv[2];
   assert(PARTS[part], "name a part", Object.keys(PARTS));
