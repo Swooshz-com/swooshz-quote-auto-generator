@@ -311,6 +311,75 @@ try {
       && save.text === "Save Changes" && save.enabled, { refused, save, kept, shown, again, after });
   });
 
+  // The editor could not open it, so the delete names the version read for its question. Somebody saves meanwhile: staff
+  // are told so before a second press deletes that newer version.
+  await bothOpen("deleteOfOneTheEditorCouldNotOpen", async (id) => {
+    const detail = `**${REFERENCES}/${id}?*`;
+    await second.page.route(detail, (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Synthetic proxy" }));
+    await second.page.locator("#deletePricingReferenceSelect").selectOption(`company::${id}`);
+    await second.page.waitForFunction(() => !state.editingPricingReferenceId && state.pendingPricingReference?.errors?.length, null, { timeout: 30000 });
+    await second.page.unroute(detail);
+    await second.askDelete();
+    const asked = await second.page.evaluate(async () => Boolean((await state.pricingReferenceDeleteVersion)?.revision));
+    await saveTax(id, 0.08);
+    const refused = await second.pressDelete();
+    const kept = await stored(id);
+    const again = await second.pressDelete();
+    const after = await stored(id);
+    check("deleteOfOneTheEditorCouldNotOpen", asked && refused.asking
+      && refused.error === "Not deleted: a newer version of this pricing reference was saved after you pressed Delete. Press Delete again if it should still go. Code: STATE_CONFLICT."
+      && same(kept, { tax: 0.08, rows: START }) && !again.asking && after === null, { asked, refused, kept, again, after });
+  });
+
+  // Three rows both of them changed. The names stay while the second admin works through them, and follow the rows.
+  const threeRowsRefused = async () => {
+    await first.change("carpet", "internal_cost", 11);
+    await first.change("spotlight", "internal_cost", 21);
+    await first.change("banner", "internal_cost", 41);
+    await first.save();
+    await second.change("carpet", "internal_cost", 12);
+    await second.change("spotlight", "internal_cost", 22);
+    await second.remove("banner");
+    return second.save();
+  };
+  const changedInBoth = (carpet) => `Changed in both versions: "synthetic carpet" (cost: saved 11, yours ${carpet}), "synthetic spotlight" (cost: saved 21, yours 22).`;
+  const STILL_IN_LIST = 'Still in the list: "synthetic banner" (you removed it, the newest version changed it).';
+  const namesNoRow = (said) => !said.includes("Changed in both versions") && !said.includes("Still in the list");
+
+  await bothOpen("namedRowsStayUntilTheSave", async (id) => {
+    const refused = await threeRowsRefused();
+    await second.change("carpet", "internal_cost", 13);
+    const corrected = await second.says();
+    await second.remove("banner");
+    const removed = await second.says();
+    // Somebody saves another row meanwhile: the second refusal still names what is left from the first.
+    await first.change("truss", "internal_cost", 31);
+    await first.save();
+    const again = await second.save();
+    const saved = await second.save();
+    const after = await stored(id);
+    await second.change("carpet", "internal_cost", 14);
+    const next = await second.says();
+    check("namedRowsStayUntilTheSave", refused.includes(`${REFUSED} ${changedInBoth(12)} ${STILL_IN_LIST} ${CHECK_AND_SAVE}`)
+      && corrected.includes(`1 pricing row amended in Review Rows. ${changedInBoth(13)} ${STILL_IN_LIST}`)
+      && removed.includes(`1 pricing row amended in Review Rows. ${changedInBoth(13)}`) && !removed.includes("Still in the list")
+      && again.includes(`${REFUSED} ${changedInBoth(13)} ${CHECK_AND_SAVE}`)
+      && saved.includes("Saved successfully.") && namesNoRow(saved) && namesNoRow(next)
+      && same(after, { tax: 0.09, rows: { carpet: 13, spotlight: 22, truss: 31 } }), { refused, corrected, removed, again, saved, after, next });
+  });
+
+  await bothOpen("namedRowsGoWithAnotherReference", async (id) => {
+    const other = `${id}-other`;
+    const made = await run.api(setup, "POST", REFERENCES, { id: other, label: `Synthetic other ${cases}`, tax: { label: "GST", rate: 0.09 }, currency: "SGD", items });
+    const refused = await threeRowsRefused();
+    await second.open(other, `198.51.105.${cases}`);
+    const opened = await second.says();
+    await second.change("carpet", "internal_cost", 15);
+    const changed = await second.says();
+    check("namedRowsGoWithAnotherReference", made.status === 200 && refused.includes(changedInBoth(12)) && namesNoRow(opened)
+      && changed.includes("1 pricing row amended in Review Rows.") && namesNoRow(changed), { made: made.status, refused, opened, changed });
+  });
+
   // Company profiles: the same on Quote Company, field by field.
   if (!only || only.startsWith("profile")) {
     const PROFILES = "/api/settings/profiles";
@@ -368,6 +437,27 @@ try {
       check("profileChangedByBoth", !first.open && same(newest, { ...BEFORE, header: "First header", terms: ["First terms"], logo: LOGO.name })
         && refused.open && refused.error === said && refused.status === said && same(kept, newest) && same(shown, expected)
         && !again.open && again.status === `Saved "${label}".` && same(after, expected), { first, newest, refused, kept, shown, again, after });
+    });
+
+    // A letter typed into a blank field and deleted again is no change, and a field both of them cleared is no clash.
+    await profileCase("profileBlankFieldTouched", [one, two], async (id, label) => {
+      const labels = async (details) => { const { stamp_label: stamp, person_label: person } = (await details).quote_text; return [stamp, person].flat(); };
+      await one.type({ stampLabel: "Their stamp", acceptanceText: "" });
+      await one.save(label);
+      await two.page.locator("#stampLabelEditor").click();
+      await two.page.keyboard.type("x");
+      await two.page.keyboard.press("Backspace");
+      await two.page.locator("#acceptanceTextEditor").click();
+      await two.page.keyboard.press("Control+a");
+      await two.page.keyboard.press("Backspace");
+      await two.type({ personLabel: "My person" });
+      const refused = await two.save(label);
+      const shown = [await labels(two.page.evaluate(() => collectQuoteCompanyProfileDetails())), await two.shown()];
+      const saved = await two.save(label);
+      const after = [await labels((await profileOf(id)).defaults), await storedProfile(id)];
+      const expected = [["Their stamp", "My person"], { ...BEFORE, acceptance: "" }];
+      check("profileBlankFieldTouched", refused.open && refused.error === `${REFUSED_PROFILE} ${CHECK_PROFILE}` && same(shown, expected)
+        && !saved.open && same(after, expected), { refused, shown, saved, after, expected });
     });
 
     await profileCase("profileNewestNotRead", [one, two], async (id, label) => {
