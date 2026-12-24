@@ -26271,7 +26271,6 @@ eval([
   "outputComparableText",
   "isInformationalDimensionText",
   "basisLineIsInformationalDimension",
-  "outputRowIsInformationalDimension",
   "outputRowSectionMatchesBasis",
   "outputRowCoversBasisLine",
   "outputRowCoversBasisEntry",
@@ -32467,6 +32466,7 @@ state.quoteBasisSections = [{
     quantity: 94.5,
     unit: "sqm",
     custom_pricing: true,
+    booth_profile: true,
   }],
 }];
 assert.strictEqual(basisConfirmBlockReason(state.quoteBasisSections), "");
@@ -32486,6 +32486,7 @@ state.quoteBasisSections = [{
     quantity: 94.5,
     unit: "sqm",
     custom_pricing: true,
+    booth_profile: true,
   }, {
     tag: "Confirm",
     text: "sqm needle punch carpet in colour",

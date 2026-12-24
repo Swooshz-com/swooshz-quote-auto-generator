@@ -68,6 +68,11 @@ const view = () => ({
   // What the priced rows add up to (price x quantity), so a dropped priced row shows as a lower total.
   priced_total: state.lineItems.reduce((sum, item) => sum + (Number(item.pricing_authority?.price) || 0) * (Number(item.quantity) || 0), 0),
   basis_agrees: JSON.stringify(state.quoteBasis) === JSON.stringify({ ...state.quoteBasis, ...quoteBasisFromSections(state.quoteBasisSections) }),
+  // The lines staff see on the card with a tick and X, in its order, and those Confirm still names.
+  shown: basisGroupsAsShown(basisSections()).flatMap((group) => group.sections.flatMap((section) => section.lines.map((line) => line.id))),
+  undecided: unresolvedConfirmLines(),
+  // The page's own lines and rows, for a test that sends them on to the server's Confirm.
+  raw: input.raw ? { quote_basis_sections: state.quoteBasisSections, line_items: state.lineItems } : undefined,
   decisions: state.standardServiceRows,
   saved: standardServiceDecisionsForSave(),
   // Output, once a step has edited it: each row with its full authority, which the server checks again.
@@ -124,6 +129,16 @@ const setTag = (id, tag) => {
   const section = state.quoteBasisSections.find((item) => item.lines.some((line) => line.id === id));
   applyBasisTag(section.id, tag, section.lines.findIndex((line) => line.id === id));
 };
+// New words for one line, applied as Re applies them.
+const reword = ({ id, text }) => {
+  const quoteBasisSections = cloneQuoteBasisSections(state.quoteBasisSections);
+  const section = quoteBasisSections.find((item) => item.lines.some((line) => line.id === id));
+  const lineIndex = section.lines.findIndex((line) => line.id === id);
+  section.lines[lineIndex].text = text;
+  const applied = applyRevisedRow({ quoteBasisSections, _origin: { quoteBasisSections: state.quoteBasisSections, selector: { sectionId: section.id, lineIndex } } });
+  state.quoteBasisSections = applied.sections;
+  state.lineItems = applied.lineItems;
+};
 // A saved draft reopened through the page's own restore, as the saved quotes list and a reload do.
 const reopen = async (saved, viewOnly = false) => {
   const restored = await applyQuoteSessionSnapshot({
@@ -166,6 +181,8 @@ for (const step of input.steps) {
   if (step.reopen) await reopen(step.reopen, step.view_only);
   if (step.adopt) await analyse({ draft: step.adopt });
   if (step.analyse) await analyse(step.analyse);
+  if (step.reword) reword(step.reword);
+  if (step.apply_size) applyKnownDetailsSize({ applied: step.apply_size, resized_lines: null }); // Apply on a Known details size
   if (step.tag) setTag(step.tag.id, step.tag.tag);
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
