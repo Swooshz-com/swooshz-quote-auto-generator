@@ -1013,6 +1013,13 @@ def expected_publication_url(metadata, kind, *, session_id, workspace_id, owner_
     return f"/api/quote-sessions/{session_id}/download/{kind}?publication={binding}"
 
 
+def own_request_counts(case):
+    """Gives this test its own request counts. The app counts for the whole process, so other files' requests in the last
+    minute would have this test's refused with 429."""
+    for counts in (webapp.RATE_LIMIT_BUCKETS, webapp.RATE_LIMIT_OVERFLOW_BUCKETS):
+        case.enterContext(mock.patch.dict(counts, {}, clear=True))
+
+
 class LocalRunnerServer:
     def __init__(self, *, allow_any_host=True, canonical_origin=True):
         self.allow_any_host = allow_any_host
