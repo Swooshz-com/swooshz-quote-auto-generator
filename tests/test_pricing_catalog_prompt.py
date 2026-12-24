@@ -259,6 +259,66 @@ class PromptCatalogTest(unittest.TestCase):
         self.assertGreater(failure["catalog_prompt_chars"], limit)
         self.assertNotIn("synthetic module", json.dumps(failure))
 
+    def long_quote(self, line_count):
+        """A quote of this many lines analysed again with its clarification answers, as the page sends it."""
+        lines = [{"id": f"line-{number}", "tag": "Confirm", "text": f"synthetic fitting {number:04d} with trim and shelf",
+                  "quantity": 12, "unit": "nos", "confidence_pct": 90} for number in range(line_count)]
+        return {**self.payload(), "user_feedback": "Use these clarification answers to generate the final Quote Basis.",
+                "quote_basis_sections": [{"id": "synthetic", "title": "Synthetic", "lines": lines}],
+                "line_items": [{"section": "Synthetic", "quantity": 12, "unit": "nos", "description": line["text"],
+                                "source_basis_line_id": line["id"]} for line in lines]}
+
+    def stopped(self, payload, size):
+        """What staff read and what the log keeps when this route input size stops the draft before any AI call."""
+        self.send.reset_mock()
+        webapp.write_local_log.reset_mock()
+        with self.with_input_tokens(size, size):
+            result = self.finish_job(payload)
+        self.send.assert_not_called()
+        self.assertEqual(result["status"], "failed")
+        return result, next(call.args[1] for call in webapp.write_local_log.call_args_list if call.args[0] == "draft_failed")
+
+    def test_a_quote_whose_own_text_is_too_long_is_told_so_and_not_to_shorten_the_pricing_reference(self):
+        # PR 676 G2 L5: the reference fits this route on its own, with room to spare.
+        size = self.fitting_input_tokens(self.payload()) + 5_000
+        with self.with_input_tokens(size, size):
+            self.assertEqual(webapp.draft_quote_basis(self.payload())["status"], "drafted")
+        # Enough lines that their text alone passes the whole input, so the rows' own limit falls below zero.
+        result, failure = self.stopped(self.long_quote(700), size)
+        message = result["limit_message"]
+        self.assertTrue(message.startswith("This quote's own text is too long for one AI analysis"), message)
+        self.assertNotIn("pricing reference", message.lower())
+        self.assertNotIn("admin", message.lower())
+        self.assertNotRegex(message, "[0-9]")  # No row limit is named: the owner wants none.
+        self.assertIn(message, result["errors"][0])
+        self.assertIn(result["error_reference"], result["errors"][0])
+        self.assertEqual((failure["request_validation_stage"], failure["request_validation_reason"]),
+                         ("request_envelope", "quote_text_too_large"))
+        self.assertEqual((failure["catalog_rows_total"], failure["draft_input_tokens"]), (ROW_COUNT, size))
+        self.assertLess(failure["catalog_prompt_char_limit"], 0)
+        over = failure["quote_text_chars"] - budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS
+        self.assertEqual(failure["catalog_prompt_char_limit"],
+                         (size - budget.DRAFT_INPUT_RESERVE_TOKENS) * budget.DRAFT_CHARS_PER_TOKEN - over)
+        self.assertNotIn("synthetic fitting", json.dumps(failure))
+
+    def test_when_only_the_two_together_are_too_long_the_message_names_the_quote(self):
+        # Neither part is too long alone. The quote passed the room kept for it and the reference did not, and
+        # shortening the quote always lets the analysis run, which staff can do without an admin.
+        fits = self.fitting_input_tokens(self.payload())
+        quote = self.long_quote(200)
+        result, failure = self.stopped(quote, fits)
+        self.assertTrue(result["limit_message"].startswith("This quote's own text is too long"), result["limit_message"])
+        self.assertGreater(failure["catalog_prompt_char_limit"], 0)
+        self.assertLess(failure["quote_text_chars"] - budget.DRAFT_PROMPT_TEXT_RESERVE_CHARS,
+                        (fits - budget.DRAFT_INPUT_RESERVE_TOKENS) * budget.DRAFT_CHARS_PER_TOKEN)
+        # The message's advice works: the same quote with fewer lines runs on the same reference and route.
+        with self.with_input_tokens(fits, fits):
+            self.assertEqual(webapp.draft_quote_basis(self.long_quote(40))["status"], "drafted")
+        # A reference too long on its own stays the reference's, however long the quote is: no quote would fit it.
+        result, failure = self.stopped(quote, fits - 1)
+        self.assertEqual(result["limit_message"], webapp.PRICING_REFERENCE_TOO_LARGE_MESSAGE)
+        self.assertEqual(failure["request_validation_reason"], "pricing_reference_too_large")
+
     def test_a_row_outside_ascii_counts_a_token_for_each_character_it_is_sent_as(self):
         # The prompt sends such a character as an escape of six characters, and its digits can each be a token. At two
         # characters a token, a reference in Chinese could pass the stop and not fit the model (PR 526 G2 L3).
@@ -330,7 +390,7 @@ class DraftReserveTest(unittest.TestCase):
         self.prompts(200, rows, fits)
         with self.assertRaises(webapp.OpenAIAnalysisError) as stopped:
             self.prompts(200, rows, fits - 1)
-        self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "pricing_reference_too_large")
+        self.assertEqual(stopped.exception.diagnostics["request_validation_reason"], "quote_text_too_large")
 
 
 if __name__ == "__main__":
