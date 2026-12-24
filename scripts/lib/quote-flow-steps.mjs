@@ -349,7 +349,7 @@ export class QuoteFlow {
       : reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: cost }));
     const saved = await this.run.api(this.page, "POST", route, { id: reference.id, source: "company", label: reference.label, items,
       tax: taxRate === undefined ? reference.tax : { ...reference.tax, rate: taxRate }, currency: currency ?? reference.currency,
-      update_existing: true, editing_reference_id: reference.id });
+      update_existing: true, editing_reference_id: reference.id, save_revision: body.save_revision });
     assert(saved.status === 200, "the pricing reference was not saved", saved);
   }
 

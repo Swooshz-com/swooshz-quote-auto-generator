@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { AiCapError } from "../scripts/lib/ai-budget.mjs";
 import { RunAi } from "../scripts/lib/live-run-ai.mjs";
-import { CutOffError, LiveRunBrowser } from "../scripts/lib/live-run-browser.mjs";
+import { CutOffError, LiveRunBrowser, SeatReader } from "../scripts/lib/live-run-browser.mjs";
 import { Checklist, ChecklistError } from "../scripts/lib/live-run-checklist.mjs";
 import { CleanUp } from "../scripts/lib/live-run-clean-up.mjs";
 import { LiveRunGuard, RefusedWrite, ROUTES, STATES } from "../scripts/lib/live-run-guard.mjs";
@@ -143,6 +143,7 @@ const MATRIX = [
   ["change the run's profile", ["RUN"], "POST", PROFILES, { operation: "update", revision: 1, id: OWN.profile, label: `${NAME} profile` }],
   ["delete the run's quote", ["RUN", "CLEAN"], "DELETE", "/api/quote-sessions/" + OWN.quote],
   ["delete its price list", ["RUN", "CLEAN"], "DELETE", `${PRICES}/${OWN.price_list}?source=company`],
+  ["delete its price list at the version just read", ["RUN", "CLEAN"], "DELETE", `${PRICES}/${OWN.price_list}?source=company&save_revision=exact-order%3A${"a".repeat(64)}`],
   ["delete its template", ["RUN", "CLEAN"], "DELETE", `${TEMPLATES}/${OWN.template}?save_number=1`],
   ["delete its profile", ["RUN", "CLEAN"], "DELETE", `${PROFILES}/${OWN.profile}?revision=1`],
   // Never, in any state.
@@ -186,7 +187,9 @@ const MATRIX = [
   ["delete a real price list", [], "DELETE", `${PRICES}/${REAL.price_list}?source=company`],
   ["delete a real template", [], "DELETE", `${TEMPLATES}/${REAL.template}?save_number=1`],
   ["delete a real profile", [], "DELETE", `${PROFILES}/${REAL.profile}?revision=1`],
+  ["delete a real price list at its version", [], "DELETE", `${PRICES}/${REAL.price_list}?source=company&save_revision=exact-order%3A${"a".repeat(64)}`],
   ["delete a bundled price list", [], "DELETE", `${PRICES}/${OWN.price_list}?source=bundled`],
+  ["delete with a second source after the version", [], "DELETE", `${PRICES}/${OWN.price_list}?source=company&save_revision=a&source=bundled`],
   ["delete with a body", [], "DELETE", "/api/quote-sessions/" + OWN.quote, { session_id: REAL.quote }],
   ["send feedback", [], "POST", "/api/feedback", { message: "x" }],
   ["change a report's status", [], "POST", "/api/support/feedback/fb-1/status", { status: "closed" }],
@@ -839,6 +842,20 @@ test("a run that left something, saw a page fault or a 5xx, was stopped or has a
   const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
   assert.equal(isPass(good), true);
   for (const bad of [{ stopped: "x" }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
+});
+
+test("a price list's delete names the version it was read at, and none on a server that gives none", async () => {
+  const revision = `exact-order:${"a".repeat(64)}`;
+  const answering = (detail) => new SeatReader(BASE, async (url) => {
+    const { pathname, search } = new URL(url);
+    const body = pathname === PRICES ? { pricing_references: [{ id: OWN.price_list, label: NAME, source: "company" }] } : detail;
+    assert.equal(pathname === PRICES ? search : `${pathname}${search}`, pathname === PRICES ? "" : `${PRICES}/${OWN.price_list}?source=company`);
+    return { status: () => (body ? 200 : 404), json: async () => body };
+  });
+  const removed = async (detail) => (await answering(detail).item("price_list", OWN.price_list))?.remove;
+  assert.equal(await removed({ pricing_reference: {}, save_revision: revision }), `${PRICES}/${OWN.price_list}?source=company&save_revision=${encodeURIComponent(revision)}`);
+  assert.equal(await removed({ pricing_reference: {} }), `${PRICES}/${OWN.price_list}?source=company`);
+  assert.equal(await answering(null).item("price_list", OWN.price_list), null);
 });
 
 test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {

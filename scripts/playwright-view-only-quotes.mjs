@@ -145,7 +145,7 @@ const reAnalysedQuote = async () => {
   const { body } = await run.api(admin, "GET", route + "/synthetic-reference?source=company");
   const { pricing_reference: reference } = body;
   const changed = await run.api(admin, "POST", route, { id: reference.id, source: "company", label: reference.label, tax: reference.tax, currency: reference.currency,
-    items: reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: 99 })), update_existing: true, editing_reference_id: reference.id });
+    items: reference.items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: 99 })), update_existing: true, editing_reference_id: reference.id, save_revision: body.save_revision });
   assert(changed.status === 200, "the pricing reference was not saved", changed);
   await admin.context().close();
   seen.changedReference = await outputShown(id);
