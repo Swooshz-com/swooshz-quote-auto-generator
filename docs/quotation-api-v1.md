@@ -562,12 +562,19 @@ step accepts each line the server offers to price later, as the staff page's acc
 becomes an accepted custom line, its row carries the offer's receipt, and the
 export shows it "Price to be discussed", out of every total. The receipt binds
 the request in place of a staff quote session; every other check of the offer is
-the staff one, with two exceptions. A line that only resembles a listed row, such
-as a curved wall beside a listed straight one, is priced later too: staff first
-pick or refuse that row, but with no one to pick it, its price is never taken or
-worked out from. And a name in square brackets is read the same way on a line and
-on its row. A line with a quantity but no unit, or worded as excluded or by
-others, gets no offer and can still be missing from the estimate.
+the staff one, with these exceptions, as no one is there to settle the line. A line
+that only resembles a listed row, such as a curved wall beside a listed straight
+one, is priced later too: staff first pick or refuse that row, but here its price
+is never taken or worked out from. So is a line worded as excluded or by others,
+and a line whose pricing keyword the pricing reference does not hold. And a name
+in square brackets is read the same way on a line and on its row.
+
+Every other line of the basis with no price and no offer, such as one with no unit,
+or one that states the booth's size and then names a thing, stays in the estimate
+as `unresolved`, in its own words, with an unknown quantity or unit left null. It
+counts in `unresolved_line_count`, and the export stops with `NEEDS_INPUT` instead
+of leaving it out. Only the booth's own facts, notes and excluded lines are no lines
+of the estimate.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

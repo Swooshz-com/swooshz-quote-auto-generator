@@ -42,6 +42,38 @@ def bracketed_reply(words, unit, tag, keyword):
                         line_fields={"tag": tag, "pricing_keyword": keyword})
 
 
+SIGN, BRACKETED_SIGN = "Hanging ring sign", "[ Hanging ring sign ] - Two sided"
+CARPET = "Booth floor area 6m x 6m needle punch carpet"
+UNKNOWN = {"pricing_keyword": "no-such-row"}  # A pricing keyword the reference does not hold.
+# Lines that used to leave the estimate unsaid: id, (words, quantity, unit), line fields, row fields (None: the reply
+# has no row for the line) and the price status the line ends on. Each quantity differs, so none is a likely repeat.
+LEFT_OUT_LINES = (
+    ("no-unit", (SIGN, 4, None), {}, None, "unresolved"),
+    ("by-others", (SIGN + " by others", 5, "nos"), {}, {}, "deferred"),
+    ("excluded", (SIGN + ", excluded", 6, "nos"), {}, {}, "deferred"),
+    ("not-included", (SIGN + ", not included", 7, "nos"), {}, None, "deferred"),
+    ("part-of-a-piece", ("m length x 2 x 3 timber beam", 4.5, "nos"), {}, {}, "unresolved"),
+    ("keyword-other-words", (BRACKETED_SIGN, 8, "nos"), UNKNOWN, {**UNKNOWN, "description": SIGN}, "deferred"),
+    ("row-keyword-other-words", (SIGN + ", lit", 9, "nos"), {}, {**UNKNOWN, "description": SIGN}, "deferred"),
+    ("row-keyword-same-words", (SIGN, 10, "nos"), {}, UNKNOWN, "deferred"),
+    ("name-then-booth-size", ("[ Raised carpet ] - Booth floor area 6m x 6m", 36, "sqm"), {}, {}, "unresolved"),
+    ("booth-size-then-thing", (CARPET, 37, "sqm"), {}, {}, "unresolved"),
+    ("booth-size-then-thing-no-row", (CARPET, 38, "sqm"), {}, None, "unresolved"),
+    ("booth-size-then-thing-no-size", (CARPET + ", grey", None, None), {}, None, "unresolved"),
+)
+
+
+def reply_with(cases, tag):
+    """The platform and these lines (as in `LEFT_OUT_LINES`), each on this tag."""
+    reply = canned_reply(PLATFORM, *((line_id, *line) for line_id, line, *_ in cases))
+    lines, rows = reply["quote_basis_sections"][0]["lines"], reply["line_items"]
+    for line, (_, _, line_fields, _, _) in zip(lines[1:], cases, strict=True):
+        line.update(tag=tag, **line_fields)
+    reply["line_items"] = [rows[0], *({**row, **row_fields} for row, (_, _, _, row_fields, _)
+                                      in zip(rows[1:], cases, strict=True) if row_fields is not None)]
+    return reply
+
+
 class ServiceUnsureLinesTest(unittest.TestCase):
     def setUp(self):
         self.world = self.enterContext(sup.composed_world())
@@ -106,6 +138,59 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                 self.assertEqual((self.printed["curve"]["status"], self.printed["curve"]["amount"]), ("deferred-pricing", "Price to be discussed"))
                 # Staff still pick or refuse the listed row first: the same line gets no price-later offer.
                 self.assertEqual(self.offered(record, staff=True), {"platform"})
+
+    def test_every_line_of_the_basis_is_in_the_estimate(self):
+        # #446 rows 23 and 25: a line with no offer got no row, so the caller's estimate left it out and counted one
+        # unsettled line too few. A line whose size is known is priced later; any other stops the export.
+        for tag in ("Custom", "Confirm"):
+            record, money, lines = self.quote(reply_with(LEFT_OUT_LINES, tag))
+            with self.subTest(tag=tag, check="none is missing"):
+                self.assertEqual(set(lines), {"platform", *(line_id for line_id, *_ in LEFT_OUT_LINES)})
+                self.assertEqual(money["totals"]["unresolved_line_count"], len(LEFT_OUT_LINES) + 1)
+                self.assertEqual((money["totals"]["known_subtotal"], money["totals"]["total"]), (None, None))
+                self.assertEqual(record.state, "needs_input")
+            rows = {row["source_basis_line_id"]: row for row in record.json("priced_json")["line_items"]}
+            for line_id, (words, quantity, unit), _, _, status in LEFT_OUT_LINES:
+                with self.subTest(tag=tag, line=line_id):
+                    self.assertEqual((lines[line_id]["price_status"], lines[line_id]["price"]), (status, UNRESOLVED))
+                    # Its own size, never one nobody gave, and no price.
+                    self.assertEqual((rows[line_id].get("quantity"), rows[line_id].get("unit") or None), (quantity, unit))
+                    self.assertEqual(rows[line_id]["pricing_authority"]["variant"], "none")
+
+    def test_a_quote_with_a_priced_line_is_never_made_without_the_others(self):
+        # The service grants no catalogue price yet (#334), so the platform's price is given here; the export step and
+        # the generator are the real ones. Without a row for the line, the quote would complete and leave it out.
+        record, _, _ = self.quote(reply_with(LEFT_OUT_LINES, "Custom"))
+        priced = record.json("priced_json")
+        rows = {row["source_basis_line_id"]: row for row in priced["line_items"]}
+        platform = {key: value for key, value in rows["platform"].items() if key != "deferred_pricing"}
+        platform.update(unit_price_override=100, status="manual-price")
+        platform["pricing_authority"] = s.build_pricing_authority("manual", platform, price=100)
+        status = {line_id: line_status for line_id, *_, line_status in LEFT_OUT_LINES}
+        later = [line_id for line_id in status if status[line_id] == "deferred"]
+        for line_ids in (later, *([line_id] for line_id in status if line_id not in later)):
+            with self.subTest(lines=line_ids):
+                self.printed = {}
+                with_price = {**priced, "line_items": [platform, *(rows[line_id] for line_id in line_ids)]}
+                done = self.world.steps._export(dataclasses.replace(record, priced_json=json.dumps(with_price)), ("xlsx",), None)
+                if line_ids == later:
+                    self.assertEqual(done.status, "ok")
+                    self.assertEqual({line_id: row["amount"] for line_id, row in self.printed.items()},
+                                     {"platform": "3,600.00", **dict.fromkeys(later, "Price to be discussed")})
+                else:
+                    self.assertEqual((done.status, done.error_code), ("needs_input", "NEEDS_INPUT"))
+
+    def test_the_booths_own_facts_and_notes_are_no_lines_of_the_estimate(self):
+        reply = canned_reply(PLATFORM, ("size", "Booth floor area 6m x 6m", 36, "sqm"),
+                             ("note", "Ceiling height to be confirmed", 1, "nos"))
+        reply["quote_basis_sections"][0]["lines"][2]["note"] = True
+        _, money, lines = self.quote(reply)
+        self.assertEqual((set(lines), money["totals"]["unresolved_line_count"]), ({"platform"}, 1))
+
+    def test_staff_get_no_offer_for_a_line_left_out_before(self):
+        # Holds without this change too: staff see these lines on the page and settle each one there.
+        record, _, _ = self.quote(reply_with(LEFT_OUT_LINES, "Custom"))
+        self.assertEqual(self.offered(record, staff=True), {"platform"})
 
     def test_a_line_that_writes_its_name_in_brackets_is_to_be_discussed(self):
         # PR 701 G2 M1: the draft takes the brackets off the row or, for an unknown keyword, off the line, so the two

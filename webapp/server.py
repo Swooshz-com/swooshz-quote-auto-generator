@@ -25312,7 +25312,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             for line in section.get("lines") or []:
                 if (
                     not is_default_dimension_basis_line(line)
-                    and not line_has_exclusion_scope(line.get("text"))
+                    and (similar_rows_are_unmatched or not line_has_exclusion_scope(line.get("text")))
                     and not clean_text(line.get("pricing_keyword"))
                     and not item_has_catalog_reference(line)
                     and (similar_rows_are_unmatched or not any(
@@ -27604,9 +27604,9 @@ def project_deferred_pricing(
     copied_from (with offer) is the (scope, session id) of the quote these rows were copied from: a row is offered
     only when it also holds the receipt this server signed for the same row of that quote.
 
-    A row that only resembles a listed item is not offered to staff, who pick or refuse the match first. The quote
-    service (a pinned price list) has no one to pick, so there it is priced later too: its price would have to be
-    worked out from the listed one, and without an offer it would drop out of the quote unsaid (#446). For the same
+    A row that only resembles a listed item is not offered to staff, who pick or refuse the match first; nor is one worded
+    as excluded or by others, which they settle on the page. The quote service (a pinned price list) has no one to do
+    either, so there both are priced later too: no price is taken or worked out from a listed row (#446). For the same
     reason a name in brackets is read there the same way on the line and on its row, as the draft may have taken the
     brackets off only one of them; its receipt binds the line's words without them. Staff rows are compared as
     written."""
@@ -27762,6 +27762,57 @@ def project_deferred_pricing(
         elif hmac.compare_digest(raw["deferred_pricing"], token):
             accepted[row_id] = {**row, "deferred_pricing": token}
     return [accepted.get(safe_resource_id(row.get("source_basis_line_id"), ""), row) if isinstance(row, dict) else row for row in rows]
+
+
+def payload_with_unlisted_keywords_dropped(payload: dict[str, Any]) -> dict[str, Any]:
+    """A quote-service payload (a pinned price list) as it reads once each pricing keyword the list does not hold is off
+    its line: such a line names no listed row, so its unpriced row takes the line's own words, as the row of a line with
+    no keyword does. The AI may have worded that row differently, and then the line got no price-later offer (#446)."""
+    snapshot = pricing_reference_snapshot_for_payload(payload)
+    if snapshot is None:
+        return payload
+    listed = snapshot.lookup()
+    sections, words = [], {}
+    for section in payload.get("quote_basis_sections") or []:
+        lines = []
+        for line in section.get("lines") or []:
+            if isinstance(line, dict) and clean_text(line.get("pricing_keyword")) not in listed:
+                line = {key: value for key, value in line.items() if key != "pricing_keyword"}
+                words.update({line[key]: line.get("text") for key in ("id", "source_line_item_id") if line.get(key)})
+            lines.append(line)
+        sections.append({**section, "lines": lines})
+    rows = []
+    for row in payload.get("line_items") or []:
+        if (isinstance(row, dict) and row.get("source_basis_line_id") in words and not clean_text(row.get("pricing_keyword"))
+                and (row.get("pricing_authority") or {}).get("variant") == "none"):
+            row = {**row, "description": clean_customer_quote_line_text(words[row["source_basis_line_id"]])}
+            row["pricing_authority"] = build_pricing_authority("none", row)
+        rows.append(row)
+    return {**payload, "quote_basis_sections": sections, "line_items": rows}
+
+
+def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An unpriced row, in the line's own words and size, for each Quote Basis line that `rows` holds none for.
+
+    A quote-service caller sees rows only, so a line without one would leave the quote unsaid (#446). Only the booth's
+    own facts, notes and excluded lines have none; the draft marks each of them, so no wording is read here. A line
+    without an id is the server's own booth-size reminder: the draft refuses an AI line without one."""
+    answered = {safe_resource_id(row.get("source_basis_line_id"), "") for row in rows if isinstance(row, dict)}
+    unanswered = []
+    for section in sections:
+        for line in section.get("lines") or []:
+            if (not isinstance(line, dict) or line.get("booth_profile") is True or is_unsized_note_line(line)
+                    or normalize_basis_tag(line.get("tag")) == "Exclude"):
+                continue
+            ids = [line_id for key in ("id", "source_line_item_id") if (line_id := safe_resource_id(line.get(key), ""))]
+            if not ids or answered.intersection(ids):
+                continue
+            row = {"source_basis_line_id": ids[0], "section": clean_basis_section_title(section.get("title")) or "Quote Basis",
+                   "description": clean_customer_quote_line_text(basis_line_wording(line.get("text"))),
+                   "quantity": pricing_ledger_quantity(line.get("quantity")), "unit": normalize_pricing_unit(line.get("unit")),
+                   "pricing_keyword": "", "price_mode": "Priced", "status": "unmatched"}
+            unanswered.append({**row, "pricing_authority": build_pricing_authority("none", row)})
+    return unanswered
 
 
 def normalize_line_items_for_quote_basis_review(
