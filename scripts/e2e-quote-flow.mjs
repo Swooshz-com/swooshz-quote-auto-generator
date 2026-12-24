@@ -493,7 +493,7 @@ const scenarios = {
   // gives end on the new price. Then the reference is deleted while the quote is open: a refresh opens the quote with the
   // reference to choose, shows no old price and saves nothing by itself, and another reference can be chosen (#250).
   "changed-then-deleted-reference": {
-    seconds: 45,
+    seconds: 20, // 14 in its first CI run, with room for a slow one
     draft: cannedDraft([carpet(36)]),
     async steps(flow) {
       const { page, run } = flow;
