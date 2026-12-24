@@ -22,7 +22,8 @@ were priced on, internal costs included, and their #334 quote outcome,
 which the caller's estimate money is read from (`webapp/api_projection.py::estimate_money`). Every
 request, straight-through or confirm-first, accepts each line the server offers to price later when
 its basis is priced, as the staff page's accept does, so it reaches export with that line "to be
-discussed" and no line drops out (`deferral_session_id`).
+discussed" (`deferral_session_id`). A line with no offer keeps an unpriced row: the estimate shows and
+counts it as unresolved, and the export ends `needs_input` instead of leaving it out.
 
 The app composes this at startup only with the Quotation API switch on
 (`webapp/quote_api_composition.py`). The private upload store supplies originals to the draft
@@ -96,7 +97,7 @@ class RenderedBatch:
 class FeatureCores:
     """The shared feature code the steps call (`webapp/server.py` in the app, fakes nowhere)."""
 
-    draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis, raise_provider_unavailable)
+    draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis, raise_provider_unavailable, for_api_quote)
     validate_designs: Callable[[dict[str, Any]], Any]  # raises design_error for unusable media
     design_error: type
     design_copies: Callable[[], ContextManager[Any]]  # one draft's AI copies (DraftImageCopies.scope)
@@ -116,6 +117,10 @@ class FeatureCores:
     outcome: Callable[[dict[str, Any]], dict[str, Any]]  # draft_quote_outcome(draft): the #334 outcome
     # project_deferred_pricing(payload, rows, auth_session, *, offer): price-later offers and receipts.
     defer: Callable[..., list[dict[str, Any]]]
+    # payload_with_unlisted_keywords_dropped(payload): what the offers are asked for on.
+    drop_unlisted_keywords: Callable[[dict[str, Any]], dict[str, Any]]
+    # rows_for_unanswered_basis_lines(sections, rows): an unpriced row for each line the rows leave out.
+    unanswered_rows: Callable[..., list[dict[str, Any]]]
     # price_list(payload, auth_session): the live rows with their digest, as the request keeps them, or None.
     price_list: Callable[..., dict[str, Any] | None]
     pin_price_list: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]  # run a payload on those rows
@@ -145,6 +150,8 @@ class FeatureCores:
             bind_spend=lambda operation: _bound(server.QUOTE_SPEND_CONTEXT, operation),
             outcome=server.draft_quote_outcome,
             defer=server.project_deferred_pricing,
+            drop_unlisted_keywords=server.payload_with_unlisted_keywords_dropped,
+            unanswered_rows=server.rows_for_unanswered_basis_lines,
             price_list=server.service_price_list,
             pin_price_list=server.payload_pinned_to_price_list,
         )
@@ -340,7 +347,8 @@ class FeatureSteps:
         with self._cores.bind_spend(spend):
             drafted = self._cores.draft(payload, self._workspace_view(request),
                                         before_analysis=before_analysis,
-                                        raise_provider_unavailable=True)
+                                        raise_provider_unavailable=True,
+                                        for_api_quote=request.auth_mode == "service")
         if drafted.refusal:
             code = DRAFT_REFUSALS.get(drafted.refusal)
             if code is None:
@@ -364,7 +372,10 @@ class FeatureSteps:
     def _price(self, request: RequestRecord) -> StepOutcome:
         """Price the confirmed basis and keep, with the rows, the basis and the price list they were
         priced on and the #334 quote outcome, which the caller's estimate money is read from. One copy
-        of the list serves the whole job, so an edit that lands meanwhile never mixes two lists."""
+        of the list serves the whole job, so an edit that lands meanwhile never mixes two lists.
+
+        The shared price core returns no row for a line nobody accepted. Each such line gets an unpriced
+        row here, so the estimate holds and counts it and the export stops on it."""
         basis = request.json("basis_json")
         if not isinstance(basis, dict):
             raise StepFailed("request has no basis to price")
@@ -379,11 +390,12 @@ class FeatureSteps:
             # Every refusal of the pricing chain is the reference's: review, exchange rate or authority.
             return _needs("PRICING_REFERENCE_UNAVAILABLE")
         sections = payload.get("quote_basis_sections") or []
+        rows = [*pricing.line_items, *self._cores.unanswered_rows(sections, pricing.line_items)]
         project = basis.get("project") if isinstance(basis.get("project"), dict) else {}
         outcome = self._cores.outcome({"project": project, "quote_basis_sections": sections,
                                        "lines_to_check": flagged_line_ids(basis),
-                                       "line_items": pricing.line_items})
-        return StepOutcome("ok", {"line_items": pricing.line_items, "quote_basis_sections": sections,
+                                       "line_items": rows})
+        return StepOutcome("ok", {"line_items": rows, "quote_basis_sections": sections,
                                   "outcome": outcome, "price_list": price_list})
 
     def _accept_price_later(self, request, payload, auth_session):
@@ -396,7 +408,7 @@ class FeatureSteps:
         its receipt. The generator then shows it "Price to be discussed", out of every total. The
         receipt binds the request in place of a staff quote session (`deferral_session_id`).
         """
-        payload = {**payload, "session_id": deferral_session_id(request)}
+        payload = self._cores.drop_unlisted_keywords({**payload, "session_id": deferral_session_id(request)})
         offered = self._cores.defer(payload, payload.get("line_items") or [], auth_session, offer=True)
         receipts = {row["source_basis_line_id"]: row["unmatched_pricing_offer"] for row in offered
                     if isinstance(row, dict) and isinstance(row.get("unmatched_pricing_offer"), str)
