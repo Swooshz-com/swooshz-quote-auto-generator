@@ -24356,26 +24356,46 @@ def unbracketed_catalog_reference_text(reference: Any, detail: Any = "") -> str:
     return f"{cleaned_reference} - {cleaned_detail}" if cleaned_detail else cleaned_reference
 
 
-def basis_line_wording(value: Any) -> Any:
-    """What the draft leaves of a line that reads `[ name ] - detail`: the detail, or the name when it has none. Any
-    other text is returned as it is."""
+def basis_line_wording(
+    value: Any, quantity: Any = None, unit: Any = "", *, refused_items: Iterable[dict[str, Any]] = (),
+) -> Any:
+    """What a line that reads `[ name ] - detail` and has no listed row says without its brackets: `name - detail`, so
+    the quote still says what the thing is (#446). Any other text is returned as it is.
+
+    The detail stands alone where the name would add nothing or mislead: the detail says it already, it is only a size,
+    or it is the name of a listed item (`refused_items`) the server has just found the line not to be. A count at the
+    start of the detail that repeats the line's own `quantity` is left out, as it is at the start of a line."""
     bracketed = bracketed_catalog_reference_parts(value)
-    return bracketed[1] or bracketed[0] if bracketed else value
+    if not bracketed:
+        return value
+    name, detail = bracketed
+    if detail:
+        key, detail_key = map(comparable_catalog_description_key_without_leading_unit, bracketed)
+        said = f" {key} " in f" {detail_key} " if key else name.casefold() in detail.casefold()
+        if said or states_only_a_size(name) or any(bracketed_reference_matches_catalog_item(value, item) for item in refused_items):
+            return detail
+        if pricing_ledger_quantity(quantity) is not None:
+            detail = normalized_line_text_quantity_parts(detail, quantity, unit)["text"]
+    return unbracketed_catalog_reference_text(name, detail)
 
 
-def basis_line_wordings(value: Any) -> list[str]:
-    """A line's words as written, then as they read each time the draft takes brackets off them."""
-    texts = [clean_customer_quote_line_text(value)]
-    while bracketed_catalog_reference_parts(texts[-1]):
-        texts.append(basis_line_wording(texts[-1]))
+def basis_line_wordings(value: Any, quantity: Any = None, unit: Any = "") -> list[str]:
+    """A line's words as written, then, for each pair of brackets at their start, as they read without them and as the
+    detail alone. The detail alone comes last: price-later receipts are bound to it, and so are those already issued."""
+    text = clean_customer_quote_line_text(value)
+    texts = [text]
+    while bracketed := bracketed_catalog_reference_parts(text):
+        texts.append(basis_line_wording(text, quantity, unit))
+        text = bracketed[1] or bracketed[0]
+        texts.append(text)
     return [canonical_pricing_authority_text(text) for text in texts]
 
 
-def same_basis_line_wording(first: Any, second: Any) -> bool:
-    """Whether two texts are one line's words: the same, or one is the other with brackets taken off.
+def same_basis_line_wording(first: Any, second: Any, quantity: Any = None, unit: Any = "") -> bool:
+    """Whether two texts are the words of one line of this size: the same, or one is the other with brackets taken off.
 
     Two that both keep their brackets so have to agree on the name as well as the detail."""
-    first_texts, second_texts = basis_line_wordings(first), basis_line_wordings(second)
+    first_texts, second_texts = (basis_line_wordings(text, quantity, unit) for text in (first, second))
     return first_texts[0] in second_texts or second_texts[0] in first_texts
 
 
@@ -24556,8 +24576,8 @@ def quote_basis_sections_with_catalog_exact_lines(
                 return False
         return True
 
-    def mark_line_custom_for_manual_pricing(line: dict[str, Any]) -> None:
-        line["text"] = basis_line_wording(line.get("text"))
+    def mark_line_custom_for_manual_pricing(line: dict[str, Any], *, refused_items: Iterable[dict[str, Any]] = ()) -> None:
+        line["text"] = basis_line_wording(line.get("text"), line.get("quantity"), line.get("unit"), refused_items=refused_items)
         line["tag"] = "Custom"
         line["custom_pricing"] = True
         line.pop("pricing_keyword", None)
@@ -25279,7 +25299,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if not catalog_item:
                 continue
             if basis_line_has_catalog_conflict(line, catalog_item):
-                mark_line_custom_for_manual_pricing(line)
+                mark_line_custom_for_manual_pricing(line, refused_items=exact_catalog_items)
                 continue
             apply_catalog_item_metadata(line, catalog_item, replace_text=True)
     for source_section in list(next_sections):
@@ -25746,7 +25766,7 @@ def line_items_aligned_to_quote_basis(
             or ((catalog_item or {}).get("catalog_description"))
             or ((catalog_item or {}).get("description"))
         )
-        text = catalog_reference or basis_line_wording(line.get("text"))
+        text = catalog_reference or basis_line_wording(line.get("text"), line.get("quantity"), line.get("unit"))
         return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
     catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
@@ -27704,8 +27724,9 @@ def project_deferred_pricing(
         tag = normalize_basis_tag(line.get("tag"))
         raw_context = pricing_authority_context(raw)
         if no_one_picks_a_match:
-            same_words = (same_basis_line_wording(row.get("description"), line.get("text"))
-                          and same_basis_line_wording(raw.get("description"), line.get("text")))
+            size = line.get("quantity"), line.get("unit")
+            same_words = (same_basis_line_wording(row.get("description"), line.get("text"), *size)
+                          and same_basis_line_wording(raw.get("description"), line.get("text"), *size))
             context["description"] = raw_context["description"] = basis_line_wordings(line.get("text"))[-1]
         else:
             same_words = context["description"] == canonical_pricing_authority_text(clean_customer_quote_line_text(line.get("text")))
@@ -27725,7 +27746,7 @@ def project_deferred_pricing(
             or raw.get("_commercial_invalid_unit_price_override") is True
             or raw.get("status") == "quantity-review"
             or any(raw.get(key) not in (None, "") or row.get(key) not in (None, "") for key in no_price_fields)
-            or is_informational_dimension_text(context["description"])
+            or is_informational_dimension_text(basis_line_wordings(line.get("text"))[0])
             or line_item_needs_quantity_review(section_title, context["description"], quantity, context["unit"])
             or (not no_one_picks_a_match and infer_catalog_item_for_line_item(row, catalog) is not None)
         ):
@@ -27795,8 +27816,8 @@ def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[d
     """An unpriced row, in the line's own words and size, for each Quote Basis line that `rows` holds none for.
 
     A quote-service caller sees rows only, so a line without one would leave the quote unsaid (#446). Only the booth's
-    own facts, notes and excluded lines have none; the draft marks each of them, so no wording is read here. A line
-    without an id is the server's own booth-size reminder: the draft refuses an AI line without one."""
+    own facts, notes and excluded lines have none; the draft marks each of them, so no wording is read here. Nor has a
+    line without an id: the server's own booth-size reminders have none, and the draft step ends on any other."""
     answered = {safe_resource_id(row.get("source_basis_line_id"), "") for row in rows if isinstance(row, dict)}
     unanswered = []
     for section in sections:
@@ -27808,7 +27829,8 @@ def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[d
             if not ids or answered.intersection(ids):
                 continue
             row = {"source_basis_line_id": ids[0], "section": clean_basis_section_title(section.get("title")) or "Quote Basis",
-                   "description": clean_customer_quote_line_text(basis_line_wording(line.get("text"))),
+                   "description": clean_customer_quote_line_text(
+                       basis_line_wording(line.get("text"), line.get("quantity"), line.get("unit"))),
                    "quantity": pricing_ledger_quantity(line.get("quantity")), "unit": normalize_pricing_unit(line.get("unit")),
                    "pricing_keyword": "", "price_mode": "Priced", "status": "unmatched"}
             unanswered.append({**row, "pricing_authority": build_pricing_authority("none", row)})
@@ -30771,7 +30793,7 @@ def finalized_remote_draft_result(
                 continue
             has_catalog = bool(clean_text(line.get("pricing_reference_description")) or clean_text(line.get("catalog_description")))
             if normalize_basis_tag(line.get("tag")) == "Confirm" and not has_catalog and (line.get("quantity") not in (None, "") or clean_text(line.get("unit"))):
-                line["text"] = basis_line_wording(line.get("text"))
+                line["text"] = basis_line_wording(line.get("text"), line.get("quantity"), line.get("unit"))
                 line["tag"] = "Custom"
                 line["custom_pricing"] = True
                 line.pop("pricing_keyword", None)

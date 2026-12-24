@@ -56,7 +56,7 @@ LEFT_OUT_LINES = (
     ("keyword-other-words", (BRACKETED_SIGN, 8, "nos"), UNKNOWN, {**UNKNOWN, "description": SIGN}, "deferred"),
     ("row-keyword-other-words", (SIGN + ", lit", 9, "nos"), {}, {**UNKNOWN, "description": SIGN}, "deferred"),
     ("row-keyword-same-words", (SIGN, 10, "nos"), {}, UNKNOWN, "deferred"),
-    ("name-then-booth-size", ("[ Raised carpet ] - Booth floor area 6m x 6m", 36, "sqm"), {}, {}, "unresolved"),
+    ("name-then-booth-size", ("[ Raised carpet ] - Booth floor area 6m x 6m", 36, "sqm"), {}, {}, "deferred"),
     ("booth-size-then-thing", (CARPET, 37, "sqm"), {}, {}, "unresolved"),
     ("booth-size-then-thing-no-row", (CARPET, 38, "sqm"), {}, None, "unresolved"),
     ("booth-size-then-thing-no-size", (CARPET + ", grey", None, None), {}, None, "unresolved"),
@@ -93,17 +93,26 @@ class ServiceUnsureLinesTest(unittest.TestCase):
             self.printed = {row["source_basis_line_id"]: row for row in csv.DictReader(stream)}
         return done
 
-    def quote(self, reply):
-        """One straight-through request on this reply: its record and the caller's estimate money by line id."""
+    def run_request(self, reply):
+        """One straight-through request on this reply, run to its end: what it was accepted as."""
         def answer(request):
             return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(reply)))
 
         self.printed = {}
         with sup.real_provider_path(self.world, answer) as opener:
-            request_id = self.world.create(self.world.straight()).request_id
+            accepted = self.world.create(self.world.straight())
             self.world.runner.run_once()
         self.assertEqual(opener.sends, 1)
-        record = self.world.request(request_id)
+        return accepted
+
+    def ended(self, reply):
+        """How a request on this reply ends: its state and its job's error code."""
+        accepted = self.run_request(reply)
+        return self.world.request(accepted.request_id).state, self.world.job(accepted.job_id).error_code
+
+    def quote(self, reply):
+        """One straight-through request on this reply: its record and the caller's estimate money by line id."""
+        record = self.world.request(self.run_request(reply).request_id)
         priced = record.json("priced_json")
         rows = priced["line_items"]
         money = api_projection.estimate_money(priced["outcome"], rows, currency="SGD", tax=None)
@@ -157,6 +166,13 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                     self.assertEqual((rows[line_id].get("quantity"), rows[line_id].get("unit") or None), (quantity, unit))
                     self.assertEqual(rows[line_id]["pricing_authority"]["variant"], "none")
 
+    def test_a_line_the_ai_gave_no_id_stops_the_quote(self):
+        # No row can name it, so the estimate left it out. The AI has to give every line an id.
+        reply = canned_reply(PLATFORM, ("sign", SIGN, 4, "nos"))
+        del reply["quote_basis_sections"][0]["lines"][1]["id"]
+        reply["line_items"].pop()
+        self.assertEqual(self.ended(reply), ("failed", "ANALYSIS_FAILED"))
+
     def test_a_quote_with_a_priced_line_is_never_made_without_the_others(self):
         # The service grants no catalogue price yet (#334), so the platform's price is given here; the export step and
         # the generator are the real ones. Without a row for the line, the quote would complete and leave it out.
@@ -195,10 +211,10 @@ class ServiceUnsureLinesTest(unittest.TestCase):
     def test_a_line_that_writes_its_name_in_brackets_is_to_be_discussed(self):
         # PR 701 G2 M1: the draft takes the brackets off the row or, for an unknown keyword, off the line, so the two
         # read differently and the line dropped out. The prompt asks the AI to write a listed name this way.
-        kinds = {"a listed name": ("[ Straight timber wall ]", "m", ("Straight timber wall",)),
-                 "like a listed name": ("[ Straight timber wall ] - Curved run", "m", ("Curved run",)),
-                 "a name not listed": ("[ Hanging ring sign ] - Two sided", "nos", ("Two sided",)),
-                 "two names": ("[ Hanging ring sign ] - [ Lit ] - Blue", "nos", ("[ Lit ] - Blue", "Blue"))}
+        kinds = {"a listed name": ("[ Straight timber wall ]", "m", "Straight timber wall"),
+                 "like a listed name": ("[ Straight timber wall ] - Curved run", "m", "Straight timber wall - Curved run"),
+                 "a name not listed": ("[ Hanging ring sign ] - Two sided", "nos", "Hanging ring sign - Two sided"),
+                 "two names": ("[ Hanging ring sign ] - [ Lit ] - Blue", "nos", "Hanging ring sign - [ Lit ] - Blue")}
         for kind, (words, unit, printed) in kinds.items():
             for tag, keyword in (("Custom", None), ("Confirm", None), ("Custom", "no-such-row"), ("Confirm", "no-such-row")):
                 with self.subTest(kind=kind, tag=tag, keyword=keyword):
@@ -209,9 +225,68 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                                       money["totals"]["unresolved_line_count"]), (None, None, 2))
                     row = self.printed["named"]
                     self.assertEqual((row["status"], row["amount"]), ("deferred-pricing", "Price to be discussed"))
-                    self.assertIn(row["description"], printed)
+                    self.assertEqual(row["description"], printed)  # Its name too (#446 row 26).
                     if unit == "nos":  # Nothing like it is listed, so its bucket is the one it has without brackets.
                         self.assertEqual(lines["named"]["bucket"], "unmatched")
+
+    def test_a_name_in_brackets_is_printed_once_and_two_things_never_read_the_same(self):
+        # #446 row 26: both signs printed "Two sided", and each was flagged as a likely repeat of the other.
+        words = {  # id: (words, quantity, unit), printed
+            "ring": (("[ Hanging ring sign ] - Two sided", 4, "nos"), "Hanging ring sign - Two sided"),
+            "square": (("[ Hanging square sign ] - Two sided", 4, "nos"), "Hanging square sign - Two sided"),
+            "other-letters": (("[ \u5a92\u4f53\u5899 ] - Two sided", 4, "nos"), "\u5a92\u4f53\u5899 - Two sided"),
+            # The name is not printed twice, nor a size in its place, nor the line's own quantity.
+            "said-already": (("[ Bar stool ] - Red bar stool with footrest", 5, "nos"), "Red bar stool with footrest"),
+            "size-only": (("[ 8m x 9m ] - raised floor", 6, "sqm"), "raised floor"),
+            "own-count": (("[ Lit arch ] - 7 nos two sided", 7, "nos"), "Lit arch - two sided"),
+            "other-count": (("[ Lit arch ] - 3 nos two sided", 8, "nos"), "Lit arch - 3 nos two sided"),
+        }
+        for tag, keyword in (("Custom", None), ("Confirm", None), ("Custom", "no-such-row"), ("Confirm", "no-such-row")):
+            with self.subTest(tag=tag, keyword=keyword):
+                reply = canned_reply(PLATFORM, *((line_id, *line) for line_id, (line, _) in words.items()),
+                                     row_fields={"pricing_keyword": keyword or ""},
+                                     line_fields={"tag": tag, "pricing_keyword": keyword})
+                record, _, lines = self.quote(reply)
+                self.assertEqual({line_id: row["description"] for line_id, row in self.printed.items()},
+                                 {"platform": PLATFORM[1], **{line_id: printed for line_id, (_, printed) in words.items()}})
+                self.assertFalse(record.json("basis_json").get("analysis_findings"))
+                self.assertEqual({(line["bucket"], line["price_status"]) for line in lines.values()}, {("unmatched", "deferred")})
+
+    def test_a_quote_saved_before_keeps_its_receipt_and_gets_the_name_back_on_confirm(self):
+        record, _, _ = self.quote(canned_reply(PLATFORM, ("ring", "[ Hanging ring sign ] - Two sided", 4, "nos")))
+        auth = self.world.fixture.auth
+        payload = {**self.world.steps._payload(record), **quote_steps.confirmed_basis(record.json("basis_json")),
+                   "session_id": quote_steps.deferral_session_id(record)}
+        payload = self.world.cores.pin_price_list(payload, self.world.cores.price_list(payload, auth))
+        [line] = [line for section in payload["quote_basis_sections"] for line in section["lines"] if line["id"] == "ring"]
+        [row] = [row for row in payload["line_items"] if row["source_basis_line_id"] == "ring"]
+        self.assertEqual(line["text"], "[ Hanging ring sign ] - Two sided")
+        # Until now the row read "Two sided" and its receipt was bound to those words, as a line that reads so still is.
+        row.update(description="Two sided")
+        row["pricing_authority"] = s.build_pricing_authority("none", row)
+
+        def offer():
+            [token] = [offered["unmatched_pricing_offer"] for offered in
+                       s.project_deferred_pricing(payload, payload["line_items"], auth, offer=True)
+                       if offered["source_basis_line_id"] == "ring"]
+            return token
+
+        receipt = offer()
+        words, line["text"] = line["text"], "Two sided"
+        self.assertEqual(offer(), receipt)
+        line.update(text=words, tag="Custom", custom_pricing=True, custom_confirmed=True)
+        row["deferred_pricing"] = receipt
+        [kept] = [kept for kept in s.normalize_line_items_for_quote_basis_review(payload, auth_session=auth)
+                  if kept["source_basis_line_id"] == "ring"]
+        self.assertEqual((kept["description"], kept.get("deferred_pricing")), ("Hanging ring sign - Two sided", receipt))
+
+    def test_the_name_of_a_listed_item_the_server_refused_is_left_out(self):
+        # Kept as it was: the line is not that item, so its name would mislead.
+        reply = canned_reply(PLATFORM, ("wall", "[ Straight timber wall ] - Curved acrylic counter", 4, "nos"))
+        for part in (reply["quote_basis_sections"][0]["lines"][1], reply["line_items"][1]):
+            part["pricing_keyword"] = "straight-wall"
+        self.quote(reply)
+        self.assertEqual(self.printed["wall"]["description"], "Curved acrylic counter")
 
     def test_staff_are_offered_the_same_bracketed_lines_as_before(self):
         # Holds without this change too: a staff offer still needs the line and its row to read the same as written.
@@ -231,6 +306,7 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         for words, quantity, same in ((line, 4, True), ("Two sided", 4, True),
                                       ("[ Hanging ring sign ] - One sided", 4, False), ("One sided", 4, False),
                                       ("[ Hanging square sign ] - Two sided", 4, False), ("[ Two sided ]", 4, False),
+                                      ("Hanging ring sign - Two sided", 4, True), ("Hanging square sign - Two sided", 4, False),
                                       ("Hanging ring sign", 4, False), ("[ Hanging ring sign ]", 4, False),
                                       (line, 5, False), ("Two sided", 5, False)):
             with self.subTest(words=words, quantity=quantity):

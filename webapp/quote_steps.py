@@ -359,6 +359,10 @@ class FeatureSteps:
             if result.get("ai_failed"):
                 # A local starter draft is not an analysis of the design files.
                 return StepOutcome("failed", error_code="ANALYSIS_FAILED")
+            if any(is_line_without_id(line) for section in result.get("quote_basis_sections") or []
+                   for line in section.get("lines") or []):
+                # No row can name this line, so the estimate would leave it out. The AI has to give every line an id.
+                return StepOutcome("failed", error_code="ANALYSIS_FAILED")
             return StepOutcome("ok", {key: value for key, value in result.items() if not key.startswith("_")})
         if status == "blocked":
             if result.get("error_reference"):
@@ -661,6 +665,13 @@ PRIVATE_BINDING_FIELDS = {"profile": ("digest", "layout_digest", "layout_rules_d
 
 def private_input_binding(binding: dict[str, Any]) -> dict[str, Any]:
     return {section: {key: binding[section][key] for key in keys} for section, keys in PRIVATE_BINDING_FIELDS.items()}
+
+
+def is_line_without_id(line: Any) -> bool:
+    """A drafted line with a size, no listed item and no id. The server's own booth-size reminders have no id either,
+    but no size; a line matched to a listed item keeps its row without one."""
+    return (isinstance(line, dict) and not (line.get("id") or line.get("source_line_item_id") or line.get("pricing_keyword"))
+            and bool(line.get("quantity") or line.get("unit")))
 
 
 def flagged_line_ids(basis: dict[str, Any]) -> list[str]:
