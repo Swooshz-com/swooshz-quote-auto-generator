@@ -1,4 +1,5 @@
-"""Migration 018 (service custody) on a disposable PostgreSQL: ordered apply, exact privileges and readiness."""
+"""Migrations 018 (service custody) and 021 (record guards) on a disposable PostgreSQL: ordered apply,
+exact privileges and readiness."""
 
 import unittest
 
@@ -15,7 +16,7 @@ EVENT_ID = "0123456789abcdef0123456789abcdef"
 
 
 class ServiceCustodyDatabaseCase(unittest.TestCase):
-    migration_head = migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID
+    migration_head = migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID
 
     def setUp(self):
         try:
@@ -68,6 +69,12 @@ class ServiceCustodyDatabaseCase(unittest.TestCase):
             ("ws_one", "job_one", 1, "req_one", "t1", 1, "draft", "model-x", 5))
 
 
+    def insert_event(self, runtime):
+        runtime.execute(
+            "insert into public.sqag_quote_api_events (event_id, occurred_at, kind, outcome, workspace_id) "
+            "values (?, 5, 'job.claimed', 'claimed', 'ws_one')", (EVENT_ID,))
+
+
 class ServiceCustodyApplyTest(ServiceCustodyDatabaseCase):
     migration_head = migrations.QUOTE_API_RESULTS_MIGRATION_ID
 
@@ -117,18 +124,23 @@ class ServiceCustodyPrivilegeTest(ServiceCustodyDatabaseCase):
 
     def test_runtime_can_only_append_events_and_cannot_read_change_or_delete_them(self):
         runtime = self.connect("sqag_runtime")
-        runtime.execute(
-            "insert into public.sqag_quote_api_events (event_id, occurred_at, kind, outcome, workspace_id) "
-            "values (?, 5, 'job.claimed', 'claimed', 'ws_one')", (EVENT_ID,))
+        self.insert_event(runtime)
         runtime.commit()
         self.denied(runtime, "select event_id from public.sqag_quote_api_events")
         self.denied(runtime, "update public.sqag_quote_api_events set outcome = 'claimed'")
 
     def test_only_the_clean_up_deletes_and_nobody_truncates(self):
-        # The fixture grants the contract's privileges, so migration 020 is in force here: maintenance
-        # deletes events and send records past their 90 days (scripts/clean_up_quote_api.py), never the
-        # job authority; the runtime deletes nothing.
+        # Migration 020 lets maintenance delete events and send records past their 90 days
+        # (scripts/clean_up_quote_api.py; 021 refuses younger ones), never the job authority; the
+        # runtime deletes nothing.
         self.seed_job()
+        runtime = self.connect("sqag_runtime")
+        self.insert_authority(runtime)
+        self.insert_attempt(runtime)
+        self.insert_event(runtime)
+        runtime.execute("update public.sqag_quote_api_spend_attempts set state = 'settled', outcome = 'answered', "
+                        "settled_at = 6")
+        runtime.commit()
         deletable = {"sqag_quote_api_events", "sqag_quote_api_spend_attempts"}
         self.assertLess(deletable, set(TABLES))
         for role in ("sqag_runtime", "sqag_maintenance"):
@@ -136,7 +148,7 @@ class ServiceCustodyPrivilegeTest(ServiceCustodyDatabaseCase):
             for table in TABLES:
                 with self.subTest(role=role, table=table):
                     if role == "sqag_maintenance" and table in deletable:
-                        connection.execute(f"delete from public.{table}")
+                        self.assertEqual(connection.execute(f"delete from public.{table}").rowcount, 1)
                         connection.rollback()
                     else:
                         self.denied(connection, f"delete from public.{table}")
@@ -147,9 +159,7 @@ class ServiceCustodyPrivilegeTest(ServiceCustodyDatabaseCase):
         runtime = self.connect("sqag_runtime")
         self.insert_authority(runtime)
         self.insert_attempt(runtime)
-        runtime.execute(
-            "insert into public.sqag_quote_api_events (event_id, occurred_at, kind, outcome, workspace_id) "
-            "values (?, 5, 'job.claimed', 'claimed', 'ws_one')", (EVENT_ID,))
+        self.insert_event(runtime)
         runtime.commit()
         maintenance = self.connect("sqag_maintenance")
         for table in TABLES:
@@ -177,19 +187,49 @@ class ServiceCustodyReadinessTest(ServiceCustodyDatabaseCase):
             migrator.execute(statement)
         migrator.commit()
 
-    def test_flag_off_is_unchanged_and_flag_on_passes_with_018_applied(self):
+    def test_every_flag_passes_with_the_whole_ledger_applied(self):
         self.assertTrue(self.check())
         self.assertTrue(self.check(require_results=True))
         self.assertTrue(self.check(require_service_custody=True))
 
-    def test_flag_on_fails_before_018_is_applied_while_flag_off_still_passes(self):
+    def test_no_flag_passes_before_021_is_applied(self):
+        # 021 changes a table every API proof checks, so an API switched on waits for the whole ledger.
         self.database.drop()
-        self.database = DisposableDatabase(self.settings, migration_head=migrations.QUOTE_API_RESULTS_MIGRATION_ID)
+        self.database = DisposableDatabase(self.settings,
+                                           migration_head=migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID)
         self.addCleanup(self.database.drop)
         self.database.create()
-        self.assertTrue(self.check())
-        self.assertTrue(self.check(require_results=True))
-        self.assertFalse(self.check(require_service_custody=True))
+        flags = ({}, {"require_uploads": True}, {"require_results": True}, {"require_service_custody": True})
+        self.assertEqual([self.check(**flag) for flag in flags], [False] * 4)
+        migrator = self.connect("sqag_migrator")
+        migrations.apply_postgres_migrations(migrator, self.manifest)
+        migrator.commit()
+        self.assertEqual([self.check(**flag) for flag in flags], [True] * 4)
+
+    def test_a_missing_disabled_or_replaced_record_guard_fails_flag_on_only(self):
+        guard = migrations.QUOTE_API_RECORD_GUARD_ROUTINE
+        source = next(item for item in self.manifest
+                      if item.migration_id == migrations.QUOTE_API_RECORD_GUARDS_MIGRATION_ID)
+        function = source.path.read_text(encoding="utf-8")
+        function = function[function.index("create function"):function.index("$guard$;") + len("$guard$;")]
+        function = function.replace("create function", "create or replace function")
+        for table in ("sqag_quote_api_events", "sqag_quote_api_spend_attempts"):
+            trigger = f"{table}_guard_delete"
+            for mutation, repair in (
+                (f"drop trigger {trigger} on public.{table}",
+                 f"create trigger {trigger} before delete on public.{table} "
+                 f"for each row execute function public.{guard}()"),
+                (f"alter table public.{table} disable trigger {trigger}",
+                 f"alter table public.{table} enable trigger {trigger}"),
+                (f"create or replace function public.{guard}() returns trigger language plpgsql "
+                 "set search_path to pg_catalog, pg_temp as $$begin return old; end$$", function),
+            ):
+                with self.subTest(mutation=mutation):
+                    self.mutate(mutation)
+                    self.assertFalse(self.check(require_service_custody=True))
+                    self.assertTrue(self.check(), "flag-off readiness must not look at 021's guard")
+                    self.mutate(repair)
+                    self.assertTrue(self.check(require_service_custody=True))
 
     def test_each_privilege_drift_fails_flag_on_only(self):
         drifts = (

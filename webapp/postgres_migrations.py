@@ -35,6 +35,8 @@ QUOTE_API_SERVICE_CUSTODY_TABLES = (
 )
 QUOTE_GENERATION_ADMISSION_MIGRATION_ID = "019_quote_generation_admission_postgres.sql"
 QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID = "020_quote_api_cleanup_grants_postgres.sql"
+QUOTE_API_RECORD_GUARDS_MIGRATION_ID = "021_quote_api_record_guards_postgres.sql"
+QUOTE_API_RECORD_GUARD_ROUTINE = "sqag_quote_api_guard_record_delete"
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
     "003_object_artifact_metadata.sql",
@@ -55,6 +57,7 @@ MIGRATION_FILE_NAMES = (
     QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
     QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
     QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
+    QUOTE_API_RECORD_GUARDS_MIGRATION_ID,
 )
 
 EXPECTED_TABLES = frozenset(
@@ -146,6 +149,8 @@ EXPECTED_TRIGGERS = frozenset(
         "sqag_telemetry_source_state_no_delete",
         "sqag_telemetry_events_no_update",
         "sqag_telemetry_events_guard_delete",
+        "sqag_quote_api_events_guard_delete",
+        "sqag_quote_api_spend_attempts_guard_delete",
     }
 )
 EXPECTED_TRIGGER_KEYS = frozenset(
@@ -160,6 +165,8 @@ EXPECTED_TRIGGER_KEYS = frozenset(
         ("public", "sqag_telemetry_source_state", "sqag_telemetry_source_state_no_delete"),
         ("public", "sqag_telemetry_events", "sqag_telemetry_events_no_update"),
         ("public", "sqag_telemetry_events", "sqag_telemetry_events_guard_delete"),
+        ("public", "sqag_quote_api_events", "sqag_quote_api_events_guard_delete"),
+        ("public", "sqag_quote_api_spend_attempts", "sqag_quote_api_spend_attempts_guard_delete"),
     }
 )
 EXPECTED_ROUTINES = frozenset(
@@ -175,11 +182,13 @@ EXPECTED_ROUTINES = frozenset(
         QUOTE_API_RESULTS_ROUTINE,
         QUOTE_API_RESULT_WORKSPACE_ROUTINE,
         QUOTE_API_SERVICE_CUSTODY_ROUTINE,
+        QUOTE_API_RECORD_GUARD_ROUTINE,
     }
 )
 EXPECTED_TRIGGER_ROUTINE_KEYS = frozenset(
     {
         ("sqag_quote_api_reject_binding_change", ""),
+        (QUOTE_API_RECORD_GUARD_ROUTINE, ""),
         ("sqag_reject_immutable_change", ""),
         ("sqag_require_retention_delete_authorization", ""),
     }
@@ -202,6 +211,12 @@ EXPECTED_TRIGGER_ROUTINE_LINKS = {
         {
             ('sqag_quote_api_tenants_binding_immutable', 'sqag_quote_api_tenants'),
             ('sqag_quote_api_callers_binding_immutable', 'sqag_quote_api_callers'),
+        }
+    ),
+    QUOTE_API_RECORD_GUARD_ROUTINE: frozenset(
+        {
+            ("sqag_quote_api_events_guard_delete", "sqag_quote_api_events"),
+            ("sqag_quote_api_spend_attempts_guard_delete", "sqag_quote_api_spend_attempts"),
         }
     ),
     "sqag_reject_immutable_change": frozenset(
@@ -323,9 +338,18 @@ class RoutineSpec:
 
 
 @dataclass(frozen=True)
+class DroppedColumnSpec:
+    """A column a migration removes, with the checks that go with it and the column it stood before."""
+    column: ColumnSpec
+    before: str
+    constraints: tuple[ConstraintSpec, ...] = ()
+
+
+@dataclass(frozen=True)
 class TableMutationSpec:
     table_name: str
-    added_columns: tuple[str, ...]
+    added_columns: tuple[str, ...] = ()
+    dropped_columns: tuple[DroppedColumnSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -449,7 +473,6 @@ TABLE_SPECS = (
         _column('create_minute_count', 'integer', nullable=False, default_sql='0'),
         _column('create_day_start', 'bigint', nullable=False, default_sql='0'),
         _column('create_day_count', 'integer', nullable=False, default_sql='0'),
-        _column('active_jobs', 'integer', nullable=False, default_sql='0'),
         _column('counter_revision', 'bigint', nullable=False, default_sql='0'),
     ), (
         _c("c", expression="tenant_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"),
@@ -464,7 +487,6 @@ TABLE_SPECS = (
         _c("c", expression='create_minute_count between 0 and 15'),
         _c("c", expression='create_day_start between 0 and 253402300799 and mod(create_day_start, 86400) = 0'),
         _c("c", expression='create_day_count between 0 and 100'),
-        _c("c", expression='active_jobs between 0 and 2'),
         _c("c", expression='counter_revision between 0 and 9223372036854775806'),
         _c("p", 'tenant_id'),
         _c("c", expression="(state = 'revoked' and revoked_at is not null and revoked_at >= created_at) or (state <> 'revoked' and revoked_at is null)"),
@@ -1191,6 +1213,8 @@ TRIGGER_SPECS = (
     _trigger("sqag_telemetry_events_guard_delete", "sqag_telemetry_events", ("delete",), routine_name="sqag_require_retention_delete_authorization"),
     _trigger('sqag_quote_api_tenants_binding_immutable', 'sqag_quote_api_tenants', ("update",), columns=('tenant_id', 'workspace_id'), routine_name="sqag_quote_api_reject_binding_change"),
     _trigger('sqag_quote_api_callers_binding_immutable', 'sqag_quote_api_callers', ("update",), columns=('tenant_id', 'caller_id', 'owner_subject', 'credential_id'), routine_name="sqag_quote_api_reject_binding_change"),
+    _trigger("sqag_quote_api_events_guard_delete", "sqag_quote_api_events", ("delete",), routine_name=QUOTE_API_RECORD_GUARD_ROUTINE),
+    _trigger("sqag_quote_api_spend_attempts_guard_delete", "sqag_quote_api_spend_attempts", ("delete",), routine_name=QUOTE_API_RECORD_GUARD_ROUTINE),
 )
 TRIGGER_SPECS_BY_KEY = MappingProxyType(
     {("public", item.table_name, item.name): item for item in TRIGGER_SPECS}
@@ -1277,6 +1301,11 @@ ROUTINE_SPECS = (
         True, "s", "u", False, ("search_path=pg_catalog, pg_temp",),
         QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID, (LEDGER_TABLE,), (("sqag_runtime", "EXECUTE", False),),
     ),
+    RoutineSpec(
+        "public", QUOTE_API_RECORD_GUARD_ROUTINE, "", "trigger", "plpgsql", "sqag_migrator",
+        False, "v", "u", False, ("search_path=pg_catalog, pg_temp",),
+        QUOTE_API_RECORD_GUARDS_MIGRATION_ID, ("sqag_quote_jobs",),
+    ),
 )
 ROUTINE_SPECS_BY_KEY = MappingProxyType({item.key: item for item in ROUTINE_SPECS})
 
@@ -1353,7 +1382,7 @@ MIGRATION_OBJECTS = (
         MIGRATION_FILE_NAMES[10],
         tables=tuple(TABLE_SPECS_BY_NAME[name] for name in ("sqag_quote_api_tenants", "sqag_quote_api_callers")),
         indexes=tuple(item for item in INDEX_SPECS if item.table_name in {"sqag_quote_api_tenants", "sqag_quote_api_callers"}),
-        triggers=tuple(TRIGGER_SPECS[-2:]),
+        triggers=tuple(item for item in TRIGGER_SPECS if item.table_name in {"sqag_quote_api_tenants", "sqag_quote_api_callers"}),
         routines=tuple(spec for spec in ROUTINE_SPECS if spec.source_migration_id == MIGRATION_FILE_NAMES[10]),
     ),
     MigrationObjectSpec(
@@ -1397,6 +1426,15 @@ MIGRATION_OBJECTS = (
     ),
     # Grants only, so it adds no object; the runtime privilege contract checks what it grants.
     MigrationObjectSpec(QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID),
+    MigrationObjectSpec(
+        QUOTE_API_RECORD_GUARDS_MIGRATION_ID,
+        triggers=tuple(item for item in TRIGGER_SPECS if item.routine_key[1] == QUOTE_API_RECORD_GUARD_ROUTINE),
+        routines=(ROUTINE_SPECS_BY_KEY[("public", QUOTE_API_RECORD_GUARD_ROUTINE, "")],),
+        table_mutations=(TableMutationSpec("sqag_quote_api_tenants", dropped_columns=(
+            DroppedColumnSpec(_column("active_jobs", "integer", default_sql="0"), before="counter_revision",
+                              constraints=(_c("c", expression="active_jobs between 0 and 2"),)),
+        )),),
+    ),
 )
 
 if tuple(item.migration_id for item in MIGRATION_OBJECTS) != MIGRATION_FILE_NAMES:
@@ -1425,6 +1463,10 @@ for _item in MIGRATION_OBJECTS:
         _table = TABLE_SPECS_BY_NAME.get(_mutation.table_name)
         if _table is None or not set(_mutation.added_columns).issubset({column.name for column in _table.columns}):
             raise RuntimeError("SQAG column mutation provenance is not prefix-safe.")
+        _column_names = {column.name for column in _table.columns}
+        if any(dropped.column.name in _column_names or dropped.before not in _column_names
+               for dropped in _mutation.dropped_columns):
+            raise RuntimeError("SQAG dropped column provenance is not prefix-safe.")
 
 MIGRATION_TABLES = MappingProxyType(
     {item.migration_id: frozenset(table.name for table in item.tables) for item in MIGRATION_OBJECTS}
@@ -1451,13 +1493,14 @@ for _migration_index, _migration_object in enumerate(MIGRATION_OBJECTS):
 
 def _effective_table_spec(table_name: str, applied_count: int) -> TableSpec:
     spec = TABLE_SPECS_BY_NAME[table_name]
-    pending_columns = {
-        column_name
+    pending_mutations = [
+        mutation
         for item in MIGRATION_OBJECTS[applied_count:]
         for mutation in item.table_mutations
         if mutation.table_name == table_name
-        for column_name in mutation.added_columns
-    }
+    ]
+    pending_columns = {name for mutation in pending_mutations for name in mutation.added_columns}
+    pending_drops = [dropped for mutation in pending_mutations for dropped in mutation.dropped_columns]
     pending_constraint_mutations = [
         mutation
         for item in MIGRATION_OBJECTS[applied_count:]
@@ -1471,12 +1514,17 @@ def _effective_table_spec(table_name: str, applied_count: int) -> TableSpec:
             for mutation in pending_constraint_mutations
         }
         constraints = tuple(replacements.get(constraint, constraint) for constraint in constraints)
-    if not pending_columns and constraints == spec.constraints:
+    if not pending_columns and not pending_drops and constraints == spec.constraints:
         return spec
     return TableSpec(
         spec.name,
-        tuple(column for column in spec.columns if column.name not in pending_columns),
-        constraints,
+        tuple(
+            present
+            for column in spec.columns
+            for present in (*(dropped.column for dropped in pending_drops if dropped.before == column.name), column)
+            if present.name not in pending_columns
+        ),
+        constraints + tuple(item for dropped in pending_drops for item in dropped.constraints),
         spec.owner,
     )
 

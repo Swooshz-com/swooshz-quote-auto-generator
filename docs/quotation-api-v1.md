@@ -137,9 +137,10 @@ shared tenant/caller work quota and does not qualify service enablement.
 Every admitted service call is counted when it arrives and leaves the count 60 seconds
 later, whether or not it has been answered. The quote service takes a call off sooner
 only when the caller's own quota bounds it: an accepted command, a read whose unit was
-charged (whatever it then answers), and a 429 from a quota. What stays counted: every
-admission refusal, every replay, a create whose cap filled only after its files were
-decoded, and every other refusal, 503 included, since none of these charged a quota.
+charged (whatever it then answers), and a 429 from a quota that came before any file was
+decoded. What stays counted: every admission refusal, every replay, a create refused by a
+quota after its files were decoded, and every other refusal, 503 included, since none of
+these charged a quota.
 A client that waits the Retry-After of a 503 stays far below the budget. Today no HTTP
 operation reaches the quote service, so every attempt stays counted. Staff transport
 counts every attempt.
@@ -803,7 +804,10 @@ or client text. Exit status 0 is done, 1 is an applied run that left something t
 runs is set when the switch goes on.
 
 - **Records:** service events and provider send records older than 90 days (owner
-  decision INT-SQAG-202612130013). A send record stays while its job may still run.
+  decision INT-SQAG-202612130013). A send record stays while its job may still run, or
+  while it is still reserved. The database itself refuses any other delete of these
+  records (migration 021), also one typed in a maintenance session, and goes by its own
+  clock; the clean-up uses the earlier of the two clocks.
 - **Files:** a request's uploads once `uploads_expire_at` is an hour past, and its result
   files once `expires_at` is an hour past, never while a job of the request is queued or
   running. Uploads that never became a request go once their write can no longer land.
@@ -834,8 +838,8 @@ caller reads at 120/minute. The active-job cap of 2 is not a stored counter: the
 quote service counts the tenant's active service jobs after the tenant lock, in the
 same transaction that inserts the new job, so a finished job frees its slot through
 its own terminal state change and no release step can be missed or repeated.
-Migration 012's `active_jobs` column is no longer read or written (a later migration
-may drop it). Future/regressing buckets and exhausted revisions fail closed; active
+Migration 021 drops the unused `active_jobs` column of migration 012; the published
+limit `active_jobs_per_tenant` is unchanged. Future/regressing buckets and exhausted revisions fail closed; active
 jobs never reset on bucket rollover or credential changes. Writes use revision CAS
 and a savepoint; an injected audit-stage failure rolls back both counter rows even
 if the outer owner catches the error and commits. The trusted audit sink must
