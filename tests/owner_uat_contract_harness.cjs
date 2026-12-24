@@ -17,7 +17,7 @@ function extract(name) {
   throw new Error('Unclosed production function ' + name);
 }
 const HeldOutput = eval('(' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0] + ')');
-const state = { outputRows: [], originalOutputRows: [], lineItems: [], quoteBasisSections: [], quoteCommercialLifecycle:'EXISTING', dashboardSearch:'restored-hidden-search',quoteSessions:[{}],dashboardStatusFilter:'all',dashboardDateFilter:'all' };
+const state = { basisConfirmed: true, outputRows: [], originalOutputRows: [], lineItems: [], quoteBasisSections: [], quoteCommercialLifecycle:'EXISTING', dashboardSearch:'restored-hidden-search',quoteSessions:[{}],dashboardStatusFilter:'all',dashboardDateFilter:'all' };
 let activeOutputEditor=null;
 let blockedOutputDraftSaveOptions=null;
 const outputRowIdentities=new WeakMap();
@@ -70,7 +70,7 @@ function pagedDashboardSessions(v){return v;}
 function dashboardPageRange(n){return {start:n?1:0,end:n};}
 function dashboardDateFilterSummaryText(){return '';}
 for (const name of ['normalizeBasisTag', 'currentReinclusionRows', 'withoutReincludedSelection', 'retainExcludedBasisPricingRows']) eval(extract(name));
-for (const name of ['normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','outputCellDisplayValue','outputEditorPlaceholder','outputEditorHtml','commitOutputEditor','applyPossiblePricingMatch','safeQuoteSessionId','renderQuoteDashboard']) eval(extract(name));
+for (const name of ['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','outputCellDisplayValue','outputEditorPlaceholder','outputEditorHtml','commitOutputEditor','applyPossiblePricingMatch','safeQuoteSessionId','renderQuoteDashboard']) eval(extract(name));
 if(source.includes('function outputRowFxMultiplier('))eval(extract('outputRowFxMultiplier'));
 if (input.mode==='reopen') {
   for(const variant of ['manual','catalog']) for(const denomination of variant==='catalog'?['reference']:['reference','quote']) {
@@ -291,7 +291,7 @@ if (input.mode==='reopen') {
   };
   // The product's draft-save debounce for a commit that names no delay of its own.
   const DEBOUNCE_MS=650;
-  const names=['normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
+  const names=['outputIsOlder','changeOutputRow','normalizeUnit','numberOrNull','formatAmount','pricingAuthorityPrice','pricingAuthorityNumber','unitPriceEditKind','roundCommercialCents','quoteFxMultiplier','quoteAmountValue','effectiveOutputUnitPrice','synchronizeOwnedOutputRowPrice','recalculateOutputRow','outputPriceAuthority','outputPriceDenomination','admittedOutputPrice','revokeOutputEditor','resumeBlockedOutputDraftSave','preserveOutputRowIdentity','outputRowIdentity','outputPricingIsDeferred','normalizeBasisTag','currentReinclusionRows','withoutReincludedSelection','retainExcludedBasisPricingRows','revisionNumber','markOutputRowsDirty','commitOutputEditor','handleOutputEditorCommit','commitActiveOutputEditor','queueQuoteSessionDraftStateSave','clearQuoteSessionDraftSaveTimer','mergedQuoteSessionSaveOptions','saveQuoteSessionDraftState'];
   if(source.includes('function outputRowFxMultiplier('))names.push('outputRowFxMultiplier');
   const code=names.map(name=>{
     let text=extract(name);

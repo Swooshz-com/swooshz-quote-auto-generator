@@ -288,8 +288,13 @@ const scenarios = {
       // This browser stays open from here on, through every change of the pricing reference.
       await flow.openBrowser();
       await flow.changeReferenceCost("sqm synthetic carpet tile", "15");
-      await flow.run.openDashboardQuote(flow.page, sourceId);
-      await flow.checkOutput(before);
+      // The finished quote asks for its pricing review as soon as it is opened, as on a page loaded now, and shows no catalogue
+      // price until then. Opening it saves nothing: the Dashboard, and the copy made below, still have its own prices.
+      const reviewSaves = await flow.savesOf(() => flow.run.openDashboardQuote(flow.page, sourceId));
+      const said = await flow.page.locator("#stepMessagePopupMessages").innerText();
+      assert(said.startsWith("Pricing review required: the pricing reference changed after this quote took its prices."), "a quote whose reference changed does not say so when it is opened", said);
+      same([reviewSaves, (await flow.output()).rows], [[], before.rows.map((row) => /synthetic/.test(row[1]) ? [...row.slice(0, 3), "???", "???"] : row)],
+        "a quote whose reference changed does not open for its review");
       await flow.toDashboard();
       await flow.checkCard(sourceId, before);
       await build(OTHER_DETAILS, () => flow.changeReferenceCost("nos. synthetic spotlight 6 inch", "1.15"));
@@ -503,6 +508,152 @@ const scenarios = {
         rows: [...longLines.map(({ section, words, quantity, unit, price, amount }) => [section, words, `${quantity} ${unit}`, price, amount]), MANAGEMENT, WASTE],
         subtotal: "9,999.68", tax: "899.97", total: "10,899.65", details: DETAILS, pages: 3, tablePages: 2,
       });
+    },
+  },
+
+  // A tax, currency or rate changed on Customer shows on Output at once, also when staff go there by the step list: the Total
+  // card, the price columns and the Excel agree, and no other currency is left beside them. Opening Output saves nothing.
+  // The price staff typed stays as it is through all of it (#209).
+  "commercials-on-output": {
+    seconds: 45,
+    draft: cannedDraft([carpet(36)]),
+    async steps(flow) {
+      const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "25.00", "900.00"], MANAGEMENT, WASTE],
+        subtotal: "900.00", tax, total, taxName: `GST ${rate}%`, details: DETAILS, pages: 2 });
+      const onCustomer = async (change) => {
+        await flow.run.openPanel(flow.page, "customer");
+        await change();
+        await flow.idle();
+        await flow.run.openPanel(flow.page, "output");
+      };
+      const type = async (selector, value) => {
+        await flow.page.locator(selector).fill(value);
+        await flow.page.locator(selector).press("Tab");
+      };
+      const version = () => flow.page.evaluate(() => state.pricingDraftVersion);
+
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+
+      // Another currency at a rate typed on Customer, and back: prices, amounts and totals change together.
+      const inCurrency = (currency, rate) => onCustomer(async () => {
+        await flow.page.locator("#quoteCurrency").selectOption(currency);
+        await type("#quoteExchangeRate", rate);
+      });
+      const priced = (price, subtotal, total, currency) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", price, subtotal], MANAGEMENT, WASTE], subtotal, total, currency });
+      await inCurrency("AUD", "3");
+      await flow.checkOutput(priced("43.20", "1,555.20", "1,695.17", "AUD"));
+      await inCurrency("SGD", "1");
+      await flow.checkOutput(priced("14.40", "518.40", "565.06", "SGD"));
+
+      await flow.typePrice("sqm synthetic carpet tile", "25");
+      await flow.checkOutput(quote(9, "81.00", "981.00"));
+      const quoteId = await flow.quoteId();
+      await flow.toDashboard();
+
+      // The reference changes its tax and its costs, and staff choose it again.
+      await flow.changeReference({ taxRate: 0.2, cost: 16 });
+      await flow.openBrowser();
+      await flow.run.openDashboardQuote(flow.page, quoteId);
+      await flow.chooseReferenceAgain();
+      await flow.run.openPanel(flow.page, "output");
+      await flow.checkQuote(quote(20, "180.00", "1,080.00"), ["xlsx"]);
+
+      // Another tax typed on Customer. Leaving Output and coming back saves nothing.
+      await onCustomer(() => type("#quoteTaxRate", "8"));
+      await flow.checkOutput(quote(8, "72.00", "972.00"));
+      await flow.idle();
+      const saved = await version();
+      await flow.run.openPanel(flow.page, "quote_company");
+      const saves = await flow.savesOf(() => flow.run.openPanel(flow.page, "output"));
+      same([saves, await version()], [[], saved], "opening Output saved the quote");
+
+      // The reference itself goes to another currency: nothing on Output still reads in the old one.
+      await flow.toDashboard();
+      await flow.openBrowser();
+      await flow.run.buildToBasis(flow.page, { details: DETAILS });
+      await flow.run.tickOpenLines(flow.page);
+      await flow.confirmPricing();
+      await flow.checkOutput(priced("19.20", "691.20", "829.44", "SGD"));
+      const otherId = await flow.quoteId();
+      await flow.toDashboard();
+      await flow.changeReference({ currency: "USD" });
+      await flow.openBrowser();
+      await flow.run.openDashboardQuote(flow.page, otherId);
+      await flow.chooseReferenceAgain();
+      await flow.run.openPanel(flow.page, "output");
+      const words = await flow.page.evaluate(() => ["#matchSummary", "#pricingTableWrap thead"].map((part) => document.querySelector(part).innerText));
+      same(words.map((text) => [...new Set(text.match(/\b(?:SGD|USD|AUD)\b/g))]), [["USD"], ["USD"]], "Output mixes two currencies");
+    },
+  },
+
+  // A finished quote whose pricing reference has another tax by now says so when it is opened, from the Dashboard and after
+  // a refresh. Nothing else happens: its totals, its Excel and its saved state stay as they are. A tax staff typed, the same
+  // tax, and another user's quote opened for reading say nothing (#209).
+  "opened-after-tax-change": {
+    seconds: 60,
+    draft: cannedDraft([carpet(36)]),
+    async steps(flow) {
+      const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"], MANAGEMENT, WASTE],
+        subtotal: "518.40", tax, total, taxName: `GST ${rate}%`, details: DETAILS, pages: 2 });
+      const build = async (on, atCustomer) => {
+        await on.run.buildToBasis(on.page, { details: DETAILS, atCustomer });
+        await on.run.tickOpenLines(on.page);
+        await on.confirmPricing();
+        const id = await on.quoteId();
+        await on.toDashboard();
+        return id;
+      };
+      const said = (on) => on.page.evaluate(() => stepMessagePopup.isOpen() ? document.querySelector("#stepMessagePopupMessages").innerText.trim() : "");
+      const open = async (on, id) => {
+        await on.run.openDashboardQuote(on.page, id);
+        return said(on);
+      };
+      const NOW_8 = "This quote uses GST 9%. Its pricing reference now has GST 8%. Change it on Customer if this quote should use the new tax.";
+      const finished = quote(9, "46.66", "565.06");
+
+      // The first save that changes a reference drops its pictures, which counts as another catalogue. It is done before any
+      // quote, so that the tax is all that changes later.
+      for (const taxRate of [0.1, 0.09]) await flow.changeReference({ taxRate });
+      await flow.openBrowser();
+      const ownId = await build(flow);
+      const typedId = await build(flow, async () => {
+        await flow.idle();
+        await flow.page.locator("#quoteTaxRate").fill("7");
+        await flow.page.locator("#quoteTaxRate").press("Tab");
+      });
+      const operator = new QuoteFlow(flow.run, await flow.run.signedInPage({ operator: true, address: "203.0.113.3" }));
+      const othersId = await build(operator);
+      same(await open(flow, ownId), "", "a quote with its reference's tax says something when it is opened");
+      const version = await flow.page.evaluate(() => state.pricingDraftVersion);
+      await flow.toDashboard();
+
+      // Only the tax changes, with the Dashboard left open in both browsers.
+      await flow.changeReference({ taxRate: 0.08 });
+      const saves = await flow.savesOf(async () => same(await open(flow, ownId), NOW_8, "a quote opened after its reference's tax changed does not say so"));
+      same([saves, await flow.page.evaluate(() => [state.pricingDraftVersion, quoteCommercialReviewRequired()])], [[], [version, false]], "opening the quote changed it");
+      await flow.run.openPanel(flow.page, "output");
+      await flow.checkQuote(finished, ["xlsx"]);
+      await flow.refresh();
+      await flow.idle();
+      same(await said(flow), NOW_8, "a refreshed quote does not say that its reference's tax changed");
+      await flow.checkOutput(finished);
+      await flow.toDashboard();
+      same([await open(operator, othersId)], [NOW_8], "staff's own quote does not say that its reference's tax changed");
+
+      // With the references not read, the quote opens all the same.
+      await flow.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Bad gateway" }));
+      same(await open(flow, ownId), "", "a quote opened with the pricing references not read says something about them");
+      await flow.checkOutput(finished);
+      await flow.page.unroute("**/api/profiles");
+      await flow.toDashboard();
+      same(await open(flow, typedId), "", "a quote whose tax staff typed says that its reference's tax changed");
+      await flow.toDashboard();
+      same(await open(flow, othersId), "", "another user's quote, opened for reading, says that its reference's tax changed");
+      assert(await flow.page.evaluate(() => state.quoteViewOnly), "another user's quote is not opened for reading");
+      await flow.toDashboard();
+      await operator.page.context().close();
     },
   },
 
