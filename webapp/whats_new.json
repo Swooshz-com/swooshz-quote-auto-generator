@@ -7,7 +7,7 @@
       "points": [
         "Quote Basis: Confirm goes to the first line still to decide; a finished Re-Analyse has you decide every line again. Re takes your own words and asks back when unsure. A line with no match normally stays unpriced if you apply a booth size.",
         "Output: change a line in Quote Basis and Confirm again, and what you typed in Output now stays. A message names any row where the change replaced it. Lines left to price later show beside the total, as in \"Total excl. 2 lines\".",
-        "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. If a quote's reference has changed, choose it again on Customer, and Confirm brings in the new prices.",
+        "Duplicate Quote: with the pricing reference unchanged, a copy of a finished quote opens at Output with the same rows and prices. If a quote's reference has changed, choose it on Customer if asked, and Confirm brings in the new prices.",
         "On a saved quote, ticks, sizes and files now save by themselves. Logout saves first, and asks if it cannot. Each tab keeps its own quote, and a new tab opens the Dashboard. If a quote changed elsewhere, reopen it or save yours as a new one.",
         "Most step errors now show in one popup at the bottom right, with a code to give support, and more of them say what to do. Likely duplicate lines are pointed out. A long quote keeps every row, or asks you to split it into two quotes.",
         "The quote layout now follows the pricing reference. An older quote takes it when you next make its Excel or PDF, and a new PDF has the same pages as its Excel. Some older quotes can show a total 1 cent higher. AI spend is no longer shown."

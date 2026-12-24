@@ -459,13 +459,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    later paid call. `--no-ai` (without the AI flags) skips the paid call on a
    rerun.
 
-   When the analysis step fails, its `ai_answer` in `verify.json` says why, and
-   `error_reference` finds the matching server log entry:
+   When the AI analysis itself fails, its `ai_answer` in `verify.json` says why,
+   and `error_reference` finds the matching server log entry:
 
    | `ai_answer` | What it means |
    |---|---|
    | `nothing_to_quote` | The AI answered that the picture shows nothing to quote. |
-   | `not_usable` | The AI call failed, or its answer could not be used. |
+   | `not_usable` | The AI call failed, its answer could not be used, or the app failed while working on it. |
    | `not_an_ai_answer` | The app refused the job for another reason, or no result came in time. |
 
    The step never pays for a second try by itself. Read the log entry first,
