@@ -235,6 +235,44 @@ test("an unreported AI cost stops every later paid call", () => {
   ]) assert.equal(reportedUsd(total), usd, JSON.stringify(total));
 });
 
+test("a refused analysis is named in the result, and no refusal passes", () => {
+  const refused = (status, result) => rehearsalCheck.analysisFailure({ status, result })?.stepFacts;
+  const reference = "ERR-2184A95F";
+  assert.deepEqual(refused("blocked", { status: "blocked", error_code: "DESIGN_REQUIRED", reason_code: "no_quote_basis", error_reference: reference }), { ai_answer: "nothing_to_quote", error_reference: reference });
+  assert.deepEqual(refused("blocked", { status: "blocked", error_code: "ANALYSIS_FAILED", error_reference: reference }), { ai_answer: "not_usable", error_reference: reference });
+  assert.deepEqual(refused("completed", { status: "drafted", source: "local", ai_failed: true, error_reference: reference }), { ai_answer: "not_usable", error_reference: reference });
+  assert.deepEqual(refused("degraded", { status: "drafted", source: "local" }), { ai_answer: "not_usable", error_reference: null });
+  assert.deepEqual(refused("blocked", { status: "blocked", error_code: "PRICING_REFERENCE_UNAVAILABLE" }), { ai_answer: "not_an_ai_answer", error_reference: null });
+  // Some failed jobs carry their error on the job itself; a reference that is not one is not repeated.
+  assert.deepEqual(rehearsalCheck.analysisFailure({ status: "failed", error_code: "ANALYSIS_FAILED", error_reference: "Planted Customer" }).stepFacts, { ai_answer: "not_usable", error_reference: null });
+  assert.equal(refused("completed", { status: "drafted", source: "ai" }), undefined);
+});
+
+test("an analysis is booked once, and a refused one keeps its answer when its cost is not reported", () => {
+  const job = { status: "blocked", result: { reason_code: "no_quote_basis", error_reference: "ERR-2184A95F" } };
+  const facts = { ai_answer: "nothing_to_quote", error_reference: "ERR-2184A95F" };
+  const settled = (usd, answer) => {
+    const budget = new AiBudget({ ok: true, capUsd: 1 });
+    let error = null;
+    try { rehearsalCheck.settleAnalysis(budget, usd, answer); } catch (thrown) { error = thrown; }
+    assert.deepEqual(budget.entries, [{ label: "AI image analysis", usd, source: "quote ai_spend" }]);
+    return error;
+  };
+  const costed = settled(0.06, { job });
+  assert.deepEqual(costed.stepFacts, facts);
+  assert.match(costed.message, /ended blocked: nothing_to_quote \(ERR-2184A95F\)/);
+  const unreported = settled(null, { job });
+  assert.ok(unreported instanceof AiCapError);
+  assert.deepEqual(unreported.stepFacts, facts);
+  assert.match(unreported.message, /did not report the AI cost.*nothing_to_quote/);
+  // No answer came at all: the wait's own words stay, and it is not blamed on the AI.
+  const late = settled(0, { error: new Error("Timed out waiting for the draft job result.") });
+  assert.match(late.message, /^Timed out/);
+  assert.deepEqual(late.stepFacts, { ai_answer: "not_an_ai_answer", error_reference: null });
+  assert.equal(settled(0.06, { job: { status: "completed", result: { status: "drafted" } } }), null);
+  assert.equal(settled(null, { job: { status: "completed", result: { status: "drafted" } } }).stepFacts, undefined);
+});
+
 test("one ledger caps the whole run across seed and verify", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-ai-ledger-"));
   const ledger = path.join(dir, "ledger.json");
