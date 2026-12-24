@@ -20,6 +20,6 @@
     "playwright:e2e-quote-flow": "node scripts/e2e-quote-flow.mjs"
   },
   "devDependencies": {
-    "playwright": "^1.65.2"
+    "playwright": "^1.66.1"
   }
 }
