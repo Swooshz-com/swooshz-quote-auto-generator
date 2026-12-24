@@ -15,7 +15,7 @@
  },
  "seconds": {
   "tests/test_admission_fixture_mutations.py": 7.9,
-  "tests/test_admission_schema_compatibility.py": 9.1,
+  "tests/test_admission_schema_compatibility.py": 11.0,
   "tests/test_admission_source_acl.py": 3.0,
   "tests/test_agent_instruction_safety.py": 0.0,
   "tests/test_ai_basis_chat_stress.py": 10.6,
@@ -142,7 +142,7 @@
   "tests/test_pdf_reference_limits.py": 14.9,
   "tests/test_platform_integration_contract_docs.py": 0.0,
   "tests/test_postgres_metadata_storage.py": 0.8,
-  "tests/test_postgres_migration_ledger.py": 21.5,
+  "tests/test_postgres_migration_ledger.py": 26.3,
   "tests/test_postgres_migration_placeholders.py": 0.0,
   "tests/test_pricing_catalog_prompt.py": 11.8,
   "tests/test_pricing_id_containment.py": 1.1,

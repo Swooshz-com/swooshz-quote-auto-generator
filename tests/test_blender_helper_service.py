@@ -44,7 +44,7 @@ if os.name == "posix":
 KEY = b"k" * 32
 NONCE = "0123456789abcdef" * 2
 GOOD_FACTS = {
-    "schema": "sqag.helper-facts/1", "blender": "5.2.5 LTS", "kind": "blend",
+    "schema": "sqag.helper-facts/1", "blender": "5.2.6 LTS", "kind": "blend",
     "units": {"known": True, "scale_to_metres": 1.0}, "size": [6.0, 3.0, 2.55],
     "counts": {"objects": 1, "triangles": 12},
     "objects": [{"name": "comp__1__floor", "type": "MESH", "size": [6.0, 3.0, 0.05], "properties": {"finish": "laminate"}}],
@@ -104,7 +104,7 @@ else:
 
 
 def settings(scratch, **overrides):
-    values = dict(key=KEY, blender=sys.executable, blender_version="5.2.5", convert_script="/dev/null",
+    values = dict(key=KEY, blender=sys.executable, blender_version="5.2.6", convert_script="/dev/null",
                   addons="/addons", scratch=scratch, sweep_strays=False)
     values.update(overrides)
     return service.Settings(**values)
@@ -337,7 +337,7 @@ class FakeBlenderTests(unittest.TestCase):
     def test_a_good_run_returns_checked_outputs_and_measurements(self):
         answer, _ = self.run_mode("ok")
         self.assertEqual(answer["kind"], "blend")
-        self.assertEqual(answer["blender"], "5.2.5")
+        self.assertEqual(answer["blender"], "5.2.6")
         self.assertEqual([view["name"] for view in answer["views"]], ["front", "left", "right", "top"])
         self.assertTrue(all(view["mime"] == "image/jpeg" for view in answer["views"]))
         self.assertTrue(base64.b64decode(answer["views"][0]["data"]).startswith(b"\xff\xd8\xff"))
@@ -527,7 +527,7 @@ class HttpTests(unittest.TestCase):
         chunked["Transfer-Encoding"] = "chunked"
         self.assertError(self.raw("POST", "/v1/convert", b"4\r\nglTF\r\n0\r\n\r\n", chunked), "bad_request")
         self.assertError(self.raw("POST", "/other", b""), "not_found")
-        self.assertEqual(self.raw("GET", "/healthz"), (200, {"ok": True, "blender": "5.2.5"}))
+        self.assertEqual(self.raw("GET", "/healthz"), (200, {"ok": True, "blender": "5.2.6"}))
 
     def test_second_request_is_busy_while_one_runs(self):
         self.start(max_waiting=0)
