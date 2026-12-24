@@ -20272,6 +20272,8 @@ eval([
   "renderSelectedPricingReferenceSummary",
   "syncPricingReferenceContextPills",
   "renderPendingPricingReferenceBasis",
+  "quoteCommercialReviewRequired",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "resetPendingPricingReferenceSelection",
   "handleProfileSelectionChange",
 ].map(extractFunction).join("\n"));
@@ -23938,7 +23940,8 @@ eval([
   "applyPricingReferenceCommercialDefaults",
   "renderSelectedPricingReferenceSummary",
   "quoteCommercialSnapshotPricingBasis",
-  "renderProfileOptions",
+  "renderProfileOptions", "renderPricingReferenceChoices",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "nextStepBlockReason",
   "updateSidePanelNav",
   "customerNextBlockReason",
@@ -26964,7 +26967,7 @@ eval([
   "markOutputRowsDirty",
   "downloadFileIsFresh",
   "pdfFileIsFresh",
-  "downloadButtonBlockReason", "pdfRowsValid",
+  "pricedFromOldReference", "pricesWaitForConfirm", "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
   "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
@@ -27694,6 +27697,7 @@ eval([
   "renderSelectedPricingReferenceSummary",
   "initializeFreshPricingReferenceForCustomer",
   "activeSidePanelIndex",
+  "pricingReferenceChoiceIsOwed",
   "setSidePanel",
 ].map(extractFunction).join("\n"));
 
@@ -28506,7 +28510,8 @@ eval([
   "quoteCommercialRestorationReviewReason",
   "setQuoteCommercialReview",
   "syncSelectedPricingReference",
-  "renderProfileOptions",
+  "renderProfileOptions", "renderPricingReferenceChoices", "pricingReferenceFromSelectionValue",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "quoteSessionSnapshotForRestoration",
   "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches",
@@ -35377,7 +35382,8 @@ async function main() {
     });
     assert.deepStrictEqual(refreshedCatalogue.review, mismatchReview);
     assert.strictEqual(refreshedCatalogue.snapshot.pricing_basis.digest, fresh.snapshot.pricing_basis.digest);
-    assert.strictEqual(refreshedCatalogue.selected, referenceValue);
+    // Until staff choose, the list shows no reference (#250).
+    assert.strictEqual(refreshedCatalogue.selected, "");
 
     if (exerciseRestoration) {
       await page.locator("#backToDashboardButton", { hasText: "Dashboard" }).click();
@@ -35402,7 +35408,7 @@ async function main() {
     assert.strictEqual(blockedRestored.forwardLocked, true);
     assert.deepStrictEqual(blockedRestored.review, mismatchReview);
     assert.strictEqual(blockedRestored.output, unchangedBefore.output);
-    assert.strictEqual(blockedRestored.selected, referenceValue);
+    assert.strictEqual(blockedRestored.selected, "");
     if (exerciseRestoration) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => state.isBooting === false, null, { timeout: 30000 });
@@ -35445,10 +35451,19 @@ async function main() {
     }));
     assert.deepStrictEqual(afterPointerOpen.review, mismatchReview);
     assert.strictEqual(afterPointerOpen.intent, null);
-    assert.strictEqual(afterPointerOpen.selectedValue, referenceValue);
+    assert.strictEqual(afterPointerOpen.selectedValue, "");
     await page.locator("#profileSelect").press("Escape");
+    assert.deepStrictEqual(await page.locator("#profileSelect option").allTextContents(),
+      ["Choose a pricing reference", ...await page.evaluate(() => sortedPricingReferencesForDisplay(state.pricingReferences).map((reference) => reference.label))]);
     await page.locator("#profileSelect").focus();
     await page.locator("#profileSelect").press("Enter");
+    await page.locator("#profileSelect").press("Escape");
+    assert.strictEqual(await page.evaluate(() => state.pricingReferenceSelectionIntent), null, "opening the list by keyboard chose a reference");
+    await page.locator("#profileSelect").press("ArrowDown");
+    // The choice stays while staff look at another step.
+    await page.locator('button[data-side-panel="images"]').click();
+    await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
+    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const afterKeyboardReselection = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       intent: state.pricingReferenceSelectionIntent,

@@ -161,6 +161,7 @@ const DEFAULT_TAX_RATE = 0.09;
 const DEFAULT_CURRENCY_LABEL = "SGD";
 const DASHBOARD_DEFAULT_PAGE_SIZE = 5;
 const DASHBOARD_PAGE_SIZE_OPTIONS = [5, 10, 20, 0];
+const CHOOSE_PRICING_REFERENCE_OPTION = "Choose a pricing reference";
 const CHOOSE_PRICING_REFERENCE_MESSAGE = "Choose a pricing reference, then press Next.";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote.";
 const CUSTOM_CURRENCY_VALUE = "__CUSTOM__";
@@ -285,6 +286,8 @@ const state = {
   companyProfiles: [],
   workspace: null,
   pricingReferences: [],
+  // The references the server has but could not read, as { id, source }; null when its answer did not say.
+  unavailablePricingReferences: null,
   defaultProfileId: DEFAULT_PROFILE_ID,
   defaultPricingReferenceId: DEFAULT_PRICING_REFERENCE_ID,
   images: [],
@@ -1535,7 +1538,14 @@ function generationProfileIdForPayload() {
 }
 
 function syncSelectedPricingReference() {
-  if (quoteCommercialReviewRequired()) return;
+  if (quoteCommercialReviewRequired()) {
+    // A changed reference that was deleted since: staff are told that it is gone.
+    const { reason_code: reason, blocked_identity: blocked } = state.quoteCommercialReview;
+    if (reason === "pricing_reference_digest_mismatch" && !currentPricingReference()) {
+      setQuoteCommercialReview("pricing_reference_unavailable", blocked?.id, blocked?.source);
+    }
+    return;
+  }
   const establishedBasis = quoteCommercialSnapshotPricingBasis();
   if (establishedBasis) {
     state.pricingReferenceId = establishedBasis.id;
@@ -1846,6 +1856,9 @@ function aiAnalysisInvalidReferenceMessage(data = {}) {
 function analysisJobFailureMessage(data = {}) {
   if (data && typeof data === "object" && data.reason_code === "no_quote_basis") {
     return failureMessage(NO_QUOTE_BASIS_MESSAGE, data, "DESIGN_REQUIRED");
+  }
+  if (errorCodeFrom(data) === "IDEMPOTENCY_CONFLICT") {
+    return failureMessage("This analysis was already started once, and its result is no longer there. Start the analysis again: it is a new AI run and is charged.", data);
   }
   return genericFailureMessage(data, "ANALYSIS_FAILED");
 }
@@ -2839,10 +2852,45 @@ function renderPendingPricingReferenceBasis() {
   renderSelectedPricingReferenceSummary({ previewOnly: true, pendingReference: preview });
 }
 
+// Whether staff must choose the pricing reference again: it changed or was deleted after the quote took its prices (#250).
+function pricingReferenceChoiceIsOwed() {
+  return quoteCommercialReviewRequired() && !state.quoteViewOnly
+    && ["pricing_reference_digest_mismatch", "pricing_reference_unavailable"].includes(state.quoteCommercialReview.reason_code);
+}
+
+// The pricing reference staff picked and Next has not taken yet.
+function pickedPricingReference() {
+  const { pricingReferenceId, source } = pendingPricingReferenceSelection();
+  return pricingReferenceId && source ? pricingReferenceFromSelectionValue(`${source}::${pricingReferenceId}`) : null;
+}
+
+// What the list shows as chosen: the quote's own reference, or, while a choice is owed, only what staff picked.
+function shownPricingReferenceValue() {
+  return pricingReferenceSelectValue((pricingReferenceChoiceIsOwed() ? pickedPricingReference() : currentPricingReference()) || {});
+}
+
+// The list of pricing references. While a choice is owed it starts with an entry that is none of them, so picking the
+// reference the quote had counts as a choice too, also when it is the only one.
+function renderPricingReferenceChoices() {
+  const references = sortedPricingReferencesForDisplay(state.pricingReferences);
+  const option = (value, label) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`;
+  const options = references.map((reference) => option(pricingReferenceSelectValue(reference), reference.label || String(reference.id || "").trim()));
+  if (!references.length) options.push(option("", MISSING_PRICING_REFERENCES_MESSAGE));
+  else if (pricingReferenceChoiceIsOwed()) options.unshift(option("", CHOOSE_PRICING_REFERENCE_OPTION));
+  elements.profileSelect.innerHTML = options.join("");
+  elements.profileSelect.value = shownPricingReferenceValue();
+}
+
+// A review that starts or ends anywhere, by the server's refusal say, adds or takes away the entry to choose from.
+function syncPricingReferenceChoices() {
+  if (!elements.profileSelect || !state.pricingReferences.length) return;
+  if ((elements.profileSelect.options[0]?.value === "") !== pricingReferenceChoiceIsOwed()) renderPricingReferenceChoices();
+}
+
 function resetPendingPricingReferenceSelection() {
   if (!elements.profileSelect) return false;
   state.pricingReferenceSelectionIntent = null;
-  const appliedValue = pricingReferenceSelectValue(currentPricingReference() || {});
+  const appliedValue = shownPricingReferenceValue();
   const changed = elements.profileSelect.value !== appliedValue;
   if (changed) elements.profileSelect.value = appliedValue;
   renderPendingPricingReferenceBasis();
@@ -3668,23 +3716,19 @@ function quoteCommercialReviewRequired() {
 }
 
 // Whether this page lists a pricing reference staff can choose instead of a deleted one (#250). An open page keeps listing
-// the deleted one and never lists one added since, and refreshing such a page does not recover it: a new tab does.
+// the deleted one and never lists one added since, until it is refreshed or opened in a new tab.
 function anotherPricingReferenceListed(deleted) {
   const { id, source } = deleted?.id ? deleted : { id: state.pricingReferenceId, source: state.pricingReferenceSource };
   return (Array.isArray(state.pricingReferences) ? state.pricingReferences : [])
     .some((reference) => reference?.id !== id || reference?.source !== source);
 }
 
-// Why the quote waits for a pricing review and what ends it (#250). Choosing the reference already shown changes nothing,
-// so with a changed one staff choose another first. With only one in the list, Enter on it does the same: the list a click
-// opened takes the first Enter, so the steps say twice. The new prices arrive only at Confirm, so Next goes on to there. A quote they can only view gives no steps: they cannot change its reference.
+// Why the quote waits for a pricing review and what ends it (#250). The list then shows no reference until staff choose
+// one, and the new prices arrive only at Confirm. A quote they can only view gives no steps: they cannot change its reference.
 function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   if (state.quoteViewOnly) return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
-    const steps = (Array.isArray(state.pricingReferences) ? state.pricingReferences.length : 0) > 1
-      ? "choose another pricing reference, choose this one again"
-      : "click the pricing reference list, press Enter twice";
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, ${steps}, then press Next on each step as far as Output.`;
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
   }
   if (review?.reason_code === "pricing_reference_unavailable") {
     const steps = anotherPricingReferenceListed(review.blocked_identity)
@@ -3709,6 +3753,7 @@ function setQuoteCommercialReview(reason = "invalid_snapshot", id = state.pricin
 }
 
 function renderQuoteCommercialReviewState() {
+  syncPricingReferenceChoices();
   if (!quoteCommercialReviewRequired()) {
     renderMessages([], "", { source: "commercial_review" });
     return false;
@@ -8491,14 +8536,6 @@ function renderProfileOptions() {
     || (savedBasis && typeof savedBasis === "object" && String(savedBasis.id || "").trim())
   ) || reviewRequired || Boolean(establishedBasis);
   const references = sortedPricingReferencesForDisplay(state.pricingReferences);
-  const selectedValue = currentPricingReference() ? pricingReferenceSelectValue(currentPricingReference()) : "";
-  const referenceOption = (reference) => {
-    const referenceId = String(reference.id || "").trim();
-    return `<option value="${escapeHtml(pricingReferenceSelectValue(reference))}">${escapeHtml(reference.label || referenceId)}</option>`;
-  };
-  elements.profileSelect.innerHTML = references.length
-    ? references.map(referenceOption).join("")
-    : `<option value="">${escapeHtml(MISSING_PRICING_REFERENCES_MESSAGE)}</option>`;
   const preferredReference = currentPricingReference();
   if (establishedBasis) {
     state.pricingReferenceId = establishedBasis.id;
@@ -8510,10 +8547,7 @@ function renderProfileOptions() {
     state.pricingReferenceId = "";
     state.pricingReferenceSource = "";
   }
-  const selectedReference = currentPricingReference();
-  elements.profileSelect.value = selectedReference
-    ? pricingReferenceSelectValue(selectedReference)
-    : preserveOwnedReference ? "" : selectedValue;
+  renderPricingReferenceChoices();
   elements.profileSelect.disabled = references.length === 0;
   elements.profileSelect.title = references.length ? "" : MISSING_PRICING_REFERENCES_MESSAGE;
   elements.profileSelect.setAttribute("aria-disabled", String(elements.profileSelect.disabled));
@@ -8952,7 +8986,7 @@ function showPricingReferenceDeleteConfirm(reference) {
 
 function openSettingsModal() {
   if (!canManagePricingReferences()) return;
-  if (state.activeSidePanel === "customer") resetPendingPricingReferenceSelection();
+  if (state.activeSidePanel === "customer" && !pricingReferenceChoiceIsOwed()) resetPendingPricingReferenceSelection();
   openPricingReferenceModal();
 }
 
@@ -11401,6 +11435,7 @@ async function loadProfiles() {
   state.defaultProfileId = defaultProfileId;
   state.defaultPricingReferenceId = defaultPricingReferenceId;
   state.pricingReferences = pricingReferences;
+  state.unavailablePricingReferences = Array.isArray(data.pricing_references_unavailable) ? data.pricing_references_unavailable : null;
   syncSelectedPricingReference();
   // The checked response owns these synchronous workspace/default-selection
   // changes. Rebind them without accepting a newer request sequence.
@@ -11645,12 +11680,7 @@ async function readPricingReferencesBeforeChoice() {
 }
 
 function applyPendingPricingReferenceSelection() {
-  const nextSelection = pendingPricingReferenceSelection();
-  const nextReference = pricingReferenceFromSelectionValue(
-    nextSelection.source && nextSelection.pricingReferenceId
-      ? `${nextSelection.source}::${nextSelection.pricingReferenceId}`
-      : "",
-  );
+  const nextReference = pickedPricingReference();
   state.pricingReferenceSelectionIntent = null;
   if (!nextReference) return false;
   const unchanged = nextReference.id === state.pricingReferenceId
@@ -12077,10 +12107,21 @@ function waitForUiPaint() {
   });
 }
 
+const PRICE_CHANGED_REASON = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
+
+// Whether a row here has no price only because its pricing reference changed: Confirm brings in the new one (#250).
+function pricesWaitForConfirm() {
+  if (state.quoteViewOnly || quoteCommercialReviewRequired()) return false;
+  const confirmed = new Map((state.originalOutputRows || []).map((row) => [row.source_basis_line_id, row]));
+  return state.outputRows.some((row) => pricedFromOldReference(row)
+    || (row.price_mode !== "Included" && !outputPricingIsDeferred(row) && effectiveOutputUnitPrice(row) === null
+      && pricedFromOldReference(confirmed.get(row.source_basis_line_id))));
+}
+
 // Hover text saying why Download Excel or View PDF is greyed out; "" when nothing blocks it.
 function downloadButtonBlockReason(validation, fileReady) {
   if (state.activeSidePanel !== "output") return "";
-  if (!validation.valid) return "Price every row first.";
+  if (!validation.valid) return pricesWaitForConfirm() ? PRICE_CHANGED_REASON : "Price every row first.";
   if (quoteCommercialReviewRequired()) return COMMERCIAL_DETAILS_REASON;
   if (state.isGenerating || state.isPreparingOutput) return "Preparing the quote...";
   // Opened to read: only a file that is already there can be downloaded, nothing is generated.
@@ -12093,7 +12134,9 @@ function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.download
   // Work in progress shows its own state.
   if (appIsBusy()) return;
   const validation = rowsValid();
-  if (!validation.valid) renderOutputValidationMessages(validation.errors);
+  // Rows that wait for Confirm need no price typed, so they are not listed as rows to price.
+  const errors = pricesWaitForConfirm() ? validation.errors.filter((error) => !error.endsWith("Unit price is required.")) : validation.errors;
+  if (!validation.valid) renderOutputValidationMessages(errors);
   showBlockedAction(() => downloadButtonBlockReason(rowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
 }
 
@@ -17177,10 +17220,18 @@ function acknowledgeGeneratedQuoteDraft(session, submittedVersion) {
   }
 }
 
+// Whether a row's catalogue price is from the pricing reference as it was before an admin changed it (#250).
+function pricedFromOldReference(row) {
+  const authority = row?.pricing_authority;
+  const digest = authority?.variant === "catalog" ? pricingReferenceAuthorityBasis(currentPricingReference())?.digest : "";
+  return Boolean(digest) && authority.catalog_digest !== digest;
+}
+
 // copiedPrices is a Duplicate's own request: it says which rows ask for their catalogue price, and the server answers
 // with the rows as sent (keep_rows_as_sent) instead of rebuilding a new quote's rows from Quote Basis.
 // One request does not always price every catalogue row: it asks for up to 100, and a row Reset Draft put back from the
-// last Confirm is sent as priced and comes back without its price, which the server ended when staff changed the row.
+// last Confirm is sent as priced and comes back without its price, which the server ended when staff changed the row. So
+// does a row priced from the reference as it was before a change, which the first request may have asked for already (#250).
 // Output would ask staff for prices the next press of Confirm fills in, so those rows are asked for here, each once,
 // until none is left (#445). A line ticked back in whose old price is refused, or whose row staff changed or deleted,
 // still asks for one.
@@ -17188,8 +17239,8 @@ async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices =
   const wanted = copiedPrices || (() => true);
   const idOf = (row) => String(row?.source_basis_line_id || "");
   const atLastConfirm = new Set(state.originalOutputRows.filter((row) => row.pricing_authority?.variant === "catalog").map(idOf));
-  const sent = new Set(state.lineItems.filter((row) => !row.reincluded_catalog_selection
-    && (row.pricing_authority?.variant === "catalog" ? atLastConfirm.has(idOf(row)) : !["manual", "included"].includes(row.pricing_authority?.variant))).map(idOf));
+  const sent = new Set(state.lineItems.filter((row) => pricedFromOldReference(row) || (!row.reincluded_catalog_selection
+    && (row.pricing_authority?.variant === "catalog" ? atLastConfirm.has(idOf(row)) : !["manual", "included"].includes(row.pricing_authority?.variant)))).map(idOf));
   const asked = new Set();
   const request = { keepRowsAsSent: Boolean(copiedPrices), asked };
   const { outputRows, outputErrors } = state;
@@ -17301,6 +17352,13 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
             state.pricingDraftVersion = expectedVersion;
             saveSessionState();
             return { ...result, data: { ...result.data, quote_session_save_failure: quoteSessionSaveFailureFrom(result) } };
+          }
+          if (serverQuoteCommercialReviewFromResponse(result?.data) || result?.data?.reason_code === "exchange_rate_invalid") {
+            // Refused for the pricing reference or the exchange rate, before anything was saved: staff put it right and
+            // confirm this same draft again (#250).
+            state.pricingDraftVersion = expectedVersion;
+            saveSessionState();
+            return result;
           }
           const refused = refusedReinclusions(result, selections);
           if (refused.length) {
@@ -22376,6 +22434,9 @@ function generationFailureMessages(data, submittedVersion, blocked = false) {
     // Said in the "Quote not saved" dialog when this page holds the work (#209).
     return quoteSaveConflict.report() ? [] : [withErrorCode(QUOTE_SAVE_CONFLICT_MESSAGE, "BASIS_STALE")];
   }
+  if (errorCodeFrom(data) === "IDEMPOTENCY_CONFLICT") {
+    return [failureMessage("This was already sent once. Open the quote again from the Dashboard to see its result. If there is none, start it again.", data)];
+  }
   const review = blocked ? serverQuoteCommercialReviewFromResponse(data) : null;
   if (review) return [failureMessage(quoteCommercialReviewText(review), data, "PRICING_REFERENCE_UNAVAILABLE")];
   return blocked ? withErrorCodes(data?.errors || ["Generation blocked."], errorCodeFrom(data, "INVALID_REQUEST"))
@@ -22528,7 +22589,7 @@ async function resumeSavedJob() {
       showQuoteBeforeAnalysis("ready_to_analyze");
       showAiFailureBanner(restarted.data.quote_session_save_failure
         ? quoteSessionDraftSynchronizationFailureMessage(restarted.data.quote_session_save_failure)
-        : genericFailureMessage(restarted.data, "ANALYSIS_FAILED"));
+        : analysisJobFailureMessage(restarted.data));
       restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "resume_draft_start_failed" });
       syncControlStates();
       return;
@@ -22761,7 +22822,7 @@ function customerStepCheckpointIsCurrent() {
 
 function customerNextBlockReason() {
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
-  if (!pendingPricingReference() && !currentPricingReference()) {
+  if (pricingReferenceChoiceIsOwed() ? !pickedPricingReference() : !pendingPricingReference() && !currentPricingReference()) {
     if (!state.pricingReferences.length) return MISSING_PRICING_REFERENCES_MESSAGE;
     return quoteCommercialReviewRequired() ? quoteCommercialReviewText() : CHOOSE_PRICING_REFERENCE_MESSAGE;
   }
@@ -22885,7 +22946,7 @@ function setSidePanel(panelName, options = {}) {
     return false;
   }
   const previousPanel = state.activeSidePanel;
-  if (previousPanel === "customer" && nextPanel !== "customer") {
+  if (previousPanel === "customer" && nextPanel !== "customer" && !pricingReferenceChoiceIsOwed()) {
     resetPendingPricingReferenceSelection();
   }
   const [title, eyebrow, subtitle] = panelTitles[nextPanel] || panelTitles.images;
@@ -24633,7 +24694,7 @@ function startupPricingReferenceIsAvailable() {
   const saved = safeSessionJson();
   if (!isPlainObject(saved) || saved.version !== QUOTE_SESSION_STATE_VERSION
     || saved.browserRecoveryScope !== currentBrowserRecoveryScope()) return true;
-  const { containers, restoredState } = quoteSessionSnapshotForRestoration(saved);
+  const { containers, restoredState, containerMalformed } = quoteSessionSnapshotForRestoration(saved);
   const rowSets = [restoredState.lineItems, restoredState.outputRows, restoredState.originalOutputRows];
   const hasSavedPricing = restoredState.basisConfirmed === true
     || rowSets.some((rows) => Array.isArray(rows) && rows.length);
@@ -24647,6 +24708,13 @@ function startupPricingReferenceIsAvailable() {
     const basis = pricingReferenceAuthorityBasis(reference);
     return basis && basis.id === id && basis.source === source;
   });
+  if (!references.length) {
+    // Deleted: the quote opens with its pricing review and takes no price of it. One the server has but cannot read now
+    // may come back, so the quote waits for it, as it does when the answer did not say (#250).
+    const unavailable = state.unavailablePricingReferences;
+    return !containerMalformed && Array.isArray(unavailable)
+      && !unavailable.some((reference) => reference?.id === id && reference?.source === source);
+  }
   if (references.length !== 1) return false;
   const reference = references[0];
   const basis = pricingReferenceAuthorityBasis(reference);

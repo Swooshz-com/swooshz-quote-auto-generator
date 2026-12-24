@@ -186,6 +186,7 @@ const functions = ["canonicalPricingAuthorityText", "withQuoteStepLoading", "ste
   "safeQuoteSessionErrorReference", "canStartAnalysis", "startQuoteSessionDraftSaveAfterCustomerStep",
   "currentPricingReference", "pricingReferenceSelectionFromValue", "pricingReferenceFromSelectionValue",
   "pricingReferenceSelectValue", "pendingPricingReferenceSelection", "pendingPricingReferenceSelectionChanged",
+  "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "applyPendingPricingReferenceSelection", "resetPendingPricingReferenceSelection", "handleProfileSelectionChange",
   "quoteCommercialReviewRequired", "quoteCommercialSnapshotPricingBasis", "clearQuoteCommercialReview", "clearGeneratedQuoteState", "setDownloadFiles",
   "quoteDraftHasAiAnalysis", "quoteDraftHasOutputState", "quoteHasDerivedResults", "quoteDependencyChangesForNext",

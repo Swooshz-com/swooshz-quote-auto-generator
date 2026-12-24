@@ -203,24 +203,31 @@ async function checkSaveCompletionBoundary() {
   for (const mode of ['session-failed','false','throw','pending','ready']) await check(mode);
   const reference = {id:'reference-a',source:'local',currency:'SGD',digest_sha256:'sha256:'+'a'.repeat(64)};
   const saved = {version:1,browserRecoveryScope:'current',pricingReferenceId:'reference-a',pricingReferenceSource:'local',outputRows:[{source_basis_line_id:'row-a'}]};
+  // The fourth value is what the server says it left out of the list as unreadable (null: an answer without it). A quote
+  // whose reference is gone opens with its pricing review; one whose reference is only unreadable now is held (#250).
+  const leftOut = {id:'reference-a',source:'local'};
   const cases = [
-    [saved, [reference], true], [saved, [], false],
-    [saved, [{}], false], [saved, [null], false],
-    [saved, [{...reference,id:'other'}], false],
-    [saved, [{...reference,source:'company'}], false],
+    [saved, [reference], true], [saved, [], true],
+    [saved, [{}], true], [saved, [null], true],
+    [saved, [{...reference,id:'other'}], true],
+    [saved, [{...reference,source:'company'}], true],
     [saved, [reference,reference], false],
-    [{...saved,pricingReferenceId:''}, [reference], false],
+    [{...saved,pricingReferenceId:''}, [reference], true],
+    [saved, [], false, [leftOut]], [saved, [], false, null], [saved, [], false, undefined],
+    [saved, [{...reference,id:'other'}], true, [{...leftOut,id:'other-damaged'}, {...leftOut,source:'company'}]],
+    [saved, [reference], true, [{...leftOut,id:'other-damaged'}]],
+    [{...saved,quote_session:'broken'}, [], false],
     [{...saved,browserRecoveryScope:'other'}, [], true],
     [{...saved,version:2}, [], true],
     [{...saved,outputRows:[]}, [], true], [null, [], true],
-    [{...saved,outputRows:[],originalOutputRows:[{}]}, [], false],
+    [{...saved,outputRows:[],originalOutputRows:[{}]}, [], true],
   ];
-  for (const [snapshot,references,expected] of cases) {
-    const c = {state:{pricingReferences:references},safeSessionJson:()=>snapshot,QUOTE_SESSION_STATE_VERSION:1,currentBrowserRecoveryScope:()=> 'current',
+  for (const [snapshot,references,expected,...unavailable] of cases) {
+    const c = {state:{pricingReferences:references,unavailablePricingReferences:unavailable.length ? unavailable[0] : []},safeSessionJson:()=>snapshot,QUOTE_SESSION_STATE_VERSION:1,currentBrowserRecoveryScope:()=> 'current',
       isPlainObject:v=>v && typeof v==='object' && !Array.isArray(v),
       pricingReferenceAuthorityBasis:r=>r && r.id && r.source && r.currency && r.digest_sha256 ? r : null};
     const before=JSON.stringify({snapshot,references});vm.createContext(c);vm.runInContext(readiness,c);
-    assert.strictEqual(c.startupPricingReferenceIsAvailable(),expected);
+    assert.strictEqual(c.startupPricingReferenceIsAvailable(),expected,before + JSON.stringify(unavailable));
     assert.strictEqual(JSON.stringify({snapshot,references}),before);
   }
   const authorityCode = source.slice(source.indexOf('const PRICING_REFERENCE_SOURCES ='), source.indexOf('const QUOTE_COMMERCIAL_REVIEW_SCHEMA ='))

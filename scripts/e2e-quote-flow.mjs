@@ -489,6 +489,72 @@ const scenarios = {
     },
   },
 
+  // The reference's cost changes before the first Confirm, then again on a finished quote: each time the steps the page
+  // gives end on the new price. Then the reference is deleted while the quote is open: a refresh opens the quote with the
+  // reference to choose, shows no old price and saves nothing by itself, and another reference can be chosen (#250).
+  "changed-then-deleted-reference": {
+    seconds: 45,
+    draft: cannedDraft([carpet(36)]),
+    async steps(flow) {
+      const { page, run } = flow;
+      const quote = (price, subtotal, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", price, subtotal], MANAGEMENT, WASTE],
+        subtotal, tax, total, details: DETAILS, pages: 2 });
+      await run.buildToBasis(page, { details: DETAILS });
+      await run.tickOpenLines(page);
+      await flow.idle();
+      await flow.changeReference({ cost: 16 });
+      await run.confirm(page);
+      await flow.chooseReferenceAgain();
+      await flow.nextToOutput();
+      await flow.checkQuote(quote("19.20", "691.20", "62.21", "753.41"));
+
+      await flow.changeReference({ cost: 20 });
+      await page.locator("#sideDownloadButton").click();
+      await flow.chooseReferenceAgain();
+      // Straight to Output instead of by Confirm: the page names the button that brings in the new prices.
+      await run.openPanel(page, "output");
+      const waits = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
+      same(await page.locator("#sideDownloadButton").getAttribute("title"), waits, "Download Excel does not say where the new prices come from");
+      await page.locator("#sideDownloadButton").click({ force: true });
+      const told = await page.locator("#stepMessagePopupMessages").innerText();
+      assert(told.includes(waits), "the message on Output does not say where the new prices come from", told);
+      await page.locator("#stepMessagePopupClose").click();
+      await run.openPanel(page, "basis");
+      await flow.confirmPricing();
+      await flow.checkQuote(quote("24.00", "864.00", "77.76", "941.76"), ["xlsx"]);
+
+      const { body: { pricing_reference: reference } } = await run.api(page, "GET", "/api/settings/pricing-references/synthetic-reference?source=company");
+      const other = await run.api(page, "POST", "/api/settings/pricing-references", { id: "other-reference", label: "Other Reference",
+        tax: reference.tax, currency: "SGD", items: reference.items });
+      assert(other.status === 200, "the second pricing reference was not saved", other);
+      const gone = await run.api(page, "DELETE", "/api/settings/pricing-references/synthetic-reference?source=company", {});
+      assert(gone.status === 200, "the pricing reference was not deleted", gone);
+      const id = await flow.quoteId();
+      const saved = async () => (await run.api(page, "GET", `/api/quote-sessions/${id}`)).body.quote_session.draft_state;
+      const before = await saved();
+      await flow.refresh();
+      await flow.idle();
+      same(await page.evaluate(() => [state.activeAppView, state.activeSidePanel, elements.profileSelect.value, elements.profileSelect.selectedOptions[0]?.text]),
+        ["quote", "customer", "", "Choose a pricing reference"], "a quote whose reference was deleted does not open with the reference to choose");
+      await page.locator("#sideNextButton").click({ force: true });
+      const words = await page.locator("#stepMessagePopupMessages").innerText();
+      assert(words.includes("this quote's pricing reference is no longer available."), "the page does not say that the reference is gone", words);
+      await page.locator("#stepMessagePopupClose").click();
+      const old = await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("input")].map((input) => input.value)]
+        .join(" ").match(/24\.00|864\.00|941\.76/g));
+      same(old, null, "a price of the deleted reference is still shown");
+      same(await saved(), before, "opening the quote changed what the server keeps of it");
+
+      await page.locator("#profileSelect").selectOption("company::other-reference");
+      await page.locator("#sideNextButton").click();
+      await page.locator("#confirmQuoteDependencyChangeButton").click();
+      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+      await flow.idle();
+      same(await page.evaluate(() => [state.pricingReferenceId, quoteCommercialReviewRequired(), elements.clientName.value.trim(), state.images.length > 0]),
+        ["other-reference", false, DETAILS.customer, true], "another reference cannot be chosen, or what was typed is lost");
+    },
+  },
+
   // A long quote of three pages: its price table runs over two, its totals are on the third, and both files hold them all.
   "several-pages": {
     seconds: 26,

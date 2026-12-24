@@ -12918,8 +12918,8 @@ class LocalSqagStorage:
         CompanyConfigStore.require_profile_actor()
         return company_profile_export_payload(profile_id, self.company_id())
 
-    def list_pricing_references(self) -> list[dict[str, Any]]:
-        return list_pricing_references(self.company_id())
+    def list_pricing_references(self, *, left_out: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
+        return list_pricing_references(self.company_id(), left_out)
 
     def pricing_reference_save_snapshot(self, reference_id: str, source: str) -> PricingReferenceSaveSnapshot:
         try:
@@ -14361,8 +14361,11 @@ class DatabaseSqagStorage:
             }}
         return payload
 
-    def list_pricing_references(self, *, with_quote_template: bool = False) -> list[dict[str, Any]]:
-        """Company packs for a list; `with_quote_template` adds each pack's tag (admin Settings only)."""
+    def list_pricing_references(
+        self, *, with_quote_template: bool = False, left_out: list[dict[str, str]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Company packs for a list; `with_quote_template` adds each pack's tag (admin Settings only), `left_out` takes
+        the id and source of each pack that cannot be read."""
         with self.connection() as connection:
             rows = connection.execute(
                 "select reference_id, payload_json from sqag_pricing_references where workspace_id = ?",
@@ -14374,6 +14377,8 @@ class DatabaseSqagStorage:
                 stored = read_stored_pricing_reference(row["payload_json"], row["reference_id"])
             except SqagStorageAccessError as exc:
                 log_unavailable_listed_pricing_reference(row["reference_id"], "company", exc)
+                if left_out is not None:
+                    left_out.append({"id": row["reference_id"], "source": "company"})
                 continue
             summary = public_company_pricing_reference({**stored, "id": row["reference_id"]})
             company_references.append(
@@ -20658,7 +20663,9 @@ def list_profiles() -> list[dict[str, Any]]:
     return profiles
 
 
-def list_local_pricing_references() -> list[dict[str, Any]]:
+def list_local_pricing_references(left_out: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
+    """The local packs that can be read; `left_out` takes the id and source of each one that cannot."""
+    left_out = [] if left_out is None else left_out
     try:
         root = pricing_references_root().resolve()
         candidates = {
@@ -20681,9 +20688,10 @@ def list_local_pricing_references() -> list[dict[str, Any]]:
                 if pack is not None:
                     references.append(pack.public_summary())
         except PricingReferencePathError:
-            continue
+            left_out.append({"id": reference_id, "source": "local"})
         except (OSError, SqagStorageAccessError) as exc:
             log_unavailable_listed_pricing_reference(reference_id, "local", exc)
+            left_out.append({"id": reference_id, "source": "local"})
     return sorted(references, key=lambda item: (item["label"].casefold(), item["id"].casefold()))
 
 
@@ -20701,7 +20709,8 @@ def log_unavailable_listed_pricing_reference(reference_id: str, source: str, exc
     return error_reference
 
 
-def list_bundled_pricing_references() -> list[dict[str, Any]]:
+def list_bundled_pricing_references(left_out: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
+    left_out = [] if left_out is None else left_out
     root = bundled_pricing_references_root()
     references: list[dict[str, Any]] = []
     if root.exists():
@@ -20715,7 +20724,7 @@ def list_bundled_pricing_references() -> list[dict[str, Any]]:
                 if reference.config:
                     references.append(reference.public_summary())
             except PricingReferencePathError:
-                continue
+                left_out.append({"id": path.name, "source": "bundled"})
     if references:
         return sorted(
             references,
@@ -20745,14 +20754,16 @@ def public_company_pricing_reference(reference: dict[str, Any]) -> dict[str, Any
     }
 
 
-def list_pricing_references(company_id: str = DEFAULT_COMPANY_ID) -> list[dict[str, Any]]:
+def list_pricing_references(
+    company_id: str = DEFAULT_COMPANY_ID, left_out: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
     safe_company = safe_company_id(company_id, DEFAULT_COMPANY_ID)
     company_references = [
         public_company_pricing_reference(reference)
         for reference in company_config_store().list_pricing_references(safe_company)
     ]
     references_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for reference in company_references + list_local_pricing_references() + list_bundled_pricing_references():
+    for reference in company_references + list_local_pricing_references(left_out) + list_bundled_pricing_references(left_out):
         key = (clean_text(reference.get("source")) or "bundled", safe_resource_id(reference.get("id"), ""))
         if key[1]:
             references_by_key[key] = reference
@@ -37303,7 +37314,7 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
     if row is None:
         return ""
     if refusal.get("reason") == quote_line_refusal.LINE_TOO_TALL:
-        problem = "the description or unit is too long to fit on one page of the Excel. Shorten it, then try again."
+        problem = "the description or unit is too long to fit on one page of the Excel. Shorten it, type the price again if it was cleared, then try again."
     elif refusal.get("reason") == quote_line_refusal.QUANTITY_TOO_LONG:
         quantity = parse_float_or_none(row.get("quantity"))
         if quantity is None:
@@ -37312,7 +37323,7 @@ def refused_quote_line_message(output_dir: Path, payload: dict[str, Any], rows: 
         advice = (
             f"Shorten it, for example to {quote_line_refusal.number_text(round(quantity, decimals))}"
             if type(decimals) is int and 0 <= decimals <= 2
-            else "Use a larger unit with a smaller quantity"
+            else "Use a larger unit with a smaller quantity, type the price again if it was cleared"
         )
         problem = (f"the quantity {quote_line_refusal.number_text(quantity)} is too long for the Excel's quantity column. "
                    f"{advice}, then try again.")
@@ -38753,7 +38764,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     default_profile_id = ""
                     workspace = copy.deepcopy(workspace)
                     workspace.get("defaults", {}).pop("profile_id", None)
-                pricing_references = storage.list_pricing_references()
+                # A quote whose reference is only unreadable now waits for it; one whose reference is deleted opens (#250).
+                unavailable_references: list[dict[str, str]] = []
+                pricing_references = storage.list_pricing_references(left_out=unavailable_references)
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
                 return
@@ -38761,6 +38774,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 "profiles": available_profiles,
                 "company_profiles": company_profiles,
                 "pricing_references": pricing_references,
+                "pricing_references_unavailable": unavailable_references,
                 "pricing_reference_order_digit_limit": integer_digit_limit(),
                 "default_profile_id": default_profile_id,
                 "default_pricing_reference_id": workspace_pricing_reference_id(workspace),

@@ -10,10 +10,8 @@ from webapp.error_codes import ERROR_CODES, JOB_CODES, REASON_CODES, coded_answe
 
 REFERENCE = {"error_reference": "ERR-0BAD5170"}
 LEAD = "Pricing review required: "
-CHANGED = LEAD + ("the pricing reference changed after this quote took its prices. On the Customer step, choose another pricing "
-                  "reference, choose this one again, then press Next on each step as far as Output.")
-CHANGED_ONLY_ONE = LEAD + ("the pricing reference changed after this quote took its prices. On the Customer step, click the "
-                           "pricing reference list, press Enter twice, then press Next on each step as far as Output.")
+CHANGED = LEAD + ("the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, "
+                  "then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.")
 GONE = LEAD + ("this quote's pricing reference is no longer available. On the Customer step, choose another pricing reference, "
                "then press Next. This clears the Quote Basis and Output, so analyse again after it.")
 GONE_NO_OTHER = LEAD + ("this quote's pricing reference is no longer available. Ask an admin to add a pricing reference, then open this "
@@ -30,6 +28,8 @@ const REVIEW_CONSTANTS = ["ERROR_CODES", "GENERIC_FAILURE_MESSAGE",
   "COMMERCIAL_DETAILS_REASON", "VIEW_ONLY_FILE_REASON", "VIEW_ONLY_NO_BASIS_REASON", "VIEW_ONLY_NO_OUTPUT_REASON", "BLOCKED_STEP_CODES"];
 const REVIEW_FUNCTIONS = [...HELPERS, "quoteCommercialReviewText", "anotherPricingReferenceListed", "quoteCommercialReviewRequired", "quoteCommercialReviewIdentity",
   "objectHasExactKeys", "normalizeQuoteCommercialReview", "serverQuoteCommercialReviewFromResponse", "blockedStepCode"];
+const CHOICE_FUNCTIONS = ["pricingReferenceChoiceIsOwed", "pickedPricingReference", "pendingPricingReferenceSelection",
+  "pricingReferenceFromSelectionValue", "pricingReferenceSelectionFromValue", "pricingReferenceSelectValue"];
 const review = (reason) => ({ schema: "swooshz.quote-commercial-review.v1", version: 1, status: "REVIEW_REQUIRED", reason_code: reason,
   blocked_identity: { id: "synthetic-reference", source: "company" } });
 // What an open page lists: the quote's own pricing reference first, also once it is deleted, then the others.
@@ -124,7 +124,7 @@ console.log(JSON.stringify(input.map((answer) => page.generationFailureMessages(
 class ChangedReferenceWordsTest(unittest.TestCase):
     """The steps each sentence gives were walked in a real browser (docs/testing-plan.md)."""
 
-    CASES = (("pricing_reference_digest_mismatch", 2, CHANGED), ("pricing_reference_digest_mismatch", 1, CHANGED_ONLY_ONE),
+    CASES = (("pricing_reference_digest_mismatch", 2, CHANGED), ("pricing_reference_digest_mismatch", 1, CHANGED),
              ("pricing_reference_unavailable", 2, GONE), ("pricing_reference_unavailable", 1, GONE_NO_OTHER), ("invalid_snapshot", 2, OTHER), ("pricing_basis_incomplete", 1, OTHER))
 
     def test_every_place_that_waits_for_a_pricing_review_says_the_same_steps(self):
@@ -135,7 +135,7 @@ console.log(JSON.stringify(input.map(([reason, count]) => {
     pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company" };
   const stubs = { state, renderMessages: (messages) => { if (messages.length) out.popup = messages[0]; }, setResultStatus() {}, clearAiFailureBanner() {},
     isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value), safeQuoteSessionErrorReference: () => "",
-    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false };
+    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false, syncPricingReferenceChoices() {} };
   const page = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "renderQuoteCommercialReviewState", "generationFailureMessages", "blockedAnalysisReason",
     "showAiBlockedBanner", "stepNotSaved", "quoteSessionSaveFailureCode", "quoteSessionDraftSynchronizationFailureMessage"], stubs,
     "{ quoteCommercialReviewText, blockedStepCode, renderQuoteCommercialReviewState, generationFailureMessages, blockedAnalysisReason, showAiBlockedBanner, stepNotSaved, quoteSessionDraftSynchronizationFailureMessage }");
@@ -172,14 +172,42 @@ console.log(JSON.stringify(input.map((reason) => load(REVIEW_CONSTANTS, REVIEW_F
 
     def test_next_with_no_reference_chosen_says_none_exist_only_when_none_do(self):
         none = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote."
-        cases = [(0, "pricing_reference_unavailable", none), (2, "pricing_reference_unavailable", GONE), (2, "", "Choose a pricing reference, then press Next.")]
+        cases = [(0, "pricing_reference_unavailable", "", none), (2, "pricing_reference_unavailable", "", GONE), (2, "", "", "Choose a pricing reference, then press Next."),
+                 (1, "pricing_reference_digest_mismatch", "", CHANGED), (1, "pricing_reference_digest_mismatch", "synthetic-reference", ""), (2, "pricing_reference_unavailable", "gone", GONE)]
         said = run_page(self, REVIEW_PAGE + r"""
-console.log(JSON.stringify(input.map(([count, reason]) => load([...REVIEW_CONSTANTS, "MISSING_PRICING_REFERENCES_MESSAGE", "CHOOSE_PRICING_REFERENCE_MESSAGE"],
-  [...REVIEW_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count) },
+console.log(JSON.stringify(input.map(([count, reason, picked]) => load([...REVIEW_CONSTANTS, "MISSING_PRICING_REFERENCES_MESSAGE", "CHOOSE_PRICING_REFERENCE_MESSAGE"],
+  [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count),
+    pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null }, isPlainObject: (value) => Boolean(value) && typeof value === "object",
     hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "" },
   "customerNextBlockReason")())));
-""", [case[:2] for case in cases])
+""", [case[:3] for case in cases])
         self.assertEqual(said, [words for *_, words in cases])
+
+    def test_the_list_shows_no_reference_until_staff_choose_one(self):
+        entry = ["", "Choose a pricing reference"]
+        one, two = [["company::synthetic-reference", "0"]], [["company::synthetic-reference", "0"], ["company::synthetic-1", "1"]]
+        cases = [("", 1, False, "", [one, one[0][0]]), ("pricing_reference_digest_mismatch", 1, False, "", [[entry, *one], ""]),
+                 ("pricing_reference_digest_mismatch", 2, False, "synthetic-1", [[entry, *two], two[1][0]]),
+                 ("pricing_reference_unavailable", 2, False, "", [[entry, *two], ""]), ("pricing_reference_digest_mismatch", 2, True, "", [two, two[0][0]]),
+                 ("invalid_snapshot", 2, False, "", [two, two[0][0]])]
+        shown = run_page(self, REVIEW_PAGE + r"""
+console.log(JSON.stringify(input.map(([reason, count, viewOnly, picked]) => {
+  // A list that holds its options as the page's own does.
+  const profileSelect = { options: [{ value: "company::synthetic-reference" }], value: "",
+    set innerHTML(html) { this.options = [...html.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map((match) => ({ value: match[1], text: match[2] })); } };
+  const state = { quoteCommercialReview: null, quoteViewOnly: viewOnly, pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company",
+    pricingReferences: references(count).map((reference, index) => ({ ...reference, label: String(index) })), pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null };
+  const page = load([...REVIEW_CONSTANTS, "MISSING_PRICING_REFERENCES_MESSAGE", "CHOOSE_PRICING_REFERENCE_OPTION"],
+    [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "currentPricingReference", "shownPricingReferenceValue", "renderPricingReferenceChoices", "syncPricingReferenceChoices", "renderQuoteCommercialReviewState"],
+    { state, elements: { profileSelect }, isPlainObject: (value) => Boolean(value) && typeof value === "object", sortedPricingReferencesForDisplay: (list) => list,
+      escapeHtml: String, renderMessages() {}, setResultStatus() {} }, "{ renderPricingReferenceChoices, renderQuoteCommercialReviewState }");
+  page.renderPricingReferenceChoices();
+  // The review starts by the server's refusal, with the list already drawn.
+  if (reason) { state.quoteCommercialReview = review(reason); page.renderQuoteCommercialReviewState(); }
+  return [profileSelect.options.map((option) => [option.value, option.text]), profileSelect.value];
+})));
+""", [case[:4] for case in cases])
+        self.assertEqual(shown, [expected for *_, expected in cases])
 
     def test_a_deleted_reference_asks_for_another_only_when_the_page_lists_one(self):
         # An open page keeps listing the deleted one and never lists one added later; a new tab lists what there is.
@@ -279,6 +307,66 @@ class EveryCodeIsSortedTest(unittest.TestCase):
         self.assertLessEqual(set(named), set(sides["Own words"]))
         # The code of a failed run or an unexpected failure is never one staff can fix.
         self.assertLessEqual({"INTERNAL_ERROR", *JOB_CODES.values()}, set(sides["General"]))
+
+    # The Own words codes whose words are not picked by the code alone: each has a place of its own on the page.
+    OWN_PLACE = {"IDEMPOTENCY_CONFLICT", "UNSUPPORTED_MEDIA", "DESIGN_REQUIRED", "NEEDS_INPUT", "PRICING_REFERENCE_UNAVAILABLE", "FILE_UNREADABLE"}
+
+    def without_words(self, text):
+        """The codes the document sorts wrongly: Own words the page has none for, and General ones the page words itself."""
+        sides, _ = self.sorted_codes(text)
+        codes = sides["Own words"] + sides["General"]
+        said = dict(zip(codes, run_page(self, r"""
+const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE"], HELPERS, {}, "{ genericFailureMessage }");
+console.log(JSON.stringify(input.map((code) => page.genericFailureMessage({ error_code: code }))));
+""", codes), strict=True))
+        general = {code for code, words in said.items() if words == f"{GENERIC} Code: {code}."}
+        return (set(sides["Own words"]) & general) - self.OWN_PLACE, set(sides["General"]) - general
+
+    def test_the_page_has_words_for_every_code_marked_own_words(self):
+        text = DOC.read_text(encoding="utf-8")
+        self.assertEqual(self.without_words(text), (set(), set()))
+        # The guard itself: a code moved to Own words with nothing written for it on the page is caught.
+        moved = text.replace("| EXPORT_FAILED | General |", "| EXPORT_FAILED | Own words |")
+        self.assertNotEqual(moved, text)
+        self.assertEqual(self.without_words(moved), ({"EXPORT_FAILED"}, set()))
+
+    def test_each_code_worded_in_its_own_place_says_what_to_do_there(self):
+        replay = coded_answer({"status": "blocked", "errors": ["This AI request was already accepted."], "idempotent_replay": True}, 409)
+        said = run_page(self, REVIEW_PAGE + r"""
+(async () => {
+  const shown = [];
+  const state = { images: [], pricingReferences: references(2), quoteCommercialReview: null };
+  const stubs = { state, isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value),
+    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, setImageUploadStatus() {}, clearPendingProfilePack() {}, updatePresetButtons() {}, syncControlStates() {},
+    elements: { importPresetFile: { files: [{ name: "profile.json" }], value: "x" } }, fileToText: async () => "{ broken", renderPresetStatus() {},
+    normalizeImportedCompanyProfile: (data) => data, renderMessages: (messages) => shown.push(...messages) };
+  const page = load([...REVIEW_CONSTANTS, "NO_QUOTE_BASIS_MESSAGE", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB",
+    "ACCEPTED_REFERENCE_FILE_TYPES", "ACCEPTED_REFERENCE_FILES_MESSAGE", "PROFILE_FILE_UNREADABLE_MESSAGE"],
+  [...REVIEW_FUNCTIONS, "generationFailureMessages", "analysisJobFailureMessage", "aiFailureText", "showFileRefusal", "refuseReferenceFiles", "isAcceptedReferenceFile",
+    "referenceFileType", "imageCapacity", "readImagesFromFiles", "handlePresetImportFileChange"], stubs,
+  "{ generationFailureMessages, analysisJobFailureMessage, aiFailureText, readImagesFromFiles, handlePresetImportFileChange }");
+  const uploaded = async (read) => { shown.length = 0; await read(); return shown.join(" "); };
+  console.log(JSON.stringify([
+    ["IDEMPOTENCY_CONFLICT", page.generationFailureMessages(input.replay, "v1").join(" ")],
+    ["IDEMPOTENCY_CONFLICT", page.aiFailureText(page.analysisJobFailureMessage(input.replay))],
+    ["DESIGN_REQUIRED", page.analysisJobFailureMessage(input.noDesign)],
+    ["NEEDS_INPUT", page.generationFailureMessages(input.tooLong, "v1", true).join(" ")],
+    ["PRICING_REFERENCE_UNAVAILABLE", page.generationFailureMessages({ status: "blocked", quoteCommercialReview: review("pricing_reference_digest_mismatch") }, "v1", true).join(" ")],
+    ["UNSUPPORTED_MEDIA", await uploaded(() => page.readImagesFromFiles([{ name: "notes.txt", type: "text/plain", size: 10 }]))],
+    ["FILE_UNREADABLE", await uploaded(page.handlePresetImportFileChange)],
+  ]));
+})().catch((error) => { console.error(error); process.exit(1); });
+""", {"replay": replay, "noDesign": coded_answer({"status": "failed", "reason_code": "no_quote_basis"}), "tooLong": coded_answer(server.quote_too_long_answer())})
+        self.assertEqual({code for code, _ in said}, self.OWN_PLACE)
+        for code, words in said:
+            with self.subTest(code=code, words=words):
+                self.assertTrue(words.endswith(f" Code: {code}."))
+                self.assertNotIn("Contact support if this keeps happening", words)
+        # What a request sent twice means differs: a second analysis is a new, charged run; a finished Excel or PDF is on the quote.
+        self.assertEqual([words for code, words in said if code == "IDEMPOTENCY_CONFLICT"], [
+            "This was already sent once. Open the quote again from the Dashboard to see its result. If there is none, start it again. Code: IDEMPOTENCY_CONFLICT.",
+            "AI analysis failed. This analysis was already started once, and its result is no longer there. Start the analysis again: it is a new AI run "
+            "and is charged. Code: IDEMPOTENCY_CONFLICT."])
 
     def test_the_reasons_the_page_knows_are_ones_the_server_sends(self):
         block = re.search(r"const FAILURE_REASON_MESSAGES = new Map\(\[(.*?)\n\]\);", PAGE.read_text(encoding="utf-8"), re.S).group(1)
