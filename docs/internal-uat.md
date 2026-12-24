@@ -242,6 +242,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | AN-04 | `$` Run High Quality on the same quote, after the owner's OK on its cost. | As AN-03, with the High Quality cost. | A | D | | `#analysisConfirmHighQualityButton` |
 | AN-05 | `$` Re-Analyse on Quote Basis after deciding some lines. | The Start Analysis dialog opens; afterwards every line is back at Confirm, Project management fee and Waste disposal too, and no line is doubled. An analysis that fails changes no decision. | B | D | | `#analyseAgainButton` |
 | AN-06 | `$` Answer the clarification questions, if the draft asks any, and Generate final Quote Basis (a new paid analysis). | Quote Basis and Output stay locked until every question is answered; then the final draft shows. | B | D | | `#clarificationForm`, `[data-clarification-index]` |
+| AN-07 | Analyse a booth whose parts have names such as Cookie Counter, Token Desk or Password (a local synthetic server may stand in for a paid analysis). | Quote Basis shows every section with its lines and prices, also after a refresh, and the Excel is made. "AI analysis running" goes. | B | D | | |
 
 ### 7. Quote Basis
 
