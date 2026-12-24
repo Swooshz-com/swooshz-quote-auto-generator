@@ -35147,6 +35147,7 @@ async function saveAuthoritativePricingReference(page, internalCost) {
     }],
     update_existing: true,
     editing_reference_id: referenceId,
+    save_revision: (await getJson(`/api/settings/pricing-references/${referenceId}?source=company`)).data.save_revision,
   }), { referenceId, internalCost });
 }
 
@@ -40861,6 +40862,10 @@ main().catch((error) => {
                     result.fetchone = lambda: {"payload_json": json.dumps({
                         "id": "postgres-object-profile", "_revision": 1,
                         "_access": {"version": 1, "owner_user_id": "postgres-delete-user", "visibility": "user"},
+                    })}
+                elif "select payload_json from sqag_pricing_references" in sql.lower():
+                    result.fetchone = lambda: {"payload_json": json.dumps({
+                        "id": "postgres-object-pricing", "items": [], "_save_revision": "synthetic-revision",
                     })}
                 elif "legal_hold = ?" in sql.lower():
                     result.fetchone = lambda: None
