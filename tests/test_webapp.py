@@ -26132,6 +26132,7 @@ const BASIS_FIELDS = [
   ["furniture", "Furniture / Plants / AV"],
   ["electrical", "Electrical"],
 ];
+eval(source.match(/^const PRICING_AUTHORITY_[A-Z_]+ = [^]*?;$/gm).join("\n").replace(/^const /gm, "var "));
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const state = {
   pricingReferenceId: "synthetic-exhibition-fixture-pricing",
@@ -26248,6 +26249,7 @@ eval([
   "dedupeOutputRows",
   "outputRowBasisMatchRank",
   "basisLineRowText",
+  "canonicalPricingAuthorityText", "canonicalPricingAuthorityUnit", "pricingAuthorityContext", "buildPricingAuthority", "pricingReferenceCatalogItem", "pricingAuthorityPrice", "pricingAuthorityContextMatches", "pricingAuthorityVersionIsValid", "normalizePricingAuthority", "normalizeOutputPricingAuthority",
   "outputRowFromBasisEntry",
   "outputRowsAlignedToBasis",
   "includedBasisOutputRows",
@@ -26312,7 +26314,10 @@ refreshOutputRowsFromLineItems();
 assert.strictEqual(state.outputSortMode, "pricing_reference");
 assert.strictEqual(state.outputRows.length, 1);
 assert.strictEqual(state.outputRows[0].catalog_unit_price, 60);
-assert.strictEqual(state.outputRows[0].amount, 2160);
+// The server gave this line no row, so its cached catalogue price is not shown as the price: Output asks for one, by row
+// number, instead of an Excel that is refused with no row named (#445).
+assert.strictEqual(state.outputRows[0].amount, "");
+assert.deepStrictEqual(outputRowsValid(state.outputRows), { valid: false, errors: ["Row 1: Unit price is required."] });
 assert.strictEqual(state.outputRows[0].description, "sqm 100mm raised platform with aluminum edging");
 const selectedConfirmPayload = outputRowsToLineItems();
 assert.strictEqual(selectedConfirmPayload.length, 1);
@@ -32259,6 +32264,8 @@ eval([
   "retagBasisLine",
   "retagBasisSectionConfirmLines",
   "applyBasisTag",
+  "basisRowIsFromAnalysis",
+  "withoutEndedPrices", "copiedCatalogueMatches", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
   "commitBasisTagPlan",
   "planBasisTagChanges",
 ].map(extractFunction).join("\n"));
@@ -32742,6 +32749,8 @@ retagBasisLine("objects", 0, "Custom");
 assert.ok(hasDeferral() && hasDeferralStatus(), "legacy deferred draft could not be re-included");
 
 function normalizeLineItem(row) { return { ...row }; }
+function normalizeRestoredPricingRow(row) { return { ...row, pricing_authority: { variant: "historical" } }; }
+function pricingReferenceCatalogItem() { return null; }
 function outputPriceAuthority(row) { return row.pricing_authority; }
 function safeQuoteSessionId(value) { return value; }
 function isPlainObject(value) { return value && typeof value === "object"; }
@@ -32779,6 +32788,17 @@ for (const tick of [
     retagBasisLine("objects", 0, "Exclude");
     assert.ok(!state.lineItems.some((row) => row.reincluded_catalog_selection), "X kept the selection");
     assert.equal(queuedDraftSaves, 2, "the X is saved too");
+    // A line whose row was deleted in Output has no saved row to prove an old price with: the X puts the analysis' row
+    // back without its price, the line stays matched, and the tick asks for the price as for any ticked line.
+    state.quoteBasisSections = [sectionWith({ ...catalogLine, tag: "Include" })];
+    Object.assign(state, { originalOutputRows: [catalogRow], outputRows: [], lineItems: [] });
+    retagBasisLine("objects", 0, "Exclude");
+    assert.equal(state.lineItems.length, 1, "the X did not put the row back");
+    assert.notEqual(state.lineItems[0].pricing_authority?.variant, "catalog", "an ended price came back with the row");
+    assert.deepStrictEqual(state.originalAnalysisSnapshot.copied_matches.map((note) => note.source_basis_line_id), [catalogLine.id]);
+    tick();
+    assert.deepStrictEqual(pendingPricingSelections(), [{ source_basis_line_id: catalogLine.id,
+      catalog_item_id: catalogLine.pricing_keyword, expected_revision: 3 }]);
   }
 }
 assert.ok(rendered >= 3);
@@ -34038,7 +34058,9 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("showBlockedBasisAction(", missing_branch)
         self.assertIn("state.outputRows = snapshotOutputRows(state.originalOutputRows);", reset_body)
         self.assertIn("state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());", reset_body)
-        self.assertNotIn("refreshLineItemsFromServer", reset_body)
+        # The rows go back as the last Confirm gave them, never rebuilt from Quote Basis. A price the server has ended since is
+        # asked for in place; none is asked for when no row lost its price (tests/test_put_back_rows_browser.py).
+        self.assertIn("await askEndedOutputPrices(before);", reset_body)
         self.assertNotIn("refreshOutputRowsFromLineItems", reset_body)
 
     def test_run_quote_job_never_passes_payload_pdf_mode_to_generator(self):

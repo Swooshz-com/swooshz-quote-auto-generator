@@ -30,7 +30,7 @@ async function generationOutputCases() {
     + '\nvar quoteSaveConflict = { held() { return false; }, report() { return false; }, offerChoices() { return false; }, beginRun() {}, reportAfterRun() { return false; } };'
     + '\nvar draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() { return false; }, listIsOwed() { return false; }, listToSend(files) { return files; }, async load() {},'
     + ' noteCopy(...copy) { this.copy = copy; }, copySourceFor() { return ""; } };';
-  const productionSource = constants + '\n' + functions.join('\n');
+  const productionSource = constants + '\n' + functions.join('\n') + '\n' + source.match(/^class HeldOutput \{[^]*?^\}/m)[0];
   function productionContext() {
     const c = vm.createContext({ console, Set, Map });
     vm.runInContext(productionSource, c);
