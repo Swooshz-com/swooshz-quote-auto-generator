@@ -270,7 +270,7 @@ jobs:
       SQAG_TEST_POSTGRES_DB: postgres
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_USER: cloud_admin
           POSTGRES_DB: postgres
@@ -450,7 +450,7 @@ jobs:
       SQAG_TEST_POSTGRES_DB: postgres
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_USER: cloud_admin
           POSTGRES_DB: postgres
@@ -593,7 +593,7 @@ jobs:
       SQAG_TEST_POSTGRES_DB: postgres
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_USER: cloud_admin
           POSTGRES_DB: postgres
@@ -720,7 +720,7 @@ jobs:
       SQAG_TEST_POSTGRES_DB: postgres
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_USER: cloud_admin
           POSTGRES_DB: postgres

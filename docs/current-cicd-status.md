@@ -353,16 +353,21 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   `npm ci`, the Python requirements, Playwright Chromium, the PostgreSQL 17
   assertion). Each has its own service container, so database tests stay one at
   a time inside a job and never share a database server.
-  - The service image is the official PostgreSQL 17 image from Amazon's public
-    registry, `public.ecr.aws/docker/library/postgres:17`. It came from Docker Hub
-    until 24 Dec 2026, when Docker Hub refused the download twice in one morning
-    and the jobs stopped at "Initialize containers" before any test. On that day
-    both registries, and Google's `mirror.gcr.io`, served the same digest. Amazon's
-    was chosen because it keeps its own copy; Google's page promises no image
-    stays cached and fetches a missing one from Docker Hub.
-  - Amazon's published limits without an account: 1 image pull a second and 500 GB
-    a month, limited by source address. A run starts the image once per work job,
-    each on its own runner.
+  - The service image is the official PostgreSQL 17 image from Google's copy of
+    Docker Hub's popular images, `mirror.gcr.io/library/postgres:17`. It came from
+    Docker Hub until 24 Dec 2026, when Docker Hub refused the download twice in
+    one morning and the jobs stopped at "Initialize containers" before any test.
+    On that day Docker Hub, Google and Amazon served the same digest.
+  - Not Amazon's `public.ecr.aws`: it allows 500 GB a month per source address
+    without an account, and GitHub's runners share their addresses with other
+    people's jobs. On the first run that used it, 1 of 11 downloads was refused
+    three times with "Data limit exceeded" (job 159185111370).
+  - Google's can still refuse. Its page promises no image stays cached, so one it
+    drops fails the job. It publishes no limit for the mirror, but other projects
+    have met a per-minute quota ("Quota exceeded for Artifact Registry requests
+    per minute"), which passes: run the failed job again. If it happens often,
+    start the database from a step that tries more than one registry, because
+    `services:` takes one image.
   - `tests/test_ci_coverage_matrix.py` refuses a job image that names no registry,
     or names Docker Hub, in any workflow.
   - `Validate app: checks and browser smokes` (`validate-checks`): `pip-audit`,

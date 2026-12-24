@@ -94,8 +94,8 @@ FLOW_SETUP_SECONDS = 200
 PRIVILEGE_STEP = ('      - name: Validate runtime privilege contract\n'
                   '        id: runtime_prerequisites\n'
                   '        run: python scripts/validate_runtime_privilege_contract.py\n')
-# The official PostgreSQL image from Amazon's public registry, which keeps its own copy of it.
-DATABASE_IMAGE = 'public.ecr.aws/docker/library/postgres:17'
+# The official PostgreSQL image from Google's copy of Docker Hub's popular images.
+DATABASE_IMAGE = 'mirror.gcr.io/library/postgres:17'
 # registry/name, then a tag, a digest or both; a registry has a dot or a port, as Docker itself tells them apart.
 IMAGE = re.compile(r'((?:[\w-]+(?:\.[\w-]+)+|[\w-]+(?=:\d))(?::\d+)?)/[\w./-]+(?::[\w.-]+)?(?:@sha256:[0-9a-f]{64})?')
 COMMON_STEPS = (
@@ -594,7 +594,7 @@ class CoverageMatrixTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 check_job_images(path.read_text(encoding='utf-8'))
         for line in ('    container: ghcr.io/owner/tool:1', '    container:', '        image: localhost:5000/tool:1',
-                     '        image: "public.ecr.aws/docker/library/postgres:17"  # PostgreSQL 17',
+                     '        image: "mirror.gcr.io/library/postgres:17"  # PostgreSQL 17',
                      f'        image: ghcr.io/owner/tool@sha256:{"0" * 64}', '        # image: postgres:17',
                      '        uses: docker://ghcr.io/owner/tool:1', '      - name: Build helper image'):
             with self.subTest(accepted=line):
