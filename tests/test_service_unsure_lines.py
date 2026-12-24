@@ -14,7 +14,7 @@ from unittest import mock
 from tests import quote_steps_support as sup
 from tests import test_webapp as existing
 from tests.gateway_test_support import FixtureHttpResponse, responses_envelope
-from tests.test_api_projection import UNRESOLVED, money_draft
+from tests.test_api_projection import ESTIMATE_OWNED, UNRESOLVED, money_draft
 from webapp import api_projection, quote_steps
 
 s = sup.s
@@ -60,6 +60,8 @@ LEFT_OUT_LINES = (
     ("booth-size-then-thing", (CARPET, 37, "sqm"), {}, {}, "unresolved"),
     ("booth-size-then-thing-no-row", (CARPET, 38, "sqm"), {}, None, "unresolved"),
     ("booth-size-then-thing-no-size", (CARPET + ", grey", None, None), {}, None, "unresolved"),
+    # A booth fact the draft did not mark as one: it stops the quote, never unsaid.
+    ("booth-fact-not-marked", ("Booth footprint 6m x 6m, max height 4m per Messe rules", 39, "sqm"), {}, {}, "unresolved"),
 )
 
 
@@ -93,8 +95,9 @@ class ServiceUnsureLinesTest(unittest.TestCase):
             self.printed = {row["source_basis_line_id"]: row for row in csv.DictReader(stream)}
         return done
 
-    def quote(self, reply):
-        """One straight-through request on this reply: its record and the caller's estimate money by line id."""
+    def quote(self, reply, *, sends=1):
+        """One straight-through request on this reply: its record and the caller's estimate money by line id. A line with
+        no size makes the draft ask the AI once more (`sends`)."""
         def answer(request):
             return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(reply)))
 
@@ -102,7 +105,7 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         with sup.real_provider_path(self.world, answer) as opener:
             accepted = self.world.create(self.world.straight())
             self.world.runner.run_once()
-        self.assertEqual(opener.sends, 1)
+        self.assertEqual(opener.sends, sends)
         record = self.world.request(accepted.request_id)
         priced = record.json("priced_json")
         rows = priced["line_items"]
@@ -157,11 +160,25 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                     self.assertEqual((rows[line_id].get("quantity"), rows[line_id].get("unit")), (quantity, unit))
                     self.assertEqual(rows[line_id]["pricing_authority"]["variant"], "none")
 
-    def test_an_unsized_line_the_ai_tags_as_excluded_is_counted(self):
-        # The draft never takes an exclusion from the AI, so the line is open and the quote stops on it.
-        record, money, lines = self.quote(reply_with([("left-out", (SIGN, None, None), {}, None, "unresolved")], "Exclude"))
-        self.assertEqual((record.state, money["totals"]["unresolved_line_count"]), ("needs_input", 2))
-        self.assertEqual((lines["left-out"]["price_status"], lines["left-out"]["price"]), ("unresolved", UNRESOLVED))
+    def test_a_line_with_no_unit_is_null_to_the_caller_and_named_by_the_export_check(self):
+        record, _, _ = self.quote(reply_with(LEFT_OUT_LINES[:1], "Custom"))
+        priced, auth = record.json("priced_json"), self.world.fixture.auth
+        row = priced["line_items"][1]
+        view = api_projection.VIEWS["EstimateLine"].project(row, {**ESTIMATE_OWNED, "price": UNRESOLVED})
+        self.assertEqual((view["description"], view["quantity"], view["unit"]), (SIGN, 4, None))
+        payload = {**self.world.steps._payload(record), **priced}
+        self.assertIn("Line item 2 needs a positive quantity and a unit.",
+                      self.world.cores.generation_errors(self.world.cores.pin_price_list(payload, priced["price_list"]), auth))
+
+    def test_a_line_the_ai_marks_as_not_ours_is_to_be_discussed_or_stops_without_a_size(self):
+        # Owner answer INT-SQAG-202612240011. The draft never takes an exclusion from the AI, so both lines are open.
+        record, money, lines = self.quote(reply_with([
+            ("not-ours", (SIGN + " by others", 5, "nos"), {}, None, "deferred"),
+            ("no-size", (SIGN, None, None), {}, None, "unresolved")], "Exclude"))
+        self.assertEqual((record.state, money["totals"]["unresolved_line_count"]), ("needs_input", 3))
+        self.assertEqual({line_id: (line["price_status"], line["price"]) for line_id, line in lines.items()},
+                         {"platform": ("deferred", UNRESOLVED), "not-ours": ("deferred", UNRESOLVED),
+                          "no-size": ("unresolved", UNRESOLVED)})
 
     def test_a_quote_with_a_priced_line_is_never_made_without_the_others(self):
         # The service grants no catalogue price yet (#334), so the platform's price is given here; the export step and
@@ -229,7 +246,11 @@ class ServiceUnsureLinesTest(unittest.TestCase):
             "said-already": (("[ Bar stool ] - Red bar stool with footrest", 5, "nos"), "Red bar stool with footrest"),
             "size-only": (("[ 8m x 9m ] - raised floor", 6, "sqm"), "raised floor"),
             "own-count": (("[ Lit arch ] - 7 nos two sided", 7, "nos"), "Lit arch - two sided"),
+            "only-its-count": (("[ Acrylic plinth ] - 9 nos", 9, "nos"), "Acrylic plinth"),
             "other-count": (("[ Lit arch ] - 3 nos two sided", 8, "nos"), "Lit arch - 3 nos two sided"),
+            "per-piece": (("[ Glass shelf ] - 3 nos per cabinet", 12, "nos"), "Glass shelf - 3 nos per cabinet"),
+            "chains": (("[ Truss ring ] - 2 sets of steel chains", 10, "nos"), "Truss ring - 2 sets of steel chains"),
+            "each-side": (("[ Fabric banner ] - 2 sqm each side", 11, "nos"), "Fabric banner - 2 sqm each side"),
         }
         for tag, keyword in (("Custom", None), ("Confirm", None), ("Custom", "no-such-row"), ("Confirm", "no-such-row")):
             with self.subTest(tag=tag, keyword=keyword):
@@ -241,6 +262,32 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                                  {"platform": PLATFORM[1], **{line_id: printed for line_id, (_, printed) in words.items()}})
                 self.assertFalse(record.json("basis_json").get("analysis_findings"))
                 self.assertEqual({(line["bucket"], line["price_status"]) for line in lines.values()}, {("unmatched", "deferred")})
+
+    def test_a_count_in_the_detail_of_a_line_with_no_size_is_kept(self):
+        # The draft gives the line 1 nos, so the row keeps the count its line opens the detail with.
+        for tag, keyword in (("Custom", None), ("Confirm", None), ("Custom", "no-such-row"), ("Confirm", "no-such-row")):
+            with self.subTest(tag=tag, keyword=keyword):
+                reply = canned_reply(PLATFORM, ("arch", "[ Lit arch ] - 4 nos two sided", None, None),
+                                     row_fields={"pricing_keyword": keyword or ""},
+                                     line_fields={"tag": tag, "pricing_keyword": keyword})
+                _, _, lines = self.quote(reply, sends=2)
+                self.assertEqual((lines["arch"]["price_status"], self.printed["arch"]["description"]),
+                                 ("deferred", "Lit arch - 4 nos two sided"))
+
+    def test_the_name_stays_when_the_row_holds_only_the_name(self):
+        # The AI may give the row the name alone. That name was then taken for a listed one, and off the line.
+        for tag in ("Custom", "Confirm"):
+            with self.subTest(tag=tag):
+                reply = canned_reply(PLATFORM, ("ring", BRACKETED_SIGN, 4, "nos"),
+                                     ("square", "[ Hanging square sign ] - Two sided", 4, "nos"), line_fields={"tag": tag})
+                for row, name in zip(reply["line_items"][1:], (SIGN, "Hanging square sign"), strict=True):
+                    row["description"] = name
+                record, _, _ = self.quote(reply)
+                self.assertEqual({line_id: (row["description"], row["status"]) for line_id, row in self.printed.items()},
+                                 {"platform": (PLATFORM[1], "deferred-pricing"),
+                                  "ring": ("Hanging ring sign - Two sided", "deferred-pricing"),
+                                  "square": ("Hanging square sign - Two sided", "deferred-pricing")})
+                self.assertFalse(record.json("basis_json").get("analysis_findings"))
 
     def test_a_quote_saved_before_keeps_its_receipt_and_gets_the_name_back_on_confirm(self):
         record, _, _ = self.quote(canned_reply(PLATFORM, ("ring", "[ Hanging ring sign ] - Two sided", 4, "nos")))

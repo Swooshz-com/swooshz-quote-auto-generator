@@ -24368,7 +24368,8 @@ def basis_line_wording(
 
     The detail stands alone where the name would add nothing or mislead: the detail says it already, it is only a size,
     or it is the name of a listed item (`refused_items`) the server has just found the line not to be. A count at the
-    start of the detail that repeats the line's own `quantity` is left out, as it is at the start of a line."""
+    start of the detail that repeats the line's own `quantity` is left out, as it is at the start of a line; a detail
+    that is only that count leaves the name alone."""
     bracketed = bracketed_catalog_reference_parts(value)
     if not bracketed:
         return value
@@ -24379,18 +24380,23 @@ def basis_line_wording(
         if said or states_only_a_size(name) or any(bracketed_reference_matches_catalog_item(value, item) for item in refused_items):
             return detail
         if pricing_ledger_quantity(quantity) is not None:
+            if normalized_line_text_quantity_parts(f"{detail} {name}", quantity, unit)["text"] == name:
+                return name
             detail = normalized_line_text_quantity_parts(detail, quantity, unit)["text"]
     return unbracketed_catalog_reference_text(name, detail)
 
 
 def basis_line_wordings(value: Any, quantity: Any = None, unit: Any = "") -> list[str]:
-    """A line's words as written, then, for each pair of brackets at their start, as they read without them and as the
-    detail alone. The detail alone comes last: price-later receipts are bound to it, and so are those already issued."""
+    """A line's words as written, then, for each pair of brackets at their start, as they read without them (with a count
+    at the start of the detail kept and left out, as its row may hold either) and as the detail alone. The detail alone
+    comes last: price-later receipts are bound to it, and so are those already issued."""
     text = clean_customer_quote_line_text(value)
     texts = [text]
     while bracketed := bracketed_catalog_reference_parts(text):
-        texts.append(basis_line_wording(text, quantity, unit))
-        text = bracketed[1] or bracketed[0]
+        name, detail = bracketed
+        count = leading_quantity_prefix(f"{detail} {name}") or {"quantity": None, "unit": ""}
+        texts += [basis_line_wording(text, *size) for size in ((None, ""), (count["quantity"], count["unit"]), (quantity, unit))]
+        text = detail or name
         texts.append(text)
     return [canonical_pricing_authority_text(text) for text in texts]
 
@@ -25065,6 +25071,9 @@ def quote_basis_sections_with_catalog_exact_lines(
         # On Confirm the line already names its catalogue item. A row that names none (a Duplicate's, before its own
         # Confirm) must not take that name out of the line's words: the line would then contradict its own row (#445).
         if reviewed_selection and not has_catalog_reference and clean_text(line.get("pricing_keyword")):
+            replace_text = False
+        # An item that is not listed has no catalogue name to print, so its line keeps the name in its own words (#446).
+        if not catalog_description and bracketed_catalog_reference_parts(line.get("text")):
             replace_text = False
         if replace_text and (display_description or catalog_description):
             line["text"] = display_description or catalog_description
@@ -27819,9 +27828,10 @@ def payload_with_unlisted_keywords_dropped(payload: dict[str, Any]) -> dict[str,
 def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """An unpriced row, in the line's own words and size, for each Quote Basis line that `rows` holds none for.
 
-    A quote-service caller sees rows only, so a line without one would leave the quote unsaid (#446). Only the booth's
-    own facts, notes and excluded lines have none; the draft marks each of them, so no wording is read here. Nor has a
-    line without an id, such as the server's own booth-size reminders: no row can name it."""
+    A quote-service caller sees rows only, so a line without one would leave the quote unsaid (#446). Only lines the
+    draft marked as the booth's own facts or as notes, and excluded ones, have none. No wording is read here, so a booth
+    fact without its mark gets a row and stops the quote rather than going unsaid. Nor has a line without an id, such
+    as the server's own booth-size reminders: no row can name it."""
     answered = {safe_resource_id(row.get("source_basis_line_id"), "") for row in rows if isinstance(row, dict)}
     unanswered = []
     for section in sections:

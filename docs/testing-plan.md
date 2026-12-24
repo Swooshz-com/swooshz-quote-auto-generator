@@ -2445,7 +2445,7 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   is never taken; likely duplicates are in `review` with the same prices and totals.
   Every line of the basis with an id is in the estimate and counted, whatever its
   wording, unit or pricing keyword; beside a priced line, the real export prints it as "Price to be
-  discussed" or stops. The booth's own facts and notes stay out. A name in square
+  discussed" or stops. The booth facts and notes the draft marked stay out. A name in square
   brackets is printed once with its detail, so two things with the same detail are not
   flagged as a likely repeat; a quote saved before keeps its price-later receipt.
 

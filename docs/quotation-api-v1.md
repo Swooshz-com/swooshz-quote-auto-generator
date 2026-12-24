@@ -576,9 +576,10 @@ Every other line of the basis with no price and no offer, such as one with no un
 or one that states the booth's size and then names a thing, stays in the estimate
 as `unresolved`, in its own words, with an unknown quantity or unit left null. It
 counts in `unresolved_line_count`, and the export stops with `NEEDS_INPUT` instead
-of leaving it out. Only the booth's own facts, notes and excluded lines are no lines
-of the estimate. A line the analysis gives no id, which no row can name, can still be
-missing from it.
+of leaving it out. Only excluded lines and those the draft marked as the booth's own
+facts or as notes are no lines of the estimate. A booth fact it did not mark, such as
+"Booth size 6m x 6m per organiser hall 5 rules", is one, and stops the export. A line
+the analysis gives no id, which no row can name, can still be missing from it.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,
