@@ -1904,6 +1904,7 @@ async function saveSmokePricingReference(page, internalCost, updateExisting) {
     }],
     update_existing: updateExisting,
     editing_reference_id: updateExisting ? "synthetic-exhibition-fixture-pricing" : "",
+    ...(updateExisting ? { save_revision: (await getJson("/api/settings/pricing-references/synthetic-exhibition-fixture-pricing?source=local")).data.save_revision } : {}),
   }), { internalCost, updateExisting });
 }
 
@@ -1916,8 +1917,8 @@ function g3PricingItems(multiplier = 1) {
   ];
 }
 
-async function saveG3PricingReference(page, id, label, items, updateExisting = false) {
-  return page.evaluate(async ({ id, label, items, updateExisting }) => postJson("/api/settings/pricing-references", {
+async function saveG3PricingReference(page, id, label, items) {
+  return page.evaluate(async ({ id, label, items }) => postJson("/api/settings/pricing-references", {
     id,
     label,
     description: "Synthetic G3 Playwright reference.",
@@ -1925,9 +1926,9 @@ async function saveG3PricingReference(page, id, label, items, updateExisting = f
     currency: "SGD",
     tax: { label: "GST", rate: 0.09 },
     items,
-    update_existing: updateExisting,
-    editing_reference_id: updateExisting ? id : "",
-  }), { id, label, items, updateExisting });
+    update_existing: false,
+    editing_reference_id: "",
+  }), { id, label, items });
 }
 
 async function verifyPricingReferenceImmediateRefresh(page) {
@@ -1936,7 +1937,7 @@ async function verifyPricingReferenceImmediateRefresh(page) {
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
   await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-  const initial = await saveG3PricingReference(page, id, label, g3PricingItems(1), false);
+  const initial = await saveG3PricingReference(page, id, label, g3PricingItems(1));
   if (!initial.ok || initial.data?.status !== "saved") {
     throw new Error(`Could not establish synthetic refresh reference: ${JSON.stringify(initial)}.`);
   }
@@ -1954,10 +1955,9 @@ async function verifyPricingReferenceImmediateRefresh(page) {
 
   const updated = await page.evaluate(async ({ id, label, items }) => {
     const columns = ["section", "description", "unit_hint", "internal_cost", "markup_multiplier"];
-    state.editingPricingReferenceId = id;
-    state.editingPricingReferenceSource = "local";
+    const opened = await fetchPricingReferenceDetail(state.pricingReferences.find((item) => item.id === id && item.source === "local"));
     state.pricingReferenceSettingsMode = PRICING_REFERENCE_SETTINGS_MODE_MANAGE;
-    state.pricingReferenceEditSnapshot = "";
+    showPricingReferenceInEditor(opened.reference, opened.revision);
     state.pendingPricingReference = pricingReferenceValidationResult(items, columns, 0, "Synthetic G3 Pricing Refresh");
     elements.pricingReferenceName.value = label;
     setPricingReferenceTaxControls({ label: "GST", rate: 0.09 });
@@ -2004,7 +2004,7 @@ async function verifyPricingReferenceImmediateRefresh(page) {
     throw new Error(`Pricing reference delete left a stale selector option: ${JSON.stringify(deleted)}.`);
   }
 
-  const recreated = await saveG3PricingReference(page, id, label, g3PricingItems(2.1), false);
+  const recreated = await saveG3PricingReference(page, id, label, g3PricingItems(2.1));
   if (!recreated.ok || recreated.data?.status !== "saved") {
     throw new Error(`Could not recreate synthetic same-id pricing reference: ${JSON.stringify(recreated)}.`);
   }
@@ -2069,7 +2069,7 @@ async function verifyRun030DraftBoundary(page, dataRoot = quoteDataRoot, evidenc
   await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 15000 });
   await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-  const saved = await saveG3PricingReference(page, id, label, g3PricingItems(1), false);
+  const saved = await saveG3PricingReference(page, id, label, g3PricingItems(1));
   if (!saved.ok || saved.data?.status !== "saved") {
     throw new Error(`Could not establish synthetic Analyse reference: ${JSON.stringify(saved)}.`);
   }
@@ -2345,7 +2345,7 @@ async function verifyServerPricingReferenceReviewDurability(page) {
 
     const established = await page.evaluate(async () => {
       const selected = currentPricingReference();
-      const detail = await fetchPricingReferenceDetail(selected);
+      const { reference: detail } = await fetchPricingReferenceDetail(selected);
       if (!samePricingReferenceBasis(pricingReferenceAuthorityBasis(selected), pricingReferenceAuthorityBasis(detail))
         || !pricingReferenceCatalogItem(detail, "synthetic-floor-needle-punch-carpet")) {
         throw new Error("Catalogue A fixture lacks the current priced catalogue detail.");
@@ -4749,7 +4749,7 @@ async function runG3PricingScope() {
         // Use real server reference/profile metadata, isolated from broad-run mocks.
         await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
         await page.waitForFunction(() => state.isBooting === false, null, { timeout: 15000 });
-        const saved = await saveG3PricingReference(page, "live-terminal-reference", "Synthetic Terminal Pricing", g3PricingItems(), false);
+        const saved = await saveG3PricingReference(page, "live-terminal-reference", "Synthetic Terminal Pricing", g3PricingItems());
         if (!saved.ok || saved.data?.status !== "saved") throw new Error("Live terminal reference was not saved.");
         await page.evaluate(async () => { if (!await loadProfiles()) throw new Error("Live terminal metadata was not loaded."); });
         await verifyFreshGenerationTerminalStates(page, [options.terminalStatus], expectedInterruptedPollUrls);

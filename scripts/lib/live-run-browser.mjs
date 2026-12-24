@@ -58,9 +58,20 @@ export class SeatReader {
 
   // One item as the server has it now, or null when it is not there.
   async item(kind, id) {
-    if (kind !== "quote") return (await this.#all(kind)).find((item) => item.id === id) ?? null;
+    if (kind !== "quote") {
+      const found = (await this.#all(kind)).find((item) => item.id === id) ?? null;
+      return found && kind === "price_list" ? this.#priceListVersion(found) : found;
+    }
     const quote = (await this.#json(`/api/quote-sessions/${id}`, { missing: true }))?.quote_session;
     return quote ? { id, viewOnly: quote.view_only === true, aiTotal: quote.ai_spend?.total, remove: `/api/quote-sessions/${id}` } : null;
+  }
+
+  // A price list's delete names the version it was read at. A server from before that, as after a rollback, gives none
+  // and asks for none.
+  async #priceListVersion(item) {
+    const detail = await this.#json(item.remove, { missing: true });
+    if (!detail) return null;
+    return detail.save_revision ? { ...item, remove: `${item.remove}&save_revision=${encodeURIComponent(detail.save_revision)}` } : item;
   }
 
   async named(kind, name) {

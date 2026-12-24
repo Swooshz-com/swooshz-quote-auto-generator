@@ -157,6 +157,19 @@ class QuoteTemplateStoreContract:
         self.assertEqual(sorted(outcomes), ["saved"] + ["template_save_conflict"] * 3)
         self.assertEqual(store.get(saved["id"])["save_number"], 3)
 
+    def test_the_same_save_sent_twice_counts_once(self):
+        """Its answer was lost and the editor sent it again (#209). Anything else on an older version is refused."""
+        store = self.store()
+        saved = store.create(definition("Draft"))
+        first = store.update(saved["id"], definition("Draft v2"), 1)
+        self.assertEqual(store.update(saved["id"], definition("Draft v2"), 1), first)
+        self.assertEqual(store.get(saved["id"])["save_number"], 2)
+        self.assert_storage_error(409, "template_save_conflict", lambda: store.update(saved["id"], definition("Draft v3"), 1))
+        # The same contents two saves further on are another person's version.
+        store.update(saved["id"], definition("Other"), 2)
+        self.assert_storage_error(409, "template_save_conflict", lambda: store.update(saved["id"], definition("Other"), 1))
+        self.assertEqual(store.get(saved["id"])["save_number"], 3)
+
     def test_delete_is_permanent_and_checks_the_save_number(self):
         store = self.store()
         saved = store.create(definition("Gone soon"))

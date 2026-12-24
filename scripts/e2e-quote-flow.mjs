@@ -523,11 +523,11 @@ const scenarios = {
       await flow.confirmPricing();
       await flow.checkQuote(quote("24.00", "864.00", "77.76", "941.76"), ["xlsx"]);
 
-      const { body: { pricing_reference: reference } } = await run.api(page, "GET", "/api/settings/pricing-references/synthetic-reference?source=company");
+      const { body: { pricing_reference: reference, save_revision: revision } } = await run.api(page, "GET", "/api/settings/pricing-references/synthetic-reference?source=company");
       const other = await run.api(page, "POST", "/api/settings/pricing-references", { id: "other-reference", label: "Other Reference",
         tax: reference.tax, currency: "SGD", items: reference.items });
       assert(other.status === 200, "the second pricing reference was not saved", other);
-      const gone = await run.api(page, "DELETE", "/api/settings/pricing-references/synthetic-reference?source=company", {});
+      const gone = await run.api(page, "DELETE", `/api/settings/pricing-references/synthetic-reference?source=company&save_revision=${encodeURIComponent(revision)}`, {});
       assert(gone.status === 200, "the pricing reference was not deleted", gone);
       const id = await flow.quoteId();
       const saved = async () => (await run.api(page, "GET", `/api/quote-sessions/${id}`)).body.quote_session.draft_state;
