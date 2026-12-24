@@ -14764,21 +14764,24 @@ function basisPricingRow(line, section) {
   if (!section || !Array.isArray(snapshot?.line_items) || !basisAnalysisReferenceIsCurrentForPass()) return null;
   const original = originalBasisLineForPricing(line, section, ids);
   const rows = matches(snapshot.line_items, "snapshotRows");
-  if (!original || rows.length !== 1
-    || original.text !== line.text || (original.pricing_keyword || "") !== (line.pricing_keyword || "")
-    || numberOrNull(original.quantity) !== numberOrNull(line.quantity)
-    || normalizeUnit(original.unit) !== normalizeUnit(line.unit)) return null;
+  if (!original || rows.length !== 1 || (original.pricing_keyword || "") !== (line.pricing_keyword || "")) return null;
+  // The same catalogue item at another size, or with other details, still has the analysis' row (#445); in another unit the
+  // row holds no price. A line that names no item has it only as analysed.
+  const reworded = original.text !== line.text;
+  const otherUnit = normalizeUnit(original.unit) !== normalizeUnit(line.unit);
+  const changed = reworded || otherUnit || numberOrNull(original.quantity) !== numberOrNull(line.quantity);
+  if (changed && !line.pricing_keyword) return null;
   const row = normalizeLineItem(rows[0]);
   const basisDescription = cleanCustomerQuoteLineText(original.text);
   if (canonicalPricingAuthorityText(row.section) !== canonicalPricingAuthorityText(section.title)
-    || numberOrNull(row.quantity) !== numberOrNull(line.quantity)
-    || normalizeUnit(row.unit) !== normalizeUnit(line.unit)
+    || numberOrNull(row.quantity) !== numberOrNull(original.quantity)
+    || normalizeUnit(row.unit) !== normalizeUnit(original.unit)
     // A copy's analysis row names no item (copiedQuotePricingRow); the copy's note says which line held one.
-    || ((row.pricing_keyword || "") !== (original.pricing_keyword || "") && (row.pricing_keyword || !copiedCatalogueMatchHolds(line)))
+    || ((row.pricing_keyword || "") !== (original.pricing_keyword || "") && (row.pricing_keyword || !(otherUnit || copiedCatalogueMatchHolds(line))))
     || (row.description !== basisDescription && row.description !== outputCatalogDescription(original))) return null;
   // The original analysis can recover a classification and offer, never a deferral decision.
   delete row.deferred_pricing;
-  return row;
+  return changed ? normalizeLineItem({ ...row, quantity: line.quantity, unit: line.unit, ...(reworded ? { description: outputCatalogDescription(line) } : {}) }) : row;
 }
 
 // Whether basisPricingRow gives the analysis' row: the line has none of its own, in Output or beside Quote Basis.
@@ -14844,25 +14847,30 @@ function copiedMatchKey(line, price) {
   return shortTextKey([line.text, normalizeUnit(line.unit || ""), line.pricing_keyword, price].join("\u001f"));
 }
 
-// Whether the line reads as its source's did, and the catalogue still has its item at that price. It only says where
-// Quote Basis shows the line: the row has no price until the server gives one at Confirm.
+// Whether the line is the item and unit its note is for, in the words of the note or, once a Confirm has noted the line as
+// analysed, with other details since, and the catalogue still has that item at that price. It only says where Quote Basis
+// shows the line: the row has no price until the server gives one at Confirm.
 function copiedCatalogueMatchHolds(line) {
   const note = line.pricing_keyword && state.originalAnalysisSnapshot?.copied_matches?.find((entry) => entry.source_basis_line_id === line.id);
   if (!note) return false;
   const item = pricingReferenceCatalogItem(currentPricingReference(), line.pricing_keyword);
-  return Boolean(item) && note.match === copiedMatchKey(line, pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price));
+  if (!item) return false;
+  const price = pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price);
+  if (note.match === copiedMatchKey(line, price)) return true;
+  const analysed = (state.originalAnalysisSnapshot.quote_basis_sections || []).flatMap((section) => section.lines || []).find((entry) => entry.id === line.id);
+  return Boolean(analysed) && note.match === copiedMatchKey({ ...line, text: analysed.text }, price);
 }
 
 // Confirm answers for every included line that has a row. Where the row is at its catalogue price, the note now says so for
 // the line as the analysis has it: once its row is deleted, or Reset Draft puts the line back, it is matched as it is on a
-// quote that is no copy. Where the row has no price, a line that still reads as analysed is matched no more. A line whose
+// quote that is no copy. Where the row has no price, a line that is still the analysis' item is matched no more. A line whose
 // row staff deleted in Output still goes by its note.
 function forgetConfirmedCopiedMatches() {
   const snapshot = state.originalAnalysisSnapshot;
   if (!snapshot?.copied_matches) return;
   const [included, rows] = [includedBasisLines(), copiedSourceRows(state.outputRows)];
   const analysed = new Map((snapshot.quote_basis_sections || []).flatMap((section) => section.lines || []).map((line) => [line.id, line]));
-  const words = (line) => copiedMatchKey(line, "");
+  const itemOf = (line) => copiedMatchKey({ ...line, text: "" }, "");
   const confirmedNote = (note) => {
     const id = note.source_basis_line_id;
     const line = included.get(id);
@@ -14873,7 +14881,7 @@ function forgetConfirmedCopiedMatches() {
     const own = row.pricing_authority;
     if (own?.variant === "catalog" && own.catalog_item_id === original.pricing_keyword) return { ...note, match: copiedMatchKey(original, own.price) };
     const unpriced = !own || ["none", "historical"].includes(own.variant);
-    return copiedCatalogueMatchHolds(original) && !(unpriced && words(line) === words(original)) ? note : null;
+    return copiedCatalogueMatchHolds(original) && !(unpriced && itemOf(line) === itemOf(original)) ? note : null;
   };
   state.originalAnalysisSnapshot = { ...snapshot, copied_matches: snapshot.copied_matches.map(confirmedNote).filter(Boolean) };
 }
@@ -16147,7 +16155,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const acceptsCustom = Boolean(offer) || (nextTag === "Include" && basisLineAcceptsAsAiProposal(line));
     const resolvedTag = acceptsCustom ? "Custom" : nextTag;
     const rowIsBack = Boolean(row) && normalizeBasisTag(line.tag) !== resolvedTag && basisRowIsFromAnalysis(line)
-      && ((row.pricing_authority?.variant === "catalog" && deleted.has(row.source_basis_line_id)) || copiedCatalogueMatchHolds(line));
+      && ((Boolean(line.pricing_keyword) && deleted.has(row.source_basis_line_id)) || copiedCatalogueMatchHolds(line));
     if (rowIsBack) {
       pricingChanges.set(row.source_basis_line_id, row);
       rowsBack.add(row.source_basis_line_id);

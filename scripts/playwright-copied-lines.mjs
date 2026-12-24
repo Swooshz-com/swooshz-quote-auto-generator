@@ -12,6 +12,8 @@
 //   Reset Draft on Quote Basis is priced by one Confirm and stays in its group, on a quote and on its copy.
 // dropped: so is a line whose row was deleted in Output before the line was X'd, on a copy and on the quote itself, also
 //   when the tab is closed once the X is saved.
+// resized: so is such a line whose size or details staff changed while it is the same catalogue item, and it stays in its group
+//   on a quote, on its copy and once that copy is confirmed; a line turned into another item or unit asks for its price.
 // putBack: Reset Draft on Output gives a row whose price had ended its price again, for good: a new browser and the Excel
 //   have it. Without an answer the row asks for its price. Nothing is asked when no row lost its price.
 // many: a copy of a quote with more catalogue lines than one request may price shows them all in their source's group and
@@ -26,7 +28,7 @@ import { fileURLToPath } from "node:url";
 
 // Parts, each on a server of its own: the app takes at most 30 quote saves a minute from one person.
 const PARTS = ["waitingLoaded", "waitingUnloaded", "basisLoaded", "basisUnloaded", "deletedLoaded", "deletedUnloaded", "resetLoaded", "resetUnloaded", "includedUnloaded",
-  "againLoaded", "againUnloaded", "droppedLoaded", "droppedUnloaded", "putBackLoaded", "putBackUnloaded", "manyLoaded", "manyUnloaded"];
+  "againLoaded", "againUnloaded", "droppedLoaded", "droppedUnloaded", "resizedLoaded", "resizedUnloaded", "putBackLoaded", "putBackUnloaded", "manyLoaded", "manyUnloaded"];
 const part = process.argv[2];
 assert(PARTS.includes(part), "name a part: " + PARTS.join(", "), part);
 const loadCompany = part.endsWith("Loaded");
@@ -128,12 +130,12 @@ const pricedByOneConfirm = async (page, ids, message) => {
 };
 const says = (page) => page.evaluate(() => [...document.querySelectorAll("#pricingReviewMessages .message")]
   .filter((message) => message.offsetParent).map((message) => message.textContent.trim()));
-// Re turns a line into another item, and Apply.
-const reviseLine = async (page, id, text) => {
+// Re gives a line these words (and size), and Apply: another item, or the same one with other details.
+const reviseLine = async (page, id, text, quantity = null, unit = null) => {
   await run.openPanel(page, "basis");
-  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity: null, unit: null, text }));
+  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ tag: null, quantity, unit, text }));
   await page.locator(`#basisReviewSurface [data-basis-key="${id}"] [data-revise-line-index]`).first().click();
-  await page.locator("#basisChatPrompt").fill("Make it " + text);
+  await page.locator("#basisChatPrompt").fill(`Make it ${quantity ?? ""} ${unit ?? ""} ${text}`);
   await page.locator("#basisChatSendButton").click();
   await page.locator("#basisChatApplyButton:not([disabled])").click({ timeout: 30000 });
   await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
@@ -368,6 +370,72 @@ async function dropped() {
   result.dropped = { rows: Object.keys(first.rows).length };
 }
 
+async function resized() {
+  const { page, sourceId } = await build(PRICED_LINES);
+  const SAME_ITEM = ["chair", "table", "cabinet"];
+  // Now another item, and the same item in another unit: neither has a catalogue price, so staff type one.
+  const TYPED = { spotlight: "30", carpet: "500" };
+  const CHANGED = [...SAME_ITEM, ...Object.keys(TYPED)];
+  await (await run.basisControl(page, "chair", "[data-basis-quantity-edit]")).click();
+  const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
+  await size.fill("6");
+  await size.press("Enter");
+  await idle(page);
+  await reviseLine(page, "table", "[ nos. synthetic round table ] - white colour");
+  await reviseLine(page, "cabinet", "[ nos. synthetic storage cabinet ] - black colour", 5);
+  await reviseLine(page, "spotlight", "gilded floor lamp");
+  await reviseLine(page, "carpet", "[ sqm synthetic carpet tile ]", 1, "lot");
+  await toOutput(page);
+  // Output names exactly these rows, and takes a price typed for each.
+  const typePrices = async (on, name) => {
+    const asks = await says(on);
+    const rows = await Promise.all(Object.keys(TYPED).map((id) => staff.outputIndex(on, id)));
+    assert(asks.length === rows.length && rows.every((row) => asks.some((ask) => ask.startsWith(`Row ${row + 1}: `))), "Output does not name exactly the lines of another item or unit: " + name, { asks, rows });
+    for (const [id, price] of Object.entries(TYPED)) await typeInOutput(on, id, "unit_price_override", price);
+  };
+  await typePrices(page, "first Confirm");
+  const first = (await quoteOnScreen(page)).output;
+  const reads = (output) => Object.fromEntries(SAME_ITEM.map((id) => [id, output[id]]));
+  same(SAME_ITEM.map((id) => [first[id][3], first[id][1]]), [[6, "catalog"], [2, "catalog"], [5, "catalog"]], "a changed line of the same item is not at its catalogue price");
+  const shown = await basisGroups(page);
+  const matched = (grouped) => SAME_ITEM.every((id) => grouped[id] === "Matched");
+  assert(matched(shown), "a changed line of the same item is not under Matched", shown);
+  await run.openPanel(page, "output");
+  for (const id of CHANGED) await deleteRow(page, id);
+  const deletedGroups = await basisGroups(page);
+  assert(matched(deletedGroups) && Object.keys(TYPED).every((id) => deletedGroups[id] === "Review"), "deleting rows moved lines whose size or details staff changed to other groups", deletedGroups);
+  await tagAll(page, CHANGED, "Exclude");
+  same(await basisGroups(page), deletedGroups, "X moved lines whose size or details staff changed to other groups");
+  await run.moveTo(page, `198.51.100.${++browsers}`);
+  const copyId = await duplicate(page, sourceId);
+  // One Confirm: the same item has its price again, the others ask staff, and the Excel is made.
+  const back = async (on, name) => {
+    await tagAll(on, [...SAME_ITEM, "carpet"]);
+    await tagAll(on, ["spotlight"], "Custom");
+    const asked = watchPrices(on);
+    await run.openPanel(on, "basis");
+    await toOutput(on);
+    const { output } = await quoteOnScreen(on);
+    same(reads(output), reads(first), "a line whose size or details staff changed does not come back as it was: " + name);
+    assert(SAME_ITEM.every((id) => asked.flat().filter((entry) => entry === id).length === 1), "one Confirm did not ask once for each price: " + name, asked);
+    await typePrices(on, name);
+    const excel = await workbookText(on, name + ".xlsx");
+    assert(["cafe chair", "round table", "storage cabinet"].every((words) => excel.some(([text]) => text.includes(words))), "the Excel misses a line put back: " + name, excel);
+  };
+  await run.openDashboardQuote(page, sourceId);
+  await back(page, "resized-quote");
+  const copy = await onQuote(copyId);
+  same(await basisGroups(copy), deletedGroups, "a copy shows changed lines in other groups than its source");
+  await back(copy, "resized-copy");
+  // The copy has its own prices now.
+  await run.moveTo(copy, `198.51.100.${++browsers}`);
+  for (const id of CHANGED) await deleteRow(copy, id);
+  same(await basisGroups(copy), deletedGroups, "deleting rows on a confirmed copy moved changed lines to other groups");
+  await tagAll(copy, CHANGED, "Exclude");
+  await back(copy, "resized-confirmed-copy");
+  result.resized = reads(first);
+}
+
 async function putBack() {
   const { page, sourceId } = await build(PRICED_LINES);
   await toOutput(page);
@@ -473,7 +541,7 @@ async function many() {
 }
 
 try {
-  await ({ waiting, basis, deleted, reset, included, again, dropped, putBack, many })[part.replace(/(?:Unl|L)oaded$/, "")]();
+  await ({ waiting, basis, deleted, reset, included, again, dropped, resized, putBack, many })[part.replace(/(?:Unl|L)oaded$/, "")]();
   run.finish(result);
 } catch (error) {
   run.fail(error);
