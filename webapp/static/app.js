@@ -416,8 +416,10 @@ const state = {
   pricingReferenceAutoLoadToken: "",
   pricingReferenceSavedNotice: "",
   pricingReferenceSaveFailure: null,
+  openedPricingReference: null,
   pricingReferenceDeleteConfirmId: "",
   pricingReferenceDeleteConfirmSource: "",
+  pricingReferenceDeleteVersion: null,
   pricingReferenceDeleteError: "",
   pricingReferenceDeleteBusy: false,
   profileDeleteConfirmId: "",
@@ -1692,6 +1694,10 @@ const BASIS_CHAT_DROPPED_MESSAGE = "The reply to your last Re message was not us
 const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but the profile list could not be read to check. Press Save to check again.";
 const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
 const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.";
+// A delete names the version that was open when staff asked for it (#209).
+const PRICING_REFERENCE_DELETE_UNREAD_MESSAGE = "This pricing reference could not be read, so it was not deleted. Press Delete to try again.";
+const PRICING_REFERENCE_DELETE_CONFLICT_MESSAGE = "Not deleted: a newer version of this pricing reference was saved after you opened it. The newest version is now loaded. Check it, then press Delete again if it should still go.";
+const PRICING_REFERENCE_DELETE_CONFLICT_UNREAD_MESSAGE = "Not deleted: a newer version of this pricing reference was saved after you opened it, and it could not be loaded. Press Delete to try again.";
 const PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE = "The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.";
 // The server's words (QUOTE_TOO_LONG_MESSAGE), for a save this page refuses before it is sent.
 const QUOTE_TOO_LONG_MESSAGE = "This quote is too long to save: its Quote Basis is over the size one quote can hold. Split it into two quotes.";
@@ -1774,7 +1780,7 @@ const GENERATION_SUPERSEDED_MESSAGE = "A newer Excel for this quote was started 
 // gives (its answer never says more than the reason), then by the code. Every other failure keeps the general words.
 // docs/error-codes.md sorts every code into one of the two; tests/test_fixable_failures.py holds this page to it.
 const FAILURE_REASON_MESSAGES = new Map([
-  ["pricing_reference_revision_conflict", "This pricing reference changed in another tab or session. Refresh the page, open it again, then make your change again."],
+  ["pricing_reference_revision_conflict", "A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again."],
   ["pricing_reference_missing", "This pricing reference was deleted or is not available. Refresh the page to see the current list."],
   ["pricing_reference_name_taken", "A pricing reference with this name already exists. Choose a different pricing reference name, or refresh the page and switch to Manage to edit it."],
   ["pricing_reference_is_default", "This is the default pricing reference, so it cannot be deleted."],
@@ -8782,6 +8788,7 @@ function clearPricingReferenceDraft(options = {}) {
   state.pricingReferenceEditNotice = "";
   state.pricingReferenceAutoLoadToken = "";
   state.pricingReferenceSavedNotice = "";
+  state.openedPricingReference = null;
   hidePricingReferenceDeleteConfirm();
   if (options.clearFile) {
     if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
@@ -8839,6 +8846,7 @@ function pricingReferenceDeleteConfirmReference() {
 function hidePricingReferenceDeleteConfirm() {
   state.pricingReferenceDeleteConfirmId = "";
   state.pricingReferenceDeleteConfirmSource = "";
+  state.pricingReferenceDeleteVersion = null;
   state.pricingReferenceDeleteError = "";
   if (elements.pricingReferenceDeleteConfirm) elements.pricingReferenceDeleteConfirm.hidden = true;
   if (elements.pricingReferenceDeleteError) {
@@ -8878,10 +8886,18 @@ function renderPricingReferenceDeleteConfirm() {
   }
 }
 
+// The version a delete names: the one in the editor, else the one read when the delete is asked for (#209). Never one
+// read as Delete is pressed, which would be another admin's newer one.
+function holdPricingReferenceDeleteVersion(reference) {
+  const opened = openedPricingReferenceFor(reference);
+  state.pricingReferenceDeleteVersion = opened ? Promise.resolve(opened) : fetchPricingReferenceDetail(reference).catch(() => null);
+}
+
 function showPricingReferenceDeleteConfirm(reference) {
   if (!reference) return;
   state.pricingReferenceDeleteConfirmId = reference.id || "";
   state.pricingReferenceDeleteConfirmSource = String(reference.source || "").trim();
+  holdPricingReferenceDeleteVersion(reference);
   state.pricingReferenceDeleteError = "";
   renderPricingReferenceDeleteConfirm();
   queueActionButtonFocus(elements.confirmPricingReferenceDeleteButton);
@@ -8964,6 +8980,191 @@ function capturePricingReferenceEditSnapshot(result = state.pendingPricingRefere
   state.pricingReferenceEditUndoStack = [];
   state.pricingReferenceEditPendingUndoSnapshot = "";
   updatePricingReferenceUndoButton();
+}
+
+// What the editor shows now: the name, tax, currency and rows, as copies.
+function currentPricingReferenceContents(result = state.pendingPricingReference) {
+  return {
+    label: elements.pricingReferenceName?.value?.trim() || "",
+    tax: pricingReferenceModalTax(),
+    currency: pricingReferenceModalCurrency(),
+    items: (Array.isArray(result?.items) ? result.items : []).map((item) => ({ ...item })),
+  };
+}
+
+// The version of the pricing reference in the editor, and what that version held (#209). A save or delete names this
+// revision, so the server refuses one made on an older version. `contents` tells this admin's changes from another's.
+function holdOpenedPricingReference(reference, revision, contents = currentPricingReferenceContents()) {
+  state.openedPricingReference = { id: reference.id || "", source: String(reference.source || "").trim(), revision, contents };
+}
+
+function openedPricingReferenceFor(reference = {}) {
+  const opened = state.openedPricingReference;
+  return opened && opened.id === String(reference.id || "").trim() && opened.source === String(reference.source || "").trim() ? opened : null;
+}
+
+const PRICING_REFERENCE_ROW_LABELS = {
+  section: "section",
+  description: "description",
+  unit_hint: "unit",
+  internal_cost: "cost",
+  markup_multiplier: "markup",
+  remarks: "remarks",
+};
+
+// Rows by their id. A saved pricing reference has each id once; an older one that has not pairs repeats in order.
+function pricingReferenceRowsById(items = []) {
+  const rows = new Map();
+  items.forEach((item) => {
+    const id = String(item?.id || "").trim();
+    let key = id;
+    for (let repeat = 2; rows.has(key); repeat += 1) key = `${id}\u001f${repeat}`;
+    rows.set(key, item);
+  });
+  return rows;
+}
+
+// One admin's changes to the version they opened, put on top of a newer version (#209). Only what they changed is
+// taken from them, field by field, so nothing newer is lost without being named. `notes` names every row, tax,
+// currency or name both of them changed. A row one of them removed and the other changed stays.
+function mergePricingReferenceEdits(opened, mine, newest) {
+  const fields = Object.keys(PRICING_REFERENCE_ROW_LABELS);
+  const visible = (item) => (item ? pricingReferenceSnapshotItem(item) : {});
+  const changed = (before, after) => {
+    const [old, now] = [visible(before), visible(after)];
+    return fields.filter((field) => old[field] !== now[field]);
+  };
+  const shown = (value) => (value === null || value === undefined || value === "" ? "empty" : String(value));
+  const named = (item) => `"${String(item.description || item.id || "").trim()}"`;
+  const both = [];
+  const kept = [];
+  const mergedRow = (before, own, saved) => {
+    const ownFields = changed(before, own).filter((field) => visible(own)[field] !== visible(saved)[field]);
+    const savedFields = changed(before, saved);
+    const row = { ...saved };
+    ownFields.forEach((field) => { row[field] = own[field]; });
+    if (ownFields.includes("section")) {
+      row.category_order = own.category_order;
+      row.category_order_tie = own.category_order_tie;
+    }
+    // Matching clues follow the wording they were made for, as when a row is edited.
+    if (ownFields.some((field) => PRICING_REFERENCE_METADATA_STALE_FIELDS.has(field))) {
+      row.match_terms = "";
+      row.object_families = "";
+    }
+    if (ownFields.length && savedFields.length) {
+      const clashes = ownFields.filter((field) => savedFields.includes(field))
+        .map((field) => `${PRICING_REFERENCE_ROW_LABELS[field]}: saved ${shown(visible(saved)[field])}, yours ${shown(visible(own)[field])}`);
+      both.push(clashes.length ? `${named(saved)} (${clashes.join("; ")})` : named(saved));
+    }
+    return row;
+  };
+
+  const [openedRows, ownRows, newestRows] = [opened, mine, newest].map((version) => pricingReferenceRowsById(version.items));
+  const items = [];
+  const addedByOthers = new Set();
+  newestRows.forEach((saved, key) => {
+    const before = openedRows.get(key);
+    const own = ownRows.get(key);
+    if (own) {
+      items.push(mergedRow(before, own, saved));
+      return;
+    }
+    if (!before) addedByOthers.add(pricingReferenceDuplicateRowKey(saved));
+    if (before && !changed(before, saved).length) return;
+    if (before) kept.push(`${named(saved)} (you removed it, the newest version changed it)`);
+    items.push({ ...saved });
+  });
+  ownRows.forEach((own, key) => {
+    if (newestRows.has(key)) return;
+    const before = openedRows.get(key);
+    if (before) {
+      if (!changed(before, own).length) return;
+      kept.push(`${named(own)} (the newest version removed it, you changed it)`);
+      items.push({ ...own });
+      return;
+    }
+    // Both added the same row: once is enough.
+    if (addedByOthers.has(pricingReferenceDuplicateRowKey(own))) return;
+    const taken = items.some((item) => String(item.item_order) === String(own.item_order)
+      && pricingReferenceOrderTie(item, "item_order") === pricingReferenceOrderTie(own, "item_order"));
+    const { item_order_tie: _tie, ...row } = own;
+    items.push(taken ? { ...row, ...nextPricingReferencePosition(items, "item_order") } : { ...own });
+  });
+
+  const pick = (before, own, saved) => (own === before ? saved : own);
+  const taxText = (tax) => `${tax.label} ${taxRatePercentText(tax.rate)}%`;
+  const merged = {
+    label: pick(opened.label, mine.label, newest.label),
+    tax: {
+      label: pick(opened.tax.label, mine.tax.label, newest.tax.label),
+      rate: pick(opened.tax.rate, mine.tax.rate, newest.tax.rate),
+    },
+    currency: pick(opened.currency, mine.currency, newest.currency),
+    items,
+  };
+  [
+    ["name", opened.label, mine.label, newest.label],
+    ["tax", taxText(opened.tax), taxText(mine.tax), taxText(newest.tax)],
+    ["currency", opened.currency, mine.currency, newest.currency],
+  ].forEach(([what, before, own, saved]) => {
+    if (own !== before && saved !== before && own !== saved) both.unshift(`${what} (saved ${shown(saved)}, yours ${shown(own)})`);
+  });
+  const notes = [
+    both.length ? `Changed in both versions: ${both.join(", ")}.` : "",
+    kept.length ? `Still in the list: ${kept.join(", ")}.` : "",
+  ].filter(Boolean);
+  return { ...merged, notes };
+}
+
+// Shows one saved version in the editor, and holds it as the version opened.
+function showPricingReferenceInEditor(reference, revision) {
+  const existingIndex = state.pricingReferences.findIndex((item) => pricingReferenceSelectValue(item) === pricingReferenceSelectValue(reference));
+  if (existingIndex >= 0) state.pricingReferences[existingIndex] = reference;
+  state.editingPricingReferenceId = reference.id || "";
+  state.pendingPricingReference = pricingReferencePreviewFromReference(reference);
+  if (elements.pricingReferenceName) elements.pricingReferenceName.value = reference.label || reference.id || "";
+  if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
+  if (elements.pricingReferenceFileName) elements.pricingReferenceFileName.textContent = "Editing existing reference";
+  setPricingReferenceTaxControls(state.pendingPricingReference.tax);
+  setPricingReferenceCurrencyControls(state.pendingPricingReference.currency);
+  renderPricingReferencePreview(state.pendingPricingReference);
+  capturePricingReferenceEditSnapshot(state.pendingPricingReference);
+  holdOpenedPricingReference(reference, revision);
+}
+
+// Loads the newest version into the editor and puts what this admin typed back on top. Returns the sentences that
+// name what both of them changed, or null when the newest version could not be loaded: then nothing on screen changes.
+async function takeNewestPricingReference(opened) {
+  const summary = state.pricingReferences.find((item) => openedPricingReferenceFor(item) === opened) || opened;
+  const newest = await fetchPricingReferenceDetail({ ...summary, id: opened.id, source: opened.source }).catch(() => null);
+  if (!newest?.reference.items?.length || state.openedPricingReference !== opened) return null;
+  const mine = currentPricingReferenceContents();
+  const controls = [
+    [elements.pricingReferenceName, mine.label !== opened.contents.label],
+    [elements.pricingReferenceTaxLabel, mine.tax.label !== opened.contents.tax.label],
+    [elements.pricingReferenceTaxRate, mine.tax.rate !== opened.contents.tax.rate],
+    [elements.pricingReferenceCurrency, mine.currency !== opened.contents.currency],
+    [elements.pricingReferenceCurrencyCustom, mine.currency !== opened.contents.currency],
+  ].flatMap(([control, isMine]) => (control && isMine ? [[control, control.value]] : []));
+  showPricingReferenceInEditor(newest.reference, newest.revision);
+  const merged = mergePricingReferenceEdits(opened.contents, mine, state.openedPricingReference.contents);
+  controls.forEach(([control, value]) => { control.value = value; });
+  syncPricingReferenceCurrencyCustomInput();
+  state.pendingPricingReference = { ...state.pendingPricingReference, items: merged.items };
+  if (state.pricingReferenceTableOpenedSnapshot) {
+    state.pricingReferenceTableOpenedSnapshot = pricingReferenceDraftUndoSnapshot(state.pendingPricingReference);
+  }
+  refreshPricingReferencePreviewValidity(state.pendingPricingReference);
+  return merged.notes;
+}
+
+function pricingReferenceMergedNotice(notes, result = state.pendingPricingReference) {
+  return [
+    "The newest version is now loaded, with your changes put back on top.",
+    ...notes,
+    pricingReferenceHasPendingChanges(result) ? "Check them, then press Save again." : "Nothing of yours is left to save.",
+  ].join(" ");
 }
 
 function pricingReferenceHasPendingChanges(result = state.pendingPricingReference) {
@@ -9156,6 +9357,8 @@ function pricingReferencePreviewFromReference(reference = {}) {
   };
 }
 
+// One pricing reference as saved now: { reference, revision }, or null when it could not be read. The revision stays
+// beside the reference, whose fields quotes keep copies of.
 async function fetchPricingReferenceDetail(reference = {}) {
   const referenceId = String(reference.id || "").trim();
   if (!referenceId) return null;
@@ -9168,13 +9371,16 @@ async function fetchPricingReferenceDetail(reference = {}) {
     return null;
   }
   return {
-    ...reference,
-    ...data.pricing_reference,
-    source: typeof reference.source === "string" && reference.source.trim()
-      ? reference.source.trim()
-      : typeof data.pricing_reference.source === "string"
-        ? data.pricing_reference.source.trim()
-        : "",
+    reference: {
+      ...reference,
+      ...data.pricing_reference,
+      source: typeof reference.source === "string" && reference.source.trim()
+        ? reference.source.trim()
+        : typeof data.pricing_reference.source === "string"
+          ? data.pricing_reference.source.trim()
+          : "",
+    },
+    revision: data.save_revision,
   };
 }
 
@@ -10889,6 +11095,7 @@ function openPricingReferenceModal(options = {}) {
   state.pricingReferenceEditNotice = "";
   state.pricingReferenceAutoLoadToken = "";
   state.pricingReferenceSavedNotice = "";
+  state.openedPricingReference = null;
   hidePricingReferenceDeleteConfirm();
   if (elements.pricingReferenceName) elements.pricingReferenceName.value = "";
   if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
@@ -10937,6 +11144,7 @@ function closePricingReferenceModal() {
   state.pricingReferenceEditNotice = "";
   state.pricingReferenceAutoLoadToken = "";
   state.pricingReferenceSavedNotice = "";
+  state.openedPricingReference = null;
   hidePricingReferenceDeleteConfirm();
   state.restorableOverlay = "";
   saveSessionState();
@@ -10968,6 +11176,7 @@ async function editSelectedPricingReference(options = {}) {
   state.pricingReferenceAutoLoadToken = loadToken;
   state.editingPricingReferenceId = summaryReference.id || "";
   state.editingPricingReferenceSource = summaryReference.source || "";
+  state.openedPricingReference = null;
   state.pendingPricingReference = {
     sourceName: summaryReference.label || summaryReference.id || "Pricing reference",
     items: [],
@@ -10985,9 +11194,9 @@ async function editSelectedPricingReference(options = {}) {
   stopElapsedTimer("pricingReferenceSaveElapsed");
   state.pricingReferenceEditNotice = "";
   renderPricingReferenceManageStatus(state.pendingPricingReference);
-  const reference = await fetchPricingReferenceDetail(summaryReference).catch(() => null);
+  const newest = await fetchPricingReferenceDetail(summaryReference).catch(() => null);
   if (state.pricingReferenceAutoLoadToken !== loadToken) return;
-  if (!reference || !Array.isArray(reference.items) || !reference.items.length) {
+  if (!newest || !Array.isArray(newest.reference.items) || !newest.reference.items.length) {
     state.editingPricingReferenceId = "";
     state.pendingPricingReference = {
       ...pricingReferenceValidationResult([], [], 0, summaryReference?.label || "Pricing reference"),
@@ -10999,20 +11208,8 @@ async function editSelectedPricingReference(options = {}) {
     syncControlStates();
     return;
   }
-  const existingIndex = state.pricingReferences.findIndex((item) => (
-    item.id === reference.id && pricingReferenceSelectValue(item) === pricingReferenceSelectValue(summaryReference)
-  ));
-  if (existingIndex >= 0) state.pricingReferences[existingIndex] = reference;
-  state.editingPricingReferenceId = reference.id || "";
-  state.pendingPricingReference = pricingReferencePreviewFromReference(reference);
-  if (elements.pricingReferenceName) elements.pricingReferenceName.value = reference.label || reference.id || "";
-  if (elements.pricingReferenceFile) elements.pricingReferenceFile.value = "";
-  if (elements.pricingReferenceFileName) elements.pricingReferenceFileName.textContent = "Editing existing reference";
-  setPricingReferenceTaxControls(state.pendingPricingReference.tax);
-  setPricingReferenceCurrencyControls(state.pendingPricingReference.currency);
   setPricingReferenceSettingsMode(PRICING_REFERENCE_SETTINGS_MODE_MANAGE);
-  renderPricingReferencePreview(state.pendingPricingReference);
-  capturePricingReferenceEditSnapshot(state.pendingPricingReference);
+  showPricingReferenceInEditor(newest.reference, newest.revision);
   setPricingReferenceSaveButtonState({
     canSave: Boolean(state.pendingPricingReference?.canSave),
     reason: pricingReferenceSaveBlockReason(state.pendingPricingReference),
@@ -11083,10 +11280,25 @@ async function savePricingReferenceFromModal(event) {
       items: result.items,
       update_existing: Boolean(state.editingPricingReferenceId),
       editing_reference_id: state.editingPricingReferenceId || "",
+      save_revision: state.editingPricingReferenceId ? state.openedPricingReference?.revision : undefined,
     };
     const { ok, data, status, unread } = await postPricingReference(reference);
     // No answer from the app, or its own failure part way: the server says whether it was saved (#209).
     const stored = !ok && !data.page_unloading && (unread || status >= 500) ? await storedPricingReference(reference) : null;
+    // Someone saved a newer version after this one was opened: nothing was written. The newest one is loaded with this
+    // admin's changes on top, and they look before they save again (#209).
+    const opened = !ok && data.reason === "pricing_reference_revision_conflict" ? state.openedPricingReference : null;
+    if (opened) {
+      const notes = await takeNewestPricingReference(opened);
+      if (notes) {
+        state.pricingReferenceSaveBusy = false;
+        stopElapsedTimer("pricingReferenceSaveElapsed");
+        state.pricingReferenceEditNotice = failureMessage(`Not saved: a newer version of this pricing reference was saved after you opened it. ${pricingReferenceMergedNotice(notes)}`, data);
+        renderPricingReferencePreview(state.pendingPricingReference);
+        syncControlStates();
+        return;
+      }
+    }
     if (!ok && !stored?.saved) {
       const errors = stored?.unsure ? [failureMessage(PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE, data)] : genericFailureMessages(data);
       state.pricingReferenceSaveBusy = false;
@@ -11103,6 +11315,8 @@ async function savePricingReferenceFromModal(event) {
     }
     didSave = true;
     const savedReference = ok ? data.pricing_reference : stored.saved;
+    const savedRevision = ok ? data.save_revision : stored.revision;
+    holdOpenedPricingReference(savedReference, savedRevision);
     // A new or replaced pack keeps the tag its row has; read the tags again rather than guess.
     pricingReferenceTemplateTag.load();
     if (!await loadProfiles()) throw new Error("settings_list_refresh_failed");
@@ -11139,6 +11353,7 @@ async function savePricingReferenceFromModal(event) {
     updatePricingReferenceDeleteButton();
     renderPricingReferencePreview(state.pendingPricingReference);
     capturePricingReferenceEditSnapshot(state.pendingPricingReference);
+    holdOpenedPricingReference(savedReference, savedRevision);
     const metadataEnrichmentStatus = String(data.metadata_enrichment_status || "").trim();
     state.pricingReferenceSavedNotice = data.unchanged
       ? "No file changes were needed."
@@ -11192,7 +11407,7 @@ async function postPricingReference(reference) {
     && typeof answer.pricing_reference?.id === "string" && Boolean(answer.pricing_reference.id));
 }
 
-// Whether the server already holds this pricing reference as it was sent: { saved }, its own copy, or {} when it does
+// Whether the server already holds this pricing reference as it was sent: { saved, revision }, its own copy, or {} when it does
 // not: it is not listed, or still listed as the page had it before the save. unsure: it could not be asked. A pricing
 // reference that is listed and sent as a new one is only compared: the server answers unchanged or refuses it, and
 // writes nothing.
@@ -11205,7 +11420,7 @@ async function storedPricingReference(reference) {
   const before = reference.update_existing ? entry(state.pricingReferences) : null;
   if (!now || (before && contents(now) === contents(before))) return {};
   const { ok, data, status, unread } = await postPricingReference({ ...reference, update_existing: false, editing_reference_id: "" });
-  return ok ? { saved: data.pricing_reference } : { unsure: unread || status >= 500 };
+  return ok ? { saved: data.pricing_reference, revision: data.save_revision } : { unsure: unread || status >= 500 };
 }
 
 async function deleteRepoPricingReference(referenceId, source = "") {
@@ -11227,7 +11442,10 @@ async function deleteRepoPricingReference(referenceId, source = "") {
   setPricingReferenceModalBusyState(true, "Deleting pricing reference...");
   updatePricingReferenceDeleteButton();
   try {
-    const query = `?source=${encodeURIComponent(normalizedSource)}`;
+    const version = openedPricingReferenceFor(reference) || await state.pricingReferenceDeleteVersion;
+    // Without a version the server deletes only a damaged pricing reference, which nobody can open.
+    const revision = version?.revision ? `&save_revision=${encodeURIComponent(version.revision)}` : "";
+    const query = `?source=${encodeURIComponent(normalizedSource)}${revision}`;
     const url = `/api/settings/pricing-references/${encodeURIComponent(reference.id)}${query}`;
     const reply = await deleteJson(url);
     if (await recoverFromAuthenticationResponse(reply, reply.data)) {
@@ -11239,6 +11457,19 @@ async function deleteRepoPricingReference(referenceId, source = "") {
     const inDoubt = !ok && !data.page_unloading && (unread || status >= 500 || status === 404);
     const listed = inDoubt ? await readPricingReferenceList() : null;
     const isGone = listed && !listed.some((item) => item.id === reference.id && String(item.source || "").trim() === normalizedSource);
+    if (!ok && data.reason === "pricing_reference_revision_conflict") {
+      const opened = openedPricingReferenceFor(reference);
+      const notes = opened ? await takeNewestPricingReference(opened) : null;
+      if (notes) {
+        if (pricingReferenceHasPendingChanges() || notes.length) state.pricingReferenceEditNotice = pricingReferenceMergedNotice(notes);
+        renderPricingReferencePreview(state.pendingPricingReference);
+      }
+      holdPricingReferenceDeleteVersion(reference);
+      const refusal = !opened ? PRICING_REFERENCE_DELETE_UNREAD_MESSAGE
+        : notes ? PRICING_REFERENCE_DELETE_CONFLICT_MESSAGE : PRICING_REFERENCE_DELETE_CONFLICT_UNREAD_MESSAGE;
+      state.pricingReferenceDeleteError = failureMessage(refusal, data);
+      return;
+    }
     if (!ok && !isGone) {
       state.pricingReferenceDeleteError = inDoubt && !listed
         ? failureMessage(PRICING_REFERENCE_DELETE_UNCONFIRMED_MESSAGE, data) : genericFailureMessages(data).join(" ");

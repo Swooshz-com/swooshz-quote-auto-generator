@@ -24863,6 +24863,7 @@ const state = {
   pricingReferenceDeleteBusy: false,
   pricingReferenceDeleteError: "",
   pricingReferenceSettingsMode: "manage",
+  openedPricingReference: { id: "new-ref", source: "local", revision: "exact-order:abc" },
   quoteCommercialReview: null,
 };
 const elements = {};
@@ -24919,12 +24920,13 @@ eval([
   "isPlainObject",
   "ownAnswer",
   "deleteJson",
+  "openedPricingReferenceFor",
   "deleteRepoPricingReference",
 ].map(extractFunction).join("\n"));
 
 (async () => {
   await deleteRepoPricingReference("new-ref", "local");
-  assert.strictEqual(deleteUrl, "/api/settings/pricing-references/new-ref?source=local");
+  assert.strictEqual(deleteUrl, "/api/settings/pricing-references/new-ref?source=local&save_revision=exact-order%3Aabc");
   assert.strictEqual(state.pricingReferenceId, "new-ref");
   assert.strictEqual(state.pricingReferenceSource, "local");
   assert.strictEqual(state.quoteCommercialReview.status, QUOTE_COMMERCIAL_REVIEW_STATUS);
@@ -31067,8 +31069,11 @@ assert.ok(saveStart > editStart);
 const editBody = normalizedSource.slice(editStart, saveStart);
 assert.ok(editBody.includes("status.classList.remove(\"is-saving\");") || normalizedSource.includes("status.classList.remove(\"is-saving\");"));
 assert.ok(editBody.includes('layout: "loading-pricing-reference"'));
-assert.ok(editBody.lastIndexOf("renderPricingReferencePreview(state.pendingPricingReference);") < editBody.indexOf("capturePricingReferenceEditSnapshot(state.pendingPricingReference);"));
-assert.ok(editBody.indexOf("capturePricingReferenceEditSnapshot(state.pendingPricingReference);") < editBody.lastIndexOf("renderPricingReferenceManageStatus(state.pendingPricingReference);"));
+const showBody = extractFunction("showPricingReferenceInEditor");
+assert.ok(showBody.indexOf("renderPricingReferencePreview(state.pendingPricingReference);") >= 0);
+assert.ok(showBody.indexOf("renderPricingReferencePreview(state.pendingPricingReference);") < showBody.indexOf("capturePricingReferenceEditSnapshot(state.pendingPricingReference);"));
+assert.ok(editBody.indexOf("showPricingReferenceInEditor(newest.reference, newest.revision);") >= 0);
+assert.ok(editBody.indexOf("showPricingReferenceInEditor(newest.reference, newest.revision);") < editBody.lastIndexOf("renderPricingReferenceManageStatus(state.pendingPricingReference);"));
 assert.ok(normalizedSource.includes("openPricingReferenceTableOverlay();"));
 assert.ok(normalizedSource.includes("event.target === elements.pricingReferenceTableOverlay"));
 """
