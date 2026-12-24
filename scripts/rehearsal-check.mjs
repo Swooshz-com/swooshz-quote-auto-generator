@@ -83,6 +83,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtureDir = path.join(root, "tests", "fixtures", "quote-generator", "pricing-references", "synthetic-exhibition-fixture-pricing");
 const layoutFixture = path.join(root, "tests", "fixtures", "quote-generator", "profiles", "synthetic-exhibition-fixture-template", "quotation-layout.xlsx");
+// A whole made-up booth, so an AI analysis that finds nothing to quote in it is a real fault.
+const boothDrawing = path.join(root, "scripts", "lib", "live-run-booth.svg");
 const RESULT_SCHEMA = "sqag-rehearsal-check/v1";
 const PROFILES = ["seed", "verify", "reopen", "live-readonly"];
 const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--db-guard"]);
@@ -554,8 +556,8 @@ async function makePng(context, svg) {
   }
 }
 
-async function syntheticImages(context) {
-  const render = await makePng(context, `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f1eee7"/><rect x="68" y="58" width="500" height="236" rx="10" fill="#d8e0da"/><path d="M68 94h260v200H68z" fill="#aec5ba"/><path d="M328 94h240v200H328z" fill="#d9d2c6"/><rect x="126" y="120" width="170" height="46" rx="4" fill="#e7b75d"/><rect x="386" y="182" width="112" height="70" rx="6" fill="#55766a"/><rect x="102" y="294" width="424" height="28" rx="4" fill="#777c76"/></svg>`);
+export async function syntheticImages(context) {
+  const render = await makePng(context, await fs.readFile(boothDrawing, "utf8"));
   const logo = await makePng(context, `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96" viewBox="0 0 240 96"><rect width="240" height="96" rx="12" fill="#19392f"/><path d="M24 65V31h12l16 20 16-20h12v34H68V48L52 67 36 48v17z" fill="#e1c07a"/></svg>`);
   return { render, logo };
 }

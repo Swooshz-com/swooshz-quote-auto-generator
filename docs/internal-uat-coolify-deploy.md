@@ -257,8 +257,23 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      On the branch only, run `GRANT sqag_migrator TO neondb_owner`, then
      `ALTER TABLE ... OWNER TO sqag_migrator` for each `sqag_` table and
      `ALTER FUNCTION ... OWNER TO sqag_migrator` for each `sqag_` function,
-     then `REVOKE sqag_migrator FROM neondb_owner`. Other grants already match
-     live.
+     then `REVOKE sqag_migrator FROM neondb_owner`.
+   - It also lacks the rights live has on the database itself, and the
+     post-apply check in step 5 refuses that. After the guard below has passed
+     on the branch, run these five as `neondb_owner`, on the branch only, with
+     the branch's own database name:
+
+     ```sql
+     REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC;
+     REVOKE ALL ON DATABASE <database> FROM neon_superuser;
+     GRANT CONNECT ON DATABASE <database> TO sqag_runtime;
+     GRANT CONNECT ON DATABASE <database> TO sqag_migrator;
+     GRANT CONNECT ON DATABASE <database> TO sqag_maintenance;
+     ```
+
+     Record the database's access list (`datacl` in `pg_database`) before and
+     after. The owner's standing OK (INT-SQAG-202612240024 on #260) covers
+     these five on a release's own rehearsal branch and nothing wider.
    - **Production-branch guard**, before the first write to the branch. Hold
      the branch's URL in this session only, never in a file or the chat. The
      guard checks the branch with Neon's API when `NEONDB_SWOOSHZ_SQAG_API_KEY`
@@ -393,7 +408,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    through `scripts/rehearsal_database_url.py run-migrator`. Hold the
    branch's migrator, runtime and maintenance URLs in this session only; each
    step guards every one it holds (post-apply needs all three) and runs
-   nothing if one is not on the guarded branch's endpoint:
+   nothing if one is not on the guarded branch's endpoint. The post-apply
+   check fails while the branch lacks the five database rights of step 3:
 
    ```powershell
    foreach ($step in "pre-apply", "apply", "post-apply") {
@@ -412,7 +428,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    It signs in, reopens every seed item and checks their files are unchanged,
    makes a new quote to XLSX and PDF, validates both, checks the PDF uses only
    the release fonts (Carlito and Liberation Sans), runs AI image analysis on
-   a test image and captures the served `app.js`. It refuses to start the
+   the repository's drawn booth (`scripts/lib/live-run-booth.svg`) and captures
+   the served `app.js`. That picture shows a whole booth, so an analysis the
+   app refuses is a real fault: find its cause before any rerun. It refuses to start the
    analysis if the run could pass the cap, and an analysis whose cost the app
    does not report stops every later paid call. `--no-ai` (without the AI
    flags) skips the paid call on a rerun.
