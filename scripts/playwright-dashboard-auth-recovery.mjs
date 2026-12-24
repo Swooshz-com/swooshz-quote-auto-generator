@@ -13,13 +13,10 @@ await fs.mkdir(evidence, { recursive: true });
 const baseline = process.argv.includes("--baseline");
 const appOverride = process.env.SQAG_AUTH_RECOVERY_APP_SOURCE ? await fs.readFile(process.env.SQAG_AUTH_RECOVERY_APP_SOURCE, "utf8") : null;
 const appSource = appOverride || await fs.readFile(path.join(root, "webapp/static/app.js"), "utf8");
-const logoutStart = appSource.indexOf("async (event) => {", appSource.indexOf("function wireEvents()"));
-let logoutDepth = 0, logoutEnd = logoutStart;
-for (let i = appSource.indexOf("{", logoutStart); i < appSource.length; i++) {
-  if (appSource[i] === "{") logoutDepth++;
-  if (appSource[i] === "}" && --logoutDepth === 0) { logoutEnd = i + 1; break; }
-}
-const logoutCallbackSource = appSource.slice(logoutStart, logoutEnd);
+// The page's own Logout class, cut out whole.
+const logoutStart = appSource.indexOf("\nclass Logout {") + 1;
+assert(logoutStart > 0, "app.js has no Logout class");
+const logoutClassSource = appSource.slice(logoutStart, appSource.indexOf("\n}\n", logoutStart) + 2);
 const harness = spawn(process.env.PYTHON || "python", ["tests/internal_password_browser_harness.py"], {
   cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
 });
@@ -146,13 +143,13 @@ async function runAdditionalCases() {
     await page.route("**/logout", route => new Promise(resolve => {
       releaseLogout = async () => { await route.fulfill({ status: 204, headers: { "X-SQAG-Logout-Location": "/signed-out" } }); resolve(); };
     }));
-    await page.evaluate(callbackSource => {
-      // Run the exact production callback; adapt navigation only so the old
+    await page.evaluate(classSource => {
+      // Run the exact production sign-out; adapt navigation only so the old
       // document's delayed response can settle deterministically after purge.
       window.logoutRecoveryTargets = [];
-      const action = new Function("window", "return (" + callbackSource + ");")({ location: { assign: target => window.logoutRecoveryTargets.push(target) } });
-      void action({ preventDefault() {} });
-    }, logoutCallbackSource);
+      const LogoutHere = new Function("window", "return (" + classSource + ");")({ location: { assign: target => window.logoutRecoveryTargets.push(target) } });
+      void new LogoutHere({ link: elements.topbarLogoutLink, dialog: resetDraftConfirm }).signOut();
+    }, logoutClassSource);
     for (let attempt = 0; !releaseLogout && attempt < 50; attempt++) await page.waitForTimeout(20);
     assert.equal(typeof releaseLogout, "function");
     await page.evaluate(() => { window.lateDashboardSettled = false; void loadQuoteDashboard().finally(() => { window.lateDashboardSettled = true; }); });

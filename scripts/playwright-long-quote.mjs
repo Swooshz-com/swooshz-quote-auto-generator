@@ -3,6 +3,7 @@
 // Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
+import { LogoutPage } from "./lib/logout-page.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -138,6 +139,13 @@ const reSays = async (page, lineId, why) => {
     .catch(async () => assert(false, "Re does not say why", await page.evaluate(() => [appIsBusy(), elements.basisChatMessages.textContent.slice(-300)])));
   await page.locator("#basisChatCloseButton").click();
 };
+// Logout says why too, before anything is signed out or lost (#209).
+const logoutSays = async (page) => {
+  const logout = new LogoutPage(page);
+  const asked = await logout.press();
+  assert(logout.asks(asked, "Your last changes to this quote are not saved and will be lost.", TOO_LONG + " Code: NEEDS_INPUT."), "Logout does not say why", asked);
+  return logout;
+};
 const TOO_LONG_FOR_RE = "This quote is too long for Re to change a line. Change its quantity on Quote Basis, or its wording in Output.";
 
 // The analysis itself is over the limit: its lines are shown, and choosing their prices makes the quote short enough.
@@ -157,6 +165,10 @@ async function analysed() {
   await page.locator("#backToDashboardButton").click();
   await readDialog(page, "at Back to Dashboard");
   assert(await page.evaluate(() => state.activeAppView === "quote"), "Back to Dashboard left work that is not saved");
+  const logout = await logoutSays(page);
+  await logout.cancel();
+  const kept = { ...await logout.stays(), lines: (await onPage(page)).lines };
+  assert(kept.signedIn && kept.view === "quote" && !kept.busy && !kept.dialog && kept.lines === 83, "Cancel at Logout lost the quote", kept);
 
   for (let index = 0; index < 14; index++) {
     await (await run.basisControl(page, "stool-" + index, '[data-basis-possible-match-index="0"]')).click();
@@ -226,6 +238,7 @@ async function worded() {
   await readDialog(page, "after the analysis");
   await run.openPanel(page, "images");
   assert(!(await onPage(page)).upload.includes("too long"), "the Upload step says it");
+  await (await logoutSays(page)).anyway();
   return {};
 }
 
