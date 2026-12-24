@@ -174,6 +174,9 @@ class DatabaseBackend:
 class QuoteLineDecisionsTest(unittest.TestCase):
     backends = (LocalBackend, DatabaseBackend)
 
+    def setUp(self):
+        existing.own_request_counts(self)
+
     def base_payload(self, backend, session_id):
         """A quote saved as the browser saves it (currentQuoteSessionPayload): summaries plus the draft."""
         generation = existing.WebappServerTest()._run466_payload(session_id, "Synthetic output row", 3, quote_generated=False,

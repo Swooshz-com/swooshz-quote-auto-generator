@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
+import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("saved-file-list");
@@ -29,8 +30,9 @@ const check = (name, ok, detail) => {
   result.checks[name] = Boolean(ok);
   if (!ok) failed.push({ name, detail });
 };
-// The checks run in three groups, each with its own server: "changes" (what staff changed), "answers" (what came back) and
-// "leaving" (the quote left, copied or opened again while an answer, a save or a file is still on its way).
+// The checks run in four groups, each with its own server: "changes" (what staff changed), "answers" (what came back),
+// "leaving" (the quote left, copied or opened again while an answer, a save or a file is still on its way) and "logout"
+// (Logout pressed with a file change the server does not have yet).
 const group = process.argv[2] || "changes";
 let stepGroup = "changes";
 const scenarioStep = async (name, body) => {
@@ -1280,6 +1282,61 @@ try {
     }
     check("noNewQuoteIsSavedWithoutTheFiles", Object.values(out.refused).every((seen) => JSON.stringify(seen) === '["Quote not saved",true,0]')
       && same(out.copy || [], withNewRender) && same(out.source || [], [...original, "other-render.png=other-render"]), out);
+  }));
+
+  stepGroup = "logout";
+  // Logout is one more way off the quote (#209 row 11): a file change the server lacks is saved first, or asked about.
+  const LAST_CHANGES = "Your last changes to this quote are not saved and will be lost.";
+  const signedInAgain = async (page, logout) => { await logout.signInAgain(run.server.baseUrl); return serverFiles(page); };
+  await scenarioStep("aFileAddedThenLogoutIsSaved", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    await run.openDashboardQuote(page, quote);
+    await addFile(page, "new-render", 41);
+    const out = result.addedThenLogout = { pressed: await logout.press() };
+    out.server = await signedInAgain(page, logout);
+    check("aFileAddedThenLogoutIsSaved", out.pressed.signedOut && same(out.server, withNewRender), out);
+  }));
+
+  await scenarioStep("aFileStillBeingReadIsSavedAtLogout", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    await run.openDashboardQuote(page, quote);
+    await stepTab(page, "images");
+    await readSlowly(page, 5000);
+    await page.locator("#imageInput").setInputFiles(await picture(page, "new-render", 41));
+    const out = result.readAtLogout = { files: await page.evaluate(() => state.images.length), pressed: await logout.press() };
+    out.server = await signedInAgain(page, logout);
+    check("aFileStillBeingReadIsSavedAtLogout", out.files === 2 && out.pressed.signedOut && out.pressed.savingShown === "Saving your quote"
+      && same(out.server, withNewRender), out);
+  }));
+
+  // The logo's own save went without the file list, as the server gave no files then; it answers by the time of Logout.
+  await scenarioStep("anOwedLogoIsSavedAtLogoutOnceTheServerAnswers", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await setLogo(page, "new-logo", 99);
+    await stepTab(page, "customer");
+    const out = result.owedLogo = { midway: await serverFiles(page) };
+    outage.restored();
+    out.pressed = await logout.press();
+    out.server = await signedInAgain(page, logout);
+    check("anOwedLogoIsSavedAtLogoutOnceTheServerAnswers", same(out.midway, original) && out.pressed.signedOut
+      && same(out.server, [...original.slice(0, 2), "logo=new-logo"]), out);
+  }));
+
+  await scenarioStep("anUnsavedFileAsksAtLogout", () => inBrowser(async (page) => {
+    const logout = new LogoutPage(page);
+    const outage = await refreshWithoutFiles(page, { lost: allLost });
+    await setLogo(page, "new-logo", 99);
+    const out = result.unsavedLogo = { pressed: await logout.press() };
+    await logout.cancel();
+    out.cancelled = { ...await logout.stays(), logo: (await view(page)).logo };
+    await logout.press();
+    await logout.anyway();
+    out.left = await logout.leftBehind();
+    outage.restored();
+    out.server = await signedInAgain(page, logout);
+    check("anUnsavedFileAsksAtLogout", logout.asks(out.pressed, LAST_CHANGES, /^Quote could not be saved\. /) && out.cancelled.signedIn
+      && out.cancelled.logo === "new-logo" && !out.left.length && same(out.server, original), out);
   }));
 
   result.failed = failed;

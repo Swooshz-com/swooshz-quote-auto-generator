@@ -25,6 +25,7 @@ CHECKS = (
     'serverCopyWinsAfterNextOnQuoteBasis',
     'serverCopyWinsAfterOutputEdit',
     'serverCopyWinsAfterReferencePrice',
+    'logoutAsksForAnotherTabsRefusedQuote',
     'logoutLeavesNothing',
     'earlierBuildFilesWithoutCopyRemoved',
     'earlierBuildOtherSignInFilesPurge',

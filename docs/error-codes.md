@@ -106,6 +106,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Sign-in page | Wrong email or password (never says which), form open too long or cut short, too many tries, a fault on our side, sent from another page, opened outside the workspace | Message only | AUTH_REQUIRED, RATE_LIMITED, CAPACITY_UNAVAILABLE, CSRF_INVALID |
 | Any page | Session ended while work is unsaved | Message only | AUTH_REQUIRED |
 | Logout | Logout refused or offline | Unmapped (nothing shown) | By answer, CONNECTION_LOST |
+| Logout | The last save before signing out failed, was refused or had no answer in time | Unmapped (nothing shown) | By answer, BASIS_STALE, CONNECTION_LOST |
 | Any page | The server gave no answer, or its answer stopped part way | Message only (a cut answer showed INTERNAL_ERROR on most calls) | CONNECTION_LOST, on every call |
 | Any page | The server refused for permission, rate or an unexpected error | Message only | SCOPE_DENIED, CSRF_INVALID, RATE_LIMITED, INTERNAL_ERROR |
 | Upload | Wrong file type, too many, too large, too many pages | Message only, small text in the step | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED |
@@ -280,8 +281,10 @@ state beside a message that has its code, or a text whose code is added where it
 | `This workspace cannot keep saved templates.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Too many requests in a short time. Wait a minute, then try again.` | 1 | Its code is added where it is shown |
 | `Updates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
+| `Work in another tab is not saved and will be lost.` | 1 | A question before logging out |
 | `Workbook PDF export was unavailable, so no PDF was created.` | 2 | Its code is added where it is shown |
 | `Workspace unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `You are signed out. Sign in, then try again.` | 1 | Its code is added where it is shown |
+| `Your last changes to this quote are not saved and will be lost.` | 1 | A question before logging out; the reason beside it has the code |
 | `disabled title="Catalogue price unavailable"` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `not available` | 1 | A title, step state or short label; the message beside it has the code |
