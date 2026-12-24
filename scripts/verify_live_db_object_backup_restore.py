@@ -1570,6 +1570,13 @@ def _delete_current_profile(storage: object, profile_id: str):
     return storage.delete_profile(profile_id, revision=current["revision"])
 
 
+def _delete_current_pricing_reference(storage: object, pricing_id: str):
+    detail, save_revision = storage.admin_pricing_reference_detail(pricing_id)
+    if detail is None:
+        return False
+    return storage.delete_pricing_reference(pricing_id, save_revision=save_revision)
+
+
 def _cleanup_storage(
     storage: object,
     *,
@@ -1583,7 +1590,7 @@ def _cleanup_storage(
     operation_failed = False
     for operation_name, operation in (
         ("quote_session", lambda: storage.delete_quote_session(session_id)),
-        ("pricing_reference", lambda: storage.delete_pricing_reference(pricing_id)),
+        ("pricing_reference", lambda: _delete_current_pricing_reference(storage, pricing_id)),
         ("profile", lambda: _delete_current_profile(storage, profile_id)),
     ):
         try:
@@ -2262,17 +2269,13 @@ def _cleanup_owner_resource(
         return False
     journal.mark_cleanup_pending(key, "destructive-cleanup:owner-pending")
     journal.mark_destructive_cleanup_attempt(key, f"delete-{resource_kind}")
-    method_name = {
-        "profile": "delete_profile",
-        "pricing_reference": "delete_pricing_reference",
-        "quote_session": "delete_quote_session",
+    delete = {
+        "profile": lambda: _delete_current_profile(context.storage, identifier),
+        "pricing_reference": lambda: _delete_current_pricing_reference(context.storage, identifier),
+        "quote_session": lambda: context.storage.delete_quote_session(identifier),
     }[resource_kind]
     try:
-        result = _with_configured_backend(
-            context,
-            lambda: (_delete_current_profile(context.storage, identifier)
-                     if resource_kind == "profile" else getattr(context.storage, method_name)(identifier)),
-        )
+        result = _with_configured_backend(context, delete)
     except Exception:
         journal.mark_cleanup_failed(key, f"destructive-cleanup:{resource_kind}-exception")
         return False

@@ -42,7 +42,7 @@ export const ROUTES = Object.freeze([
   row("POST", "/api/settings/quote-templates/:id", RUN, (call) => call.updateTemplate()),
   row("POST", "/api/settings/profiles", RUN, (call) => call.saveProfile()),
   row("DELETE", "/api/quote-sessions/:id", ["RUN", "CLEAN"], (call) => call.remove("quote", /^$/)),
-  row("DELETE", "/api/settings/pricing-references/:id", ["RUN", "CLEAN"], (call) => call.remove("price_list", /^\?source=company$/)),
+  row("DELETE", "/api/settings/pricing-references/:id", ["RUN", "CLEAN"], (call) => call.remove("price_list", /^\?source=company(&save_revision=[A-Za-z0-9%-]{1,120})?$/)),
   row("DELETE", "/api/settings/quote-templates/:id", ["RUN", "CLEAN"], (call) => call.remove("template", /^\?save_number=\d{1,9}$/)),
   row("DELETE", "/api/settings/profiles/:id", ["RUN", "CLEAN"], (call) => call.remove("profile", /^\?revision=\d{1,9}$/)),
   never("POST", "/api/feedback", "a report goes to support"),

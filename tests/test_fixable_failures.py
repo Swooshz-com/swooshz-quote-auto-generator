@@ -66,7 +66,7 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
 
     def test_the_server_reason_names_the_cause_before_its_code(self):
         cases = {
-            ("pricing_reference_revision_conflict", "STATE_CONFLICT"): "This pricing reference changed in another tab or session. Refresh the page, open it again, then make your change again.",
+            ("pricing_reference_revision_conflict", "STATE_CONFLICT"): "A newer version of this pricing reference was saved after you opened it, and it could not be loaded. Your changes are still here. Press Save to try again.",
             ("pricing_reference_missing", "PRICING_REFERENCE_UNAVAILABLE"): "This pricing reference was deleted or is not available. Refresh the page to see the current list.",
             ("pricing_reference_name_taken", "NEEDS_INPUT"): "A pricing reference with this name already exists. Choose a different pricing reference name, or refresh the page and switch to Manage to edit it.",
             ("pricing_reference_is_default", "INVALID_REQUEST"): "This is the default pricing reference, so it cannot be deleted.",
@@ -244,7 +244,7 @@ class ServerNamesTheReasonTest(unittest.TestCase):
 
     def test_a_default_pricing_reference_says_it_cannot_be_deleted(self):
         with mock.patch.object(server, "DEFAULT_PRICING_REFERENCE_ID", "synthetic-default"), self.assertRaises(server.SettingsRefusal) as caught:
-            server.delete_pricing_reference_pack("synthetic-default")
+            server.delete_pricing_reference_pack("synthetic-default", save_revision=None)
         self.assertEqual(server.settings_refusal_answer(caught.exception)["reason"], "pricing_reference_is_default")
 
     def test_a_logo_the_server_refuses_carries_its_reason(self):
