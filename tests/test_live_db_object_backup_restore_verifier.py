@@ -203,6 +203,10 @@ class FakeStorage:
     def pricing_reference_detail(self, reference_id: str, **_kwargs):
         return self.pricing.get(reference_id)
 
+    def admin_pricing_reference_detail(self, reference_id: str, **_kwargs):
+        stored = self.pricing.get(reference_id)
+        return (stored, f"revision-{reference_id}") if stored is not None else (None, None)
+
     def get_quote_session(self, session_id: str, **_kwargs):
         return self.sessions.get(session_id)
 
@@ -242,10 +246,12 @@ class FakeStorage:
             raise RuntimeError("synthetic profile revision conflict")
         return self.profiles.pop(profile_id, None) is not None
 
-    def delete_pricing_reference(self, reference_id: str, **_kwargs) -> bool:
+    def delete_pricing_reference(self, reference_id: str, *, save_revision) -> bool:
         self.events.append(("storage-delete", self.label, "pricing_reference", reference_id))
         self.delete_calls.append(("pricing_reference", reference_id))
         self._maybe_fail("cleanup")
+        if reference_id in self.pricing and save_revision != f"revision-{reference_id}":
+            raise RuntimeError("synthetic pricing reference revision conflict")
         return self.pricing.pop(reference_id, None) is not None
 
     def delete_quote_session(self, session_id: str) -> bool:
@@ -1666,6 +1672,12 @@ class LiveDbObjectBackupRestoreVerifierTest(unittest.TestCase):
                         saved = storage.save_profile(webapp.normalize_profile_payload({"id": "cleanup-profile", "label": "Synthetic"}))
                         # A fresh lookup is necessary after a revision-changing update.
                         storage.save_profile(webapp.normalize_profile_payload({"id": saved["id"], "label": "Updated"}), revision=saved["revision"])
+                        for cost in (10, 20):
+                            storage.save_pricing_reference(webapp.normalize_pricing_reference_payload({
+                                "id": "cleanup-pricing", "label": "Synthetic", "items": [{
+                                    "id": "panel", "section": "Structures", "description": "Synthetic panel", "unit_hint": "sqm",
+                                    "internal_cost": cost, "markup_multiplier": 1.5,
+                                }]}))
                         current = storage.list_company_profiles()
                         self.assertEqual(current[0]["revision"], saved["revision"] + 1)
                         before = storage._read_payload("sqag_profiles", "profile_id", saved["id"])
@@ -1676,8 +1688,9 @@ class LiveDbObjectBackupRestoreVerifierTest(unittest.TestCase):
                             elif fault == "stale":
                                 stack.enter_context(mock.patch.object(storage, "list_company_profiles", return_value=[saved]))
                             result = verifier._cleanup_storage(storage, profile_id=saved["id"],
-                                pricing_id="missing-pricing", session_id="missing-session", backend=backend if mode == "object" else None)
+                                pricing_id="cleanup-pricing", session_id="missing-session", backend=backend if mode == "object" else None)
                         self.assertEqual(result, not fault)
+                        self.assertIsNone(storage.pricing_reference_detail("cleanup-pricing"))
                         if fault:
                             self.assertEqual(storage._read_payload("sqag_profiles", "profile_id", saved["id"]), before)
                             self.assertEqual(backend._objects, before_objects)

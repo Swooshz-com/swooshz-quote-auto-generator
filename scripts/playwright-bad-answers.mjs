@@ -256,12 +256,13 @@ async function quoteTemplates() {
   const answering = async (method, answer, body) => {
     const pattern = /\/api\/settings\/quote-templates/;
     let answered = 0;
-    await page.route(pattern, (route) => {
-      if (route.request().method() !== method) return route.continue();
+    const handler = (route) => {
+      if (route.request().method() !== method) return route.fallback();
       answered += 1;
       return answer(route);
-    });
-    try { await body(); } finally { await page.unroute(pattern); }
+    };
+    await page.route(pattern, handler);
+    try { await body(); } finally { await page.unroute(pattern, handler); }
     return answered;
   };
   const KEPT = "Synthetic kept template";
@@ -289,8 +290,7 @@ async function quoteTemplates() {
   await page.locator("#settingsTemplatesTab").click();
   await page.locator("#qtList .qt-row").first().waitFor();
 
-  const saveAnswers = [...Object.entries(BAD_ANSWERS), ["noTemplate", changed((body) => ({ status: body.status }))]];
-  for (const [name, answer] of saveAnswers) {
+  for (const [name, answer] of Object.entries(BAD_ANSWERS)) {
     await scenarioStep(`templateSaveKeepsTheEdits:${name}`, async () => {
       await openCopy(`Synthetic ${name}`);
       const answered = await answering("POST", answer, async () => {
@@ -305,6 +305,37 @@ async function quoteTemplates() {
         && after.error.startsWith("Something went wrong. Your changes are still here"), { answered, after });
     });
   }
+  // The server saved the template and its answer was lost, or came without the template: the list says it is saved.
+  const banner = () => page.locator("#qtListStatus").innerText();
+  const inList = async (name) => (await listed()).filter((listedName) => listedName === name).length;
+  const pressSave = async () => {
+    await page.locator("#qtSaveButton").click();
+    await page.waitForFunction(() => !quoteTemplatesSettings.saveBusy && quoteTemplatesSettings.list.status !== "loading", null, { timeout: 30000 });
+  };
+  for (const [name, answer] of [...Object.entries(DONE_BUT_LOST), ["noTemplate", changed((body) => ({ status: body.status }))]]) {
+    await scenarioStep(`templateSavedAnswerLost:${name}`, async () => {
+      const label = `Synthetic saved ${name}`;
+      await openCopy(label);
+      const answered = await answering("POST", answer, pressSave);
+      check(`templateSavedAnswerLost:${name}`, answered === 1 && !await editing() && (await banner()).startsWith("Saved.") && await inList(label) === 1,
+        { answered, editing: await editing(), banner: await banner(), stored: await inList(label) });
+      await listReady();
+    });
+  }
+  // The list is lost too: the page says so, and the next press changes that template instead of adding a second one.
+  await scenarioStep("templateSavedAnswerAndListLost", async () => {
+    const label = "Synthetic saved unsure";
+    await openCopy(label);
+    const first = async () => ({ editing: await editing(), said: await page.locator("#qtSaveError").innerText() });
+    await answering("GET", proxyPage(502), () => answering("POST", DONE_BUT_LOST.cut200, pressSave));
+    const unsure = await first();
+    await answering("GET", proxyPage(502), pressSave);
+    const stillUnsure = await first();
+    await page.locator("#qtNameInput").fill(`${label} renamed`);
+    await pressSave();
+    check("templateSavedAnswerAndListLost", [unsure, stillUnsure].every((seen) => seen.editing && /^Template may have been saved\..*press Save to check again\./s.test(seen.said))
+      && !await editing() && await inList(label) === 0 && await inList(`${label} renamed`) === 1, { unsure, stillUnsure, editing: await editing(), stored: await listed() });
+  });
   await scenarioStep("templateSaveWorks", async () => {
     await openCopy(KEPT);
     await page.locator("#qtSaveButton").click();
@@ -352,10 +383,12 @@ async function settingsSaves() {
     const read = async (route) => (await page.request.get(templatesRun.server.baseUrl + route)).json();
     return { profiles: (await read("/api/profiles")).company_profiles.map((profile) => profile.label), references: (await read(REFERENCES)).pricing_references };
   };
-  // The bad answers this request gets, one press each, then the app's own answer. `show` is what staff see after a press.
-  const eachAnswer = async (name, { method, pattern, extra, press, show, kept, works }) => {
+  // The bad answers this request gets, one press each, then the app's own answer. `start` brings the page to where it
+  // can be pressed, unless the case before left it there; `show` is what staff see after a press.
+  const eachAnswer = async (name, { method, pattern, extra, start = async () => {}, press, show, kept, works }) => {
     for (const [answerName, answer] of Object.entries({ ...BAD_ANSWERS, ...extra })) {
       await scenarioStep(`${name}NotTaken:${answerName}`, async () => {
+        await start();
         let answered = 0;
         const bad = (route) => (route.request().method() === method ? (answered += 1, answer(route)) : route.fallback());
         await page.route(pattern, bad);
@@ -365,6 +398,7 @@ async function settingsSaves() {
       });
     }
     await scenarioStep(`${name}Works`, async () => {
+      await start();
       await press();
       check(`${name}Works`, works(await stored(), await show()), { stored: (await stored()).profiles, shown: await show() });
     });
@@ -402,11 +436,18 @@ async function settingsSaves() {
     await page.locator("#profileNameInput").fill(name);
   };
   const saveForm = async () => ({ open: await page.locator("#profileNameModal").isVisible(), error: await page.locator("#profileNameError").textContent(), status: await status() });
+  // The profile a case saves over or deletes, made here when the case that saves it was not run.
+  const have = async (label) => {
+    if (await named(label)) return;
+    const made = await templatesRun.api(page, "POST", "/api/settings/profiles", { operation: "create", id: label.toLowerCase().replace(/[^a-z0-9]+/g, "-"), label, defaults: { company: { name: "Another synthetic company" } } });
+    if (made.status !== 200) throw new Error("profile not made: " + JSON.stringify(made).slice(0, 300));
+  };
   const pressDelete = async () => {
     await page.locator("#confirmProfileDeleteButton").click();
     await page.waitForFunction(() => !state.profileDeleteBusy, null, { timeout: 30000 });
   };
   const askDelete = async (name) => {
+    await have(name);
     await fresh();
     await page.evaluate((label) => { state.selectedPresetValue = companyProfileOptionValue(state.companyProfiles.find((profile) => profile.label === label).id); renderPresetOptions(); updatePresetButtons(); }, name);
     await page.locator("#profileActionsMenuButton").click();
@@ -464,6 +505,7 @@ async function settingsSaves() {
     // Saving over a profile: its new revision shows the save was done.
     await scenarioStep("profileOverwrittenAnswerLost", async () => {
       const revision = async () => (await (await page.request.get(templatesRun.server.baseUrl + "/api/profiles")).json()).company_profiles.find((profile) => profile.label === UNSURE)?.revision;
+      await have(UNSURE);
       const before = await revision();
       await askSave(UNSURE);
       await answering(PROFILES, "POST", DONE_BUT_LOST.cut200, pressOverwrite);
@@ -479,9 +521,9 @@ async function settingsSaves() {
       return posts;
     };
     // "May have been saved", and it was not: one press saves it once, and the page behind is done with it.
-    const onePressSaves = async (name, press, savedAsAsked) => {
+    const onePressSaves = async (name, label, press) => {
       await scenarioStep(name, async () => {
-        const label = name === "profileNotSavedThenOnePress" ? "Synthetic one press" : UNSURE;
+        const before = await storedRevision(label) ?? 0;
         await askSave(label);
         await answering(...LIST, () => answering(PROFILES, "POST", proxyPage(502), press));
         const first = await saveForm();
@@ -490,13 +532,13 @@ async function settingsSaves() {
         const after = await saveForm();
         const asked = await page.locator("#profileOverwriteModal").isVisible();
         check(name, first.open && MAY_BE_SAVED.test(first.error) && posts === 1 && !after.open && !asked && after.status.startsWith(`Saved "${label}".`)
-          && await named(label) === 1 && await savedAsAsked(), { first, posts, after, asked, stored: await named(label) });
+          && await named(label) === 1 && await storedRevision(label) === before + 1, { first, posts, after, asked, stored: await named(label) });
       });
     };
     const storedRevision = async (label) => (await (await page.request.get(templatesRun.server.baseUrl + "/api/profiles")).json()).company_profiles.find((profile) => profile.label === label)?.revision;
-    await onePressSaves("profileNotSavedThenOnePress", pressSave, async () => true);
-    const replaced = await storedRevision(UNSURE);
-    await onePressSaves("profileNotOverwrittenThenOnePress", pressOverwrite, async () => await storedRevision(UNSURE) === replaced + 1);
+    await onePressSaves("profileNotSavedThenOnePress", "Synthetic one press", pressSave);
+    if ("profileNotOverwrittenThenOnePress".includes(only)) await have(UNSURE);
+    await onePressSaves("profileNotOverwrittenThenOnePress", UNSURE, pressOverwrite);
     // The connection drops while the server is still saving: the list does not show the profile yet. Whichever of the
     // two sends the server finishes first, it makes one profile.
     const heldSave = () => {
@@ -526,6 +568,7 @@ async function settingsSaves() {
     for (const [name, order] of [["firstSendDoneFirst", "before"], ["firstSendDoneLast", "after"]]) {
       await scenarioStep(`profileStillReplacing:${name}`, async () => {
         const first = heldSave();
+        await have(UNSURE);
         const revision = await storedRevision(UNSURE);
         await askSave(UNSURE);
         await answering(PROFILES, "POST", first.hold, pressOverwrite);
@@ -618,9 +661,8 @@ async function settingsSaves() {
     await templatesRun.buildToBasis(page, { startAnalysis: false });
     await page.locator("#analysisConfirmCancelButton").click();
     await templatesRun.openPanel(page, "quote_company");
-    await page.locator("#savePresetButton").click();
-    await page.locator("#profileNameInput").fill(PROFILE);
     await eachAnswer("profileSave", {
+      start: async () => { if (!await page.locator("#profileNameModal").isVisible()) await askSave(PROFILE); },
       method: "POST", pattern: "**/api/settings/profiles", extra: { noProfile: json(200, { status: "saved" }), profileWithoutId: json(200, { status: "saved", profile: { label: PROFILE } }) },
       press: async () => {
         await page.locator("#confirmProfileNameButton").click();
@@ -631,10 +673,8 @@ async function settingsSaves() {
       kept: (shown) => shown.open && shown.name === PROFILE && shown.error.startsWith("Failed.") && !shown.listed,
       works: (saved, shown) => saved.profiles.includes(PROFILE) && shown.listed && !shown.open,
     });
-    await page.locator("#profileActionsMenuButton").click();
-    await page.locator("#deletePresetButton").click();
-    await page.locator("#profileDeleteModal").waitFor({ state: "visible" });
     await eachAnswer("profileDelete", {
+      start: async () => { if (!await page.locator("#profileDeleteModal").isVisible()) await askDelete(PROFILE); },
       method: "DELETE", pattern: "**/api/settings/profiles/*", extra: {},
       press: async () => {
         await page.locator("#confirmProfileDeleteButton").click();
@@ -733,7 +773,9 @@ async function settingsSaves() {
     });
     await scenarioStep("referenceAlreadyGone", async () => {
       const shown = await asked("synthetic-alreadygone", async () => {
-        await templatesRun.api(page, "DELETE", `${REFERENCES}/synthetic-alreadygone?source=company`);
+        const { body } = await templatesRun.api(page, "GET", `${REFERENCES}/synthetic-alreadygone?source=company`);
+        const removed = await templatesRun.api(page, "DELETE", `${REFERENCES}/synthetic-alreadygone?source=company&save_revision=${encodeURIComponent(body.save_revision)}`);
+        if (removed.status !== 200) throw new Error("reference not deleted: " + JSON.stringify(removed).slice(0, 300));
         await press();
       });
       check("referenceAlreadyGone", gone(shown), shown);
