@@ -204,7 +204,8 @@ def check_containers(workflow, known=DOCKER_STEPS):
     # The shell drops quotes and backslashes, and joins a line that ends in a backslash with the next one.
     joined = re.sub(r'\\\n\s*', '', '\n'.join(lines)).splitlines()
     for line in lines + joined:
-        if CONTAINER_KEY.search(line) or CONTAINER_COMMAND.search(re.sub(r"""["'\\]""", '', line)):
+        texts = (line, re.sub(r"""["'\\]""", '', line))
+        if CONTAINER_KEY.search(line) or any(CONTAINER_COMMAND.search(text) for text in texts):
             raise ValueError(f'A workflow may not name a container image or run docker or podman itself: {line.strip()[:80]}')
 
 
@@ -632,7 +633,8 @@ class CoverageMatrixTests(unittest.TestCase):
                      '        run: python scripts/start_ci_postgres.py || docker run postgres:17',
                      '        run: podman run postgres:17', '          sudo podman pull alpine', '        run: Docker run alpine',
                      '          dock\\\n          er run alpine', '          pod\\\n            man run alpine',
-                     '          sudo \\\n          docker \\\n          run alpine', '          doc"k"er run alpine'):
+                     '          sudo \\\n          docker \\\n          run alpine', '          doc"k"er run alpine',
+                     '''        run: python -c 'import os; os.system(f"docker run alpine")' '''):
             with self.subTest(refused=line), self.assertRaisesRegex(ValueError, 'container image or run docker'):
                 check_containers(line + '\n')
 

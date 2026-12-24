@@ -618,10 +618,6 @@ describe("the walks on a local synthetic server", { concurrency: WALKS_AT_ONCE }
   });
 });
 
-test("every listed walk has its test here", () => {
-  assert.deepEqual([...known].sort(), Object.keys(walks).sort());
-});
-
 test("the pricing-reference save waits up to 120 s for AI enrichment", () => {
   // The d07c910 rehearsal's save took about 36 s; the old 30 s limit failed it.
   assert.equal(PRICING_SAVE_TIMEOUT_MS, 120000);
@@ -630,4 +626,8 @@ test("the pricing-reference save waits up to 120 s for AI enrichment", () => {
 test("--file-storage is refused outside a loopback test server", () => {
   const args = ["--profile", "seed", "--base-url", "https://quote-rehearsal.example.test", "--result", "r.json", "--file-storage"];
   assert.throws(() => parseArgs(args, env()), /loopback/);
+});
+
+test("every listed walk has its test here", () => {
+  assert.deepEqual([...known].sort(), Object.keys(walks).sort());
 });
