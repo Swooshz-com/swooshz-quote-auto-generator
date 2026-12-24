@@ -103,7 +103,7 @@ if (input.mode==='reopen') {
   const vm = require('node:vm');
   const code = ['validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
-    'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'refreshLineItemsFromServer', 'requestLineItemPrices', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
+    'requireQuoteDraftReopen', 'currentReinclusionRows', 'normalizeBasisTag', 'ownAnswer', 'pricedRowsAreComplete', 'pricedFromOldReference', 'refreshLineItemsFromServer', 'requestLineItemPrices', 'reinclusionRowsAtLineQuantity', 'includedBasisLines', 'dropUnusableReinclusions', 'refusedReinclusions', 'withoutReincludedSelection',
     'saveQuoteSessionDraftState', 'queueQuoteSessionDraftStateSave', 'mergedQuoteSessionSaveOptions',
     'clearQuoteSessionDraftSaveTimer', 'resumeBlockedOutputDraftSave'].map(extract).join('\n')
     + '\n' + RECOVERY_ACK_STUB;
@@ -123,6 +123,7 @@ if (input.mode==='reopen') {
       quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
       browserRecoveryEpoch: 0,
       blockedOutputDraftSaveOptions: null, blocked: false, quoteSaveConflict,
+      currentPricingReference: () => null, pricingReferenceAuthorityBasis: () => null, serverQuoteCommercialReviewFromResponse: () => null,
       appIsBusy: () => false, refusedQuoteSave, quoteSavePace: new QuoteSavePace(),
       waitForUiPaint: () => new Promise(resolve => { releasePaint = resolve; }),
       commitActiveOutputEditor: () => c.blocked ? 'blocked' : 'unchanged', quoteSessionDraftStateCanSave: () => true,

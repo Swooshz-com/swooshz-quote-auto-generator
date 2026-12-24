@@ -168,6 +168,8 @@ class TabRecoveryRowsTest(unittest.TestCase):
         self.assertEqual((unanswered["lists"], unanswered["files"], unanswered["confirmed"]), ([None, whole], whole, True))
         self.assertEqual(result["reopened"], {"confirmedBySave": True, "confirmedByOtherList": False})
         self.assertEqual(result["priced"], {"countsAsSaved": True, "withAFileOwed": False})
+        # #250: what a pricing review removed is not a change by staff (whole quotes: scripts/e2e-quote-flow.mjs).
+        self.assertEqual(result["reviewed"], {"reviewAlone": 0, "typedPrice": 1, "addedFile": 1})
 
     def test_a_list_is_owed_until_the_server_confirmed_staffs_change(self):
         # Also when nothing holds the list back any more: no save has sent it yet (PR 568 G2 H2).
