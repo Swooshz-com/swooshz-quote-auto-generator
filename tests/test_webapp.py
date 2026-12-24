@@ -1013,6 +1013,13 @@ def expected_publication_url(metadata, kind, *, session_id, workspace_id, owner_
     return f"/api/quote-sessions/{session_id}/download/{kind}?publication={binding}"
 
 
+def own_request_counts(case):
+    """Gives this test its own request counts. The app counts for the whole process, so other files' requests in the last
+    minute would have this test's refused with 429."""
+    for counts in (webapp.RATE_LIMIT_BUCKETS, webapp.RATE_LIMIT_OVERFLOW_BUCKETS):
+        case.enterContext(mock.patch.dict(counts, {}, clear=True))
+
+
 class LocalRunnerServer:
     def __init__(self, *, allow_any_host=True, canonical_origin=True):
         self.allow_any_host = allow_any_host
@@ -25213,6 +25220,7 @@ function extractFunction(name) {
 const QUOTE_SESSION_STATE_VERSION = 5;
 const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
+const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 const MAX_REFERENCE_IMAGES = 8;
 const state = {
@@ -29117,7 +29125,7 @@ const constantSource = constantNames.map(name => {
 const window = { clearTimeout, setTimeout, crypto: { getRandomValues: bytes => bytes.fill(17) } };
 let browserRecoveryEpoch = 0;
 // This page's tab id (#209): its recovery records and stored files carry it.
-const browserTabRecovery = { id: "b".repeat(32), key: name => `${name}:${"b".repeat(32)}` };
+const browserTabRecovery = { id: "b".repeat(32), touch: () => {}, key: name => `${name}:${"b".repeat(32)}` };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let quoteSessionDraftSaveTimer = null;
 let quoteSessionInitialSavePromise = null;
@@ -29418,9 +29426,9 @@ const pricingReferenceShouldWarnBeforeUnload = () => false;
 // What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
 // here the files and details stay the same.
 const analysisInputSignature = () => "synthetic-analysis-inputs";
-if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
+if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
 if (scenario.kind === "excel") { constantNames.push(); required.push("downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
-if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "restoredQuoteSessionHasChanged");
+if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
@@ -29505,12 +29513,12 @@ const program = constantSource + "\n" + adapterSource + "\n" + refreshAdapters +
   + (scenario.path === "duplicate" ? duplicateLoaderSource + "\n" : "") + required.map(name => {
     let fn = extractFunction(name);
     // Deliberate in-memory negative controls; production source is never changed.
-    if (name === "returnToDashboard" && ["bypass", "premature"].includes(scenario.queueFault)) {
+    if (name === "saveQuoteBeforeLeaving" && ["bypass", "premature"].includes(scenario.queueFault)) {
       // Leaving too early takes both: no wait for the save, and no look at what the server confirmed.
       const faults = scenario.queueFault === "bypass"
         ? [["const save = () => saveQuoteSessionDraftState({", "const save = () => saveCurrentQuoteSession({ includeDraftState: true, includeDraftFiles: true,"]]
         : [["let saved = await save();", "let saved = save();"], ["if (saved && draftFileContents.listIsOwed()", "if (false"],
-          ["if (!saved || draftFileContents.listIsOwed()) {", "if (!saved) {"]];
+          ["return Boolean(saved) && !draftFileContents.listIsOwed();", "return Boolean(saved);"]];
       for (const [marker, fault] of faults) { assert(fn.includes(marker)); fn = fn.replace(marker, fault); }
     }
     if (name === "saveQuoteSessionDraftState" && scenario.queueFault === "stale") {

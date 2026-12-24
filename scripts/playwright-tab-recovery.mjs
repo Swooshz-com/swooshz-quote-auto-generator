@@ -5,6 +5,7 @@
 // them and says "Quote not saved";
 // a copy saved by the earlier build is adopted once (a held one opens with the dialog); Logout leaves nothing behind.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
+import { LogoutPage } from "./lib/logout-page.mjs";
 import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("tab-recovery");
@@ -271,8 +272,20 @@ const saveLineChange = async (page, lineId, tag) => {
     await toDashboard(tabB);
     await tabB.evaluate((id) => saveDashboardOperation({ type: "modify", sourceSessionId: id }), quoteY || quoteX);
     const before = await recoveryStorage(tabB);
-    await tabB.locator("#topbarLogoutLink").click();
-    await tabB.waitForURL(/signed-out|login/, { timeout: 30000 });
+    const logout = new LogoutPage(tabB);
+    const asked = await logout.press();
+    const stayed = asked.signedOut ? null : await (async () => {
+      await logout.cancel();
+      const records = await recoveryStorage(tabB);
+      await reload(tabA);
+      return { records, tabA: await view(tabA), dialog: await dialogTitle(tabA) };
+    })();
+    check("logoutAsksForAnotherTabsRefusedQuote", logout.asks(asked, "Work in another tab is not saved and will be lost.", "Finish or save it in that tab first.")
+      && stayed.records.keys.length === before.keys.length && stayed.tabA.version === false && stayed.dialog === "Quote not saved", { asked, stayed });
+    if (!asked.signedOut) {
+      await logout.press();
+      await logout.anyway();
+    }
     const after = await recoveryStorage(tabB);
     result.logout = { before, after };
     check("logoutLeavesNothing", before.keys.length > 0 && after.keys.length === 0

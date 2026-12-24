@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from webapp import server as webapp
-from tests.test_webapp import LOCAL_READ_LIMIT_SECONDS, LocalRunnerServer
+from tests.test_webapp import LOCAL_READ_LIMIT_SECONDS, LocalRunnerServer, own_request_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = ROOT / "scripts" / "migrate_inline_draft_files_to_object_storage.py"
@@ -40,6 +40,9 @@ def load_migrator():
 
 
 class InlineDraftObjectMigrationTest(unittest.TestCase):
+    def setUp(self):
+        own_request_counts(self)
+
     def object_env(self, database_url):
         return {
             "APP_MODE": "deploy",

@@ -113,6 +113,7 @@ class FixtureCase(unittest.TestCase):
         fixture = existing.WebappServerTest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        existing.own_request_counts(self)
 
 
 class SavedRowsTest(FixtureCase):
