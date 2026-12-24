@@ -365,9 +365,10 @@ class AppliedSizeKeepsWhatTheServerReadsTest(unittest.TestCase):
                         expected.update(line=(size["area"], "sqm"), row=(size["area"], "sqm"))
                         if not line["pricing_keyword"]:
                             # #385 K1: the row's own 6m x 6m follows the applied size too, and a size that now leads
-                            # the text is read as the line's quantity.
-                            expected["text"] = re.sub(r"(?<![\d.])6m? x 6m?\b", size["project"]["booth_size"],
-                                                      expected["text"]).removeprefix(f"{size['area']:g} sqm ")
+                            # the text, or the detail after the name of an unlisted `[ name ] - detail` (#446), is read as
+                            # the line's quantity.
+                            expected["text"] = re.sub(r"(?<![\d.])6m? x 6m?\b", size["project"]["booth_size"], expected["text"])
+                            expected["text"] = re.sub(rf"(^|^system structure - ){size['area']:g} sqm ", r"\1", expected["text"])
                     if line["quantity"] == 36:
                         # Words of a resized row follow its size, as before; its catalogue reference stays.
                         for value in (after, expected):

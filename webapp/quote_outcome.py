@@ -50,7 +50,7 @@ class QuoteOutcomeRules:
     goes_to_output: Callable[[dict[str, Any]], bool]
     canonical_text: Callable[[Any], str]
     canonical_unit: Callable[[Any], str]
-    same_words: Callable[[Any, Any], bool]
+    same_words: Callable[[Any, Any, Any, Any], bool]
     confidence: Callable[[Any], int | None]
     authority_price: Callable[[Any], float | None]
 
@@ -160,7 +160,7 @@ class QuoteOutcomeBuilder:
         if quantity is None or quantity <= 0 or not unit:
             return False
         if (self.rules.canonical_text(row.get("section")) != self.rules.canonical_text(section.get("title"))
-                or not self.rules.same_words(line.get("text"), row.get("description"))
+                or not self.rules.same_words(line.get("text"), row.get("description"), quantity, unit)
                 or quantity != _number_or_null(row.get("quantity"))
                 or unit != self.rules.canonical_unit(row.get("unit") or "")):
             return False

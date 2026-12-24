@@ -1,5 +1,5 @@
 // Real app/DOM regression only. All API responses and uploaded media are synthetic.
-// Run: npm run playwright:customer-summary -- --port 18820
+// Run: npm run playwright:customer-summary (it serves on any free port)
 // No provider, database, installed-service or export qualification is implied.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -31,12 +31,7 @@ function profiles(defaultIndex = 0) {
 
 const CHECK_TYPED = "Check the quote's commercial details first.";
 
-const args = process.argv.slice(2);
-const portIndex = args.indexOf("--port");
-const port = Number(portIndex < 0 ? 18820 : args[portIndex + 1]);
-assert(Number.isInteger(port) && port >= 18820 && port <= 18829, "Use an owned port from 18820 to 18829.");
-assert(args.length === 0 || (portIndex === 0 && args.length === 2), "Usage: --port 18820");
-const origin = `http://127.0.0.1:${port}`;
+let origin;  // Known once the server has its free port.
 
 // Serve only checked-in application files, never directory listings or runtime data.
 const staticFiles = new Map([
@@ -400,7 +395,8 @@ const cases = [
 const result = { status: "PASS", passed: [], failed: [] };
 let browser;
 try {
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  origin = `http://127.0.0.1:${server.address().port}`;
   const boundary = new SyntheticBrowserBoundary(origin);
   browser = await chromium.launch({ headless: true, ...(process.env.CI ? {} : { channel: "chrome" }) });
   for (const [name, defaultIndex, run] of cases) {
