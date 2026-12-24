@@ -92,7 +92,8 @@ export class OutputStaff {
     this.copyNotices.push(done.notice);
     return done.id;
   };
-  // Every line still waiting for a decision gets its tick (Include, or Custom for a line with no catalogue match).
+  // Every line still waiting for a decision gets its tick (Include, or Custom for a line with no catalogue match), one
+  // after another without waiting for each to be saved, as staff tick. The ticks are saved together.
   decideAll = async (page) => {
     const ticks = "#basisReviewSurface .basis-line-tag-button:is([data-basis-tag='Include'], [data-basis-tag='Custom'])";
     for (let round = 0; round < 40 && (await page.evaluate(() => unresolvedConfirmLines().length)) > 0; round += 1) {
@@ -102,8 +103,9 @@ export class OutputStaff {
       }), ticks);
       assert(index >= 0, "a line waiting for a decision has no tick");
       await page.locator(ticks).nth(index).click();
-      await this.idle(page);
+      await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
     }
+    await this.idle(page);
   };
   toOutput = async (page) => {
     await this.decideAll(page);

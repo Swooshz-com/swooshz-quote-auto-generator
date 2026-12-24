@@ -136,13 +136,16 @@ const resetDraft = async (page) => {
   await page.locator("#confirmResetDraftButton").click();
   await page.locator("#resetDraftConfirmModal").waitFor({ state: "hidden", timeout: 10000 });
 };
+// Each browser is its own client: every change is saved, and the server takes 30 saves a minute from one (#209).
+let browsers = 0;
+const nextBrowser = () => run.signedInPage({ address: `198.51.100.${browsers += 1}` });
 const reopenElsewhere = async (page) => {
   await saved(page);
   const sessionId = await page.evaluate(() => state.quoteSessionId);
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 20000 });
   await page.context().close();
-  const other = await run.signedInPage();
+  const other = await nextBrowser();
   await run.openDashboardQuote(other, sessionId);
   await run.openPanel(other, "basis");
   return other;
@@ -150,7 +153,7 @@ const reopenElsewhere = async (page) => {
 
 try {
   await run.start({ ...scenarioOf(LINES), basis_chat_reply: true }, { catalogueItems: [LANTERN] });
-  let page = await run.signedInPage();
+  let page = await nextBrowser();
   await run.buildToBasis(page);
   const analysed = await seen(page);
   check("analysed", analysed);
@@ -196,7 +199,7 @@ try {
 
   // The page is refreshed before the finished analysis reaches it, then a Known details size is applied.
   await run.setScenario(scenarioOf(SIZED_LINES, STAFF_SIZE));
-  page = await run.signedInPage();
+  page = await nextBrowser();
   await run.buildToBasis(page, { knownDetails: "Booth is 93 sqm", startAnalysis: false });
   const held = (url) => /^\/api\/jobs\/[^/]+$/.test(url.pathname);
   await page.route(held, () => {});
@@ -222,7 +225,7 @@ try {
 
   // Re, a chosen match and an applied size (PR 631 G2 L2).
   await run.setScenario({ ...scenarioOf(FOLLOW_LINES, STAFF_SIZE), basis_chat_reply: true });
-  page = await run.signedInPage();
+  page = await nextBrowser();
   await run.buildToBasis(page, { knownDetails: "Booth is 93 sqm" });
   const stool = (words) => [2, words, "2 nos"];
   const lantern = [2, "tall paper synthetic lantern", "3 nos"];
