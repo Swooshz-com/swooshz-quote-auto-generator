@@ -37,20 +37,38 @@ let reviewRequired = false;
 let freshXlsx = false;
 let freshPdf = false;
 let pendingRows = 0;
-function outputRowsValid() { return { valid: rowsValid, errors: [] }; }
+let rowErrors = [];
+function outputRowsValid() { return { valid: rowsValid, errors: rowErrors }; }
 function quoteCommercialReviewRequired() { return reviewRequired; }
 function downloadFileIsFresh() { return freshXlsx; }
 function pdfFileIsFresh() { return freshPdf; }
 function matchSummaryStats() { return { totalPending: pendingRows }; }
+// The pricing reference as it is now, and rows whose catalogue price came from it or from the version before.
+const current = "sha256:" + "1".repeat(64);
+const currentPricingReference = () => ({ digest_sha256: current });
+const pricingReferenceAuthorityBasis = (reference) => ({ digest: reference.digest_sha256 });
+const effectiveOutputUnitPrice = (row) => (row.pricing_authority.catalog_digest === current ? row.pricing_authority.price : null);
+const outputPricingIsDeferred = () => false;
+const pricedRow = (digest) => ({ source_basis_line_id: "row-a", price_mode: "Priced", pricing_authority: { variant: "catalog", price: 12, catalog_digest: digest } });
+const oldRow = pricedRow("sha256:" + "0".repeat(64));
+// What a redraw of Output leaves of the row: the old price's proof is gone.
+const redrawnRow = { ...oldRow, pricing_authority: { variant: "historical" } };
 function textConstant(name) {
   return source.match(new RegExp(`^const ${name} = "(.*)";$`, "m"))[1];
 }
 const COMMERCIAL_DETAILS_REASON = textConstant("COMMERCIAL_DETAILS_REASON");
 const VIEW_ONLY_FILE_REASON = textConstant("VIEW_ONLY_FILE_REASON");
-eval(["downloadButtonBlockReason", "pdfRowsValid", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
+const PRICE_CHANGED_REASON = textConstant("PRICE_CHANGED_REASON");
+let shownErrors, shownReason;
+const appIsBusy = () => false;
+const STEP_BLOCKED_TITLE = "";
+const renderOutputValidationMessages = (errors) => { shownErrors = errors; };
+const showBlockedAction = (reason) => { shownReason = reason(); };
+eval(["pricedFromOldReference", "pricesWaitForConfirm", "sayDownloadBlocked", "downloadButtonBlockReason", "pdfRowsValid", "updateDownloadButton", "outputHeaderStatus"].map(extract).join("\n"));
 
 function check(name, setup, expected) {
   state = { activeSidePanel: "output", isGenerating: false, isPreparingOutput: false, quoteViewOnly: false,
+    outputRows: [], originalOutputRows: [],
     downloadFile: { url: "/synthetic.xlsx", name: "quotation.xlsx" }, pdfFile: { url: "/synthetic.pdf" } };
   rowsValid = true; reviewRequired = false; freshXlsx = true; freshPdf = true;
   setup();
@@ -66,6 +84,26 @@ check("a row needs a price", () => { rowsValid = false; },
   { excel: ["Price every row first.", "true"], pdf: ["Price every row first.", "true"] });
 check("commercial review", () => { reviewRequired = true; },
   { excel: ["Check the quote's commercial details first.", "true"], pdf: ["Check the quote's commercial details first.", "true"] });
+// Prices of an earlier version of the pricing reference come in at Confirm, not by hand (#250): the reason names that
+// button, also after a redraw of Output, which drops the old price's proof.
+const CONFIRM = "The pricing reference changed. On the Quote Basis step, press Confirm Quotation Basis to bring in its new prices.";
+const PRICE = "Price every row first.";
+const both = (reason) => ({ excel: [reason, "true"], pdf: [reason, "true"] });
+const oldPrices = (rows, more = {}) => () => { rowsValid = false; Object.assign(state, { outputRows: rows, originalOutputRows: [oldRow], ...more }); };
+check("old prices", oldPrices([oldRow]), both(CONFIRM));
+check("old prices after a redraw", oldPrices([redrawnRow]), both(CONFIRM));
+check("a row that never had a price", oldPrices([{ ...redrawnRow, source_basis_line_id: "row-b" }]), both(PRICE));
+check("prices of the reference as it is now", oldPrices([pricedRow(current)], { originalOutputRows: [pricedRow(current)] }), both(PRICE));
+check("old prices, opened to read", oldPrices([oldRow], { quoteViewOnly: true }), both(PRICE));
+check("old prices while a review stands", () => { oldPrices([oldRow])(); reviewRequired = true; }, both(PRICE));
+// Pressed: the rows' missing prices are not listed as ones to type, and any other fault is.
+rowErrors = ["Row 1: Unit price is required.", "Row 1: Unit is required."];
+check("old prices, for the press", oldPrices([oldRow]), both(CONFIRM));
+sayDownloadBlocked();
+assert.deepStrictEqual([shownReason, shownErrors], [CONFIRM, ["Row 1: Unit is required."]]);
+check("a missing price, for the press", oldPrices([pricedRow(current)], { originalOutputRows: [] }), both(PRICE));
+sayDownloadBlocked();
+assert.deepStrictEqual([shownReason, shownErrors], [PRICE, rowErrors]);
 check("preparing", () => { state.isPreparingOutput = true; },
   { excel: ["Preparing the quote...", "true"], pdf: ["Preparing the quote...", "true"] });
 check("generating", () => { state.isGenerating = true; },

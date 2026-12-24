@@ -391,19 +391,19 @@ export class QuoteFlow {
     same(await this.page.locator("#dashboardTotalSessions").innerText(), before, "a refused duplicate left a quote behind");
   }
 
-  // The server refused a step because the pricing reference is now in another currency. The message says how to go on, and
-  // these are its steps for a workspace with one reference, by mouse: the open list takes the first Enter, the page the second.
+  // The server refused a step because the pricing reference changed. The message says how to go on, and these are its steps:
+  // the list on Customer shows no reference until staff choose one, then Next.
   async chooseReferenceAgain() {
     await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
     await this.idle();
     const said = await this.page.locator("#stepMessagePopupMessages:visible, #excelGeneratingModal:visible").allInnerTexts();
-    assert(said.some((words) => words.includes("the pricing reference changed after this quote took its prices. On the Customer step, click the pricing reference list, press Enter twice, then press Next on each step as far as Output.")),
+    assert(said.some((words) => words.includes("the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.")),
       "the message does not say how to go on with a changed pricing reference", said);
     if (await this.page.locator("#excelGeneratingModal").isVisible()) await this.page.locator("#excelGeneratingCloseButton").click();
     await this.run.openPanel(this.page, "customer");
-    await this.page.locator("#profileSelect").click();
-    await this.page.keyboard.press("Enter");
-    await this.page.keyboard.press("Enter");
+    same(await this.page.evaluate(() => [elements.profileSelect.value, elements.profileSelect.selectedOptions[0]?.text]), ["", "Choose a pricing reference"],
+      "the pricing reference list does not ask staff to choose");
+    await this.page.locator("#profileSelect").selectOption("company::synthetic-reference");
     await this.page.locator("#sideNextButton").click();
     await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
     await this.idle();

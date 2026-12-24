@@ -571,7 +571,7 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
         finally:
             connection.close()
 
-    def assert_lists_survive(self, runner, cookie=None):
+    def assert_lists_survive(self, runner, source, cookie=None):
         for path in self.LIST_PATHS:
             with self.subTest(path=path):
                 self.logs.reset_mock()
@@ -584,6 +584,10 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
                           if call.args[0] == "server_error" and call.args[1].get("source") == "pricing_reference_listing"]
                 self.assertEqual([entry["reference_id"] for entry in logged], ["damaged-pack"])
                 self.assertTrue(logged[0]["error_reference"])
+                # The page's own list says which one it left out, so a quote that uses it is held instead of losing its
+                # prices (#250): its id and source only, and never a deleted one.
+                left_out = [{"id": "damaged-pack", "source": source}] if path == "/api/profiles" else None
+                self.assertEqual(body.get("pricing_references_unavailable"), left_out)
 
     def assert_damaged_reads_fail_closed(self, runner, source, cookie=None):
         base = "/api/settings/pricing-references/damaged-pack"
@@ -689,7 +693,7 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
         locks_before = sorted(path.name for path in (root / ".locks").iterdir())
 
         with self.webapp_tests.LocalRunnerServer() as runner:
-            self.assert_lists_survive(runner)
+            self.assert_lists_survive(runner, "local")
             self.assert_damaged_reads_fail_closed(runner, "local")
             self.assert_quote_use_fails_closed(runner, "local")
 
@@ -720,7 +724,7 @@ class DamagedPricingReferenceHttpTest(unittest.TestCase):
         cookie = f"{server.SESSION_COOKIE_NAME}={server.signed_cookie_value(auth)}"
 
         with self.webapp_tests.LocalRunnerServer() as runner:
-            self.assert_lists_survive(runner, cookie)
+            self.assert_lists_survive(runner, "company", cookie)
             self.assert_damaged_reads_fail_closed(runner, "company", cookie)
             self.assert_quote_use_fails_closed(runner, "company", cookie)
 

@@ -608,7 +608,15 @@ const isPlainObject = (value) => value && typeof value === "object" && !Array.is
 const quoteSessionDraftStateCanSave = () => true;
 const normalizeBasisTag = (tag) => tag;
 const reincludedCatalogueSelectionKey = (_line, _section, row) => row.source_basis_line_id;
-const outputPriceAuthority = (row) => row.pricing_authority;
+// The pricing reference now: a price taken from another version of it is no longer proven, as on the page.
+let currentReference = null;
+const oldPrice = "sha256:" + "0".repeat(64), newPrice = "sha256:" + "1".repeat(64);
+const currentPricingReference = () => currentReference;
+const pricingReferenceAuthorityBasis = (reference) => reference && { digest: reference.digest_sha256 };
+const outputPriceAuthority = (row) => (row.pricing_authority?.catalog_digest === oldPrice && currentReference?.digest_sha256 === newPrice
+  ? null : row.pricing_authority);
+const serverQuoteCommercialReviewFromResponse = (data) => data?.quoteCommercialReview || null;
+const ownAnswer = (_url, result) => result;
 const buildLineItemNormalizePayload = () => ({line_items: structuredClone(state.lineItems)});
 const normalizeLineItem = (row) => row;
 const pricingAuthorityPrice = (authority) => authority?.price ?? null;
@@ -630,7 +638,7 @@ const saveQuoteSessionDraftState = async ({ saveFailure }) => {
   return draftSaveAnswer.session;
 };
 const postJson = async (path, payload) => {
-  assert.equal(path, "/api/quote-sessions/pricing-selections");
+  assert.equal(path, payload.pricing_selections ? "/api/quote-sessions/pricing-selections" : "/api/line-items/normalize");
   calls.push(payload);
   return typeof response === "function" ? response(payload) : response;
 };
@@ -686,7 +694,7 @@ function setup(count, ordinary = 0, version = baseline) {
     const rows = {};
     response = (payload) => {
       if (failAt && calls.length === failAt) return {ok: false, data: {fetch_failed: true}};
-      const selections = payload.pricing_selections.map(({source_basis_line_id}) => ({source_basis_line_id,
+      const selections = (payload.pricing_selections || []).map(({source_basis_line_id}) => ({source_basis_line_id,
         ...(refused.includes(source_basis_line_id) ? {status: "refused", reason: "unit_review_required"} : {status: "selected"})}));
       selections.filter((entry) => entry.status === "selected").forEach((entry) => granted.add(entry.source_basis_line_id));
       state.lineItems.forEach((row) => { rows[row.source_basis_line_id] = calls.length + 4; });
@@ -715,6 +723,31 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.deepEqual(calls.map((call) => call.pricing_selections.map((entry) => entry.source_basis_line_id)), [["synthetic-row-0"], ["synthetic-row-1"]]);
   assert.deepEqual(calls.map((call) => call.expected_draft_version), [baseline, "1".repeat(64)]);
   assert.deepEqual(unpriced(), ["synthetic-row-2", "synthetic-row-4"]);
+  // The pricing reference changed before the quote's first Confirm went through (#250): its rows still hold the old
+  // prices and no Confirm ever priced them. The one press brings the new price of every such row, a line ticked back in
+  // before the change included, and of no row whose price is still the current one.
+  const askedRows = () => calls.map((call) => (call.pricing_selections || []).map((entry) => entry.source_basis_line_id));
+  const priceChanged = (count, ordinary, { ticked = [], digest = oldPrice } = {}) => {
+    setup(count, ordinary);
+    currentReference = { digest_sha256: newPrice };
+    state.lineItems = state.lineItems.map((row) => ({ ...(ticked.includes(row.source_basis_line_id) ? row : withoutReincludedSelection(row)),
+      pricing_authority: { ...row.pricing_authority, ...(row.pricing_authority.variant === "catalog" ? { catalog_digest: digest } : {}) } }));
+    answering({ held: state.lineItems.map((row) => row.source_basis_line_id) });
+  };
+  for (const [name, count, ordinary, options, expected] of [
+    ["nothing chosen", 3, 0, {}, [[], ["synthetic-row-0", "synthetic-row-1", "synthetic-row-2"]]],
+    ["one Possible Match chosen", 3, 1, {}, [["synthetic-row-0"], ["synthetic-row-1", "synthetic-row-2"]]],
+    ["a line ticked back in", 2, 0, { ticked: ["synthetic-row-1"] }, [[], ["synthetic-row-0", "synthetic-row-1"]]],
+  ]) {
+    priceChanged(count, ordinary, options);
+    assert((await refreshLineItemsFromServer()).ok, name);
+    assert.deepEqual(askedRows(), expected, name);
+    assert.deepEqual(unpriced(), [], name);
+  }
+  priceChanged(3, 1, { digest: newPrice });
+  assert((await refreshLineItemsFromServer()).ok);
+  assert.deepEqual(askedRows(), [["synthetic-row-0"]], "a row priced from the reference as it is now is asked for");
+  currentReference = null;
   // A later request that fails is a Confirm that failed: Output and what was typed there stay.
   setup(3, 1);
   state.lineItems = state.lineItems.map(withoutReincludedSelection);
@@ -794,6 +827,23 @@ function setup(count, ordinary = 0, version = baseline) {
   assert.deepEqual(state.lineItems, rows);
   assert.equal(autosaves, 1);
   autosaves = null;
+  // Refused before anything was saved because the pricing reference changed, or for an exchange rate it cannot use: the
+  // quote stays open at its version, so staff follow the message and press Confirm again instead of reopening it (#250).
+  for (const [name, data] of [["review", {quoteCommercialReview: {reason_code: "pricing_reference_digest_mismatch"}}],
+    ["exchange rate", {reason_code: "exchange_rate_invalid"}]]) {
+    for (const [ordinary, saves] of [[2, 1], [1, 0]]) {
+      setup(2, ordinary);
+      response = {ok: false, status: 400, data: {status: "blocked", ...data}};
+      const kept = structuredClone(state.lineItems);
+      autosaves = 0;
+      assert(!(await refreshLineItemsFromServer()).ok);
+      assert.equal(state.pricingDraftVersion, baseline, name);
+      assert.equal(recoveryCopies.at(-1).pricingDraftVersion, baseline, name);
+      assert.deepEqual(state.lineItems, kept, name);
+      assert.equal(autosaves, saves, name);
+      autosaves = null;
+    }
+  }
   // Over a size limit: refused before anything was saved, so the page keeps its version, every line and the server's words.
   setup(2, 1);
   response = {ok: false, status: 413, data: {status: "blocked", limit_message: "Too long."}};

@@ -57,14 +57,14 @@ Please try again. Contact support if this keeps happening.") with its reference 
 | CSRF_INVALID | Own words | Refresh the page. |
 | NOT_FOUND | Own words | Refresh the page to see the current list. For a run that is gone, or its quote: open the quote again and start it again. |
 | BASIS_STALE | Own words | Reopen the quote, or save the work as a new quote. |
-| IDEMPOTENCY_CONFLICT | Own words | The server's sentence says the request was already accepted. |
+| IDEMPOTENCY_CONFLICT | Own words | An Excel or PDF: open the quote again to see its result. An analysis: start it again, as a new AI run that is charged. A Re message only looks for the reply it asked for, so it keeps general words. |
 | RESULT_NOT_READY | General | Usually passes by itself. Messages about a save, delete or analysis that could not be read say what to press. |
 | STATE_CONFLICT | General | The page cannot tell which state. A changed or taken pricing reference or company profile has its own words, by its reason. |
 | RESULT_EXPIRED | General | Only the API sends it. |
 | UPLOAD_LIMIT_EXCEEDED | Own words | The limit that was met, else use a smaller file or fewer files. |
 | UNSUPPORTED_MEDIA | Own words | The file types that are accepted. |
 | DESIGN_REQUIRED | Own words | Add booth renders. |
-| NEEDS_INPUT | Own words | The field, row or decision that is missing. An Excel row that does not fit is named with its quantity or text. |
+| NEEDS_INPUT | Own words | The field, row or decision that is missing or not usable. An Excel row that does not fit is named by its number and words, with its quantity when that is too long. A quote too long to save: split it into two quotes. |
 | PRICING_REFERENCE_UNAVAILABLE | Own words | The steps for a changed or deleted pricing reference. A review for any other reason, or no known reason, keeps general words. |
 | RATE_LIMITED | Own words | Wait a minute, then try again. |
 | QUOTA_EXCEEDED | General | Only the API sends it. |
@@ -94,7 +94,8 @@ logged as `login_capacity`; staff read the same words as for any fault on our si
 3. **Tests:** `tests/test_error_codes.py` fails when the page's list or this page differs from the Python list, when a
    failing server answer has no code, when an event logged with a reference is not one the log keeps, and when the page
    gains a failure text that neither carries a code nor is listed under [Texts without a code](#texts-without-a-code).
-   `tests/test_fixable_failures.py` fails when a code is missing from [Own words or general](#own-words-or-general).
+   `tests/test_fixable_failures.py` fails when a code is missing from [Own words or general](#own-words-or-general), and
+   when the page has no words of its own for a code marked Own words there.
 
 ## Inventory of visible failures
 
@@ -117,7 +118,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
-| Quote Basis | Confirm refused, by the page or the server: lines to decide, too many selections, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
+| Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity or details missing, no lines, a price choice that could not be saved, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
 | Quote Basis | Confirm pressed after a quote's first analysis failed (a quote with lines keeps them, and Confirm works on them) | Message only (that its placeholder line needed a decision) | ANALYSIS_FAILED with the failure's reference, on every press and in Next's tooltip |
 | Upload, Customer, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there; Customer's Next was switched off) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
 | View-only quote | Next pressed where the next step has nothing yet (no Quote Basis or no Output) | Unmapped (only the tooltip said why) | STATE_CONFLICT, on every press |
