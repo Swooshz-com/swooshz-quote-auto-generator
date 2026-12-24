@@ -535,6 +535,27 @@ async function confirmAtOnce() {
   assert((await dialog(page)).startsWith("Quote not saved: Quote could not be saved because the connection was interrupted."), "a lost answer is not said", await dialog(page));
 }
 
+// The limit refuses the save of a Confirm: its Output still reaches the server, by itself after the wait. Before it did, a
+// quote opened elsewhere was the one from before the Confirm (#445).
+async function confirmRefused() {
+  const page = await opened(priceList.slice(0, 2));
+  const quoteId = await reopenHere(page, "basis");
+  await run.tickOpenLines(page);
+  await changes.idle(page);
+  const refused = [];
+  await page.route("**/api/quote-sessions", async (route) => {
+    if (refused.length || !route.request().postDataJSON()?.draft_state?.basisConfirmed) return route.fallback();
+    refused.push(Date.now());
+    return route.fulfill({ status: 429, json: { status: "failed", errors: ["Too many requests. Please try again later."] } });
+  });
+  await run.confirm(page);
+  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await changes.idle(page);
+  const { basisConfirmed, outputRows } = (await run.record(quoteId)).draft_state;
+  same([refused.length, basisConfirmed, outputRows.length, await dialog(page)], [1, true, await page.evaluate(() => state.outputRows.length), ""],
+    "a Confirm whose save the limit refused did not reach the server");
+}
+
 // A line save and a step tab at once, then a refresh after someone else saved: the page and the server still agree.
 async function refreshes() {
   let page = await opened([priced("carpet", FLOORS, "sqm synthetic carpet tile", 36, "sqm"), priced("deck", FLOORS, "sqm synthetic raised deck panel", 8, "sqm")]);
@@ -640,7 +661,7 @@ async function long() {
   await on("one size on 450 lines", (p) => changes.typeSize(p, "many-7", "77"), lines("many-7"));
 }
 
-const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, sizes, quiet, busy, busyRows, confirmAtOnce, refreshes, unsentRefresh, long };
+const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, sizes, quiet, busy, busyRows, confirmAtOnce, confirmRefused, refreshes, unsentRefresh, long };
 try {
   const part = process.argv[2];
   assert(PARTS[part], "name a part", Object.keys(PARTS));
