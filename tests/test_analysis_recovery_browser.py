@@ -84,7 +84,7 @@ const outputRowsToLineItems = (rows) => rows;
 const unreadDraftJob = () => state.activeJob;
 const clearActiveJob = () => { state.activeJob = null; };
 const renderMessages = (texts, tone, options) => { if (texts.length) messages.push([texts[0], tone, options.source]); };
-eval(["normalizeAnalysisMode", "changeDigest", "analysisInputSignature", "keptDraftJobForPage", "dropChangedDraftJob"].map(extractFunction).join("\n"));
+eval(["normalizeAnalysisMode", "changeDigest", "outputIsOlder", "quoteLineItems", "analysisInputSignature", "keptDraftJobForPage", "dropChangedDraftJob"].map(extractFunction).join("\n"));
 
 const base = analysisInputSignature("standard");
 assert.match(base, /^[0-9a-f]{16}$/);

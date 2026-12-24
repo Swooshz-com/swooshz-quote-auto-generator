@@ -196,6 +196,7 @@
   "tests/test_quote_template_schema.py": 0.1,
   "tests/test_quote_template_storage.py": 11.5,
   "tests/test_quote_upload_storage.py": 51.1,
+  "tests/test_reanalysed_output_browser.py": 250.0,
   "tests/test_reference_image_limits.py": 55.7,
   "tests/test_refused_sign_in.py": 17.5,
   "tests/test_rehearsal_database_url.py": 0.2,
