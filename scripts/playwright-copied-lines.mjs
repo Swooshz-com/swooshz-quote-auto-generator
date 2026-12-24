@@ -348,8 +348,14 @@ async function dropped() {
   await tagAll(copy, ["table"], "Exclude");
   await tagAll(copy, ["table"]);
   same(await pricedByOneConfirm(copy, ["table"], "Confirm asks staff for the price of a line X'd and ticked after its row was deleted"), first, "a line X'd and ticked after its row was deleted does not come back as it was");
-  // As a release before this one saved it: the X'd line has no row.
+  // Confirmed while the line is out, then ticked back in: it is priced as well, on the quote itself.
   await run.openDashboardQuote(other, sourceId);
+  await confirmAgain(other);
+  await tagAll(other, ["chair"]);
+  same(await pricedByOneConfirm(other, ["chair"], "Confirm asks staff for the price of a line that was out for one Confirm after its row was deleted"), first, "a line out for one Confirm does not come back as it was");
+  await deleteRow(other, "chair");
+  await tagAll(other, ["chair"], "Exclude");
+  // As a release before this one saved it: the X'd line has no row.
   await other.evaluate(() => {
     state.lineItems = state.lineItems.filter((row) => row.source_basis_line_id !== "chair");
     state.originalAnalysisSnapshot = { ...state.originalAnalysisSnapshot, copied_matches: [] };

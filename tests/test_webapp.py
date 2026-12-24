@@ -32761,7 +32761,7 @@ for (const tick of [
     state.originalAnalysisSnapshot.quote_basis_sections = [sectionWith(catalogLine)];
     state.originalAnalysisSnapshot.line_items = [catalogRow];
     state.originalOutputRows = [];
-    state.lineItems = [catalogRow];
+    state.lineItems = [];
     recordSavedExclusions("quote-other", state.quoteBasisSections);
     if (savedExcluded) recordSavedExclusions("quote-synthetic", state.quoteBasisSections);
     assert.equal(basisPricingGroup(state.quoteBasisSections[0].lines[0], state.quoteBasisSections[0]), "Matched");
@@ -32780,7 +32780,7 @@ for (const tick of [
     // A line whose row was deleted in Output has no saved row to prove an old price with: the X puts the analysis' row
     // back without its price, the line stays matched, and the tick asks for the price as for any ticked line.
     state.quoteBasisSections = [sectionWith({ ...catalogLine, tag: "Include" })];
-    state.lineItems = [];
+    Object.assign(state, { originalOutputRows: [catalogRow], outputRows: [], lineItems: [] });
     retagBasisLine("objects", 0, "Exclude");
     assert.equal(state.lineItems.length, 1, "the X did not put the row back");
     assert.notEqual(state.lineItems[0].pricing_authority?.variant, "catalog", "an ended price came back with the row");
@@ -34048,7 +34048,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("state.outputRows = snapshotOutputRows(state.originalOutputRows);", reset_body)
         self.assertIn("state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());", reset_body)
         # The rows go back as the last Confirm gave them, never rebuilt from Quote Basis. A price the server has ended since is
-        # asked for in place; none is asked for when no row lost its price (tests/test_put_back_prices_browser.py).
+        # asked for in place; none is asked for when no row lost its price (tests/test_put_back_rows_browser.py).
         self.assertIn("await askEndedOutputPrices(before);", reset_body)
         self.assertNotIn("refreshOutputRowsFromLineItems", reset_body)
 

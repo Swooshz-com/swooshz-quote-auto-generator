@@ -16049,6 +16049,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
   const changedLineIds = [];
   // Lines X'd or ticked that lost their row when it was deleted in Output: the analysis' row comes back with the line.
   const rowsBack = new Set();
+  const deleted = new Set(HeldOutput.deletedIds());
   section.lines = (section.lines || []).map((line, index) => {
     if (lineIndex !== null && lineIndex !== index) return line;
     if (group && (basisLineIsInformationalDimension(line) || basisPricingGroup(line, section) !== group)) return line;
@@ -16065,7 +16066,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const acceptsCustom = Boolean(offer) || (nextTag === "Include" && basisLineAcceptsAsAiProposal(line));
     const resolvedTag = acceptsCustom ? "Custom" : nextTag;
     const rowIsBack = Boolean(row) && normalizeBasisTag(line.tag) !== resolvedTag && basisRowIsFromAnalysis(line)
-      && (row.pricing_authority?.variant === "catalog" || copiedCatalogueMatchHolds(line));
+      && ((row.pricing_authority?.variant === "catalog" && deleted.has(row.source_basis_line_id)) || copiedCatalogueMatchHolds(line));
     if (rowIsBack) {
       pricingChanges.set(row.source_basis_line_id, row);
       rowsBack.add(row.source_basis_line_id);
