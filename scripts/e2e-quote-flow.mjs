@@ -288,8 +288,13 @@ const scenarios = {
       // This browser stays open from here on, through every change of the pricing reference.
       await flow.openBrowser();
       await flow.changeReferenceCost("sqm synthetic carpet tile", "15");
-      await flow.run.openDashboardQuote(flow.page, sourceId);
-      await flow.checkOutput(before);
+      // The finished quote asks for its pricing review as soon as it is opened, as on a page loaded now, and shows no catalogue
+      // price until then. Opening it saves nothing: the Dashboard, and the copy made below, still have its own prices.
+      const reviewSaves = await flow.savesOf(() => flow.run.openDashboardQuote(flow.page, sourceId));
+      const said = await flow.page.locator("#stepMessagePopupMessages").innerText();
+      assert(said.startsWith("Pricing review required: the pricing reference changed after this quote took its prices."), "a quote whose reference changed does not say so when it is opened", said);
+      same([reviewSaves, (await flow.output()).rows], [[], before.rows.map((row) => /synthetic/.test(row[1]) ? [...row.slice(0, 3), "???", "???"] : row)],
+        "a quote whose reference changed does not open for its review");
       await flow.toDashboard();
       await flow.checkCard(sourceId, before);
       await build(OTHER_DETAILS, () => flow.changeReferenceCost("nos. synthetic spotlight 6 inch", "1.15"));
