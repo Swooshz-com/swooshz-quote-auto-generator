@@ -16,7 +16,8 @@ and runs its size stop itself: a reference whose rows are too large for the
 draft model's input (`OPENROUTER_DRAFT_INPUT_TOKENS` or
 `OPENROUTER_DRAFT_HIGH_QUALITY_INPUT_TOKENS`, less a reserve for the rest of
 the request, `webapp/draft_input_budget.py`, and less what a long quote's own text takes
-beyond that reserve) stops the draft before any AI call with a fixed staff message;
+beyond that reserve) stops the draft before any AI call with a fixed staff message
+naming the reference, or the quote's own text when the reference fits by itself;
 rows are never left out to make it fit. The draft's forensic
 counts record `catalog_rows_sent` and `catalog_rows_omitted`; a row with no
 description cannot be sent, and staff are told how many were left out in the
@@ -43,7 +44,8 @@ lines that share a pricing reference row (or none), their words and
 their quantity and unit are flagged, never merged or dropped. Each keeps its
 row; its AI confidence drops to 50 and one note per group goes to the draft's
 `analysis_findings`, the only place the notes travel. A note names its lines by
-id and holds no wording: `currentAnalysisFindings` in `webapp/static/app.js`
+id and holds no wording (a Quotation API caller sees only that its lines are in
+`review`, through `webapp/quote_steps.py::flagged_line_ids`): `currentAnalysisFindings` in `webapp/static/app.js`
 words it from the lines as they stand, for the Analysis Findings list and for
 what Re-analyse sends, so it goes once staff make the lines differ or exclude
 one, and Reset brings it back with its lines.
