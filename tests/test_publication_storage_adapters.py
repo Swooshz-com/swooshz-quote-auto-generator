@@ -85,6 +85,21 @@ class PublicationStorageAdapterTest(PublicationStorageCases, unittest.TestCase):
             self.assertEqual(self.request(url), (200, saved))
             self.assertEqual(report(), "")
 
+    def test_test_servers_open_at_the_same_time_never_share_a_port(self):
+        """Several test runs share one computer (#446 row 24): each request must reach its own run's server.
+
+        Windows lets a second server take a port in use without an error; `allow_reuse_port` lets Linux do the same.
+        """
+        with mock.patch.object(existing.webapp.ThreadingHTTPServer, "allow_reuse_port", True), self.case("memory"):
+            first = self.runner
+            with self.case("memory"):
+                second = self.runner
+                self.assertNotEqual(first.base_url, second.base_url)
+                for runner in (first, second):
+                    with mock.patch.object(runner.server, "process_request", wraps=runner.server.process_request) as asked:
+                        existing.local_http_get_bytes(runner, "/api/health")
+                    self.assertEqual(asked.call_count, 1, "another run's server answered")
+
     def test_a_server_that_never_answers_fails_at_the_read_limit(self):
         self.assertLessEqual(existing.LOCAL_READ_LIMIT_SECONDS, 30)
         with self.stalled_download() as (_released, url, _saved, _report):

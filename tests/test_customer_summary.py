@@ -1,8 +1,10 @@
 """Render the real Customer summary with synthetic, offline API responses."""
+import contextlib
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import unittest
 
@@ -17,6 +19,11 @@ class CustomerSummaryTest(unittest.TestCase):
             if os.environ.get("CI"):
                 self.fail("Node and Playwright are required for Customer summary regression.")
             self.skipTest("Node or Playwright is unavailable.")
+        # Another run on this computer may hold the port the script used to insist on (#446 row 24).
+        taken = self.enterContext(contextlib.closing(socket.socket()))
+        with contextlib.suppress(OSError):
+            taken.bind(("127.0.0.1", 18820))
+            taken.listen()
         completed = subprocess.run(
             [node, "scripts/playwright-customer-summary.mjs"],
             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=120,
