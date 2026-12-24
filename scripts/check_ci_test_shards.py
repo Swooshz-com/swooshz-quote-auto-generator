@@ -14,7 +14,8 @@ whose class it defines (a TestCase class one test file imports from another runs
 again there under the import's module name, so its ids differ and only the
 module part shows the repeat); no test failed, errored or passed unexpectedly;
 every file ran at least one test; and every leg and file
-stayed within the time budgets in `tests/test-times.json`. Writes a summary to
+stayed within the time budgets in `tests/test-times.json` (`tests/test_ci_test_shard.py`
+keeps every leg planned at 80% of its budget or less). Writes a summary to
 `$GITHUB_STEP_SUMMARY` when set.
 
 Standard library only.

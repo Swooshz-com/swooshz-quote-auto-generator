@@ -571,12 +571,12 @@ jobs:
           retention-days: 14
 
   validate-python:
-    name: "Validate app: Python tests (${{ matrix.shard }}/7)"
+    name: "Validate app: Python tests (${{ matrix.shard }}/10)"
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     needs:
       - secret-scan
       - dependency-audit
@@ -689,7 +689,7 @@ jobs:
         run: python scripts/assert_postgres17.py
 
       - name: Run Python tests
-        run: python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 7 --report _logs/ci-shards/shard-${{ matrix.shard }}.json
+        run: python scripts/ci_test_shard.py --shard ${{ matrix.shard }} --of 10 --report _logs/ci-shards/shard-${{ matrix.shard }}.json
 
       - name: Upload Python test report
         if: ${{ !cancelled() }}
@@ -856,4 +856,4 @@ jobs:
           path: _logs/ci-shards
 
       - name: Check every discovered Python test ran exactly once
-        run: python scripts/check_ci_test_shards.py --of 7 --reports _logs/ci-shards
+        run: python scripts/check_ci_test_shards.py --of 10 --reports _logs/ci-shards
