@@ -93,8 +93,8 @@ class ServiceUnsureLinesTest(unittest.TestCase):
             self.printed = {row["source_basis_line_id"]: row for row in csv.DictReader(stream)}
         return done
 
-    def run_request(self, reply):
-        """One straight-through request on this reply, run to its end: what it was accepted as."""
+    def quote(self, reply):
+        """One straight-through request on this reply: its record and the caller's estimate money by line id."""
         def answer(request):
             return FixtureHttpResponse(responses_envelope(json.loads(request.data)["model"], json.dumps(reply)))
 
@@ -103,16 +103,7 @@ class ServiceUnsureLinesTest(unittest.TestCase):
             accepted = self.world.create(self.world.straight())
             self.world.runner.run_once()
         self.assertEqual(opener.sends, 1)
-        return accepted
-
-    def ended(self, reply):
-        """How a request on this reply ends: its state and its job's error code."""
-        accepted = self.run_request(reply)
-        return self.world.request(accepted.request_id).state, self.world.job(accepted.job_id).error_code
-
-    def quote(self, reply):
-        """One straight-through request on this reply: its record and the caller's estimate money by line id."""
-        record = self.world.request(self.run_request(reply).request_id)
+        record = self.world.request(accepted.request_id)
         priced = record.json("priced_json")
         rows = priced["line_items"]
         money = api_projection.estimate_money(priced["outcome"], rows, currency="SGD", tax=None)
@@ -166,12 +157,16 @@ class ServiceUnsureLinesTest(unittest.TestCase):
                     self.assertEqual((rows[line_id].get("quantity"), rows[line_id].get("unit") or None), (quantity, unit))
                     self.assertEqual(rows[line_id]["pricing_authority"]["variant"], "none")
 
-    def test_a_line_the_ai_gave_no_id_stops_the_quote(self):
-        # No row can name it, so the estimate left it out. The AI has to give every line an id.
-        reply = canned_reply(PLATFORM, ("sign", SIGN, 4, "nos"))
+    def test_a_line_the_ai_gave_no_id_stays_in_the_estimate(self):
+        # No row could name it, so the estimate left it out. It gets an id no other line has.
+        reply = canned_reply(("line-1", *PLATFORM[1:]), ("sign", SIGN, 4, "nos"))
         del reply["quote_basis_sections"][0]["lines"][1]["id"]
         reply["line_items"].pop()
-        self.assertEqual(self.ended(reply), ("failed", "ANALYSIS_FAILED"))
+        record, _, lines = self.quote(reply)
+        self.assertEqual(record.state, "needs_input")
+        rows = {row["source_basis_line_id"]: row["description"] for row in record.json("priced_json")["line_items"]}
+        self.assertEqual(rows, {"line-1": PLATFORM[1], "line-2": SIGN})
+        self.assertEqual(lines["line-2"]["price"], UNRESOLVED)
 
     def test_a_quote_with_a_priced_line_is_never_made_without_the_others(self):
         # The service grants no catalogue price yet (#334), so the platform's price is given here; the export step and

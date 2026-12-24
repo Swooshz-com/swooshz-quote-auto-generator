@@ -27821,7 +27821,7 @@ def rows_for_unanswered_basis_lines(sections: list[dict[str, Any]], rows: list[d
 
     A quote-service caller sees rows only, so a line without one would leave the quote unsaid (#446). Only the booth's
     own facts, notes and excluded lines have none; the draft marks each of them, so no wording is read here. Nor has a
-    line without an id: the server's own booth-size reminders have none, and the draft step ends on any other."""
+    line without an id: only the server's own booth-size reminders have none, as the draft step gives any other one."""
     answered = {safe_resource_id(row.get("source_basis_line_id"), "") for row in rows if isinstance(row, dict)}
     unanswered = []
     for section in sections:
