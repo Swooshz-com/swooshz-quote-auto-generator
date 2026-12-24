@@ -31612,6 +31612,7 @@ eval([
   "pricingReferenceEditStatusText",
   "pricingReferenceDraftUndoSnapshot",
   "pricingReferenceSaveFailureErrors",
+  "pricingReferenceNamedRowsText",
   "renderPricingReferenceManageStatus",
 ].map(extractFunction).join("\n"));
 
@@ -31722,6 +31723,7 @@ eval([
   "sentenceLineBreakText",
   "pricingReferenceRowIssues",
   "pricingReferenceEditStatusText",
+  "pricingReferenceNamedRowsText",
   "renderPricingReferenceManageStatus",
 ].map(extractFunction).join("\n"));
 // Earlier builds drew the template notice inside the status function and kept no failed save.

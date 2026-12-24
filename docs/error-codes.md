@@ -208,6 +208,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Not available` | 2 | A title, step state or short label; the message beside it has the code |
 | `Not deleted: a newer version of this pricing reference was saved after you opened it, and it could not be loaded. Press Delete to try again.` | 1 | Its code is added where it is shown |
 | `Not deleted: a newer version of this pricing reference was saved after you opened it. The newest version is now loaded. Check it, then press Delete again if it should still go.` | 1 | Its code is added where it is shown |
+| `Not deleted: a newer version of this pricing reference was saved after you pressed Delete. Press Delete again if it should still go.` | 1 | Its code is added where it is shown |
 | `Not found in pricing reference` | 1 | A line that needs a decision, marked on its row |
 | `Not saved. Your changes are still here.` | 1 | A title, step state or short label; the message beside it has the code |
 | `Not saved: ......` | 1 | A field to correct, marked where it is |
