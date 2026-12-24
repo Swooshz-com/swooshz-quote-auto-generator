@@ -1,11 +1,10 @@
 // What the rehearsal check runs, and how CI shares it between its legs (scripts/rehearsal-check-tests.mjs).
 // Seconds are each part's slowest over about ten recent green CI runs: docs/testing-plan.md, CI layout and time budgets.
-// The database walk's 380 s is worked out, not measured: it took 354 to 421 s beside another walk. CI measures it alone first.
 
 // Each walk has its own server, folders and browser, and only the database one uses PostgreSQL.
 export const WALKS_AT_ONCE = 2;
 export const WALK_FILE = "tests/test_rehearsal_check.mjs";
-export const walks = { file: 252, database: 380, "view-only": 292 };
+export const walks = { file: 252, database: 336, "view-only": 308 };
 export const files = { "tests/test_live_e2e.mjs": 4, "tests/test_live_feature_run.mjs": 129, "tests/test_live_feature_run_app.mjs": 227 };
 
 const everything = { walks: Object.keys(walks), files: Object.keys(files) };
