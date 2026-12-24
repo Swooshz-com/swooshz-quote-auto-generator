@@ -113,6 +113,26 @@ class StaffLinesReachExcelTest(unittest.TestCase):
             ("Waste disposal / Recycling at production venue", "1 nos", "Included"),
         ])
 
+    def test_a_floor_line_with_the_booth_s_size_in_it_reaches_the_excel(self):
+        # Row 28: the page took these for the booth's size, showed them as text and never named them again.
+        lines = {"carpet": ("Booth floor area 6m x 6m needle punch carpet", 36, "sqm"),
+                 "raft": ("Floor area 36 sqm raised platform, grey laminate", 35, "sqm")}
+        size = {"size": ("Booth floor area 6m x 6m", 1, "lot"), "stated": ("Booth size: 6m x 6m (36 sqm)", 1, "lot")}
+        shown, undecided, rows, printed = self.quote({**lines, **size})
+        self.assertEqual(shown, {*lines, "platform", *STANDARD_ROWS})
+        self.assertEqual(undecided, [])
+        self.assertEqual(set(rows), shown)
+        self.assertEqual(printed[:2], [(text, f"{quantity} {unit}", "Price to be discussed") for text, quantity, unit in lines.values()])
+
+    def test_a_floor_line_with_no_quantity_does_not_stop_the_draft(self):
+        # Row 28: the draft asked the AI for no size on such a line, then refused its whole reply.
+        for words in ("Booth floor area 6m x 6m needle punch carpet", "Floor area 36 sqm cleaning before opening"):
+            with self.subTest(words=words):
+                _, _, draft = self.draft({"floor": (words, None, None)})
+                [adopted] = self.page(draft)
+                self.assertIn("floor", adopted["shown"])
+                self.assertIn(f"Graphics: {words}", adopted["undecided"])
+
 
 if __name__ == "__main__":
     unittest.main()
