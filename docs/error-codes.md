@@ -118,7 +118,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Start Analysis | Customer or Quote Company details missing | Message only | NEEDS_INPUT |
 | Start Analysis | AI failed, unusable answer, reading limit | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
-| Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity or details missing, no lines, a price choice that could not be saved, changed price, refused old price | Message only | NEEDS_INPUT, BASIS_STALE |
+| Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity or details missing, no lines, a price choice that could not be saved, changed price, refused old price, typed prices in another currency | Message only | NEEDS_INPUT, BASIS_STALE |
 | Quote Basis | Confirm pressed after a quote's first analysis failed (a quote with lines keeps them, and Confirm works on them) | Message only (that its placeholder line needed a decision) | ANALYSIS_FAILED with the failure's reference, on every press and in Next's tooltip |
 | Upload, Customer, Quote Company | Next pressed while blocked | Unmapped (said only on Quote Basis, which is hidden there; Customer's Next was switched off) | DESIGN_REQUIRED, NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, on every press |
 | View-only quote | Next pressed where the next step has nothing yet (no Quote Basis or no Output) | Unmapped (only the tooltip said why) | STATE_CONFLICT, on every press |

@@ -22814,11 +22814,15 @@ function uncountedPriceKey(row) {
 
 // Confirm says them once and goes on when it is pressed again; "" when every typed price counts.
 function uncountedTypedPricesMessage() {
-  const prices = uncountedTypedRows().map(({ description, pricing_authority: typed }) => (
-    `"${description}" (${typedPriceCurrency(typed)} ${formatAmount(typed.price)})`));
-  if (!prices.length) return "";
-  const one = prices.length === 1;
-  return `The pricing reference is now in ${selectedPricingReferenceCurrency()}, so ${one ? "the price" : "the prices"} typed in Output for ${prices.join(", ")} no longer ${one ? "counts" : "count"}. Confirm again to go on, then enter ${one ? "its price" : "their prices"} in Output.`;
+  const rows = uncountedTypedRows();
+  if (!rows.length) return "";
+  const one = rows.length === 1, reference = selectedPricingReferenceCurrency();
+  const now = Object.hasOwn(rows[0].pricing_authority, "price_currency") ? collectQuoteCurrency() : reference;
+  // The message is a small box with its X at the top: more names would take it off the screen.
+  const names = rows.slice(0, 8).map(({ description, pricing_authority: typed }) => (
+    `"${description.length > 60 ? `${description.slice(0, 57).trim()}...` : description}" (${typedPriceCurrency(typed)} ${formatAmount(typed.price)})`)).join(", ")
+    + (rows.length > 8 ? ` and ${rows.length - 8} more` : "");
+  return `${now === reference ? "The pricing reference" : "This quote"} is now in ${now}, so ${one ? "the price" : "the prices"} typed in Output for ${names} no longer ${one ? "counts" : "count"}. Confirm again to go on, then enter ${one ? "its price" : "their prices"} in Output.`;
 }
 
 // The refused lines that are still in, or "" once each is excluded.

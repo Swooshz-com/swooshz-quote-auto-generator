@@ -2,13 +2,13 @@
 // reference changes (#209 rows 55 and 57). What still counts stays. When the quote's currency changed, staff are told
 // before Confirm which typed prices no longer count, and those lines ask for a price until staff type one. Until the new
 // prices are in, the Dashboard shows no amount. Synthetic data, no paid AI.
-// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices.
+// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|long.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
-const part = ["waiting", "currency", "copies", "prices"].find((name) => name === process.argv[2]);
-assert(part, "say which part to run: waiting, currency, copies or prices");
+const part = ["waiting", "currency", "copies", "prices", "long"].find((name) => name === process.argv[2]);
+assert(part, "say which part to run: waiting, currency, copies, prices or long");
 const run = new SyntheticQuoteRun("typed-prices-" + part);
 const staff = new OutputStaff(run);
 const LATER = ["-", "Price to be discussed"], INCLUDED = ["Included", "Included"], ASKED = ["???", "???"];
@@ -21,6 +21,10 @@ const LINES = [
   { id: "chair", section: "Synthetic Rentals", text: NAMES.chair, quantity: 4, unit: "nos", keyword: "synthetic-rentals-synthetic-cafe-chair" },
   { id: "counter", section: "Bespoke Works", text: NAMES.counter, quantity: 1, unit: "nos" },
 ].filter(({ id }) => part !== "waiting" || ["carpet", "door"].includes(id));
+// 200 lines: 120 at the reference's price, 40 staff type a price on and 40 to price later.
+const LONG = Array.from({ length: 200 }, (_, n) => (n < 120
+  ? { id: "tile-" + n, section: "Synthetic Floors", text: NAMES.carpet + ", part " + (n + 1), quantity: 10, unit: "sqm", keyword: LINES[0].keyword }
+  : { id: (n < 160 ? "typed-" : "later-") + n, section: "Bespoke Works", text: "Hand made lounge joinery, part " + (n + 1), quantity: 2, unit: "nos" }));
 // The app puts these on every quote.
 const SERVICES = ["Lump sum for project management", "Waste disposal / Recycling at production venue"];
 // The quote before its reference changes: carpet at the reference's price, two typed prices, one Included, one for later.
@@ -122,6 +126,23 @@ const parts = {
     await confirmTells(flow, TYPED, "after a refresh");
     await confirmAgain(flow, now, "at a Confirm after a refresh");
     await run.moveTo(flow.page, "203.0.113.10");
+
+    // Refreshed while Output is being prepared: that Confirm was told already, so it goes on by itself.
+    await run.openPanel(flow.page, "basis");
+    await staff.idle(flow.page);
+    let asked = 0;
+    await flow.page.route("**/api/line-items/normalize", () => { asked += 1; });
+    await run.confirm(flow.page);
+    await flow.page.waitForFunction(() => state.isPreparingOutput, null, { timeout: 30000 });
+    for (let tries = 0; !asked && tries < 100; tries += 1) await flow.page.waitForTimeout(100);
+    assert(asked, "Confirm did not ask for the prices");
+    await flow.page.unrouteAll({ behavior: "ignoreErrors" });
+    await flow.refresh();
+    await flow.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "output" && state.basisConfirmed, null, { timeout: 60000 })
+      .catch(async () => assert(false, "a Confirm did not go on after a refresh", await flow.page.evaluate(() => [state.activeSidePanel, stepMessagePopup.text])));
+    await staff.idle(flow.page);
+    await checkOutput(flow, now, "at a Confirm refreshed half way");
+
     await run.openPanel(flow.page, "basis");
     for (const line of ["vinyl", "door", "chair", "counter"]) {
       await flow.decideLine(line, "Exclude");
@@ -177,11 +198,55 @@ const parts = {
   },
 };
 
+// 200 rows through a change of currency: every row ends right, the message can be read and closed, and Confirm takes about
+// as long as it did before the change.
+async function long() {
+  const page = await run.signedInPage(), flow = new QuoteFlow(run, page), seconds = {};
+  const confirm = async (name) => {
+    await run.openPanel(page, "basis");
+    const start = Date.now();
+    await run.confirm(page);
+    await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: 120000 });
+    seconds[name] = (Date.now() - start) / 1000;
+    await staff.idle(page);
+    return page.evaluate(() => state.activeSidePanel);
+  };
+  const rows = async (price) => {
+    const shown = await page.evaluate(() => state.outputRows.map((row) => [row.source_basis_line_id, outputCellDisplayValue(row, "quoted_unit_price")]));
+    const expected = (id) => (id.startsWith("tile-") ? "14.40" : id.startsWith("typed-") ? price : id.startsWith("later-") ? "-" : "Included");
+    same([shown.length, shown.filter(([id, value]) => value !== expected(id)).slice(0, 5)], [LONG.length + SERVICES.length, []], "a long quote's rows are not as expected");
+  };
+  await run.buildToBasis(page);
+  for (const [group, section] of [["Matched", "Synthetic Floors"], ["Unmatched", "Bespoke Works"]]) await flow.decideBlock(group, section, "Include");
+  await staff.decideAll(page);
+  same(await confirm("before"), "output", "a long quote was not confirmed");
+  for (const { id } of LONG.filter((line) => line.id.startsWith("typed-"))) await staff.typeInOutput(page, id, "unit_price_override", "500", { saved: false });
+  await staff.idle(page);
+  await rows("500.00");
+
+  const id = await flow.quoteId();
+  await flow.toDashboard();
+  await referenceChanged(flow, id, { currency: "EUR" });
+  same(await confirm("told"), "basis", "Confirm says nothing on a long quote");
+  const told = await page.evaluate(() => {
+    const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
+    const inside = (box) => box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
+    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 32 more no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())),
+};
+  });
+  // The first 8 by name, then how many more: 40 would take the message off the screen.
+  same(told, { named: 8, more: true, inside: [true, true] }, "the message on a long quote cannot be read and closed");
+  same(await confirm("after"), "output", "a second Confirm did not go on");
+  await rows("???");
+  assert(seconds.told < 5 && seconds.after < 4 * seconds.before + 10, "Confirm takes much longer on a long quote after the change", seconds);
+  return seconds;
+}
+
 try {
-  await run.start(cannedDraft(LINES), { storage: "sqlite" });
+  await run.start(cannedDraft(part === "long" ? LONG : LINES), { storage: "sqlite" });
   await run.seedDatabase();
-  await parts[part](await finishedQuote());
-  run.finish({ part });
+  const seconds = part === "long" ? await long() : await parts[part](await finishedQuote());
+  run.finish({ part, ...(seconds ? { seconds } : {}) });
 } catch (error) {
   run.fail(error);
 } finally {

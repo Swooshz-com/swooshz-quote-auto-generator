@@ -76,6 +76,22 @@ run(`state.quoteBasisSections[0].lines[1].tag = "Exclude";`);
 assert.equal(run("uncountedTypedPricesMessage()"), 'The pricing reference is now in EUR, so the price typed in Output for "vinyl floor" (SGD 11.00) '
   + "no longer counts. Confirm again to go on, then enter its price in Output.");
 
+// Staff changed the quote's own currency, not the reference: it says so. A price in the reference's currency still counts.
+run(`state.quoteBasisSections[0].lines[1].tag = "Include"; take("SGD", "a"); elements.quoteCurrency.value = "USD";`);
+assert.equal(run("uncountedTypedPricesMessage()"), 'This quote is now in USD, so the price typed in Output for "vinyl floor" (SGD 11.00) '
+  + "no longer counts. Confirm again to go on, then enter its price in Output.");
+run(`take("EUR", "c");`);
+
+// The message is a small box: it names 8 rows, with long words cut short, and says how many more there are.
+run(`const many = Array.from({ length: 11 }, (_, n) => ({ ...kept[0], source_basis_line_id: "many-" + n, description: "vinyl ".repeat(12) + n }));
+  many.forEach((one) => { one.pricing_authority = { ...one.pricing_authority, context: pricingAuthorityContext(one) }; });
+  const few = [state.outputRows, state.quoteBasisSections];
+  state.outputRows = many;
+  state.quoteBasisSections = [{ id: "floors", title: "Floors", lines: many.map((one) => ({ id: one.source_basis_line_id, tag: "Include", text: one.description, quantity: 10, unit: "sqm" })) }];`);
+assert.equal(run("uncountedTypedPricesMessage()").split("SGD 11.00").length - 1, 8);
+assert.match(run("uncountedTypedPricesMessage()"), /for "(vinyl ){9}vin\.\.\." \(SGD 11\.00\), .*\(SGD 11\.00\) and 3 more no longer count\./);
+run(`[state.outputRows, state.quoteBasisSections] = few;`);
+
 // The server answers such a row without a price, or with the reference's: the row keeps what staff typed, unpriced.
 run(`const answer = normalizeLineItem({ ...row("vinyl", { pricing_keyword: "vinyl" }), pricing_authority: buildPricingAuthority("catalog", row("vinyl", { pricing_keyword: "vinyl" }), { price: 10.4, catalogItem: state.pricingReferences[0].items[0] }) });`);
 assert.equal(run("shown(answer)"), "10.40");
