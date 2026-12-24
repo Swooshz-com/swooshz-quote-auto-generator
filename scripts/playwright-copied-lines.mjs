@@ -13,7 +13,8 @@
 // dropped: so is a line whose row was deleted in Output before the line was X'd, on a copy and on the quote itself, also
 //   when the tab is closed once the X is saved.
 // resized: so is such a line whose size or details staff changed while it is the same catalogue item, and it stays in its group
-//   on a quote, on its copy and once that copy is confirmed; a line turned into another item or unit asks for its price.
+//   on a quote, on its copy and once that copy is confirmed; so is a line staff
+//   picked a possible match for, and a line turned into another item or unit asks for its price.
 // putBack: Reset Draft on Output gives a row whose price had ended its price again, for good: a new browser and the Excel
 //   have it. Without an answer the row asks for its price. Nothing is asked when no row lost its price.
 // many: a copy of a quote with more catalogue lines than one request may price shows them all in their source's group and
@@ -371,15 +372,19 @@ async function dropped() {
 }
 
 async function resized() {
-  const { page, sourceId } = await build(PRICED_LINES);
+  const { page, sourceId } = await build([...PRICED_LINES,
+    { id: "lamp", section: "Synthetic Lighting And AV", text: "ceiling spotlight fitting", quantity: 3, unit: "nos", keyword: "" }]);
   const SAME_ITEM = ["chair", "table", "cabinet"];
+  const CATALOGUE = [...SAME_ITEM, "lamp"];
   // Now another item, and the same item in another unit: neither has a catalogue price, so staff type one.
   const TYPED = { spotlight: "30", carpet: "500" };
-  const CHANGED = [...SAME_ITEM, ...Object.keys(TYPED)];
+  const CHANGED = [...CATALOGUE, ...Object.keys(TYPED)];
   await (await run.basisControl(page, "chair", "[data-basis-quantity-edit]")).click();
   const size = page.locator("#basisReviewSurface .basis-quantity-input").first();
   await size.fill("6");
   await size.press("Enter");
+  await idle(page);
+  await (await run.basisControl(page, "lamp", "[data-basis-possible-match-index]")).click();
   await idle(page);
   await reviseLine(page, "table", "[ nos. synthetic round table ] - white colour");
   await reviseLine(page, "cabinet", "[ nos. synthetic storage cabinet ] - black colour", 5);
@@ -395,8 +400,8 @@ async function resized() {
   };
   await typePrices(page, "first Confirm");
   const first = (await quoteOnScreen(page)).output;
-  const reads = (output) => Object.fromEntries(SAME_ITEM.map((id) => [id, output[id]]));
-  same(SAME_ITEM.map((id) => [first[id][3], first[id][1]]), [[6, "catalog"], [2, "catalog"], [5, "catalog"]], "a changed line of the same item is not at its catalogue price");
+  const reads = (output) => Object.fromEntries(CATALOGUE.map((id) => [id, output[id]]));
+  same(CATALOGUE.map((id) => [first[id][3], first[id][1]]), [[6, "catalog"], [2, "catalog"], [5, "catalog"], [3, "catalog"]], "a changed line of the same item is not at its catalogue price");
   const shown = await basisGroups(page);
   const matched = (grouped) => SAME_ITEM.every((id) => grouped[id] === "Matched");
   assert(matched(shown), "a changed line of the same item is not under Matched", shown);
@@ -410,17 +415,17 @@ async function resized() {
   const copyId = await duplicate(page, sourceId);
   // One Confirm: the same item has its price again, the others ask staff, and the Excel is made.
   const back = async (on, name) => {
-    await tagAll(on, [...SAME_ITEM, "carpet"]);
+    await tagAll(on, [...CATALOGUE, "carpet"], "Include");
     await tagAll(on, ["spotlight"], "Custom");
     const asked = watchPrices(on);
     await run.openPanel(on, "basis");
     await toOutput(on);
     const { output } = await quoteOnScreen(on);
-    same(reads(output), reads(first), "a line whose size or details staff changed does not come back as it was: " + name);
-    assert(SAME_ITEM.every((id) => asked.flat().filter((entry) => entry === id).length === 1), "one Confirm did not ask once for each price: " + name, asked);
+    same(reads(output), reads(first), "a line whose size, details or match staff changed does not come back as it was: " + name);
+    assert(CATALOGUE.every((id) => asked.flat().filter((entry) => entry === id).length === 1), "one Confirm did not ask once for each price: " + name, asked);
     await typePrices(on, name);
     const excel = await workbookText(on, name + ".xlsx");
-    assert(["cafe chair", "round table", "storage cabinet"].every((words) => excel.some(([text]) => text.includes(words))), "the Excel misses a line put back: " + name, excel);
+    assert(["cafe chair", "round table", "storage cabinet", "spotlight 3 inch"].every((words) => excel.some(([text]) => text.includes(words))), "the Excel misses a line put back: " + name, excel);
   };
   await run.openDashboardQuote(page, sourceId);
   await back(page, "resized-quote");

@@ -14768,12 +14768,13 @@ function basisPricingRow(line, section) {
   if (!section || !Array.isArray(snapshot?.line_items) || !basisAnalysisReferenceIsCurrentForPass()) return null;
   const original = originalBasisLineForPricing(line, section, ids);
   const rows = matches(snapshot.line_items, "snapshotRows");
-  if (!original || rows.length !== 1 || (original.pricing_keyword || "") !== (line.pricing_keyword || "")) return null;
-  // The same catalogue item at another size, or with other details, still has the analysis' row (#445); in another unit the
-  // row holds no price. A line that names no item has it only as analysed.
+  if (!original || rows.length !== 1) return null;
+  // The same catalogue item at another size, or with other details, still has the analysis' row (#445); in another unit, or
+  // with an item picked since, the row holds no price. A line that names no item has it only as analysed.
   const reworded = original.text !== line.text;
   const otherUnit = normalizeUnit(original.unit) !== normalizeUnit(line.unit);
-  const changed = reworded || otherUnit || numberOrNull(original.quantity) !== numberOrNull(line.quantity);
+  const otherItem = (original.pricing_keyword || "") !== (line.pricing_keyword || "");
+  const changed = reworded || otherUnit || otherItem || numberOrNull(original.quantity) !== numberOrNull(line.quantity);
   if (changed && !line.pricing_keyword) return null;
   const row = normalizeLineItem(rows[0]);
   const basisDescription = cleanCustomerQuoteLineText(original.text);
@@ -14781,11 +14782,13 @@ function basisPricingRow(line, section) {
     || numberOrNull(row.quantity) !== numberOrNull(original.quantity)
     || normalizeUnit(row.unit) !== normalizeUnit(original.unit)
     // A copy's analysis row names no item (copiedQuotePricingRow); the copy's note says which line held one.
-    || ((row.pricing_keyword || "") !== (original.pricing_keyword || "") && (row.pricing_keyword || !(otherUnit || copiedCatalogueMatchHolds(line))))
+    || ((row.pricing_keyword || "") !== (original.pricing_keyword || "") && (row.pricing_keyword || !(otherUnit || otherItem || copiedCatalogueMatchHolds(line))))
     || (row.description !== basisDescription && row.description !== outputCatalogDescription(original))) return null;
   // The original analysis can recover a classification and offer, never a deferral decision.
   delete row.deferred_pricing;
-  return changed ? normalizeLineItem({ ...row, quantity: line.quantity, unit: line.unit, ...(reworded ? { description: outputCatalogDescription(line) } : {}) }) : row;
+  if (!changed) return row;
+  return normalizeLineItem({ ...(otherItem ? copiedQuotePricingRow(row) : row), quantity: line.quantity, unit: line.unit,
+    ...(reworded ? { description: outputCatalogDescription(line) } : {}) });
 }
 
 // Whether basisPricingRow gives the analysis' row: the line has none of its own, in Output or beside Quote Basis.
