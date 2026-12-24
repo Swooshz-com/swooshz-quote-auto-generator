@@ -21,6 +21,8 @@ const LINES = [
   { id: "chair", section: "Synthetic Rentals", text: NAMES.chair, quantity: 4, unit: "nos", keyword: "synthetic-rentals-synthetic-cafe-chair" },
   { id: "counter", section: "Bespoke Works", text: NAMES.counter, quantity: 1, unit: "nos" },
 ].filter(({ id }) => part !== "waiting" || ["carpet", "door"].includes(id));
+// The app puts these on every quote.
+const SERVICES = ["Lump sum for project management", "Waste disposal / Recycling at production venue"];
 // The quote before its reference changes: carpet at the reference's price, two typed prices, one Included, one for later.
 const BEFORE = { carpet: ["14.40", "144.00"], vinyl: ["11.00", "110.00"], door: ["500.00", "1,000.00"], chair: INCLUDED, counter: LATER };
 const UNPRICED = { vinyl: ASKED, door: ASKED };
@@ -33,11 +35,11 @@ async function checkOutput(flow, expected, when) {
 
 async function checkExcel(flow, { amounts, totals, currency }, when) {
   const read = await flow.readFile("xlsx", await flow.excel());
-  same(Object.fromEntries(read.rows.map((row) => [row.description.replace(/\s+/g, " "), row.amount])),
-    Object.fromEntries(read.rows.map((row) => row.description.replace(/\s+/g, " ")).map((words) => [words, amounts[Object.keys(NAMES).find((id) => NAMES[id] === words)]])),
+  // A description is the list of its lines in the file.
+  same(read.rows.map((row) => [row.description.join(" "), row.amount]).sort(),
+    [...LINES.map(({ id, text }) => [text, amounts[id]]), ...SERVICES.map((words) => [words, "Included"])].sort(),
     "the Excel does not hold the expected amounts " + when);
-  same([read.rows.length, read.totals.map((row) => [row.amount, row.currency])], [LINES.length, totals.map((amount) => [amount, currency])],
-    "the Excel does not hold the expected totals " + when);
+  same(read.totals.map((row) => [row.amount, row.currency]), totals.map((amount) => [amount, currency]), "the Excel does not hold the expected totals " + when);
 }
 
 async function card(flow, id) {
