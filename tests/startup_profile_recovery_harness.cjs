@@ -69,6 +69,7 @@ async function check(mode) {
     restoreRestorableOverlay: () => calls.push(['overlay']),
     withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
+    stepMessagePopup: { isOpen: () => false }, sayPricingReferenceTaxChanged: () => calls.push(['reference-tax-notice']),
     // A restored quote this page cannot save says so once at the end of boot (#209).
     quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; },
       noteSize() {} },
@@ -85,7 +86,7 @@ async function check(mode) {
   await result;
   if (mode === 'ready') {
     assert.strictEqual(c.state.isBooting, false);
-    for (const event of ['tab-id','whats-new','restore','reconcile','persist','resume-job','auth-finish','overlay','older-copy-notice','held-notice']) {
+    for (const event of ['tab-id','whats-new','restore','reconcile','persist','resume-job','auth-finish','overlay','reference-tax-notice','older-copy-notice','held-notice']) {
       assert.strictEqual(calls.filter(x => x[0] === event).length, 1, event);
     }
     assert.deepStrictEqual(calls.find(x => x[0] === 'held-notice'), ['held-notice', true], 'boot did not say a held quote once');

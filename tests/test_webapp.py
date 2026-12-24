@@ -24324,6 +24324,8 @@ eval([
 
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
+const loadProfiles = async () => true;
+function sayPricingReferenceTaxChanged() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -24476,6 +24478,8 @@ eval([
 
         script = r"""
 function commitActiveOutputEditor(){return "unchanged";}
+const loadProfiles = async () => true;
+function sayPricingReferenceTaxChanged() {}
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -26764,7 +26768,7 @@ eval([
   "outputEditorPlaceholder",
   "outputEditorHtml",
   "renderOutputEditCell",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "appIsBusy", "applyOutputIncludedAction",
   "handleOutputEditorCommit",
 ].map(extractFunction).join("\n"));
@@ -26785,6 +26789,7 @@ const state = {
     { section: "B", description: "Second", quantity: "1", unit: "lot", price_mode: "Priced", unit_price_override: "45.50", catalog_unit_price: "45.50", amount: "45.50" },
   ],
   lineItems: [],
+  basisConfirmed: true,
   downloadFile: null,
 };
 let pendingFocusout = null;
@@ -26985,7 +26990,7 @@ eval([
   "pdfFileIsFresh",
   "pricedFromOldReference", "pricesWaitForConfirm", "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
   "confirmOutputRowDelete",
 ].map(extractFunction).join("\n"));
@@ -27005,6 +27010,7 @@ const elements = {
 };
 const state = {
   activeSidePanel: "output",
+  basisConfirmed: true,
   outputRows: [
     { section: "A", description: "First", quantity: "1", unit: "lot", price_mode: "Priced", unit_price_override: "10", catalog_unit_price: "", amount: 10 },
     { section: "B", description: "Second", quantity: "1", unit: "lot", price_mode: "Priced", unit_price_override: "20", catalog_unit_price: "", amount: 20 },
@@ -31987,7 +31993,7 @@ eval([
   "withBasisPricingIndex",
   "indexedBasisEntries",
   "basisAnalysisReferenceIsCurrentForPass",
-  "basisPricingRow",
+  "outputIsOlder", "basisPricingRow",
   "basisUnmatchedOffer",
   "copiedCatalogueMatchHolds",
   "basisPricingGroup",
@@ -32183,7 +32189,7 @@ eval([
   "basisTagLabel",
   "hasPricingReferenceDescription",
   "basisLineAcceptsAsAiProposal",
-  "basisPricingRow",
+  "outputIsOlder", "basisPricingRow",
   "currentPricingReference",
   "pricingReferenceAuthorityBasis",
   "normalizedDraftPricingReferenceBasis",
@@ -33685,7 +33691,7 @@ eval([
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
   "pricingSelectionReviewMessage", "outputRowsValid",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
 ].map(extractFunction).join("\n"));
 
 function selectedPricingReferenceCurrency() { return "SGD"; }
@@ -33706,6 +33712,7 @@ const elements = {
   pricingMatchesBody: { innerHTML: "", textContent: "" },
 };
 const state = {
+  basisConfirmed: true,
   outputRows: [],
   pricingMatches: [],
   lineItems: [],
