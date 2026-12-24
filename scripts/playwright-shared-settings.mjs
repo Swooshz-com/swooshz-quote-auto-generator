@@ -450,6 +450,8 @@ try {
       await two.page.locator("#acceptanceTextEditor").click();
       await two.page.keyboard.press("Control+a");
       await two.page.keyboard.press("Backspace");
+      // An empty line is left in it: still blank.
+      await two.page.keyboard.press("Enter");
       await two.type({ personLabel: "My person" });
       const refused = await two.save(label);
       const shown = [await labels(two.page.evaluate(() => collectQuoteCompanyProfileDetails())), await two.shown()];

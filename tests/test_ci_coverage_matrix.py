@@ -90,8 +90,21 @@ FLOW_LEGS = 2
 FLOW_MATRIX = '        shard: [1, 2]\n'
 # Everything a quote flow leg does besides its suites: about 100 s, and 200 s when the package server is slow.
 FLOW_SETUP_SECONDS = 200
+# Every browser step waits for this step to pass, so it must run in every leg, with no condition of its own.
+PRIVILEGE_STEP = ('      - name: Validate runtime privilege contract\n'
+                  '        id: runtime_prerequisites\n'
+                  '        run: python scripts/validate_runtime_privilege_contract.py\n')
+# Every work job starts its database this way, with no condition: a job never goes on without it.
+DATABASE_STEP = ('      - name: Start PostgreSQL 17\n'
+                 '        run: python scripts/start_ci_postgres.py\n')
+# The only docker commands a workflow has: the secret scan, and the Blender helper image CI builds and tests.
+DOCKER_COMMANDS = (
+    'docker run --rm \\',
+    'run: docker build --build-context dist=.tmp/blender-dist -t sqag-blender-helper:ci blender_helper',
+    'docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint /usr/local/bin/sqag-python',
+)
 COMMON_STEPS = (
-    'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
+    'Check out repository', 'Set up Python', 'Start PostgreSQL 17', 'Set up Node.js', "Drop the runner's Microsoft apt source",
     'Name the system package cache', 'Restore fetched system packages', 'Provision hosted LibreOffice and fonts',
     'Verify hosted LibreOffice and font readiness', 'Install Node dependencies',
     'Install Playwright Chromium', 'Assert disposable PostgreSQL service is major version 17',
@@ -158,6 +171,19 @@ def unpinned(text):
     return '\n'.join(lines) + '\n'
 
 
+def check_containers(workflow):
+    """No workflow names a container image or runs docker, besides the commands known here.
+
+    The test database's image comes from scripts/start_ci_postgres.py: a job's own image line takes
+    one registry, and the job fails before any step when that registry refuses it.
+    """
+    for line in (line.strip() for line in workflow.splitlines()):
+        if line.startswith('#') or line in DOCKER_COMMANDS:
+            continue
+        if re.search(r"""(?<![\w-])["']?(?:image|container|services)["']?\s*:(?=\s|$)|\bdocker\b""", line):
+            raise ValueError(f'A workflow may not name a container image or run docker itself: {line[:80]}')
+
+
 def job_parts(job):
     if job.count('    steps:\n') != 1:
         raise ValueError('Expected one steps list per job')
@@ -221,6 +247,7 @@ def check_scenario_legs(names, legs):
 def validate_commands(document, workflow, package, pinned=None):
     """Reject unsupported test-step syntax rather than guessing shell meaning."""
     header, jobs = split_workflow(workflow)
+    check_containers(workflow)
     for name in FAMILY + WAITERS + (CLICK_BUDGET_TEST,):
         if name not in jobs:
             raise ValueError(f'Missing job: {name}')
@@ -237,7 +264,7 @@ def validate_commands(document, workflow, package, pinned=None):
             raise ValueError(f'always() keeps {name} running after its run is cancelled; use !cancelled()')
 
     # Each waiting check waits for exactly its jobs; the work jobs share one start condition,
-    # environment, service and setup.
+    # environment, test database and setup.
     if check_wait_command(jobs[GATE_JOB], GATE_JOB) != list(WORK_JOBS):
         raise ValueError('Validate app must wait for exactly its four work jobs')
     if check_wait_command(jobs[CLICK_BUDGET], CLICK_BUDGET) != CLICK_BUDGET_NEEDS:
@@ -259,13 +286,13 @@ def validate_commands(document, workflow, package, pinned=None):
         if len(timeout) != 1 or not 1 <= int(timeout[0]) <= 25:
             raise ValueError(f'Each Validate app work job needs a timeout of at most 25 minutes: {name}')
         environment = job_header[job_header.index('    env:\n'):] if '    env:\n' in job_header else ''
-        if 'SQAG_TEST_POSTGRES_HOST' not in environment or '    services:\n' not in environment:
-            raise ValueError(f'Missing test database environment or service: {name}')
+        if 'SQAG_TEST_POSTGRES_HOST' not in environment or blocks.get('Start PostgreSQL 17') != DATABASE_STEP:
+            raise ValueError(f'Missing test database environment or start step: {name}')
         if shared is None:
             shared = environment
         elif environment != shared:
-            raise ValueError(f'Validate app work jobs must share one environment and service: {name}')
-        if list(blocks)[:9] != list(COMMON_STEPS[:9]) or not set(COMMON_STEPS) <= set(blocks):
+            raise ValueError(f'Validate app work jobs must share one environment: {name}')
+        if list(blocks)[:10] != list(COMMON_STEPS[:10]) or not set(COMMON_STEPS) <= set(blocks):
             raise ValueError(f'Validate app work job setup differs: {name}')
         texts = [blocks[step] for step in COMMON_STEPS]
         if common is None:
@@ -311,6 +338,8 @@ def validate_commands(document, workflow, package, pinned=None):
                 owners = [other for other, block in blocks.items() if prerequisite in block]
                 if len(owners) != 1 or order.index(owners[0]) > order.index(step):
                     raise ValueError('Browser prerequisite must run once, before the browser suite')
+                if blocks[owners[0]] != PRIVILEGE_STEP:
+                    raise ValueError('The step every browser step waits for must check the privileges, with no condition')
                 expected += f'        if: {STEP_CONDITIONS[condition]}\n'
             elif condition != 'none':
                 raise ValueError('Unknown step condition')
@@ -531,6 +560,18 @@ class CoverageMatrixTests(unittest.TestCase):
             (f'-- --shard ${{{{ matrix.shard }}}} --of {FLOW_LEGS}\n', '-- --only full-flow\n'),
             (f'if: {FIRST_LEG}', f'if: {PREREQUISITES}'),
             (f'if: {FIRST_LEG}', f'if: {FIRST_LEG.replace("== 1", "== 3")}'),
+            # The browser steps run only after the privilege step passed: a condition on it, or another command under
+            # its id, would leave a leg with nothing to run and a green result.
+            (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('        run:', '        if: matrix.shard == 1\n        run:')),
+            (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('        run:', '        if: ${{ !cancelled() }}\n        run:')),
+            (PRIVILEGE_STEP, PRIVILEGE_STEP.replace('scripts/validate_runtime_privilege_contract.py', '--version')),
+            # A job that goes on without its test database, or takes it from one registry again.
+            ('\n' + DATABASE_STEP, ''),
+            (DATABASE_STEP, DATABASE_STEP.replace('        run:', '        if: matrix.shard == 1\n        run:')),
+            (DATABASE_STEP, DATABASE_STEP.replace('        run:', '        continue-on-error: true\n        run:')),
+            (DATABASE_STEP, DATABASE_STEP.replace('.py\n', '.py || true\n')),
+            ('      SQAG_TEST_POSTGRES_DB: postgres\n    steps:\n',
+             '      SQAG_TEST_POSTGRES_DB: postgres\n    services:\n      postgres:\n        image: postgres:17\n    steps:\n'),
             # The quote flow job's own upload: missing, under the checks job's name, or under one name for both legs.
             ('\n' + DIAGNOSTICS['validate-flows'].replace('<pinned>', 'cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'), ''),
             ('          name: browser-flow-diagnostics-${{ matrix.shard }}\n', '          name: browser-smoke-diagnostics\n'),
@@ -544,6 +585,22 @@ class CoverageMatrixTests(unittest.TestCase):
                     header, jobs = split_workflow(changed)
                     pinned = header + '\njobs:\n' + '\n'.join(jobs[name] for name in FAMILY)
                     validate_commands(self.document, changed, self.package, pinned=pinned)
+
+    def test_no_workflow_names_a_container_image_or_runs_docker_itself(self):
+        """Docker Hub, then Amazon's registry, refused the test database's image before any test ran (24 Dec 2026)."""
+        for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
+            with self.subTest(workflow=path.name):
+                check_containers(path.read_text(encoding='utf-8'))
+        for line in ('        # image: postgres:17', '      - name: Build helper image', *DOCKER_COMMANDS):
+            with self.subTest(accepted=line):
+                check_containers(line + '\n')
+        for line in ('        image: postgres:17', '        image: public.ecr.aws/docker/library/postgres:17', '        image:',
+                     f'        image: ghcr.io/owner/tool@sha256:{"0" * 64}', '        "image": postgres:17', '        image : postgres:17',
+                     '    services:', '    container:', '    container: node:22', '      postgres: {image: ghcr.io/owner/tool:1}',
+                     '        uses: docker://alpine:3', '        run: docker pull postgres:17', '          docker compose up',
+                     '        run: python scripts/start_ci_postgres.py || docker run postgres:17'):
+            with self.subTest(refused=line), self.assertRaisesRegex(ValueError, 'container image or run docker'):
+                check_containers(line + '\n')
 
     def test_no_validate_app_job_or_step_keeps_running_when_cancelled(self):
         """A new push cancels the older run: no Validate app job or step may use always()."""
@@ -639,6 +696,18 @@ class CoverageMatrixTests(unittest.TestCase):
         for broken in ([names[1:]], [names, names[:1]], [names, []], [names[:-1], ['unknown']]):
             with self.subTest(legs=broken), self.assertRaises(ValueError):
                 check_scenario_legs(names, broken)
+        # Leg 1 also runs the suites that are not split: each is counted by name with its measured seconds, once.
+        others = legs[0]['otherSuites']
+        declared = [row[2] for row in table(self.document, 'ci', ('Job', 'Step', 'Command', 'Scope', 'Condition'), key=2)
+                    if row[4] == 'prerequisites, leg 1 only']
+        self.assertEqual(sorted(f'npm run {name}' for name in others), sorted(declared))
+        self.assertTrue(all(seconds > 0 for seconds in others.values()), others)
+        self.assertFalse([leg for leg in legs[1:] if 'otherSuites' in leg])
+        whole = self.listed('--shard', '1', '--of', '1')
+        self.assertEqual(sum(leg['seconds'] for leg in legs), whole['seconds'])
+        scenario_seconds = re.findall(r'^    seconds: (\d+),', source, re.M)
+        self.assertEqual(len(scenario_seconds), len(names))
+        self.assertEqual(whole['seconds'], sum(map(int, scenario_seconds)) + sum(others.values()))
         budget = json.loads((ROOT / '.github/ci-checkup.json').read_text(encoding='utf-8'))['budgets']['unsharded_test_job_seconds']
         for leg in legs:
             self.assertLessEqual(leg['seconds'] + FLOW_SETUP_SECONDS, budget,
@@ -709,7 +778,7 @@ class CoverageMatrixTests(unittest.TestCase):
     def test_work_jobs_keep_one_environment_service_and_setup(self):
         changes = (
             ('validate-python', '      SQAG_TEST_POSTGRES_HOST: 127.0.0.1\n', ''),
-            ('validate-rehearsal', '          POSTGRES_HOST_AUTH_METHOD: trust\n', '          POSTGRES_HOST_AUTH_METHOD: md5\n'),
+            ('validate-rehearsal', DATABASE_STEP, DATABASE_STEP.replace('start_ci_postgres.py', 'assert_postgres17.py')),
             ('validate-python', '    timeout-minutes: 25\n', '    timeout-minutes: 360\n'),
             ('validate-python', '    timeout-minutes: 25\n', ''),
             ('validate-checks', 'libreoffice-calc', 'libreoffice-writer'),
