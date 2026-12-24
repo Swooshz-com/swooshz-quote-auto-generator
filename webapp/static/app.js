@@ -9439,11 +9439,14 @@ class QuoteBasisTooLarge extends TypeError {}
 
 // anySize: this page shows and edits a quote of any size, so staff can shorten one that is too long. Only its save is
 // held to the size limits (quoteBasisIsTooLong, and the server).
-function admitAuthoritativeBasisValue(value, { anySize = false } = {}) {
+// No field may be named like a secret or like the app's own state. textBySection: the value's quote_basis is the text of
+// the sections beside it, so its keys are section ids, made from names such as Cookie Counter, and no field names. Only
+// for a caller that then holds that text to its sections and keeps nothing of it.
+function admitAuthoritativeBasisValue(value, { anySize = false, textBySection = false } = {}) {
   const tooLarge = (reason) => { if (!anySize) throw new QuoteBasisTooLarge(reason); };
   const budget = { nodes: 0, bytes: 0 };
   const byteLength = authoritativeBasisUtf8Length;
-  const admit = (current, depth) => {
+  const admit = (current, depth, sectionIds = false) => {
     if (depth > AUTHORITATIVE_BASIS_LIMITS.depth) throw new TypeError("Quote basis exceeds the maximum depth.");
     budget.nodes += 1;
     if (budget.nodes > AUTHORITATIVE_BASIS_LIMITS.nodes) tooLarge("Quote basis exceeds the aggregate node limit.");
@@ -9478,8 +9481,8 @@ function admitAuthoritativeBasisValue(value, { anySize = false } = {}) {
       if (length > AUTHORITATIVE_BASIS_LIMITS.keyBytes) throw new TypeError("Quote basis contains an oversized key.");
       budget.bytes += length;
       if (budget.bytes > AUTHORITATIVE_BASIS_LIMITS.textBytes) tooLarge("Quote basis exceeds the aggregate text limit.");
-      if (authoritativeBasisKeyIsUnsafe(key)) throw new TypeError("Quote basis contains unsafe metadata.");
-      admitted[key] = admit(descriptor.value, depth + 1);
+      if (sectionIds ? QUOTE_BASIS_UNSAFE_KEYS.has(key) : authoritativeBasisKeyIsUnsafe(key)) throw new TypeError("Quote basis contains unsafe metadata.");
+      admitted[key] = admit(descriptor.value, depth + 1, textBySection && depth === 0 && key === "quote_basis");
     });
     return admitted;
   };
@@ -9530,7 +9533,8 @@ function canonicalQuoteBasisSections(value = {}) {
     : value && typeof value === "object"
       ? Object.fromEntries(["quote_basis_sections", "quote_basis"].filter((key) => Object.prototype.hasOwnProperty.call(value, key)).map((key) => [key, value[key]]))
       : {};
-  const admittedSource = admitAuthoritativeBasisValue(source, { anySize: true });
+  const textBySection = Array.isArray(source.quote_basis_sections) && source.quote_basis_sections.length > 0;
+  const admittedSource = admitAuthoritativeBasisValue(source, { anySize: true, textBySection });
   const sectionsSupplied = Object.prototype.hasOwnProperty.call(admittedSource, "quote_basis_sections");
   const rawSections = sectionsSupplied ? admittedSource.quote_basis_sections : null;
   if (sectionsSupplied && !Array.isArray(rawSections)) throw new TypeError("Quote basis sections must be a list.");
@@ -9758,7 +9762,7 @@ function quoteBasisFromSections(sections = []) {
 // Counted as the server counts it: the lines with their copy as text (quote_basis_is_too_large).
 function quoteBasisIsTooLong(sections) {
   try {
-    admitAuthoritativeBasisValue({ quote_basis_sections: sections, quote_basis: canonicalQuoteBasis(quoteBasisFromSections(sections)) });
+    admitAuthoritativeBasisValue({ quote_basis_sections: sections, quote_basis: canonicalQuoteBasis(quoteBasisFromSections(sections)) }, { textBySection: true });
     return false;
   } catch (error) {
     return error instanceof QuoteBasisTooLarge;
@@ -21541,12 +21545,29 @@ async function handleDraftBasis(options = {}) {
 }
 
 // What an analysis leaves on the page, the same with and without a refresh in between (#209). A result is used only when
-// it is this job's run, its pricing reference is still the current one and it holds a quote basis with items; otherwise
-// the quote stays as it was.
+// it is this job's run, its pricing reference is still the current one, it holds a quote basis with items and the page
+// can show it; otherwise the quote stays as it was.
 async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   const finish = (reason) => {
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason });
     syncControlStates();
+  };
+  // Reads the finished result, in one go. One this page cannot show throws half way: the quote is put back as it was and
+  // the analysis ends as failed, not as one that runs for good (#445). The log says no more than that, never its words.
+  const reads = (use) => {
+    const before = { ...state };
+    try {
+      use();
+      return true;
+    } catch (_error) {
+      Object.assign(state, before);
+      const errorReference = newClientErrorReference();
+      logClientEvent("client_error", { reason: "unusable_analysis_result", error_reference: errorReference });
+      showQuoteBeforeAnalysis();
+      showAiFailureBanner(genericFailureMessage({ error_reference: errorReference }, "ANALYSIS_FAILED"));
+      finish("draft_result_unusable");
+      return false;
+    }
   };
   if (polled.aborted) {
     restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_poll_aborted" });
@@ -21600,8 +21621,11 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   }
   const resultMode = normalizeAnalysisMode(data.analysis_mode || job.analysisMode);
   if (await askBlockingClarifications(data, quoteCommercialSnapshot, "draft_blocking_clarification", resultMode)) return;
-  const usable = normalizeQuoteBasisSections(data.quote_basis_sections || []).some((section) => (section.lines || []).length)
-    && Array.isArray(data.line_items) && data.line_items.length > 0;
+  let usable = false;
+  if (!reads(() => {
+    usable = normalizeQuoteBasisSections(data.quote_basis_sections || []).some((section) => (section.lines || []).length)
+      && Array.isArray(data.line_items) && data.line_items.length > 0;
+  })) return;
   const aiFailed = Boolean(data.ai_failed || polled.data.status === "degraded" || (data.source === "local" && Array.isArray(data.warnings) && data.warnings.length));
   const holdsWork = state.lineItems.length > 0 || (state.blockingClarificationQuestions || []).length > 0;
   if (aiFailed && !holdsWork) {
@@ -21620,16 +21644,18 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
     finish("draft_without_usable_basis");
     return;
   }
-  state.blockingClarificationQuestions = [];
-  state.clarificationFileSignature = "";
-  state.analysisFindings = data.analysis_findings || [];
-  applyAnalysedDraft(data);
-  state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
-  state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
-  state.draftSource = data.source || "";
-  state.lastAnalysisMode = resultMode;
-  captureOriginalAnalysisSnapshot(data);
-  state.aiFailed = false;
+  if (!reads(() => {
+    state.blockingClarificationQuestions = [];
+    state.clarificationFileSignature = "";
+    state.analysisFindings = data.analysis_findings || [];
+    applyAnalysedDraft(data);
+    state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
+    state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
+    state.draftSource = data.source || "";
+    state.lastAnalysisMode = resultMode;
+    captureOriginalAnalysisSnapshot(data);
+    state.aiFailed = false;
+  })) return;
   restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason: "draft_success" });
   setWorkflowStage("basis_review");
   clearAiFailureBanner();

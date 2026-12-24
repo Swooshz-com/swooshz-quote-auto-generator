@@ -204,9 +204,26 @@ jobs:
       - name: Drop the runner's Microsoft apt source
         run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
 
+      - name: Name the system package cache
+        id: package_cache
+        run: echo "period=$ImageVersion-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fetched system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ~/.cache/ci-system-packages
+          key: system-packages-click-budget-${{ steps.package_cache.outputs.period }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            system-packages-click-budget-${{ steps.package_cache.outputs.period }}-
+            system-packages-click-budget-
+
       - name: Install Playwright Chromium
         timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
+        run: |
+          python scripts/ci_apt_packages.py --set playwright --update-seconds 30 --download-seconds 60 --playwright chromium
+          npx playwright install chromium
 
       - name: Check click budget script syntax
         run: node --check scripts/playwright-basis-click-budget.mjs
@@ -285,16 +302,25 @@ jobs:
       - name: Drop the runner's Microsoft apt source
         run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
 
+      - name: Name the system package cache
+        id: package_cache
+        run: echo "period=$ImageVersion-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fetched system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ~/.cache/ci-system-packages
+          key: system-packages-validate-${{ steps.package_cache.outputs.period }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            system-packages-validate-${{ steps.package_cache.outputs.period }}-
+            system-packages-validate-
+
       - name: Provision hosted LibreOffice and fonts
-        run: |
-          packages="libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito"
-          # The package server gets 180 seconds and one more try; the install then uses only what was fetched.
-          fetch() {
-            sudo timeout --kill-after=10 180 sh -c \
-              "apt-get update && apt-get install --no-install-recommends -y --download-only $packages"
-          }
-          fetch || { echo "The package server failed or took over 180 seconds. Trying once more."; fetch; }
-          sudo apt-get install --no-install-recommends -y --no-download $packages
+        run: >-
+          python scripts/ci_apt_packages.py --set libreoffice --update-seconds 50 --download-seconds 120
+          libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito
 
       - name: Verify hosted LibreOffice and font readiness
         run: |
@@ -336,7 +362,9 @@ jobs:
 
       - name: Install Playwright Chromium
         timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
+        run: |
+          python scripts/ci_apt_packages.py --set playwright --update-seconds 30 --download-seconds 60 --playwright chromium
+          npx playwright install chromium
 
       - name: Assert disposable PostgreSQL service is major version 17
         run: python scripts/assert_postgres17.py
@@ -454,16 +482,25 @@ jobs:
       - name: Drop the runner's Microsoft apt source
         run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
 
+      - name: Name the system package cache
+        id: package_cache
+        run: echo "period=$ImageVersion-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fetched system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ~/.cache/ci-system-packages
+          key: system-packages-validate-${{ steps.package_cache.outputs.period }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            system-packages-validate-${{ steps.package_cache.outputs.period }}-
+            system-packages-validate-
+
       - name: Provision hosted LibreOffice and fonts
-        run: |
-          packages="libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito"
-          # The package server gets 180 seconds and one more try; the install then uses only what was fetched.
-          fetch() {
-            sudo timeout --kill-after=10 180 sh -c \
-              "apt-get update && apt-get install --no-install-recommends -y --download-only $packages"
-          }
-          fetch || { echo "The package server failed or took over 180 seconds. Trying once more."; fetch; }
-          sudo apt-get install --no-install-recommends -y --no-download $packages
+        run: >-
+          python scripts/ci_apt_packages.py --set libreoffice --update-seconds 50 --download-seconds 120
+          libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito
 
       - name: Verify hosted LibreOffice and font readiness
         run: |
@@ -501,7 +538,9 @@ jobs:
 
       - name: Install Playwright Chromium
         timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
+        run: |
+          python scripts/ci_apt_packages.py --set playwright --update-seconds 30 --download-seconds 60 --playwright chromium
+          npx playwright install chromium
 
       - name: Assert disposable PostgreSQL service is major version 17
         run: python scripts/assert_postgres17.py
@@ -586,16 +625,25 @@ jobs:
       - name: Drop the runner's Microsoft apt source
         run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
 
+      - name: Name the system package cache
+        id: package_cache
+        run: echo "period=$ImageVersion-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fetched system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ~/.cache/ci-system-packages
+          key: system-packages-validate-${{ steps.package_cache.outputs.period }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            system-packages-validate-${{ steps.package_cache.outputs.period }}-
+            system-packages-validate-
+
       - name: Provision hosted LibreOffice and fonts
-        run: |
-          packages="libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito"
-          # The package server gets 180 seconds and one more try; the install then uses only what was fetched.
-          fetch() {
-            sudo timeout --kill-after=10 180 sh -c \
-              "apt-get update && apt-get install --no-install-recommends -y --download-only $packages"
-          }
-          fetch || { echo "The package server failed or took over 180 seconds. Trying once more."; fetch; }
-          sudo apt-get install --no-install-recommends -y --no-download $packages
+        run: >-
+          python scripts/ci_apt_packages.py --set libreoffice --update-seconds 50 --download-seconds 120
+          libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito
 
       - name: Verify hosted LibreOffice and font readiness
         run: |
@@ -633,7 +681,9 @@ jobs:
 
       - name: Install Playwright Chromium
         timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
+        run: |
+          python scripts/ci_apt_packages.py --set playwright --update-seconds 30 --download-seconds 60 --playwright chromium
+          npx playwright install chromium
 
       - name: Assert disposable PostgreSQL service is major version 17
         run: python scripts/assert_postgres17.py
@@ -702,16 +752,25 @@ jobs:
       - name: Drop the runner's Microsoft apt source
         run: sudo "$(command -v python)" scripts/ci_drop_apt_source.py --host packages.microsoft.com
 
+      - name: Name the system package cache
+        id: package_cache
+        run: echo "period=$ImageVersion-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore fetched system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
+        with:
+          path: ~/.cache/ci-system-packages
+          key: system-packages-validate-${{ steps.package_cache.outputs.period }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            system-packages-validate-${{ steps.package_cache.outputs.period }}-
+            system-packages-validate-
+
       - name: Provision hosted LibreOffice and fonts
-        run: |
-          packages="libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito"
-          # The package server gets 180 seconds and one more try; the install then uses only what was fetched.
-          fetch() {
-            sudo timeout --kill-after=10 180 sh -c \
-              "apt-get update && apt-get install --no-install-recommends -y --download-only $packages"
-          }
-          fetch || { echo "The package server failed or took over 180 seconds. Trying once more."; fetch; }
-          sudo apt-get install --no-install-recommends -y --no-download $packages
+        run: >-
+          python scripts/ci_apt_packages.py --set libreoffice --update-seconds 50 --download-seconds 120
+          libreoffice-calc fontconfig fonts-liberation fonts-crosextra-carlito
 
       - name: Verify hosted LibreOffice and font readiness
         run: |
@@ -749,7 +808,9 @@ jobs:
 
       - name: Install Playwright Chromium
         timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
+        run: |
+          python scripts/ci_apt_packages.py --set playwright --update-seconds 30 --download-seconds 60 --playwright chromium
+          npx playwright install chromium
 
       - name: Assert disposable PostgreSQL service is major version 17
         run: python scripts/assert_postgres17.py

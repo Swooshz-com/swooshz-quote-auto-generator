@@ -1,5 +1,6 @@
 """A finished analysis is checked the same with and without a refresh while it ran, and one with no usable quote basis
-leaves the quote as it was (#209).
+leaves the quote as it was (#209). A section may have any name, also a word for a secret, and a result the page cannot
+show ends as a failed analysis (#445).
 Synthetic data and the mock AI only, no paid AI."""
 import os
 import subprocess
@@ -24,6 +25,10 @@ CHECKS = (
     'resultChecked:questionsOnly:noRefresh',
     'resultChecked:questionsOnly:afterRefresh',
     'questionsOnlySaysTheSameBothWays',
+    'secretWordNames:noRefresh',
+    'secretWordNames:afterRefresh',
+    'unusableResultFails:noRefresh',
+    'unusableResultFails:afterRefresh',
     'emptyResultLeavesTheQuote:noRefresh',
     'emptyResultLeavesTheQuote:afterRefresh',
 )
