@@ -92,7 +92,7 @@ FLOW_MATRIX = '        shard: [1, 2]\n'
 FLOW_SETUP_SECONDS = 200
 COMMON_STEPS = (
     'Check out repository', 'Set up Python', 'Set up Node.js', "Drop the runner's Microsoft apt source",
-    'Provision hosted LibreOffice and fonts',
+    'Name the system package cache', 'Restore fetched system packages', 'Provision hosted LibreOffice and fonts',
     'Verify hosted LibreOffice and font readiness', 'Install Node dependencies',
     'Install Playwright Chromium', 'Assert disposable PostgreSQL service is major version 17',
 )
@@ -265,7 +265,7 @@ def validate_commands(document, workflow, package, pinned=None):
             shared = environment
         elif environment != shared:
             raise ValueError(f'Validate app work jobs must share one environment and service: {name}')
-        if list(blocks)[:7] != list(COMMON_STEPS[:7]) or not set(COMMON_STEPS) <= set(blocks):
+        if list(blocks)[:9] != list(COMMON_STEPS[:9]) or not set(COMMON_STEPS) <= set(blocks):
             raise ValueError(f'Validate app work job setup differs: {name}')
         texts = [blocks[step] for step in COMMON_STEPS]
         if common is None:
@@ -713,6 +713,7 @@ class CoverageMatrixTests(unittest.TestCase):
             ('validate-python', '    timeout-minutes: 25\n', '    timeout-minutes: 360\n'),
             ('validate-python', '    timeout-minutes: 25\n', ''),
             ('validate-checks', 'libreoffice-calc', 'libreoffice-writer'),
+            ('validate-flows', "-${{ hashFiles('package-lock.json') }}", ''),
             ('validate-rehearsal', '        run: python scripts/assert_postgres17.py\n', '        run: python --version\n'),
         )
         for name, old, new in changes:
