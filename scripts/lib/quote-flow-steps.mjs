@@ -372,9 +372,11 @@ export class QuoteFlow {
   async duplicate(quoteId) {
     await this.page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).click();
     await this.page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="duplicate-session"]').click();
-    await this.page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && state.activeAppView === "dashboard"
-      && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id, quoteId, { timeout: 90000 });
-    return this.page.evaluate(() => state.dashboardActiveSessionId);
+    await this.page.waitForFunction((id) => !appIsBusy() && !state.quoteSessionRestoreBusy && (state.quoteSessionRestoreError
+      || (state.activeAppView === "dashboard" && state.dashboardActiveSessionId && state.dashboardActiveSessionId !== id)), quoteId, { timeout: 90000 });
+    const { id, refused } = await this.page.evaluate(() => ({ id: state.dashboardActiveSessionId, refused: state.quoteSessionRestoreError }));
+    assert(!refused, "the new quote was not made", refused);
+    return id;
   }
 
   // Duplicate Quote refused: staff are told, and the Dashboard lists no new quote, also after a refresh.

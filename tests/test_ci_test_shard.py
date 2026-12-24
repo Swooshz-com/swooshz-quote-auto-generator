@@ -6,7 +6,9 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -92,6 +94,18 @@ class PlanTest(unittest.TestCase):
         tracked = set(shard.tracked_test_files(ROOT))
         self.assertLessEqual(set(data.seconds), tracked)
         self.assertLessEqual(set(data.file_budgets), tracked)
+
+    def test_every_leg_is_planned_clear_of_its_limit(self):
+        # A slow runner takes up to 1.3 x the usual time, so a leg planned near its limit fails with every test passing.
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        legs = [int(number) for number in re.findall(r"ci_test_shard\.py --shard \S+ \S+ \S+ --of (\d+) ", workflow)]
+        self.assertEqual(len(legs), 1, "ci.yml runs the Python test legs in one place")
+        data = shard.TestTimes.load(ROOT / shard.DEFAULT_TIMES)
+        usual = statistics.median(data.seconds.values())
+        planned = [round(sum(data.seconds.get(path, usual) for path in leg))
+                   for leg in shard.plan_legs(shard.tracked_test_files(ROOT), data.seconds, legs[0])]
+        self.assertLessEqual(max(planned), 0.8 * data.leg_budget,
+                             f"planned seconds per leg {planned}: add a leg in ci.yml, or make the slowest files shorter")
 
 
 class GateTest(unittest.TestCase):

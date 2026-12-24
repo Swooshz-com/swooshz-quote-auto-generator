@@ -2568,7 +2568,7 @@ async function readImagesFromFiles(files) {
   const generator = currentGenerator();
   sayLeftOut();
   setImageUploadStatus(`${unique.length} new ${generator.imageNoun}${unique.length === 1 ? "" : "s"} added.${duplicateMessage}${overflowMessage}${refusedTypeMessage}`);
-  syncControlStates();
+  keepQuoteChange();
   return true;
 }
 
@@ -2582,7 +2582,7 @@ function removeImageAt(index) {
   } else {
     setImageUploadStatus(`${state.images.length} reference file${state.images.length === 1 ? "" : "s"} loaded.`);
   }
-  syncControlStates();
+  keepQuoteChange();
 }
 
 function escapeHtml(value) {
@@ -6156,6 +6156,10 @@ function lineDecisionServerDraft(acknowledged, payload) {
     for (const key of ["custom_pricing", "custom_confirmed"]) {
       if (Object.hasOwn(decision, key)) matches[0][key] = decision[key];
     }
+    // A standard row's decision is also kept by its id, as every whole save writes it.
+    if (isPlainObject(draft.standardServiceRows) && Object.hasOwn(draft.standardServiceRows, decision.id)) {
+      draft.standardServiceRows[decision.id] = standardServiceDecision(decision.tag);
+    }
   }
   for (const decision of payload.line_items) {
     const matches = rows.filter((row) => isPlainObject(row) && row.source_basis_line_id === decision.source_basis_line_id);
@@ -6943,7 +6947,11 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
   else {
     forgetRecoveryAcknowledgedDraft();
-    if (!options.sessionId) draftFileContents.noteUnsavedCopy();
+    if (!options.sessionId) {
+      draftFileContents.noteUnsavedCopy();
+      // What it holds beyond the server's copy is not known, so the next save sends the whole quote, also for a tick (#209).
+      refusedQuoteSave.hold({});
+    }
   }
   if (loadedFromServer && Array.isArray(options.serverFiles)) confirmServerLoadedQuoteSessionDraft(targetSessionId);
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {
@@ -7788,6 +7796,8 @@ function finishProfileSave(saved, safeLabel, isImport, layoutCopy) {
   hideProfileNameModal({ force: true });
   renderPresetOptions();
   renderPresetStatus(`${isImport ? "Imported and saved" : "Saved"} "${saved.label || safeLabel}".${isImport ? layoutCopy : ""}`);
+  // The quote names its company profile, and an import fills Quote Company.
+  keepQuoteChange();
 }
 
 async function saveNamedCompanyProfile(label = "", options = {}) {
@@ -8017,7 +8027,9 @@ function loadSelectedPreset(options = {}) {
   if (shouldInvalidateGeneratedExports) {
     invalidateGeneratedExportsIfPresentationChanged(presentationBeforeLoad);
   }
-  syncControlStates();
+  // Start-up and New Quote load it silently: that is not a change staff made.
+  if (options.silent === true) syncControlStates();
+  else keepQuoteChange();
   renderPresetStatus(`Loaded "${preset.name}".`);
 }
 
@@ -8078,7 +8090,7 @@ function clearCustomerDetails() {
   clearGeneratedQuoteState();
   renderProfileOptions();
   setWorkflowStage(state.images.length ? "ready_to_analyze" : "needs_images");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 function clearQuoteCompanyDetails() {
@@ -8123,7 +8135,7 @@ function resetImagesDraft() {
   clearGeneratedQuoteState();
   renderFiles();
   setWorkflowStage("needs_images");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 async function startNewQuote() {
@@ -8318,6 +8330,7 @@ async function deleteSelectedPreset() {
     renderPresetOptions();
     renderPresetStatus(status === 404 ? withErrorCode(`"${label}" was not found.`, "NOT_FOUND") : `Deleted "${label}".`);
     hideProfileDeleteModal();
+    keepQuoteChange();
   } catch (error) {
     const message = genericFailureMessages(error).join(" ");
     state.profileDeleteError = message;
@@ -15029,7 +15042,7 @@ function applyBasisFreeQuantity(sectionId, lineIndex, value) {
   // Clearing Output can move other lines between groups, so that redraws the whole card.
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([currentLine.id || currentLine.source_line_item_id], "edited");
-  syncControlStates();
+  keepQuoteChange();
   return true;
 }
 
@@ -15095,7 +15108,7 @@ function applyBasisCatalogueQuantity(sectionId, lineIndex, itemId, value) {
   markOutputRowsDirty();
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([currentLine.id || currentLine.source_line_item_id], "edited");
-  syncControlStates();
+  keepQuoteChange();
   return true;
 }
 
@@ -15779,7 +15792,7 @@ function applyPossiblePricingMatch(sectionId, lineIndex, matchIndex) {
   setDownloadFiles([]);
   markOutputRowsDirty();
   updateQuoteBasisCard("edited");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 function reincludedCatalogueSelectionKey(line, section, row) {
@@ -15923,7 +15936,6 @@ function commitBasisTagPlan(plan) {
   state.quoteBasisSections = sections;
   state.quoteBasis = quoteBasisFromSections(sections);
   const rows = currentReinclusionRows();
-  const reinclusionChanged = plan.reinclusionChanged || rows !== state.lineItems;
   // Rows that lost a re-include mark are saved with the lines the click changed.
   const unmarked = rows === state.lineItems ? [] : rows.filter((row, index) => row !== state.lineItems[index]).map((row) => row.source_basis_line_id);
   state.lineItems = rows;
@@ -15932,16 +15944,13 @@ function commitBasisTagPlan(plan) {
   // Clearing Output can move other lines between groups, so that redraws the whole card.
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([...changedLineIds, ...pricingChanges.keys()], "edited");
-  syncControlStates();
-  if (deferralChanged || reinclusionChanged) {
-    // syncControlStates has just written the browser copy. Only the changed lines are sent (#429), or the whole quote
-    // when this click set Output aside or brings back a row deleted there: what staff did there is saved with it.
-    queueQuoteSessionDraftStateSave({
-      quoteGenerated: false,
-      sessionStateSaved: true,
-      ...(outputsCleared || deletedRowsBack ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
-    });
-  }
+  // Only the changed lines are sent (#429), or the whole quote when this click set Output aside or brings back a row
+  // deleted there (what staff did there is saved with it), or changed a line that has no id to send it by.
+  const wholeQuote = outputsCleared || deletedRowsBack || changedLineIds.some((id) => !id);
+  keepQuoteChange({
+    quoteGenerated: false,
+    ...(wholeQuote ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
+  });
 }
 
 function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null) {
@@ -15950,7 +15959,6 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
   if (!section) return null;
   let changed = false;
   let deferralChanged = false;
-  let reinclusionChanged = false;
   const pricingChanges = new Map();
   const changedLineIds = [];
   section.lines = (section.lines || []).map((line, index) => {
@@ -15969,10 +15977,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const acceptsCustom = Boolean(offer) || (nextTag === "Include" && basisLineAcceptsAsAiProposal(line));
     const resolvedTag = acceptsCustom ? "Custom" : nextTag;
     const reincluded = rememberReincludedCatalogueSelection(line, section, resolvedTag, row);
-    if (reincluded) {
-      reinclusionChanged = true;
-      pricingChanges.set(reincluded.source_basis_line_id, reincluded);
-    }
+    if (reincluded) pricingChanges.set(reincluded.source_basis_line_id, reincluded);
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
     const currentTag = normalizeBasisTag(line.tag);
@@ -15986,7 +15991,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, reinclusionChanged, pricingChanges, changedLineIds };
+  return { sections, deferralChanged, pricingChanges, changedLineIds };
 }
 
 function basisChatIntroMessage() {
@@ -17182,7 +17187,7 @@ function applyBasisChatProposal() {
   invalidateBasisChatAuthority();
   resetBasisChatProposal();
   closeBasisChatOverlay();
-  syncControlStates();
+  keepQuoteChange();
   // Include or Exclude is the line's own tick or X, so the saved tag, mark and price are the tick's.
   if (revised.nextTag) {
     const plan = withBasisPricingIndex(() => planBasisTagChanges(revised.sectionId, revised.nextTag, revised.lineIndex));
@@ -17885,6 +17890,10 @@ function renderClarificationQuestions() {
   `;
   const form = qs("#clarificationForm");
   form?.addEventListener("submit", handleClarificationSubmit);
+  form?.addEventListener("input", () => {
+    readClarificationAnswers(form);
+    keepQuoteChange();
+  });
 }
 
 function readClarificationAnswers(form = qs("#clarificationForm")) {
@@ -17964,7 +17973,7 @@ function resetQuoteBasisToOriginal() {
   clearPricingReviewMessages();
   setWorkflowStage("basis_review");
   updateQuoteBasisCard(snapshot.source || "restored");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 async function resetOutputDraft() {
@@ -17978,7 +17987,7 @@ async function resetOutputDraft() {
   renderMatchSummary({ pricing_matches: state.outputRows });
   renderOutputValidationMessages(outputRowsValid().errors);
   setResultStatus("Output reset to confirmed basis", "is-warn");
-  syncControlStates();
+  keepQuoteChange();
 }
 
 // A DELETE and its answer; a dropped connection comes back as a failed answer, like postJson.
@@ -18844,8 +18853,8 @@ const QUOTE_TOO_LONG_ANSWER = Object.freeze({ ok: false, status: 413, data: Obje
   limit_message: QUOTE_TOO_LONG_MESSAGE, reason_code: "quote_too_long", error_code: "NEEDS_INPUT" }) });
 
 // Every save of the quote that is refused, or answered without a valid acknowledgement, ends here. saveFailure: the
-// caller says the failure itself.
-function refuseQuoteSessionSave(result, url, saveFailure = null) {
+// caller says the failure itself. sent: what the save was queued with, kept for the next one.
+function refuseQuoteSessionSave(result, url, saveFailure = null, sent = {}) {
   const failure = quoteSessionSaveFailureFrom(result);
   // The Upload step says the limits of its files; a quote too long is not changed there.
   if (failure.limit_message && !failure.quote_too_long) setImageUploadStatus(failure.limit_message);
@@ -18867,6 +18876,8 @@ function refuseQuoteSessionSave(result, url, saveFailure = null) {
   // A refused save is said at once, from whichever save it was (#209).
   quoteSaveConflict.report({ message: state.quoteSessionLoadError });
   if (failure.quote_too_long && !saveFailure) quoteSaveConflict.reportTooLong("save");
+  refusedQuoteSave.hold(sent);
+  if (!saveFailure) refusedQuoteSave.refused(failure);
   return null;
 }
 
@@ -18907,6 +18918,7 @@ async function saveCurrentQuoteSession(options = {}) {
   if (payload.draft_files) payload.draft_files = draftFileContents.listToSend(payload.draft_files);
   const savePromise = (async () => {
     const tooLong = Boolean(payload.draft_state) && quoteBasisIsTooLong(payload.draft_state.quoteBasisSections);
+    if (!tooLong) quoteSavePace.sent();
     const result = tooLong ? QUOTE_TOO_LONG_ANSWER : await postJson("/api/quote-sessions", payload, {
       persistSession: false,
       sessionId: requestedContextSessionId,
@@ -18923,6 +18935,7 @@ async function saveCurrentQuoteSession(options = {}) {
     if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     state.quoteSessionLoadError = "";
     quoteSaveConflict.tooLongSaid = "";
+    refusedQuoteSave.clear();
     const savedSessionId = safeQuoteSessionId(session.session_id);
     const currentContext = currentGenerationContext();
     transitionGenerationContext(
@@ -19037,7 +19050,7 @@ async function saveQuoteSessionDraftState(options = {}) {
     if (listIncomplete || (priorSave && !options.draftState && !Array.isArray(options.draftFiles))) {
       draftFiles = copyFileRecords(sessionFileRecordsFromDraft());
     }
-    if (quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
+    if (!(options.withOwedList && draftFileContents.listIsOwed()) && quoteSessionDraftIsConfirmed(currentSessionId, draftKey, draftFiles)) {
       return { session_id: currentSessionId };
     }
     const send = () => saveCurrentQuoteSession({
@@ -19144,6 +19157,103 @@ function clearQuoteSessionDraftSaveTimer() {
   return pending.options;
 }
 
+// Every change staff make to the quote ends here: the page and its browser copy, then the save that takes it to the
+// server, so it is in the quote on any computer (#209). lineDecisions: only these lines are sent.
+function keepQuoteChange(options = {}) {
+  syncControlStates();
+  // syncControlStates has just written the browser copy.
+  queueQuoteSessionDraftStateSave({ ...options, sessionStateSaved: true });
+}
+
+const REFUSED_SAVE_RETRY_MS = 20000;
+
+// How long the page's next own save waits, so that one quick person stays under the server's 30 saves a minute: the first
+// 8 saves of a minute go at once, the ones after that keep 3.5 s from the last. That is at most 25 in any minute. Saves of
+// a step staff pressed are counted and never wait.
+class QuoteSavePace {
+  static AT_ONCE = 8;
+  static SPACING_MS = 3500;
+  times = [];
+
+  sent() {
+    this.times = [...this.times.filter((at) => at > Date.now() - 60000), Date.now()];
+  }
+
+  waitMs() {
+    const recent = this.times.filter((at) => at > Date.now() - 60000);
+    return recent.length < QuoteSavePace.AT_ONCE ? 0 : Math.max(0, recent.at(-1) + QuoteSavePace.SPACING_MS - Date.now());
+  }
+}
+
+const quoteSavePace = new QuoteSavePace();
+
+// What a refused save did not get to the server. The next save takes it along, whatever that save is for. Too many
+// saves in a minute (429) are sent once more after a wait. A second refusal in a row, a server error or a lost
+// connection is not sent again by itself, because a save whose answer was lost would then read as someone else's change:
+// staff are told once in "Quote not saved", when the page is free to show it.
+class RefusedQuoteSave {
+  constructor() {
+    this.reset("");
+  }
+
+  reset(sessionId) {
+    Object.assign(this, { sessionId, unsent: null, refusals: 0, retryAt: 0, toSay: "", said: "" });
+  }
+
+  // It belongs to one quote: another quote starts without it.
+  own() {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    if (this.sessionId !== sessionId) this.reset(sessionId);
+    return this;
+  }
+
+  hold(sent) {
+    const own = this.own();
+    own.unsent = own.unsent ? mergedQuoteSessionSaveOptions(own.unsent, sent) : sent;
+  }
+
+  joined(options) {
+    const { unsent } = this.own();
+    return unsent ? mergedQuoteSessionSaveOptions(unsent, options) : options;
+  }
+
+  waitMs() {
+    return Math.max(0, this.own().retryAt - Date.now());
+  }
+
+  refused(failure) {
+    if (failure.page_unloading || !(failure.status === 429 || failure.status >= 500 || failure.fetch_failed)) return;
+    this.own().refusals += 1;
+    if (failure.status === 429 && this.refusals === 1) {
+      this.retryAt = Date.now() + REFUSED_SAVE_RETRY_MS;
+      const options = this.unsent || {};
+      if (commitActiveOutputEditor({ commit: false }) === "blocked") blockedOutputDraftSaveOptions = options;
+      else queueQuoteSessionDraftStateSave(options);
+      return;
+    }
+    this.retryAt = 0;
+    if (!this.said) this.toSay = quoteSessionDraftSynchronizationFailureMessage(failure);
+    this.say();
+  }
+
+  // Also called whenever the page's controls are drawn again, so when a run ends. It never covers another dialog.
+  say() {
+    if (!this.toSay || !this.own().toSay || appIsBusy() || !quoteSaveConflict.staffAreOnQuote() || !elements.excelGeneratingModal.hidden) return;
+    this.said = this.toSay;
+    this.toSay = "";
+    showQuoteNotSavedModal(this.said);
+  }
+
+  // The server accepted a save: it holds everything this page has.
+  clear() {
+    const shown = this.said && !elements.excelGeneratingModal.hidden && elements.excelGeneratingMessage.textContent.startsWith(this.said);
+    this.reset(safeQuoteSessionId(state.quoteSessionId || ""));
+    if (shown) hideExcelGeneratingModal();
+  }
+}
+
+const refusedQuoteSave = new RefusedQuoteSave();
+
 // sessionStateSaved: the caller has just written the browser copy, so it is not written twice. It is
 // not kept with the queued options, which can be replayed later.
 function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options } = {}) {
@@ -19162,11 +19272,17 @@ function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options
     return;
   }
   options = mergedQuoteSessionSaveOptions(clearQuoteSessionDraftSaveTimer(), options);
-  const delay = Number.isFinite(Number(options.delay)) ? Math.max(0, Number(options.delay)) : 650;
+  const delay = Math.max(Number.isFinite(Number(options.delay)) ? Math.max(0, Number(options.delay)) : 650,
+    quoteSavePace.waitMs(), refusedQuoteSave.waitMs());
   const scheduled = { kind: "timer", id: null, options };
   scheduled.id = window.setTimeout(() => {
     if (quoteSessionDraftSaveTimer !== scheduled) return;
     quoteSessionDraftSaveTimer = null;
+    // A save now would change the version that a running analysis, Re, Confirm or Excel started from.
+    if (appIsBusy()) {
+      queueQuoteSessionDraftStateSave({ ...options, sessionStateSaved: true });
+      return;
+    }
     if (commitActiveOutputEditor({ commit: false }) === "blocked") {
       blockedOutputDraftSaveOptions = options;
       return;
@@ -19253,7 +19369,7 @@ function quoteLineDecisionRequest(ids) {
 // Sent in turn with every other save of the quote. When the server's saved draft lacks one of the lines,
 // or the change needs the whole quote, it saves the whole quote instead, as before (#429).
 async function saveQuoteSessionLineDecisions(options = {}) {
-  const { lineDecisions, ...whole } = options;
+  const { lineDecisions: queued, ...whole } = options;
   const priorSave = quoteSessionDraftSavePromise;
   const queuedSessionId = safeQuoteSessionId(state.quoteSessionId || "");
   const savePromise = (async () => {
@@ -19264,7 +19380,9 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
     if (!sessionId || sessionId !== queuedSessionId || !quoteSessionDraftStateCanSave() || state.pricingDraftVersion === false) return null;
     if (quoteSessionDraftSaveTimer?.kind === "selection" && quoteSessionDraftSaveTimer.sessionId === sessionId) return null;
-    const request = quoteLineDecisionRequest(lineDecisions);
+    // With what an earlier refused save did not get to the server.
+    const { lineDecisions } = refusedQuoteSave.joined({ lineDecisions: queued });
+    const request = lineDecisions ? quoteLineDecisionRequest(lineDecisions) : null;
     if (!request) return { wholeQuote: true };
     const expectedVersion = request.payload.expected_draft_version;
     const recoveryEpoch = browserRecoveryEpoch;
@@ -19274,6 +19392,7 @@ async function saveQuoteSessionLineDecisions(options = {}) {
       ? lineDecisionServerDraft(acknowledged.draft, request.payload) : null;
     state.quoteSessionLoadError = "";
     recordSavedExclusions(sessionId, [{ lines: request.savedLines }]);
+    quoteSavePace.sent();
     const result = await postJson("/api/quote-sessions/line-decisions", request.payload, { persistSession: false, sessionId });
     // A response for an abandoned session or an older version must not adopt or relabel anything.
     if (browserRecoveryEpoch !== recoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId
@@ -19284,9 +19403,10 @@ async function saveQuoteSessionLineDecisions(options = {}) {
     const validAcknowledgement = Boolean(ok && data?.status === "saved" && session && session.session_id === sessionId
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
-    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions/line-decisions", options.saveFailure);
+    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions/line-decisions", options.saveFailure, { lineDecisions });
     state.quoteSessionLoadError = "";
     quoteSaveConflict.tooLongSaid = "";
+    refusedQuoteSave.clear();
     mergeDashboardQuoteSession(session);
     state.pricingLedgerRevisions = { [sessionId]: session.pricing_ledger.rows };
     state.pricingDraftVersion = session.draft_version;
@@ -19401,6 +19521,8 @@ async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.active
   if (!state.quoteSessionDraftSaveStarted) {
     await startQuoteSessionDraftSaveAfterCustomerStep();
   } else {
+    // This save carries the whole quote, a waiting one included.
+    clearQuoteSessionDraftSaveTimer();
     await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
   // A step tab on a quote this page cannot save says so (a refused save already has).
@@ -19469,9 +19591,12 @@ function showDashboard(options = {}) {
 
 // The last save before the quote is left. True once the server holds it, its files included.
 async function saveQuoteBeforeLeaving(saveFailure) {
+  // The change may be saved already without the file list it was held back from: it is sent again even so, which gives
+  // a slow server the time to answer with its files before staff leave.
   const save = () => saveQuoteSessionDraftState({
     quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
     saveFailure,
+    withOwedList: true,
   });
   let saved = await save();
   // The server's files, or another file change, came while that save was on its way: the list can be sent now.
@@ -19512,21 +19637,25 @@ async function returnToDashboard() {
     }
     if (!quoteDraftShouldPersistToDashboard()) {
       if (currentQuoteSessionIsRestoredFromDashboard()) {
+        // One staff opened and emptied (Reset Draft on Upload) is saved below like any other change.
+        if (!quoteSessionDraftStateCanSave()) {
+          dashboardLoadStarted = true;
+          showDashboard();
+          return;
+        }
+      } else {
+        const deleteFailure = {};
+        if (!await discardCurrentQuoteDraftSession(deleteFailure)) {
+          syncControlStates();
+          if (!state.isPageUnloading && !authenticationRecoveryNavigating()) {
+            showQuoteSessionDeleteNotConfirmedModal(backDeleteNotConfirmedMessage(deleteFailure.answer));
+          }
+          return;
+        }
         dashboardLoadStarted = true;
         showDashboard();
         return;
       }
-      const deleteFailure = {};
-      if (!await discardCurrentQuoteDraftSession(deleteFailure)) {
-        syncControlStates();
-        if (!state.isPageUnloading && !authenticationRecoveryNavigating()) {
-          showQuoteSessionDeleteNotConfirmedModal(backDeleteNotConfirmedMessage(deleteFailure.answer));
-        }
-        return;
-      }
-      dashboardLoadStarted = true;
-      showDashboard();
-      return;
     }
     const saveFailure = {};
     if (!await saveQuoteBeforeLeaving(saveFailure)) {
@@ -21718,6 +21847,7 @@ function syncControlStates() {
   // Shows the review error once while a review is required, and clears it when the review goes.
   renderQuoteCommercialReviewState();
   saveSessionState();
+  refusedQuoteSave.say();
 }
 
 async function handleDraftBasis(options = {}) {
@@ -22367,6 +22497,8 @@ async function confirmBasis(options = {}) {
     forgetConfirmedCopiedMatches();
     setWorkflowStage("completed");
     const saveFailure = {};
+    // This save carries the whole quote, a waiting tick or X included.
+    clearQuoteSessionDraftSaveTimer();
     await saveQuoteSessionDraftState({ quoteGenerated: true, saveFailure });
     clearActiveJob();
     const refusal = saveFailure.failure?.basis_undecided ? UNRESOLVED_BASIS_LINES_MESSAGE
@@ -22380,6 +22512,7 @@ async function confirmBasis(options = {}) {
       showBlockedBasisAction(() => refusal);
       return;
     }
+    if (saveFailure.failure) refusedQuoteSave.refused(saveFailure.failure);
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");

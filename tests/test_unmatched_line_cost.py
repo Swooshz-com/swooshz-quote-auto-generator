@@ -4,6 +4,7 @@ Work is counted in function calls, so a slow machine cannot fail it. Synthetic d
 """
 import cProfile
 import copy
+import gc
 import random
 import unittest
 from unittest import mock
@@ -34,9 +35,14 @@ def mixed_rows(count):
 
 
 def calls_made(work):
-    """Every Python and built-in call made by `work`."""
+    """Every Python and built-in call made by `work`, and not the clean-up of what earlier tests left behind."""
     profile = cProfile.Profile()
-    profile.runcall(work)
+    gc.collect()
+    gc.disable()
+    try:
+        profile.runcall(work)
+    finally:
+        gc.enable()
     return sum(entry.callcount for entry in profile.getstats())
 
 
@@ -44,6 +50,23 @@ def unmatched(number):
     words = ("curved synthetic module bench with shelf", "tall synthetic module wall near a table",
              "printed synthetic module fascia over black counter")[number]
     return {**drafts.line(f"unmatched-{number}", 1, keyword=False), "text": words}
+
+
+class LeftOver:
+    """An object only a garbage collection frees, and which then makes calls, as other tests leave behind."""
+
+    def __init__(self):
+        self.itself = self
+
+    def __del__(self):
+        len("")
+
+
+class CallCountTest(unittest.TestCase):
+    def test_the_clean_up_of_what_other_tests_left_is_not_counted_as_work(self):
+        for _ in range(200):
+            LeftOver()
+        self.assertLess(calls_made(gc.collect), 200)
 
 
 class LineCostTest(unittest.TestCase):
