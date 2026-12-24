@@ -171,14 +171,12 @@ class Catalog:
         routine_rows = [dict(r, proname=r["name"], prosecdef=r["security_definer"],
                              provolatile=r["volatility"], proparallel=r["parallel"], proleakproof=r["leakproof"])
                         for rows in self.routines.values() for r in rows]
-        trigger_rows = [dict(trigger_name=t["name"], table_schema="public", table_name=t["table_name"],
-                             function_oid=self.routines[t["routine_key"]][0]["function_oid"],
-                             function_name=t["routine_key"][1]) for t in self.triggers]
         acl_rows = [dict(proname=key[1], identity_arguments=key[2], grantee=a["grantee"],
                          privilege_type=a["privilege"], is_grantable=a["grantable"])
                     for key, entries in self.acls.items() for a in entries]
         errors = []
-        with mock.patch.object(contract, "_rows", side_effect=[routine_rows, trigger_rows, acl_rows]):
+        with mock.patch.object(contract, "_rows", side_effect=[routine_rows, acl_rows]), \
+                mock.patch.object(contract, "_fetch_public_triggers", return_value=self.triggers):
             contract._check_routines(self, errors)
         return errors
 

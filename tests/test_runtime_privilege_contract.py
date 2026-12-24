@@ -2694,6 +2694,59 @@ order by object_kind, object_schema, object_name, object_type
             "record guard execute escalation",
         )
 
+    def _weakened_trigger(self, spec, state):
+        """Put one trigger in a weakened state and return the statements that undo it."""
+        on = f"{spec.name} on public.{spec.table_name}"
+        definition = self._admin_row(
+            "select pg_catalog.pg_get_triggerdef(t.oid) as definition from pg_catalog.pg_trigger t "
+            "where t.tgname = %s and t.tgrelid = %s::regclass", (spec.name, f"public.{spec.table_name}"),
+        )["definition"]
+        if state in {"disabled", "on for replicas only"}:
+            word = "disable" if state == "disabled" else "enable replica"
+            self._execute_admin(f"alter table public.{spec.table_name} {word} trigger {spec.name}")
+            return (f"alter table public.{spec.table_name} enable trigger {spec.name}",)
+        self._execute_admin(f"drop trigger {on}")
+        if state == "dropped":
+            return (definition,)
+        old, new = {"after the change": (" BEFORE ", " AFTER "), "once a statement": (" FOR EACH ROW ", " FOR EACH STATEMENT ")}[state]
+        self.assertEqual(definition.count(old), 1, definition)
+        self._execute_admin(definition.replace(old, new))
+        return (f"drop trigger {on}", definition)
+
+    def test_real_pg17_a_switched_off_or_changed_guard_trigger_is_found(self):
+        weakened = ("dropped", "disabled", "on for replicas only", "after the change", "once a statement")
+        self.assertEqual(self._verify()["status"], "verified")
+        for spec in migration_contract.TRIGGER_SPECS:
+            new = spec.routine_key[1] == migration_contract.QUOTE_API_RECORD_GUARD_ROUTINE
+            for state in weakened if new else ("disabled",):
+                with self.subTest(trigger=spec.name, state=state):
+                    undo = self._weakened_trigger(spec, state)
+                    try:
+                        found = "routine_trigger_linkage_mismatch" if state == "dropped" else (
+                            f"trigger_state_mismatch:{spec.table_name}.{spec.name}")
+                        with self.assertRaises(contract.RuntimePrivilegeContractError) as caught:
+                            self._verify()
+                        self.assertEqual(str(caught.exception), found)
+                        self.assertEqual(self._inspect()["status"], "unsafe")
+                    finally:
+                        for statement in undo:
+                            self._execute_admin(statement)
+        self.assertEqual(self._verify()["status"], "verified")
+        self.assertEqual(self._inspect()["status"], "ready")
+
+    def test_real_pg17_sound_triggers_are_not_reported_while_021_is_pending(self):
+        self.assertEqual(self.migrations[-1].migration_id, migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID)
+        database = self._create_isolated_database_fixture(self.migrations[:-1], configure_acl=False)
+        self._configure_acl_contract(database, migrations=self.migrations[:-1])
+        report = self._inspect(database)
+        self.assertEqual((report["status"], report["blockers"], report["pendingMigrationIds"]),
+                         ("ready", [], [self.migrations[-1].migration_id]))
+        # The validator is for a finished ledger and names the missing guard; no trigger there is at fault.
+        with self.assertRaises(contract.RuntimePrivilegeContractError) as caught:
+            self._verify(database)
+        self.assertIn(f"routine_identity_ambiguous:{migration_contract.QUOTE_API_RECORD_GUARD_ROUTINE}", str(caught.exception))
+        self.assertNotIn("trigger_", str(caught.exception))
+
     def test_real_pg17_canonical_routine_identity_passes(self):
         self.assertEqual(self._verify()["status"], "verified")
 

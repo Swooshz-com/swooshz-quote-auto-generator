@@ -221,6 +221,13 @@ class ServiceCustodyReadinessTest(ServiceCustodyDatabaseCase):
                  f"for each row execute function public.{guard}()"),
                 (f"alter table public.{table} disable trigger {trigger}",
                  f"alter table public.{table} enable trigger {trigger}"),
+                (f"alter table public.{table} enable replica trigger {trigger}",
+                 f"alter table public.{table} enable trigger {trigger}"),
+                *((f"create or replace trigger {trigger} {kind} public.{table} "
+                   f"{level} execute function public.{guard}()",
+                   f"create or replace trigger {trigger} before delete on public.{table} "
+                   f"for each row execute function public.{guard}()")
+                  for kind, level in (("after delete on", "for each row"), ("before delete on", "for each statement"))),
                 (f"create or replace function public.{guard}() returns trigger language plpgsql "
                  "set search_path to pg_catalog, pg_temp as $$begin return old; end$$", function),
             ):

@@ -115,7 +115,7 @@ verifier also observes, only for the declared namespace and roles:
 - explicit column ACL provenance from `pg_attribute.attacl`, expanded without
   a default ACL;
 - grant-option flags;
-- ownership of every declared table, index, and routine, plus exact `pg_proc` identity and `pg_trigger.tgfoid` linkage for every forensic trigger routine;
+- ownership of every declared table, index, and routine, exact `pg_proc` identity and trigger linkage for every trigger routine, and each linked trigger switched on, before the change, for each row and for the right changes;
 - nonsecret role attributes;
 - the complete bounded membership collection involving protected roles, matched
   exactly against the manifest role/member/grantor/ADMIN/INHERIT/SET tuples;
@@ -388,8 +388,16 @@ longer reserved and whose job has completed or failed. Any other delete raises
 an error and undoes its statement, whichever role sends it. The function reads
 the job's state as the deleting role, which 020 lets maintenance do. Its body,
 properties, ACL and triggers are source-bound like those of 012's binding
-function. The table owner can still drop or disable the triggers; the validator,
-the migration inspection and the API's startup check each report that.
+function. The table owner can still drop or disable a trigger, or make it run after
+the delete, once a statement or for replicas only; the validator, the migration
+inspection and the API's startup check each report that.
+
+The guard does not bind the table owner in every way. `sqag_migrator` can empty
+either table with TRUNCATE (also through `sqag_quote_jobs` with CASCADE), change a
+record so that the rules allow its delete and then delete it, or rebuild a trigger
+with a condition that is never true. None of these is refused or leaves a trace for
+these checks. That role is used only for approved migrations; the app and the
+clean-up never use it.
 
 The runtime role may select, insert and update quote generation admission
 records (`sqag_quote_generation_admissions`). The maintenance role has no

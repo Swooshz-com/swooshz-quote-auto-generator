@@ -28,7 +28,11 @@ from webapp.postgres_migrations import (  # noqa: E402
     EXPECTED_TRIGGER_ROUTINE_KEYS,
     EXPECTED_TRIGGER_ROUTINE_LINKS,
     ROUTINE_SPECS_BY_KEY,
+    TRIGGER_SPECS_BY_KEY,
     _canonical_routine_body,
+    _fetch_public_triggers,
+    _trigger_identity,
+    _trigger_matches,
     LEDGER_TABLE,
     MIGRATION_TABLES,
     MigrationSafetyError,
@@ -1467,7 +1471,7 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
     placeholders = ", ".join("?" for _ in routine_names)
     routine_rows = _rows(
         connection,
-        "select p.oid as function_oid, n.nspname as schema_name, p.proname, "
+        "select n.nspname as schema_name, p.proname, "
         "p.prokind, pg_get_function_identity_arguments(p.oid) as identity_arguments, "
         "pg_get_function_result(p.oid) as result_type, p.prosecdef, "
         "p.provolatile, p.proparallel, p.proleakproof, p.proconfig, "
@@ -1490,7 +1494,7 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
         ).append(row)
     if set(grouped) != EXPECTED_ROUTINE_KEYS:
         errors.append("routine_inventory_mismatch")
-    routine_oids: dict[tuple[str, str], Any] = {}
+    found_routines: set[tuple[str, str]] = set()
     for key in EXPECTED_TRIGGER_ROUTINE_KEYS:
         candidates = grouped.get(key, [])
         if len(candidates) != 1:
@@ -1518,7 +1522,7 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
                 or _semantic_sql_tokens(_row_value(row, "function_body")) != _semantic_sql_tokens(expected_body)
             ):
                 errors.append(f"routine_properties_mismatch:{key[0]}")
-        routine_oids[key] = _row_value(row, "function_oid")
+        found_routines.add(key)
     for key in EXPECTED_CALLABLE_ROUTINE_KEYS:
         candidates = grouped.get(key, [])
         if len(candidates) != 1:
@@ -1542,36 +1546,21 @@ def _check_routines(connection: Any, errors: list[str]) -> None:
         ):
             errors.append(f"callable_routine_properties_mismatch:{key[0]}")
         _check_callable_routine_definition(row, errors, callable_definition)
-        routine_oids[key] = _row_value(row, "function_oid")
 
-    trigger_rows = _rows(
-        connection,
-        "select t.tgname as trigger_name, n.nspname as table_schema, "
-        "c.relname as table_name, p.oid as function_oid, p.proname as function_name "
-        "from pg_catalog.pg_trigger t "
-        "join pg_catalog.pg_class c on c.oid = t.tgrelid "
-        "join pg_catalog.pg_namespace n on n.oid = c.relnamespace "
-        "join pg_catalog.pg_proc p on p.oid = t.tgfoid "
-        f"where n.nspname = 'public' and not t.tgisinternal and p.proname in ({placeholders})",
-        routine_names,
-    )
+    triggers = [row for row in _fetch_public_triggers(connection) if row["routine_key"][1] in routine_names]
     expected_links = {
-        (routine_name, trigger_name, table_name, routine_oids[(routine_name, "")])
+        (("public", routine_name, ""), trigger_name, table_name)
         for routine_name, links in EXPECTED_TRIGGER_ROUTINE_LINKS.items()
         for trigger_name, table_name in links
-        if (routine_name, "") in routine_oids
+        if (routine_name, "") in found_routines
     }
-    actual_links = {
-        (
-            _clean(_row_value(row, "function_name")),
-            _clean(_row_value(row, "trigger_name")),
-            _clean(_row_value(row, "table_name")),
-            _row_value(row, "function_oid"),
-        )
-        for row in trigger_rows
-    }
-    if actual_links != expected_links:
+    if {(row["routine_key"], row["name"], row["table_name"]) for row in triggers} != expected_links:
         errors.append("routine_trigger_linkage_mismatch")
+    # A linked trigger still guards nothing when it is switched off, or runs at another moment or for other changes.
+    for row in triggers:
+        spec = TRIGGER_SPECS_BY_KEY.get(_trigger_identity(row))
+        if spec is not None and not _trigger_matches(row, spec):
+            errors.append(f"trigger_state_mismatch:{row['table_name']}.{row['name']}")
 
     acl_rows = _rows(
         connection,
