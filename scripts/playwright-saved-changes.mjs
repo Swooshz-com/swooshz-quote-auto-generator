@@ -588,6 +588,46 @@ async function refreshes() {
   same((await output(page)).find(([id]) => id === "deck")?.[3], "77", "what was typed in Output is gone");
 }
 
+// A tick the server never got, then a refresh: the page still shows it, so the next save takes it along, even when that is
+// only a tick on another line. After a refresh with everything saved, a tick is still sent alone.
+async function unsentRefresh() {
+  let page = await opened(priceList.slice(0, 6));
+  const quoteId = await reopenHere(page, "basis");
+  const tagsShown = (...ids) => page.evaluate((wanted) => Object.fromEntries(state.quoteBasisSections.flatMap((entry) => entry.lines)
+    .filter((line) => wanted.includes(line.id)).map((line) => [line.id, normalizeBasisTag(line.tag)])), ids);
+  const refreshThenTick = async (unsent, next, routes, what) => {
+    await page.reload();
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+    await changes.idle(page);
+    same([await dialog(page), await tagsShown(unsent, next)], ["", { [unsent]: "Include", [next]: "Confirm" }], what + ": the page after the refresh");
+    changes.saves.length = 0;
+    await run.tag(page, next, "Include");
+    await page.waitForTimeout(1500);
+    await changes.idle(page);
+    same(await dialog(page), "", what + ": staff were told something");
+    const sentTo = changes.saves.map(({ route, status }) => [route, status]);
+    page = await changes.inNewTab(page, quoteId, "basis");
+    const both = { [unsent]: "Include", [next]: "Include" };
+    same([await savedTags(quoteId, unsent, next), await tagsShown(unsent, next)], [both, both], what + ": a tick is not in the quote after the tab closed");
+    same(sentTo, routes.map((route) => [route, 200]), what + ": the saves sent");
+  };
+
+  await page.route(LINE_ROUTE, (route) => route.fulfill({ status: 500, json: { status: "failed", errors: ["Synthetic server error."] } }), { times: 1 });
+  await run.tag(page, "line-00", "Include");
+  await page.locator("#excelGeneratingCloseButton").click();
+  await refreshThenTick("line-00", "line-01", ["/api/quote-sessions"], "a tick refused by a server error");
+
+  // As after many saves in this minute, so the next one waits a few seconds.
+  await page.evaluate(() => { while (!quoteSavePace.waitMs()) quoteSavePace.sent(); });
+  await run.tag(page, "line-02", "Include");
+  assert(await page.evaluate(() => Boolean(quoteSessionDraftSaveTimer)), "the tick was not waiting when the page was refreshed");
+  await refreshThenTick("line-02", "line-03", ["/api/quote-sessions"], "a tick waiting for its turn");
+
+  await run.tag(page, "line-04", "Include");
+  await changes.idle(page);
+  await refreshThenTick("line-04", "line-05", ["/api/quote-sessions/line-decisions"], "a saved tick");
+}
+
 // 450 lines: a block tick is over what one line save takes, a single tick is not.
 async function long() {
   const many = Array.from({ length: 450 }, (_, index) => priced("many-" + index, FLOORS, "sqm synthetic carpet tile", index + 1, "sqm"));
@@ -600,7 +640,7 @@ async function long() {
   await on("one size on 450 lines", (p) => changes.typeSize(p, "many-7", "77"), lines("many-7"));
 }
 
-const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, sizes, quiet, busy, busyRows, confirmAtOnce, refreshes, long };
+const PARTS = { ticks, edits, outputs, details, resets, emptied, answers, refusals, pace, sizes, quiet, busy, busyRows, confirmAtOnce, refreshes, unsentRefresh, long };
 try {
   const part = process.argv[2];
   assert(PARTS[part], "name a part", Object.keys(PARTS));

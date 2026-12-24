@@ -6947,7 +6947,11 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (loadedFromServer || copyMatchesMarker) rememberRecoveryAcknowledgedDraft(targetSessionId, restoredVersion, quoteSessionDraftComparisonKey());
   else {
     forgetRecoveryAcknowledgedDraft();
-    if (!options.sessionId) draftFileContents.noteUnsavedCopy();
+    if (!options.sessionId) {
+      draftFileContents.noteUnsavedCopy();
+      // What it holds beyond the server's copy is not known, so the next save sends the whole quote, also for a tick (#209).
+      refusedQuoteSave.hold({});
+    }
   }
   if (loadedFromServer && Array.isArray(options.serverFiles)) confirmServerLoadedQuoteSessionDraft(targetSessionId);
   if (!state.authenticationRecoveryRequested && !state.isSigningOut && !state.isRecoveryScopeTransitioning) try {

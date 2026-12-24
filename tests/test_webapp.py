@@ -28203,6 +28203,7 @@ function revisionNumber(value, fallback) { return Number.isFinite(Number(value))
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
+const refusedQuoteSave = { hold() {} };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 
@@ -28495,6 +28496,7 @@ function revisionNumber(value, fallback) { return Number.isFinite(Number(value))
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
+const refusedQuoteSave = { hold() {} };
 function currentBrowserRecoveryScope() { return "scope"; }
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
@@ -28771,6 +28773,7 @@ function revisionNumber(value, fallback) { return Number.isFinite(Number(value))
 function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
+const refusedQuoteSave = { hold() {} };
 function persistSessionFiles() { return Promise.resolve(); }
 function quoteCommercialReviewRequired() { return Boolean(state.quoteCommercialReview && state.quoteCommercialReview.status === QUOTE_COMMERCIAL_REVIEW_STATUS); }
 
